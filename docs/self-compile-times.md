@@ -2298,6 +2298,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 11:37:31 | decf4021 | Each function of the optimizer that no seed of the fuzzer reaches has its verdict | 591462 | 9670 | 10258 | 9973 | 28555136 | 2185.1 | 2299.4 | eric-pc x64-windows | Instructions +0.92% since b8fb05af | 5490 | 124930 | 7.0 | 1.0 | 2.1 | 31548 | — | 280492269964 (index 95.059741, 7525614d) |
 | 2026-12-30 11:48:49 | 54ec37bd | The spec of a capture past its limit runs a program that each system has | 591462 | 10428 | 10470 | 10825 | 28555136 | 2172.4 | 2289.2 | eric-pc x64-windows | busy machine | 5668 | 124930 | 4.9 | 1.1 | 0.3 | 38312 | — | 280752466338 (index 94.954269, 7525614d) |
 | 2026-12-30 11:58:27 | a133401c | Fold the doubled helpers of maxon-bin/driver into one each | 591771 | 11926 | 10692 | 10342 | 28574400 | 2188.4 | 2304.4 | eric-pc x64-windows | Lint +4.5%, Instructions +0.89% since b8fb05af | 5606 | 124930 | 6.4 | 1.1 | 1.3 | 32926 | — | 280506317582 (index 95.029103, 7525614d) |
+| 2026-12-30 12:19:51 | f96833a2 | Three spec cases state the true stride of a bool, String and record buffer (#1217) | 591771 | 9886 | 10623 | 10077 | 28574400 | 2173.4 | 2293.5 | eric-pc x64-windows | Lint +1.1% since a133401c, Instructions +0.94% since b8fb05af | 5550 | 124930 | 2.6 | 2.8 | 0.3 | 31847 | — | 280805917086 (index 95.080961, 7525614d) |
 
 ## Accepted rises
 
@@ -3764,6 +3765,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 11:37:31 | decf4021 | eric-pc x64-windows | 6 | 46526086 | 11317.5 | 15484 | 1208.2 | 1.998 | 2.14 | 1.81 | — | 27570252 | 2.000 |
 | 2026-12-30 11:48:49 | 54ec37bd | eric-pc x64-windows | 6 | 46526086 | 11317.5 | 16687 | 1204.5 | 1.998 | 2.81 | 1.91 | — | 27570252 | 2.000 |
 | 2026-12-30 11:58:27 | a133401c | eric-pc x64-windows | 6 | 46526086 | 11317.8 | 16000 | 1204.0 | 1.998 | 2.20 | 1.82 | — | 27570252 | 2.000 |
+| 2026-12-30 12:19:51 | f96833a2 | eric-pc x64-windows | 6 | 46526086 | 11317.8 | 15578 | 1200.9 | 1.998 | 2.28 | 1.84 | — | 27570252 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
