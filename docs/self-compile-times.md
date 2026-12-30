@@ -2321,6 +2321,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 14:40:32 | 6c023e1b | opt and ir return what they made through `sets` | 598204 | 10287 | 10157 | 10193 | 29067904 | 2202.1 | 2316.1 | eric-pc x64-windows | Lint +1.4% | 5469 | 125359 | 4.5 | 2.8 | 0.5 | 32177 | — | 284148499910 (index 94.796679, a1c9d3bb) |
 | 2026-12-30 14:45:06 | c7320cf2 | The case of a bound that lost its check to a covering sum hides the sum from the range analysis | 598204 | 10435 | 10587 | 10421 | 29067904 | 2201.8 | 2314.6 | eric-pc x64-windows | Lint +0.6% since 6c023e1b | 5473 | 125359 | 2.9 | 2.6 | 0.2 | 31916 | — | 284260100844 (index 94.753137, a1c9d3bb) |
 | 2026-12-30 14:52:32 | cbc2161b | The files of driver/ that stay in maxon use nothing of those that will leave | 598298 | 9908 | 10382 | 9931 | 29065472 | 2203.2 | 2318.0 | eric-pc x64-windows | Lint +0.7% since 6c023e1b | 5505 | 125359 | 3.3 | 0.7 | 0.5 | 31957 | — | 284264014794 (index 94.813572, a1c9d3bb) |
+| 2026-12-30 14:59:46 | 6ac07936 | Every Maxon variable is given to a compiler under test or taken from it | 598262 | 10389 | 10184 | 10072 | 29065472 | 2196.1 | 2317.1 | eric-pc x64-windows |  | 5495 | 125359 | 1.0 | 0.3 | 0.2 | 31796 | — | 284603783125 (index 94.886304, a1c9d3bb) |
 
 ## Accepted rises
 
@@ -3811,6 +3812,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 14:40:32 | 6c023e1b | eric-pc x64-windows | 6 | 47613985 | 11605.9 | 16140 | 1286.6 | 1.998 | 2.09 | 1.79 | — | 28315723 | 2.000 |
 | 2026-12-30 14:45:06 | c7320cf2 | eric-pc x64-windows | 6 | 47613985 | 11605.9 | 15921 | 1289.2 | 1.998 | 2.11 | 1.79 | — | 28315723 | 2.000 |
 | 2026-12-30 14:52:32 | cbc2161b | eric-pc x64-windows | 6 | 47613964 | 11605.9 | 16078 | 1286.9 | 1.998 | 1.95 | 1.76 | — | 28315707 | 2.000 |
+| 2026-12-30 14:59:46 | 6ac07936 | eric-pc x64-windows | 6 | 47613964 | 11605.9 | 16109 | 1289.3 | 1.998 | 2.05 | 1.78 | — | 28315707 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
