@@ -2323,6 +2323,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 14:52:32 | cbc2161b | The files of driver/ that stay in maxon use nothing of those that will leave | 598298 | 9908 | 10382 | 9931 | 29065472 | 2203.2 | 2318.0 | eric-pc x64-windows | Lint +0.7% since 6c023e1b | 5505 | 125359 | 3.3 | 0.7 | 0.5 | 31957 | — | 284264014794 (index 94.813572, a1c9d3bb) |
 | 2026-12-30 14:59:46 | 6ac07936 | Every Maxon variable is given to a compiler under test or taken from it | 598262 | 10389 | 10184 | 10072 | 29065472 | 2196.1 | 2317.1 | eric-pc x64-windows |  | 5495 | 125359 | 1.0 | 0.3 | 0.2 | 31796 | — | 284603783125 (index 94.886304, a1c9d3bb) |
 | 2026-12-30 15:05:07 | 4b8f42d0 | The runtime's arrays can work on elements of one, two and four bytes (#1217) | 598403 | 10198 | 10395 | 10324 | 29071808 | 2201.4 | 2318.0 | eric-pc x64-windows | Lint +1.3% | 5531 | 125461 | 3.1 | 2.8 | 0.6 | 32174 | — | 284478218273 (index 94.812602, per 1000 lines) |
+| 2026-12-30 15:07:35 | a25c59ce | The scan for numbers kept for a size names its files alike on Windows | 598403 | 9981 | 10552 | 10107 | 29071808 | 2206.8 | 2319.2 | eric-pc x64-windows | Lint +1.0% since 4b8f42d0 | 5580 | 125461 | 2.7 | 2.4 | 0.8 | 32056 | — | 284609134332 (index 94.711047, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3815,6 +3816,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 14:52:32 | cbc2161b | eric-pc x64-windows | 6 | 47613964 | 11605.9 | 16078 | 1286.9 | 1.998 | 1.95 | 1.76 | — | 28315707 | 2.000 |
 | 2026-12-30 14:59:46 | 6ac07936 | eric-pc x64-windows | 6 | 47613964 | 11605.9 | 16109 | 1289.3 | 1.998 | 2.05 | 1.78 | — | 28315707 | 2.000 |
 | 2026-12-30 15:05:07 | 4b8f42d0 | eric-pc x64-windows | 6 | 47617100 | 11606.8 | 15953 | 1289.5 | 1.998 | 2.09 | 1.78 | — | 28312546 | 2.000 |
+| 2026-12-30 15:07:35 | a25c59ce | eric-pc x64-windows | 6 | 47617100 | 11606.8 | 15937 | 1289.2 | 1.998 | 2.02 | 1.78 | — | 28312546 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
