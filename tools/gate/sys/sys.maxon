@@ -554,25 +554,33 @@ export enum Inputs
 	ofABuild
 end 'Inputs'
 
+// MarkedDirectories is what a walk makes of a marked directory below the one it walks: a program of its own.
+export enum MarkedDirectories
+	entered
+	passedBy
+end 'MarkedDirectories'
+
 // filesBelow are the paths of the files below the directory, each directory's entries taken by name, but none below a directory
 // that a source walk leaves out (isLeftOutDirectoryName), such as `.maxon/`, where `maxon test` stages a copy of the sources it tests.
-export function filesBelow(dir String, inputs Inputs = Inputs.everyFile) returns StringArray throws Failure
-	return try filesBelowRoot("", dir: dir, inputs: inputs)
+export function filesBelow(dir String, inputs Inputs = Inputs.everyFile, marked MarkedDirectories = MarkedDirectories.entered) returns StringArray throws Failure
+	return try filesBelowRoot("", dir: dir, inputs: inputs, marked: marked)
 end 'filesBelow'
 
 // filesBelowRoot are the files below the repository-relative directory of the repository at root, each as a path from root, which an
 // empty root leaves as dir spells it.
-export function filesBelowRoot(root String, dir String, inputs Inputs = Inputs.everyFile) returns StringArray throws Failure
+export function filesBelowRoot(root String, dir String, inputs Inputs = Inputs.everyFile, marked MarkedDirectories = MarkedDirectories.entered) returns StringArray throws Failure
 	var files = StringArray.create(0)
-	try addFilesBelow(root, dir: dir, inputs: inputs, files: files)
+	try addFilesBelow(root, dir: dir, inputs: inputs, marked: marked, files: files)
 	return files
 end 'filesBelowRoot'
 
-function addFilesBelow(root String, dir String, inputs Inputs, mutates files StringArray) throws Failure
+function addFilesBelow(root String, dir String, inputs Inputs, marked MarkedDirectories, mutates files StringArray) throws Failure
 	for name in try sortedNames(inRoot(root, path: dir)) 'names'
 		let path = FilePath.joinedSpelling(dir, name: name)
-		match try metAt(inRoot(root, path: path), name: name, inputs: inputs) 'met'
-			directory then try addFilesBelow(root, dir: path, inputs: inputs, files: files)
+		let met = try metAt(inRoot(root, path: path), name: name, inputs: inputs)
+		if met == Met.directory and marked == MarkedDirectories.passedBy and try isMarkedDirectory(inRoot(root, path: path)) then continue 'names'
+		match met 'met'
+			directory then try addFilesBelow(root, dir: path, inputs: inputs, marked: marked, files: files)
 			file then files.push(path)
 			leftOut then continue 'names'
 		end 'met'
@@ -833,7 +841,12 @@ export function isLeftOutDirectoryName(name String) returns bool
 	return name.startsWith(".") or name == "bin" or name == "obj"
 end 'isLeftOutDirectoryName'
 
-let ignoreMarkerName = ".maxonignore"
+export let ignoreMarkerName = ".maxonignore"
+
+// isMarkedDirectory is whether the directory holds the ignore marker, which leaves it out of the program above it.
+export function isMarkedDirectory(dir String) returns bool throws Failure
+	return File.exists(try pathOf(FilePath.joinedSpelling(dir, name: ignoreMarkerName)))
+end 'isMarkedDirectory'
 
 // isDotNameUnreadByABuild is whether the name starts with a dot and a build reads no file of it (project.isLeftOutFileName).
 function isDotNameUnreadByABuild(name String) returns bool

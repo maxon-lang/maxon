@@ -164,13 +164,13 @@ and a maintainer lands it.
 Maxon's tests are of four kinds, all run by the gate:
 
 - **Tests of a part of the compiler**: `test 'name'` declarations in the `.maxtest` files beside its
-  module, run with `maxon test maxon-bin/<module>`, and all of them with `maxon selftest`.
+  module, run with `maxon test maxon-bin/<module>`, and all of them with `maxon selftest` and `maxon-dev selftest`.
 - **The corpus** under `tests/`: whole programs, diagnostics (with `// expect-error: CODE`), programs
   that must only compile, claims about the optimized IR, and multi-module projects.
 - **Spec tests** in `specs/`: each language feature's documentation and its executable cases together.
   `maxon spec-test` runs them, and the count that passes may only go up; with `--sanitize` each program that passes runs again
   with the [sanitizer](/docs/cli/#the-sanitizer)'s checks, as the gate runs them.
-- **Fuzz**: `maxon fuzz`.
+- **Fuzz**: `maxon-dev fuzz`.
 
 Add a test when a bug would otherwise come back, or nothing in the corpus covers a feature, and make
 sure `.\tools\gate.ps1 check` (`./tools/gate.sh check`) passes before you open a pull request.

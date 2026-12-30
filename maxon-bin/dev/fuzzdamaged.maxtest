@@ -1,0 +1,60 @@
+// TrialInTest is a trial of a damaged build, whose program is written, in the process of a test, until ended.
+type TrialInTest
+	var process as driver.TestProcess
+	var options as driver.Options
+	var trial as DamagedBuildTrial
+
+	static function make(name String) returns TrialInTest
+		let process = driver.TestProcess.start()
+		let options = process.options(driver.checkoutHome(), cache: driver.TestCache.cold)
+		let trial = DamagedBuildTrial.at(driver.freshTemporaryDirectory(name), target: options.target)
+		trial.writeProgram(currentProgram())
+		return TrialInTest{process: process, options: options, trial: trial}
+	end 'make'
+
+	function ended(destructs self)
+		_ = Directory.removeTree(trial.dir.clone())
+		process.ended()
+	end 'ended'
+end 'TrialInTest'
+
+// loweredByTrial is how many modules a build of the trial lowered, which reports to a metrics file of its own, since builds append to
+// one. A build that reports metrics always compiles, whatever its record says.
+function loweredByTrial(trial DamagedBuildTrial, options driver.Options) returns Count
+	let metrics = trial.dir.join("metrics.tsv")
+	var measured = trial.options(options)
+	measured.metrics = metrics.path.clone()
+	if trial.build(measured) != 0 then panic("the trial's build failed")
+	let lowered = driver.loweredIn(metrics)
+	try File.delete(metrics.clone()) otherwise panic("the metrics file cannot be removed")
+	return lowered
+end 'loweredByTrial'
+
+test 'the second build of a cache trial takes every module from the cache where nothing is damaged'
+	var held = TrialInTest.make("driver-damaged-cache")
+	let trial = held.trial.clone()
+	let first = loweredByTrial(trial, options: held.options)
+	let whole = loweredByTrial(trial, options: held.options)
+	held.ended()
+	if first == 0 then panic("the first build lowered nothing")
+	if whole != 0 then panic("the build on an undamaged cache lowered {whole} modules")
+end 'the second build of a cache trial takes every module from the cache where nothing is damaged'
+
+test 'the second build of a record trial finds its output up to date where nothing is damaged, and the older program is another'
+	var held = TrialInTest.make("driver-damaged-record")
+	let trial = held.trial.clone()
+	let delivered = trial.options(held.options)
+	if trial.build(delivered) != 0 then panic("the trial's build failed")
+	let current = trial.outputBytes()
+	let record = try keptFileIn(trial.records, wanted: driver.buildRecordExtension, kind: DamagedKind.buildRecord) otherwise panic("the trial's build kept no record")
+	let found = driver.decision(record.path, key: driver.buildKeyOf(delivered, compiler: delivered.compiler, program: trial.main.path), compiler: delivered.compiler, cacheDir: delivered.cacheDir, options: delivered, output: trial.output.path)
+	trial.writeProgram(olderProgram())
+	if trial.build(delivered) != 0 then panic("the build of the older program failed")
+	let older = trial.outputBytes()
+	held.ended()
+	if older.equals(current) then panic("the older program and the current one compile to the same bytes")
+	match found 'found'
+		fresh then break
+		stale then panic("the record of an unchanged program is stale")
+	end 'found'
+end 'the second build of a record trial finds its output up to date where nothing is damaged, and the older program is another'

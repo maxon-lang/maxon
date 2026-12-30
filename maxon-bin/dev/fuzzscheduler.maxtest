@@ -1,0 +1,477 @@
+// The scheduler lane of fuzz over a stage of its own (laneStage), as a process of the compiler under test.
+
+// redHarness ends every run otherwise than its directives say, in few steps, and greenHarness as they say.
+let redHarness = "// Every run of this harness fails.\n// model-harness: processors 1, steps 100000\nfunction main() returns ExitCode\n\treturn 3\nend 'main'\n"
+
+let greenHarness = "// Every run of this harness passes.\n// model-harness: processors 1, steps 100000\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// endlessHarness ends in the calibration run, which has one processor, and in no searched run, which has two and is over only after more
+// steps than a test waits for.
+let endlessHarness = "// No searched run of this harness ends.\n// model-harness: processors 2, steps 100000000000, share 10\nfunction main() returns ExitCode\n\twhile Scheduler.processorCount() != 1 'spins'\n\t\tScheduler.yield()\n\tend 'spins'\n\treturn 0\nend 'main'\n"
+
+let noticeStart = "fuzz: seed "
+
+let laneRunMs = 600000 as WaitDeadlineMs
+
+// stagedHarnesses is the directory name of the test's own made a checkout whose harnesses are `red` and other, of source.
+function stagedHarnesses(name String, other String, source String) returns String
+	let scratch = try TestScratch.insideProject() otherwise panic("fuzz scheduler: the test runs under no maxon test")
+	let stage = laneStage(FilePath.joinedSpelling(scratch.path, name: name), trees: [project.runtimeDirName.clone(), project.libraryDirName.clone()])
+	// The directory of the compiler's source is what makes the stage a checkout, whose tests the lane runs.
+	if not driver.makeStagedDirectory(FilePath.joinedSpelling(stage, name: project.compilerDirName)) then panic("fuzz scheduler: {stage} cannot be made a checkout")
+	for (harness, text) in [("red", redHarness), (other.clone(), source.clone())] 'harnesses'
+		let file = FilePath.joinedSpelling(stage, name: "{project.testsDirName}/{project.runtimeDirName}/{harness}{driver.sourceExtension}")
+		if not driver.writeStagedFile(file, text: text) then panic("fuzz scheduler: {file} cannot be written")
+	end 'harnesses'
+	return stage
+end 'stagedHarnesses'
+
+// laneProcess is compiler, a copy of the stage's, started there as a worker of the lane is (CompilerWorkers), so that its exit ends what it
+// started.
+function laneProcess(compiler String, stage String, arguments StringArray) returns StreamingSubprocess
+	return try StreamingSubprocess.spawnTraceable(Executable.path(FilePath.init(compiler)), arguments: arguments, workingDirectory: WorkingDirectory.at(FilePath.init(stage)), environment: Environment.inherit, traced: false, endsTreeAtExit: true) otherwise (refusal) 'unstarted'
+		panic("fuzz scheduler: {compiler} does not start: {refusal.displayReason()}")
+	end 'unstarted'
+end 'laneProcess'
+
+// releaseEnded gives back child, which has ended, and fails where a process that it started ran on. One that endWhole ended has none.
+function releaseEnded(mutates child StreamingSubprocess)
+	var left = ast.StringList.create(0)
+	_ = driver.pushTreeEnd(left, treeEnd: try child.exitTreeEnd() otherwise panic("fuzz scheduler: a process of the lane was released before its end was read"))
+	child.release()
+	if not left.isEmpty() then panic("fuzz scheduler: a process of the lane left running: {left.joined(separator: ", ")}")
+end 'releaseEnded'
+
+// endWhole ends child and every process that it started.
+function endWhole(child StreamingSubprocess)
+	match child.endTree() 'end'
+		ended then return
+		left(found) then panic("fuzz scheduler: a process of the lane runs on after its end: {found.displayReason()}")
+	end 'end'
+end 'endWhole'
+
+// StagedLane is the lane over the first seeds of a stage whose harnesses are `red` and one more, running.
+type StagedLane
+	var stage as String
+	var child as StreamingSubprocess
+	var stdout as ChildOutputReader
+	var stderr as ChildOutputReader
+
+	static function started(seeds Count, other String, source String) returns StagedLane
+		let stage = stagedHarnesses("lane-{seeds}", other: other, source: source)
+		let compiler = stagedFuzzer(stage)
+		let arguments = [fuzzCommandName.clone(), fuzzSchedulerFlag.clone(), "{fuzzSeedFlag}1", "{fuzzCountFlag}{seeds}"]
+		var child = laneProcess(compiler, stage: stage, arguments: arguments)
+		let stdout = try child.takeStdout() otherwise panic("fuzz scheduler: the lane's output cannot be taken")
+		let stderr = try child.takeStderr() otherwise panic("fuzz scheduler: the lane's errors cannot be taken")
+		return StagedLane{stage: stage, child: child, stdout: stdout, stderr: stderr}
+	end 'started'
+end 'StagedLane'
+
+// endOf is how the lane that is child ended, whose stage it removes.
+function endOf(mutates child StreamingSubprocess, stage String) returns TerminationStatus
+	let status = try child.wait(WaitDeadline.within(laneRunMs)) otherwise panic("fuzz scheduler: the lane does not end")
+	releaseEnded(child)
+	project.removeTestTree(FilePath.init(stage))
+	return status
+end 'endOf'
+
+// seedsOf are the seeds of the lines of text that begin with start and a seed.
+function seedsOf(text String, start String) returns project.CountList
+	var seeds = project.CountList.create(0)
+	for line in text.split("\n") 'lines'
+		if not line.startsWith(start) then continue 'lines'
+		let rest = try line.cutPrefix(start) otherwise panic("driver: the directive line begins with its prefix")
+		let digits = (try rest.replace(":", with: " ").split(" ").get(0) otherwise panic("fuzz scheduler: a split of a text has a first part")).clone()
+		seeds.push(try Count.fromDigits(digits) otherwise panic("fuzz scheduler: `{line}` names no seed"))
+	end 'lines'
+	return seeds
+end 'seedsOf'
+
+let lanesSeeds = 40 as Count
+
+test 'each failing seed has one notice on standard error, and its report on standard output in the order of the seeds'
+	var lane = StagedLane.started(lanesSeeds, other: "green", source: greenHarness)
+	// Both streams are read at once: a lane whose notices nobody reads waits with its runs.
+	let errors = async driver.readWhole(lane.stderr)
+	let stdout = driver.readWhole(lane.stdout)
+	let stderr = await errors
+	let status = endOf(lane.child, stage: lane.stage)
+	Expect.isTrue(status.exitedWith(driver.diagnosticsExitCode as ExitInt), message: "{stdout}{stderr}")
+	let reported = seedsOf(stdout, start: "seed ")
+	var noticed = seedsOf(stderr, start: noticeStart)
+	noticed.sort()
+	Expect.isTrue(reported.count() > 0 and reported.count() < lanesSeeds, message: "{reported.count()} of {lanesSeeds} seeds failed")
+	Expect.equal(stderr.split("\n").count(), expected: table.successor(noticed.count()), message: "a line of standard error is no notice:\n{stderr}")
+	Expect.equal(noticed.count(), expected: reported.count(), message: stderr)
+	for (i, seed) in reported.enumerated() 'reports'
+		Expect.equal(table.itemAt(noticed, at: i as Count), expected: seed, message: "the reports, which are in the order of the seeds, and the notices, sorted")
+	end 'reports'
+	for line in stdout.split("\n") 'commands'
+		if not line.startsWith("seed ") then continue 'commands'
+		let halves = line.split("; replay: ")
+		let replay = try halves.get(1) otherwise panic("fuzz scheduler: `{line}` ends with no command")
+		Expect.contains(stderr, needle: " of red has not passed; replay: {replay}\n", message: "the command of a notice")
+	end 'commands'
+	Expect.contains(stdout, needle: "\nred: {reported.count()} runs, {reported.count()} failures, ", message: "the counts of the failing harness")
+end 'each failing seed has one notice on standard error, and its report on standard output in the order of the seeds'
+
+// cutSeeds are the seeds of one batch, some of which draw the endless harness.
+let cutSeeds = 200 as Count
+
+test 'a lane names a failing seed while its batch runs, so one that is ended there has told of it'
+	Expect.isTrue(cutSeeds < seedsPerBatch)
+	var lane = StagedLane.started(cutSeeds, other: "endless", source: endlessHarness)
+	let first = match consumes (try lane.stderr.readLine() otherwise panic("fuzz scheduler: the lane's errors cannot be read")) 'line'
+		line(said) gives said
+		ended gives panic("fuzz scheduler: the lane ended with no notice: {driver.readWhole(lane.stdout)}")
+	end 'line'
+	endWhole(lane.child)
+	let stdout = driver.readWhole(lane.stdout)
+	_ = endOf(lane.child, stage: lane.stage)
+	Expect.isTrue(first.startsWith(noticeStart) and first.contains(" of red has not passed; replay: "), message: first)
+	Expect.equal(stdout, expected: "", message: "the batch had ended")
+end 'a lane names a failing seed while its batch runs, so one that is ended there has told of it'
+
+// plantedAtOnce is how many seeds a planted worker has in hand at once.
+let plantedAtOnce = 3 as Count
+
+typealias RunTexts = Array with String
+
+// PlantedLane stands for the workers of a lane. A worker of it takes the seeds that its record holds no end of plantedAtOnce at a time, and
+// ends as a panic does with all of them in hand where one of them is of ends, or, the first time, of crowded: that one ends no worker that it
+// has to itself.
+type PlantedLane implements LaneWorkers
+	var ends as project.CountList
+	var crowded as project.CountList
+	// starts is whether a worker comes to its first seed before it ends.
+	var starts as bool
+
+	static function of(consumes ends project.CountList, consumes crowded project.CountList, starts bool = true) returns PlantedLane
+		return PlantedLane{ends: ends, crowded: crowded, starts: starts}
+	end 'of'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		if not isMarkedRecord(options.record) then panic("fuzz scheduler: a worker was given a record that its supervisor did not make")
+		if not starts then return LaneEnd.make(TerminationStatus.exited(fuzzFailedExitCode as ExitInt), said: "")
+		let record = LaneRecord.at(options.record)
+		if let alone = try record.alone() 'alone'
+			if not hears then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
+			return self.took(record, seeds: [alone] as project.CountList, atOnce: false)
+		end 'alone'
+		if hears then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
+		var failures = 0 as Count
+		var seed = options.first
+		let last = try options.first + options.count otherwise panic("fuzz scheduler: the seeds pass the largest number")
+		while seed < last 'seeds'
+			var seeds = project.CountList.create(0)
+			while seed < last and seeds.count() < plantedAtOnce 'takes'
+				if let made = try record.ended(seed) 'made'
+					if made.kind != driver.ModelVerdictKind.passed then failures = table.successor(failures)
+				end 'made' else 'unmade'
+					seeds.push(seed)
+				end 'unmade'
+				seed = table.successor(seed)
+			end 'takes'
+			let ran = self.took(record, seeds: seeds, atOnce: true)
+			if not ran.status.isSuccess() then return ran
+		end 'seeds'
+		let code = driver.diagnosticsExitCode if failures > 0 else 0 as ExitCode
+		record.finishes(code)
+		return LaneEnd.make(TerminationStatus.exited(code as ExitInt), said: "")
+	end 'ranLane'
+
+	// took is how a worker goes on from having seeds in hand: ended by one of them, or with each of them ended.
+	function took(record LaneRecord, seeds project.CountList, atOnce bool) returns LaneEnd
+		for seed in seeds 'begun'
+			record.begins(seed, notice: "")
+		end 'begun'
+		for seed in seeds 'ends'
+			if ends.contains(seed) or (atOnce and crowded.contains(seed)) then return LaneEnd.make(TerminationStatus.exited(fuzzFailedExitCode as ExitInt), said: "panic: model: planted for seed {seed}\n")
+		end 'ends'
+		for seed in seeds 'ended'
+			record.ends(seed, run: SeedRun.waiting())
+		end 'ended'
+		return LaneEnd.make(TerminationStatus.exited(0), said: "")
+	end 'took'
+end 'PlantedLane'
+
+// PlantedEnd is what a supervised lane of planted workers came to: its code, and the seeds that did not pass with how each ended.
+type PlantedEnd
+	var code as ExitCode
+	var failed as project.CountList
+	var texts as RunTexts
+	var faults as String
+
+	static function of(workers PlantedLane, seeds Count) returns PlantedEnd
+		var process = driver.TestProcess.start()
+		var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+		options.record = recordDirectory("lane-record")
+		options.count = seeds
+		let code = supervisedLane(options, workers: workers)
+		let record = LaneRecord.at(options.record)
+		var failed = project.CountList.create(0)
+		var texts = RunTexts.create(0)
+		let last = try options.first + seeds otherwise panic("fuzz scheduler: the seeds pass the largest number")
+		for seed in options.first upto last 'seeds'
+			let run = try record.ended(seed) otherwise 'lost'
+				if code != fuzzFailedExitCode then panic("fuzz scheduler: seed {seed} was not run")
+				continue 'seeds'
+			end 'lost'
+			if run.clone().kind == driver.ModelVerdictKind.passed then continue 'seeds'
+			failed.push(seed)
+			texts.push(run.ended.clone())
+		end 'seeds'
+		let faults = walkFaults(options.record)
+		removeKept(options.record)
+		process.ended()
+		return PlantedEnd{code: code, failed: failed, texts: texts, faults: faults}
+	end 'of'
+end 'PlantedEnd'
+
+let plantedLaneSeeds = 12 as Count
+
+test 'a seed whose run ends the process of the lane is told from those beside it, fails, and the other seeds go on'
+	// Seeds 5 and 6 are in hand at once.
+	let came = PlantedEnd.of(PlantedLane.of([5, 6, 11] as project.CountList, crowded: project.CountList.create(0)), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: driver.diagnosticsExitCode)
+	Expect.equal(seedsText(came.failed), expected: "seeds 5, 6 and 11")
+	for (i, seed) in came.failed.enumerated() 'failed'
+		Expect.contains(came.texts.get(i), needle: "exited with 2: panic: model: planted for seed {seed}", message: "how the run of the seed ended")
+	end 'failed'
+end 'a seed whose run ends the process of the lane is told from those beside it, fails, and the other seeds go on'
+
+test 'an end of the lane that no seed gives alone fails the lane and no seed'
+	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: [4] as project.CountList), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: driver.diagnosticsExitCode)
+	Expect.equal(came.failed.count(), expected: 0)
+	Expect.contains(came.faults, needle: "in hand, and none of them ends one alone: the fault is of runs that go on at once, or of the host")
+end 'an end of the lane that no seed gives alone fails the lane and no seed'
+
+test 'a lane whose process ends with no seed in hand ends there'
+	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: project.CountList.create(0), starts: false), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: fuzzFailedExitCode)
+	Expect.contains(came.faults, needle: "with no seed in hand, so there is none to pass over")
+end 'a lane whose process ends with no seed in hand ends there'
+
+test 'what a record holds of a seed is its run, and a file that was cut holds none'
+	var process = driver.TestProcess.start()
+	let record = LaneRecord.at(recordDirectory("lane-cut"))
+	if not markRecord(record.directory) then panic("fuzz scheduler: no directory for the record")
+	record.begins(7, notice: "seed 7\n")
+	record.begins(8, notice: "seed 8\n")
+	record.begins(9, notice: "seed 9\n")
+	record.ends(8, run: SeedRun.ofLostProcess("two\nlines"))
+	record.ends(9, run: SeedRun.waiting())
+	let whole = try File.readBinary(FilePath.init(record.file("{dev.fuzzwalk.endedPrefix}8"))) otherwise panic("fuzz scheduler: the end of seed 8 cannot be read")
+	Expect.equal((try record.ended(8) otherwise panic("LaneRecord.ended found nothing")).ended, expected: "two\nlines")
+	Expect.equal(seedsText(record.inHand()), expected: "seed 7")
+	for length in 0 upto whole.count() 'cuts'
+		try File.writeBinary(FilePath.init(record.file("{dev.fuzzwalk.endedPrefix}8")), content: whole.slice(0, endIndex: length)) otherwise panic("fuzz scheduler: the end of seed 8 cannot be cut")
+		if let run = try record.ended(8) 'read'
+			Expect.isTrue(false, message: "a record cut to {length} bytes is read as a run that ended {run.ended}")
+		end 'read'
+	end 'cuts'
+	Expect.equal(seedsText(record.inHand()), expected: "seeds 7 and 8")
+	Expect.equal(record.noticeOf(7, prefix: dev.fuzzwalk.begunPrefix), expected: "seed 7\n")
+	removeKept(record.directory)
+	process.ended()
+end 'what a record holds of a seed is its run, and a file that was cut holds none'
+
+let buildPollMs = 2 as Milliseconds
+
+let plantedPanic = "panic: model: planted for a build"
+
+// polledStatus is how the worker that was polled ended. It throws while the worker runs.
+function polledStatus(poll ExitPoll) returns TerminationStatus throws driver.Miss
+	return match poll 'exit'
+		ended(how) gives how.clone()
+		running throws driver.Miss.notFound
+		reapedElsewhere gives panic("fuzz scheduler: the end of a worker is lost")
+	end 'exit'
+end 'polledStatus'
+
+// EndedBuilds are workers of a staged lane, each a process of the compiler. One that builds the harness `green` is ended there, as a panic
+// of its calibration run ends it, or, where aloneToo is not set, only one that has the lane to run.
+type EndedBuilds implements LaneWorkers
+	var stage as String
+	var compiler as String
+	var aloneToo as bool
+	// told is the file of what the workers wrote on standard output, a line `worker` after each.
+	var told as String
+
+	static function of(stage String, aloneToo bool) returns EndedBuilds
+		return EndedBuilds{stage: stage.clone(), compiler: stagedFuzzer(stage), aloneToo: aloneToo, told: FilePath.joinedSpelling(stage, name: "told")}
+	end 'of'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		let record = LaneRecord.at(options.record)
+		var child = laneProcess(compiler, stage: stage, arguments: workerArguments(options, first: options.first, count: options.count))
+		let output = async driver.readWhole(try child.takeStdout() otherwise panic("fuzz scheduler: a worker's output cannot be taken"))
+		let errors = async driver.readWhole(try child.takeStderr() otherwise panic("fuzz scheduler: a worker's errors cannot be taken"))
+		var ends = aloneToo or not hears
+		var planted = ""
+		var status as TerminationStatus
+		while true 'runs'
+			if ends and buildsGreen(record) 'planted'
+				endWhole(child)
+				ends = false
+				planted = plantedPanic.clone()
+			end 'planted'
+			if let how = try polledStatus(child.pollExit()) 'over'
+				status = how
+				break 'runs'
+			end 'over'
+			sleep(buildPollMs)
+		end 'runs'
+		let said = await errors
+		let wrote = await output
+		releaseEnded(child)
+		let before = try project.readTextFile(told) otherwise ""
+		if not driver.writeStagedFile(told, text: "{before}{wrote}worker\n") then panic("fuzz scheduler: {told} cannot be written")
+		return LaneEnd.make(status, said: "{said}{planted}\n")
+	end 'ranLane'
+end 'EndedBuilds'
+
+// buildsGreen is whether a worker is building the harness `green`. The mark may go between the two reads of it.
+function buildsGreen(record LaneRecord) returns bool
+	let building = try record.building() otherwise return false
+	return try project.readTextFile(record.file("{buildingPrefix}{building}")).contains(" green is not searched") otherwise false
+end 'buildsGreen'
+
+let buildLaneSeeds = 20 as Count
+
+test 'a harness whose build ends the process of the lane fails by its name, no seed of it runs, and the other harnesses are searched'
+	for aloneToo in [true, false] 'plants'
+		let stage = stagedHarnesses("lane-build-{aloneToo}", other: "green", source: greenHarness)
+		let workers = EndedBuilds.of(stage, aloneToo: aloneToo)
+		var process = driver.TestProcess.start()
+		var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+		options.lane = FuzzLane.scheduler
+		options.record = recordDirectory("lane-build")
+		options.count = buildLaneSeeds
+		let code = supervisedLane(options, workers: workers)
+		let faults = walkFaults(options.record)
+		removeKept(options.record)
+		process.ended()
+		Expect.contains(faults, needle: "fuzz: green is not searched: the lane's process ended as it was built; replay: maxon-dev --hash-seed=")
+		// What the lane's end says of a harness as a whole, which no seed names, is recorded as it is printed.
+		Expect.contains(faults, needle: "\ngreen{unjudgedMark}the harness was not searched: ")
+		let told = try project.readTextFile(workers.told) otherwise panic("fuzzscheduler: {workers.told} cannot be read")
+		project.removeTestTree(FilePath.init(stage))
+		Expect.equal(code, expected: driver.diagnosticsExitCode, message: told)
+		// The lane, the build alone, and the lane over the other seeds.
+		Expect.equal(told.split("worker\n").count(), expected: 4, message: told)
+		Expect.contains(told, needle: "\ngreen{unjudgedMark}the harness was not searched: ", message: told)
+		let why = plantedPanic if aloneToo else "its build alone ended none"
+		Expect.contains(told, needle: why, message: told)
+		Expect.contains(told, needle: "\nreplay: maxon-dev --hash-seed=", message: told)
+		Expect.equal(told.split("\ngreen: ").count(), expected: 2, message: told)
+		let failed = seedsOf(told, start: "seed ").count()
+		Expect.isTrue(failed > 0 and failed < buildLaneSeeds, message: told)
+		Expect.contains(told, needle: "\nred: {failed} runs, {failed} failures, ", message: told)
+	end 'plants'
+end 'a harness whose build ends the process of the lane fails by its name, no seed of it runs, and the other harnesses are searched'
+
+test 'a stage is removed once the system lets go of the image of the compiler that ran there'
+	let scratch = try TestScratch.insideProject() otherwise panic("fuzz scheduler: the test runs under no maxon test")
+	let stage = FilePath.joinedSpelling(scratch.path, name: "stage-held")
+	let compiler = stagedCompiler(stage, name: commandline.developmentName)
+	// A pass over the stage meets one of these after the directory of the compiler, on either side of it that a listing begins.
+	let around = [FilePath.joinedSpelling(stage, name: "a"), FilePath.joinedSpelling(stage, name: "z")]
+	for file in around 'around'
+		if not driver.writeStagedFile(file, text: "") then panic("fuzz scheduler: {file} cannot be written")
+	end 'around'
+	var holder = laneProcess(compiler, stage: stage, arguments: [commandline.mcpCommandName.clone()])
+	let removal = async project.removeTestTree(FilePath.init(stage), waitForBusy: WaitDeadline.within(laneRunMs))
+	while around.containsWhere(function(file String) gives File.exists(FilePath.init(file))) 'unmet'
+		sleep(buildPollMs)
+	end 'unmet'
+	endWhole(holder)
+	_ = try holder.wait(WaitDeadline.within(laneRunMs)) otherwise panic("fuzz scheduler: the holder of the image does not end")
+	holder.release()
+	await removal
+	Expect.isTrue(not Directory.exists(FilePath.init(stage)))
+end 'a stage is removed once the system lets go of the image of the compiler that ran there'
+
+// OwnWorkerLane stands for a worker of the lane by being one, in the supervisor's own process.
+type OwnWorkerLane implements LaneWorkers
+	static function of() returns OwnWorkerLane
+		return OwnWorkerLane{}
+	end 'of'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		return LaneEnd.make(TerminationStatus.exited(schedulerLane(options) as ExitInt), said: "")
+	end 'ranLane'
+end 'OwnWorkerLane'
+
+test 'a lane whose worker cannot take the harnesses says why in its walk'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.lane = FuzzLane.scheduler
+	options.record = recordDirectory("lane-refused")
+	options.harness = HarnessChoice.only("nothing-of-this-name")
+	options.count = 2
+	let code = supervisedLane(options, workers: OwnWorkerLane.of())
+	let faults = walkFaults(options.record)
+	removeKept(options.record)
+	process.ended()
+	Expect.equal(code, expected: fuzzFailedExitCode)
+	Expect.contains(faults, needle: "fuzz: no harness is named `nothing-of-this-name`")
+end 'a lane whose worker cannot take the harnesses says why in its walk'
+
+// NotingLane stands for a worker of the lane that ends two seeds of the three it has begun, and then the lane, noting what the
+// walk of the run shows before it gives the lane's end.
+type NotingLane implements LaneWorkers
+	var said as String
+
+	static function at(said String) returns NotingLane
+		return NotingLane{said: said.clone()}
+	end 'at'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		let record = LaneRecord.at(options.record)
+		for seed in 1 upto 4 'seeds'
+			record.begins(seed, notice: "")
+			if seed < 3 then record.ends(seed, run: SeedRun.ofLostProcess("planted"))
+		end 'seeds'
+		keepFile(FilePath.joinedSpelling(said, name: "walk"), text: walkSays(options.record, last: 8))
+		record.finishes(0)
+		return LaneEnd.make(TerminationStatus.exited(0), said: "")
+	end 'ranLane'
+end 'NotingLane'
+
+test 'the walk of the scheduler lane shows the seeds that its record says have ended, and those begun in hand'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.lane = FuzzLane.scheduler
+	options.record = recordDirectory("lane-walk")
+	options.count = 8
+	let said = recordDirectory("lane-walk-said")
+	_ = supervisedLane(options, workers: NotingLane.at(said))
+	let noted = keptText(said, name: "walk")
+	removeKept(options.record)
+	removeKept(said)
+	process.ended()
+	if noted != "judged 1-2; again ; in hand 3" then panic("fuzz scheduler: the walk showed {noted}")
+end 'the walk of the scheduler lane shows the seeds that its record says have ended, and those begun in hand'
+
+test 'a harness shared by two images measures each limit on its own image'
+	let line = "// model-harness: processors 1 2, steps 100"
+	let target = "// model-target: x64-windows"
+	let dual = driver.directivesOf(["p.maxon"], texts: ["{target}, steps 250\n{line}\n"], isProject: false)
+	if not dual.refusals.isEmpty() then panic("modelcorpus: the two baselines were refused")
+	Expect.equal(dual.harnessFor(false).stepLimit(), expected: 100 * driver.livelockMultiple)
+	let windows = dual.harnessFor(true)
+	Expect.equal(windows.stepLimit(), expected: 250 * driver.livelockMultiple)
+	let tally = tallyOfSeeds(0, past: driver.baselineSeeds, steps: 501)
+	if try tally.outgrown("model/a", directive: windows, seeds: driver.baselineSeeds, program: "maxon-dev", image: driver.CorpusImage.windows) 'fits'
+		panic("modelcorpus: the Windows measurement of 501 steps fits the target line")
+	end 'fits' else (advice) 'outgrown'
+		if not advice.message().contains("write `steps 501` on the `{target}` line") then panic("modelcorpus: the Windows measurement does not name the target line")
+	end 'outgrown'
+	Expect.equal(driver.twoLines(line, second: target).harnessFor(true).stepLimit(), expected: model.stepBound)
+	let single = driver.directivesOf(["p.maxon"], texts: ["{line}\n{target}\n// unsupported-targets: x64-linux\n"], isProject: false)
+	Expect.equal(single.harnessFor(true).stepLimit(), expected: 100 * driver.livelockMultiple)
+	Expect.equal(driver.expectationOfLine(line).harnessFor(true).stepLimit(), expected: 100 * driver.livelockMultiple)
+end 'a harness shared by two images measures each limit on its own image'

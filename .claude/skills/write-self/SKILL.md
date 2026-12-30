@@ -1,6 +1,6 @@
 ---
 name: write-self
-description: How to write and extend the compiler in maxon-bin/ (diag, table, ast, syntax, project, resolve, check, ir, backend, interp, fuzz, driver) and runtime/ in the Maxon subset maxon compiles. Use when adding to or changing any part of maxon-bin/ or runtime/, or when fixing maxon-bin/ code that the compiler refuses.
+description: How to write and extend the compiler in maxon-bin/ (diag, table, ast, syntax, project, resolve, check, ir, backend, interp, fuzz, driver, dev) and runtime/ in the Maxon subset maxon compiles. Use when adding to or changing any part of maxon-bin/ or runtime/, or when fixing maxon-bin/ code that the compiler refuses.
 ---
 
 # Writing `maxon-bin/`
@@ -95,7 +95,7 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
 - `.\tools\gate.ps1 build` builds `maxon-bin\.maxon\maxon.exe` from the seed; `.\maxon-bin\.maxon\maxon.exe check maxon-bin`, `.\maxon-bin\.maxon\maxon.exe selftest` and
   `.\maxon-bin\.maxon\maxon.exe fmt --check maxon-bin runtime` are the quick checks, and `.\maxon-bin\.maxon\maxon.exe fmt maxon-bin` fixes the layout.
 - A test of a part is a `test 'name'` declaration in a `.maxtest` file of its module's directory, run by
-  `.\maxon-bin\.maxon\maxon.exe test maxon-bin/<module>` (all of them by `selftest`); add one only when a bug would come back or nothing
+  `.\maxon-bin\.maxon\maxon.exe test maxon-bin/<module>` (all of them by `selftest` of `maxon` and of `maxon-dev`); add one only when a bug would come back or nothing
   in the corpus covers the feature. A behaviour is a `tests/run/` program, a diagnostic a
   `tests/errors/` program.
 - Before a commit, run the focused tests: the cases your change wrote or touched. A change lands through `gate land` (the `land`

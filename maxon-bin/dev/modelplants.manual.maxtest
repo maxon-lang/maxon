@@ -1,0 +1,919 @@
+// runs: isolated
+// Each row of each plants file, planted in a copy of the tree, has its harness turn red on the machine model by the seeds it
+// gives (modelplants.maxtest reads the files, holds each row to apply and has one test here for each). Manual: a row builds its
+// harness, and up to largestPlantSeeds runs of it, and a row of the compiler's source builds a compiler first. The nightly runs every
+// row (tools/ci/manualtests.tsv), and a landing those that its change touches (tools/gate/check). `--filter=<harness>` runs one
+// harness's rows. The deadline of a process has to cover its row, so give a long `--timeout`:
+//
+//     maxon-dev test maxon-bin/dev --filter=modelplants.manual --manual --timeout=3600000 --json
+//
+// Every row that is found says the seed that found it beside the seeds it may take, how many reds of other texts came before it
+// and the time, on the error stream, which the report of a passed test shows with `--json` alone, as the nightly asks for it.
+
+// plantPins are the hash pins of every run of a planted harness, so that its seeds are the same runs in every batch and on
+// every host, and the replay command of a red seed is the run.
+function plantPins() returns driver.HashPins
+	return driver.HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+end 'plantPins'
+
+// firstBatchSeeds is the seeds of the first run of the lane for a row. Each run after takes as many as all before it.
+let firstBatchSeeds = 32 as Count
+
+// plantedRunMs is the deadline of one run of the compiler or the lane.
+let plantedRunMs = 1800000 as Count
+
+// stageRun is how the compiler at executable ended, run in the stage with arguments under plantPins.
+function stageRun(executable String, stage String, arguments StringArray) returns driver.ProgramOutput
+	let ran = driver.runExecutable(executable, runner: driver.TargetRunner.native, directory: stage, environment: StringArray.create(0), arguments: arguments, input: driver.StandardInput.text(""), deadlineMs: plantedRunMs, pins: plantPins(), serial: 0, runEnd: driver.HeldRunEnd.unheld)
+	return driver.outputOfRan(ran, what: executable)
+end 'stageRun'
+
+// plantStage copies what a compiler needs of the checkout to build and run the harness into a directory of its own inside the
+// project of this test, where the compiler that stands in it finds its runtime, library and tests.
+function plantStage(harness String, row Count) returns String
+	let scratch = try TestScratch.insideProject() otherwise panic("modelplants: the test runs under no maxon test")
+	let stage = laneStage(FilePath.joinedSpelling(scratch.path, name: "plant-{row}"), trees: plantTrees())
+	let program = "{project.testsDirName}/{project.runtimeDirName}/{harness}{driver.sourceExtension}"
+	let staged = FilePath.joinedSpelling(stage, name: program)
+	if not driver.writeStagedFile(staged, text: withoutShare(driver.readText(FilePath.joinedSpelling(checkoutRootOfTests(), name: program)))) then panic("modelplants: {staged} cannot be written")
+	return stage
+end 'plantStage'
+
+// withoutShare is the text of a harness without the share clause of its model-harness line: the lane refuses a set whose
+// shares do not fill it (harnessSetFault), and a staged harness is a set of one.
+function withoutShare(program String) returns String
+	var lines = ast.StringList.create(0)
+	for line in program.split("\n") 'lines'
+		if not line.startsWith(driver.modelHarnessPrefix) 'other'
+			lines.push(line.clone())
+			continue 'lines'
+		end 'other'
+		var clauses = ast.StringList.create(0)
+		for clause in line.split(driver.commaText) 'clauses'
+			let words = driver.clauseWords(clause)
+			if words.isEmpty() or words.get(0) != driver.harnessShareWord then clauses.push(clause.clone())
+		end 'clauses'
+		lines.push(clauses.joined(separator: driver.commaText))
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'withoutShare'
+
+// stageCompiler is a compiler in the stage for the fault of row, which compiles the runtime and library that it finds in the
+// stage: a copy of the compiler under test, or, where the row changes the compiler's source, the maxon-dev that such a copy
+// builds from the stage's, the program that has the lanes. The copy builds it, not the compiler under test, since a compiler
+// takes the library tiers' names only in the maxon-bin/ of the checkout that it stands in.
+function stageCompiler(stage String, row PlantRow) returns String
+	if not row.file.startsWith("{project.compilerDirName}/") then return stagedFuzzer(stage)
+	let compiler = laneExecutable(stage, name: commandline.developmentName)
+	let builder = stagedCompiler(stage, name: "builder")
+	let built = stageRun(builder, stage: stage, arguments: [commandline.buildCommandName.clone(), "{commandline.programFlag}{project.developmentProgramName}", FilePath.joinedSpelling(stage, name: project.compilerDirName), "{commandline.outputFlag}{compiler}"])
+	if not built.status.isSuccess() then panic("modelplants: the compiler with the fault of `{row.name}` does not build:\n{built.stdout}{built.stderr}")
+	return compiler
+end 'stageCompiler'
+
+// searchedRed runs the lane of the stage's one harness from seed 1 until a batch holds a seed that is red with the row's text
+// or meets a gap of the model, or all its seeds are run. A step bound needs a batch of one because only the summary counts steps.
+function searchedRed(compiler String, stage String, image driver.CorpusImage, seeds Count, mutates met LaneReds) returns BatchRed
+	var done = 0 as Count
+	while done < seeds 'batches'
+		var size = done if done > firstBatchSeeds else firstBatchSeeds
+		let left = seeds - done
+		if size > left then size = left
+		if met.limit.isLimited() then size = 1
+		let first = done + 1
+		let out = stageRun(compiler, stage: stage, arguments: [fuzzCommandName.clone(), fuzzSchedulerFlag.clone(), "{commandline.modelFlagPrefix}{image.modelTarget()}", "{fuzzSeedFlag}{first}", "{fuzzCountFlag}{size}"])
+		if not out.status.isSuccess() 'red'
+			if not out.status.exitedWith(driver.diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
+			match consumes met.take(out.stdout) 'batch'
+				found(line) then return BatchRed.found(line)
+				exceeded(reason) then return BatchRed.exceeded(reason)
+				gapped(line) then return BatchRed.gapped(line)
+				unfound then break
+				unnamed then panic("modelplants: the lane failed and names no seed:\n{out.stdout}{out.stderr}")
+			end 'batch'
+		end 'red'
+		done = try done + size otherwise panic("modelplants: a seed past a word")
+	end 'batches'
+	return BatchRed.unfound
+end 'searchedRed'
+
+// besideBound is line, which found a row's fault, with the seeds that the row may take said after the seed it names. A harness
+// that fails for want of a check names none.
+function besideBound(line String, seeds Count) returns String
+	let parts = line.split(": ")
+	let finder = try parts.get(0) otherwise panic("modelplants: a split of a text has a first part")
+	let bound = "of the {seeds} that it may take" if finder.contains("seed ") else "which names no seed of the {seeds} that it may take"
+	return "{finder} {bound}: {afterFirstPart(line)}"
+end 'besideBound'
+
+// unfoundFault throws why the row, planted in stage, did not turn its harness red as it says. It prints the seed that found
+// it beside the seeds it may take, how many reds of other texts came before it, and the time.
+function unfoundFault(row PlantRow, stage String, plants String, image driver.CorpusImage) throws driver.RunFault
+	let started = Clock.nowMs()
+	var met = LaneReds.make(row.red.clone(), limit: row.steps.clone())
+	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, image: image, seeds: row.seeds, met: met)
+	let elapsed = Clock.elapsedMs(started)
+	let named = "{plants}: row `{row.name}` ({row.file})"
+	match consumes answer 'answer'
+		found(line) then printError("{named}: red after {elapsed} ms, past {met.passedOver} reds of other texts, by {besideBound(line, seeds: row.seeds)}\n")
+		exceeded(reason) then throw driver.RunFault.failed("{named}: {reason}")
+		gapped(line) then throw driver.RunFault.failed("{named}: a run meets a gap of the model, which is no red of the fault's: {line}")
+		unfound then throw driver.RunFault.failed("{named}: the harness stays green for seeds 1 to {row.seeds}, for {elapsed} ms: nothing finds the fault" if met.lines.isEmpty() else "{named}: the harness turns red, and by no seed from 1 to {row.seeds} with `{row.red}`, for {elapsed} ms. The other texts, each at its first seed:\n{met.lines.joined(separator: driver.newlineText)}")
+		unnamed then panic("modelplants: {named}: a search ends with a batch that names no seed")
+	end 'answer'
+end 'unfoundFault'
+
+// plantedRowFault plants the row, at the place number of the plants file at plants of the harness, in a stage of its own, and
+// throws why it did not turn the harness red as it says.
+function plantedRowFault(harness String, row PlantRow, number Count, plants String) throws driver.RunFault
+	let stage = plantStage(harness, row: number)
+	try stagedRowFault(harness, row: row, stage: stage, plants: plants) otherwise (fault) 'fault'
+		project.removeTestTree(FilePath.init(stage))
+		throw fault
+	end 'fault'
+	project.removeTestTree(FilePath.init(stage))
+end 'plantedRowFault'
+
+// stagedRowFault is plantedRowFault in stage.
+function stagedRowFault(harness String, row PlantRow, stage String, plants String) throws driver.RunFault
+	let changed = FilePath.joinedSpelling(stage, name: row.file)
+	let text = driver.readText(changed)
+	try rowFault(row, plants: plants, text: text)
+	try File.writeText(FilePath.init(changed), content: planted(row, text: text)) otherwise panic("modelplants: {changed} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	let expect = driver.readExpectation(driver.runtimeTestFile("{harness}{driver.sourceExtension}"), errs: errs)
+	if errs.count() > 0 then panic("modelplants: {driver.joinErrors(errs)}")
+	let image = driver.CorpusImage.linux if driver.CorpusImage.linux.runs(expect) else driver.CorpusImage.windows
+	if not image.runs(expect) then panic("modelplants: no model image runs {harness}")
+	try unfoundFault(row, stage: stage, plants: plants, image: image)
+end 'stagedRowFault'
+
+// requirePlantTurnsRed plants the row called name of the plants file of the harness, and fails where it does not turn the harness red
+// as it says.
+function requirePlantTurnsRed(harness String, name String)
+	let plants = plantsFile(harness)
+	for (number, row) in plantRows(driver.readText(plants), path: plants, abi: abiTable()).enumerated() 'rows'
+		if row.name != name then continue 'rows'
+		try plantedRowFault(harness, row: row, number: number as Count, plants: plants) otherwise (fault) 'fault'
+			panic("modelplants: {fault.message()}")
+		end 'fault'
+		return
+	end 'rows'
+	panic("modelplants: {plants} has no row `{name}`")
+end 'requirePlantTurnsRed'
+
+test 'plant row exit-before-suspensions-end of model/windows-exit-during-a-profile-tick turns it red'
+	requirePlantTurnsRed("model/windows-exit-during-a-profile-tick", name: "exit-before-suspensions-end")
+end 'plant row exit-before-suspensions-end of model/windows-exit-during-a-profile-tick turns it red'
+
+test 'plant row monitor-leaves-the-tickers-thread-suspended of model/windows-exit-during-a-profile-tick turns it red'
+	requirePlantTurnsRed("model/windows-exit-during-a-profile-tick", name: "monitor-leaves-the-tickers-thread-suspended")
+end 'plant row monitor-leaves-the-tickers-thread-suspended of model/windows-exit-during-a-profile-tick turns it red'
+
+test 'plant row suspension-stops-the-thread-at-once of model/windows-suspension-in-flight turns it red'
+	requirePlantTurnsRed("model/windows-suspension-in-flight", name: "suspension-stops-the-thread-at-once")
+end 'plant row suspension-stops-the-thread-at-once of model/windows-suspension-in-flight turns it red'
+
+test 'plant row first-free-of-a-thread-not-counted of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turns it red'
+	requirePlantTurnsRed("a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once", name: "first-free-of-a-thread-not-counted")
+end 'plant row first-free-of-a-thread-not-counted of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turns it red'
+
+test 'plant row cascade-does-not-go-down-into-a-child of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turns it red'
+	requirePlantTurnsRed("a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop", name: "cascade-does-not-go-down-into-a-child")
+end 'plant row cascade-does-not-go-down-into-a-child of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turns it red'
+
+test 'plant row no-look-at-the-deadline-after-the-publish of a-deadline-on-an-event-wait-is-never-lost turns it red'
+	requirePlantTurnsRed("a-deadline-on-an-event-wait-is-never-lost", name: "no-look-at-the-deadline-after-the-publish")
+end 'plant row no-look-at-the-deadline-after-the-publish of a-deadline-on-an-event-wait-is-never-lost turns it red'
+
+test 'plant row a-green-thread-is-named-on-its-thread-after-it-has-its-stack of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turns it red'
+	requirePlantTurnsRed("a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds", name: "a-green-thread-is-named-on-its-thread-after-it-has-its-stack")
+end 'plant row a-green-thread-is-named-on-its-thread-after-it-has-its-stack of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turns it red'
+
+test 'plant row last-holder-keeps-the-record of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+	requirePlantTurnsRed("a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock", name: "last-holder-keeps-the-record")
+end 'plant row last-holder-keeps-the-record of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+
+test 'plant row write-behind-the-end-not-counted of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+	requirePlantTurnsRed("a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock", name: "write-behind-the-end-not-counted")
+end 'plant row write-behind-the-end-not-counted of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+
+test 'plant row end-judged-by-the-gate-s-places of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turns it red'
+	requirePlantTurnsRed("a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place", name: "end-judged-by-the-gate-s-places")
+end 'plant row end-judged-by-the-gate-s-places of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turns it red'
+
+test 'plant row the-last-timer-off-a-heap-leaves-its-modified-when of a-quiesce-waits-for-no-timer-that-is-gone turns it red'
+	requirePlantTurnsRed("a-quiesce-waits-for-no-timer-that-is-gone", name: "the-last-timer-off-a-heap-leaves-its-modified-when")
+end 'plant row the-last-timer-off-a-heap-leaves-its-modified-when of a-quiesce-waits-for-no-timer-that-is-gone turns it red'
+
+test 'plant row unit-added-before-the-release-looks-for-a-waiter of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turns it red'
+	requirePlantTurnsRed("a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race", name: "unit-added-before-the-release-looks-for-a-waiter")
+end 'plant row unit-added-before-the-release-looks-for-a-waiter of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turns it red'
+
+test 'plant row posted-release-takes-no-hold-for-the-next-message of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turns it red'
+	requirePlantTurnsRed("a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it", name: "posted-release-takes-no-hold-for-the-next-message")
+end 'plant row posted-release-takes-no-hold-for-the-next-message of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turns it red'
+
+test 'plant row parent-written-before-the-child-is-counted of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turns it red'
+	requirePlantTurnsRed("a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it", name: "parent-written-before-the-child-is-counted")
+end 'plant row parent-written-before-the-child-is-counted of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turns it red'
+
+test 'plant row global-queue-not-read-by-the-hold-that-idles of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "global-queue-not-read-by-the-hold-that-idles")
+end 'plant row global-queue-not-read-by-the-hold-that-idles of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+
+test 'plant row injected-list-ends-in-no-wake of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "injected-list-ends-in-no-wake")
+end 'plant row injected-list-ends-in-no-wake of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+
+test 'plant row panic-of-the-model of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "panic-of-the-model")
+end 'plant row panic-of-the-model of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+
+test 'plant row slots-given-up-after-the-push-on-the-idle-list of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turns it red'
+	requirePlantTurnsRed("a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice", name: "slots-given-up-after-the-push-on-the-idle-list")
+end 'plant row slots-given-up-after-the-push-on-the-idle-list of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turns it red'
+
+test 'plant row hold-given-up-under-the-timer-s-lock of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turns it red'
+	requirePlantTurnsRed("a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock", name: "hold-given-up-under-the-timer-s-lock")
+end 'plant row hold-given-up-under-the-timer-s-lock of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turns it red'
+
+test 'plant row event-with-no-waiter-not-kept of green-events turns it red'
+	requirePlantTurnsRed("green-events", name: "event-with-no-waiter-not-kept")
+end 'plant row event-with-no-waiter-not-kept of green-events turns it red'
+
+test 'plant row first-of-a-waited-take-goes-behind-the-rest of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turns it red'
+	requirePlantTurnsRed("green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them", name: "first-of-a-waited-take-goes-behind-the-rest")
+end 'plant row first-of-a-waited-take-goes-behind-the-rest of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turns it red'
+
+test 'plant row timer-fired-before-it-is-due of green-timers turns it red'
+	requirePlantTurnsRed("green-timers", name: "timer-fired-before-it-is-due")
+end 'plant row timer-fired-before-it-is-due of green-timers turns it red'
+
+test 'plant row the-first-answer-of-a-call-is-its-last of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "the-first-answer-of-a-call-is-its-last")
+end 'plant row the-first-answer-of-a-call-is-its-last of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row a-sleep-starts-again-with-its-whole-time of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "a-sleep-starts-again-with-its-whole-time")
+end 'plant row a-sleep-starts-again-with-its-whole-time of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row a-short-write-is-taken-for-the-whole of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "a-short-write-is-taken-for-the-whole")
+end 'plant row a-short-write-is-taken-for-the-whole of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row the-rest-of-a-short-write-starts-at-its-beginning of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "the-rest-of-a-short-write-starts-at-its-beginning")
+end 'plant row the-rest-of-a-short-write-starts-at-its-beginning of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row a-sleep-on-a-note-starts-again-with-its-whole-time of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "a-sleep-on-a-note-starts-again-with-its-whole-time")
+end 'plant row a-sleep-on-a-note-starts-again-with-its-whole-time of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row a-short-draw-of-entropy-is-taken-for-the-whole of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "a-short-draw-of-entropy-is-taken-for-the-whole")
+end 'plant row a-short-draw-of-entropy-is-taken-for-the-whole of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row the-model-drops-the-input-that-a-short-read-leaves of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/a-call-that-the-system-breaks-off-is-made-again", name: "the-model-drops-the-input-that-a-short-read-leaves")
+end 'plant row the-model-drops-the-input-that-a-short-read-leaves of model/a-call-that-the-system-breaks-off-is-made-again turns it red'
+
+test 'plant row a-call-decided-by-a-load-and-a-store of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turns it red'
+	requirePlantTurnsRed("model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once", name: "a-call-decided-by-a-load-and-a-store")
+end 'plant row a-call-decided-by-a-load-and-a-store of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turns it red'
+
+test 'plant row a-peer-s-end-that-wakes-no-reader of model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end turns it red'
+	requirePlantTurnsRed("model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end", name: "a-peer-s-end-that-wakes-no-reader")
+end 'plant row a-peer-s-end-that-wakes-no-reader of model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end turns it red'
+
+test 'plant row a-reset-that-wakes-no-reader of model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end turns it red'
+	requirePlantTurnsRed("model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end", name: "a-reset-that-wakes-no-reader")
+end 'plant row a-reset-that-wakes-no-reader of model/a-connection-that-one-end-closes-gives-the-other-what-was-sent-and-then-its-end turns it red'
+
+test 'plant row the-timer-of-a-wait-that-ended-stays-armed of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+	requirePlantTurnsRed("model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection", name: "the-timer-of-a-wait-that-ended-stays-armed")
+end 'plant row the-timer-of-a-wait-that-ended-stays-armed of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+
+test 'plant row an-end-of-a-connect-that-wakes-no-dial of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+	requirePlantTurnsRed("model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection", name: "an-end-of-a-connect-that-wakes-no-dial")
+end 'plant row an-end-of-a-connect-that-wakes-no-dial of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+
+test 'plant row a-socket-closed-before-its-entry-is-let-go-of of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+	requirePlantTurnsRed("model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection", name: "a-socket-closed-before-its-entry-is-let-go-of")
+end 'plant row a-socket-closed-before-its-entry-is-let-go-of of model/a-dial-and-an-accept-that-their-deadlines-end-lose-no-connection turns it red'
+
+test 'plant row a-dial-that-does-not-look-whom-it-reached of model/a-dial-of-a-port-that-nobody-listens-at-never-ends-connected-to-itself turns it red'
+	requirePlantTurnsRed("model/a-dial-of-a-port-that-nobody-listens-at-never-ends-connected-to-itself", name: "a-dial-that-does-not-look-whom-it-reached")
+end 'plant row a-dial-that-does-not-look-whom-it-reached of model/a-dial-of-a-port-that-nobody-listens-at-never-ends-connected-to-itself turns it red'
+
+test 'plant row first-thread-that-names-a-green-thread-is-taken of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turns it red'
+	requirePlantTurnsRed("model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it", name: "first-thread-that-names-a-green-thread-is-taken")
+end 'plant row first-thread-that-names-a-green-thread-is-taken of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turns it red'
+
+test 'plant row green-thread-that-another-thread-names-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "green-thread-that-another-thread-names-is-listed")
+end 'plant row green-thread-that-another-thread-names-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row listed-green-thread-is-run of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "listed-green-thread-is-run")
+end 'plant row listed-green-thread-is-run of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row failing-stack-is-listed-while-its-records-change of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "failing-stack-is-listed-while-its-records-change")
+end 'plant row failing-stack-is-listed-while-its-records-change of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row old-stack-given-back-before-its-last-reader of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "old-stack-given-back-before-its-last-reader")
+end 'plant row old-stack-given-back-before-its-last-reader of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row old-stack-given-back-while-a-debugger-reads-it of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "old-stack-given-back-while-a-debugger-reads-it")
+end 'plant row old-stack-given-back-while-a-debugger-reads-it of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row no-stack-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "no-stack-is-listed")
+end 'plant row no-stack-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+
+test 'plant row the-model-gives-the-number-of-an-open-file-again of model/a-file-with-the-number-of-one-that-is-gone-is-locked-on-its-own turns it red'
+	requirePlantTurnsRed("model/a-file-with-the-number-of-one-that-is-gone-is-locked-on-its-own", name: "the-model-gives-the-number-of-an-open-file-again")
+end 'plant row the-model-gives-the-number-of-an-open-file-again of model/a-file-with-the-number-of-one-that-is-gone-is-locked-on-its-own turns it red'
+
+test 'plant row asking-function-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "asking-function-is-not-noted")
+end 'plant row asking-function-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+
+test 'plant row note-goes-over-to-a-deeper-function of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "note-goes-over-to-a-deeper-function")
+end 'plant row note-goes-over-to-a-deeper-function of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+
+test 'plant row function-that-clears-a-note-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "function-that-clears-a-note-is-not-noted")
+end 'plant row function-that-clears-a-note-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+
+test 'plant row place-near-the-frame-is-not-looked-up of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "place-near-the-frame-is-not-looked-up")
+end 'plant row place-near-the-frame-is-not-looked-up of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+
+test 'plant row a-shrink-while-a-ready-may-run-the-green-thread of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it", name: "a-shrink-while-a-ready-may-run-the-green-thread")
+end 'plant row a-shrink-while-a-ready-may-run-the-green-thread of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+
+test 'plant row the-word-of-the-stack-written-before-its-record of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it", name: "the-word-of-the-stack-written-before-its-record")
+end 'plant row the-word-of-the-stack-written-before-its-record of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+
+test 'plant row the-thread-of-a-finished-pinned-green-thread-goes-on of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it", name: "the-thread-of-a-finished-pinned-green-thread-goes-on")
+end 'plant row the-thread-of-a-finished-pinned-green-thread-goes-on of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turns it red'
+
+test 'plant row status-set-before-the-thread-names-the-green-thread of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turns it red'
+	requirePlantTurnsRed("model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread", name: "status-set-before-the-thread-names-the-green-thread")
+end 'plant row status-set-before-the-thread-names-the-green-thread of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turns it red'
+
+test 'plant row both-ends-of-a-stack-read-from-two-words of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "both-ends-of-a-stack-read-from-two-words")
+end 'plant row both-ends-of-a-stack-read-from-two-words of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row a-stop-that-does-not-look-whether-a-move-is-under-way of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "a-stop-that-does-not-look-whether-a-move-is-under-way")
+end 'plant row a-stop-that-does-not-look-whether-a-move-is-under-way of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row the-old-stack-given-back-before-its-last-reader-let-go of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "the-old-stack-given-back-before-its-last-reader-let-go")
+end 'plant row the-old-stack-given-back-before-its-last-reader-let-go of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes")
+end 'plant row neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row the-record-tells-of-a-place-while-it-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "the-record-tells-of-a-place-while-it-changes")
+end 'plant row the-record-tells-of-a-place-while-it-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row every-sample-is-its-place-alone of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "every-sample-is-its-place-alone")
+end 'plant row every-sample-is-its-place-alone of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+
+test 'plant row a-hold-asked-before-the-thread-names-the-green-thread of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turns it red'
+	requirePlantTurnsRed("model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped", name: "a-hold-asked-before-the-thread-names-the-green-thread")
+end 'plant row a-hold-asked-before-the-thread-names-the-green-thread of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turns it red'
+
+test 'plant row the-hand-over-of-a-lock-wakes-no-one of model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it turns it red'
+	requirePlantTurnsRed("model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it", name: "the-hand-over-of-a-lock-wakes-no-one")
+end 'plant row the-hand-over-of-a-lock-wakes-no-one of model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it turns it red'
+
+test 'plant row a-picked-wait-does-not-ask-the-system of model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it turns it red'
+	requirePlantTurnsRed("model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it", name: "a-picked-wait-does-not-ask-the-system")
+end 'plant row a-picked-wait-does-not-ask-the-system of model/a-lock-of-a-file-that-its-holder-gives-up-or-closes-goes-to-the-waits-for-it turns it red'
+
+test 'plant row no-leaf-in-the-map-of-the-code of model/a-long-compare-gives-way-to-a-ready-green-thread turns it red'
+	requirePlantTurnsRed("model/a-long-compare-gives-way-to-a-ready-green-thread", name: "no-leaf-in-the-map-of-the-code")
+end 'plant row no-leaf-in-the-map-of-the-code of model/a-long-compare-gives-way-to-a-ready-green-thread turns it red'
+
+test 'plant row tail-of-a-ring-put-by-a-release-store-alone of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turns it red'
+	requirePlantTurnsRed("model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor", name: "tail-of-a-ring-put-by-a-release-store-alone")
+end 'plant row tail-of-a-ring-put-by-a-release-store-alone of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turns it red'
+
+test 'plant row main-s-thread-goes-on-after-a-pinned-main of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread", name: "main-s-thread-goes-on-after-a-pinned-main")
+end 'plant row main-s-thread-goes-on-after-a-pinned-main of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turns it red'
+
+test 'plant row a-stop-is-not-moved-to-a-nearer-return of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turns it red'
+	requirePlantTurnsRed("model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return", name: "a-stop-is-not-moved-to-a-nearer-return")
+end 'plant row a-stop-is-not-moved-to-a-nearer-return of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turns it red'
+
+test 'plant row a-park-that-met-its-ready-goes-through-the-run-queue of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turns it red'
+	requirePlantTurnsRed("model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call", name: "a-park-that-met-its-ready-goes-through-the-run-queue")
+end 'plant row a-park-that-met-its-ready-goes-through-the-run-queue of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turns it red'
+
+test 'plant row the-close-of-an-entry-does-not-wait-for-its-waits of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+	requirePlantTurnsRed("model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it", name: "the-close-of-an-entry-does-not-wait-for-its-waits")
+end 'plant row the-close-of-an-entry-does-not-wait-for-its-waits of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+
+test 'plant row the-close-of-an-input-does-not-leave-its-end-to-the-last-use of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+	requirePlantTurnsRed("model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it", name: "the-close-of-an-input-does-not-leave-its-end-to-the-last-use")
+end 'plant row the-close-of-an-input-does-not-leave-its-end-to-the-last-use of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+
+test 'plant row a-hang-up-that-wakes-no-reader of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+	requirePlantTurnsRed("model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it", name: "a-hang-up-that-wakes-no-reader")
+end 'plant row a-hang-up-that-wakes-no-reader of model/a-pipe-s-end-is-closed-once-no-read-write-or-wait-is-at-it turns it red'
+
+test 'plant row a-quota-is-rounded-down of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+	requirePlantTurnsRed("model/a-program-has-the-processors-that-its-control-group-s-quota-allows", name: "a-quota-is-rounded-down")
+end 'plant row a-quota-is-rounded-down of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+
+test 'plant row a-quota-below-two-processors-is-not-raised of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+	requirePlantTurnsRed("model/a-program-has-the-processors-that-its-control-group-s-quota-allows", name: "a-quota-below-two-processors-is-not-raised")
+end 'plant row a-quota-below-two-processors-is-not-raised of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+
+test 'plant row a-mounted-group-is-looked-for-below-its-mount of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+	requirePlantTurnsRed("model/a-program-has-the-processors-that-its-control-group-s-quota-allows", name: "a-mounted-group-is-looked-for-below-its-mount")
+end 'plant row a-mounted-group-is-looked-for-below-its-mount of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+
+test 'plant row a-hierarchy-of-two-controllers-is-not-the-processors of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+	requirePlantTurnsRed("model/a-program-has-the-processors-that-its-control-group-s-quota-allows", name: "a-hierarchy-of-two-controllers-is-not-the-processors")
+end 'plant row a-hierarchy-of-two-controllers-is-not-the-processors of model/a-program-has-the-processors-that-its-control-group-s-quota-allows turns it red'
+
+test 'plant row wake-returns-with-the-idle-count-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-returns-with-the-idle-count-not-read")
+end 'plant row wake-returns-with-the-idle-count-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+
+test 'plant row wake-returns-with-the-ask-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-returns-with-the-ask-not-read")
+end 'plant row wake-returns-with-the-ask-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+
+test 'plant row wake-clears-the-ask-with-no-search of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-clears-the-ask-with-no-search")
+end 'plant row wake-clears-the-ask-with-no-search of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+
+test 'plant row miss-displaced-local of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+	requirePlantTurnsRed("model/a-sole-await-hands-the-strand-back-without-waking-a-worker", name: "miss-displaced-local")
+end 'plant row miss-displaced-local of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+
+test 'plant row miss-earlier-global of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+	requirePlantTurnsRed("model/a-sole-await-hands-the-strand-back-without-waking-a-worker", name: "miss-earlier-global")
+end 'plant row miss-earlier-global of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+
+test 'plant row miss-later-local of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+	requirePlantTurnsRed("model/a-sole-await-hands-the-strand-back-without-waking-a-worker", name: "miss-later-local")
+end 'plant row miss-later-local of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+
+test 'plant row miss-later-global of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+	requirePlantTurnsRed("model/a-sole-await-hands-the-strand-back-without-waking-a-worker", name: "miss-later-global")
+end 'plant row miss-later-global of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+
+test 'plant row global-taken-ahead-of-handoff of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+	requirePlantTurnsRed("model/a-sole-await-hands-the-strand-back-without-waking-a-worker", name: "global-taken-ahead-of-handoff")
+end 'plant row global-taken-ahead-of-handoff of model/a-sole-await-hands-the-strand-back-without-waking-a-worker turns it red'
+
+test 'plant row ask-for-a-spinning-thread-not-read-by-the-thread-that-idles of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread", name: "ask-for-a-spinning-thread-not-read-by-the-thread-that-idles")
+end 'plant row ask-for-a-spinning-thread-not-read-by-the-thread-that-idles of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+
+test 'plant row global-queue-not-read-after-the-last-spinner-stops of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread", name: "global-queue-not-read-after-the-last-spinner-stops")
+end 'plant row global-queue-not-read-after-the-last-spinner-stops of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+
+test 'plant row a-reply-that-is-there-counts-as-a-wake-owed of model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order turns it red'
+	requirePlantTurnsRed("model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order", name: "a-reply-that-is-there-counts-as-a-wake-owed")
+end 'plant row a-reply-that-is-there-counts-as-a-wake-owed of model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order turns it red'
+
+test 'plant row a-wake-that-is-owed-is-left of model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order turns it red'
+	requirePlantTurnsRed("model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order", name: "a-wake-that-is-owed-is-left")
+end 'plant row a-wake-that-is-owed-is-left of model/a-reply-whose-wake-a-library-wrote-away-ends-no-foreign-worker-in-any-order turns it red'
+
+test 'plant row the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+	requirePlantTurnsRed("model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record", name: "the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store")
+end 'plant row the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+
+test 'plant row the-mark-of-a-processor-acquired-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+	requirePlantTurnsRed("model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record", name: "the-mark-of-a-processor-acquired-is-a-release-store")
+end 'plant row the-mark-of-a-processor-acquired-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+
+test 'plant row a-muted-service-goes-on-as-one-receiver-lets-go of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turns it red'
+	requirePlantTurnsRed("model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop", name: "a-muted-service-goes-on-as-one-receiver-lets-go")
+end 'plant row a-muted-service-goes-on-as-one-receiver-lets-go of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turns it red'
+
+test 'plant row no-look-at-the-queue-under-the-lock of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turns it red'
+	requirePlantTurnsRed("model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go", name: "no-look-at-the-queue-under-the-lock")
+end 'plant row no-look-at-the-queue-under-the-lock of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turns it red'
+
+test 'plant row a-wake-of-the-thread-that-waits-is-taken-for-its-expiry of model/a-take-beside-the-thread-that-waits-for-events-passes-on-the-end-of-its-wait turns it red'
+	requirePlantTurnsRed("model/a-take-beside-the-thread-that-waits-for-events-passes-on-the-end-of-its-wait", name: "a-wake-of-the-thread-that-waits-is-taken-for-its-expiry")
+end 'plant row a-wake-of-the-thread-that-waits-is-taken-for-its-expiry of model/a-take-beside-the-thread-that-waits-for-events-passes-on-the-end-of-its-wait turns it red'
+
+test 'plant row a-pinned-thread-starts-the-new-thread-itself of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turns it red'
+	requirePlantTurnsRed("model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread", name: "a-pinned-thread-starts-the-new-thread-itself")
+end 'plant row a-pinned-thread-starts-the-new-thread-itself of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turns it red'
+
+test 'plant row claim-given-back-with-no-look-again of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turns it red'
+	requirePlantTurnsRed("model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model", name: "claim-given-back-with-no-look-again")
+end 'plant row claim-given-back-with-no-look-again of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turns it red'
+
+test 'plant row late-wait-not-broken-by-a-thread-that-idles of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turns it red'
+	requirePlantTurnsRed("model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for", name: "late-wait-not-broken-by-a-thread-that-idles")
+end 'plant row late-wait-not-broken-by-a-thread-that-idles of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turns it red'
+
+test 'plant row a-user-event-s-fd-is-closed-before-its-takes-are-done of model/a-user-event-s-fd-is-closed-once-no-take-is-at-it turns it red'
+	requirePlantTurnsRed("model/a-user-event-s-fd-is-closed-once-no-take-is-at-it", name: "a-user-event-s-fd-is-closed-before-its-takes-are-done")
+end 'plant row a-user-event-s-fd-is-closed-before-its-takes-are-done of model/a-user-event-s-fd-is-closed-once-no-take-is-at-it turns it red'
+
+test 'plant row a-drain-that-makes-no-key-an-old-one of model/a-user-event-s-fd-is-closed-once-no-take-is-at-it turns it red'
+	requirePlantTurnsRed("model/a-user-event-s-fd-is-closed-once-no-take-is-at-it", name: "a-drain-that-makes-no-key-an-old-one")
+end 'plant row a-drain-that-makes-no-key-an-old-one of model/a-user-event-s-fd-is-closed-once-no-take-is-at-it turns it red'
+
+test 'plant row the-open-that-waits-for-a-reader-is-made-once of model/an-open-of-a-fifo-that-signals-break-off-is-made-again turns it red'
+	requirePlantTurnsRed("model/an-open-of-a-fifo-that-signals-break-off-is-made-again", name: "the-open-that-waits-for-a-reader-is-made-once")
+end 'plant row the-open-that-waits-for-a-reader-is-made-once of model/an-open-of-a-fifo-that-signals-break-off-is-made-again turns it red'
+
+test 'plant row a-size-that-never-falls of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-size-that-never-falls")
+end 'plant row a-size-that-never-falls of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-size-that-never-rises of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-size-that-never-rises")
+end 'plant row a-size-that-never-rises of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-limit-that-is-not-put-in-its-place of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-limit-that-is-not-put-in-its-place")
+end 'plant row a-limit-that-is-not-put-in-its-place of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-visit-that-moves-a-stack-with-the-room of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-visit-that-moves-a-stack-with-the-room")
+end 'plant row a-visit-that-moves-a-stack-with-the-room of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-first-park-that-does-not-shrink of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-first-park-that-does-not-shrink")
+end 'plant row a-first-park-that-does-not-shrink of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-first-park-that-shrinks-as-after-a-growth of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-first-park-that-shrinks-as-after-a-growth")
+end 'plant row a-first-park-that-shrinks-as-after-a-growth of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-pass-in-a-blocking-call-counted-for-a-processor-that-another-thread-has of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-pass-in-a-blocking-call-counted-for-a-processor-that-another-thread-has")
+end 'plant row a-pass-in-a-blocking-call-counted-for-a-processor-that-another-thread-has of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row a-growth-in-a-blocking-call-counted-for-a-processor-that-another-thread-has of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+	requirePlantTurnsRed("model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor", name: "a-growth-in-a-blocking-call-counted-for-a-processor-that-another-thread-has")
+end 'plant row a-growth-in-a-blocking-call-counted-for-a-processor-that-another-thread-has of model/green-threads-start-on-the-stacks-that-those-before-them-needed-on-every-processor turns it red'
+
+test 'plant row an-ended-record-taken-again-with-no-grace of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "an-ended-record-taken-again-with-no-grace")
+end 'plant row an-ended-record-taken-again-with-no-grace of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row a-release-with-no-processor-links-its-record-as-a-member of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "a-release-with-no-processor-links-its-record-as-a-member")
+end 'plant row a-release-with-no-processor-links-its-record-as-a-member of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row the-ended-records-stay-listed-once-they-are-on-the-table of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "the-ended-records-stay-listed-once-they-are-on-the-table")
+end 'plant row the-ended-records-stay-listed-once-they-are-on-the-table of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row a-stopping-relay-taken-off-a-ring-is-not-woken of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turns it red'
+	requirePlantTurnsRed("model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message", name: "a-stopping-relay-taken-off-a-ring-is-not-woken")
+end 'plant row a-stopping-relay-taken-off-a-ring-is-not-woken of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turns it red'
+
+test 'plant row a-taken-piece-is-still-counted-as-free of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+	requirePlantTurnsRed("model/stacks-that-one-processor-gives-away-are-taken-by-another", name: "a-taken-piece-is-still-counted-as-free")
+end 'plant row a-taken-piece-is-still-counted-as-free of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+
+test 'plant row a-stack-taken-off-the-lists-without-their-lock of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+	requirePlantTurnsRed("model/stacks-that-one-processor-gives-away-are-taken-by-another", name: "a-stack-taken-off-the-lists-without-their-lock")
+end 'plant row a-stack-taken-off-the-lists-without-their-lock of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+
+test 'plant row a-service-ends-while-a-let-go-send-has-its-place of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turns it red'
+	requirePlantTurnsRed("model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message", name: "a-service-ends-while-a-let-go-send-has-its-place")
+end 'plant row a-service-ends-while-a-let-go-send-has-its-place of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turns it red'
+
+test 'plant row the-root-of-a-strand-read-plainly of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turns it red'
+	requirePlantTurnsRed("model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine", name: "the-root-of-a-strand-read-plainly")
+end 'plant row the-root-of-a-strand-read-plainly of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turns it red'
+
+test 'plant row the-end-goes-on-where-a-start-or-a-stop-has-the-lock of model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way turns it red'
+	requirePlantTurnsRed("model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way", name: "the-end-goes-on-where-a-start-or-a-stop-has-the-lock")
+end 'plant row the-end-goes-on-where-a-start-or-a-stop-has-the-lock of model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way turns it red'
+
+test 'plant row the-end-sees-a-profile-that-runs-before-its-notes-are-cleared of model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way turns it red'
+	requirePlantTurnsRed("model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way", name: "the-end-sees-a-profile-that-runs-before-its-notes-are-cleared")
+end 'plant row the-end-sees-a-profile-that-runs-before-its-notes-are-cleared of model/the-end-of-a-program-waits-for-the-start-or-the-stop-of-a-cpu-profile-that-is-under-way turns it red'
+
+test 'plant row a-record-is-published-before-it-is-whole of model/the-writer-of-a-cpu-profile-takes-no-record-before-it-is-whole turns it red'
+	requirePlantTurnsRed("model/the-writer-of-a-cpu-profile-takes-no-record-before-it-is-whole", name: "a-record-is-published-before-it-is-whole")
+end 'plant row a-record-is-published-before-it-is-whole of model/the-writer-of-a-cpu-profile-takes-no-record-before-it-is-whole turns it red'
+
+test 'plant row a-thread-has-the-mark-before-its-account-begins of model/a-thread-has-its-account-of-a-cpu-profile-before-its-handler-adds-to-it turns it red'
+	requirePlantTurnsRed("model/a-thread-has-its-account-of-a-cpu-profile-before-its-handler-adds-to-it", name: "a-thread-has-the-mark-before-its-account-begins")
+end 'plant row a-thread-has-the-mark-before-its-account-begins of model/a-thread-has-its-account-of-a-cpu-profile-before-its-handler-adds-to-it turns it red'
+
+test 'plant row a-sweep-drops-the-last-entry-of-the-heap of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turns it red'
+	requirePlantTurnsRed("model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once", name: "a-sweep-drops-the-last-entry-of-the-heap")
+end 'plant row a-sweep-drops-the-last-entry-of-the-heap of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turns it red'
+
+test 'plant row a-side-that-sleeps-without-a-second-look of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+	requirePlantTurnsRed("model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many", name: "a-side-that-sleeps-without-a-second-look")
+end 'plant row a-side-that-sleeps-without-a-second-look of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+
+test 'plant row a-side-that-says-that-it-sleeps-by-a-store of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+	requirePlantTurnsRed("model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many", name: "a-side-that-says-that-it-sleeps-by-a-store")
+end 'plant row a-side-that-says-that-it-sleeps-by-a-store of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+
+test 'plant row a-wake-that-the-late-side-sends-too of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+	requirePlantTurnsRed("model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many", name: "a-wake-that-the-late-side-sends-too")
+end 'plant row a-wake-that-the-late-side-sends-too of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+
+test 'plant row a-side-that-gives-up-does-not-look-once-more of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+	requirePlantTurnsRed("model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many", name: "a-side-that-gives-up-does-not-look-once-more")
+end 'plant row a-side-that-gives-up-does-not-look-once-more of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+
+test 'plant row a-hang-up-that-wakes-no-reader-of-a-socket of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+	requirePlantTurnsRed("model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many", name: "a-hang-up-that-wakes-no-reader-of-a-socket")
+end 'plant row a-hang-up-that-wakes-no-reader-of-a-socket of model/two-foreign-sides-that-give-up-their-sleep-lose-no-wake-and-take-none-too-many turns it red'
+
+test 'plant row the-ends-of-a-stack-from-two-words of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs", name: "the-ends-of-a-stack-from-two-words")
+end 'plant row the-ends-of-a-stack-from-two-words of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row the-word-of-the-stack-written-before-the-place-on-it of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs", name: "the-word-of-the-stack-written-before-the-place-on-it")
+end 'plant row the-word-of-the-stack-written-before-the-place-on-it of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-stack-given-before-its-record of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs", name: "a-stack-given-before-its-record")
+end 'plant row a-stack-given-before-its-record of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-thread-runs-whichever-green-thread-it-names of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs", name: "a-thread-runs-whichever-green-thread-it-names")
+end 'plant row a-thread-runs-whichever-green-thread-it-names of model/what-a-debugger-is-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-full-run-queue-drops-the-green-thread-that-does-not-fit of model/a-wave-that-overflows-a-run-queue-runs-each-of-its-behaviours-once turns it red'
+	requirePlantTurnsRed("model/a-wave-that-overflows-a-run-queue-runs-each-of-its-behaviours-once", name: "a-full-run-queue-drops-the-green-thread-that-does-not-fit")
+end 'plant row a-full-run-queue-drops-the-green-thread-that-does-not-fit of model/a-wave-that-overflows-a-run-queue-runs-each-of-its-behaviours-once turns it red'
+
+test 'plant row take-moves-a-slot-of-a-claimed-page of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+	requirePlantTurnsRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back", name: "take-moves-a-slot-of-a-claimed-page")
+end 'plant row take-moves-a-slot-of-a-claimed-page of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+
+test 'plant row take-leaves-the-end-of-the-walk-where-it-was of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+	requirePlantTurnsRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back", name: "take-leaves-the-end-of-the-walk-where-it-was")
+end 'plant row take-leaves-the-end-of-the-walk-where-it-was of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+
+test 'plant row task-joins-the-ring-of-an-idle-service of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turns it red'
+	requirePlantTurnsRed("tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go", name: "task-joins-the-ring-of-an-idle-service")
+end 'plant row task-joins-the-ring-of-an-idle-service of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turns it red'
+
+test 'plant row close-takes-the-count-for-the-last-user-s-end of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turns it red'
+	requirePlantTurnsRed("the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again", name: "close-takes-the-count-for-the-last-user-s-end")
+end 'plant row close-takes-the-count-for-the-last-user-s-end of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turns it red'
+
+test 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'
+	requirePlantTurnsRed("two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back", name: "a-trim-does-not-wait-for-another-s")
+end 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'
+
+test 'plant row the-run-keeps-wnowait-status of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "the-run-keeps-wnowait-status")
+end 'plant row the-run-keeps-wnowait-status of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+
+test 'plant row the-loss-of-the-reaper-counts-as-a-complete-end of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "the-loss-of-the-reaper-counts-as-a-complete-end")
+end 'plant row the-loss-of-the-reaper-counts-as-a-complete-end of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+
+test 'plant row sigchld-does-not-wake-the-reaper of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+	requirePlantTurnsRed("model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone", name: "sigchld-does-not-wake-the-reaper")
+end 'plant row sigchld-does-not-wake-the-reaper of model/a-run-reaps-the-status-of-the-group-when-its-first-thread-leaves-alone turns it red'
+
+test 'plant row the-end-walks-the-tree-only-once of model/an-end-relists-the-children-adopted-between-listing-and-open turns it red'
+	requirePlantTurnsRed("model/an-end-relists-the-children-adopted-between-listing-and-open", name: "the-end-walks-the-tree-only-once")
+end 'plant row the-end-walks-the-tree-only-once of model/an-end-relists-the-children-adopted-between-listing-and-open turns it red'
+
+test 'plant row a-successful-waitid-without-a-pid-reports-status of model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id turns it red'
+	requirePlantTurnsRed("model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id", name: "a-successful-waitid-without-a-pid-reports-status")
+end 'plant row a-successful-waitid-without-a-pid-reports-status of model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id turns it red'
+
+test 'plant row release-kills-by-the-reaped-child-s-id of model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id turns it red'
+	requirePlantTurnsRed("model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id", name: "release-kills-by-the-reaped-child-s-id")
+end 'plant row release-kills-by-the-reaped-child-s-id of model/a-reaper-reports-only-a-dead-child-and-spares-the-next-owner-of-its-id turns it red'
+
+test 'plant row a-word-that-is-handed-over-by-a-plain-store of model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words turns it red'
+	requirePlantTurnsRed("model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words", name: "a-word-that-is-handed-over-by-a-plain-store")
+end 'plant row a-word-that-is-handed-over-by-a-plain-store of model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words turns it red'
+
+test 'plant row a-mark-that-the-look-at-the-other-may-pass of model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words turns it red'
+	requirePlantTurnsRed("model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words", name: "a-mark-that-the-look-at-the-other-may-pass")
+end 'plant row a-mark-that-the-look-at-the-other-may-pass of model/two-processes-that-map-one-file-of-memory-order-each-other-by-its-words turns it red'
+
+test 'plant row an-ended-worker-is-not-marked of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "an-ended-worker-is-not-marked")
+end 'plant row an-ended-worker-is-not-marked of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row a-worker-is-marked-as-ended-outside-the-lock of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "a-worker-is-marked-as-ended-outside-the-lock")
+end 'plant row a-worker-is-marked-as-ended-outside-the-lock of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row the-reaper-ends-without-the-worker of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "the-reaper-ends-without-the-worker")
+end 'plant row the-reaper-ends-without-the-worker of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row the-socket-of-an-ended-worker-is-kept of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "the-socket-of-an-ended-worker-is-kept")
+end 'plant row the-socket-of-an-ended-worker-is-kept of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row the-section-of-an-ended-worker-is-kept of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "the-section-of-an-ended-worker-is-kept")
+end 'plant row the-section-of-an-ended-worker-is-kept of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row the-program-ends-beside-a-start of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "the-program-ends-beside-a-start")
+end 'plant row the-program-ends-beside-a-start of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row a-start-registers-no-wait-at-the-end of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind", name: "a-start-registers-no-wait-at-the-end")
+end 'plant row a-start-registers-no-wait-at-the-end of model/a-foreign-worker-that-ends-at-any-step-is-told-of-once-and-leaves-nothing-behind turns it red'
+
+test 'plant row a-program-that-looks-by-a-load-whether-the-worker-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-program-that-looks-by-a-load-whether-the-worker-sleeps")
+end 'plant row a-program-that-looks-by-a-load-whether-the-worker-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-worker-that-looks-by-a-load-whether-the-program-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-worker-that-looks-by-a-load-whether-the-program-sleeps")
+end 'plant row a-worker-that-looks-by-a-load-whether-the-program-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-wake-before-the-number-that-it-is-for of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-wake-before-the-number-that-it-is-for")
+end 'plant row a-wake-before-the-number-that-it-is-for of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-number-before-the-rest-of-its-message of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-number-before-the-rest-of-its-message")
+end 'plant row a-number-before-the-rest-of-its-message of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-side-that-looks-before-it-says-that-it-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-side-that-looks-before-it-says-that-it-sleeps")
+end 'plant row a-side-that-looks-before-it-says-that-it-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-wait-with-a-deadline-that-looks-before-it-says-that-it-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-wait-with-a-deadline-that-looks-before-it-says-that-it-sleeps")
+end 'plant row a-wait-with-a-deadline-that-looks-before-it-says-that-it-sleeps of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-look-at-the-watch-that-nothing-orders of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+	requirePlantTurnsRed("model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message", name: "a-look-at-the-watch-that-nothing-orders")
+end 'plant row a-look-at-the-watch-that-nothing-orders of model/a-program-and-its-foreign-worker-meet-again-and-again-and-neither-sleeps-past-the-other-s-message turns it red'
+
+test 'plant row a-watch-that-is-over-is-not-looked-at of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-watch-that-is-over-is-not-looked-at")
+end 'plant row a-watch-that-is-over-is-not-looked-at of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-watch-that-is-over-before-its-thread-is-not-started-again of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-watch-that-is-over-before-its-thread-is-not-started-again")
+end 'plant row a-watch-that-is-over-before-its-thread-is-not-started-again of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-watch-that-is-over-between-the-look-and-the-wait-tells-nothing of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-watch-that-is-over-between-the-look-and-the-wait-tells-nothing")
+end 'plant row a-watch-that-is-over-between-the-look-and-the-wait-tells-nothing of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-watch-whose-word-is-cleared-once-it-has-started of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-watch-whose-word-is-cleared-once-it-has-started")
+end 'plant row a-watch-whose-word-is-cleared-once-it-has-started of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-thread-that-leaves-a-callback-is-left-to-the-watch of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-thread-that-leaves-a-callback-is-left-to-the-watch")
+end 'plant row a-thread-that-leaves-a-callback-is-left-to-the-watch of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-reaper-that-is-refused-its-signalfd-after-the-start-ends of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-reaper-that-is-refused-its-signalfd-after-the-start-ends")
+end 'plant row a-reaper-that-is-refused-its-signalfd-after-the-start-ends of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-look-that-reads-nothing-is-the-last of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+	requirePlantTurnsRed("model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on", name: "a-look-that-reads-nothing-is-the-last")
+end 'plant row a-look-that-reads-nothing-is-the-last of model/a-foreign-worker-whose-thread-that-serves-ends-alone-is-told-of-while-another-of-its-threads-goes-on turns it red'
+
+test 'plant row a-wake-before-the-turn-is-given of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-wake-before-the-turn-is-given")
+end 'plant row a-wake-before-the-turn-is-given of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-serve-that-is-lined-by-its-time-and-by-the-holder of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-serve-that-is-lined-by-its-time-and-by-the-holder")
+end 'plant row a-serve-that-is-lined-by-its-time-and-by-the-holder of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-row-that-is-not-given-back of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-row-that-is-not-given-back")
+end 'plant row a-row-that-is-not-given-back of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row two-threads-in-the-program-at-once of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "two-threads-in-the-program-at-once")
+end 'plant row two-threads-in-the-program-at-once of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-reply-lost-at-the-worker-s-own-end of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-reply-lost-at-the-worker-s-own-end")
+end 'plant row a-reply-lost-at-the-worker-s-own-end of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-thread-let-in-beside-a-function-whose-call-is-over of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-thread-let-in-beside-a-function-whose-call-is-over")
+end 'plant row a-thread-let-in-beside-a-function-whose-call-is-over of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row arrivals-that-are-lined-the-last-first of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "arrivals-that-are-lined-the-last-first")
+end 'plant row arrivals-that-are-lined-the-last-first of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-serve-that-is-lined-ahead-of-the-arrivals of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-serve-that-is-lined-ahead-of-the-arrivals")
+end 'plant row a-serve-that-is-lined-ahead-of-the-arrivals of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-serve-that-is-not-lined-by-the-holder of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-serve-that-is-not-lined-by-the-holder")
+end 'plant row a-serve-that-is-not-lined-by-the-holder of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-serve-that-is-over-at-once of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-serve-that-is-over-at-once")
+end 'plant row a-serve-that-is-over-at-once of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-serve-that-knows-no-time of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-serve-that-knows-no-time")
+end 'plant row a-serve-that-knows-no-time of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row a-callback-answered-past-the-time of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+	requirePlantTurnsRed("model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends", name: "a-callback-answered-past-the-time")
+end 'plant row a-callback-answered-past-the-time of model/the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends turns it red'
+
+test 'plant row the-look-for-the-message-comes-before-the-word-is-taken-back of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-look-for-the-message-comes-before-the-word-is-taken-back")
+end 'plant row the-look-for-the-message-comes-before-the-word-is-taken-back of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row an-owed-wake-is-left of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "an-owed-wake-is-left")
+end 'plant row an-owed-wake-is-left of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row the-time-around-a-callback-is-not-restored of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-time-around-a-callback-is-not-restored")
+end 'plant row the-time-around-a-callback-is-not-restored of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-callback-is-answered-once-the-time-is-spent of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-callback-is-answered-once-the-time-is-spent")
+end 'plant row a-callback-is-answered-once-the-time-is-spent of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row the-number-of-an-ender-outlives-the-close of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-number-of-an-ender-outlives-the-close")
+end 'plant row the-number-of-an-ender-outlives-the-close of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-wake-that-is-owed-is-taken-for-come-at-the-end of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-wake-that-is-owed-is-taken-for-come-at-the-end")
+end 'plant row a-wake-that-is-owed-is-taken-for-come-at-the-end of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-callback-of-an-ended-worker-is-answered-though-no-wake-came of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-callback-of-an-ended-worker-is-answered-though-no-wake-came")
+end 'plant row a-callback-of-an-ended-worker-is-answered-though-no-wake-came of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-callback-of-an-ended-worker-is-read-as-a-reply of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-callback-of-an-ended-worker-is-read-as-a-reply")
+end 'plant row a-callback-of-an-ended-worker-is-read-as-a-reply of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-reply-of-a-worker-that-ended-by-itself-is-not-taken of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-reply-of-a-worker-that-ended-by-itself-is-not-taken")
+end 'plant row a-reply-of-a-worker-that-ended-by-itself-is-not-taken of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-callback-takes-nothing-off-the-time-of-its-call of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-callback-takes-nothing-off-the-time-of-its-call")
+end 'plant row a-callback-takes-nothing-off-the-time-of-its-call of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row the-time-of-a-function-counts-as-c-s of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-time-of-a-function-counts-as-c-s")
+end 'plant row the-time-of-a-function-counts-as-c-s of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-worker-is-not-killed-at-the-deadline of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-worker-is-not-killed-at-the-deadline")
+end 'plant row a-worker-is-not-killed-at-the-deadline of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-message-that-is-there-at-the-last-look-is-dropped of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "a-message-that-is-there-at-the-last-look-is-dropped")
+end 'plant row a-message-that-is-there-at-the-last-look-is-dropped of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row the-worker-s-own-end-is-told-as-the-ender-s of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-worker-s-own-end-is-told-as-the-ender-s")
+end 'plant row the-worker-s-own-end-is-told-as-the-ender-s of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row the-entry-of-an-ender-is-removed-last-by-the-close of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+	requirePlantTurnsRed("model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind", name: "the-entry-of-an-ender-is-removed-last-by-the-close")
+end 'plant row the-entry-of-an-ender-is-removed-last-by-the-close of model/a-call-of-c-is-told-of-one-of-the-ends-that-meet-in-it-and-its-foreign-worker-leaves-nothing-behind turns it red'
+
+test 'plant row a-start-with-no-word-from-its-reaper-is-refused of model/a-start-whose-program-ends-its-reaper-at-once-is-a-start turns it red'
+	requirePlantTurnsRed("model/a-start-whose-program-ends-its-reaper-at-once-is-a-start", name: "a-start-with-no-word-from-its-reaper-is-refused")
+end 'plant row a-start-with-no-word-from-its-reaper-is-refused of model/a-start-whose-program-ends-its-reaper-at-once-is-a-start turns it red'

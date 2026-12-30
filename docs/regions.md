@@ -140,7 +140,7 @@ executable and is never freed. See [Drops](COMPILER.md#drops) and [Native freein
   race between threads, which it schedules from a seed. It is never part of a compiled program. A report on a program
   that the compiler accepted is a hole in the checker.
 - **The corpus** runs its programs natively and under the interpreter.
-- **`maxon fuzz`** writes programs that break these rules and programs that keep them. `--ownership` knows which of
+- **`maxon-dev fuzz`** writes programs that break these rules and programs that keep them. `--ownership` knows which of
   its cases break a rule, and holds the checker and the interpreter to that.
 - **A build with `--count-allocations`** exits with 99 when a box is live after `main`, and one with `--sanitize` with
   66 when a check of the sanitizer fails.

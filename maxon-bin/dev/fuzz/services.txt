@@ -1,0 +1,3695 @@
+// The program of the services lane of fuzz (maxon-bin/dev/services.maxon), which runs it under the interpreter, whose oracles
+// of backpressure check every schedule. It is run in three copies: as it is written, where every service under test is declared
+// `has stopPolicy Discard`, and two that the driver derives. In one, each of them is declared `has stopPolicy Drain`, no
+// message has an unrun body and a line that starts with "//drains " is one of the program: what only a draining service can
+// have, such as a reply behind an interface handle (E3177). In the other, each has the stop policy of the program's own that
+// its declaration's line names after "//asks ", and a line that starts with that is one of the program ("The stop policies",
+// below). The services that only keep count of a run are declared `has stopPolicy Drain` in all three.
+//
+// Its standard input is a send graph of up to four services: a byte '0' or '1' for each edge, from service 0's to service 3 to
+// service 3's to itself, then how main asks one of them to stop after its first start, '0' for no asking, '1' by its own handle,
+// '2' by an interface handle and '3' by a message in which it asks itself, then which one, '0' to '3', then the backlog policy
+// of the kind every walk is sent as, '0' to '7' for Keep, Refuse, DropNewest, Latest, DropOldest, a policy with state of the
+// program's own, which a field holds, the library's PerClientFair keyed by the service a walk is at, and a policy of the
+// program's own that reads the walk's hops, then how the door's services are stopped, '0' by requestStop() through their own
+// handle, '1' by requestStop() through an interface handle, '2' by requestStop() in one of their own messages and '3' by their
+// owner's stop(), then when the stop is made, '0' before every send, '1' among them and '2' after all of them, more then
+// waiting behind a slow handler, then how long the stop that is made among them is held back, '0' to '3', the odd ones finding
+// the service slowed, then which two of the door's services the run knocks at, '0', '1' or '2', and last three digits of the
+// end ("The end's receiver", below): what the leaver's first message does, '0' to '2', how it is stopped, '0' or '1', and how
+// many messages that send a parcel wait behind the first, '0' to '3', and after those two of the slowed senders ("The slowed
+// senders", below): how many coroutines of main's strand send, '0' to '2' for one to three, and beside that how many
+// receivers a relay sends to, two to four, and whether the backlog is filled again after the first, '0' or '1', then what posts to
+// the relay that never empties, '0' for tickers and '1' for sockets, and
+// last nine of the log writer that sends ("The log writer that sends", below): when its collector sleeps, '0' to '2', whether it
+// logs at its first record or a later one, '0' or '1', who logs, '0' to '2', whether a cancelled coroutine logs too, '0' or '1',
+// who ends the root, '0' to '3', where the writer sends from, '0' to '2', whether a second logger is of a group, '0' or '1',
+// whether there are few records or many, '0' or '1', and whether a write stops a helper that logs through the root, '0' or '1'.
+//
+// main starts a walk of the graph at service 0 a few times, and a service
+// that is handed a walk with hops left passes it on along each of its edges, so a cycle carries a walk round until its hops are
+// spent. A walk with an odd number of hops left goes through the service's handle as a Walker.handle, an interface every kind
+// of walk is a requirement of, as does every settle at the end, so the stubs of an interface handle's table are under the
+// oracles too. After each start main asks a service for a reply of each of three kinds, one that is kept, one that DropOldest
+// sheds, and one that the service defers with reply.later() and parks in its state, which a settle answers, and then for one
+// more deferred reply, which it drops unawaited once it has sent a settle (dropsParked); at the end it settles every service
+// and awaits them all: each is answered once, with a value, busy or serviceStopped, a deferred one parked in a service that
+// stopped by the drop of its state. main then ends the owners of the services with stop(), two of which it asked to stop
+// first, and last posts through their stale handles, a watch's message and a timer's, which are dropped unhandled.
+//
+// Then main opens the door ("The door", below), whose services are sent values that have a destructor: a Token, which is linear,
+// and strings, arrays and records, which are dropped. Each goes through the service's own handle and, where that is legal, an
+// interface handle, to a plain and to a generic service, from main, a coroutine and a cancelled coroutine, and, where its
+// message has no reply, from another service's message, which may not wait for one. Two instances of one generic service,
+// at a Token and at a Parcel, take values that hold theirs behind the type parameter. A token that is not made once and ended
+// once, by the message's body, by its unrun body or by the sender of a failed send, ends the run with an exit code of its own.
+//
+// Last, main keeps a receiver behind until a leaver has ended, which sends it numbered parcels before its stop and from all that
+// an ending service still runs, and then holds that each arrived once and in order. Then main makes the shapes of slowed
+// senders that no walk of a graph makes ("The slowed senders", below), and a log writer that sends to a service which logs
+// through the same root ("The log writer that sends", below).
+//
+// A run that finds something wrong prints what, and exits with the code of its Fault.
+//
+// A message takes a step for its service from one of four places (Place). A node passes a walk on from the place that its
+// hops and its service pick. A boss stops children of its own, and asks itself to stop, from a place that the input picks, and
+// ends a child in its finish, and main holds that the boss ended after each child had, and that a stop it makes itself returns
+// only once its child has ended.
+union Option uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'o'
+			some(v) gives true
+			none gives false
+		end 'o'
+	end 'isSome'
+
+	function unwrap(consumes self) returns T
+		match consumes self 'o'
+			some(value) then return value
+			none then panic("unwrap of an Option that holds no value")
+		end 'o'
+	end 'unwrap'
+end 'Option'
+
+export typealias Amount = int(0 to 1000000)
+
+typealias Parked = Array with Reply with Amount
+
+let nodes = 4 as Amount
+
+let starts = 6 as Amount
+
+let hops = 4 as Amount
+
+let one = 49 as Byte
+
+let keeps = 0 as Amount
+
+let refuses = 1 as Amount
+
+let dropsNewest = 2 as Amount
+
+let latest = 3 as Amount
+
+let dropsOldest = 4 as Amount
+
+let sampled = 5 as Amount
+
+let fairs = 6 as Amount
+
+let byHops = 7 as Amount
+
+// Place is where a message takes a step from: the message itself, a coroutine it awaits, a coroutine of such a coroutine, or
+// a coroutine it starts and drops. A dropped one sleeps until the drop's cancel ends its sleep, so it takes its step while
+// the message ends, and never where it had not started.
+enum Place
+	message
+	coroutine
+	nested
+	dropped
+end 'Place'
+
+let places = 4 as Amount
+
+// Fault is what a run can find wrong, its raw value the exit code of the run.
+enum Fault
+	sound = 0
+	unreadableInput = 2
+	noSendGraph = 3
+	quitIgnored = 4
+	childOutlived = 5
+	tokenNeverEnded = 6
+	tokenEndedTwice = 7
+	tokenEndedUnmade = 8
+	tokenMadeTwice = 9
+	stopReturnedEarly = 10
+	tickRanTwice = 11
+	barredTickRan = 12
+	unpostedTickRan = 13
+	owedTickDropped = 14
+	endHeld = 15
+	parcelsWrong = 16
+	senderStranded = 17
+	logRecordsLost = 18
+end 'Fault'
+
+function reasonOf(fault Fault) returns String
+	return match fault 'fault'
+		sound gives panic("services: a sound run has no reason")
+		unreadableInput gives "it could not read its standard input"
+		noSendGraph gives "its standard input is no send graph"
+		quitIgnored gives "a boss still answered after it had ended"
+		childOutlived gives "a boss ended before a child it stopped"
+		tokenNeverEnded gives "a token of the door never ended"
+		tokenEndedTwice gives "a token of the door ended twice"
+		tokenEndedUnmade gives "a token of the door ended that was never made"
+		tokenMadeTwice gives "a token of the door was made twice"
+		stopReturnedEarly gives "a task's stop returned before the service had ended"
+		tickRanTwice gives "a posted message of the door ran twice"
+		barredTickRan gives "a posted message of the door ran that was cancelled or came behind the end of its service"
+		unpostedTickRan gives "a posted message of the door ran that was never posted"
+		owedTickDropped gives "a posted message of the door that was queued before the stop was made neither ran nor ran its unrun body"
+		endHeld gives "a service that was asked to stop did not end while its receiver was behind"
+		parcelsWrong gives "what an ending service sent did not arrive once each and in order"
+		senderStranded gives "a task that a backlog slowed was never let go while another that was let go could not send"
+		logRecordsLost gives "the records of a log writer that sends are not each written or counted as dropped"
+	end 'fault'
+end 'reasonOf'
+
+// faulted prints what the run found wrong and gives the exit code that says so.
+function faulted(fault Fault) returns ExitCode
+	print("services: {reasonOf(fault)}\n")
+	return try fault.rawValue as ExitCode otherwise panic("services: a fault past the exit codes")
+end 'faulted'
+
+// The stop policies. A policy of the program's own runs or drops a message by its key: the token, tag or tick's id of a
+// message of the door, a walk's hops, place and kind, and else the message's kind. VaultStops, LockerStops and KeepsNothing
+// hold no state and are named as types; EveryOther, which is also a backlog policy, and Alternates hold their answers in a
+// field of their service. Only the copy whose services have such a policy asks one, so in the others what holds a message
+// to its answer holds it to nothing.
+
+// The policies of the program's own run one key in this many: few messages of one kind are waiting at a stop over all the
+// runs, so most are dropped, for each kind to be seen dropped.
+let runsEvery = 4 as Count
+
+// runsByKey is the rule of the policies of the program's own: they run a message whose key is a multiple of runsEvery, and
+// those with state add to the key how many messages they were asked about and a phase that the input draws, so that a
+// message of each kind is run in some runs and dropped in others wherever it comes in the order.
+function runsByKey(key Count) returns bool
+	return key mod runsEvery == 0
+end 'runsByKey'
+
+function decisionByKey(key Count) returns StopDecision
+	return StopDecision.run if runsByKey(key) else StopDecision.drop
+end 'decisionByKey'
+
+// heldToRun and heldToDrop hold a service whose policy has no state to its rule: a handler once its service has asked itself
+// to stop, after which every message is asked, and an unrun body, which only the policy's drop runs.
+function heldToRun(key Count, quitted bool)
+	if quitted and not runsByKey(key) then panic("services: a message that its stop policy drops was handled")
+end 'heldToRun'
+
+function heldToDrop(key Count)
+	if runsByKey(key) then panic("services: a message that its stop policy runs ran its unrun body")
+end 'heldToDrop'
+
+// Owed is what a policy with state answered last and the message has yet to do.
+union Owed
+	nothing
+	run(key Count)
+	drop(key Count)
+end 'Owed'
+
+// Verdicts holds a service to the answers of its policy with state. The stop has come once a message is asked about, so every
+// later one is asked too: it is handled only where the answer was to run it, its unrun body runs only where it was not, and
+// one answered run is handled before the next is asked about and, where its service has a finish, before that runs.
+type Verdicts
+	let phase as Count
+	var asked as Count
+	var owed as Owed
+	var quitted as bool
+
+	static function create(phase Count) returns Self
+		return Self{phase: phase, asked: 0, owed: Owed.nothing, quitted: false}
+	end 'create'
+
+	function answers(mutates self, key Count) returns StopDecision
+		self.expectHandled()
+		self.asked = try self.asked + 1 otherwise panic("services: more messages asked about than a word")
+		let answer = decisionByKey(try self.asked + key + self.phase otherwise panic("services: a key past a word"))
+		self.owed = Owed.run(key) if answer == StopDecision.run else Owed.drop(key)
+		return answer
+	end 'answers'
+
+	// quits notes that the service asked itself to stop, after which every message is asked about.
+	function quits(mutates self)
+		self.quitted = true
+	end 'quits'
+
+	// handled is what a handler of the service calls first, and unran what an unrun body calls.
+	function handled(mutates self, key Count)
+		match self.owed 'owed'
+			nothing then self.expectNoStop()
+			run(answered) then expectAsked(answered, key: key)
+			drop then panic("services: a message was handled that its stop policy dropped, or one unasked after such a drop")
+		end 'owed'
+		self.owed = Owed.nothing
+	end 'handled'
+
+	function unran(mutates self, key Count)
+		match self.owed 'owed'
+			nothing then self.expectNoStop()
+			drop(answered) then expectAsked(answered, key: key)
+			run then panic("services: a message that its stop policy runs ran its unrun body")
+		end 'owed'
+		self.owed = Owed.nothing
+	end 'unran'
+
+	function expectNoStop()
+		if self.asked > 0 or self.quitted then panic("services: a message that started after the stop was not asked about")
+	end 'expectNoStop'
+
+	function expectHandled()
+		match self.owed 'owed'
+			run then panic("services: a message that its stop policy runs was not handled")
+			nothing then return
+			drop then return
+		end 'owed'
+	end 'expectHandled'
+end 'Verdicts'
+
+// KeepsNothing drops every message of any service that names it bare.
+type KeepsNothing uses Message implements StopPolicy with Message
+	function atStop(mutates self, message Message) returns StopDecision
+		return StopDecision.drop
+	end 'atStop'
+end 'KeepsNothing'
+
+function expectAsked(answered Count, key Count)
+	if answered != key then panic("services: what ran is not the message its stop policy was asked about")
+end 'expectAsked'
+
+// Keys gives the key of a message of a service.
+interface Keys uses Message requires service
+	function keyOf(message Message) returns Count
+end 'Keys'
+
+// Alternates answers by the key of the message and how many it was asked about.
+type Alternates uses Message, Key implements StopPolicy with Message where Key implements Keys with Message
+	export var verdicts as Verdicts
+	let key as Key
+
+	static function create(consumes key Key, phase Count) returns Self
+		return Self{verdicts: Verdicts.create(phase), key: key}
+	end 'create'
+
+	function atStop(mutates self, message Message) returns StopDecision
+		return self.verdicts.answers(self.key.keyOf(message))
+	end 'atStop'
+end 'Alternates'
+
+// Keyless is a kind of message that holds no token, tag or count, keyed by the kind.
+enum Keyless
+	nodeCount
+	nodeTally
+	nodeQuit
+	nodePark
+	nodeSettle
+	nodeSent
+	hand
+	handNested
+	handOption
+	handList
+	handPair
+	back
+	backNested
+	backOption
+	backList
+	backPair
+	stall
+	quit
+	passes
+	stays
+	waits
+	queued
+end 'Keyless'
+
+// keylessBase keeps the keys of the kinds apart from those of the walks.
+let keylessBase = 1000 as Count
+
+function keyOfKind(kind Keyless) returns Count
+	return try keylessBase + (kind.ordinal as Count) otherwise panic("services: a kind past the keys")
+end 'keyOfKind'
+
+// EveryOther is a shedding policy with state: while its service is behind it sheds every other message it sees, counting
+// them in its field. It is its service's stop policy too.
+type EveryOther implements SheddingPolicy with Node.Message, StopPolicy with Node.Message
+	var seen as Amount
+	export var verdicts as Verdicts
+
+	static function create(phase Count) returns Self
+		return Self{seen: 0, verdicts: Verdicts.create(phase)}
+	end 'create'
+
+	function atStop(mutates self, message Node.Message) returns StopDecision
+		return self.verdicts.answers(nodeKey(message))
+	end 'atStop'
+
+	static function admit(arrival Arrival, message Node.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Node.Message)
+		for i in 0 upto pending.count 'each'
+			self.seen = try self.seen + 1 otherwise 0
+			if self.seen mod 2 == 0 'other'
+				try pending.shed(i) otherwise return
+			end 'other'
+		end 'each'
+	end 'shed'
+end 'EveryOther'
+
+// SpentFirst reads the arguments of its messages: while its service is behind it refuses at the door a walk with no hops left,
+// which would pass nothing on, and sheds the queued ones with one hop left.
+type SpentFirst implements SheddingPolicy with Node.Message
+	static function admit(arrival Arrival, message Node.Message) returns Admission
+		return Admission.discard if hopsOf(message) == 0 else Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Node.Message)
+		for i in 0 upto pending.count 'each'
+			if hopsOf(try pending.message(i) otherwise return) == 1 'spent'
+				try pending.shed(i) otherwise return
+			end 'spent'
+		end 'each'
+	end 'shed'
+end 'SpentFirst'
+
+// hopsOf is how many hops a walk has left.
+function hopsOf(message Node.Message) returns Amount
+	return match message 'm'
+		walk(left, _, _, _, _, _, _) gives left
+		walkRefused(left, _, _, _, _, _, _) gives left
+		walkDropped(left, _, _, _, _, _, _) gives left
+		walkLatest(left, _, _, _, _, _, _) gives left
+		walkOldest(left, _, _, _, _, _, _) gives left
+		walkSampled(left, _, _, _, _, _, _) gives left
+		walkFair(left, _, _, _, _, _, _) gives left
+		walkSpent(left, _, _, _, _, _, _) gives left
+		count gives 0
+		tally gives 0
+		quit gives 0
+		park gives 0
+		settle gives 0
+		sent gives 0
+	end 'm'
+end 'hopsOf'
+
+function walkKey(left Amount, at Amount, policy Amount) returns Count
+	return ((left * nodes + at) * (byHops + 1) + policy) as Count
+end 'walkKey'
+
+function nodeKey(message Node.Message) returns Count
+	return match message 'm'
+		walk(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: keeps)
+		walkRefused(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: refuses)
+		walkDropped(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: dropsNewest)
+		walkLatest(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: latest)
+		walkOldest(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: dropsOldest)
+		walkSampled(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: sampled)
+		walkFair(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: fairs)
+		walkSpent(left, at, _, _, _, _, _) gives walkKey(left, at: at, policy: byHops)
+		count gives keyOfKind(Keyless.nodeCount)
+		tally gives keyOfKind(Keyless.nodeTally)
+		quit gives keyOfKind(Keyless.nodeQuit)
+		park gives keyOfKind(Keyless.nodePark)
+		settle gives keyOfKind(Keyless.nodeSettle)
+		sent gives keyOfKind(Keyless.nodeSent)
+	end 'm'
+end 'nodeKey'
+
+// ServiceOf names the service a walk is at, which PerClientFair counts as its client.
+type ServiceOf implements ClientKey with Node.Message
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function clientOf(message Node.Message) returns Count
+		return match message 'm'
+			walk(_, at, _, _, _, _, _) gives at as Count
+			walkRefused(_, at, _, _, _, _, _) gives at as Count
+			walkDropped(_, at, _, _, _, _, _) gives at as Count
+			walkLatest(_, at, _, _, _, _, _) gives at as Count
+			walkOldest(_, at, _, _, _, _, _) gives at as Count
+			walkSampled(_, at, _, _, _, _, _) gives at as Count
+			walkFair(_, at, _, _, _, _, _) gives at as Count
+			walkSpent(_, at, _, _, _, _, _) gives at as Count
+			count gives 0
+			tally gives 0
+			quit gives 0
+			park gives 0
+			settle gives 0
+			sent gives 0
+		end 'm'
+	end 'clientOf'
+end 'ServiceOf'
+
+// Walker is what a walk is sent through as well as a service's own handle: every kind of walk, and settle, none of which
+// replies, so a Node, which drops what waits at a stop and names policies, is one.
+interface Walker
+	function walk(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkRefused(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkDropped(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkLatest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkOldest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkSampled(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkFair(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function walkSpent(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	function settle(mutates self)
+end 'Walker'
+
+service Node implements Walker has stopPolicy Discard //asks self.sampler
+	var handled as Amount
+	var sampler as EveryOther
+	var fair as PerClientFair with (Node.Message, ServiceOf)
+	var parked as Parked
+	// from has whether a walk was passed on from each place, by the place.
+	var from as Places
+
+	static function create(phase Count) returns Self
+		return Self{handled: 0, sampler: EveryOther.create(phase), fair: PerClientFair.create(ServiceOf.make()), parked: Parked.create(0), from: Places.filled(places as ElementIndex, value: false)}
+	end 'create'
+
+	export function walk(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.pass(left, at: at, edges: edges, policy: keeps, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walk'
+
+	export function walkRefused(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy Refuse
+
+		self.pass(left, at: at, edges: edges, policy: refuses, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkRefused'
+
+	export function walkDropped(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy DropNewest
+
+		self.pass(left, at: at, edges: edges, policy: dropsNewest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkDropped'
+
+	export function walkLatest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy Latest
+
+		self.pass(left, at: at, edges: edges, policy: latest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkLatest'
+
+	export function walkOldest(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy DropOldest
+
+		self.pass(left, at: at, edges: edges, policy: dropsOldest, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkOldest'
+
+	export function walkSampled(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy self.sampler
+
+		self.pass(left, at: at, edges: edges, policy: sampled, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkSampled'
+
+	export function walkFair(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy self.fair
+
+		self.pass(left, at: at, edges: edges, policy: fairs, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkFair'
+
+	export function walkSpent(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		has backlogPolicy SpentFirst
+
+		self.pass(left, at: at, edges: edges, policy: byHops, n0: n0, n1: n1, n2: n2, n3: n3)
+	end 'walkSpent'
+
+	export function count(mutates self) returns Amount throws ReplyStopped
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodeCount))
+		return self.handled
+	end 'count'
+
+	export function tally(mutates self) returns Amount throws ReplyStopped has backlogPolicy DropOldest
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodeTally))
+		return self.handled
+	end 'tally'
+
+	export function quit(mutates self)
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodeQuit))
+		self.handle.requestStop()
+//asks 		self.sampler.verdicts.quits()
+	end 'quit'
+
+	// sent gives the places a walk was passed on from, a bit for each.
+	export function sent(mutates self) returns Amount throws ReplyStopped
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodeSent))
+		var bits = 0 as Amount
+		var bit = 1 as Amount
+		for used in self.from 'places'
+			if used then bits = try bits + bit otherwise 0
+			bit = try bit * 2 otherwise 0
+		end 'places'
+		return bits
+	end 'sent'
+
+	export function park(mutates self) returns Amount throws ReplyStopped
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodePark))
+		let pending = reply.later()
+		self.parked.push(pending)
+		return
+	end 'park'
+
+	export function settle(mutates self)
+		self.sampler.verdicts.handled(keyOfKind(Keyless.nodeSettle))
+		while self.parked.count() > 0 'each'
+			let pending = self.parked.pop()
+			pending.answer(self.handled)
+		end 'each'
+	end 'settle'
+
+	function finish(consumes self)
+		self.sampler.verdicts.expectHandled()
+	end 'finish'
+
+	function pass(mutates self, left Amount, at Amount, edges ByteArray, policy Amount, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+		self.sampler.verdicts.handled(walkKey(left, at: at, policy: policy))
+		self.handled = try self.handled + 1 otherwise 0
+		if left == 0 'spent'
+			return
+		end 'spent'
+		let place = (left + at) mod places
+		for to in 0 upto nodes 'edges'
+			if (try edges.get(at * nodes + to) otherwise panic("services: an edge past the matrix")) == one 'linked'
+				try self.from.set(place, value: true) otherwise panic("services: a place past the places")
+				match placeOf(place) 'from'
+					message then send(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					coroutine then _ = await async sends(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					nested then _ = await async sendsInAnother(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					dropped then dropsSend(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+				end 'from'
+			end 'linked'
+		end 'edges'
+	end 'pass'
+end 'Node'
+
+typealias Places = Array with bool
+
+// sends sends a walk from a coroutine.
+function sends(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns bool
+	send(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+	return true
+end 'sends'
+
+function sendsInAnother(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns bool
+	return await async sends(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+end 'sendsInAnother'
+
+// dropsSend starts a coroutine that sends a walk and drops it. The coroutine owns its handles, as a promise that is dropped
+// holds nothing of its starter's.
+function dropsSend(consumes to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	let held = [async sendsOnceCancelled(to, policy: policy, left: left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone())]
+	Scheduler.yield()
+	if held.count() != 1 then panic("services: the coroutine to drop is not held")
+end 'dropsSend'
+
+function sendsOnceCancelled(consumes to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, consumes n0 Node.handle, consumes n1 Node.handle, consumes n2 Node.handle, consumes n3 Node.handle) returns bool
+	sleep(ForeverMs)
+	settlesCancelled(to)
+	send(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+	return true
+end 'sendsOnceCancelled'
+
+// dropsParked drops a deferred reply unawaited, which the node has mostly not yet taken up, so that it defers and answers a
+// reply whose promise is gone. The settle is sent first, since the drop waits for the answer.
+function dropsParked(to Node.handle)
+	let held = try (to.park(), 1) otherwise return
+	try to.settle() otherwise ignore
+end 'dropsParked'
+
+// settlesCancelled settles a node from a cancelled coroutine of a message, whose send is never refused as cancelled, however
+// far the node is behind.
+function settlesCancelled(to Node.handle)
+	try to.settle() otherwise (e) 'refused'
+		match e 'why'
+			cancelled then panic("services: a send of a message's cancelled coroutine was refused as cancelled")
+			serviceStopped then return
+		end 'why'
+	end 'refused'
+end 'settlesCancelled'
+
+// Ledger counts the children that are started to be stopped, and of those the ones that have not ended yet.
+service Ledger has stopPolicy Drain
+	var born as Amount
+	var unburied as Amount
+
+	static function create() returns Self
+		return Self{born: 0, unburied: 0}
+	end 'create'
+
+	export function bear(mutates self)
+		self.born = try self.born + 1 otherwise 0
+		self.unburied = try self.unburied + 1 otherwise 0
+	end 'bear'
+
+	export function bury(mutates self)
+		self.unburied = try self.unburied - 1 otherwise panic("services: more children ended than were born")
+	end 'bury'
+
+	export function children() returns Amount
+		return self.born
+	end 'children'
+
+	export function left() returns Amount
+		return self.unburied
+	end 'left'
+end 'Ledger'
+
+// Child ends after a sleep, so that its end is still to come when a party that does not wait for it has gone on.
+service Child implements Ends has stopPolicy Discard //asks KeepsNothing
+	var ledger as Ledger.handle
+
+	static function create(ledger Ledger.handle) returns Self
+		return Self{ledger: ledger.clone()}
+	end 'create'
+
+	function finish(consumes self)
+		sleep(1)
+		try self.ledger.bury() otherwise ignore
+	end 'finish'
+end 'Child'
+
+function bears(ledger Ledger.handle)
+	try ledger.bear() otherwise panic("services: the ledger is stopped after its children have ended")
+end 'bears'
+
+// endsChildren ends two children of its own, one that it binds and stops and one that it spawns as a one-shot. A message's
+// service adopts each and goes on, and a task waits for each.
+function endsChildren(ledger Ledger.handle) returns bool
+	bears(ledger)
+	let child = spawn Child.create(ledger.clone())
+	child.stop()
+	bears(ledger)
+	_ = spawn Child.create(ledger.clone())
+	return true
+end 'endsChildren'
+
+function endsInAnother(ledger Ledger.handle) returns bool
+	return await async endsChildren(ledger)
+end 'endsInAnother'
+
+function endsOnceCancelled(ledger Ledger.handle) returns bool
+	sleep(ForeverMs)
+	return endsChildren(ledger)
+end 'endsOnceCancelled'
+
+// dropsEnding starts a coroutine that ends children and drops it.
+function dropsEnding(ledger Ledger.handle)
+	let held = [async endsOnceCancelled(ledger.clone())]
+	Scheduler.yield()
+	if held.count() != 1 then panic("services: the coroutine to drop is not held")
+end 'dropsEnding'
+
+// quits asks the boss whose message runs the coroutine to stop.
+function quits(boss Boss) returns bool
+	boss.asksStop()
+	return true
+end 'quits'
+
+function quitsInAnother(boss Boss) returns bool
+	return await async quits(boss)
+end 'quitsInAnother'
+
+function quitsOnceCancelled(boss Boss) returns bool
+	sleep(ForeverMs)
+	return quits(boss)
+end 'quitsOnceCancelled'
+
+// cancelsQuit starts a coroutine that asks the boss to stop and cancels it. A coroutine that was given the boss is never
+// dropped (E3212).
+function cancelsQuit(boss Boss)
+	let quitting = async quitsOnceCancelled(boss)
+	Scheduler.yield()
+	quitting.cancel()
+end 'cancelsQuit'
+
+// Boss ends children of its own and asks itself to stop, each from the place a message names, and ends the child it keeps in
+// its finish.
+service Boss implements Ends has stopPolicy Discard //asks KeepsNothing
+	var ledger as Ledger.handle
+	var kept as Child.owner
+
+	static function create(ledger Ledger.handle) returns Self
+		bears(ledger)
+		return Self{ledger: ledger.clone(), kept: spawn Child.create(ledger.clone())}
+	end 'create'
+
+	export function ends(place Place)
+		match place 'from'
+			message then _ = endsChildren(self.ledger)
+			coroutine then _ = await async endsChildren(self.ledger.clone())
+			nested then _ = await async endsInAnother(self.ledger.clone())
+			dropped then dropsEnding(self.ledger.clone())
+		end 'from'
+	end 'ends'
+
+	export function quit(place Place)
+		match place 'from'
+			message then self.handle.requestStop()
+			coroutine then _ = await async quits(self)
+			nested then _ = await async quitsInAnother(self)
+			dropped then cancelsQuit(self)
+		end 'from'
+	end 'quit'
+
+	export function asksStop()
+		self.handle.requestStop()
+	end 'asksStop'
+
+	export function alive() returns bool throws ReplyStopped
+		return true
+	end 'alive'
+
+	function finish(consumes self)
+		self.kept.stop()
+	end 'finish'
+end 'Boss'
+
+// send sends a walk to a service as the kind of the policy, keeps to byHops: a walk with an odd number of hops left through
+// the service's handle as a Walker.handle, and any other through the handle itself.
+function send(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	if left mod 2 == 1 'asWalker'
+		sendAs(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+		return
+	end 'asWalker'
+	match policy 'kind'
+		0 then try to.walk(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		1 then try to.walkRefused(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		2 then try to.walkDropped(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		3 then try to.walkLatest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		4 then try to.walkOldest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		5 then try to.walkSampled(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		6 then try to.walkFair(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		default then try to.walkSpent(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+	end 'kind'
+end 'send'
+
+// sendAs sends a walk through an interface handle, whose table's stub sends it as the service's own handle would.
+function sendAs(to Walker.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	match policy 'kind'
+		0 then try to.walk(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		1 then try to.walkRefused(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		2 then try to.walkDropped(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		3 then try to.walkLatest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		4 then try to.walkOldest(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		5 then try to.walkSampled(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		6 then try to.walkFair(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+		default then try to.walkSpent(left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone()) otherwise ignore
+	end 'kind'
+end 'sendAs'
+
+function pick(i Amount, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns Node.handle
+	return match i 'which'
+		0 gives n0.clone()
+		1 gives n1.clone()
+		2 gives n2.clone()
+		default gives n3.clone()
+	end 'which'
+end 'pick'
+
+function placeOf(n Amount) returns Place
+	return try Place.fromRawValue(n) otherwise panic("services: a place past the places")
+end 'placeOf'
+
+// answers is whether a boss, which asked itself to stop, still handles a message once it has ended.
+function answers(boss Boss.handle) returns bool
+	await boss.stopped()
+	let asked = try boss.alive() otherwise return false
+	_ = try await asked otherwise return false
+	return true
+end 'answers'
+
+// bitsOfBoth is the bits set in either of two sets of places.
+function bitsOfBoth(some Amount, more Amount) returns Amount
+	var both = 0 as Amount
+	var bit = 1 as Amount
+	for _ in 0 upto places 'places'
+		let inEither = (try some / bit otherwise 0) mod 2 == 1 or (try more / bit otherwise 0) mod 2 == 1
+		if inEither then both = try both + bit otherwise 0
+		bit = try bit * 2 otherwise 0
+	end 'places'
+	return both
+end 'bitsOfBoth'
+
+// The door. Each of its parties writes what happened in its book by a post, which is never refused, where a send of a task's
+// cancelled coroutine is to a service that is behind. A case is what holds a message's value, a stop, a handle and what was
+// seen of the value.
+enum DoorStop
+	byHandle
+	byFace
+	bySelf
+	byOwner
+end 'DoorStop'
+
+enum DoorTiming
+	early
+	midst
+	late
+end 'DoorTiming'
+
+enum Via
+	own
+	face
+end 'Via'
+
+enum Seen
+	sent
+	handled
+	unrun
+	stopped
+	cancelled
+end 'Seen'
+
+// Held is what a message holds its value in: nothing, in a message with an unrun body or in one without, or a shape over a
+// type parameter that holds a Token or a Parcel.
+enum Held
+	bare
+	unbodied
+	tokenRecord
+	tokenNested
+	tokenOption
+	tokenList
+	tokenPair
+	parcelRecord
+	parcelNested
+	parcelOption
+	parcelList
+	parcelPair
+	posted
+	postedUnbodied
+end 'Held'
+
+// DoorPair is which two of the door's services a run knocks at.
+enum DoorPair
+	plainTaker
+	genericTaker
+	keepers
+end 'DoorPair'
+
+let stopKinds = 4 as Amount
+
+let handleKinds = 2 as Amount
+
+let seenKinds = 5 as Amount
+
+// tickSources is how many ticks a door service is posted, one from each source, and tickSpan the distance from a tick to the
+// one that repeats it.
+let tickSources = 5 as Amount
+
+let tickSpan = 1000 as Amount
+
+// idsOfSender is how many tokens one of the senders of a service makes at most, and sendersOfService how many senders it has.
+let idsOfSender = 10 as Amount
+
+let sendersOfService = 5 as Amount
+
+// yieldsPerDelay is how many times the stopper yields before its stop for each step of the delay drawn: with no yield the
+// stop goes out ahead of nearly every send that it is to race.
+let yieldsPerDelay = 64 as Amount
+
+typealias Tallies = Array with Amount
+
+typealias Items = Array with Amount
+
+function bumpTally(mutates tallies Tallies, at Amount)
+	while tallies.count() <= at as Count 'grow'
+		tallies.push(0)
+	end 'grow'
+	let was = try tallies.get(at as ElementIndex) otherwise panic("services: a tally past the tallies")
+	try tallies.set(at as ElementIndex, value: try was + 1 otherwise panic("services: a tally past the most")) otherwise panic("services: a tally past the tallies")
+end 'bumpTally'
+
+// Book counts, by the id of a token, how often it was made and how often it ended, and how often each case was seen.
+service Book has stopPolicy Drain
+	var made as Tallies
+	var ends as Tallies
+	var seen as Tallies
+	// posts, runs, bars and owes are by the id of a tick: how often it was posted, ran, was found to be one that must not run
+	// and was found to be one that must.
+	var posts as Tallies
+	var runs as Tallies
+	var bars as Tallies
+	var owes as Tallies
+
+	static function create() returns Self
+		return Self{made: Tallies.create(0), ends: Tallies.create(0), seen: Tallies.create(0), posts: Tallies.create(0), runs: Tallies.create(0), bars: Tallies.create(0), owes: Tallies.create(0)}
+	end 'create'
+
+	// makes counts a token as made and its message as sent, and ended its end and what its message was seen to come to.
+	export function makes(mutates self, id Amount, what Amount)
+		bumpTally(self.made, at: id)
+		bumpTally(self.seen, at: what)
+	end 'makes'
+
+	export function ended(mutates self, id Amount, what Amount)
+		bumpTally(self.ends, at: id)
+		bumpTally(self.seen, at: what)
+	end 'ended'
+
+	export function saw(mutates self, what Amount)
+		bumpTally(self.seen, at: what)
+	end 'saw'
+
+	export function posted(mutates self, id Amount, what Amount)
+		bumpTally(self.posts, at: id)
+		bumpTally(self.seen, at: what)
+	end 'posted'
+
+	export function ran(mutates self, id Amount, what Amount)
+		bumpTally(self.runs, at: id)
+		bumpTally(self.seen, at: what)
+	end 'ran'
+
+	export function barred(mutates self, id Amount)
+		bumpTally(self.bars, at: id)
+	end 'barred'
+
+	export function owed(mutates self, id Amount)
+		bumpTally(self.owes, at: id)
+	end 'owed'
+
+	// verdict walks every id that was made or ended.
+	export function verdict() returns Fault
+		let ids = self.ends.count() if self.ends.count() > self.made.count() else self.made.count()
+		var never = false
+		for id in 0 upto ids 'ids'
+			let makes = try self.made.get(id) otherwise 0
+			let times = try self.ends.get(id) otherwise 0
+			if makes > 1 then return Fault.tokenMadeTwice
+			if makes == 0 and times > 0 then return Fault.tokenEndedUnmade
+			if times > 1 then return Fault.tokenEndedTwice
+			if makes == 1 and times == 0 then never = true
+		end 'ids'
+		for id in 0 upto self.runs.count() 'ticks'
+			let times = self.runs.get(id)
+			if times > 1 then return Fault.tickRanTwice
+			if times > 0 and (try self.bars.get(id) otherwise 0) > 0 then return Fault.barredTickRan
+			if times > 0 and (try self.posts.get(id) otherwise 0) == 0 then return Fault.unpostedTickRan
+		end 'ticks'
+		for (id, times) in self.owes.enumerated() 'owing'
+			if times > 0 and (try self.runs.get(id) otherwise 0) == 0 then return Fault.owedTickDropped
+		end 'owing'
+		return Fault.tokenNeverEnded if never else Fault.sound
+	end 'verdict'
+
+	// cases gives each case that was seen by name, with how often.
+	export function cases() returns String
+		var text = ""
+		for (at, times) in self.seen.enumerated() 'each'
+			if times > 0 then text = "{text} {caseName(try at as Amount otherwise panic("services: a case past the cases"))}={times}"
+		end 'each'
+		return text
+	end 'cases'
+end 'Book'
+
+// Notes is what a party of the door writes in its book with. over is a handle of a service that has ended, whose watch posts
+// its message at once.
+type Notes
+	var book as Book.handle
+	var over as Ledger.handle
+
+	static function make(book Book.handle, over Ledger.handle) returns Self
+		return Self{book: book.clone(), over: over.clone()}
+	end 'make'
+
+	function makes(id Amount, tag Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.makes(id, what: caseOf(tag, seen: Seen.sent))))
+	end 'makes'
+
+	function ended(id Amount, tag Amount, seen Seen)
+		self.over.notifyStopped(self.book.post(Book.Message.ended(id, what: caseOf(tag, seen: seen))))
+	end 'ended'
+
+	function saw(tag Amount, seen Seen)
+		self.over.notifyStopped(self.book.post(Book.Message.saw(caseOf(tag, seen: seen))))
+	end 'saw'
+
+	function posted(id Amount, tag Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.posted(id, what: caseOf(tag, seen: Seen.sent))))
+	end 'posted'
+
+	function barred(id Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.barred(id)))
+	end 'barred'
+
+	function owed(id Amount)
+		self.over.notifyStopped(self.book.post(Book.Message.owed(id)))
+	end 'owed'
+
+	// ran counts the run of a tick, and gives whether its service's stop is asked for, where a tick then repeats it. Where the
+	// service asked for the stop itself, in a message that has ended, the repeat comes behind the end and must not run. A
+	// stop another party makes can be seen before its end is queued, so there the repeat may run.
+	function ran(id Amount, tag Amount, seen Seen, closed bool) returns bool
+		self.over.notifyStopped(self.book.post(Book.Message.ran(id, what: caseOf(tag, seen: seen))))
+		if closed 'repeats'
+			self.posted(nextTick(id), tag: tag)
+			if stopOf(tag) == DoorStop.bySelf then self.barred(nextTick(id))
+		end 'repeats'
+		return closed
+	end 'ran'
+
+	// atOnce has the runtime post message at once, which a watch of a service that has ended does.
+	function atOnce(consumes message PostedMessage)
+		self.over.notifyStopped(message)
+	end 'atOnce'
+end 'Notes'
+
+function caseOf(tag Amount, seen Seen) returns Amount
+	return try (tag * seenKinds + (seen.rawValue as Amount)) as Amount otherwise panic("services: a case past the cases")
+end 'caseOf'
+
+function stopOf(tag Amount) returns DoorStop
+	return try DoorStop.fromRawValue(tag / handleKinds mod stopKinds) otherwise panic("services: a case past the cases")
+end 'stopOf'
+
+// caseName spells the case that caseOf numbers at.
+function caseName(at Amount) returns String
+	let tag = at / seenKinds
+	let what = try Seen.fromRawValue(at mod seenKinds) otherwise panic("services: a case past the cases")
+	let via = try Via.fromRawValue(tag mod handleKinds) otherwise panic("services: a case past the cases")
+	let stop = stopOf(tag)
+	let held = try Held.fromRawValue(tag / (stopKinds * handleKinds)) otherwise panic("services: a case past the cases")
+	return "{held}.{stop}.{via}.{what}"
+end 'caseName'
+
+function nextTick(id Amount) returns Amount
+	return try (id + tickSpan) as Amount otherwise panic("services: ticks posted behind the end of their service run, each posting the next, so it does not end")
+end 'nextTick'
+
+// Token is the door's linear value, and its destructor the one end it has.
+type Token
+	export var tag as Amount
+	export var id as Amount
+	var notes as Notes
+
+	static function make(tag Amount, id Amount, consumes notes Notes) returns Self
+		notes.makes(id, tag: tag)
+		return Self{tag: tag, id: id, notes: notes}
+	end 'make'
+
+	function end(destructs self, seen Seen)
+		self.notes.ended(self.id, tag: self.tag, seen: seen)
+	end 'end'
+end 'Token'
+
+// Parcel is the door's droppable value: a record whose drop frees a string and an array.
+type Parcel
+	export var tag as Amount
+	var label as String
+	var items as Items
+
+	static function make(tag Amount) returns Self
+		return Self{tag: tag, label: "parcel {tag}", items: [tag, tag]}
+	end 'make'
+end 'Parcel'
+
+// Crate holds its value behind its type parameter.
+type Crate uses T
+	export var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	function open(consumes self) returns T
+		return self.held
+	end 'open'
+end 'Crate'
+
+// Named names a type for a factory that takes no value of it.
+type Named uses T
+	var count as Amount
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+end 'Named'
+
+typealias TokenNamed = Named with Token
+
+typealias ParcelNamed = Named with Parcel
+
+// Freight is a value in any of the shapes.
+union Freight uses T
+	record(crate Crate with T)
+	nested(crate Crate with (Crate with T))
+	option(held Option with T)
+	list(held Array with T)
+	pair(held (T, Amount))
+end 'Freight'
+
+// endsFreight ends the Token that a load holds, as what its message was seen to come to.
+function endsFreight(consumes freight Freight with Token, seen Seen)
+	match consumes freight 'freight'
+		record(crate) then endsCrate(crate, seen: seen)
+		nested(crate) then endsCrate(crate.open(), seen: seen)
+		option(held) then endsOption(held, seen: seen)
+		list(held) then endsList(held, seen: seen)
+		pair(held) then endsPair(held, seen: seen)
+	end 'freight'
+end 'endsFreight'
+
+function endsCrate(consumes crate Crate with Token, seen Seen)
+	let token = crate.open()
+	token.end(seen)
+end 'endsCrate'
+
+function endsOption(consumes held Option with Token, seen Seen)
+	match consumes held 'held'
+		some(token) then token.end(seen)
+		none then panic("services: an option of the door holds no token")
+	end 'held'
+end 'endsOption'
+
+function endsList(consumes held Array with Token, seen Seen)
+	var tokens = held
+	while tokens.count() > 0 'each'
+		let token = tokens.pop()
+		token.end(seen)
+	end 'each'
+	tokens.dropEmpty()
+end 'endsList'
+
+function endsPair(consumes held (Token, Amount), seen Seen)
+	let (token, _) = held
+	token.end(seen)
+end 'endsPair'
+
+// countsFreight is endsFreight for a load of a Parcel, which is counted and dropped.
+function countsFreight(consumes freight Freight with Parcel, seen Seen, notes Notes)
+	match consumes freight 'freight'
+		record(crate) then notes.saw(crate.held.tag, seen: seen)
+		nested(crate) then notes.saw(crate.held.held.tag, seen: seen)
+		option(held) then countsOption(held, seen: seen, notes: notes)
+		list(held) then countsList(held, seen: seen, notes: notes)
+		pair(held) then countsPair(held, seen: seen, notes: notes)
+	end 'freight'
+end 'countsFreight'
+
+function countsOption(consumes held Option with Parcel, seen Seen, notes Notes)
+	match consumes held 'held'
+		some(parcel) then notes.saw(parcel.tag, seen: seen)
+		none then panic("services: an option of the door holds no parcel")
+	end 'held'
+end 'countsOption'
+
+function countsList(consumes held Array with Parcel, seen Seen, notes Notes)
+	for parcel in held 'each'
+		notes.saw(parcel.tag, seen: seen)
+	end 'each'
+end 'countsList'
+
+function countsPair(consumes held (Parcel, Amount), seen Seen, notes Notes)
+	let (parcel, _) = held
+	notes.saw(parcel.tag, seen: seen)
+end 'countsPair'
+
+// parcelSent is the Parcel of a message that carries no token, which is counted as sent, and textSent the String.
+function parcelSent(tag Amount, notes Notes) returns Parcel
+	notes.saw(tag, seen: Seen.sent)
+	return Parcel.make(tag)
+end 'parcelSent'
+
+function textSent(tag Amount, notes Notes) returns String
+	notes.saw(tag, seen: Seen.sent)
+	return "text {tag}"
+end 'textSent'
+
+function nextId(first Amount, after Amount) returns Amount
+	return try (first + after) as Amount otherwise panic("services: an id past the ids")
+end 'nextId'
+
+function refusedSend(notes Notes, tag Amount, why SendError)
+	match why 'why'
+		serviceStopped then notes.saw(tag, seen: Seen.stopped)
+		cancelled then notes.saw(tag, seen: Seen.cancelled)
+	end 'why'
+end 'refusedSend'
+
+// Taker is the interface of the services that take tokens, and of their replies.
+interface Taker
+	function take(mutates self, consumes token Token, note String)
+//drains 	function redeem(mutates self, consumes token Token) returns Amount throws ReplyStopped
+//drains 	function weigh(mutates self, tag Amount, parcel Parcel) returns Amount throws ReplyStopped
+end 'Taker'
+
+interface Shelf uses Item
+	function store(mutates self, tag Amount, value Item)
+end 'Shelf'
+
+// Stoppable is how a door service is slowed and told to ask itself to stop through a handle of any of them.
+interface Stoppable
+	function stall(mutates self)
+	function quit(mutates self)
+end 'Stoppable'
+
+type VaultStops implements StopPolicy with Vault.Message
+	function atStop(mutates self, message Vault.Message) returns StopDecision
+		return match message 'm'
+			take(token, _) gives decisionByKey(token.id as Count)
+			redeem(token) gives decisionByKey(token.id as Count)
+			store(tag, _) gives decisionByKey(tag as Count)
+			weigh(tag, _) gives decisionByKey(tag as Count)
+			tick(id, _) gives decisionByKey(id as Count)
+			stall gives StopDecision.run
+			quit gives StopDecision.run
+		end 'm'
+	end 'atStop'
+end 'VaultStops'
+
+// Vault and Chest take tokens, and each of their messages that takes a value has an unrun body. An unrun body cannot drop a
+// value of an opaque T, so Chest keeps what it takes.
+service Vault implements Taker, Shelf with Parcel, Stoppable has stopPolicy Discard //asks VaultStops
+	var notes as Notes
+	var quitted as bool
+
+	static function create(consumes notes Notes) returns Self
+		return Self{notes: notes, quitted: false}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, note String)
+		heldToRun(token.id as Count, quitted: self.quitted)
+		token.end(Seen.handled)
+	end 'take' unrun 'dropped'
+//asks 		heldToDrop(token.id as Count)
+		token.end(Seen.unrun)
+	end 'dropped'
+
+	export function redeem(mutates self, consumes token Token) returns Amount throws ReplyStopped
+		heldToRun(token.id as Count, quitted: self.quitted)
+		let tag = token.tag
+		token.end(Seen.handled)
+		return tag
+	end 'redeem' unrun 'dropped'
+//asks 		heldToDrop(token.id as Count)
+		token.end(Seen.unrun)
+	end 'dropped'
+
+	export function store(mutates self, tag Amount, value Parcel)
+		heldToRun(tag as Count, quitted: self.quitted)
+		self.notes.saw(tag, seen: Seen.handled)
+	end 'store' unrun 'dropped'
+//asks 		heldToDrop(tag as Count)
+		self.notes.saw(tag, seen: Seen.unrun)
+	end 'dropped'
+
+	export function weigh(mutates self, tag Amount, parcel Parcel) returns Amount throws ReplyStopped
+		heldToRun(tag as Count, quitted: self.quitted)
+		self.notes.saw(tag, seen: Seen.handled)
+		return tag
+	end 'weigh' unrun 'dropped'
+//asks 		heldToDrop(tag as Count)
+		self.notes.saw(tag, seen: Seen.unrun)
+	end 'dropped'
+
+	export function tick(id Amount, tag Amount)
+		heldToRun(id as Count, quitted: self.quitted)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+//asks 		heldToDrop(id as Count)
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
+
+	export function stall(mutates self)
+		sleep(1)
+	end 'stall'
+
+	export function quit(mutates self)
+		self.handle.requestStop()
+//asks 		self.quitted = true
+	end 'quit'
+end 'Vault'
+
+type ChestKey uses T implements Keys with (Chest.Message with T) where T implements sendable
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function keyOf(message Chest.Message with T) returns Count
+		return match message 'm'
+			take(token, _) gives token.id as Count
+			keep(token, _) gives token.id as Count
+			redeem(token) gives token.id as Count
+			store(tag, _) gives tag as Count
+			weigh(tag, _) gives tag as Count
+			tick(id, _) gives id as Count
+			stall gives keyOfKind(Keyless.stall)
+			quit gives keyOfKind(Keyless.quit)
+		end 'm'
+	end 'keyOf'
+end 'ChestKey'
+
+service Chest uses T implements Taker, Shelf with T, Stoppable where T implements sendable has stopPolicy Discard //asks self.stops
+	var held as T
+	var spares as Array with T
+	var notes as Notes
+	typealias ChestKeys = ChestKey with T
+
+	var stops as Alternates with (Chest.Message with T, ChestKeys)
+
+	static function create(consumes held T, consumes notes Notes, phase Count) returns Self
+		return Self{held: held, spares: Array.create(0), notes: notes, stops: Alternates.create(ChestKeys.make(), phase: phase)}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, note String)
+		self.stops.verdicts.handled(token.id as Count)
+		token.end(Seen.handled)
+	end 'take' unrun 'dropped'
+		self.stops.verdicts.unran(token.id as Count)
+		token.end(Seen.unrun)
+	end 'dropped'
+
+	export function keep(mutates self, consumes token Token, value T)
+		self.stops.verdicts.handled(token.id as Count)
+		token.end(Seen.handled)
+	end 'keep' unrun 'dropped'
+		self.stops.verdicts.unran(token.id as Count)
+		self.spares.push(value)
+		token.end(Seen.unrun)
+	end 'dropped'
+
+	export function redeem(mutates self, consumes token Token) returns Amount throws ReplyStopped
+		self.stops.verdicts.handled(token.id as Count)
+		let tag = token.tag
+		token.end(Seen.handled)
+		return tag
+	end 'redeem' unrun 'dropped'
+		self.stops.verdicts.unran(token.id as Count)
+		token.end(Seen.unrun)
+	end 'dropped'
+
+	export function store(mutates self, tag Amount, value T)
+		self.stops.verdicts.handled(tag as Count)
+		self.notes.saw(tag, seen: Seen.handled)
+	end 'store' unrun 'dropped'
+		self.stops.verdicts.unran(tag as Count)
+		self.spares.push(value)
+		self.notes.saw(tag, seen: Seen.unrun)
+	end 'dropped'
+
+	export function weigh(mutates self, tag Amount, parcel Parcel) returns Amount throws ReplyStopped
+		self.stops.verdicts.handled(tag as Count)
+		self.notes.saw(tag, seen: Seen.handled)
+		return tag
+	end 'weigh' unrun 'dropped'
+		self.stops.verdicts.unran(tag as Count)
+		self.notes.saw(tag, seen: Seen.unrun)
+	end 'dropped'
+
+	export function tick(mutates self, id Amount, tag Amount)
+		self.stops.verdicts.handled(id as Count)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+		self.stops.verdicts.unran(id as Count)
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
+
+	export function stall(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.stall))
+		sleep(1)
+	end 'stall'
+
+	export function quit(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.quit))
+		self.handle.requestStop()
+//asks 		self.stops.verdicts.quits()
+	end 'quit'
+end 'Chest'
+
+type LockerStops implements StopPolicy with Locker.Message
+	function atStop(mutates self, message Locker.Message) returns StopDecision
+		return match message 'm'
+			store(tag, _) gives decisionByKey(tag as Count)
+			weigh(tag, _) gives decisionByKey(tag as Count)
+			tick(id, _) gives decisionByKey(id as Count)
+			stall gives StopDecision.run
+			quit gives StopDecision.run
+		end 'm'
+	end 'atStop'
+end 'LockerStops'
+
+// Locker and Bin take only what can be dropped, and have no unrun body, so what their stop drops the compiler drops.
+service Locker implements Shelf with Parcel, Stoppable has stopPolicy Discard //asks LockerStops
+	var notes as Notes
+	var quitted as bool
+
+	static function create(consumes notes Notes) returns Self
+		return Self{notes: notes, quitted: false}
+	end 'create'
+
+	export function store(mutates self, tag Amount, value Parcel)
+		heldToRun(tag as Count, quitted: self.quitted)
+		self.notes.saw(tag, seen: Seen.handled)
+	end 'store'
+
+	export function weigh(mutates self, tag Amount, parcel Parcel) returns Amount throws ReplyStopped
+		heldToRun(tag as Count, quitted: self.quitted)
+		self.notes.saw(tag, seen: Seen.handled)
+		return tag
+	end 'weigh'
+
+	export function tick(id Amount, tag Amount)
+		heldToRun(id as Count, quitted: self.quitted)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick'
+
+	export function stall(mutates self)
+		sleep(1)
+	end 'stall'
+
+	export function quit(mutates self)
+		self.handle.requestStop()
+//asks 		self.quitted = true
+	end 'quit'
+end 'Locker'
+
+type BinKey uses T implements Keys with (Bin.Message with T) where T implements sendable
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function keyOf(message Bin.Message with T) returns Count
+		return match message 'm'
+			store(tag, _) gives tag as Count
+			weigh(tag, _) gives tag as Count
+			tick(id, _) gives id as Count
+			stall gives keyOfKind(Keyless.stall)
+			quit gives keyOfKind(Keyless.quit)
+		end 'm'
+	end 'keyOf'
+end 'BinKey'
+
+service Bin uses T implements Shelf with T, Stoppable where T implements sendable has stopPolicy Discard //asks self.stops
+	var held as T
+	var notes as Notes
+	typealias BinKeys = BinKey with T
+
+	var stops as Alternates with (Bin.Message with T, BinKeys)
+
+	static function create(consumes held T, consumes notes Notes, phase Count) returns Self
+		return Self{held: held, notes: notes, stops: Alternates.create(BinKeys.make(), phase: phase)}
+	end 'create'
+
+	export function store(mutates self, tag Amount, value T)
+		self.stops.verdicts.handled(tag as Count)
+		self.notes.saw(tag, seen: Seen.handled)
+	end 'store'
+
+	export function weigh(mutates self, tag Amount, parcel Parcel) returns Amount throws ReplyStopped
+		self.stops.verdicts.handled(tag as Count)
+		self.notes.saw(tag, seen: Seen.handled)
+		return tag
+	end 'weigh'
+
+	export function tick(mutates self, id Amount, tag Amount)
+		self.stops.verdicts.handled(id as Count)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick'
+
+	export function stall(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.stall))
+		sleep(1)
+	end 'stall'
+
+	export function quit(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.quit))
+		self.handle.requestStop()
+//asks 		self.stops.verdicts.quits()
+	end 'quit'
+end 'Bin'
+
+// Hoard is what a Keeper of Parcels is also sent through. A Keeper of Tokens has no such handle (E3177).
+interface Hoard uses Item
+	function hand(mutates self, consumes crate Crate with Item)
+	function handNested(mutates self, consumes crate Crate with (Crate with Item))
+	function handOption(mutates self, consumes held Option with Item)
+	function handList(mutates self, consumes held Array with Item)
+	function handPair(mutates self, consumes held (Item, Amount))
+//drains 	function back(mutates self, consumes crate Crate with Item) returns Crate with Item throws ReplyStopped
+//drains 	function backNested(mutates self, consumes crate Crate with (Crate with Item)) returns Crate with (Crate with Item) throws ReplyStopped
+//drains 	function backOption(mutates self, consumes held Option with Item) returns Option with Item throws ReplyStopped
+//drains 	function backList(mutates self, consumes held Array with Item) returns Array with Item throws ReplyStopped
+//drains 	function backPair(mutates self, consumes held (Item, Amount)) returns (Item, Amount) throws ReplyStopped
+end 'Hoard'
+
+// Depot keeps what Keepers hand on until main takes it back, since a generic message can do nothing with a value that holds a
+// T but hand it on or reply with it. It ends with nothing kept.
+service Depot uses T implements Ends has stopPolicy Drain
+	var kept as Array with (Freight with T)
+
+	static function create(named Named with T) returns Self
+		return Self{kept: Array.create(0)}
+	end 'create'
+
+	static function emptied() returns Array with (Freight with T)
+		return Array.create(0)
+	end 'emptied'
+
+	export function put(mutates self, consumes freight Freight with T)
+		self.kept.push(freight)
+	end 'put'
+
+	export function takeAll(mutates self) returns Array with (Freight with T)
+		return exchange(self.kept, value: Self.emptied())
+	end 'takeAll'
+
+	function finish(consumes self)
+		self.kept.dropEmpty()
+	end 'finish'
+end 'Depot'
+
+type KeeperKey uses T implements Keys with (Keeper.Message with T)
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function keyOf(message Keeper.Message with T) returns Count
+		return match message 'm'
+			hand(_) gives keyOfKind(Keyless.hand)
+			handNested(_) gives keyOfKind(Keyless.handNested)
+			handOption(_) gives keyOfKind(Keyless.handOption)
+			handList(_) gives keyOfKind(Keyless.handList)
+			handPair(_) gives keyOfKind(Keyless.handPair)
+			back(_) gives keyOfKind(Keyless.back)
+			backNested(_) gives keyOfKind(Keyless.backNested)
+			backOption(_) gives keyOfKind(Keyless.backOption)
+			backList(_) gives keyOfKind(Keyless.backList)
+			backPair(_) gives keyOfKind(Keyless.backPair)
+			tick(id, _) gives id as Count
+			stall gives keyOfKind(Keyless.stall)
+			quit gives keyOfKind(Keyless.quit)
+		end 'm'
+	end 'keyOf'
+end 'KeeperKey'
+
+// Keeper takes a value of each shape, in a message with no reply, which it hands on to its depot, and in one that replies
+// with it. The unrun body of each hands it on to the depot of what was dropped.
+service Keeper uses T implements Hoard with T, Stoppable has stopPolicy Discard //asks self.stops
+	var depot as Depot.handle with T
+	var dropped as Depot.handle with T
+	var notes as Notes
+	typealias KeeperKeys = KeeperKey with T
+
+	var stops as Alternates with (Keeper.Message with T, KeeperKeys)
+
+	static function create(depot Depot.handle with T, dropped Depot.handle with T, consumes notes Notes, phase Count) returns Self
+		return Self{depot: depot.clone(), dropped: dropped.clone(), notes: notes, stops: Alternates.create(KeeperKeys.make(), phase: phase)}
+	end 'create'
+
+	export function hand(mutates self, consumes crate Crate with T)
+		self.stops.verdicts.handled(keyOfKind(Keyless.hand))
+		self.keep(Freight.record(crate))
+	end 'hand' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.hand))
+		self.lose(Freight.record(crate))
+	end 'lost'
+
+	export function handNested(mutates self, consumes crate Crate with (Crate with T))
+		self.stops.verdicts.handled(keyOfKind(Keyless.handNested))
+		self.keep(Freight.nested(crate))
+	end 'handNested' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.handNested))
+		self.lose(Freight.nested(crate))
+	end 'lost'
+
+	export function handOption(mutates self, consumes held Option with T)
+		self.stops.verdicts.handled(keyOfKind(Keyless.handOption))
+		self.keep(Freight.option(held))
+	end 'handOption' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.handOption))
+		self.lose(Freight.option(held))
+	end 'lost'
+
+	export function handList(mutates self, consumes held Array with T)
+		self.stops.verdicts.handled(keyOfKind(Keyless.handList))
+		self.keep(Freight.list(held))
+	end 'handList' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.handList))
+		self.lose(Freight.list(held))
+	end 'lost'
+
+	export function handPair(mutates self, consumes held (T, Amount))
+		self.stops.verdicts.handled(keyOfKind(Keyless.handPair))
+		self.keep(Freight.pair(held))
+	end 'handPair' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.handPair))
+		self.lose(Freight.pair(held))
+	end 'lost'
+
+	export function back(mutates self, consumes crate Crate with T) returns Crate with T throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.back))
+		return crate
+	end 'back' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.back))
+		self.lose(Freight.record(crate))
+	end 'lost'
+
+	export function backNested(mutates self, consumes crate Crate with (Crate with T)) returns Crate with (Crate with T) throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.backNested))
+		return crate
+	end 'backNested' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.backNested))
+		self.lose(Freight.nested(crate))
+	end 'lost'
+
+	export function backOption(mutates self, consumes held Option with T) returns Option with T throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.backOption))
+		return held
+	end 'backOption' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.backOption))
+		self.lose(Freight.option(held))
+	end 'lost'
+
+	export function backList(mutates self, consumes held Array with T) returns Array with T throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.backList))
+		return held
+	end 'backList' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.backList))
+		self.lose(Freight.list(held))
+	end 'lost'
+
+	export function backPair(mutates self, consumes held (T, Amount)) returns (T, Amount) throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.backPair))
+		return held
+	end 'backPair' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.backPair))
+		self.lose(Freight.pair(held))
+	end 'lost'
+
+	export function tick(mutates self, id Amount, tag Amount)
+		self.stops.verdicts.handled(id as Count)
+		if self.notes.ran(id, tag: tag, seen: Seen.handled, closed: self.handle.isStopRequested()) 'behind'
+			self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+		end 'behind'
+	end 'tick' unrun 'dropped'
+		self.stops.verdicts.unran(id as Count)
+		_ = self.notes.ran(id, tag: tag, seen: Seen.unrun, closed: true)
+		self.notes.atOnce(self.handle.post(Self.Message.tick(nextTick(id), tag: tag)))
+	end 'dropped'
+
+	export function stall(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.stall))
+		sleep(1)
+	end 'stall'
+
+	export function quit(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.quit))
+		self.handle.requestStop()
+//asks 		self.stops.verdicts.quits()
+	end 'quit'
+
+	function finish(consumes self)
+		self.stops.verdicts.expectHandled()
+	end 'finish'
+
+	function keep(consumes freight Freight with T)
+		try self.depot.put(freight) otherwise panic("services: a depot is stopped after its keepers")
+	end 'keep'
+
+	function lose(consumes freight Freight with T)
+		try self.dropped.put(freight) otherwise panic("services: a depot is stopped after its keepers")
+	end 'lose'
+end 'Keeper'
+
+union Target
+	vault(h Vault.handle)
+	chest(h Chest.handle with String)
+	locker(h Locker.handle)
+	bin(h Bin.handle with String)
+	tokenKeeper(h Keeper.handle with Token)
+	parcelKeeper(h Keeper.handle with Parcel)
+end 'Target'
+
+// Owned is the owner of a door service, until its stop.
+union Owned
+	vault(o Vault.owner)
+	chest(o Chest.owner with String)
+	locker(o Locker.owner)
+	bin(o Bin.owner with String)
+	tokenKeeper(o Keeper.owner with Token)
+	parcelKeeper(o Keeper.owner with Parcel)
+	ended
+end 'Owned'
+
+function targetOf(held Owned) returns Target
+	return match held 'held'
+		vault(o) gives Target.vault(o.handle)
+		chest(o) gives Target.chest(o.handle)
+		locker(o) gives Target.locker(o.handle)
+		bin(o) gives Target.bin(o.handle)
+		tokenKeeper(o) gives Target.tokenKeeper(o.handle)
+		parcelKeeper(o) gives Target.parcelKeeper(o.handle)
+		ended gives panic("services: a door service that has ended is no target")
+	end 'held'
+end 'targetOf'
+
+// ends ends a door service by its owner's stop(), unless it has ended.
+function ends(consumes held Owned)
+	match consumes held 'held'
+		vault(o) then o.stop()
+		chest(o) then o.stop()
+		locker(o) then o.stop()
+		bin(o) then o.stop()
+		tokenKeeper(o) then o.stop()
+		parcelKeeper(o) then o.stop()
+		ended then return
+	end 'held'
+end 'ends'
+
+function tagOf(stop DoorStop, via Via) returns Amount
+	return try ((stop.rawValue as Amount) * handleKinds + (via.rawValue as Amount)) as Amount otherwise panic("services: a tag past the tags")
+end 'tagOf'
+
+function tagAt(held Held, stop DoorStop, via Via) returns Amount
+	return try ((held.rawValue as Amount) * stopKinds * handleKinds + tagOf(stop, via: via)) as Amount otherwise panic("services: a tag past the tags")
+end 'tagAt'
+
+// serviceOf numbers a door service, whose senders' token ids follow from it.
+function serviceOf(to Target) returns Amount
+	return match to 'service'
+		vault gives 0
+		chest gives 1
+		locker gives 2
+		bin gives 3
+		tokenKeeper gives 4
+		parcelKeeper gives 5
+	end 'service'
+end 'serviceOf'
+
+function faceOf(to Target) returns Stoppable.handle
+	return match to 'service'
+		vault(h) gives h.clone() as Stoppable.handle
+		chest(h) gives h.clone() as Stoppable.handle
+		locker(h) gives h.clone() as Stoppable.handle
+		bin(h) gives h.clone() as Stoppable.handle
+		tokenKeeper(h) gives h.clone() as Stoppable.handle
+		parcelKeeper(h) gives h.clone() as Stoppable.handle
+	end 'service'
+end 'faceOf'
+
+// asksToStop asks a door service to stop, as a party that does not own it.
+function asksToStop(to Target, stop DoorStop)
+	match stop 'stop'
+		byHandle then asksByHandle(to)
+		byFace then faceOf(to).requestStop()
+		bySelf then try faceOf(to).quit() otherwise panic("services: a door service is stopped only once")
+		byOwner then panic("services: a party that owns no door service asks for its owner's stop")
+	end 'stop'
+end 'asksToStop'
+
+function asksByHandle(to Target)
+	match to 'service'
+		vault(h) then h.requestStop()
+		chest(h) then h.requestStop()
+		locker(h) then h.requestStop()
+		bin(h) then h.requestStop()
+		tokenKeeper(h) then h.requestStop()
+		parcelKeeper(h) then h.requestStop()
+	end 'service'
+end 'asksByHandle'
+
+// tickOf is a tick of the service to, as a message the runtime posts.
+function tickOf(to Target, id Amount, tag Amount) returns PostedMessage
+	return match to 'service'
+		vault(h) gives h.post(Vault.Message.tick(id, tag: tag))
+		chest(h) gives h.post(Chest.Message.tick(id, tag: tag))
+		locker(h) gives h.post(Locker.Message.tick(id, tag: tag))
+		bin(h) gives h.post(Bin.Message.tick(id, tag: tag))
+		tokenKeeper(h) gives h.post(Keeper.Message.tick(id, tag: tag))
+		parcelKeeper(h) gives h.post(Keeper.Message.tick(id, tag: tag))
+	end 'service'
+end 'tickOf'
+
+// owes posts a door service a tick just before its stop is made, by the party that makes it, so the tick is ahead of the
+// end: it is handled or, where the stop drops it, its unrun body runs. Where its kind has no unrun body, only a service that
+// drains owes it.
+function owes(to Target, drawn DoorStop, notes Notes)
+	let tag = tickTag(to, drawn: drawn)
+	let id = nextId(firstTick(to), after: 4)
+	notes.posted(id, tag: tag)
+	if not isUnbodied(to) then notes.owed(id)
+//drains 	if isUnbodied(to) then notes.owed(id)
+	notes.atOnce(tickOf(to, id: id, tag: tag))
+end 'owes'
+
+// isUnbodied is whether the tick of the door service to has no unrun body.
+function isUnbodied(to Target) returns bool
+	return match to 'service'
+		locker or
+		bin gives true
+		vault or
+		chest or
+		tokenKeeper or
+		parcelKeeper gives false
+	end 'service'
+end 'isUnbodied'
+
+function tickTag(to Target, drawn DoorStop) returns Amount
+	return tagAt(Held.postedUnbodied if isUnbodied(to) else Held.posted, stop: drawn, via: Via.own)
+end 'tickTag'
+
+function firstTick(to Target) returns Amount
+	return try (serviceOf(to) * tickSources) as Amount otherwise panic("services: a tick past the ids")
+end 'firstTick'
+
+// ticks posts a door service a tick from each source: a watched end, which posts it at once, a timer that is cancelled at
+// once, the service's own end, which posts it behind that end, and a timer, which it gives. Once the service has ended,
+// none may run.
+function ticks(to Target, face Stoppable.handle, drawn DoorStop, notes Notes, ended bool) returns Timer
+	let tag = tickTag(to, drawn: drawn)
+	let first = firstTick(to)
+	let atOnce = first
+	let cancelled = nextId(first, after: 1)
+	let behind = nextId(first, after: 2)
+	let timed = nextId(first, after: 3)
+	notes.posted(atOnce, tag: tag)
+	notes.posted(cancelled, tag: tag)
+	notes.posted(behind, tag: tag)
+	notes.posted(timed, tag: tag)
+	notes.barred(cancelled)
+	notes.barred(behind)
+	if ended 'late'
+		notes.barred(atOnce)
+		notes.barred(timed)
+	end 'late'
+	notes.atOnce(tickOf(to, id: atOnce, tag: tag))
+	let dropped = Timer.notifyAfter(1, message: tickOf(to, id: cancelled, tag: tag))
+	dropped.cancel()
+	face.notifyStopped(tickOf(to, id: behind, tag: tag))
+	return Timer.notifyAfter(1, message: tickOf(to, id: timed, tag: tag))
+end 'ticks'
+
+// casts sends a service every message with a value and no reply that it takes, through its own handle and each interface handle.
+function casts(to Target, drawn DoorStop, first Amount, notes Notes)
+	let own = tagAt(Held.bare, stop: drawn, via: Via.own)
+	let face = tagAt(Held.bare, stop: drawn, via: Via.face)
+	let lockerOwn = tagAt(Held.unbodied, stop: drawn, via: Via.own)
+	let lockerFace = tagAt(Held.unbodied, stop: drawn, via: Via.face)
+	match to 'service'
+		vault(h) then castsAtVault(h, own: own, face: face, first: first, notes: notes)
+		chest(h) then castsAtChest(h, own: own, face: face, first: first, notes: notes)
+		locker(h) then castsAtLocker(h, own: lockerOwn, face: lockerFace, notes: notes)
+		bin(h) then castsAtBin(h, own: lockerOwn, face: lockerFace, notes: notes)
+		tokenKeeper(h) then castsAtTokenKeeper(h, stop: drawn, first: first, notes: notes)
+		parcelKeeper(h) then castsAtParcelKeeper(h, stop: drawn, notes: notes)
+	end 'service'
+end 'casts'
+
+function castsAtVault(to Vault.handle, own Amount, face Amount, first Amount, notes Notes)
+	try to.take(Token.make(own, id: first, notes: notes.clone()), note: "note {first}") otherwise (e) 'took'
+		match consumes e 'why'
+			serviceStopped(token, _) then token.end(Seen.stopped)
+			cancelled(token, _) then token.end(Seen.cancelled)
+		end 'why'
+	end 'took'
+	try to.store(own, value: parcelSent(own, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: own, why: e)
+	end 'stored'
+	takes(to.clone() as Taker.handle, tag: face, id: nextId(first, after: 2), notes: notes)
+	stores(to.clone() as Shelf.handle with Parcel, tag: face, notes: notes)
+end 'castsAtVault'
+
+function castsAtChest(to Chest.handle with String, own Amount, face Amount, first Amount, notes Notes)
+	try to.take(Token.make(own, id: first, notes: notes.clone()), note: "note {first}") otherwise (e) 'took'
+		match consumes e 'why'
+			serviceStopped(token, _) then token.end(Seen.stopped)
+			cancelled(token, _) then token.end(Seen.cancelled)
+		end 'why'
+	end 'took'
+	try to.keep(Token.make(own, id: nextId(first, after: 1), notes: notes.clone()), value: "kept {own}") otherwise (e) 'held'
+		match consumes e 'why'
+			serviceStopped(token, _) then token.end(Seen.stopped)
+			cancelled(token, _) then token.end(Seen.cancelled)
+		end 'why'
+	end 'held'
+	try to.store(own, value: textSent(own, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: own, why: e)
+	end 'stored'
+	takes(to.clone() as Taker.handle, tag: face, id: nextId(first, after: 2), notes: notes)
+	storesText(to.clone() as Shelf.handle with String, tag: face, notes: notes)
+end 'castsAtChest'
+
+function castsAtLocker(to Locker.handle, own Amount, face Amount, notes Notes)
+	try to.store(own, value: parcelSent(own, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: own, why: e)
+	end 'stored'
+	stores(to.clone() as Shelf.handle with Parcel, tag: face, notes: notes)
+end 'castsAtLocker'
+
+function castsAtBin(to Bin.handle with String, own Amount, face Amount, notes Notes)
+	try to.store(own, value: textSent(own, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: own, why: e)
+	end 'stored'
+	storesText(to.clone() as Shelf.handle with String, tag: face, notes: notes)
+end 'castsAtBin'
+
+function takes(to Taker.handle, tag Amount, id Amount, notes Notes)
+	try to.take(Token.make(tag, id: id, notes: notes.clone()), note: "note {id}") otherwise (e) 'took'
+		match consumes e 'why'
+			serviceStopped(token, _) then token.end(Seen.stopped)
+			cancelled(token, _) then token.end(Seen.cancelled)
+		end 'why'
+	end 'took'
+end 'takes'
+
+function stores(to Shelf.handle with Parcel, tag Amount, notes Notes)
+	try to.store(tag, value: parcelSent(tag, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: tag, why: e)
+	end 'stored'
+end 'stores'
+
+function storesText(to Shelf.handle with String, tag Amount, notes Notes)
+	try to.store(tag, value: textSent(tag, notes: notes)) otherwise (e) 'stored'
+		refusedSend(notes, tag: tag, why: e)
+	end 'stored'
+end 'storesText'
+
+// A Keeper's casts are one message of each shape with no reply, and its asks one of each shape with a reply.
+function castsAtTokenKeeper(to Keeper.handle with Token, stop DoorStop, first Amount, notes Notes)
+	try to.hand(Crate.create(Token.make(tagAt(Held.tokenRecord, stop: stop, via: Via.own), id: first, notes: notes.clone()))) otherwise (e) 'record'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.record(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.record(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'record'
+	try to.handNested(Crate.create(Crate.create(Token.make(tagAt(Held.tokenNested, stop: stop, via: Via.own), id: nextId(first, after: 1), notes: notes.clone())))) otherwise (e) 'nested'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.nested(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.nested(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'nested'
+	try to.handOption(Option.some(Token.make(tagAt(Held.tokenOption, stop: stop, via: Via.own), id: nextId(first, after: 2), notes: notes.clone()))) otherwise (e) 'option'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.option(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.option(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'option'
+	try to.handList([Token.make(tagAt(Held.tokenList, stop: stop, via: Via.own), id: nextId(first, after: 3), notes: notes.clone())]) otherwise (e) 'entry'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.list(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.list(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'entry'
+	try to.handPair((Token.make(tagAt(Held.tokenPair, stop: stop, via: Via.own), id: nextId(first, after: 4), notes: notes.clone()), 0 as Amount)) otherwise (e) 'pair'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.pair(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.pair(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'pair'
+end 'castsAtTokenKeeper'
+
+function asksAtTokenKeeper(to Keeper.handle with Token, stop DoorStop, first Amount, notes Notes)
+	if let reply = try to.back(Crate.create(Token.make(tagAt(Held.tokenRecord, stop: stop, via: Via.own), id: nextId(first, after: 5), notes: notes.clone()))) 'record'
+		if let back = try await reply 'answered'
+			endsFreight(Freight.record(back), seen: Seen.handled)
+		end 'answered'
+	end 'record' else (e) 'recordRefused'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.record(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.record(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'recordRefused'
+	if let reply = try to.backNested(Crate.create(Crate.create(Token.make(tagAt(Held.tokenNested, stop: stop, via: Via.own), id: nextId(first, after: 6), notes: notes.clone())))) 'nested'
+		if let back = try await reply 'answered'
+			endsFreight(Freight.nested(back), seen: Seen.handled)
+		end 'answered'
+	end 'nested' else (e) 'nestedRefused'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.nested(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.nested(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'nestedRefused'
+	if let reply = try to.backOption(Option.some(Token.make(tagAt(Held.tokenOption, stop: stop, via: Via.own), id: nextId(first, after: 7), notes: notes.clone()))) 'option'
+		if let back = try await reply 'answered'
+			endsFreight(Freight.option(back), seen: Seen.handled)
+		end 'answered'
+	end 'option' else (e) 'optionRefused'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.option(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.option(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'optionRefused'
+	if let reply = try to.backList([Token.make(tagAt(Held.tokenList, stop: stop, via: Via.own), id: nextId(first, after: 8), notes: notes.clone())]) 'entry'
+		if let back = try await reply 'answered'
+			endsFreight(Freight.list(back), seen: Seen.handled)
+		end 'answered'
+	end 'entry' else (e) 'entryRefused'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.list(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.list(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'entryRefused'
+	if let reply = try to.backPair((Token.make(tagAt(Held.tokenPair, stop: stop, via: Via.own), id: nextId(first, after: 9), notes: notes.clone()), 0 as Amount)) 'pair'
+		if let back = try await reply 'answered'
+			endsFreight(Freight.pair(back), seen: Seen.handled)
+		end 'answered'
+	end 'pair' else (e) 'pairRefused'
+		match consumes e 'why'
+			serviceStopped(refused) then endsFreight(Freight.pair(refused), seen: Seen.stopped)
+			cancelled(refused) then endsFreight(Freight.pair(refused), seen: Seen.cancelled)
+		end 'why'
+	end 'pairRefused'
+end 'asksAtTokenKeeper'
+
+function castsAtParcelKeeper(to Keeper.handle with Parcel, stop DoorStop, notes Notes)
+	let recordTag = tagAt(Held.parcelRecord, stop: stop, via: Via.own)
+	try to.hand(Crate.create(parcelSent(recordTag, notes: notes))) otherwise (e) 'record'
+		match consumes e 'why'
+			serviceStopped then notes.saw(recordTag, seen: Seen.stopped)
+			cancelled then notes.saw(recordTag, seen: Seen.cancelled)
+		end 'why'
+	end 'record'
+	let nestedTag = tagAt(Held.parcelNested, stop: stop, via: Via.own)
+	try to.handNested(Crate.create(Crate.create(parcelSent(nestedTag, notes: notes)))) otherwise (e) 'nested'
+		match consumes e 'why'
+			serviceStopped then notes.saw(nestedTag, seen: Seen.stopped)
+			cancelled then notes.saw(nestedTag, seen: Seen.cancelled)
+		end 'why'
+	end 'nested'
+	let optionTag = tagAt(Held.parcelOption, stop: stop, via: Via.own)
+	try to.handOption(Option.some(parcelSent(optionTag, notes: notes))) otherwise (e) 'option'
+		match consumes e 'why'
+			serviceStopped then notes.saw(optionTag, seen: Seen.stopped)
+			cancelled then notes.saw(optionTag, seen: Seen.cancelled)
+		end 'why'
+	end 'option'
+	let listTag = tagAt(Held.parcelList, stop: stop, via: Via.own)
+	try to.handList([parcelSent(listTag, notes: notes)]) otherwise (e) 'entry'
+		match consumes e 'why'
+			serviceStopped then notes.saw(listTag, seen: Seen.stopped)
+			cancelled then notes.saw(listTag, seen: Seen.cancelled)
+		end 'why'
+	end 'entry'
+	let pairTag = tagAt(Held.parcelPair, stop: stop, via: Via.own)
+	try to.handPair((parcelSent(pairTag, notes: notes), 0 as Amount)) otherwise (e) 'pair'
+		match consumes e 'why'
+			serviceStopped then notes.saw(pairTag, seen: Seen.stopped)
+			cancelled then notes.saw(pairTag, seen: Seen.cancelled)
+		end 'why'
+	end 'pair'
+	handsFace(to.clone() as Hoard.handle with Parcel, stop: stop, notes: notes)
+end 'castsAtParcelKeeper'
+
+function handsFace(to Hoard.handle with Parcel, stop DoorStop, notes Notes)
+	let recordTag = tagAt(Held.parcelRecord, stop: stop, via: Via.face)
+	try to.hand(Crate.create(parcelSent(recordTag, notes: notes))) otherwise (e) 'record'
+		refusedSend(notes, tag: recordTag, why: e)
+	end 'record'
+	let nestedTag = tagAt(Held.parcelNested, stop: stop, via: Via.face)
+	try to.handNested(Crate.create(Crate.create(parcelSent(nestedTag, notes: notes)))) otherwise (e) 'nested'
+		refusedSend(notes, tag: nestedTag, why: e)
+	end 'nested'
+	let optionTag = tagAt(Held.parcelOption, stop: stop, via: Via.face)
+	try to.handOption(Option.some(parcelSent(optionTag, notes: notes))) otherwise (e) 'option'
+		refusedSend(notes, tag: optionTag, why: e)
+	end 'option'
+	let listTag = tagAt(Held.parcelList, stop: stop, via: Via.face)
+	try to.handList([parcelSent(listTag, notes: notes)]) otherwise (e) 'entry'
+		refusedSend(notes, tag: listTag, why: e)
+	end 'entry'
+	let pairTag = tagAt(Held.parcelPair, stop: stop, via: Via.face)
+	try to.handPair((parcelSent(pairTag, notes: notes), 0 as Amount)) otherwise (e) 'pair'
+		refusedSend(notes, tag: pairTag, why: e)
+	end 'pair'
+end 'handsFace'
+
+function asksAtParcelKeeper(to Keeper.handle with Parcel, stop DoorStop, notes Notes)
+	let recordTag = tagAt(Held.parcelRecord, stop: stop, via: Via.own)
+	if let reply = try to.back(Crate.create(parcelSent(recordTag, notes: notes))) 'record'
+		if let back = try await reply 'answered'
+			countsFreight(Freight.record(back), seen: Seen.handled, notes: notes)
+		end 'answered'
+	end 'record' else (e) 'recordRefused'
+		match consumes e 'why'
+			serviceStopped then notes.saw(recordTag, seen: Seen.stopped)
+			cancelled then notes.saw(recordTag, seen: Seen.cancelled)
+		end 'why'
+	end 'recordRefused'
+	let nestedTag = tagAt(Held.parcelNested, stop: stop, via: Via.own)
+	if let reply = try to.backNested(Crate.create(Crate.create(parcelSent(nestedTag, notes: notes)))) 'nested'
+		if let back = try await reply 'answered'
+			countsFreight(Freight.nested(back), seen: Seen.handled, notes: notes)
+		end 'answered'
+	end 'nested' else (e) 'nestedRefused'
+		match consumes e 'why'
+			serviceStopped then notes.saw(nestedTag, seen: Seen.stopped)
+			cancelled then notes.saw(nestedTag, seen: Seen.cancelled)
+		end 'why'
+	end 'nestedRefused'
+	let optionTag = tagAt(Held.parcelOption, stop: stop, via: Via.own)
+	if let reply = try to.backOption(Option.some(parcelSent(optionTag, notes: notes))) 'option'
+		if let back = try await reply 'answered'
+			countsFreight(Freight.option(back), seen: Seen.handled, notes: notes)
+		end 'answered'
+	end 'option' else (e) 'optionRefused'
+		match consumes e 'why'
+			serviceStopped then notes.saw(optionTag, seen: Seen.stopped)
+			cancelled then notes.saw(optionTag, seen: Seen.cancelled)
+		end 'why'
+	end 'optionRefused'
+	let listTag = tagAt(Held.parcelList, stop: stop, via: Via.own)
+	if let reply = try to.backList([parcelSent(listTag, notes: notes)]) 'entry'
+		if let back = try await reply 'answered'
+			countsFreight(Freight.list(back), seen: Seen.handled, notes: notes)
+		end 'answered'
+	end 'entry' else (e) 'entryRefused'
+		match consumes e 'why'
+			serviceStopped then notes.saw(listTag, seen: Seen.stopped)
+			cancelled then notes.saw(listTag, seen: Seen.cancelled)
+		end 'why'
+	end 'entryRefused'
+	let pairTag = tagAt(Held.parcelPair, stop: stop, via: Via.own)
+	if let reply = try to.backPair((parcelSent(pairTag, notes: notes), 0 as Amount)) 'pair'
+		if let back = try await reply 'answered'
+			countsFreight(Freight.pair(back), seen: Seen.handled, notes: notes)
+		end 'answered'
+	end 'pair' else (e) 'pairRefused'
+		match consumes e 'why'
+			serviceStopped then notes.saw(pairTag, seen: Seen.stopped)
+			cancelled then notes.saw(pairTag, seen: Seen.cancelled)
+		end 'why'
+	end 'pairRefused'
+//drains 	asksFaceHoard(to.clone() as Hoard.handle with Parcel, stop: stop, notes: notes)
+end 'asksAtParcelKeeper'
+
+//drains function asksFaceHoard(to Hoard.handle with Parcel, stop DoorStop, notes Notes)
+//drains 	let recordTag = tagAt(Held.parcelRecord, stop: stop, via: Via.face)
+//drains 	if let reply = try to.back(Crate.create(parcelSent(recordTag, notes: notes))) 'record'
+//drains 		if let back = try await reply 'answered'
+//drains 			countsFreight(Freight.record(back), seen: Seen.handled, notes: notes)
+//drains 		end 'answered'
+//drains 	end 'record' else (e) 'recordRefused'
+//drains 		refusedSend(notes, tag: recordTag, why: e)
+//drains 	end 'recordRefused'
+//drains 	let nestedTag = tagAt(Held.parcelNested, stop: stop, via: Via.face)
+//drains 	if let reply = try to.backNested(Crate.create(Crate.create(parcelSent(nestedTag, notes: notes)))) 'nested'
+//drains 		if let back = try await reply 'answered'
+//drains 			countsFreight(Freight.nested(back), seen: Seen.handled, notes: notes)
+//drains 		end 'answered'
+//drains 	end 'nested' else (e) 'nestedRefused'
+//drains 		refusedSend(notes, tag: nestedTag, why: e)
+//drains 	end 'nestedRefused'
+//drains 	let optionTag = tagAt(Held.parcelOption, stop: stop, via: Via.face)
+//drains 	if let reply = try to.backOption(Option.some(parcelSent(optionTag, notes: notes))) 'option'
+//drains 		if let back = try await reply 'answered'
+//drains 			countsFreight(Freight.option(back), seen: Seen.handled, notes: notes)
+//drains 		end 'answered'
+//drains 	end 'option' else (e) 'optionRefused'
+//drains 		refusedSend(notes, tag: optionTag, why: e)
+//drains 	end 'optionRefused'
+//drains 	let listTag = tagAt(Held.parcelList, stop: stop, via: Via.face)
+//drains 	if let reply = try to.backList([parcelSent(listTag, notes: notes)]) 'entry'
+//drains 		if let back = try await reply 'answered'
+//drains 			countsFreight(Freight.list(back), seen: Seen.handled, notes: notes)
+//drains 		end 'answered'
+//drains 	end 'entry' else (e) 'entryRefused'
+//drains 		refusedSend(notes, tag: listTag, why: e)
+//drains 	end 'entryRefused'
+//drains 	let pairTag = tagAt(Held.parcelPair, stop: stop, via: Via.face)
+//drains 	if let reply = try to.backPair((parcelSent(pairTag, notes: notes), 0 as Amount)) 'pair'
+//drains 		if let back = try await reply 'answered'
+//drains 			countsFreight(Freight.pair(back), seen: Seen.handled, notes: notes)
+//drains 		end 'answered'
+//drains 	end 'pair' else (e) 'pairRefused'
+//drains 		refusedSend(notes, tag: pairTag, why: e)
+//drains 	end 'pairRefused'
+//drains end 'asksFaceHoard'
+
+// takesTokens ends what a depot of Tokens kept. Its keepers have ended, so all they handed on is queued ahead of this send.
+function takesTokens(from Depot.handle with Token, seen Seen)
+	let asked = try from.takeAll() otherwise panic("services: a depot is stopped only later")
+	var kept = await asked
+	while kept.count() > 0 'each'
+		endsFreight(kept.pop(), seen: seen)
+	end 'each'
+	kept.dropEmpty()
+end 'takesTokens'
+
+function takesParcels(from Depot.handle with Parcel, seen Seen, notes Notes)
+	let asked = try from.takeAll() otherwise panic("services: a depot is stopped only later")
+	var kept = await asked
+	while kept.count() > 0 'each'
+		countsFreight(kept.pop(), seen: seen, notes: notes)
+	end 'each'
+end 'takesParcels'
+
+// asks sends a service every message with a value and a reply that it takes, and awaits each. A reply that a stop dropped
+// with its message fails the await.
+function asks(to Target, drawn DoorStop, first Amount, notes Notes)
+	let own = tagAt(Held.bare, stop: drawn, via: Via.own)
+	let face = tagAt(Held.bare, stop: drawn, via: Via.face)
+	let redeemed = nextId(first, after: 3)
+	let faced = nextId(first, after: 4)
+	match to 'service'
+		vault(h) then asksAtVault(h, own: own, face: face, redeemed: redeemed, faced: faced, notes: notes)
+		chest(h) then asksAtChest(h, own: own, face: face, redeemed: redeemed, faced: faced, notes: notes)
+		locker(h) then weighsAtLocker(h, tag: tagAt(Held.unbodied, stop: drawn, via: Via.own), notes: notes)
+		bin(h) then weighsAtBin(h, tag: tagAt(Held.unbodied, stop: drawn, via: Via.own), notes: notes)
+		tokenKeeper(h) then asksAtTokenKeeper(h, stop: drawn, first: first, notes: notes)
+		parcelKeeper(h) then asksAtParcelKeeper(h, stop: drawn, notes: notes)
+	end 'service'
+end 'asks'
+
+function asksAtVault(to Vault.handle, own Amount, face Amount, redeemed Amount, faced Amount, notes Notes)
+	redeemsAtVault(to, tag: own, id: redeemed, notes: notes)
+	weighsOwnVault(to, tag: own, notes: notes)
+//drains 	asksFace(to.clone() as Taker.handle, tag: face, id: faced, notes: notes)
+end 'asksAtVault'
+
+function asksAtChest(to Chest.handle with String, own Amount, face Amount, redeemed Amount, faced Amount, notes Notes)
+	redeemsAtChest(to, tag: own, id: redeemed, notes: notes)
+	weighsOwnChest(to, tag: own, notes: notes)
+//drains 	asksFace(to.clone() as Taker.handle, tag: face, id: faced, notes: notes)
+end 'asksAtChest'
+
+function redeemsAtVault(to Vault.handle, tag Amount, id Amount, notes Notes)
+	let reply = try to.redeem(Token.make(tag, id: id, notes: notes.clone())) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end(Seen.stopped)
+			cancelled(token) then token.end(Seen.cancelled)
+		end 'why'
+		return
+	end 'refused'
+	_ = try await reply otherwise return
+end 'redeemsAtVault'
+
+function redeemsAtChest(to Chest.handle with String, tag Amount, id Amount, notes Notes)
+	let reply = try to.redeem(Token.make(tag, id: id, notes: notes.clone())) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end(Seen.stopped)
+			cancelled(token) then token.end(Seen.cancelled)
+		end 'why'
+		return
+	end 'refused'
+	_ = try await reply otherwise return
+end 'redeemsAtChest'
+
+function weighsOwnVault(to Vault.handle, tag Amount, notes Notes)
+	let weight = try to.weigh(tag, parcel: parcelSent(tag, notes: notes)) otherwise (e) 'refused'
+		refusedSend(notes, tag: tag, why: e)
+		return
+	end 'refused'
+	_ = try await weight otherwise return
+end 'weighsOwnVault'
+
+function weighsOwnChest(to Chest.handle with String, tag Amount, notes Notes)
+	let weight = try to.weigh(tag, parcel: parcelSent(tag, notes: notes)) otherwise (e) 'refused'
+		refusedSend(notes, tag: tag, why: e)
+		return
+	end 'refused'
+	_ = try await weight otherwise return
+end 'weighsOwnChest'
+
+//drains function asksFace(to Taker.handle, tag Amount, id Amount, notes Notes)
+//drains 	redeemsFace(to, tag: tag, id: id, notes: notes)
+//drains 	let weight = try to.weigh(tag, parcel: parcelSent(tag, notes: notes)) otherwise (e) 'refused'
+//drains 		refusedSend(notes, tag: tag, why: e)
+//drains 		return
+//drains 	end 'refused'
+//drains 	_ = try await weight otherwise return
+//drains end 'asksFace'
+//drains
+//drains function redeemsFace(to Taker.handle, tag Amount, id Amount, notes Notes)
+//drains 	let reply = try to.redeem(Token.make(tag, id: id, notes: notes.clone())) otherwise (e) 'refused'
+//drains 		match consumes e 'why'
+//drains 			serviceStopped(token) then token.end(Seen.stopped)
+//drains 			cancelled(token) then token.end(Seen.cancelled)
+//drains 		end 'why'
+//drains 		return
+//drains 	end 'refused'
+//drains 	_ = try await reply otherwise return
+//drains end 'redeemsFace'
+
+function weighsAtLocker(to Locker.handle, tag Amount, notes Notes)
+	let weight = try to.weigh(tag, parcel: parcelSent(tag, notes: notes)) otherwise (e) 'refused'
+		refusedSend(notes, tag: tag, why: e)
+		return
+	end 'refused'
+	_ = try await weight otherwise return
+end 'weighsAtLocker'
+
+function weighsAtBin(to Bin.handle with String, tag Amount, notes Notes)
+	let weight = try to.weigh(tag, parcel: parcelSent(tag, notes: notes)) otherwise (e) 'refused'
+		refusedSend(notes, tag: tag, why: e)
+		return
+	end 'refused'
+	_ = try await weight otherwise return
+end 'weighsAtBin'
+
+// sendsAll sends a service every message with a value that it takes, those with no reply first.
+function sendsAll(to Target, drawn DoorStop, first Amount, notes Notes) returns bool
+	casts(to, drawn: drawn, first: first, notes: notes)
+	asks(to, drawn: drawn, first: first, notes: notes)
+	return true
+end 'sendsAll'
+
+// Courier is another service of the door: it sends the values with no reply from its own message, which may not wait for a
+// reply, and asks a service to stop.
+service Courier has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function carry(to Target, drawn DoorStop, first Amount, notes Notes) returns bool
+		casts(to, drawn: drawn, first: first, notes: notes)
+		return true
+	end 'carry'
+
+	export function stops(to Target, stop DoorStop, after Amount, notes Notes)
+		yields(after)
+		owes(to, drawn: stop, notes: notes)
+		asksToStop(to, stop: stop)
+	end 'stops'
+end 'Courier'
+
+function yields(times Amount)
+	for _ in 0 upto times 'each'
+		Scheduler.yield()
+	end 'each'
+end 'yields'
+
+// dropsSends starts a coroutine that sends the values to a service and drops it, as dropsSend does.
+function dropsSends(consumes to Target, drawn DoorStop, first Amount, consumes notes Notes)
+	let held = [async sendsValuesOnceCancelled(to, drawn: drawn, first: first, notes: notes)]
+	Scheduler.yield()
+	if held.count() != 1 then panic("services: the coroutine to drop is not held")
+end 'dropsSends'
+
+function sendsValuesOnceCancelled(consumes to Target, drawn DoorStop, first Amount, consumes notes Notes) returns bool
+	sleep(ForeverMs)
+	return sendsAll(to, drawn: drawn, first: first, notes: notes)
+end 'sendsValuesOnceCancelled'
+
+// sendsFromTasks sends a door service every value from a coroutine, a dropped coroutine and main, and ends during, the
+// owner of a service that its owner stops among these sends and nothing else, after the yields. Where stopsIt, that is the
+// stop of the service, which owes its tick.
+function sendsFromTasks(to Target, drawn DoorStop, base Amount, notes Notes, consumes during Owned, after Amount, stopsIt bool)
+	let asking = async sendsAll(to, drawn: drawn, first: senderIds(base, sender: 1), notes: notes)
+	dropsSends(to.clone(), drawn: drawn, first: senderIds(base, sender: 2), notes: notes.clone())
+	yields(after)
+	if stopsIt then owes(to, drawn: drawn, notes: notes)
+	ends(during)
+	_ = sendsAll(to, drawn: drawn, first: senderIds(base, sender: 3), notes: notes)
+	_ = await asking
+end 'sendsFromTasks'
+
+// stopsAsDrawn stops a door service from main, by its owner's stop() or by asking it through a handle.
+function stopsAsDrawn(mutates held Owned, to Target, drawn DoorStop, notes Notes)
+	owes(to, drawn: drawn, notes: notes)
+	if drawn == DoorStop.byOwner 'owner'
+		ends(exchange(held, value: Owned.ended))
+		return
+	end 'owner'
+	asksToStop(to, stop: drawn)
+end 'stopsAsDrawn'
+
+// stopsBehind stops a door service from main while values wait behind a slow handler of it, which another service casts
+// ahead of the stop, or, where the service asks itself to stop, behind the message that asks.
+function stopsBehind(mutates held Owned, to Target, face Stoppable.handle, drawn DoorStop, first Amount, notes Notes, carrier Courier.handle)
+	try face.stall() otherwise panic("services: a door service is stalled before it is stopped")
+	if drawn == DoorStop.bySelf then stopsAsDrawn(held, to: to, drawn: drawn, notes: notes)
+	let carried = try carrier.carry(to.clone(), drawn: drawn, first: first, notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
+	_ = await carried
+	if drawn != DoorStop.bySelf then stopsAsDrawn(held, to: to, drawn: drawn, notes: notes)
+end 'stopsBehind'
+
+// knocks stops one door service as drawn, at the timing drawn, sends it every value, and ends its owner. Early, the stop is
+// done, so every send is refused wherever it is from, and another service and main alone send. Late, another service's
+// messages with no reply are queued behind a slow handler before anything else is sent, so the service is behind as the
+// cancelled coroutine sends, and the stop finds another batch of them waiting. Midst, no value is sent ahead of the stop, which another service asks for after some yields, or
+// which the owner makes from main while its coroutines send, so the sends race it. By an odd delay, and where the service is
+// asked at once to stop itself, it runs a slow handler first, so a stop that is a message waits behind sends, and sends wait
+// behind it, which a stop drops where the service discards.
+function knocks(consumes owned Owned, drawn DoorStop, timing DoorTiming, delay Amount, notes Notes, carrier Courier.handle, stopper Courier.handle)
+	var held = owned
+	let to = targetOf(held)
+	let face = faceOf(to)
+	let base = try (serviceOf(to) * sendersOfService * idsOfSender) as Amount otherwise panic("services: an id past the ids")
+	if timing == DoorTiming.early 'early'
+		stopsAsDrawn(held, to: to, drawn: drawn, notes: notes)
+		await face.stopped()
+		let spent = ticks(to, face: face, drawn: drawn, notes: notes, ended: true)
+		let refused = try carrier.carry(to.clone(), drawn: drawn, first: senderIds(base, sender: 0), notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
+		_ = sendsAll(to, drawn: drawn, first: senderIds(base, sender: 3), notes: notes)
+		_ = await refused
+		spent.cancel()
+		ends(held)
+		return
+	end 'early'
+	if timing == DoorTiming.late or delay mod 2 == 1 or (drawn == DoorStop.bySelf and delay == 0) 'slowed'
+		try face.stall() otherwise panic("services: a door service is stalled before it is stopped")
+	end 'slowed'
+	let after = try (delay * yieldsPerDelay) as Amount otherwise panic("services: a delay past the most")
+	if timing == DoorTiming.midst and drawn != DoorStop.byOwner 'midst'
+		try stopper.stops(to.clone(), stop: drawn, after: after, notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
+	end 'midst'
+	let armed = ticks(to, face: face, drawn: drawn, notes: notes, ended: false)
+	let carried = try carrier.carry(to.clone(), drawn: drawn, first: senderIds(base, sender: 0), notes: notes.clone()) otherwise panic("services: a courier is stopped only later")
+	if timing == DoorTiming.late 'late'
+		_ = await carried
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0, stopsIt: false)
+		stopsBehind(held, to: to, face: face, drawn: drawn, first: senderIds(base, sender: 4), notes: notes, carrier: carrier)
+	end 'late' else if drawn == DoorStop.byOwner 'owned'
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: exchange(held, value: Owned.ended), after: after, stopsIt: true)
+		_ = await carried
+	end 'owned' else 'asked'
+		sendsFromTasks(to, drawn: drawn, base: base, notes: notes, during: Owned.ended, after: 0, stopsIt: false)
+		_ = await carried
+	end 'asked'
+	await face.stopped()
+	armed.cancel()
+	ends(held)
+end 'knocks'
+
+// senderIds is the first of the token ids of a sender of the service whose ids begin at base.
+function senderIds(base Amount, sender Amount) returns Amount
+	return nextId(base, after: try (sender * idsOfSender) as Amount otherwise panic("services: an id past the ids"))
+end 'senderIds'
+
+// door knocks at two of the door's services, ends what keeps count of them, and prints how often each case was seen, those of
+// a run whose sends raced the stop apart from the others. It gives the exit code of the run's tokens.
+function door(stop DoorStop, timing DoorTiming, delay Amount, pair DoorPair, over Ledger.handle, phase Count) returns ExitCode
+	let book = spawn Book.create()
+	let notes = Notes.make(book.handle, over: over)
+	let carrier = spawn Courier.create()
+	let stopper = spawn Courier.create()
+	let tokenDepot = spawn Depot.create(TokenNamed.create())
+	let tokensLost = spawn Depot.create(TokenNamed.create())
+	let parcelDepot = spawn Depot.create(ParcelNamed.create())
+	let parcelsLost = spawn Depot.create(ParcelNamed.create())
+	// A run knocks at one service that takes tokens and one that takes only what can be dropped, one of the two generic, or at
+	// both instances of the Keeper.
+	var knocked = match pair 'pair'
+		plainTaker gives [Owned.vault(spawn Vault.create(notes.clone())), Owned.bin(spawn Bin.create("held", notes: notes.clone(), phase: phase))]
+		genericTaker gives [Owned.chest(spawn Chest.create("held", notes: notes.clone(), phase: phase)), Owned.locker(spawn Locker.create(notes.clone()))]
+		keepers gives [Owned.tokenKeeper(spawn Keeper.create(tokenDepot.handle, dropped: tokensLost.handle, notes: notes.clone(), phase: phase)), Owned.parcelKeeper(spawn Keeper.create(parcelDepot.handle, dropped: parcelsLost.handle, notes: notes.clone(), phase: phase))]
+	end 'pair'
+	for owned in knocked.drain() 'knocked'
+		knocks(owned, drawn: stop, timing: timing, delay: delay, notes: notes, carrier: carrier.handle, stopper: stopper.handle)
+	end 'knocked'
+	knocked.dropEmpty()
+	carrier.stop()
+	stopper.stop()
+	takesTokens(tokenDepot.handle, seen: Seen.handled)
+	takesTokens(tokensLost.handle, seen: Seen.unrun)
+	takesParcels(parcelDepot.handle, seen: Seen.handled, notes: notes)
+	takesParcels(parcelsLost.handle, seen: Seen.unrun, notes: notes)
+	tokenDepot.stop()
+	tokensLost.stop()
+	parcelDepot.stop()
+	parcelsLost.stop()
+	// Every post of an end and of a case was made above, so it is queued ahead of these sends.
+	let cases = try book.cases() otherwise panic("services: the book is stopped below")
+	let group = "racing" if timing == DoorTiming.midst else "ordered"
+	print("door cases {group}{await cases}\n")
+	let verdict = try book.verdict() otherwise panic("services: the book is stopped below")
+	let found = await verdict
+	book.stop()
+	return 0 if found == Fault.sound else faulted(found)
+end 'door'
+
+// The end's receiver. Slow is held in its first message, with more fills queued behind it than any turn the run draws, so it is
+// behind until main has it catch up, which main does only once the leaver has ended. Whatever the leaver sends it from its stop
+// on is sent to a receiver that is behind: by the message the stop comes to, by the messages that wait, which a service that
+// drains runs, one that discards runs the unrun bodies of, and one with a policy of its own does either with, and by its
+// finish.
+
+// SentBy is what of the leaver sent a parcel: a message that ends before the stop, muted on the receiver, the message that the
+// stop comes to, a waiting message that runs, its unrun body, or the finish.
+enum SentBy
+	muted
+	stopped
+	drained
+	unrun
+	finish
+end 'SentBy'
+
+// FirstSend is what the leaver's first message does: it sends and ends, so that its service is muted as it is stopped, it
+// sends and runs until the stop, or it only runs until the stop.
+enum FirstSend
+	passes
+	stays
+	waits
+end 'FirstSend'
+
+enum LeaveWay
+	byHandle
+	byOwner
+end 'LeaveWay'
+
+// receiverFills is more than the largest turn the interpreter draws.
+let receiverFills = 8 as Amount
+
+// Long enough on the run's clock for a message that was sent to have started, or ended and been muted.
+let settleMs = 1
+
+// How long the receiver is behind at most, which only an end that it holds comes to.
+let guardMs = 1000
+
+service Gate has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Gate'
+
+// Guard opens the receiver's gate where the leaver has not ended in time, so that a held end is found and does not hang.
+service Guard implements Ends has stopPolicy Drain
+	let gate as Gate.handle
+	var fired as bool
+	var timer as Timer
+
+	static function create(consumes gate Gate.handle) returns Self
+		return Self{gate: gate, fired: false, timer: Timer.notifyAfter(guardMs, message: self.handle.post(Guard.Message.due))}
+	end 'create'
+
+	export function due(mutates self)
+		self.fired = true
+		self.gate.requestStop()
+	end 'due'
+
+	export function hasFired() returns bool throws ReplyStopped
+		return self.fired
+	end 'hasFired'
+
+	function finish(consumes self)
+		self.timer.cancel()
+	end 'finish'
+end 'Guard'
+
+service Slow has stopPolicy Drain
+	var fills as Amount
+	var parcels as Amount
+	var misnumbered as bool
+	var expected as Option with Amount
+	var by as Tallies
+
+	static function create() returns Self
+		return Self{fills: 0, parcels: 0, misnumbered: false, expected: Option.none, by: Tallies.create(0)}
+	end 'create'
+
+	export function hold(gate Gate.handle)
+		while not gate.isStopRequested() 'held'
+			sleep(1)
+		end 'held'
+	end 'hold'
+
+	export function fill(mutates self)
+		self.fills = try self.fills + 1 otherwise panic("services: more fills than a word")
+	end 'fill'
+
+	export function take(mutates self, number Amount, from SentBy)
+		self.parcels = try self.parcels + 1 otherwise panic("services: more parcels than a word")
+		if number != self.parcels then self.misnumbered = true
+		bumpTally(self.by, at: try from.rawValue as Amount otherwise panic("services: a sender past the tallies"))
+	end 'take'
+
+	// expect is the last thing the leaver sends: how many parcels it sent.
+	export function expect(mutates self, sent Amount)
+		self.expected = Option.some(sent)
+	end 'expect'
+
+	export function arrived() returns bool throws ReplyStopped
+		let all = match self.expected 'expected'
+			none gives false
+			some(sent) gives sent == self.parcels
+		end 'expected'
+		return all and not self.misnumbered
+	end 'arrived'
+
+	// counts gives how many parcels arrived from each sender in the leaver, by name.
+	export function counts() returns String throws ReplyStopped
+		var text = ""
+		for (at, times) in self.by.enumerated() 'each'
+			let from = try SentBy.fromRawValue(at) otherwise panic("services: a parcel of no sender")
+			if times > 0 then text = "{text} {from}={times}"
+		end 'each'
+		return text
+	end 'counts'
+end 'Slow'
+
+// Feeder sends for main, which a receiver that is behind would park: a service's message ends, muted, once it has replied.
+service Feeder has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function fills(to Slow.handle) returns bool throws ReplyStopped
+		for _ in 0 upto receiverFills 'sends'
+			try to.fill() otherwise panic("services: the receiver is stopped after the leaver")
+		end 'sends'
+		return true
+	end 'fills'
+
+	export function queues(to Leaver.handle, count Amount) returns bool throws ReplyStopped
+		try to.noted(1) otherwise panic("services: the leaver is stopped after what waits for it")
+		try to.noted(2) otherwise panic("services: the leaver is stopped after what waits for it")
+		try to.aged(3) otherwise panic("services: the leaver is stopped after what waits for it")
+		try to.aged(4) otherwise panic("services: the leaver is stopped after what waits for it")
+		try to.aged(5) otherwise panic("services: the leaver is stopped after what waits for it")
+		for _ in 0 upto count 'messages'
+			try to.queued() otherwise panic("services: the leaver is stopped after what waits for it")
+		end 'messages'
+		return true
+	end 'queues'
+end 'Feeder'
+
+type LeaverKey implements Keys with Leaver.Message
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function keyOf(message Leaver.Message) returns Count
+		return match message 'm'
+			passes gives keyOfKind(Keyless.passes)
+			stays gives keyOfKind(Keyless.stays)
+			waits gives keyOfKind(Keyless.waits)
+			queued gives keyOfKind(Keyless.queued)
+			noted(n) gives n as Count
+			aged(n) gives n as Count
+		end 'm'
+	end 'keyOf'
+end 'LeaverKey'
+
+service Leaver implements Ends has stopPolicy Discard //asks self.stops
+	let slow as Slow.handle
+	var sent as Amount
+	var stops as Alternates with (Leaver.Message, LeaverKey)
+
+	static function create(consumes slow Slow.handle, phase Count) returns Self
+		return Self{slow: slow, sent: 0, stops: Alternates.create(LeaverKey.make(), phase: phase)}
+	end 'create'
+
+	export function passes(mutates self) returns bool throws ReplyStopped
+		self.stops.verdicts.handled(keyOfKind(Keyless.passes))
+		self.hands(SentBy.muted)
+		return true
+	end 'passes'
+
+	export function stays(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.stays))
+		self.hands(SentBy.stopped)
+		waitsForStop(self.handle)
+	end 'stays'
+
+	export function waits(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.waits))
+		waitsForStop(self.handle)
+	end 'waits'
+
+	export function queued(mutates self)
+		self.stops.verdicts.handled(keyOfKind(Keyless.queued))
+		self.hands(SentBy.drained)
+	end 'queued' unrun 'lost'
+		self.stops.verdicts.unran(keyOfKind(Keyless.queued))
+		self.hands(SentBy.unrun)
+	end 'lost'
+
+	// noted and aged send no parcel. They wait ahead of the queued ones, noted in one pending word and aged to be shed where
+	// the leaver is behind, so a stop finds a coalesced message waiting, and shed ones.
+	export function noted(mutates self, n Amount) has backlogPolicy Latest
+		self.stops.verdicts.handled(n as Count)
+	end 'noted'
+
+	export function aged(mutates self, n Amount) has backlogPolicy DropOldest
+		self.stops.verdicts.handled(n as Count)
+	end 'aged'
+
+	function finish(consumes self)
+		self.stops.verdicts.expectHandled()
+		var number = self.sent
+		number = try number + 1 otherwise panic("services: more parcels than a word")
+		try self.slow.take(number, from: SentBy.finish) otherwise panic("services: the receiver is stopped after the leaver")
+		try self.slow.expect(number) otherwise panic("services: the receiver is stopped after the leaver")
+	end 'finish'
+
+	function hands(mutates self, from SentBy)
+		self.sent = try self.sent + 1 otherwise panic("services: more parcels than a word")
+		try self.slow.take(self.sent, from: from) otherwise panic("services: the receiver is stopped after the leaver")
+	end 'hands'
+end 'Leaver'
+
+function waitsForStop(own Leaver.handle)
+	while not own.isStopRequested() 'running'
+		sleep(1)
+	end 'running'
+end 'waitsForStop'
+
+// startsLeaver sends the leaver its first message and gives it time to do it.
+function startsLeaver(to Leaver.handle, first FirstSend)
+	match first 'first'
+		passes then passesFirst(to)
+		stays then try to.stays() otherwise panic("services: the leaver is stopped only later")
+		waits then try to.waits() otherwise panic("services: the leaver is stopped only later")
+	end 'first'
+	sleep(settleMs)
+end 'startsLeaver'
+
+function passesFirst(to Leaver.handle)
+	let passed = try to.passes() otherwise panic("services: the leaver is stopped only later")
+	_ = try await passed otherwise panic("services: the leaver is stopped only later")
+end 'passesFirst'
+
+// leaves ends a leaver while its receiver is behind, and prints who in it sent the parcels that arrived.
+function leaves(first FirstSend, way LeaveWay, waiting Amount, phase Count) returns ExitCode
+	let gate = spawn Gate.create()
+	let guard = spawn Guard.create(gate.handle)
+	let slow = spawn Slow.create()
+	try slow.hold(gate.handle) otherwise panic("services: the receiver is stopped only later")
+	let filler = spawn Feeder.create()
+	let filled = try filler.fills(slow.handle) otherwise panic("services: a feeder is stopped only later")
+	_ = try await filled otherwise panic("services: a feeder is stopped only later")
+	let leaver = spawn Leaver.create(slow.handle, phase: phase)
+	startsLeaver(leaver.handle, first: first)
+	let feeder = spawn Feeder.create()
+	let queued = try feeder.queues(leaver.handle, count: waiting) otherwise panic("services: a feeder is stopped only later")
+	_ = try await queued otherwise panic("services: a feeder is stopped only later")
+	if way == LeaveWay.byHandle 'asked'
+		leaver.handle.requestStop()
+		await leaver.handle.stopped()
+	end 'asked'
+	leaver.stop()
+	let fired = try guard.hasFired() otherwise panic("services: the guard is stopped only later")
+	let held = try await fired otherwise panic("services: the guard is stopped only later")
+	guard.stop()
+	gate.stop()
+	let counted = try slow.counts() otherwise panic("services: the receiver is stopped only later")
+	let text = try await counted otherwise panic("services: the receiver is stopped only later")
+	print("end cases{text}\n")
+	let asked = try slow.arrived() otherwise panic("services: the receiver is stopped only later")
+	let all = try await asked otherwise panic("services: the receiver is stopped only later")
+	slow.stop()
+	filler.stop()
+	feeder.stop()
+	if held then return faulted(Fault.endHeld)
+	return 0 if all else faulted(Fault.parcelsWrong)
+end 'leaves'
+
+// The slowed senders. Four shapes that no walk of a graph makes. In the first, main starts coroutines of its own strand that
+// send to a backlog that is behind, then a parallel loop's part that does, and holds the strand without giving it up until the
+// part's send has returned: a coroutine that is let go cannot send while main holds the strand, so the part goes past it or
+// never. With two waves the backlog is filled again after the first coroutine has parked, so those that park after it wait for
+// more than it did, and the pace alone would let one go too soon. In the second, one task alone sends to a relay that passes
+// each message to a sink that sleeps over it, so the relay runs on while it is listed on the sink, and the bound of the
+// sink's queue holds only where the relay lets the task go by no start of its own. The third is the second with a source that posts to the relay
+// again as each of its messages is handled, its tickers or its sockets, so the relay's queue is not empty before they have posted all they
+// are to. The bound of the sink's queue, and the task's turns, hold only where the relay is held to the sink all the same. The relay
+// is stopped with some of them still to come. The fourth is the second with two to four receivers: the first runs on, kept behind by tickers of
+// its own, those between are sent a burst for each message, and the last sleeps over each. The bound of the first and of the last, which are sent
+// one message for each, holds only where every receiver that is behind holds the relay.
+
+// backlogFills is how many messages a wave queues on the backlog, more than the largest turn the interpreter draws.
+let backlogFills = 8 as Amount
+
+// relayedMessages is how many messages the relay's one sender sends, many times the bound of the sink's queue.
+let relayedMessages = 40 as Amount
+
+// The relay that never empties holds postingSources tickers or sockets, which post postedInAll messages, more than the bound of the sink's
+// queue, and its one sender sends it postedFeeds, each past the first turn's of which it waits for.
+let postingSources = 2 as ElementIndex
+
+let postedInAll = 16 as Amount
+
+let postedFeeds = 4 as Amount
+
+// severalFeeds is how many messages the relay of several receivers is sent, more than the bound of the last's queue at the least turn,
+// severalBurst how many it sends one between for each, and severalTicks how many messages the first's tickers post.
+let severalFeeds = 9 as Amount
+
+let severalBurst = 2 as Amount
+
+let severalTicks = 6 as Amount
+
+// strandedReads is how many readings of the clock main waits through for the part's send, far more than the run takes to get
+// there where the part is let go.
+let strandedReads = 100000 as Amount
+
+service Backlog has stopPolicy Drain
+	var fills as Amount
+
+	static function create() returns Self
+		return Self{fills: 0}
+	end 'create'
+
+	export function hold(again Gate.handle, go Gate.handle, refilled bool)
+		refill(self.handle)
+		waitsForGate(again)
+		if refilled then refill(self.handle)
+		waitsForGate(go)
+	end 'hold'
+
+	export function fill(mutates self)
+		self.fills = try self.fills + 1 otherwise panic("services: more fills than a word")
+	end 'fill'
+
+	export function take(mutates self)
+		self.fills = try self.fills + 1 otherwise panic("services: more fills than a word")
+	end 'take'
+end 'Backlog'
+
+function refill(to Backlog.handle)
+	for _ in 0 upto backlogFills 'sends'
+		try to.fill() otherwise panic("services: the backlog is stopped only later")
+	end 'sends'
+end 'refill'
+
+function waitsForGate(gate Gate.handle)
+	while not gate.isStopRequested() 'held'
+		sleep(1)
+	end 'held'
+end 'waitsForGate'
+
+function sendsOne(to Backlog.handle) returns bool
+	try to.take() otherwise panic("services: the backlog is stopped only later")
+	return true
+end 'sendsOne'
+
+function sendsFromPart(to Backlog.handle, sent Gate.handle) returns bool
+	parallel _ in 0 upto 1 'part'
+		try to.take() otherwise panic("services: the backlog is stopped only later")
+		sent.requestStop()
+	end 'part'
+	return true
+end 'sendsFromPart'
+
+// strands runs the first shape: members coroutines of main's strand, and whether the backlog is filled again after the first.
+function strands(members Amount, refilled bool) returns ExitCode
+	let again = spawn Gate.create()
+	let go = spawn Gate.create()
+	let sent = spawn Gate.create()
+	let backlog = spawn Backlog.create()
+	try backlog.hold(again.handle, go: go.handle, refilled: refilled) otherwise panic("services: the backlog is stopped only later")
+	sleep(settleMs)
+	var senders = [async sendsOne(backlog.handle)]
+	sleep(settleMs)
+	if refilled 'wave'
+		again.requestStop()
+		sleep(2 * settleMs)
+	end 'wave'
+	for _ in 1 upto members 'members'
+		senders.push(async sendsOne(backlog.handle))
+	end 'members'
+	let part = async sendsFromPart(backlog.handle, sent: sent.handle)
+	sleep(settleMs)
+	again.requestStop()
+	go.requestStop()
+	var reads = 0 as Amount
+	while not sent.handle.isStopRequested() and reads < strandedReads 'holding'
+		_ = Clock.nowNanos()
+		reads = reads + 1
+	end 'holding'
+	let stranded = not sent.handle.isStopRequested()
+	for sender in senders.drain() 'senders'
+		_ = await sender
+	end 'senders'
+	_ = await part
+	backlog.stop()
+	sent.stop()
+	go.stop()
+	again.stop()
+	return faulted(Fault.senderStranded) if stranded else 0
+end 'strands'
+
+// Sink counts the messages it handled while it was behind, as each relay does, and each prints its count under its name as it ends: a message
+// that asked for it would be a second sender, and the bound holds only for the one.
+service Sink implements Ends has stopPolicy Drain
+	var behind as Amount
+
+	static function create() returns Self
+		return Self{behind: 0}
+	end 'create'
+
+	export function take(mutates self) has backlogPolicy Keep
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		sleep(1)
+	end 'take'
+
+	function finish(consumes self)
+		print("shape cases sink={self.behind}\n")
+	end 'finish'
+end 'Sink'
+
+service Relay implements Ends has stopPolicy Drain
+	var behind as Amount
+
+	static function create() returns Self
+		return Self{behind: 0}
+	end 'create'
+
+	export function pass(mutates self, to Sink.handle)
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		try to.take() otherwise panic("services: the sink is stopped after the relay")
+	end 'pass'
+
+	function finish(consumes self)
+		print("shape cases relay={self.behind}\n")
+	end 'finish'
+end 'Relay'
+
+// relayed runs the second shape.
+function relayed()
+	let sink = spawn Sink.create()
+	let relay = spawn Relay.create()
+	for _ in 0 upto relayedMessages 'messages'
+		try relay.pass(sink.handle) otherwise panic("services: the relay is stopped only later")
+	end 'messages'
+	relay.stop()
+	sink.stop()
+end 'relayed'
+
+typealias Clocks = Array with Ticker
+
+typealias Clients = Array with TcpClient
+
+// Ticked is the relay whose tickers post to it.
+service Ticked implements Ends has stopPolicy Drain
+	let to as Sink.handle
+	var clocks as Clocks
+	var posted as Amount
+	var behind as Amount
+
+	static function create(to Sink.handle) returns Self
+		return Self{to: to.clone(), clocks: Clocks.create(0), posted: 0, behind: 0}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto postingSources 'tickers'
+			self.clocks.push(Ticker.notifyEvery(0, message: self.handle.post(Ticked.Message.tick(i))))
+		end 'tickers'
+	end 'begin'
+
+	export function tick(mutates self, at ElementIndex)
+		if self.posted == postedInAll then return
+		self.posted = try self.posted + 1 otherwise panic("services: more ticks than a word")
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+		var clock = try self.clocks.remove(at) otherwise panic("services: a tick of no ticker")
+		clock.next(self.handle.post(Ticked.Message.tick(at)))
+		self.clocks.insert(at, value: clock)
+	end 'tick'
+
+	export function pass()
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+	end 'pass'
+
+	function finish(consumes self)
+		cancelsAll(self.clocks)
+		print("shape cases tickers={self.behind}\n")
+	end 'finish'
+end 'Ticked'
+
+// ReadsSockets is the relay whose sockets post to it: it writes each a byte by the peer it holds, and asks to be told of it.
+service ReadsSockets implements Ends has stopPolicy Drain
+	let to as Sink.handle
+	var mine as Clients
+	var theirs as Clients
+	var posted as Amount
+	var behind as Amount
+
+	static function create(to Sink.handle, consumes mine Clients, consumes theirs Clients) returns Self
+		return Self{to: to.clone(), mine: mine, theirs: theirs, posted: 0, behind: 0}
+	end 'create'
+
+	export function begin(mutates self)
+		for i in 0 upto postingSources 'sockets'
+			self.arms(i)
+		end 'sockets'
+	end 'begin'
+
+	export function arms(mutates self, at ElementIndex)
+		var peer = try self.theirs.remove(at) otherwise panic("services: a socket of no peer")
+		_ = try peer.trySend("!") otherwise panic("services: a byte that no buffer takes")
+		self.theirs.insert(at, value: peer)
+		var one = try self.mine.remove(at) otherwise panic("services: an arm of no socket")
+		one.notifyReadable(self.handle.post(ReadsSockets.Message.readable(at)))
+		self.mine.insert(at, value: one)
+	end 'arms'
+
+	export function readable(mutates self, at ElementIndex)
+		if self.posted == postedInAll then return
+		self.posted = try self.posted + 1 otherwise panic("services: more bytes than a word")
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+		var one = try self.mine.remove(at) otherwise panic("services: a byte of no socket")
+		var arrived = ByteArray.create(1, zeroed: false)
+		_ = try one.readAvailableInto(arrived, most: 1) otherwise panic("services: a socket told of a byte has none")
+		self.mine.insert(at, value: one)
+		self.arms(at)
+	end 'readable'
+
+	export function pass()
+		try self.to.take() otherwise panic("services: the sink is stopped after the relay")
+	end 'pass'
+
+	function finish(consumes self)
+		closesAll(self.mine)
+		closesAll(self.theirs)
+		print("shape cases sockets={self.behind}\n")
+	end 'finish'
+end 'ReadsSockets'
+
+function closesAll(consumes clients Clients)
+	var rest = clients
+	while rest.count() > 0 'close'
+		var one = rest.pop()
+		try one.close() otherwise ignore
+	end 'close'
+	rest.dropEmpty()
+end 'closesAll'
+
+// neverEmpties runs the third shape, with the relay's tickers or its sockets, and prints a count of 0 for the relay that did not run.
+function neverEmpties(sockets bool)
+	let sink = spawn Sink.create()
+	if sockets 'sockets'
+		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("services: no port of the loopback is free")
+		var mine = Clients.create(0)
+		var theirs = Clients.create(0)
+		for _ in 0 upto postingSources 'pairs'
+			theirs.push(try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("services: a listener that no peer reaches"))
+			mine.push(try listener.accept() otherwise panic("services: a connection that is not accepted"))
+		end 'pairs'
+		try listener.close() otherwise ignore
+		let relay = spawn ReadsSockets.create(sink.handle, mine: mine, theirs: theirs)
+		try relay.begin() otherwise panic("services: the relay is stopped only later")
+		for _ in 0 upto postedFeeds 'feeds'
+			try relay.pass() otherwise panic("services: the relay is stopped only later")
+		end 'feeds'
+		relay.stop()
+	end 'sockets' else 'tickers'
+		let relay = spawn Ticked.create(sink.handle)
+		try relay.begin() otherwise panic("services: the relay is stopped only later")
+		for _ in 0 upto postedFeeds 'feeds'
+			try relay.pass() otherwise panic("services: the relay is stopped only later")
+		end 'feeds'
+		relay.stop()
+	end 'tickers'
+	sink.stop()
+	print("shape cases {"tickers" if sockets else "sockets"}=0\n")
+end 'neverEmpties'
+
+// Absorber is a receiver of the relay of several. Its place says what it does: the first arms tickers that post to it as its first message comes, by
+// itself, since a message of main's would make main a second sender, whose receiver has no bound; the last sleeps over each message.
+enum AbsorberPlace
+	first
+	between
+	last
+end 'AbsorberPlace'
+
+service Absorber implements Ends has stopPolicy Drain
+	let place as AbsorberPlace
+	var clocks as Clocks
+	var ticks as Amount
+	var behind as Amount
+
+	static function create(place AbsorberPlace) returns Self
+		return Self{place: place, clocks: Clocks.create(0), ticks: 0, behind: 0}
+	end 'create'
+
+	export function take(mutates self) has backlogPolicy Keep
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		if self.place == AbsorberPlace.last then sleep(1)
+		if self.place != AbsorberPlace.first or self.clocks.count() > 0 then return
+		for i in 0 upto postingSources 'tickers'
+			self.clocks.push(Ticker.notifyEvery(0, message: self.handle.post(Absorber.Message.tick(i))))
+		end 'tickers'
+	end 'take'
+
+	export function tick(mutates self, at ElementIndex)
+		if self.ticks == severalTicks then return
+		self.ticks = try self.ticks + 1 otherwise panic("services: more ticks than a word")
+		var clock = try self.clocks.remove(at) otherwise panic("services: a tick of no ticker")
+		clock.next(self.handle.post(Absorber.Message.tick(at)))
+		self.clocks.insert(at, value: clock)
+	end 'tick'
+
+	function finish(consumes self)
+		cancelsAll(self.clocks)
+		if self.place == AbsorberPlace.last then print("shape cases slowest={self.behind}\n")
+	end 'finish'
+end 'Absorber'
+
+typealias AbsorberHandles = Array with Absorber.handle
+
+typealias AbsorberOwners = Array with Absorber.owner
+
+service Spreads implements Ends has stopPolicy Drain
+	let to as AbsorberHandles
+	var behind as Amount
+
+	static function create(consumes to AbsorberHandles) returns Self
+		return Self{to: to, behind: 0}
+	end 'create'
+
+	export function pass(mutates self)
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more messages than a word")
+		let last = try self.to.count() - 1 otherwise panic("services: a relay of no receiver")
+		for i in 0 upto self.to.count() 'absorbers'
+			let sends = severalBurst if i > 0 and i < last else 1
+			for _ in 0 upto sends 'sends'
+				try self.to.get(i).take() otherwise panic("services: a receiver is stopped after the relay")
+			end 'sends'
+		end 'absorbers'
+	end 'pass'
+
+	function finish(consumes self)
+		print("shape cases several={self.behind}\n")
+	end 'finish'
+end 'Spreads'
+
+// spreads runs the fourth shape, with so many receivers.
+function spreads(receivers Amount)
+	var absorbers = AbsorberOwners.create(0)
+	var handles = AbsorberHandles.create(0)
+	for i in 0 upto receivers 'absorbers'
+		let absorber = spawn Absorber.create(AbsorberPlace.first if i == 0 else (AbsorberPlace.last if i == receivers - 1 else AbsorberPlace.between))
+		handles.push(absorber.handle)
+		absorbers.push(absorber)
+	end 'absorbers'
+	let relay = spawn Spreads.create(handles)
+	for _ in 0 upto severalFeeds 'feeds'
+		try relay.pass() otherwise panic("services: the relay is stopped only later")
+	end 'feeds'
+	relay.stop()
+	while absorbers.count() > 0 'stop'
+		let absorber = absorbers.pop()
+		absorber.stop()
+	end 'stop'
+	absorbers.dropEmpty()
+end 'spreads'
+
+function cancelsAll(consumes clocks Clocks)
+	var rest = clocks
+	while rest.count() > 0 'cancel'
+		let clock = rest.pop()
+		clock.cancel()
+	end 'cancel'
+	rest.dropEmpty()
+end 'cancelsAll'
+
+// The log writer that sends (maxon#1016). A root's writer sends each record it is given to a collector, which logs through
+// the same root: at one of the records it handles it logs one of its own, and needs the sink while the collector is behind
+// the writer's sends. main, the parts of a parallel loop or coroutines of main's strand log, and a cancelled coroutine
+// beside them. main ends the root, before or after it stops the collector, or the collector does, in a
+// message that main sends it among those records or in that of one of them. Where the run draws so, a write of the writer also
+// stops a helper that logs through the root. Every record that is logged is written or counted as dropped, every one the writer
+// was given reaches the collector unless that has stopped, and no send of a write is refused for a cancel.
+
+// LogPace is when the collector sleeps over a record, which is what keeps it behind: otherwise the schedule alone does.
+enum LogPace
+	everyRecord
+	beforeItLogs
+	never
+end 'LogPace'
+
+// LogsFrom is who logs a run's records beside the collector.
+enum LogsFrom
+	mainAlone
+	loopParts
+	strandCoroutines
+end 'LogsFrom'
+
+// RootEnd is who ends the root: main once its records are logged, or the collector, to which main hands it.
+enum RootEnd
+	mainBeforeStop
+	mainAfterStop
+	handedAmong
+	collectorAtItsRecord
+end 'RootEnd'
+
+// WritesFrom is where the writer's write sends from.
+enum WritesFrom
+	itself
+	coroutine
+	loopPart
+end 'WritesFrom'
+
+typealias LogRoots = Array with LogRoot
+
+typealias Loggers = Array with Logger
+
+typealias Sents = Array with bool
+
+// logTasks is how many parts or coroutines share a run's records.
+let logTasks = 4 as Amount
+
+// The record the collector logs at, and how many records main's side logs, a multiple of logTasks.
+let logsEarly = 1 as Amount
+
+let logsLater = 4 as Amount
+
+let fewRecords = 8 as Amount
+
+let manyRecords = 24 as Amount
+
+// What the records of main's side, of the cancelled coroutine and of a helper say.
+let plainRecord = "record"
+
+let asideRecord = "aside"
+
+let helperRecord = "of a helper"
+
+// Where a run's writer stops helpers, it stops one for each record of the cancelled coroutine and for one of this many of all
+// it is given.
+let helpsEvery = 3 as Amount
+
+// LogCount holds what a run's parties counted of its records. Each tells it what it counted as it ends.
+service LogCount has stopPolicy Drain
+	var written as Amount
+	var unsent as Amount
+	var helped as Amount
+	var handled as Amount
+	var own as Amount
+	var behind as Amount
+
+	static function create() returns Self
+		return Self{written: 0, unsent: 0, helped: 0, handled: 0, own: 0, behind: 0}
+	end 'create'
+
+	export function wrote(mutates self, given Amount, stopped Amount, helpers Amount) has backlogPolicy Keep
+		self.written = given
+		self.unsent = stopped
+		self.helped = helpers
+	end 'wrote'
+
+	export function collected(mutates self, kept Amount, logged Amount, slow Amount) has backlogPolicy Keep
+		self.handled = kept
+		self.own = logged
+		self.behind = slow
+	end 'collected'
+
+	// balances is whether every record is accounted for, given how many main's side logged and how many the sink dropped, and
+	// prints the lane's counts of the shape.
+	export function balances(logged Amount, dropped Amount) returns bool throws ReplyStopped
+		print("shape cases writerBehind={self.behind}\nshape cases collectorRecords={self.own}\nshape cases droppedRecords={dropped}\nshape cases helperRecords={self.helped}\n")
+		return logged + self.own + self.helped == self.written + dropped and self.handled + self.unsent == self.written
+	end 'balances'
+end 'LogCount'
+
+// LogBag holds a logger of the writer's root and lends it to each helper that a write of the writer starts.
+service LogBag has stopPolicy Drain
+	var logs as Loggers
+
+	static function create() returns Self
+		return Self{logs: Array.create(0)}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	// lend sends the helper the logger, and then asks it to stop: what it was sent runs before it ends.
+	export function lend(helper LogHelper.handle) has backlogPolicy Keep
+		for log in self.logs 'loggers'
+			try helper.say(log.clone()) otherwise panic("services: a helper that was not asked to stop takes the send")
+		end 'loggers'
+		helper.requestStop()
+	end 'lend'
+end 'LogBag'
+
+// LogHelper logs one record through the writer's root, which waits for the sink while the write that started it goes on.
+service LogHelper has stopPolicy Drain
+	static function create(bag LogBag.handle) returns Self
+		try bag.lend(self.handle) otherwise panic("services: the bag is stopped only later")
+		return Self{}
+	end 'create'
+
+	export function say(log Logger) has backlogPolicy Keep
+		log.info(helperRecord)
+	end 'say'
+end 'LogHelper'
+
+// LogCollector is the service the writer sends to, which logs through the writer's root, and holds the root where it is to
+// end it.
+service LogCollector implements Ends has stopPolicy Drain
+	var logs as Loggers
+	var roots as LogRoots
+	var handled as Amount
+	var own as Amount
+	var behind as Amount
+	var endsAt as Amount
+	let logsAt as Amount
+	let pace as LogPace
+	let tally as LogCount.handle
+
+	static function create(tally LogCount.handle, pace LogPace, logsAt Amount) returns Self
+		return Self{logs: Array.create(0), roots: Array.create(0), handled: 0, own: 0, behind: 0, endsAt: 0, logsAt: logsAt, pace: pace, tally: tally.clone()}
+	end 'create'
+
+	export function use(mutates self, consumes log Logger) has backlogPolicy Keep
+		self.logs.push(log)
+	end 'use'
+
+	// holds takes the root, to end it once more records are handled, at once where that is none.
+	export function holds(mutates self, consumes root LogRoot, more Amount) has backlogPolicy Keep
+		self.roots.push(root)
+		self.endsAt = try self.handled + more otherwise panic("services: more records than a word")
+		if more == 0 then endsRoots(self.roots)
+	end 'holds'
+
+	export function keep(mutates self) has backlogPolicy Keep
+		if underLoad() then self.behind = try self.behind + 1 otherwise panic("services: more records than a word")
+		self.handled = try self.handled + 1 otherwise panic("services: more records than a word")
+		let logsNow = self.handled == self.logsAt
+		if self.pace == LogPace.everyRecord or (logsNow and self.pace == LogPace.beforeItLogs) then sleep(1)
+		if logsNow 'logs'
+			for log in self.logs 'loggers'
+				self.own = try self.own + 1 otherwise panic("services: more records than a word")
+				log.info("the collector handled {self.logsAt}")
+			end 'loggers'
+		end 'logs'
+		if self.handled == self.endsAt then endsRoots(self.roots)
+	end 'keep'
+
+	function finish(consumes self)
+		var held = self.roots
+		endsRoots(held)
+		held.dropEmpty()
+		try self.tally.collected(self.handled, logged: self.own, slow: self.behind) otherwise panic("services: the count is stopped last")
+	end 'finish'
+end 'LogCollector'
+
+// Forwarder is the writer that sends, which tells the count in its finish how many records it was given. Where it helps, a write
+// of it also stops a helper that logs through the root.
+type Forwarder implements LogWriter
+	let to as LogCollector.handle
+	let tally as LogCount.handle
+	let bag as LogBag.handle
+	let writesFrom as WritesFrom
+	let helps as bool
+	var written as Amount
+	var unsent as Amount
+	var helped as Amount
+
+	static function create(to LogCollector.handle, tally LogCount.handle, bag LogBag.handle, writesFrom WritesFrom, helps bool) returns Self
+		return Self{to: to.clone(), tally: tally.clone(), bag: bag.clone(), writesFrom: writesFrom, helps: helps, written: 0, unsent: 0, helped: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.written = try self.written + 1 otherwise panic("services: more records than a word")
+		if not self.sends() then self.unsent = try self.unsent + 1 otherwise panic("services: more records than a word")
+		if self.helps and self.helpsFor(String.from(bytes)) then self.stopsHelper()
+	end 'write'
+
+	function helpsFor(text String) returns bool
+		if text.contains(helperRecord) then return false
+		return text.contains(asideRecord) or self.written mod helpsEvery == 0
+	end 'helpsFor'
+
+	// stopsHelper stops a helper once the call that logs is queued at it, so the helper's end waits for that call, which waits for
+	// the sink: a stop in a service's code waits for nothing.
+	function stopsHelper(mutates self)
+		let helper = spawn LogHelper.create(self.bag.clone())
+		while not helper.handle.isStopRequested() 'lent'
+			sleep(1)
+		end 'lent'
+		helper.stop()
+		self.helped = try self.helped + 1 otherwise panic("services: more helpers than a word")
+	end 'stopsHelper'
+
+	// sends sends the collector a record from where the writer's writes send from, and is whether it was sent.
+	function sends() returns bool
+		match self.writesFrom 'from'
+			itself then return sendsRecord(self.to)
+			coroutine then return await async sendsRecord(self.to.clone())
+			loopPart then return sendsRecordFromPart(self.to)
+		end 'from'
+	end 'sends'
+
+	function finish(consumes self)
+		try self.tally.wrote(self.written, stopped: self.unsent, helpers: self.helped) otherwise panic("services: the count is stopped last")
+	end 'finish'
+end 'Forwarder'
+
+// sendsRecord is whether the collector took the record. A stopped collector takes none, and no send of a write is refused for a
+// cancel, whoever's record it writes.
+function sendsRecord(to LogCollector.handle) returns bool
+	try to.keep() otherwise (e) 'refused'
+		match e 'why'
+			serviceStopped then return false
+			cancelled then panic("services: a send of a log writer's write was refused for a cancel")
+		end 'why'
+	end 'refused'
+	return true
+end 'sendsRecord'
+
+function sendsRecordFromPart(to LogCollector.handle) returns bool
+	var sent = Sents.filled(1, value: false)
+	parallel (_, done) in sent.enumerated() 'part'
+		done = sendsRecord(to)
+	end 'part'
+	return try sent.get(0) otherwise panic("services: a part past its one")
+end 'sendsRecordFromPart'
+
+function endsRoots(mutates roots LogRoots)
+	for root in roots.drain() 'roots'
+		_ = try root.end() otherwise panic("services: a root of a custom writer alone ends")
+	end 'roots'
+end 'endsRoots'
+
+function handsRoot(mutates roots LogRoots, to LogCollector.handle, more Amount)
+	for root in roots.drain() 'roots'
+		try to.holds(root, more: more) otherwise panic("services: the collector is stopped only later")
+	end 'roots'
+end 'handsRoot'
+
+// logsRecords logs count records of the text kind, by turns through two loggers.
+function logsRecords(first Logger, second Logger, kind String, count Amount) returns bool
+	for i in 0 upto count 'records'
+		if i mod 2 == 0 'even'
+			first.info("{kind} {i}")
+		end 'even' else 'odd'
+			second.info("{kind} {i}")
+		end 'odd'
+	end 'records'
+	return true
+end 'logsRecords'
+
+function logsFromParts(first Logger, second Logger, each Amount) returns bool
+	parallel _ in 0 upto logTasks 'parts'
+		_ = logsRecords(first, second: second, kind: plainRecord, count: each)
+	end 'parts'
+	return true
+end 'logsFromParts'
+
+// logsOnceCancelled logs its records as a cancelled coroutine, and then closes done, since a cancel leaves nothing to await.
+function logsOnceCancelled(first Logger, second Logger, count Amount, done Gate.handle) returns bool
+	sleep(ForeverMs)
+	_ = logsRecords(first, second: second, kind: asideRecord, count: count)
+	done.requestStop()
+	return true
+end 'logsOnceCancelled'
+
+// logsOnMain, logsInParts and logsInCoroutines log a run's records from each LogsFrom, and hand the root to the collector
+// among them where hands.
+function logsOnMain(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	_ = logsRecords(first, second: second, kind: plainRecord, count: records / 2)
+	if hands then handsRoot(roots, to: to, more: 0)
+	_ = logsRecords(first, second: second, kind: plainRecord, count: records / 2)
+end 'logsOnMain'
+
+function logsInParts(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	let parts = async logsFromParts(first.clone(), second: second.clone(), each: records / logTasks)
+	Scheduler.yield()
+	if hands then handsRoot(roots, to: to, more: 0)
+	_ = await parts
+end 'logsInParts'
+
+function logsInCoroutines(first Logger, second Logger, records Amount, hands bool, mutates roots LogRoots, to LogCollector.handle)
+	var loggers = [async logsRecords(first.clone(), second: second.clone(), kind: plainRecord, count: records / logTasks)]
+	for _ in 1 upto logTasks 'tasks'
+		loggers.push(async logsRecords(first.clone(), second: second.clone(), kind: plainRecord, count: records / logTasks))
+	end 'tasks'
+	Scheduler.yield()
+	if hands then handsRoot(roots, to: to, more: 0)
+	for logger in loggers.drain() 'loggers'
+		_ = await logger
+	end 'loggers'
+end 'logsInCoroutines'
+
+function logsAndSends(pace LogPace, logsAt Amount, from LogsFrom, cancelled bool, rootEnd RootEnd, writesFrom WritesFrom, grouped bool, helps bool, records Amount) returns ExitCode
+	let tally = spawn LogCount.create()
+	let collector = spawn LogCollector.create(tally.handle, pace: pace, logsAt: logsAt)
+	let bag = spawn LogBag.create()
+	var root = LogRoot.create()
+	try root.addWriter("ship", writer: Forwarder.create(collector.handle, tally: tally.handle, bag: bag.handle, writesFrom: writesFrom, helps: helps)) otherwise panic("services: the root has no sink of the name")
+	let log = root.logger()
+	let other = root.logger("net" if grouped else "")
+	try collector.use(other.clone()) otherwise panic("services: the collector is stopped only later")
+	try bag.use(other.clone()) otherwise panic("services: the bag is stopped only later")
+	var roots = LogRoots.create(0)
+	roots.push(root)
+	if rootEnd == RootEnd.collectorAtItsRecord then handsRoot(roots, to: collector.handle, more: records / 2)
+	let asideRecords = records if cancelled else 0
+	let done = spawn Gate.create()
+	let aside = async logsOnceCancelled(log.clone(), second: other.clone(), count: asideRecords, done: done.handle)
+	Scheduler.yield()
+	aside.cancel()
+	let hands = rootEnd == RootEnd.handedAmong
+	match from 'from'
+		mainAlone then logsOnMain(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+		loopParts then logsInParts(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+		strandCoroutines then logsInCoroutines(log, second: other, records: records, hands: hands, roots: roots, to: collector.handle)
+	end 'from'
+	await done.handle.stopped()
+	done.stop()
+	if rootEnd == RootEnd.mainBeforeStop then endsRoots(roots)
+	collector.stop()
+	endsRoots(roots)
+	roots.dropEmpty()
+	bag.stop()
+	let logged = try (records + asideRecords) as Amount otherwise panic("services: more records than a run logs")
+	let dropped = try log.droppedRecords() as Amount otherwise panic("services: more records dropped than a run logs")
+	let asked = try tally.balances(logged, dropped: dropped) otherwise panic("services: the count is stopped only later")
+	let sound = try await asked otherwise panic("services: the count is stopped only later")
+	tally.stop()
+	return 0 if sound else faulted(Fault.logRecordsLost)
+end 'logsAndSends'
+
+// digitAt is what one byte of the input after the edges says.
+function digitAt(read ByteArray, at Amount) returns Amount throws Fault
+	let byte = try read.get(at as ElementIndex) otherwise throw Fault.noSendGraph
+	return try ((byte as Amount) - 48) as Amount otherwise throw Fault.noSendGraph
+end 'digitAt'
+
+// asksNode asks a node to stop by the way drawn: '1' its own handle, '2' an interface handle, '3' a message of its own.
+function asksNode(to Node.handle, way Amount)
+	match way 'way'
+		1 then to.requestStop()
+		2 then asksAsWalker(to)
+		default then try to.quit() otherwise ignore
+	end 'way'
+end 'asksNode'
+
+function asksAsWalker(to Walker.handle)
+	to.requestStop()
+end 'asksAsWalker'
+
+function main() returns ExitCode
+	var input = Console.stdin()
+	let read = try input.readToEnd() otherwise return faulted(Fault.unreadableInput)
+	if read.count() <= nodes * nodes + 21 'malformed'
+		return faulted(Fault.noSendGraph)
+	end 'malformed'
+	let edges = read.slice(0, endIndex: nodes * nodes)
+	let way = try digitAt(read, at: nodes * nodes) otherwise return faulted(Fault.noSendGraph)
+	let asked = try digitAt(read, at: nodes * nodes + 1) otherwise return faulted(Fault.noSendGraph)
+	let policy = try digitAt(read, at: nodes * nodes + 2) otherwise return faulted(Fault.noSendGraph)
+	let stopDigit = try digitAt(read, at: nodes * nodes + 3) otherwise return faulted(Fault.noSendGraph)
+	let timingDigit = try digitAt(read, at: nodes * nodes + 4) otherwise return faulted(Fault.noSendGraph)
+	let delay = try digitAt(read, at: nodes * nodes + 5) otherwise return faulted(Fault.noSendGraph)
+	let pair = try digitAt(read, at: nodes * nodes + 6) otherwise return faulted(Fault.noSendGraph)
+	let firstDigit = try digitAt(read, at: nodes * nodes + 7) otherwise return faulted(Fault.noSendGraph)
+	let leaveDigit = try digitAt(read, at: nodes * nodes + 8) otherwise return faulted(Fault.noSendGraph)
+	let waiting = try digitAt(read, at: nodes * nodes + 9) otherwise return faulted(Fault.noSendGraph)
+	let members = try digitAt(read, at: nodes * nodes + 10) otherwise return faulted(Fault.noSendGraph)
+	let refills = try digitAt(read, at: nodes * nodes + 11) otherwise return faulted(Fault.noSendGraph)
+	let postedBy = try digitAt(read, at: nodes * nodes + 12) otherwise return faulted(Fault.noSendGraph)
+	let paceDigit = try digitAt(read, at: nodes * nodes + 13) otherwise return faulted(Fault.noSendGraph)
+	let triggerDigit = try digitAt(read, at: nodes * nodes + 14) otherwise return faulted(Fault.noSendGraph)
+	let fromDigit = try digitAt(read, at: nodes * nodes + 15) otherwise return faulted(Fault.noSendGraph)
+	let cancelDigit = try digitAt(read, at: nodes * nodes + 16) otherwise return faulted(Fault.noSendGraph)
+	let rootDigit = try digitAt(read, at: nodes * nodes + 17) otherwise return faulted(Fault.noSendGraph)
+	let writesDigit = try digitAt(read, at: nodes * nodes + 18) otherwise return faulted(Fault.noSendGraph)
+	let groupDigit = try digitAt(read, at: nodes * nodes + 19) otherwise return faulted(Fault.noSendGraph)
+	let manyDigit = try digitAt(read, at: nodes * nodes + 20) otherwise return faulted(Fault.noSendGraph)
+	let helpDigit = try digitAt(read, at: nodes * nodes + 21) otherwise return faulted(Fault.noSendGraph)
+	let doorStop = try DoorStop.fromRawValue(stopDigit) otherwise return faulted(Fault.noSendGraph)
+	let doorTiming = try DoorTiming.fromRawValue(timingDigit) otherwise return faulted(Fault.noSendGraph)
+	let doorPair = try DoorPair.fromRawValue(pair) otherwise return faulted(Fault.noSendGraph)
+	let firstSend = try FirstSend.fromRawValue(firstDigit) otherwise return faulted(Fault.noSendGraph)
+	let leaveWay = try LeaveWay.fromRawValue(leaveDigit) otherwise return faulted(Fault.noSendGraph)
+	let logPace = try LogPace.fromRawValue(paceDigit) otherwise return faulted(Fault.noSendGraph)
+	let logsFrom = try LogsFrom.fromRawValue(fromDigit) otherwise return faulted(Fault.noSendGraph)
+	let rootEnd = try RootEnd.fromRawValue(rootDigit) otherwise return faulted(Fault.noSendGraph)
+	let writesFrom = try WritesFrom.fromRawValue(writesDigit) otherwise return faulted(Fault.noSendGraph)
+	// The phase of the stop policies with state, from two digits that the lane draws apart from each other.
+	let phase = ((policy + delay) as Count) mod runsEvery
+	let n0 = spawn Node.create(phase)
+	let n1 = spawn Node.create(phase)
+	let n2 = spawn Node.create(phase)
+	let n3 = spawn Node.create(phase)
+	var counts = [try n0.count() otherwise panic("the first node is sent to before anything stops it")]
+	var tallies = [try n0.tally() otherwise panic("the first node is sent to before anything stops it")]
+	var parks = [try n0.park() otherwise panic("the first node is sent to before anything stops it")]
+	let ledger = spawn Ledger.create()
+	let boss = spawn Boss.create(ledger.handle)
+	let endedFrom = placeOf((try (way + policy) as Amount otherwise panic("services: a way and a policy past the most")) mod places)
+	let quitFrom = placeOf(policy mod places)
+	try boss.ends(endedFrom) otherwise panic("services: the boss is asked to stop only later")
+	try boss.quit(quitFrom) otherwise panic("services: the boss is asked to stop only later")
+	for i in 0 upto starts 'starts'
+		send(n0.handle, policy: policy, left: hops, at: 0, edges: edges.toArray(), n0: n0, n1: n1, n2: n2, n3: n3)
+		if i == 0 and way > 0 then asksNode(pick(asked, n0: n0, n1: n1, n2: n2, n3: n3), way: way)
+		let next = pick(i mod nodes, n0: n0, n1: n1, n2: n2, n3: n3)
+		let c = try next.count() otherwise continue 'starts'
+		counts.push(c)
+		let t = try next.tally() otherwise continue 'starts'
+		tallies.push(t)
+		let d = try next.park() otherwise continue 'starts'
+		parks.push(d)
+		if i mod 2 == 0 'settled'
+			try next.settle() otherwise ignore
+		end 'settled'
+		dropsParked(next)
+	end 'starts'
+	for i in 0 upto nodes 'settle'
+		let settled = pick(i, n0: n0, n1: n1, n2: n2, n3: n3) as Walker.handle
+		try settled.settle() otherwise ignore
+	end 'settle'
+	for p in counts.drain() 'counts'
+		_ = try await p otherwise continue 'counts'
+	end 'counts'
+	for p in tallies.drain() 'tallies'
+		_ = try await p otherwise continue 'tallies'
+	end 'tallies'
+	for p in parks.drain() 'parks'
+		_ = try await p otherwise continue 'parks'
+	end 'parks'
+	// The run goes on to end its services whatever it finds, so it returns what it found at the end.
+	var found = 0 as ExitCode
+	if answers(boss.handle) then found = faulted(Fault.quitIgnored)
+	boss.stop()
+	let left = try ledger.left() otherwise panic("services: the ledger is stopped below")
+	if await left != 0 then found = faulted(Fault.childOutlived)
+	var sentFrom = 0 as Amount
+	for i in 0 upto nodes 'places'
+		let next = try pick(i, n0: n0, n1: n1, n2: n2, n3: n3).sent() otherwise continue 'places'
+		let bits = try await next otherwise continue 'places'
+		sentFrom = bitsOfBoth(sentFrom, more: bits)
+	end 'places'
+	let children = try ledger.children() otherwise panic("services: the ledger is stopped below")
+	print("children ended from place {endedFrom.rawValue}: {await children}\n")
+	print("walks passed on from places {sentFrom}\n")
+	_ = endsChildren(ledger.handle)
+	let outstanding = try ledger.left() otherwise panic("services: the ledger is stopped below")
+	if await outstanding != 0 then found = faulted(Fault.stopReturnedEarly)
+	let ended = ledger.handle
+	ledger.stop()
+	let h0 = n0.handle
+	let h1 = n1.handle
+	let h2 = n2.handle
+	h0.requestStop()
+	h1.requestStop()
+	n3.stop()
+	n2.stop()
+	n1.stop()
+	n0.stop()
+	// Every handle is stale now: a watch and posts through them find their services ended, and the posts are dropped.
+	h1.notifyStopped(h0.post(Node.Message.settle))
+	let late = Timer.notifyAfter(1, message: h2.post(Node.Message.settle))
+	late.cancel()
+	let doorFound = door(doorStop, timing: doorTiming, delay: delay, pair: doorPair, over: ended, phase: phase)
+	let leftFound = leaves(firstSend, way: leaveWay, waiting: waiting, phase: phase)
+	let strandedFound = strands(try (members + 1) as Amount otherwise panic("services: more members than a word"), refilled: refills > 0)
+	relayed()
+	neverEmpties(postedBy > 0)
+	spreads(try (members + 2) as Amount otherwise panic("services: more receivers than a word"))
+	let loggedFound = logsAndSends(logPace, logsAt: logsEarly if triggerDigit == 0 else logsLater, from: logsFrom, cancelled: cancelDigit > 0, rootEnd: rootEnd, writesFrom: writesFrom, grouped: groupDigit > 0, helps: helpDigit > 0, records: fewRecords if manyDigit == 0 else manyRecords)
+	if found != 0 then return found
+	if doorFound != 0 then return doorFound
+	if leftFound != 0 then return leftFound
+	return strandedFound if strandedFound != 0 else loggedFound
+end 'main'

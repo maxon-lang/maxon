@@ -240,7 +240,7 @@ them, so they check exactly the changed files that the whole-tree run would chec
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
 | a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
-| `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches, in a run of their own (`test files`) |
+| `maxon-bin/dev/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches, in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
@@ -354,7 +354,7 @@ A newer undecided verdict gets its own NOTE. A red verdict, a failed inquiry or 
   race that the compiler let through, run the failing program under `maxon interp` with the fix undone. If the
   interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape, shown by a run of its
   lane that finds the hole with the fix undone. A mended hole of the ownership rules fills its row in the tables of forms
-  (`maxon-bin/fuzz/heldforms.maxon`), and those of its neighbours, the cells that differ from it in one member. A shape that no
+  (`maxon-bin/dev/fuzz/heldforms.maxon`), and those of its neighbours, the cells that differ from it in one member. A shape that no
   generator can hold is named in the commit message with the reason. If it stays silent, teach it to see the class in the
   same change, with a test that is red under `interp` before the fix. What it cannot see by design (the optimizer's and the
   backend's work, the machine) goes to `--sanitize`

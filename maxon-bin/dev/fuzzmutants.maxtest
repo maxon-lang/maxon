@@ -1,0 +1,130 @@
+// The judge of the mutants lane, and the programs that its generator starts from.
+
+let mutantsSampleCount = 12 as Count
+
+// requireAccepted panics where the checker refuses the program, which what names.
+function requireAccepted(options FuzzOptions, program String, libraries driver.FixLibraries, what String)
+	let errs = checkedOnLibrary(options, program: dev.fuzz.GeneratedProgram.oneFile(program.clone()), libraries: libraries)
+	if not errs.isEmpty() then panic("fuzz: {what} is a program that is refused: {driver.joinErrors(errs)}")
+end 'requireAccepted'
+
+test 'the programs that the mutants generator starts from are accepted where their parts are sound'
+	var process = driver.TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	let library = checkoutLibrary(options)
+	let libraries = hostLibraries(mutantsSampleCount, given: options.base)
+	requireAccepted(options, program: dev.fuzz.soundMutantProgram(library), libraries: libraries, what: "every sound part of mutants.txt together")
+	var sound = 0 as Count
+	for seed in 1 upto mutantsSampleCount + 1 'seeds'
+		let written = dev.fuzz.generateMutants(seed, library: library)
+		if not written.sound then continue 'seeds'
+		sound = table.successor(sound)
+		requireAccepted(options, program: written.whole, libraries: libraries, what: "what the mutants generator's seed {seed} starts from")
+	end 'seeds'
+	process.ended()
+	if sound == 0 then panic("fuzz: no seed up to {mutantsSampleCount} starts from sound parts alone")
+end 'the programs that the mutants generator starts from are accepted where their parts are sound'
+
+// requireMutantFault panics where the one error does not fail a mutant with a stray token, or does fail one without, as wanted says.
+function requireMutantFault(code String, message String, strays bool, wanted bool)
+	var errs = diag.ErrorList.create(0)
+	diag.pushSiteError(errs, code: code.clone(), message: message.clone(), module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	var faulted = false
+	try mutantFault(dev.fuzz.Mutant.make("", changed: "", strays: strays), errs: errs) otherwise 'refused'
+		faulted = true
+	end 'refused'
+	if faulted != wanted then panic("fuzz: {code} '{message}' fails a mutant: {faulted}")
+end 'requireMutantFault'
+
+test 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
+	requireMutantFault(diag.errUnknownType, message: "Unknown type 'A.B'", strays: true, wanted: true)
+	requireMutantFault(diag.errUnknownType, message: "Unknown type 'A.B'", strays: false, wanted: false)
+	requireMutantFault(diag.errExpectedToken, message: "Expected the end of the line", strays: true, wanted: false)
+	requireMutantFault(diag.errUnknownType, message: "{ast.hiddenRefusalNote}Unknown type 'A.B'", strays: false, wanted: true)
+end 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
+
+// judgedMutants is what the mutants of seed 1, from firstPart on, come to.
+function judgedMutants(options FuzzOptions, library String, libraries driver.FixLibraries, firstPart SeedStart) returns FuzzTally
+	var tally = FuzzTally.new()
+	recordSeed(options.record, seed: 1, counted: tally, handed: dev.fuzzwalk.SeedSet.empty())
+	judgeMutants(options, seed: 1, library: library, libraries: libraries, counted: FuzzTally.new(), handed: dev.fuzzwalk.SeedSet.empty(), firstPart: firstPart, tally: tally)
+	return tally
+end 'judgedMutants'
+
+test 'a seed that has failed is judged from the mutant it is given on, gets no verdict, and records each mutant it judges'
+	var process = driver.TestProcess.start()
+	var options = laneOptions(process, lane: FuzzLane.mutants)
+	options.record = recordDirectory("mutants-parts")
+	let library = checkoutLibrary(options)
+	let libraries = hostLibraries(1, given: options.base)
+	let whole = judgedMutants(options, library: library, libraries: libraries, firstPart: SeedStart.whole)
+	let rest = judgedMutants(options, library: library, libraries: libraries, firstPart: SeedStart.goesOnAt(6))
+	if whole.judged.units != 8 or whole.accepted != 1 then panic("fuzz: {whole.judged.units} mutants of a whole seed were judged and {whole.accepted} seeds ran")
+	if rest.judged.units != 3 or rest.accepted != 0 or rest.failures != 0 then panic("fuzz: {rest.judged.units} mutants from the sixth were judged, {rest.accepted} seeds ran and {rest.failures} failed")
+	let hand = try recordedSeed(options.record) otherwise panic("fuzz: the record has no seed in hand")
+	let last = try hand.part.partAlone() otherwise panic("fuzz: the record does not name the last mutant")
+	if last.number != 8 then panic("fuzz: the record does not name the last mutant")
+	var before = FuzzTally.new()
+	before.merge(hand.countedParts)
+	if before.judged.units != 2 then panic("fuzz: the record counts {before.judged.units} mutants before the last one of the two before it")
+	if not recordedPrograms(options.record).last().suffix.endsWith("8") then panic("fuzz: the mutants passed over are not recorded before those judged")
+	removeKept(options.record)
+	process.ended()
+end 'a seed that has failed is judged from the mutant it is given on, gets no verdict, and records each mutant it judges'
+
+test 'the every-target flag applies to the mutants lane alone'
+	if not readRefused(["fuzz", fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --every-target alone is read as a run")
+	if not readRefused(["fuzz", fuzzJoinsFlag, fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --joins --every-target is read as a run")
+	if not readRefused(["fuzz", fuzzMutantsFlag, fuzzEveryTargetFlag, fuzzReducingFlag], sanitizes: false) then panic("fuzz: --reducing with no record is read as a run")
+	if readRefused(["fuzz", fuzzMutantsFlag, fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --mutants --every-target is refused")
+end 'the every-target flag applies to the mutants lane alone'
+
+test 'the mutants lane without --every-target takes its seeds, runs its workers and counts as the lane of the check does'
+	var process = driver.TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	if FuzzLane.mutants.seedsPerWorker(false) != 100 or FuzzLane.mutants.seedsPerWorker(true) != 1000 then panic("fuzz: a worker of the lane takes {FuzzLane.mutants.seedsPerWorker(false)} seeds, and {FuzzLane.mutants.seedsPerWorker(true)} for every target")
+	if seedArguments(options, first: 1, count: 1).contains(fuzzEveryTargetFlag) then panic("fuzz: a run of the check alone says --every-target")
+	var tally = FuzzTally.new()
+	tally.judged.units = 8
+	tally.judged.refused = 7
+	tally.failures = 1
+	let wanted = "8 mutants: 7 refused, the rest accepted. Synthetic mutants are checked for stable formatting.\na failed seed N runs alone with --mutants --seed=N --count=1, and --dump prints the synthetic base or the catalogue program and its edits\n"
+	if mutantsSummary(tally, options: options) != wanted then panic("fuzz: the lane says\n{mutantsSummary(tally, options: options)}")
+	var errs = diag.ErrorList.create(0)
+	if mutantBuilds(options, errs: errs).count() != 0 then panic("fuzz: a worker of the check alone prepares builds")
+	process.ended()
+end 'the mutants lane without --every-target takes its seeds, runs its workers and counts as the lane of the check does'
+
+test 'the stages of a mutant are parts of its seed in their order, and a worker goes on at the next mutant'
+	let stages = mutantStages().count()
+	for mutant in [1, 2, 8] 'mutants'
+		for stage in 0 upto stages 'stages'
+			let part = MutantPart.of(mutant, stage: stage).number()
+			let read = MutantPart.numbered(part)
+			if read.mutant != mutant or read.stage != stage then panic("fuzz: part {part} of mutant {mutant} at stage {stage} reads as mutant {read.mutant} at {read.stage}")
+			let next = read.nextMutant().number()
+			if next <= lastPartOf(mutant, everyTarget: true) or next != table.successor(lastPartOf(mutant, everyTarget: true)) then panic("fuzz: a worker that part {part} ended is followed at part {next}")
+		end 'stages'
+	end 'mutants'
+	if lastPartOf(6, everyTarget: false) != 6 then panic("fuzz: a mutant of the check alone is more parts than one")
+end 'the stages of a mutant are parts of its seed in their order, and a worker goes on at the next mutant'
+
+test 'the line with a stray token is found in a mutant and mended in a candidate'
+	let line = strayedLine("function f()\n\tsaid(1)\nend 'f'\n", text: "function f()\n\tsaid(1) )\nend 'f'\n")
+	if line.strayed != "said(1) )" or line.mended != "said(1)" then panic("fuzz: the strayed line is '{line.strayed}', mended '{line.mended}'")
+	let mended = try withoutStray("#if os(linux)\n\t\tsaid(1) )\n#endif\n", line: line) otherwise panic("fuzz: a candidate is not mended")
+	if mended != "#if os(linux)\n\t\tsaid(1)\n#endif\n" then panic("fuzz: a candidate is not mended")
+	if let other = try withoutStray("said(2)\n", line: line) 'mended'
+		panic("fuzz: a candidate with no strayed line is mended: {other}")
+	end 'mended'
+end 'the line with a stray token is found in a mutant and mended in a candidate'
+
+test 'every form of deep nesting is a program that the compiler accepts'
+	var process = driver.TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	let libraries = hostLibraries(dev.fuzz.deepNestForms.count(), given: options.base)
+	for form in dev.fuzz.deepNestForms 'forms'
+		requireAccepted(options, program: dev.fuzz.deepNestProgram(form, depth: 3), libraries: libraries, what: "the nesting of {form.label()}")
+	end 'forms'
+	process.ended()
+end 'every form of deep nesting is a program that the compiler accepts'

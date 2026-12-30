@@ -1,0 +1,218 @@
+test 'a set of seeds merges what touches and cuts what is removed'
+	var set = SeedSet.empty()
+	set.add(10, last: 20)
+	set.add(30, last: 40)
+	set.add(1, last: 1)
+	set.add(21, last: 29)
+	Expect.equal(set.text(), expected: "1, 10-40")
+	set.remove(12, last: 12)
+	set.remove(38, last: 50)
+	Expect.equal(set.text(), expected: "1, 10-11, 13-37")
+	Expect.equal(set.count(), expected: 28)
+	set.remove(1, last: 100)
+	Expect.equal(set.text(), expected: "")
+	Expect.equal(SeedSet.between(5, last: 4).text(), expected: "")
+	let back = try SeedSet.parsed("1, 10-11") otherwise panic("the set was not read back")
+	Expect.equal(back.text(), expected: "1, 10-11")
+	if let read = try SeedSet.parsed("1, x") 'read'
+		try Expect.fail("'1, x' was read as the set {read.text()}")
+	end 'read'
+end 'a set of seeds merges what touches and cuts what is removed'
+
+// shownOf is what the record below root shows of the seeds from 1 to last.
+function shownOf(root String, last Count) returns Shown
+	return match consumes readRecord(root, first: 1, last: last) 'record'
+		read(shown) gives shown
+		absent gives panic("no walk was read")
+		several gives panic("several walks were read")
+	end 'record'
+end 'shownOf'
+
+function walkCount(root String) returns Count
+	return match consumes readRecord(root, first: 1, last: 100) 'record'
+		read gives 1
+		absent gives 0
+		several(paths) gives paths.count()
+	end 'record'
+end 'walkCount'
+
+function scratchDirectory() returns String
+	let made = try Directory.createTemporary("fuzzwalk-test.*") otherwise panic("no scratch directory")
+	return made.path.clone()
+end 'scratchDirectory'
+
+function removed(path String)
+	_ = Directory.removeTree(try FilePath.from(path) otherwise panic("{path} is no path"))
+end 'removed'
+
+function makeDirectory(path String) returns String
+	let at = try FilePath.from(path) otherwise panic("{path} is no path")
+	try Directory.createAll(at) otherwise panic("cannot create {path}")
+	return path.clone()
+end 'makeDirectory'
+
+function makeEmptyFiles(directory String, names StringArray)
+	for name in names 'files'
+		let at = try FilePath.from(FilePath.joinedSpelling(directory, name: name)) otherwise panic("no path")
+		try File.writeText(at, content: "") otherwise panic("cannot write {at.path}")
+	end 'files'
+end 'makeEmptyFiles'
+
+// workerTallyOf is the line of counts that the record of the worker that ran shows.
+function workerTallyOf(shown Shown) returns String
+	return match shown.workerTally 'worker'
+		counted(line) gives line.clone()
+		unheard gives panic("no tally of the worker is shown")
+	end 'worker'
+end 'workerTallyOf'
+
+// A walk of the chunk lanes over 1 to 100: two chunks judged but for seed 7, which overran, and a worker on 21 to 30 with seed
+// 25 in hand, which has handed over 23.
+function writtenRun(root String) returns String
+	let record = makeDirectory(FilePath.joinedSpelling(root, name: "scratch/record"))
+	let worker = makeDirectory(FilePath.joinedSpelling(record, name: "21-10"))
+	var judged = SeedSet.between(1, last: 20)
+	judged.remove(7, last: 7)
+	let walk = Walk.make(WalkKind.chunks, tally: "tally 19", judged: judged, pending: SeedSet.between(7, last: 7), running: WalkWorker.working(Running.make(worker.clone(), first: 21, last: 30)))
+	if not writeWalk(record, walk: walk) then panic("the walk was not written")
+	let inHand = InHand.make(25, counted: "tally 3", countedParts: "tally 1 part", handed: SeedSet.between(23, last: 23), part: SeedPart.onePart(Part.make(2, name: "awaited")))
+	if not writeInHand(worker, inHand: inHand) then panic("the seed in hand was not written")
+	return worker
+end 'writtenRun'
+
+test 'a walk and a seed in hand show what was judged, what overran and what is in hand'
+	let root = scratchDirectory()
+	_ = writtenRun(root)
+	let shown = shownOf(root, last: 100)
+	Expect.equal(shown.judged.text(), expected: "1-6, 8-22, 24")
+	Expect.equal(shown.overran.text(), expected: "7, 23")
+	Expect.equal(shown.tally, expected: "tally 19")
+	Expect.equal(workerTallyOf(shown), expected: "tally 3")
+	Expect.equal(shown.inHand.count(), expected: 1)
+	let seed = try shown.inHand.get(0) otherwise panic("no seed in hand")
+	Expect.equal(seed.seed, expected: 25)
+	let part = try seed.part.partAlone() otherwise panic("no part is in hand")
+	Expect.equal("{part.number} {part.name} {seed.countedParts}", expected: "2 awaited tally 1 part")
+	removed(root)
+end 'a walk and a seed in hand show what was judged, what overran and what is in hand'
+
+test 'the lane of the scheduler is shown by the names of its files'
+	let root = scratchDirectory()
+	let record = makeDirectory(FilePath.joinedSpelling(root, name: "record"))
+	let lane = makeDirectory(FilePath.joinedSpelling(record, name: "lane"))
+	makeEmptyFiles(lane, names: ["begun-1", "ended-1", "begun-2", "begun-3", "ended-3", "reported"])
+	let walk = Walk.make(WalkKind.lane, tally: "", judged: SeedSet.empty(), pending: SeedSet.empty(), running: WalkWorker.working(Running.make(lane.clone(), first: 1, last: 8)))
+	if not writeWalk(record, walk: walk) then panic("the walk was not written")
+	let shown = shownOf(root, last: 8)
+	Expect.equal(shown.judged.text(), expected: "1, 3")
+	Expect.equal(shown.inHand.count(), expected: 1)
+	let seed = try shown.inHand.get(0) otherwise panic("no seed in hand")
+	Expect.equal(seed.seed, expected: 2)
+	removed(root)
+end 'the lane of the scheduler is shown by the names of its files'
+
+test 'a walk that is missing or not whole reads as none'
+	let root = scratchDirectory()
+	Expect.equal(walkCount(root), expected: 0)
+	_ = writtenRun(root)
+	let record = FilePath.joinedSpelling(root, name: "scratch/record")
+	let walkAt = try FilePath.from(FilePath.joinedSpelling(record, name: walkFileName)) otherwise panic("no path")
+	try File.writeText(walkAt, content: "maxon-dev fuzz walk\nkind chunks\n") otherwise panic("cannot write {walkAt.path}")
+	Expect.equal(walkCount(root), expected: 0)
+	removed(root)
+end 'a walk that is missing or not whole reads as none'
+
+test 'why a run failed that names no seed is shown beside its walk, the lines that a newline ends'
+	let root = scratchDirectory()
+	let worker = writtenRun(root)
+	let record = FilePath.joinedSpelling(root, name: "scratch/record")
+	Expect.equal(shownOf(root, last: 100).faults.count(), expected: 0)
+	if not writeFault(record, why: "a worker did not exit\nrun it again") or not writeFault(record, why: "a second fault") then panic("not written")
+	// A worker's record is no walk's directory, and a line that its writer did not end is none.
+	if not writeFault(worker, why: "not read") then panic("not written")
+	appended(record, name: faultsFileName, text: "cut in the wri")
+	Expect.equal(shownOf(root, last: 100).faults.joined(separator: "|"), expected: "a worker did not exit|run it again|a second fault")
+	removed(root)
+end 'why a run failed that names no seed is shown beside its walk, the lines that a newline ends'
+
+test 'the annotations and the code that CI is told a run by are the ones that docs/COMPILER.md names'
+	let at = try FilePath.from("../../../docs/COMPILER.md") otherwise panic("no path")
+	let docs = try File.readText(at) otherwise panic("cannot read {at.path}")
+	Expect.contains(docs, needle: "titled `{failedTitle}` or `{cutTitle}`")
+	Expect.contains(docs, needle: "and {cutExitCode} when the budget cut it")
+end 'the annotations and the code that CI is told a run by are the ones that docs/COMPILER.md names'
+
+test 'the seeds of the findings that the running worker has recorded are shown, though its supervisor has not taken them'
+	let root = scratchDirectory()
+	let worker = writtenRun(root)
+	Expect.equal(shownOf(root, last: 100).found.text(), expected: "")
+	let found = makeDirectory(FilePath.joinedSpelling(worker, name: foundDirName))
+	// A program with no finding beside it is one that its worker ended in writing: the seed is in hand then.
+	makeEmptyFiles(found, names: ["22-3", "22-3.maxon", "24-1", "26-2.maxon", "200-1"])
+	Expect.equal(shownOf(root, last: 100).found.text(), expected: "22, 24")
+	removed(root)
+end 'the seeds of the findings that the running worker has recorded are shown, though its supervisor has not taken them'
+
+// held is the seed in hand of the record.
+function held(record String) returns InHand
+	return match consumes readInHand(record) 'record'
+		held(inHand) gives inHand
+		nothing gives panic("no seed in hand")
+		malformed(reason) gives panic("{reason}")
+	end 'record'
+end 'held'
+
+function readKind(record String) returns String
+	return match consumes readInHand(record) 'record'
+		nothing gives "nothing"
+		malformed gives "malformed"
+		held gives "held"
+	end 'record'
+end 'readKind'
+
+function appended(record String, name String, text String)
+	let at = try FilePath.from(FilePath.joinedSpelling(record, name: name)) otherwise panic("no path")
+	var writer = try FileWriter.openAppend(at) otherwise panic("cannot open {at.path}")
+	try writer.writeAllText(text) otherwise panic("cannot write {at.path}")
+end 'appended'
+
+test 'the seed in hand is that of the last line that a newline ends, with the seeds handed over before it'
+	let root = scratchDirectory()
+	Expect.equal(readKind(root), expected: "nothing")
+	for (seed, handed) in [(3 as Count, SeedSet.empty()), (9 as Count, SeedSet.between(4, last: 5))] 'seeds'
+		if not writeInHand(root, inHand: InHand.make(seed, counted: "tally {seed}", countedParts: "tally 0", handed: handed.clone(), part: SeedPart.wholeSeed)) then panic("not written")
+	end 'seeds'
+	let cut = "12{handMark}tally 9{handMark}tally 0"
+	appended(root, name: inHandFileName, text: cut)
+	let last = held(root)
+	Expect.equal("{last.seed} {last.counted} {last.handed.text()}", expected: "9 tally 9 4-5")
+	match last.part 'part'
+		wholeSeed then break
+		onePart(part) then try Expect.fail("the line that names no part is read with part {part.number}")
+	end 'part'
+	appended(root, name: inHandFileName, text: "\n")
+	Expect.equal(readKind(root), expected: "malformed")
+	removed(root)
+end 'the seed in hand is that of the last line that a newline ends, with the seeds handed over before it'
+
+test 'a tally line sums number by number and code by code, and says the counts as a run does'
+	var sum = try TallyLine.parsed("tally 3 1 0 1 2 0 0 0 0 0 4 1 0 0 1 6 E2:1 E10:2 joins=array,1,1") otherwise panic("the first line was not read")
+	let second = try TallyLine.parsed("tally 5 0 2 0 0 0 0 0 0 0 1 0 0 0 2 1 E10:1 E3:7") otherwise panic("the second line was not read")
+	sum.add(second)
+	Expect.equal(sum.text(), expected: "tally 8 1 2 1 2 0 0 0 0 0 5 1 0 0 3 7 E2:1 E10:3 E3:7 joins=array,1,1")
+	Expect.equal(sum.countsWords(), expected: "8 accepted and clean (1 of them with a nonzero exit code, 2 ran out of steps), 11 rejected by the checker [E10:3 E2:1 E3:7], 1 failed")
+	for text in ["", "tally 1 2 3", "tally 3 1 0 1 2 0 0 0 0 0 4 1 0 0 1 x", "counts 3 1 0 1 2 0 0 0 0 0 4 1 0 0 1 6"] 'others'
+		if let line = try TallyLine.parsed(text) 'read'
+			try Expect.fail("'{text}' was read as the line '{line.text()}'")
+		end 'read'
+	end 'others'
+end 'a tally line sums number by number and code by code, and says the counts as a run does'
+
+test 'two walks under one root are refused'
+	let root = scratchDirectory()
+	_ = writtenRun(root)
+	let other = makeDirectory(FilePath.joinedSpelling(root, name: "other"))
+	if not writeWalk(other, walk: Walk.make(WalkKind.chunks, tally: "", judged: SeedSet.empty(), pending: SeedSet.empty(), running: WalkWorker.noWorker)) then panic("the walk was not written")
+	Expect.equal(walkCount(root), expected: 2)
+	removed(root)
+end 'two walks under one root are refused'

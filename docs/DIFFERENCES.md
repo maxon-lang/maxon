@@ -412,7 +412,7 @@
 - **`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch.** maxon's runtime reads both in every program; here a
   program reads them only when it was built with `--hash-env`, a flag of `build`, `execute` and `interp` that usage does not
   list, and which the runners imply for every program they build or interpret (`corpus`, `spec-test`, `test`, `selftest`,
-  `fuzz` and `tools/benchrun/`). A program built without it reads neither: it draws its secret from the system's entropy (under
+  `maxon-dev fuzz` and `tools/benchrun/`). A program built without it reads neither: it draws its secret from the system's entropy (under
   `interp`, from the run's own random numbers) and takes the best tier its processor runs. The runtime's
   `hashEnvironmentHonoured` (`runtime/hash.maxon`) guards both reads; its body is `return true`, and the link puts
   `hashEnvironmentIgnored`, `return false`, in its place where the build was not given the flag (`ir.hashEnvironmentSwaps`,

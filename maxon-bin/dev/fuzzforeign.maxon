@@ -1,0 +1,59 @@
+// The foreign lane judges each case of a program by its truth (dev.fuzz.ForeignCase): the check refuses, with E3186, a case that lends a part of a
+// library value to what may read it after the value has changed, and no other. The program with each such case calmed is then built and
+// run where C calls a function of the program (foreignTarget), and must print what its generator says that C read: the part as it was before
+// the call, whatever the program did to it meanwhile. The interpreter calls no C, so it judges none.
+
+// foreignTarget is the target for which the programs are checked: the host's own where it takes foreign types, whose programs then run, and
+// else x64-windows.
+function foreignTarget() returns ast.Target
+	return driver.hostTarget() if foreignRuns() else ast.Target.windowsX64()
+end 'foreignTarget'
+
+// foreignRuns is whether the host runs the programs.
+function foreignRuns() returns bool
+	return ast.takesForeignTypes(driver.hostTarget())
+end 'foreignRuns'
+
+// foreignChecking are the options of a run whose programs are checked for foreignTarget.
+function foreignChecking(options FuzzOptions) returns FuzzOptions
+	var checking = options.clone()
+	checking.base.target = foreignTarget()
+	return checking
+end 'foreignChecking'
+
+// foreignLibraries is the library that the checks of a worker share, of the one target they are for.
+function foreignLibraries(programs Count, given driver.Options) returns driver.FixLibraries
+	var needed = driver.noTargetFlags()
+	driver.markTargets(needed, targets: [foreignTarget()])
+	return driver.prepareFixLibraries(needed, programs: programs, given: given)
+end 'foreignLibraries'
+
+// foreignPrograms are the programs of a seed as the foreign generator writes them: the program and its calm form.
+function foreignPrograms(program dev.fuzz.ForeignProgram) returns SeedPrograms
+	return calmedPair(dev.fuzz.GeneratedProgram.oneFile(program.source.clone()), calmed: dev.fuzz.GeneratedProgram.oneFile(program.calmed.clone()))
+end 'foreignPrograms'
+
+// foreignFaults are why the program of a seed fails the run.
+function foreignFaults(options FuzzOptions, program dev.fuzz.ForeignProgram, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) returns ast.StringList throws ast.OutputRefusal
+	var faults = calmedPairFaults(foreignChecking(options), programs: foreignPrograms(program), units: program.cases, libraries: libraries, accepts: "that lend a part of a library value to what may read it once the value has changed", calm: "a copy lent in each case that breaks the rule", tally: tally)
+	if faults.count() == 0 and foreignRuns() 'runs'
+		var expected = GeneratedRun.new()
+		expected.stdout = program.stdout.clone()
+		try pushExecutableDifference(options, source: program.calmed, outcome: expected, saying: "the executable reads other than the parts that C was lent", shared: shared, faults: faults, tally: tally, after: ", where it has to print:\n{program.stdout}")
+	end 'runs'
+	return faults
+end 'foreignFaults'
+
+// judgeForeign judges the program of a seed of the foreign generator and adds what it came to to the tally.
+function judgeForeign(options FuzzOptions, seed Count, library String, libraries driver.FixLibraries, shared driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let faults = try foreignFaults(options, program: dev.fuzz.generateForeign(seed, library: library, system: foreignTarget().system), libraries: libraries, shared: shared, tally: tally)
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
+end 'judgeForeign'
+
+// foreignSummary is what a run of the foreign lane came to, after the line every lane prints.
+function foreignSummary(tally FuzzTally, options FuzzOptions) returns String
+	var text = "{tally.judged.units} cases that lend C a part of a library value: {tally.judged.refused} that lend it to what may read it later refused with {diag.errExclusivity} as they must, the rest accepted\n"
+	if not foreignRuns() then text = "{text}none ran: C calls no function of a program on {driver.hostTarget().name()}, and they were checked for {foreignTarget().name()}\n"
+	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {fuzzForeignFlag} {fuzzSeedFlag}N {fuzzCountFlag}1, and {fuzzDumpFlag} prints its programs\n"
+	return text
+end 'foreignSummary'

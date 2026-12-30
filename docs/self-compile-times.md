@@ -49,7 +49,8 @@ a row is one build each for the seed and C1; C2's time and Peak MB are each the 
 (the committer's time of `git log`; rows of commits that this repository does not hold give a day alone), Commit its first eight digits, and Stage that commit's subject; the rows are in the order
 of those times, which is that of the commits, a commit measured again on a host replaces its row, and a conflict between the rows of two sides is resolved by
 tool to the union of the rows in that order, with one row for each commit and machine. `maxon-bin/` lines are the lines that are not
-blank, and Library lines the lines that the build compiled besides them: those of the runtime and of each library module that
+blank of the program that is timed, `maxon`: a marked directory below `maxon-bin/` is a program of its own, whose lines
+are not counted. Library lines are the lines the lines that the build compiled besides them: those of the runtime and of each library module that
 `maxon-bin/` reaches, all compiled whole (`lines compiled` of C1's build with `--timings`, less `maxon-bin/` lines); rows before
 2026-12-14 have none. A build that starts to compile more of the library grows this column, not the cost of a line. `.text` bytes is the size of C2's code (the virtual size of its `.text` section on Windows, its `__text` section on
 macOS, its first segment after the headers on Linux); rows before Phase 3 have none. Peak MB is the most physical memory C2's

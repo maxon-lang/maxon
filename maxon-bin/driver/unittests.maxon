@@ -118,10 +118,10 @@ function refusedTests(consumes refusal projectfile.Refusal, command String) retu
 	return commandline.refusedExitCodeOf(command)
 end 'refusedTests'
 
-// selftestCommand is `selftest [--compile-only] [--manual]`: the tests of the compiler's own modules (moduleTests of self), and
-// then those of its development program, which the tests of self leave out. A file of tests that is run by hand
-// (project.isManualTestFile) is left out unless --manual.
-function selftestCommand(rest StringArray, given Options) returns ExitCode
+// selftestCommand is `selftest [--compile-only] [--manual]`: the tests of own, the program that runs it, and with
+// --compile-only those of the compiler and of its development program both, which neither's tests take in. A file of tests
+// that is run by hand (project.isManualTestFile) is left out unless --manual.
+function selftestCommand(rest StringArray, given Options, own ast.ProgramChoice) returns ExitCode
 	var flags = TestFlags.new(commandline.selftestCommandName)
 	for arg in rest 'arguments'
 		if arg == commandline.compileOnlyFlag 'compileOnly'
@@ -137,9 +137,18 @@ function selftestCommand(rest StringArray, given Options) returns ExitCode
 		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
 		return commandline.refusedExitCodeOf(commandline.selftestCommandName)
 	end 'elsewhere'
-	let shared = placedTests(selfDirectory, options: given, flags: flags)
-	var development = given.clone()
-	development.program = ast.ProgramChoice.marked(project.developmentProgramName.clone())
-	let own = placedTests(selfDirectory, options: development, flags: flags)
-	return shared if shared != 0 else own
+	if flags.compilesOnly 'both'
+		let shared = programTests(ast.ProgramChoice.ordinary, given: given, flags: flags)
+		let developed = programTests(ast.ProgramChoice.marked(project.developmentProgramName.clone()), given: given, flags: flags)
+		return shared if shared != 0 else developed
+	end 'both'
+	let code = programTests(own, given: given, flags: flags)
+	if not own.isMarked() then print("selftest: `{commandline.developmentName} {commandline.selftestCommandName}` runs the others, the tests of the development program\n")
+	return code
 end 'selftestCommand'
+
+function programTests(program ast.ProgramChoice, given Options, flags TestFlags) returns ExitCode
+	var options = given.clone()
+	options.program = program.clone()
+	return placedTests(selfDirectory, options: options, flags: flags)
+end 'programTests'

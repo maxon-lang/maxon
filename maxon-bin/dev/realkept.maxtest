@@ -1,0 +1,76 @@
+let plantedEditorSeed = editorThrough
+
+function plantedEditorTrial() returns RealTrial
+	var states = dev.fuzz.EditStates.create(0)
+	for text in ["let before = 1", "let before = 1\n{plantedCrucialLine}", "{plantedCrucialLine}\nlet next = 3", "let next = 3", "let before = 1"] 'steps'
+		states.push(dev.fuzz.GeneratedProgram.make([dev.fuzz.GeneratedFile.make("main.maxon", text: "// café\n"), dev.fuzz.GeneratedFile.make("svc/service.maxon", text: text.clone())]))
+	end 'steps'
+	return RealTrial.make("sample project, edit svc/service.maxon", editor: true, states: states)
+end 'plantedEditorTrial'
+
+function requireKeptTrial(dir String, stem String, trial RealTrial)
+	let root = FilePath.joinedSpelling(dir, name: stem)
+	if recordedRealTrial(root).written() != trial.written() then panic("fuzz: {stem} lost the trial")
+	for (i, state) in trial.states.enumerated() 'steps'
+		for file in state.files 'files'
+			let path = FilePath.fromSlash("state{table.successor(i as Count)}/{file.path}")
+			if keptText(root, name: path) != file.text then panic("fuzz: {stem} changed {path}")
+		end 'files'
+	end 'steps'
+end 'requireKeptTrial'
+
+test 'a recorded editor finding carries the trial and the two answers after the worker moves on'
+	let record = recordDirectory("editor-finding")
+	let trial = plantedEditorTrial()
+	let evidence = FindingEvidence.editor("step 2", answer: "locals")
+	let identity = findingIdentity(evidence)
+	if identity == findingIdentity(FindingEvidence.editor("step 3", answer: "locals")) then panic("fuzz: editor findings lost their step")
+	if identity == findingIdentity(FindingEvidence.editor("step 2", answer: "fixes")) then panic("fuzz: editor findings lost their answer kind")
+	let message = "step 2\nfresh: 1\neditor: 2\n"
+	recordFinding(record, finding: Finding.make(identity.clone(), seed: plantedEditorSeed, part: 1, name: trial.name.clone(), message: message.clone(), program: trial.text(), strayed: Straying.notStrayed, real: ProgramOrigin.drawn(trial.clone())))
+	recordRealTrial(record, trial: trial.replacing("unrelated"))
+	let seen = recordedFindings(record)
+	if seen.count() != 1 then panic("fuzz: the worker recorded {seen.count()} editor findings")
+	let found = seen.first()
+	if found.identity != identity or found.name != trial.name or found.message != message then panic("fuzz: the editor answers did not survive the record")
+	let drawn = try found.real.trial() otherwise panic("fuzz: the editor finding holds no project")
+	if found.program != trial.text() or drawn.written() != trial.written() then panic("fuzz: the editor finding holds another project")
+	let dir = recordDirectory("editor-messages")
+	let stem = "seed{plantedEditorSeed}{variantMark}1"
+	var findings = Findings.new()
+	addFinding(dir, finding: found.clone(), findings: findings)
+	addFinding(dir, finding: Finding.make(plantedIdentity.clone(), seed: plantedEditorSeed, part: 2, name: "lint", message: "panic", program: trial.text(), strayed: Straying.notStrayed, real: ProgramOrigin.drawn(trial.clone())), findings: findings)
+	let messages = keptText(dir, name: FilePath.fromSlash("{stem}/findings"))
+	Expect.contains(messages, needle: message)
+	Expect.contains(messages, needle: plantedIdentity)
+	plantedFinding("synthetic", seed: 1, part: 1).save(dir, stem: stem, candidate: "replacement")
+	if keptText(dir, name: "{stem}.maxon") != "replacement" then panic("fuzz: the synthetic program was not saved")
+	if project.isReadableFile(FilePath.joinedSpelling(dir, name: FilePath.fromSlash("{stem}/trial"))) then panic("fuzz: a stale trial survived replacement")
+	removeKept(dir)
+	removeKept(record)
+end 'a recorded editor finding carries the trial and the two answers after the worker moves on'
+
+test 'an editor worker death and its reduction preserve the sibling and edit history'
+	var process = driver.TestProcess.start()
+	var options = mutantRunOptions(process, use: "editor-death", count: 1)
+	options.everyTarget = true
+	let trial = plantedEditorTrial()
+	var tally = FuzzTally.new()
+	recordSeed(options.record, seed: plantedEditorSeed, counted: tally, handed: dev.fuzzwalk.SeedSet.empty())
+	recordRealTrial(options.record, trial: trial)
+	recordPart(options.record, seed: plantedEditorSeed, part: dev.fuzzwalk.Part.make(1, name: "{trial.name}, editor"), counted: tally, countedParts: FuzzTally.new(), handed: dev.fuzzwalk.SeedSet.empty())
+	var progress = Progress.of(options.record)
+	Expect.isTrue(takeOverrun(options, overrun: OverrunSeed.make(plantedEditorSeed, what: "editor timeout"), record: options.record, tally: tally, progress: progress))
+	requireKeptTrial(options.keep, stem: "timeout{plantedEditorSeed}{variantMark}1", trial: trial)
+	failDeath(options, run: WorkerRun.ofExit("", said: plantedDeath(1)), hand: try recordedSeed(options.record) otherwise panic("fuzz: the record {options.record} names no seed that a worker was on"), before: "", first: true, tally: tally)
+	if tally.failures != 1 or not tally.findings.holds(plantedIdentity) then panic("fuzz: the editor panic lost its identity")
+	requireKeptTrial(options.keep, stem: "seed{plantedEditorSeed}{variantMark}1", trial: trial)
+	reportFindings(options, findings: tally.findings, workers: PlantedReducers.of(plantedCrucialLine), caps: ReductionCaps.of(reductionCapMs, runMs: runReductionCapMs))
+	let stem = "seed{plantedEditorSeed}-reduced1"
+	let reduced = recordedRealTrial(FilePath.joinedSpelling(options.keep, name: stem))
+	if reduced.text().trim() != plantedCrucialLine then panic("fuzz: reduced the editor panic to {reduced.text()}")
+	requireKeptTrial(options.keep, stem: stem, trial: trial.replacing(reduced.text()))
+	removeKept(options.record)
+	removeKept(options.keep)
+	process.ended()
+end 'an editor worker death and its reduction preserve the sibling and edit history'

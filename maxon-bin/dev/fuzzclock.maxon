@@ -1,0 +1,111 @@
+// The time of a run of the mutants lane that lists its findings (--every-target), where its process was told how long it has
+// (fuzzwalk.shardSecondsVariable): the seeds end while time is left for the list and for the reductions, and a worker that ends
+// costs the next one its setup, so no night of deaths ends before it is listed.
+
+// reductionCapMs is how long the reduction of one finding may take, and runReductionCapMs those of all of a run's.
+let reductionCapMs = 5 * 60 * 1000 as Count
+
+let runReductionCapMs = 10 * 60 * 1000 as Count
+
+// reportReserveMs is what a run keeps of its time for what follows its reductions, the report, and for a worker that is past its
+// time by the seed or the candidate that it was at; a short run keeps back no more than the one part of it in reportShare.
+let reportReserveMs = 2 * 60 * 1000 as Count
+
+let reportShare = 4 as Count
+
+// reductionShare is the part of a run's time that the reductions of its findings may keep its seeds from, one in this.
+let reductionShare = 2 as Count
+
+let msPerSecond = 1000 as Count
+
+// clockFieldMark parts the fields of a clock that is handed to a worker.
+let clockFieldMark = ","
+
+// RunBudget is how long a run's process has: all the time it takes, where it was told nothing, or so many milliseconds.
+union RunBudget
+	untimed
+	ofMs(ms Count)
+
+	function ms() returns Count throws driver.Miss
+		return match self 'budget'
+			untimed throws driver.Miss.notFound
+			ofMs(ms) gives ms
+		end 'budget'
+	end 'ms'
+end 'RunBudget'
+
+// RunClock is how long a run's process has, how much of that was spent before since, and how many identities the findings of
+// the run had by then.
+type RunClock
+	var budget as RunBudget
+	var spentBefore as Count
+	var since as InstantMs
+	var found as Count
+
+	static function untimed() returns RunClock
+		return RunClock{budget: RunBudget.untimed, spentBefore: 0, since: Clock.nowMs(), found: 0}
+	end 'untimed'
+
+	static function of(hasMs Count, spentBefore Count = 0, found Count = 0) returns RunClock
+		return RunClock{budget: RunBudget.ofMs(hasMs), spentBefore: spentBefore, since: Clock.nowMs(), found: found}
+	end 'of'
+
+	// told is the clock of a run that starts now, shardSeconds being what its process was told it has, empty where it was told
+	// nothing.
+	static function told(shardSeconds String) returns RunClock
+		if shardSeconds == "" then return RunClock.untimed()
+		let seconds = try driver.parseSeed(shardSeconds) otherwise panic("fuzz: {dev.fuzzwalk.shardSecondsVariable} is a number of seconds, and is '{shardSeconds}'")
+		return RunClock.of(try seconds * msPerSecond otherwise panic("fuzz: {dev.fuzzwalk.shardSecondsVariable} is past what a clock holds"))
+	end 'told'
+
+	// handed reads what handedOn writes.
+	static function handed(text String) returns RunClock throws driver.Miss
+		let fields = text.split(clockFieldMark)
+		if fields.count() != 3 then throw driver.Miss.notFound
+		let hasMs = try driver.parseSeed(fields.get(0))
+		let spent = try driver.parseSeed(fields.get(1))
+		let identities = try driver.parseSeed(fields.get(2))
+		return RunClock.of(hasMs, spentBefore: spent, found: identities)
+	end 'handed'
+
+	// handedOn is the clock as a worker is given it, the run's findings having identities identities. A run with no time to keep
+	// to has none to give, and throws.
+	function handedOn(identities Count) returns String throws driver.Miss
+		let hasMs = try budget.ms()
+		return "{hasMs}{clockFieldMark}{self.spentMs()}{clockFieldMark}{identities}"
+	end 'handedOn'
+
+	function spentMs() returns Count
+		return try spentBefore + (Clock.elapsedMs(since) as Count) otherwise panic("fuzz: a run longer than a clock holds")
+	end 'spentMs'
+
+	// keptBackMs is what is left after the seeds of a run that has hasMs and whose findings have identities identities.
+	function keptBackMs(hasMs Count, identities Count) returns Count
+		var reductions = try identities * reductionCapMs otherwise runReductionCapMs
+		if reductions > runReductionCapMs then reductions = runReductionCapMs
+		if reductions > hasMs / reductionShare then reductions = hasMs / reductionShare
+		return try reductions + self.reportMs(hasMs) otherwise panic("fuzz: a run keeps back more than a clock holds")
+	end 'keptBackMs'
+
+	function reportMs(hasMs Count) returns Count
+		return reportReserveMs if reportReserveMs < hasMs / reportShare else hasMs / reportShare
+	end 'reportMs'
+
+	// seedsSpent is whether the time for seeds is spent, newer identities having been found beside those that the clock was
+	// started with.
+	function seedsSpent(newer Count) returns bool
+		let hasMs = try budget.ms() otherwise return false
+		let identities = try found + newer otherwise panic("fuzz: more findings than memory")
+		let taken = try self.spentMs() + self.keptBackMs(hasMs, identities: identities) otherwise panic("fuzz: a run longer than a clock holds")
+		return taken >= hasMs
+	end 'seedsSpent'
+
+	// reductionsMs is how long the reductions of a run may take from now, all together: they end before the process does.
+	function reductionsMs() returns Count
+		let hasMs = try budget.ms() otherwise return runReductionCapMs
+		let taken = try self.spentMs() + self.reportMs(hasMs) otherwise panic("fuzz: a run longer than a clock holds")
+		if taken >= hasMs then return 0
+		let left = hasMs - taken
+		return left if left < runReductionCapMs else runReductionCapMs
+	end 'reductionsMs'
+end 'RunClock'

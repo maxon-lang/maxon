@@ -234,7 +234,7 @@ pair, `MAXON_HASH_SEED=… MAXON_HASH_TIER=…`, whichever of its builds failed,
 --hash-tier=… spec-test <flags> --filter=<file>/<test> <spec file>`. A failed test of `test` or `selftest` names the pair
 under it, and the report of a run with a failure ends with `rerun: maxon --hash-seed=… --hash-tier=… <the run's command
 line>`; `--json` gives each failed result `hashSeed` and `hashTier`. A failed seed of `fuzz`, and a failed graph of
-`fuzz --services`, is followed by `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: maxon --hash-seed=… fuzz …)`, whose command
+`fuzz --services`, is followed by `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: maxon-dev --hash-seed=… fuzz …)`, whose command
 sets the tier only where the run was named one; a supervisor gives its workers the
 run's seed.
 
@@ -523,7 +523,7 @@ the issue of a red main, which a red verdict on `main` opens and a green one clo
 looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci green`
 waits on `pending` and fails at once on `error`, which re-running the failed jobs or pushing again settles.
 
-`.github/workflows/nightly-fuzz.yml` has a job for each lane of `maxon fuzz` that the table of fuzz lanes,
+`.github/workflows/nightly-fuzz.yml` has a job for each lane of `maxon-dev fuzz` that the table of fuzz lanes,
 `tools/fuzzshards/lanes.tsv`, gives a night, and runs every night and on demand over a range given as `start` and `count`. The
 workflow is generated from the table (`tools/gen/fuzzlanes`, with the template beside it), as are the gate's fuzz steps, and
 `docs/FUZZ_LANES_gen.md` lists each lane's command, seeds, hosts, bounds and artifact. A lane's job runs on every host whose row
@@ -572,7 +572,7 @@ shards left under `FUZZ_OUT`: how many seeds were judged, every failing seed (a 
 shard, a finding that its running worker has recorded), and the seeds left, as ranges of each shard with a command for each,
 which `left` holds as well. The seeds of a shard whose `fuzz` could not go on, which are neither judged nor left, are named too,
 with their commands. Which seeds a cut
-shard judged is read from the walk that its `fuzz` records below `tmp<k>` (`maxon-bin/fuzzwalk/`): the seeds that its supervisor
+shard judged is read from the walk that its `fuzz` records below `tmp<k>` (`maxon-bin/dev/fuzzwalk/`): the seeds that its supervisor
 had judged, and those before the seed that its worker had in hand, but those that had overrun and had still to run again. The seed
 in hand is left, with the part that it was at, and so is every seed of a shard that was cut before it wrote its walk, but those
 with a finding. A run of `fuzz` also fails for reasons that name no seed, such as a worker that does not exit: it records each
@@ -699,7 +699,7 @@ Run this on a trusted checkout. The command runs native code. It builds the same
 sets `MAXON_HASH_SEED=0000000000000614` and uses `--hash-env` where available. It compares the sets of diagnostic codes
 on refusal, and the exit status and both output streams on execution. A build has 30 seconds and a program has five.
 The command prints new differences with the case or generator and seed and fails if it finds any. Reproduce a generated
-case with e.g. `maxon fuzz --modules --dump --seed=126`, taking the project before the one-module twin.
+case with e.g. `maxon-dev fuzz --modules --dump --seed=126`, taking the project before the one-module twin.
 
 Review the program before adding an entry to `tools/gate/compare/known.tsv`. Each row names the release, program,
 earlier and current outcomes, evidence and the reason (a release note entry, issue or fault of the named release).
@@ -971,7 +971,7 @@ program, and the verdict it gives one, is CI's:
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
 | a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
-| `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches ("The plants of a harness"), in a run of their own (`test files`) |
+| `maxon-bin/dev/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches ("The plants of a harness"), in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four native targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
@@ -1230,11 +1230,11 @@ The growth of the ladder is in the output too, after the watch: `growth linear: 
 `selftime` (`.\tools\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`) builds `maxon-bin/` of the tree (the repository's own by default) with the seed in that tree's own `.bootstrap/` (which makes C1; for another tree it is a copy of the repository's staging when the tree's `tools/scripts/seed-tag` pins a release it holds installed whole, else the release the tree pins, fetched by that tree's `tools/scripts/fetch-seed.sh`, and a tree that has no pin there is refused with the fix named: give `selfab` a `--base-compiler`),
 with C1 (which makes C2) and with C2, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
 writes one row to `docs/self-compile-times.md`, which whoever runs it by hand commits, to time an older commit again (`--table` names another file, `--commit` the revision the row is for, HEAD by default, which the tree must have checked out, `--note` its text, that commit's subject by
-default). For the native timings, the seed and C1 build once, and C2 builds three times. Its time and the peaks of its memory are each the median of the three, since one run, or the fastest of two, falls anywhere in the spread of one binary's runs, and the spread of the three is what the watch reads beside the rows'. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the
+default). For the native timings, the seed and C1 build once, and C2 builds three times. Its time and the peaks of its memory are each the median of the three, since one run, or the fastest of two, falls anywhere in the spread of one binary's runs, and the spread of the three is what the watch reads beside the rows'. A row has the date of the commit, its first eight digits, the note, the lines that are not blank of the program that is timed (`maxon-bin/`'s but those of its marked directories), the
 times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
 of C2's memory, the host, which is the machine's name and its target (`workstation x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
 cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the median of three rebuilds, each after a touch of its own, which are counted as C2's builds are, in a copy of the tree with a cache of its own
-(`tools/gate/selftouch`, which `gate selfab` times its touches with too). Then come the Library lines: the lines that C1's build compiled besides `maxon-bin/`'s (its `lines compiled` with `--timings`), the runtime's and those of the library modules it reaches, and the spreads of the runs of C2's build, its rebuild and its peak. The next two cells are Lint ms and Lint spread %. They give the wall time of C2's `lint maxon-bin --tests` (the lint of the compiler's own tree that the gate runs, uncached, with every core), one run, timed as C2's builds are, and Lint spread %, which is `—` since a run has no spread (the rows of three lint runs have their spread). If the lint exits other than 0, `selftime` fails naming its output and writes no row. The Instructions column follows Lint spread % in the builds table and After in the controls table. Every timed build runs a fresh copy
+(`tools/gate/selftouch`, which `gate selfab` times its touches with too). Then come the Library lines: the lines that C1's build compiled besides `maxon-bin/`'s (its `lines compiled` with `--timings`), the runtime's and those of the library modules it reaches, and the spreads of the runs of C2's build, its rebuild and its peak. The next two cells are Lint ms and Lint spread %. They give the wall time of C2's `lint maxon-bin --tests` (the lint of `maxon`'s program with its tests, the one whose lines the row counts, uncached, with every core; the gate's lint takes the development program too), one run, timed as C2's builds are, and Lint spread %, which is `—` since a run has no spread (the rows of three lint runs have their spread). If the lint exits other than 0, `selftime` fails naming its output and writes no row. The Instructions column follows Lint spread % in the builds table and After in the controls table. Every timed build runs a fresh copy
 of its compiler beside it (`FreshCopy`), since Windows keeps one placement of the code for each executable file. The machine's name is the
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud` (in these rows and in those of the self compile time table). **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
 machine (`tools/gate/quiet/quiet.maxon`). Its reading of processor load is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
@@ -1452,7 +1452,7 @@ terms (`maxon-bin/driver/codegen.maxtest`) compile source through the front end,
 Helpers that the tests of several modules use have one home, the lowest module that may name all they need
 (`maxon-bin/table/testing.maxon`, `maxon-bin/project/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/ir/parttrials.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
-call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
+call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest` and `maxon-dev selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
 and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
 
@@ -1771,7 +1771,7 @@ job does not run: tab-separated, a header, then a row `file`, `where`, `reason` 
 | `gate` | in CI by a step of the gate, which the reason names |
 | `fixture` | never by itself: it is the fixture of another test |
 | `second` | in the second job, for its time |
-| `plants` | in the plants jobs, a share of its tests each; only `maxon-bin/driver/modelplants.manual.maxtest` ("The plants of a harness") |
+| `plants` | in the plants jobs, a share of its tests each; only `maxon-bin/dev/modelplants.manual.maxtest` ("The plants of a harness") |
 
 **A new manual file of tests needs no row**: it runs in the first job, by itself. Give it one only where that job is not to run it. The
 command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where`, a `plants` row for
@@ -2469,7 +2469,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `cells` | `Words` (`cells.maxon`), the value of every cell of the interpreter's heap (two words and whether the cell lends what it names), in a module of its own so that its one `set` is the only write of a column: another module's write of a field is `E3014` | `ir` |
 | `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `backend`, `casewords`, `cells`, `diag`, `ir`, `opt`, `project`, `table`, `target` |
 | `model` | the machine model that runs the linked x64-linux or x64-windows image of a program of the runtime tier (`maxon-bin/model`, `model.run`, which gives a `ModelOutcome`: how the run ended (`ModelEnd`: its exit, the signal whose default action ended it, a gap, or an oracle's finding, a livelock among them: the steps it was given taken and the run not over) with the output it wrote by then): `Memory` (a sparse 64-bit space of 4096-byte pages that exist at their first touch inside a mapped range, with `map`, `unmap`, `protect`, `discard`, loads and stores of each `ir.RawWidth` through `widthBytes`, and a `Fault` that names the access and the address), `Races` (`races.maxon`), the race oracle over those bytes, which every access of the memory passes, `Machine.outcomeOfCall` (the system calls of x86-64 Linux that such a program makes, answered by number from the `linuxSys` rows of `abi.tsv` with the kernel's results and negative errnos, the output it writes kept, its input given, its entropy from the interpreter's `Rng` of a seed), the fixed processor of `cpuid` and `xgetbv` (`cpu.maxon`), the `MachineClock`, and the `SyscallOutcome` of a call, whose `Gap` names a call or a kind of request the model has no answer for (`GapKind`: files, sockets, processes, residue, memory and instructions, which a directive can excuse, and unmodelled); the loader, which maps the image's segments and lays out the initial stack with its auxiliary vector (`loader.maxon`); the executor (`machine.maxon`), which gives every IR operation of the lowered functions its meaning through `ir`'s evaluators and makes each call the backend lowers an instruction to by the backend's own description of it, with the steps of the routines (`routineexec.maxon`) and the intrinsic code (`intrinsics.maxon`: the Linux entry stub, the stack wipe, the store of the vector registers, the switch of stacks, the start of a green thread's stack and of a thread) run where the link put them; the frames of the IR's functions, each stack's a stack of words (`frames.maxon`), which of their registers hold an address into the stack, to go with it where it moves (`addresses.maxon`, `laterreads.maxon`), and where the objects of a frame are, with the take and the give of the area of the stack (`areas.maxon`); the simulated system and its processes (`system.maxon`, `process.maxon`), the threads and the frames of the stacks no thread runs on (`threads.maxon`), their waits (`waits.maxon`), the fds (`fds.maxon`), the open files and the interface of the objects behind them (`openfiles.maxon`), each kind of which has a file (`standardstreams.maxon`, `eventcounter.maxon`, `timerfd.maxon`, `eventqueue.maxon`, `pipes.maxon`, `fifos.maxon`, `sockets.maxon`, `tcpsockets.maxon` with what is on its way between them and their ports in `loopback.maxon`, `signalfds.maxon`, `memoryfiles.maxon` with the pages of its files in `sharedpages.maxon`, `fixedfiles.maxon`, `procfiles.maxon`), the control group that a run is in (`controlgroups.maxon`), and the scheduler that picks the thread that runs at a switch point (`scheduler.maxon`) with its search by a seed (`search.maxon`); the signals: their actions, masks and alternate stacks (`signals.maxon`), the x86-64 signal frame a handler runs on and rt_sigreturn reads back (`sigframe.maxon`), their delivery (`delivery.maxon`) and the runtime's handlers of them run as their stubs are (`handlers.maxon`); the timers of processor time (`cputimers.maxon`); `layout_gen.maxon` is generated | `ast`, `backend`, `casewords`, `interp`, `ir`, `opt`, `project`, `table`, `target` |
-| `fuzz` | the random program generators the `fuzz` command runs: the main generator's (`generator.maxon`, with the crowded code each of its programs runs, `crowd.maxon` and `pressure.maxon`, the values of many names, `holders.maxon`, the needless `try`s in loops, `idle.maxon`, and the choices between two borrowed records, `eithers.maxon`, that some run, the loops over floats with a value that is no number, `floatsides.maxon`, and the programs of their own beside it, `empties.maxon`, `parting.maxon` and `strays.maxon` (one of the two), `givenback.maxon`, `switches.maxon` and `expressions.maxon`, with the integers that the generators compute with, `reckoning.maxon`), `--proofs`'s (`proofs.maxon` and the loops of `heldloops.maxon`), `--concurrent`'s (`concurrent.maxon`), `--stacks`'s (`stacks.maxon`, `stacksections.maxon` and `stacktimed.maxon`: a program that carries the truth of its run), `--waits`'s (`waits.maxon`), `--ownership`'s (`ownership.maxon`, over the library `ownership.txt`, with files of doors of their own, `tablekeys.maxon`, `takenfields.maxon` and `lazynames.maxon` among them: cases through each door of the borrow rules, each with the verdict and the codes the rules as `docs/SUBSET.md` states them give it and the interpreter's violations where it breaks, and the program of words written into byte arrays, `bytewords.maxon`) `--modules`'s (`modules.maxon`: a program of several modules and its one-module twin) and `--splits`'s (`splits.maxon`, over the library `waits.txt`: one program written in several forms, whose conformance programs are `conformances.maxon`'s), `--brands`'s (`brands.maxon`, over the library `brands.txt`: cases that pass a value of a brand on), `--joins`'s (`joins.maxon` over the library `joins.txt`, judged by `joinsjudge.maxon`: one multiset of values placed where values meet, in every order) `--mutants`'s (`mutants.maxon`, over the parts of `mutants.txt`, and `realedits.maxon`, over the catalogue `mutantsources.tsv`, for edits to tests and spec cases) and `--foreign`'s (`foreign.maxon`, over the library `foreign.txt`: cases that lend C a part of a library value, which a function that C calls replaces), and the interface of a unit of truth that the lanes whose programs carry their truth share (`truth.maxon`). It also holds the reducer of a program's text (`reduce.maxon`), which takes out declarations, then lines, then tokens, long runs first, while its holder answers that the fault still shows, and writes its state to a text so that a new process goes on after a candidate that ended one | `ast`, `backend`, `diag`, `ir`, `opt`, `project`, `syntax`, `table`, `target` |
+| `dev.fuzz` | the random program generators the `maxon-dev fuzz` command runs: the main generator's (`generator.maxon`, with the crowded code each of its programs runs, `crowd.maxon` and `pressure.maxon`, the values of many names, `holders.maxon`, the needless `try`s in loops, `idle.maxon`, and the choices between two borrowed records, `eithers.maxon`, that some run, the loops over floats with a value that is no number, `floatsides.maxon`, and the programs of their own beside it, `empties.maxon`, `parting.maxon` and `strays.maxon` (one of the two), `givenback.maxon`, `switches.maxon` and `expressions.maxon`, with the integers that the generators compute with, `reckoning.maxon`), `--proofs`'s (`proofs.maxon` and the loops of `heldloops.maxon`), `--concurrent`'s (`concurrent.maxon`), `--stacks`'s (`stacks.maxon`, `stacksections.maxon` and `stacktimed.maxon`: a program that carries the truth of its run), `--waits`'s (`waits.maxon`), `--ownership`'s (`ownership.maxon`, over the library `ownership.txt`, with files of doors of their own, `tablekeys.maxon`, `takenfields.maxon` and `lazynames.maxon` among them: cases through each door of the borrow rules, each with the verdict and the codes the rules as `docs/SUBSET.md` states them give it and the interpreter's violations where it breaks, and the program of words written into byte arrays, `bytewords.maxon`) `--modules`'s (`modules.maxon`: a program of several modules and its one-module twin) and `--splits`'s (`splits.maxon`, over the library `waits.txt`: one program written in several forms, whose conformance programs are `conformances.maxon`'s), `--brands`'s (`brands.maxon`, over the library `brands.txt`: cases that pass a value of a brand on), `--joins`'s (`joins.maxon` over the library `joins.txt`, judged by `joinsjudge.maxon`: one multiset of values placed where values meet, in every order) `--mutants`'s (`mutants.maxon`, over the parts of `mutants.txt`, and `realedits.maxon`, over the catalogue `mutantsources.tsv`, for edits to tests and spec cases) and `--foreign`'s (`foreign.maxon`, over the library `foreign.txt`: cases that lend C a part of a library value, which a function that C calls replaces), and the interface of a unit of truth that the lanes whose programs carry their truth share (`truth.maxon`). It also holds the reducer of a program's text (`reduce.maxon`), which takes out declarations, then lines, then tokens, long runs first, while its holder answers that the fault still shows, and writes its state to a text so that a new process goes on after a candidate that ended one | `ast`, `backend`, `diag`, `ir`, `opt`, `project`, `syntax`, `table`, `target` |
 | `jsonrpc` | JSON-RPC 2.0 messages and their errors, and the identity of a request's id, a number held, compared and written back as the text it came as, and a failure that may carry a `data` value (`message.maxon`); the registry of methods (`registry.maxon`): one table of each method's name, kind (request or notification), the capability it advertises and its handler, which both builds the `initialize` answer's capabilities and dispatches a call into `Handled` (`reply`, `deferred(id)`, `silent`, or `peerResponse`), so a method cannot be answered without being advertised or advertised without being answered, opened by the handshake every session shares (`initialize` and the notification that follows its answer); and the session's transport (`session.maxon`): the framing (a Content-Length header for `lsp`, one message to a line for `mcp`), the client's messages read from standard input on a thread of their own (`ClientInput`, including `forward` and `forwardEof`; `leftInput`, which says whether that reader can be stopped or still stands in a read), and the generic single-waiter `InboxQueue` behind `ClientInbox` (and `mcp`'s `HttpInbox`), which decouples a waiting session loop from a blocking producer so a signal can fail the wait on shutdown. It names no module of the compiler | — |
 | `toolchild` | the compiler's own `maxon <command>` children (`toolchild.maxon`): `ToolChild`, a child started with `--exit-on-stdin-eof` and its standard input held by the parent, in the parent's environment or the one it is given, ended by closing that input, a wait for its exit bounded by the end bound of `abi.tsv` (`treeEndMostMs`, its generated `layout_gen.maxon`) and an exit allowance, and the end of what is left of its tree; several children are ended against one shared deadline (`closeInput`, then `settle`); `endOf`, the one mapping of what the wait and the end answered to how the end went (an exit code, a lost exit, or a tree that could not be ended); `leftRunning`, the one reading of what an end of a tree left running, with `endedCode` and `saidEndedCode`, the exit code of a command whose program could not be ended and the line that says why, which the debugger's session and profile and `maxon monitor` give; `exitOnOrder`, the exit an order makes: the close of the process's `scratch.Registry`, the end of the descendants, and the registry's removal of what it holds and end of the process as the order says (`scratch.ProcessEnd`); `OrderWatch` (`watchOrder`), the green thread of its own that reads a command's standard input to its end, which the driver starts for every command given the flag but those that read their input as their own (`debug`, `lsp`, `mcp` and `dap`, which take `exitOnOrder` when they end), and `exitWatched` holds to the exit that ends the command, since a stop would wait for the input to end; `exitReading`, the same end for a server or a session whose read of standard input is still under way; `CommandSignals` (`signals.maxon`), the process's one watch of the signals that ask it to end, a service that `Main` makes beside the registry: while the command does its own work a signal is the order, and while a program that the command runs has the command's standard input it is the program's, the command ending as the program did (CLI_REFERENCE.md, "A program that a command runs"), which `projectfile`'s forwarded run tells it of; a signal that the program did not get is the order at its end unless the command ends with it, and a command that answers signals with a watch of its own has this service hold them to the exit (`holdToExit`); `testprogress.maxon`, what a command tells the parent that asked for its progress: the variable that names the file, the lines written to it (a count of tests, and that a project file's program is to run) and the reading of its last count and of that line; `childreading.maxon`, one reading of a child that says what it is at (`ChildReading`: both its outputs read as they come, its marks taken into a `table.OpenWork`, and the bound on its silence while a stage is open), which the workers and the MCP server share; `workask.maxon`, what a parent asks of a child about its compiles (`WorkAsk`: the pass of a replay, whether it may run a project file's program, and where a test has it die), as the lines of the file of `--run-worker=` hold it, and the one reader of `MAXON_WORKER_DEATH` (`plantedDeaths`); `death.maxon`, whose death a child's end was (`compilerDeath`): the compiler's own where the child exited fatally and the last stack trace of its standard error names a build that the file of the compiler holds (`isBuildOf`), and the words a parent then says; the line that starts a trace, which `debug --symbolize` and the spec runner read by it too | `ast`, `backend`, `commandline`, `host`, `jsonrpc`, `mxdbg`, `scratch`, `table`, `target` |
 | `debugger` | the debugger (`maxon-bin/debugger`): how the program is launched (`launch.maxon`: `ProgramLaunch`, its environment additions and working directory, and `debuggeeBuild`, the one build of a program to debug that MCP runs), the Windows host over the debug port (`host_windows.maxon`), the macOS host over the program's Mach task, which launches a copy beside the program signed to let a debugger take its task (`host_macos.maxon`), the Linux host over `ptrace`, through the library's `ProcessTrace`, which starts the program traced and holds its threads while one is stopped (`host_linux.maxon`), the program child every host launches and reads the output of, started traced for a session and untraced for a profile (`host_child.maxon`), the CPU and heap profiles' reports: the data of a `.mxcpu` or `.mxheap` file charged to its stacks (`profile_cpu.maxon`, `profile_heap.maxon`), a stack named from the sidecar as the debugger's backtrace names it (`profile_names.maxon`), and the report's model, a count for each named column with the weight first (samples for a CPU profile, bytes and objects for a heap profile), with its text, JSON and folded renderings (`profile_report.maxon`); and the run that `maxon profile run` makes: the program started with `MAXON_CPU_PROFILE` naming a file, its output forwarded to standard error while it runs, the program killed at its timeout or once the file holds the samples of `--captures=`'s goal, and how it ended, joined in one place of what the file says and what the run saw (`endingOf`), which decides whether the report is `PARTIAL` and the exit code (`profile_run.maxon`), the engine that plants traps, runs, steps and walks lines (`engine.maxon`), the one walk of a thread's frames, `FrameWalk`, over a memory of the program, a source of its code and sidecar (`CodeSource`) and the thread's base, which finds the thread's context by its route (`ContextRoute`) and the system record itself (`walk.maxon`), where the sidecar places code and the frames a backtrace shows of a walk, inlined bodies among them (`symbols.maxon`), where x64 instructions start (`decode.maxon`), every decision an instruction set makes, by the program's architecture: the trap, where instructions start, a call, a return and the top frame's return (`isa.maxon`), a stopped thread's registers numbered as `target` numbers its register file (`registers.maxon`), where an executable's headers place an address, in a PE, ELF or Mach-O image (`image.maxon`), the debug stream's reader and its log decoder, which `maxon monitor` runs too (`stream.maxon`), values (`values.maxon`), the commands, parsed once into a `DebugCommand` and answered by one interpreter (`commands.maxon`), the completions of a partial command line, from the command table and the sidecar (`completion.maxon`), the answers, their JSON events and ready lines (`replies.maxon`), their text (`text.maxon`) and the one session driver of the batch and the conversation (`session.maxon`) | `ast`, `commandline`, `ir`, `jsonrpc`, `mxdbg`, `project`, `scratch`, `table`, `target`, `toolchild` |
@@ -2481,11 +2481,11 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `specresults` | the file format of `maxon spec-test --save-results=` and `--replay-results=` (`specresults.maxon`), shared by the spec runner and the MCP server's `spec_test` tool: the header and trailer, the four outcomes (`Outcome`), the key format `file.md: test` (both parts non-empty, spec file name cannot contain `: `), building and byte-based splitting of keys (`keyOf`, `splitKey`), formatting a line and a file, and parsing a file's text into rows or the reason it is not whole | `casewords`, `table` |
 | `specregistry` | `maxon spec` and the MCP server's spec tools without their command line and text output (CLI_REFERENCE.md, "Saving and updating specs"): the requests to the registry of specs at canra.dev, their limits, the one redirect followed, what each status and each transport failure means, the readers of the JSON answers and the three hashes of a download (`Registry`, `registry.maxon`), the reader of the verb's words (`SpecCommand`), the flows `search`, `add`, `outdated` and `update` with the reports they return, the JSON of each report, written once for the command's `--json` and the server's `structuredContent` (`documents.maxon`), and the closed set of their failures, each with its message and exit code (`SpecFault`, `fault.maxon`). The saved specs are read and written by the library's `testing/specs` alone. A compiler built by the seed, whose library lacks what this needs, has flows that only fail | `commandline`, `jsonrpc`, `table` |
 | `replay` | the hash seed and tier that a run is pinned to, as the environment and the command line spell them, and the command line that replays a failing run, quoted for PowerShell, Git Bash and sh | — |
-| `fuzzwalk` | what a run of `maxon fuzz` records of its walk, for itself and for a program that may end it early: the supervisor's walk, a worker's seed in hand, the line of counts that both hold, ranges of seeds, what the two show of a range, and why the run has failed where that names no seed; and what the nightly runner tells CI of its run. `tools/fuzzshards` holds a copy, and `tools/ci` one of the last (`tools/gen/fuzzwalk`) | — |
+| `dev.fuzzwalk` | what a run of `maxon-dev fuzz` records of its walk, for itself and for a program that may end it early: the supervisor's walk, a worker's seed in hand, the line of counts that both hold, ranges of seeds, what the two show of a range, and why the run has failed where that names no seed; and what the nightly runner tells CI of its run. `tools/fuzzshards` holds a copy, and `tools/ci` one of the last (`tools/gen/fuzzwalk`) | — |
 | `mcp` | the Model Context Protocol server, `maxon mcp` (CLI_REFERENCE.md, "The MCP server"): `(client, id)` call ownership (`CallOwner`, `client.maxon`), stdio being one client and each HTTP `POST` one of its own; the transport (`Transport`, `StdioTransport`, `transport.maxon`), serving stdio via `jsonrpc`'s `ClientInput`/`ClientInbox` (also reused for HTTP's `--exit-on-stdin-eof` watch) or loopback HTTP via `HttpEndpoint`, holding each deferred HTTP answer keyed by `CallOwner`, whole or, from the first notice its call is due, an event stream (`postanswer.maxon`), and sending every reply through one `deliver` door; the loopback Streamable HTTP transport (`http.maxon`: CLI option parsing, `HttpEndpoint`, a limit on open connections, `McpHttpHandler` checking the head before any body read and deferring admitted exchanges into `HttpInbox`, which is also told of each POST whose client went, and the session loop's checks of the message: its headers against its body, its revision and its method); the session loop (`server.maxon`), dispatching messages through one core (`receive`/`receiveParsed`) to the roster of the message's revision (`revision.maxon`: the stateless revision that a request names in `params._meta`, else the one that opens with `initialize`, and what a stateless result adds), running calls at once as child `maxon <command>` processes (`toolchild.ToolChild`), telling each call that sent a progress token how long it has run and, of a run of tests, how many are done (`progress.maxon`), its children ended by the order at a deadline, a cancel, a debug session's idle expiry or the end of the server, every child an event ends closed before the first is waited for, watching `interrupt` and `terminate` through `InterruptAlarm` into one orderly-end path, with `toolchild.CommandSignals` holding them to the exit, which exits the process while it holds `ClientInput` where the client still holds standard input open (`exitReading`), choosing each call's compiler through `checkout`, asking the language server its questions through a child `maxon lsp` (`commandline.LspQuestion`), and managing the scratch directories of the server and each call; the one roster of the tools, their titles, hints and input schemas (`tools.maxon`) and their output schemas (`schemas.maxon`); the refusal of a call's arguments and the child's command line (`arguments.maxon`); the report of `spec_test`, which the program hands `serve` as its reading of the results file that the child saved (`SavedResults`, implemented in `maxon-bin/driver/spectool.maxon`); the replay of a child that the compiler's own death ended (`replay.maxon`): the same command line with `--run-worker=`, one task at a time and then as usual, each read by `toolchild.ChildReading` beside the session, and what each adds to the first run's answer (CLI_REFERENCE.md, "What the compiler was at"); the debug sessions (`debug.maxon`): each a handle and one `maxon debug --batch --commands=-` child, a `RunningCall` in the same list whose stdout is read one line at a time, its commands built as `debugger.DebugCommand`s and written one after each `ready`, its events and the program's output gathered into the next answer; `lookup_error_code`, answered from `diag`'s table of codes (`lookup.maxon`); the spec tools (`spec.maxon`), each call a child `maxon spec --call=<json>` (`specchild.maxon`) that runs one flow of `specregistry`, holds the call's deadline and prints the call's result, which the server relays, so that the server ends it only once the deadline and the bound for an end have passed; the skills, served as resources and by the skills extension (`skills.maxon`, over `skilldata.maxon` and the generated `skills_gen.maxon`); and the agent instructions, generated from `docs/WRITING_MAXON_CODE.md` (`instructions_gen.maxon`) | `ast`, `checkout`, `commandline`, `debugger`, `diag`, `jsonrpc`, `project`, `scratch`, `specregistry`, `table`, `target`, `toolchild` |
-| `driver` | the commands (`driver.maxon` reads the command line and dispatches it, to the compiler's commands and to those of the program that called `runProgram`, as `fuzzcommand.maxon` gives `fuzz`); `compile.maxon` runs the pipeline as the task graph of `graph.maxon`; `cache.maxon` is the build cache, `store.maxon` the checked-state store and `serve.maxon` the compiler a language server session runs in (`LspCompiler`, which implements `lsp.Compiler`, `LspResolver`, which runs a project file's target for it, and `RecordReader`, which reads a project's record of the compiler release for it), `releases.maxon` that record, the breaking changes since the release it names and the `breaking-changes` command (CLI_REFERENCE.md, "Breaking changes since the last build"), over `releases_gen.maxon`, which `tools/gen/releases/` writes from `RELEASE_NOTES.md`, `canracommand.maxon` `maxon spec` over `specregistry` (its command line, the text of its answers and its exit code), `unittests.maxon` the compile of a module's tests, `safeffi.maxon` `maxon safeffi check` (CLI_REFERENCE.md, "Checking Foreign Declarations": which file answers for a declared library, the verdict of each function and the names nearest a missing one), `systemlibraries.maxon` the names of the system's own libraries by target, which no function of a library that needs one may come from, with `headercommand.maxon` its `--header=`, `--include=` and `--define=` and what is said of the headers, `headerfiles.maxon` the disk as `cheader.HeaderFiles` answers it, which opens a regular file alone and knows it by the name the filesystem gives it, `librarydisk.maxon` the disk as the lookup asks it for libraries, which records every path that was asked for, and `headerreadings.maxon` what the headers say of each declaration, with `headerconstants.maxon` that of each constant and enum number type; both read the program only as `headerreadingsprogram.maxon` gathers it, a plain value with a digest (`ComparedProgram`), so that what they rest on is in the digest, `safeffiengine.maxon` what makes foreign declarations follow a header and a library, as data, for `safeffi generate` and for a build alike, printing nothing: what the declarations of a line lack, one compile of a program with what would be added held in memory, the writes, and the comparison of one line's declarations with what was read (CLI_REFERENCE.md, "Writing Foreign Declarations"), `safeffigenerate.maxon` the command, which prints it, `foreignbuild.maxon` what a build does with the C libraries of its project file (the look before the compile, the writes under the declarations' lock and the comparison before the output is placed; CLI_REFERENCE.md, "C libraries"), with `foreignagreement.maxon` the agreements (see "Build cache"), `foreignchecker.maxon` and `foreignkeeper.maxon` what the language server says of them (see "The language server"), with `newfiles.maxon` the one door to files that are made all together or not at all, `dap.maxon` the Debug Adapter Protocol server of `maxon dap` (a `debugger.SessionClient`, with `dapRender.maxon` its bodies and `dapLaunch.maxon` its `launch`: the arguments read as `maxon debug` reads its options, a source built by a child `maxon build` into the adapter's scratch directory); the corpus and spec runners (`launch.maxon` is the one start of a program by a runner: its environment, standard input, deadline, left-running verdict and the end of each stream a failure reports; `casefile.maxon` the read of a spec file without running it, `directives.maxon` and `harnessdirectives.maxon` the read of a program's directives), `interp`, `fuzz`, `fmt`, `dupescan`, `waitscan`, `rewrite`, `qualify`, `rename` and `update_positions`; `testprogress.maxon`, the one writer of a run's progress for `test` and `spec-test`, which takes the variable out of the process's environment | all of the above |
-| `dev` | `maxon-dev`, the compiler's development program ([MAXON_DEV.md](MAXON_DEV.md)), a program directory of its own: its `main`, with the program's name and the commands it holds besides the compiler's | all of the above |
-| `(root)` | `Main.maxon`: one call to `driver.runProgram`, with the program's name and the commands it holds besides the compiler's, the fuzzer's | `commandline`, `driver` |
+| `driver` | the commands (`driver.maxon` reads the command line and dispatches it, to the compiler's commands and to those of the program that called `runProgram`, as `dev`'s `fuzzcommand.maxon` gives `maxon-dev` its `fuzz`); `compile.maxon` runs the pipeline as the task graph of `graph.maxon`; `cache.maxon` is the build cache, `store.maxon` the checked-state store and `serve.maxon` the compiler a language server session runs in (`LspCompiler`, which implements `lsp.Compiler`, `LspResolver`, which runs a project file's target for it, and `RecordReader`, which reads a project's record of the compiler release for it), `releases.maxon` that record, the breaking changes since the release it names and the `breaking-changes` command (CLI_REFERENCE.md, "Breaking changes since the last build"), over `releases_gen.maxon`, which `tools/gen/releases/` writes from `RELEASE_NOTES.md`, `canracommand.maxon` `maxon spec` over `specregistry` (its command line, the text of its answers and its exit code), `unittests.maxon` the compile of a module's tests, `safeffi.maxon` `maxon safeffi check` (CLI_REFERENCE.md, "Checking Foreign Declarations": which file answers for a declared library, the verdict of each function and the names nearest a missing one), `systemlibraries.maxon` the names of the system's own libraries by target, which no function of a library that needs one may come from, with `headercommand.maxon` its `--header=`, `--include=` and `--define=` and what is said of the headers, `headerfiles.maxon` the disk as `cheader.HeaderFiles` answers it, which opens a regular file alone and knows it by the name the filesystem gives it, `librarydisk.maxon` the disk as the lookup asks it for libraries, which records every path that was asked for, and `headerreadings.maxon` what the headers say of each declaration, with `headerconstants.maxon` that of each constant and enum number type; both read the program only as `headerreadingsprogram.maxon` gathers it, a plain value with a digest (`ComparedProgram`), so that what they rest on is in the digest, `safeffiengine.maxon` what makes foreign declarations follow a header and a library, as data, for `safeffi generate` and for a build alike, printing nothing: what the declarations of a line lack, one compile of a program with what would be added held in memory, the writes, and the comparison of one line's declarations with what was read (CLI_REFERENCE.md, "Writing Foreign Declarations"), `safeffigenerate.maxon` the command, which prints it, `foreignbuild.maxon` what a build does with the C libraries of its project file (the look before the compile, the writes under the declarations' lock and the comparison before the output is placed; CLI_REFERENCE.md, "C libraries"), with `foreignagreement.maxon` the agreements (see "Build cache"), `foreignchecker.maxon` and `foreignkeeper.maxon` what the language server says of them (see "The language server"), with `newfiles.maxon` the one door to files that are made all together or not at all, `dap.maxon` the Debug Adapter Protocol server of `maxon dap` (a `debugger.SessionClient`, with `dapRender.maxon` its bodies and `dapLaunch.maxon` its `launch`: the arguments read as `maxon debug` reads its options, a source built by a child `maxon build` into the adapter's scratch directory); the corpus and spec runners (`launch.maxon` is the one start of a program by a runner: its environment, standard input, deadline, left-running verdict and the end of each stream a failure reports; `casefile.maxon` the read of a spec file without running it, `directives.maxon` and `harnessdirectives.maxon` the read of a program's directives), `interp`, `fuzz`, `fmt`, `dupescan`, `waitscan`, `rewrite`, `qualify`, `rename` and `update_positions`; `testprogress.maxon`, the one writer of a run's progress for `test` and `spec-test`, which takes the variable out of the process's environment | all of the above |
+| `dev` | `maxon-dev`, the compiler's development program ([MAXON_DEV.md](MAXON_DEV.md)), a program directory of its own: its `main`, with the program's name and the commands it holds besides the compiler's: `fuzz`, with the fuzzer's lanes and its scheduler search | all of the above |
+| `(root)` | `Main.maxon`: one call to `driver.runProgram`, with the program's name and no command of its own | `commandline`, `driver` |
 
 Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `tools/gen/`, the gate is another, `tools/gate/`, and the converter is a Maxon program of its own, `tools/convert/` (see
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
@@ -2524,13 +2524,13 @@ tests`.
 | `tools/gen/target` | `maxon-bin/backend/targets.tsv`, the target table, whose header says what each kind of row holds: each operating system (an `os` row: its name, its format of executable, its reach, its executable suffix and the variables of its directories), which `ast.TargetSystem` has a case for whether or not a target runs it; the parts of the library a system lacks (`facility`, none now); each processor (`target`: whether instruction selection is written for it, the bytes of an address there, 4 or 8 (`ast.Target.pointerBytes`), its stack alignment, its stack, frame and link registers and its reserved registers), its register file (`registers`, by class in the order of their numbers), named lists of its registers (`list`, which a convention names as `@name`), the systems it runs (`system`: the thread's read of its context there, and whether the backend compiles for it, so that a system held pending has its declarations written and `knownTargets` leaves it out), and its conventions (`convention`: the internal one, and each system's host convention and, for a system whose programs call the kernel themselves, its system call convention): argument registers in order, result, error flag, a system call's number, callee-saved and caller-saved, checked to split the register file; arm64 (maxon's register roles and internal convention, AAPCS64 hosts, Apple's passing every variadic argument on the stack) on Linux and on macOS. A target that is not compiled has its declarations written, when it has a register file, and no architecture of the target model names it until instruction selection is written for it (its instruction set is to be added to `tools/gen/machine` beside the others). A target with no register file (`wasm32`: its code is written by an emitter of its own) has `-` for its stack alignment, stack, frame, link and reserved cells and no `registers`, `list` or `convention` rows, and the generator writes no declarations file and no machine table for it; the functions of `registers_gen.maxon` that match on `TargetArch` give a panic for it. Its system's `os` row has the image format `wasm` and the reach `components`, the way a program reaches a system through the interfaces of a component | `maxon-bin/ast/targets_gen.maxon` (`TargetArch`, `TargetSystem`, `ImageFormat`, `SystemReach`, `pointerBytesOf`, what each system is asked, `knownTargets`); `maxon-bin/backend/regs_x64_gen.maxon` (`x64Reserved`, `x64InternalArg`, `x64InternalResult`, `x64InternalError`, `x64InternalCalleeSaved`, the `x64WindowsHost...` ones for Win64, the `x64LinuxHost...` ones for System V and the `x64LinuxSyscall...` ones for a Linux system call, `x64Host...(system)` and `x64Syscall...(system)` by the system compiled for, `x64ThreadContext`, `x64StackAlignment`, and `...VariadicOnStack` of each convention); `maxon-bin/backend/regs_arm64_gen.maxon`, the same of arm64; `maxon-bin/target/registers_gen.maxon` (`RegNum`, `X64Register` and `Arm64Register` with `x64RegisterOf` and `arm64RegisterOf`, `x64FirstVector`, `x64RegisterFileSize` and arm64's, `registerFileSize`, `firstVectorOf`, `stackPointerNumber`, `framePointerNumber`, `linkRegisterNumber`, and `...ArgNumber` of each host convention) |
 | `tools/gen/machine` | the instruction tables, `maxon-bin/backend/x64.tsv` and `arm64.tsv` (their forms and their `named` rows, the forms the target-neutral passes write), and the register files of the target table | `maxon-bin/backend/machine_gen.maxon` (`MCond`, the constraints of every form by FormID, each architecture's register file and the forms the target-neutral passes write: `jumpForm`, `exclusiveOrForm`, `classMoveForm`) |
 | `tools/gen/rule` | `maxon-bin/opt/generic.rules`, `maxon-bin/opt/pressure.rules` and the selection rules of each instruction set (`maxon-bin/backend/x64.rules`, `arm64.rules`), checked against the IR table, the commutative cases of `maxon-bin/ir/commutative.tsv` and a selection rule against its instruction set (`tools/gen/x64`, `tools/gen/arm64`) | `maxon-bin/opt/rewrite_gen.maxon`, `maxon-bin/backend/lower_x64_gen.maxon`, `maxon-bin/backend/lower_arm64_gen.maxon` |
-| `tools/gen/fuzzlanes` | `tools/fuzzshards/lanes.tsv`, the table of fuzz lanes, whose header says what each column holds, and `tools/gen/fuzzlanes/nightly-fuzz.template.yml` | `.github/workflows/nightly-fuzz.yml`, the gate's fuzz steps (`tools/gate/suites/fuzzlanes_gen.maxon`), the flags of the lanes that print no counts (`tools/fuzzshards/lanes_gen.maxon`), the lanes as `tools/reach/` runs them (`tools/reach/lanes_gen.maxon`), the compiler's test that the table and its lanes agree (`maxon-bin/driver/fuzzlanes_gen.maxtest`) and `docs/FUZZ_LANES_gen.md`; generation fails on a word a column does not take, on a lane given twice and on a placeholder of the template that nothing fills |
+| `tools/gen/fuzzlanes` | `tools/fuzzshards/lanes.tsv`, the table of fuzz lanes, whose header says what each column holds, and `tools/gen/fuzzlanes/nightly-fuzz.template.yml` | `.github/workflows/nightly-fuzz.yml`, the gate's fuzz steps (`tools/gate/suites/fuzzlanes_gen.maxon`), the flags of the lanes that print no counts (`tools/fuzzshards/lanes_gen.maxon`), the lanes as `tools/reach/` runs them (`tools/reach/lanes_gen.maxon`), the compiler's test that the table and its lanes agree (`maxon-bin/dev/fuzzlanes_gen.maxtest`) and `docs/FUZZ_LANES_gen.md`; generation fails on a word a column does not take, on a lane given twice and on a placeholder of the template that nothing fills |
 | `tools/gen/reach` | `tools/convert/lexer.maxon`, by whose tokens `tools/reach/` reads an arm, and `tools/fuzzshards/filedrun.maxon`, the run of a program to its end with its outputs in files | `tools/reach/lexer_gen.maxon` and `filedrun_gen.maxon`, copies |
 | `tools/gen/abi` | `maxon-bin/backend/abi.tsv`, the ABI table, whose header says what each kind of row holds: the records laid out field by field, the boxes of an array, of an interface value, of a frozen value and of a closure, and the trace facts (a `record` row: the `const` row of its size, none for a closure, and its alignment; a `field` row: what it holds, which decides its width, a word or for a String `stringValueBytes`, but for a wide value, whose row writes its bytes, and the trailing area of a record, whose row names the `const` row of its stride; and an offset it asserts; a field's offset is computed from the fields before it and written under its name as a `const` row's value is, and the generator refuses a field that overlaps another, is misaligned, has no width or states one its kind decides, ends past its record's size, asserts another offset or is of no record, and a record whose fields do not fill its size), the named numbers (a `const` row: its value, in words or plain, the files that get it, `debugger` among them for a figure of every sidecar, `sidecar` for a figure of the `.mxdbg` file's own layout and `target` for a fact the backend and the debugger both read, which has one value on every target, and for a Linux row the arm64 kernel's value or its lack of the call: the runtime's file has those under `#if arch(arm64)`, and the backend's by their names after `arm64`), the arm64 kernel's calls x64's lacks (`arm64`), the event entry's words on Windows and elsewhere (`entry`), and the library functions an executable may call, a row of macOS's libSystem or Windows' kernel32 with the words each variadic libSystem one fixes (`import`: `maxon-bin/ast/imports_gen.maxon` is the one table the checker, the backend and the link read, the enum `HostImport` with each case's system, C name and fixed words, `hostImportNamed` and `rtDll`; the generator refuses a Windows row with fixed words, a name twice in a system, two rows of one case and a system whose programs import nothing, `systemReach`; a PE imports the functions its live code calls, which the link collects from the calls' names), the functions of Linux's libraries that the worker of a foreign type calls, each with its C signature (`workerImport`: the enum `WorkerImport` of the backend's file, with `workerImportName` and `workerImportSignature`; the generator refuses one of a system whose programs import from libraries, one of more than one result, a name twice and two rows of one case), and the kinds of violation the interpreter and `--sanitize` report, with the text a report of each ends with (`violation`), the accesses a report names (`access`: `AccessKind` and `accessName` of `maxon-bin/ir`), and the pieces of text between a report's parts that the interpreter and the sanitizer write alike (`detail`), the environment variables the runtime reads and the words of their values that both sides of the process boundary spell (`variable`, `variableWord`: each a `let` of the runtime's file and, where its row says so, an exported one of `maxon-bin/ir`, so that no name or word is spelled twice; `tools/sitesync/` holds the `variable` rows that go to the runtime to the table of CLI_REFERENCE.md's "Read by a compiled program at run time"), the kinds of box with their numbers and the count offset of each counted kind (`kind`: `boxKindName` of `maxon-bin/ir` and of the runtime), and the reasons a green thread parks for, each a word and the text that follows the thread's name in a line of the report of a deadlock (`waitReason`: `<name>WaitReason` and `waitReasonText` of the runtime's file, and `ParkKind` and `parkKindText` of `maxon-bin/interp/park_gen.maxon`, so that the runtime's park and the interpreter's name a wait alike; the `detail` rows `wait...` and the `const` rows `wait...` are the pieces of a clause that both sides write) | `runtime/layout_gen.maxon`, `maxon-bin/ast/layout_gen.maxon`, `maxon-bin/ir/layout_gen.maxon`, `maxon-bin/backend/layout_gen.maxon`, `maxon-bin/target/layout_gen.maxon` (each `target` row, one value on every target: what the backend and the debugger both read), `maxon-bin/mxdbg/contract_gen.maxon` (the name of each `debugger` row's figure and `contractFigures`), `maxon-bin/mxdbg/format_gen.maxon` (each `sidecar` row under mxdbg's name of it, the byte layout of the `.mxdbg` file), `maxon-bin/toolchild/layout_gen.maxon` (each `toolchild` row, one value on every target), `maxon-bin/model/layout_gen.maxon` (each `model` row, the machine model's x64 Linux figures, and `linuxSyscallName`, which names each `linuxSys` row's call), `maxon-bin/interp/park_gen.maxon` (`ParkKind` and `parkKindText`, its `waitReason` rows), `maxon-bin/ast/imports_gen.maxon` (`rtDll`, `HostImport` and its functions) |
 | `tools/gen/unicode` | `runtime/ucd/*.txt` (Unicode 16.0.0) and `runtime/unicode.tsv`, the grapheme cluster classes and maxon's numbers of the General_Category values | `runtime/unicode_gen.maxon`, `maxon-bin/interp/unicode_gen.maxon`, `maxon-bin/syntax/unicode_gen.maxon` (the grapheme table), `runtime/ucdtables_gen.maxon` and `maxon-bin/interp/ucdtables_gen.maxon` (the two tables `__Builtins.ucdByteAt` and `ucdI64At` read, which the parser does not), `apps/maxgrep/regex/unicode_gen.maxon` (the properties and the case pairs of maxgrep's patterns) |
 | `tools/gen/floatpowers` | nothing but its own constants: it computes each power of ten that scales a double with whole numbers and holds its logarithm estimates to them over every exponent | `runtime/floatpowers_gen.maxon`, `maxon-bin/ast/floatpowers_gen.maxon` (the powers of ten and the constants that `runtime/floatdigits.maxon` and its copy use) |
 | `tools/gen/syscalls` | `maxon-bin/model/syscalls.tsv` and `maxon-bin/model/imports.tsv`, the Linux calls and Windows imports held to the ABI table, and `maxon-bin/model/cfunctions.tsv`, the C library of a foreign library's worker held to that table's `workerImport` rows | `maxon-bin/model/syscalls_gen.maxon`, `imports_gen.maxon` and `cfunctions_gen.maxon` supply the call dispatch, gap kinds and policy columns the model reads ("The machine model") |
-| `tools/gen/cache` | the `type`, `union`, `enum` and `typealias` declarations of `table`, `ast`, `ir`, `opt`, `check`, `safeffigen`, `model`, `projectfile` and `driver` themselves, from what a worker of `fuzz --scheduler` records of a seed (`SeedRun`) and the types the build cache stores of a module's checked state (`ast.TypeSlot`, `FuncSlot`, `ModuleTables`, `Tree`, `Typing`, `ir.IrFunction`, `opt.Leaves`, `check.ModuleChecked`) through every type their fields reach; a field of a type it cannot store fails generation, naming it | `maxon-bin/<module>/cache_gen.maxon` of each of those modules (the stored types and the fields they leave out are `maxon-bin/driver/cache.tsv`), and, where a root row is written `module/stem` (`driver/fuzzseedrun`, for `SeedRun`), `<stem>_gen.maxon` of that module for what only such rows reach: `store<T>` and, for a record, a `cacheLoad` that an extension adds (only a record's own methods make one), for a union or an array `load<T>` |
+| `tools/gen/cache` | the `type`, `union`, `enum` and `typealias` declarations of `table`, `ast`, `ir`, `opt`, `check`, `safeffigen`, `model`, `projectfile`, `driver` and `dev` themselves, from what a worker of `fuzz --scheduler` records of a seed (`SeedRun`) and the types the build cache stores of a module's checked state (`ast.TypeSlot`, `FuncSlot`, `ModuleTables`, `Tree`, `Typing`, `ir.IrFunction`, `opt.Leaves`, `check.ModuleChecked`) through every type their fields reach; a field of a type it cannot store fails generation, naming it | `maxon-bin/<module>/cache_gen.maxon` of each of those modules (the stored types and the fields they leave out are `maxon-bin/driver/cache.tsv`), and, where a root row is written `module/stem` (`dev/fuzzseedrun`, for `SeedRun`), `<stem>_gen.maxon` of that module for what only such rows reach: `store<T>` and, for a record, a `cacheLoad` that an extension adds (only a record's own methods make one), for a union or an array `load<T>` |
 
 **The grammar.** `Maxon.g4` is a subset of ANTLR 4 notation that its header explains. It says how each construct is written
 and which AST node it builds: a label such as `cond=expr` is a field of the node, `@ast::Node { ... }` adds the fields later
@@ -3739,8 +3739,8 @@ machine model each for itself, how many it compiled alone only, and how many cas
 The run fails, whatever its cases came to, where a build that it planned does not compile, or where it compared none of the builds that it planned
 for its cases to share; a line of its summary then starts `the comparison with the build alone fails`. The command that a failure names keeps the flag.
 
-A worker of `maxon fuzz` makes one such build before its first seed, with the options of a check for the interpreter, and
-compiles every check of a program for the interpreter on it (`InterpreterChecks` in `maxon-bin/driver/fuzzshared.maxon`). None
+A worker of `maxon-dev fuzz` makes one such build before its first seed, with the options of a check for the interpreter, and
+compiles every check of a program for the interpreter on it (`InterpreterChecks` in `maxon-bin/dev/fuzzshared.maxon`). None
 of a run's flags reach that check, so one build serves every lane, and a check on it lowers what the program reaches of the
 library. A lane whose programs no interpreter checks, `--brands`, `--mutants`, `--stacks` or `--foreign`, makes no build
 (`FuzzLane.checksForInterpreter`). One seed in eight, drawn by a mix of the seed (`comparesAlone`), has each of its checks
@@ -9153,14 +9153,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   no model of does. The machine's name (`Process.hostname()`) and that of its one pid space (`Process.namespace()`) are
   `maxon-interpreted` on every host, and the calendar is the
   simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
-  `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
+  `fuzz` generates none of these: its programs are drawn from `maxon-bin/dev/fuzz/library.txt`, which names none.
 - **How the tests use it.** `maxon corpus` runs every program under it: under the schedule of seed 0 alone where the seed
   could give no other result or chooses nothing but the workers of its parallel loops, and under 20 when the program schedules
   behaviours or draws among answers. `// schedules: N` lowers that number to N. Under the one schedule of a program of loops the race
   oracle reports a race between iterations of two chunks, and misses one between a single pair of iterations that the split of
   seed 0 leaves in one chunk, or that a failing iteration keeps from running. It requires the same stdout and exit code as the directives, no oracle failure and no violation, or leaks alone where the
   directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
-  IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
+  IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon-dev fuzz` (`maxon-bin/dev/fuzz`) writes random well-formed programs over records, unions,
   strings, the three conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
   arrays, lists through maxon's value API (and a field of an element that get lends, written with a try before the target, often a byte-sized Small, and read again after the list changes shape), slot maps with slot keys, a borrowed place held while a later operand of the same expression changes or
   consumes what it lies in, frozen values, and functions with a lazy parameter that read it on none, one or both of two paths, inside a string with
@@ -9171,34 +9171,34 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   break exactly one rule of sharing, once (a frozen value changed or taken apart or a method of it that changes it called, a borrowed
   place held across a later operand), so that a rule
   the checker lacked would be all that stands between that program and the interpreter. A refusal is no failure only when
-  every error in it is one of the rules the generator aims at (`aimedRefusals` in `maxon-bin/driver/fuzz.maxon`: exclusivity,
+  every error in it is one of the rules the generator aims at (`aimedRefusals` in `maxon-bin/dev/fuzz.maxon`: exclusivity,
   use after a move, a move out of a borrow or a field, use before initialization, a change to a frozen value, a closure's
   borrow, and a lazy parameter read twice or changed by its argument); a refusal with any
   other code is a hole in the generator and fails the run, with the seed and the program. Every program it accepts must run
   clean, and one that does not is a hole. A program is a pure function of
-  its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
-  `maxon-bin/fuzz/library.txt`. Each program also runs expressions of one constant that hold calls, throws and `try`s
-  (`maxon-bin/fuzz/folded.maxon`): the generator computes their values and the order of their calls, and the program prints
+  its seed; the generator draws from `maxon-bin/dev/fuzz/rand.maxon` and the generic library every program starts with is
+  `maxon-bin/dev/fuzz/library.txt`. Each program also runs expressions of one constant that hold calls, throws and `try`s
+  (`maxon-bin/dev/fuzz/folded.maxon`): the generator computes their values and the order of their calls, and the program prints
   `folded-wrong` where one differs, which fails the run, since the interpreter and the executable lower them alike. It reads
   constants whole and by a part too, which hold and read one another, and prints before each read the line that it has to
-  print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). On some seeds a program also has
+  print, with what the `init`s of the constants it builds print (`dev.fuzz.foldedDiffers`). On some seeds a program also has
   functions that return tuples of numbers, beside `mutates` words, called by name, through another function that returns what
-  they return, through a function value and through an interface (`maxon-bin/fuzz/tupled.maxon`), and prints `tuple-wrong` where
-  an element or a word is not the one given (`fuzz.tupledDiffers`).
+  they return, through a function value and through an interface (`maxon-bin/dev/fuzz/tupled.maxon`), and prints `tuple-wrong` where
+  an element or a word is not the one given (`dev.fuzz.tupledDiffers`).
   Each program also runs loops over floats
   that update a word or an integer where one of the six comparisons fails, with values that are no number among the elements and at
-  times as the bound (`maxon-bin/fuzz/floatsides.maxon`), and prints the line that the generator computed before each. The
+  times as the bound (`maxon-bin/dev/fuzz/floatsides.maxon`), and prints the line that the generator computed before each. The
   generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
-  `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest`, `fuzzsamples.maxtest` and `fuzzmodules.maxtest` check, without running them, the services lane's program and a
+  `try`s and nothing else. `maxon-bin/dev/fuzz.maxtest`, `fuzzsamples.maxtest` and `fuzzmodules.maxtest` check, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
   fuzz step meets it, judged by the one predicate the run uses (`refusalFault`; `refusalVerdict` for `--waits`, `--ownership`, `--brands` and `--foreign`, whose
   verdicts it also tests on chains and outcomes written by hand). A run has one lane, `FuzzLane` (`standard`, or the one that
   a flag names; `docs/FUZZ_LANES_gen.md` lists them), which every place that differs by lane matches on with no default arm: the
   generator, its library, whether its programs are staged in the library tier (`stagesInLibrary`), whether `--native` applies and the judge. Two lane flags in one run are refused with an error that
   names both, and so is `--native` in a lane whose verdicts have no executable (`--waits`, `--services`, `--splits`, `--brands`, `--mutants`, `--scheduler`) or whose programs always run natively (`--stacks`, `--joins`, `--foreign`), and `--sanitize` in `--scheduler`. The lanes whose
-  programs carry their truth by construction (`--waits`, `--ownership`, `--brands` and `--foreign`) share one judge (`maxon-bin/driver/fuzzjudge.maxon`) over
-  `fuzz.TruthUnit`, the interface of a unit of truth (a chain): its number, the lines it owns, whether it breaks the rule,
+  programs carry their truth by construction (`--waits`, `--ownership`, `--brands` and `--foreign`) share one judge (`maxon-bin/dev/fuzzjudge.maxon`) over
+  `dev.fuzz.TruthUnit`, the interface of a unit of truth (a chain): its number, the lines it owns, whether it breaks the rule,
   whether the check claims to judge every door on it precisely, the codes it may be refused with and its text. The judge maps
   the checker's refusals to units by their lines (`unitRefusals`), counts each refused unit by its truth and fails a false
   refusal through a door the check claims to judge (`unitRefusalFault`, into the `UnitTally` that a run's tally holds as `judged`),
@@ -9209,14 +9209,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `seed<N>-variant<K>.maxon` each variant a lane compiled, numbered in the order compiled, of which the report prints the last.
   What an earlier run kept of the seed under the same names is removed. A worker records the seed it has in hand beside the
   counts of the seeds before it and those of them that it handed over as overrun, on a line that it appends to a file of its
-  record, of which the supervisor takes the last whole one (`maxon-bin/fuzzwalk/`). The supervisor writes what it has judged,
+  record, of which the supervisor takes the last whole one (`maxon-bin/dev/fuzzwalk/`). The supervisor writes what it has judged,
   what has still to run again and the worker that runs into the run's walk, before it starts a worker and after it takes one's
   end, which `tools/fuzzshards` reads where it ended the run first ("Continuous integration"). Of a worker that dies or is ended, the supervisor adds those counts, and a new worker goes on after the seed in hand. A
   worker that dies fails that seed. A lane that judges a seed in parts (`--mutants`, a mutant at a time) records the part too,
   and the new worker goes on at the part after it, or, with `--every-target`, at the next mutant: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
   the worker (the end is a deadline of the wait for it, so a worker that had ended by itself is one that died, however late
   that is seen), or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
-  since a machine that other work keeps full starves a seed past either (`maxon-bin/driver/fuzzalone.maxon`). Once the run's
+  since a machine that other work keeps full starves a seed past either (`maxon-bin/dev/fuzzalone.maxon`). Once the run's
   other seeds have run, the supervisor runs such a seed again alone, one worker at a time: a second run that fails in any way
   makes it a finding that names both, and a seed that passes three of them is **slow**, which fails nothing, is printed as
   `seed <N>: slow: <what overran>, and passed 3 times alone`, is counted beside the run's counts, and has its program kept as
@@ -9232,14 +9232,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   had in hand. Three in a row that were to be followed at the same place give the run up. A worker that gave its counts and
   does not exit fails the run and no seed, as does one that dies with no counts after it has handed over the seed that its
   record names; that seed is run again alone. A generated program is its files
-  (`fuzz.GeneratedProgram`), which the check for the interpreter and the native build alike load from memory, one file as a
+  (`dev.fuzz.GeneratedProgram`), which the check for the interpreter and the native build alike load from memory, one file as a
   single-file program and several as a project directory (`generatedSource`). With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
   native compile of a run, the runtime's included, verifies the IR (`--verify-ir`), since a program may run right while its
   IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. The
   lanes `standard`, `--proofs` and `--ownership` build these executables with debug info, so that what a pass does for the
   debugger runs too, and, of one seed in eight (`debugTwinSeedsIn`), build each without debug info as well: the two must be
-  the same byte for byte (`maxon-bin/driver/fuzzdebugtwin.maxon`), and a difference fails the seed with the size of each and,
+  the same byte for byte (`maxon-bin/dev/fuzzdebugtwin.maxon`), and a difference fails the seed with the size of each and,
   from the maps of their code, the first function that differs. A sanitized executable names the place of a check where it
   has debug info ("Debug info"), so it has no such twin: of the seeds that `hasSanitizedTwin` takes, one in 32 of every
   other hundred, a sanitized run builds each executable's program twice more without the sanitizer, with debug info and
@@ -9253,8 +9253,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   The main program of a seed schedules nothing (no message, coroutine or loop of several workers), so its output and exit
   code are the same under every schedule, the executable's and the interpreter's alike.
   Each of them also runs `crowd`, code drawn from a stream of its own that holds more values than there are registers
-  (`maxon-bin/fuzz/crowd.maxon`). On most seeds it is one loop that carries and reads more values than x64 has registers for
-  and calls a leaf. On one seed in three it is a shape of register pressure instead (`maxon-bin/fuzz/pressure.maxon`) of one
+  (`maxon-bin/dev/fuzz/crowd.maxon`). On most seeds it is one loop that carries and reads more values than x64 has registers for
+  and calls a leaf. On one seed in three it is a shape of register pressure instead (`maxon-bin/dev/fuzz/pressure.maxon`) of one
   family: `general` (integers), `floats`, `mixed` (both), `rotation` (values turned round and given to several variables,
   in nests of which later ones name what earlier ones leave idle), `divided` (integers, in loops whose last block ends a
   few values before a division and makes them anew after it, so that around it values leave their registers, which the
@@ -9289,21 +9289,21 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   few variables, and the others are in memory across the calls; and a loop that holds another is not left
   early, since its `continue` would carry every variable to the next trip with no call on the way. Its floats are whole
   numbers from 0, so that each result is exact in the interpreter and on every target.
-  One seed in twelve also runs `holders` (`maxon-bin/fuzz/holders.maxon`), drawn from a stream of its own too: a row of matches over one
+  One seed in twelve also runs `holders` (`maxon-bin/dev/fuzz/holders.maxon`), drawn from a stream of its own too: a row of matches over one
   union, some in a condition or a loop, that bind its array by a new name in each arm, and a `match` that moves one array to one of up to
   80 variables, so that the ownership verifier meets a value of many names and of many places.
-  One in twenty of them also runs `idle` (`maxon-bin/fuzz/idle.maxon`), loops around a `try` that covers nothing, whose handler
+  One in twenty of them also runs `idle` (`maxon-bin/dev/fuzz/idle.maxon`), loops around a `try` that covers nothing, whose handler
   would change what the loop's code, the code after it or its invariant reads: a bare operation that would fail, or code that would
   be reached, with a `try` around a conditional value or a store of generic code in it. Each must be accepted with the `try` as
   without it.
-  One seed in three also runs `eithers` (`maxon-bin/fuzz/eithers.maxon`), functions small enough to be inlined that each give
+  One seed in three also runs `eithers` (`maxon-bin/dev/fuzz/eithers.maxon`), functions small enough to be inlined that each give
   back as `borrowed` one of two records after a loop, one a record of the caller's own frame and one lent to that caller. What
   one gives goes into a second such choice, and a call comes between that choice and the read of its fields, so the homes of
   the frame's objects hang on where the blocks lie (`maxon-bin/backend/homes.maxon`), which only a run with `--native` compiles.
-  The programs beside the main one of a seed are a table (`BesideProgram`, `maxon-bin/driver/fuzzbeside.maxon`), which says of each
+  The programs beside the main one of a seed are a table (`BesideProgram`, `maxon-bin/dev/fuzzbeside.maxon`), which says of each
   the lane whose seeds have it, its generator, the name it is kept under, what a fault
   calls it, whether it ends in a panic and whether a `try` of it may be needless, which is then taken out.
-  One seed in eight also has a program of its own beside the main one (`maxon-bin/fuzz/empties.maxon`), drawn from a stream of
+  One seed in eight also has a program of its own beside the main one (`maxon-bin/dev/fuzz/empties.maxon`), drawn from a stream of
   its own, so that the main program is what its seed makes without it. Its arrays and byte arrays start empty in each place that
   can hold one (a local, a field, a record inside a record, a tuple, an element, also as a `for mutates` or a parallel loop lends
   it, a map's value, each form of union payload, also in a union that an array holds, which a `for mutates` reads after the arm
@@ -9320,7 +9320,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   The program starts services and coroutines and gives one output under every schedule. It is written to be accepted, so a
   refusal, a broken rule or a stop of it fails the seed, and it is no program of the run's counts. `--keep` holds that of a
   failed seed as `seed<N>-emptied.maxon`.
-  One seed in eight also has a program of its own that ends in a panic (`maxon-bin/fuzz/parting.maxon`), drawn from a stream of
+  One seed in eight also has a program of its own that ends in a panic (`maxon-bin/dev/fuzz/parting.maxon`), drawn from a stream of
   its own: on a path that runs once, straight into the panic, values live over calls of more arguments than a convention passes
   in registers (integers, floats past their registers, Strings), the shape of what the backend saves around a call in a block
   that ends a program. It is beside the main program because a program that ends in a panic is checked for no leak and drops
@@ -9328,7 +9328,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and interpreted, its executable is built with the IR verified, and that runs against the interpreter's run. It is written to be
   accepted and to end in that panic, so a refusal, a broken rule or a run to the end of main fails the seed, and it is no program
   of the run's counts. `--keep` holds that of a failed seed as `seed<N>-parted.maxon`.
-  Of the seeds that take none of these, one in four has another program of that kind in its place (`maxon-bin/fuzz/strays.maxon`),
+  Of the seeds that take none of these, one in four has another program of that kind in its place (`maxon-bin/dev/fuzz/strays.maxon`),
   judged and kept as it is, of records, tuples and unions that may be moved from one place to another. In two of its three shapes every
   way on ends the program: one box is made in place of another, or others are made on some laps while a list or a String of the
   first is walked, some of them in a place whose lap drops it whether it was given a box or not. Nothing drops what such a way leaves
@@ -9337,7 +9337,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   nothing awaits, which prints where it is held as the function first waits and never runs where it was dropped before, so the
   output says when each box was dropped. The end is a panic, `Process.exit`, a loop that only an exit leaves, the handler of a
   `try` whose call throws, or the `unwrap` of none.
-  One seed in three also has a program of its own (`maxon-bin/fuzz/givenback.maxon`), drawn from a stream of its own, whose
+  One seed in three also has a program of its own (`maxon-bin/dev/fuzz/givenback.maxon`), drawn from a stream of its own, whose
   functions take up to five scalars (two int ranges, a bool, an enum with no payload) by `mutates`, the parameters
   whose words come back in registers ("Words that come back in registers"): they leave early on a word that the path knows,
   throw before and after a write and may call themselves to a depth that is not constant, and each is called directly, through
@@ -9346,7 +9346,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   it passes, and the program panics where the two differ. It is written to be accepted and to end with no fault, and it is no
   program of the run's counts. The interpreter runs the IR as lowered, so what a pass or the backend does to the words shows
   only with `--native`. `--keep` holds that of a failed seed as `seed<N>-givenback.maxon`.
-  One seed in eight also has a program of its own (`maxon-bin/fuzz/switches.maxon`), drawn from a stream of its own, of three to
+  One seed in eight also has a program of its own (`maxon-bin/dev/fuzz/switches.maxon`), drawn from a stream of its own, of three to
   six switches whose arms only give constants, the shape that the optimizer computes from the subject or reads from a table: a
   `match` over an int range, with gaps and a `default` among them, or over an enum, returned from the function or gone on with
   in it, of one or two cases or of up to sixteen. The constants are of a word, signed or unsigned, or of a narrower range:
@@ -9356,22 +9356,22 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   what it gives. The program has three switches more whose arms compute with a second parameter, so the optimizer tests or
   jumps for them: one of dense keys that run up to the highest of the word, one of dense keys from its lowest, and one whose two
   or three arms take turns over every value of a small range, whose size, arms and run of values the seed takes in turn. Each
-  prints the line that the generator computed before the line of what the switch gives (`fuzz.foldedDiffers`). What the
+  prints the line that the generator computed before the line of what the switch gives (`dev.fuzz.foldedDiffers`). What the
   lowering does to a switch shows with `--native`. The program is written to be accepted and to end with no fault, and it is no
   program of the run's counts. `--keep` holds that of a failed seed as `seed<N>-switched.maxon`.
-  One seed in four also has a program of its own (`maxon-bin/fuzz/expressions.maxon`), drawn from a stream of its own, of integer
+  One seed in four also has a program of its own (`maxon-bin/dev/fuzz/expressions.maxon`), drawn from a stream of its own, of integer
   expressions over two patterns and three ranges, whose constants reach an operation through small functions, so that the optimizer
   meets after inlining constants that the checker did not fold. Each expression has a form that a rewrite rule takes
   ("The rewrite rules"), or misses the rule's condition by little: a turn of bits whose two counts do not add to the width, a mask one
   bit short, a word that does not fit its low half, a divisor beside a power of two. The seeds take these forms in turn, about 300 of
   them for all, and a few expressions more are drawn from any operators, with a `try` and an `otherwise` in them. Each runs twice on every row of its
   operands, with its constants and with arguments in their place that nothing knows, and the program prints `folded-wrong` where one
-  gives another value than the generator computed with integers of its own (`maxon-bin/fuzz/reckoning.maxon`). The program also
+  gives another value than the generator computed with integers of its own (`maxon-bin/dev/fuzz/reckoning.maxon`). The program also
   shifts constants without an alias, past `i64.max` and beside it, that reach the shift through a binding, a raw value, a choice or a
   default argument. It is written to be accepted and to end with no fault, and it is no program of the run's counts. What the checker
   decides shows in the interpreter, what the optimizer does only with `--native`. `--keep` holds that of a failed seed as
   `seed<N>-expressed.maxon`.
-- **`fuzz --proofs`** writes another kind of program (`maxon-bin/fuzz/proofs.maxon`, over the library `maxon-bin/fuzz/proofs.txt`): a few
+- **`fuzz --proofs`** writes another kind of program (`maxon-bin/dev/fuzz/proofs.maxon`, over the library `maxon-bin/dev/fuzz/proofs.txt`): a few
   scenario functions that read and store at an index of an array (of numbers and of strings, in a record two deep, and a
   `FixedArray`) under guards, in loops over a count or a bound, in `while` loops that step or drain, some of them requiring
   that the index stays at most its bound, or below a `var` bound that only the invariant keeps at most the count, with a
@@ -9393,7 +9393,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   end with too), half of them at one far index in the inner of two loops. Each program also runs
   a function whose condition holds a few updates by constants, whose checks fail each in its own way, and shifts by counts on both
   sides of a word's width, the largest with the top bit set. Beside them each program runs a few loops that carry their own
-  truth (`maxon-bin/fuzz/heldloops.maxon`): loops of 8 to 32 turns that read and write arrays of words at constant indexes
+  truth (`maxon-bin/dev/fuzz/heldloops.maxon`): loops of 8 to 32 turns that read and write arrays of words at constant indexes
   and in no other way, whose elements the optimizer keeps in registers across the loop or finds why it must not, and counted
   loops of few turns stepped by `*`, `/`, `shr` and `mod`, which the unroller copies; each prints what it computed beside what
   the generator computed. Each program prints a checksum; an access the analysis proved that the interpreter finds outside its array
@@ -9404,7 +9404,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   access in eight, which says that the generator no longer writes what the analysis can prove. A run on
   an analysis that does not forget a variable that a closure captures to change it fails within the first ten seeds, and so
   does one whose `pop` keeps the count. One seed in four also takes code points out of drawn text
-  (`maxon-bin/fuzz/texts.maxon`), drawn from a stream of its own, with a part of the library that only those programs take:
+  (`maxon-bin/dev/fuzz/texts.maxon`), drawn from a stream of its own, with a part of the library that only those programs take:
   Strings that `String.from` makes of drawn bytes, either well-formed UTF-8 cut between code points or any bytes (truncated
   and overlong sequences, surrogates, values past U+10FFFF, stray continuations, lead bytes alone), whole, sliced by bytes
   or by clusters, and joined. Each is given to every door that gives a `Codepoint`: `Character.codepoint()` of `charAt`
@@ -9413,7 +9413,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   alike, and reads and stores, with no `try`, in a `FixedArray` with an element for every code point: the type of the index
   proves the access, so a value past the type is a violation under the interpreter.
 - **`fuzz --concurrent`** writes programs over what the race oracle and the oracles of backpressure check
-  (`maxon-bin/fuzz/concurrent.maxon`, over the library `maxon-bin/fuzz/concurrent.txt`): a few scenario functions, each a fold of a few
+  (`maxon-bin/dev/fuzz/concurrent.maxon`, over the library `maxon-bin/dev/fuzz/concurrent.txt`): a few scenario functions, each a fold of a few
   pieces into one number that main prints, the pieces parallel loops of the three forms whose bodies read what is around
   them, write their own element or call a mutates helper with it, end an iteration with `continue`, send to a service,
   await a coroutine of their own, lend a copy of their element to one, or hold a loop of their own; loops over a grid of
@@ -9427,8 +9427,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the oracles of backpressure, and with `--native` three times as an executable, under the worker count of the fuzzer's
   environment, whose output must be the interpreter's. The gate runs 40 programs (`--count=40`); the wide run,
   `fuzz --concurrent --native --count=2000`, takes about 14 minutes, and is repeated under `MAXON_MAX_PROCS` of 1, 2, 4 and 8.
-- **`fuzz --waits`** writes programs over E3221 and the held wait oracle (`maxon-bin/fuzz/waits.maxon`, over the library
-  `maxon-bin/fuzz/waits.txt`, judged by `maxon-bin/driver/fuzzwaits.maxon`): one to four services, each of whose bodies
+- **`fuzz --waits`** writes programs over E3221 and the held wait oracle (`maxon-bin/dev/fuzz/waits.maxon`, over the library
+  `maxon-bin/dev/fuzz/waits.txt`, judged by `maxon-bin/dev/fuzzwaits.maxon`): one to four services, each of whose bodies
   that run while the service is held (one or two messages, the factory in half the services, the finish in a third) reaches
   a leaf through a chain of one to three doors: a direct call, an async call and its await, an `awaitAny`, an iterator's
   factory, `current` or `advance`, interpolation's `toString`, `==`'s `equals`, `<`'s `compare`, a call through an
@@ -9458,8 +9458,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   violation. A failure names each chain by its held body, the line of its declaration, its doors and its leaf;
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program. `--native` does not apply: the verdicts are the
   checker's and the interpreter's oracle's. 200 seeds take about 75 seconds.
-- **`fuzz --ownership`** writes programs over the ownership rules (`maxon-bin/fuzz/ownership.maxon`, over the library
-  `maxon-bin/fuzz/ownership.txt`, judged by `maxon-bin/driver/fuzzownership.maxon`): one to six cases of its doors, then those that
+- **`fuzz --ownership`** writes programs over the ownership rules (`maxon-bin/dev/fuzz/ownership.maxon`, over the library
+  `maxon-bin/dev/fuzz/ownership.txt`, judged by `maxon-bin/dev/fuzzownership.maxon`): one to six cases of its doors, then those that
   end every program, each a function of its own
   that borrows through one door (a `var` view of a String or an array, a lent `try`, what a statement of a loop keeps and an exit written above it, a value that holds a borrow and where it
   goes, a move, places that overlap in one call, a destructor, a borrow returned, a borrowed result of a function that returns only
@@ -9467,52 +9467,52 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   operand of the same expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
   an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place,
   and an `async` call whose result holds a borrow, written direct, as an `await` over its `async` or from a bound promise:
-  `maxon-bin/fuzz/awaited.maxon`),
+  `maxon-bin/dev/fuzz/awaited.maxon`),
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
-  output. The doors of a method that lends a place (`maxon-bin/fuzz/lends.maxon`) compose a case from what is lent, where it
+  output. The doors of a method that lends a place (`maxon-bin/dev/fuzz/lends.maxon`) compose a case from what is lent, where it
   lies (a `let` field on the way among them), how the caller reaches the method and how the method lends it, and then use it: read it,
   write through it, change a `let` field or frozen contents selected from it, pass it
   beside another argument, hold it across a change, give it to a coroutine or a closure, take it from the await of a coroutine
   whose function lends it, lend one of two by a `try`, walk it,
   change what a test or a push proved, or store a key into the record that owns its table, by its name or through a lend that hides it.
-  Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
+  Other doors, whose cases are composed from drawn parts (`maxon-bin/dev/fuzz/ownedcalls.maxon`), test the calls that
   nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
   at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
-  every field read back. The doors of a payload that a match arm lends to change (`maxon-bin/fuzz/marked.maxon`), over a union
+  every field read back. The doors of a payload that a match arm lends to change (`maxon-bin/dev/fuzz/marked.maxon`), over a union
   held in a box, as its record's address, as a tagged word or as its String, replace or move the subject or what holds it in the
   arm, move the payload out of it, borrow from the payload while the same statement writes it, or match the payload again and
   write it while the inner payload is lent; each has a twin made legal, which reads back the value written. The door of a function that returns as borrowed what a match binds, or a place
-  inside it, to be read or to be changed (`maxon-bin/fuzz/returned.maxon`), over a union held as its String, as its
+  inside it, to be read or to be changed (`maxon-bin/dev/fuzz/returned.maxon`), over a union held as its String, as its
   record's address, as a tagged word, as its scalar, in a box of several payloads or as a record held in place, puts the
   union where the function may lend it or where it does not outlast the function; the caller writes over the stack and
   the freed heap between the lend and its use.
-  One door starts a call with `async` (`maxon-bin/fuzz/started.maxon`): a method that borrows, mutates or consumes `self`, a
+  One door starts a call with `async` (`maxon-bin/dev/fuzz/started.maxon`): a method that borrows, mutates or consumes `self`, a
   method of an interface value or through a generic bound, a closure, one that changes a capture, a function value, a built-in
   lowered in place, a float result and a function whose error holds a borrow, awaited at once, kept and then awaited, or
   cancelled before the start, with a change or a use of what was lent before the await and the refusal it gets. Beside it
-  (`maxon-bin/fuzz/startedplaces.maxon`) a lent record, String or item of a tuple is changed through the await, a coroutine reads what a
+  (`maxon-bin/dev/fuzz/startedplaces.maxon`) a lent record, String or item of a tuple is changed through the await, a coroutine reads what a
   temporary cursor or its holder walks, a method would change a temporary, and generic code gives a coroutine, each way it can, a
   value that an instance binds to a machine pin or to what holds a `Reply`.
   Every program ends with cases of defaults that leave out one another, one to three deep, each lent,
-  copied, taken or read late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
-  Each program also has one case that reads a table by a key out of the table's owner (`maxon-bin/fuzz/tablekeys.maxon`): what gives the
+  copied, taken or read late, and each made once or twice in the one around it (`maxon-bin/dev/fuzz/nested.maxon`).
+  Each program also has one case that reads a table by a key out of the table's owner (`maxon-bin/dev/fuzz/tablekeys.maxon`): what gives the
   key and where a call stands that puts another owner in its place, or only grows the table, are the cells of a list that the seeds take
   in turn, so that as many seeds as it has cells write each of them.
   So are those of a case that copies a field and gives the field another value, with nothing between that could keep the compiler from
-  moving the old value out in place of the copy (`maxon-bin/fuzz/takenfields.maxon`): where the field and its record lie, whether the
+  moving the old value out in place of the copy (`maxon-bin/dev/fuzz/takenfields.maxon`): where the field and its record lie, whether the
   copy meets another value or goes on by one way alone, and whether a method does it or the case itself.
-  And so are those of a case that names an enum's case in a lazy argument (`maxon-bin/fuzz/lazynames.maxon`), whose callee reads it on
+  And so are those of a case that names an enum's case in a lazy argument (`maxon-bin/dev/fuzz/lazynames.maxon`), whose callee reads it on
   two or three ways, straight or through a function that hands it on: each way holds a copy of the switch over the enum's cases, and the
   case prints every name on every way.
   So are those of a case that lends one list to a function that reads ranges of it by calls and then has a call write a range, make the
-  list longer or replace it (`maxon-bin/fuzz/rangelends.maxon`): the array of a list that is made at its length, and that no call grows or
+  list longer or replace it (`maxon-bin/dev/fuzz/rangelends.maxon`): the array of a list that is made at its length, and that no call grows or
   replaces, lies in the frame, its slot borrows it, and `--verify-ir` finds that at each call by going back through the blocks before it.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
-  from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
+  from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/dev/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/dev/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. One door sorts an array
   of boxed records, each with a String or a union, from two of them to about a hundred and mostly more than are sorted by
-  insertion, by each of the four sorts (`maxon-bin/fuzz/sorted.maxon`), whose comparator orders them by a key that many share, by
+  insertion, by each of the four sorts (`maxon-bin/dev/fuzz/sorted.maxon`), whose comparator orders them by a key that many share, by
   that key reversed or by two keys, answers always equal, or is no order: the case reads every element, and panics where one is
   not what it was made, where one is missing or there twice, and where the order is not the one the sort defines. Each seed enables half
   of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
@@ -9523,10 +9523,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   judge precisely; a refusal of a case that breaks nothing through a door the stated rule refuses unconditionally, or on a fact
   the generator decides and the rule does not ask, is counted as the check's stated conservatism. What a stage of the check
   refuses is reported only where no earlier one refused anything, so each case states the stage of its refusal
-  (`fuzz.RefusalStage`): a drop that the ownership pass holds as provisional (`E3919`) is taken back by an error of the typing
+  (`dev.fuzz.RefusalStage`): a drop that the ownership pass holds as provisional (`E3919`) is taken back by an error of the typing
   or of the range analysis and by a halt, and what is judged of a generic instance (`E3057` of a store) is found only where the
   check refused nothing. The program is checked once for each stage that a case of it is refused at, the cases of the other
-  stages calmed, and `maxon-bin/driver/fuzzownership.maxtest` holds the stated stages to the check. Every refused case is then
+  stages calmed, and `maxon-bin/dev/fuzzownership.maxtest` holds the stated stages to the check. Every refused case is then
   written with the fix its code names, and the program must be accepted whole and run clean under the interpreter, and with
   `--native` (and `--sanitize`, the sanitized runtime) as an executable with the interpreter's output and exit code and no report
   of the sanitizer. An accepted case that the rule refuses fails the run whether or not it breaks, since each sentence that refuses one does so
@@ -9534,9 +9534,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   alone with every other case calmed, and the interpreter must report one of the violations the case expects (Miri's role as
   the oracle of the borrow rules), or the failure says that the hole is one the interpreter does not confirm, naming the seed.
   Each program is judged in two forms: as written, and with the calls of its cases written `await async`
-  (`maxon-bin/fuzz/forms.maxon`, which finds them with the compiler's parser). Both are held to the truth of their cases, and
+  (`maxon-bin/dev/fuzz/forms.maxon`, which finds them with the compiler's parser). Both are held to the truth of their cases, and
   they must get the same codes for each case and print the same. The documented differences are the members of
-  `fuzz.FormDifference` alone, each with its reason: a call in the argument of a `lazy` parameter, which holds no `await`, and
+  `dev.fuzz.FormDifference` alone, each with its reason: a call in the argument of a `lazy` parameter, which holds no `await`, and
   a call whose lazy argument reads a lazy parameter of its caller, which runs later. These calls stay as they are written: a
   call of a union's case, which calls no function; what an `async`, a `spawn` or an `await` takes already; a message sent
   through a handle; the `drain()` or `enumerated()` of a `for`'s header; a call between the binding of a promise and its
@@ -9551,22 +9551,22 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   as the choice of the cancels. Both must get the same codes for each case and print the same. A conditional gives a value of
   its own, so a call of a borrowed result is refused there (`E3900`, `E3901`): the lane calms the cases that either form
   refuses, then leaves as written the calls on the lines still refused, until both forms are accepted. A call that meets a
-  `fuzz.FormDifference`, and the call that an `if try` tests, stay as written in both. What a case says its run prints in
+  `dev.fuzz.FormDifference`, and the call that an `if try` tests, stay as written in both. What a case says its run prints in
   order is not held of these forms, since a branch drops its temporaries where it ends.
   **Every program ends with two cells of the tables of forms**, which the seed's number picks and no draw does. A table is a closed product:
-  the first (`maxon-bin/fuzz/heldforms.maxon`) of what is held, the expression that it comes from, where it is kept, what becomes of its
+  the first (`maxon-bin/dev/fuzz/heldforms.maxon`) of what is held, the expression that it comes from, where it is kept, what becomes of its
   lender and where the lender lies; the second (`collectionforms.maxon`) of a collection of the library, what of it is held, how it changes
   and where what is held is kept; the third (`functionforms.maxon`) of what a function value does with its lender, the expression that it
   comes from, where its lender lies, where it waits and what becomes of the lender. The first and the third cross in full the axes that a rule joins, in
   blocks, and put every member of each axis in some cell. Matches with no default give each cell one answer: `ruled`, written and refused with
   a code, while the same text over another lender is accepted; `kept`, written and accepted; `impossible`, a text that the check
-  refuses with the code stated whatever becomes of the lender; or `unwritable`, for one reason of a closed list (`fuzz.Unwritable`), each
+  refuses with the code stated whatever becomes of the lender; or `unwritable`, for one reason of a closed list (`dev.fuzz.Unwritable`), each
   with the sentence that proves it. The sources are held to `ast.ValueSource` in both directions and the collections to what the library lends, so
   a new kind of expression, or a new collection that lends, fails the build or a test until the tables answer for it.
 
   The tables lie end to end in one order, which steps over them so that near seeds take cells far apart. A seed takes the next written cell and the
   next impossible one from its place in that order, so as many seeds as the tables have places, a round, take every cell, and a night runs more seeds than that.
-  `maxon-bin/fuzz/formcounts.maxtest` holds this table to the cells. A reason of `fuzz.Unwritable` that has no row answers forms that no block
+  `maxon-bin/dev/fuzz/formcounts.maxtest` holds this table to the cells. A reason of `dev.fuzz.Unwritable` that has no row answers forms that no block
   crosses:
 
   | Answer | What is held | Collections | Function values |
@@ -9616,11 +9616,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 
   Which cell a program holds is read from its syntax tree (`heldread.maxon`, `collectionread.maxon`, `functionread.maxon`), never from the
   generator's label: a text that is not the form it is named for fails a test, and so does a written cell that no seed of a round
-  makes (the `.manual.maxtest` files beside the readers and `maxon-bin/driver/fuzzownershipcells.manual.maxtest`, run by hand).
+  makes (the `.manual.maxtest` files beside the readers and `maxon-bin/dev/fuzzownershipcells.manual.maxtest`, run by hand).
   **The tables show which forms were tried, not that the rules are right:** a cell is judged by the answer that the table states, and a
   form that no axis names is not tried.
 
-  One seed in eight also has a program of its own (`maxon-bin/fuzz/bytewords.maxon`), drawn from a stream of its own, of words
+  One seed in eight also has a program of its own (`maxon-bin/dev/fuzz/bytewords.maxon`), drawn from a stream of its own, of words
   written into byte arrays (`writeWord16`, `writeWord32`, `writeWord64`): at an index that a precondition, a test before the write,
   a constant or an append proves, and guarded by `try`, at the last index that the word fits at, past it and into an array shorter
   than the word. It is accepted, prints what the generator computed that each array holds, and runs as an executable as the lane
@@ -9634,8 +9634,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   long as the program as written and the branched pair several times that; the nightly runs the lane over its range with
   `--awaited=2 --branched=16`. A borrow that outlives the frame it points into shows in the interpreter's run alone, since the
   sanitizer covers the heap ("The sanitizer").
-- **`fuzz --modules`** writes programs of several modules (`maxon-bin/fuzz/modules.maxon`, judged by
-  `maxon-bin/driver/fuzzmodules.maxon`): `main`, `left` and `right`, and `shared` where a shape needs a module that both build from, with the
+- **`fuzz --modules`** writes programs of several modules (`maxon-bin/dev/fuzz/modules.maxon`, judged by
+  `maxon-bin/dev/fuzzmodules.maxon`): `main`, `left` and `right`, and `shared` where a shape needs a module that both build from, with the
   program's one-module twin, the same program whose clashing names carry their side. Both are compiled as a user's project is, not staged in
   the library tier. A program draws a few shapes, each one thing that two modules may get wrong between them: declarations of one name,
   generic code that both build, the storage and the coroutines that generic code makes, and what one module declares and another uses (its
@@ -9646,14 +9646,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
 
   With `--native` each seed also builds the split program **warm** after each of two drawn edits, the second made of the program after
-  the first (`maxon-bin/fuzz/moduleedits.maxon`); one seed in three builds it after two more, at two levels (`maxon-bin/fuzz/levelsedit.maxon`). Every program
+  the first (`maxon-bin/dev/fuzz/moduleedits.maxon`); one seed in three builds it after two more, at two levels (`maxon-bin/dev/fuzz/levelsedit.maxon`). Every program
   of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
   `main` prints, and a module that names none, which every warm build takes from the cache. Each side also holds small exported
-  functions that relay copies (`maxon-bin/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
+  functions that relay copies (`maxon-bin/dev/fuzz/copiededits.maxon`), and private functions that stand in its file or in its second one.
   Each program also holds a constant of the module `taker`, or of `laid` that `taker` reads, which a literal factory of `laid`
   makes, and whose record holds records that the defaults of fields and of parameters make, one in another, by factories that
   are plain or of a generic type, some of them of the module `deep`, which `taker` does not name; the innermost reads a named
-  constant, an enum's raw value or a `static let`, at times through another constant (`maxon-bin/fuzz/laidedits.maxon`).
+  constant, an enum's raw value or a `static let`, at times through another constant (`maxon-bin/dev/fuzz/laidedits.maxon`).
   An edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
   body changes, a side's leaf body changes, a side's constant changes, a side's default changes, on the first line of its header or on a later one, the message of a side's service that returned its reply defers it or the reverse, a line is added between two cases whose raw values are functions that tell their lines or inside the block that ends a constant closure, or, in a side's body that no other
   module copies and that stands between two copied ones, whose lines every second program prints, a line and a statement are added, a
@@ -9679,7 +9679,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   gives a program that the cache has built, of which neither is asked); after an edit of what a constant is laid out from, but for the move and for a default that nothing reads, the warm build
   must lower more than the edited module; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
   interpreter. Of every fourth seed, the language server's store checks the split program, and again after each of three edits that move declarations: one
-  written above another, two exchanged, or one taken out (`maxon-bin/fuzz/moveddecls.maxon`, `maxon-bin/driver/fuzzstore.maxon`). They
+  written above another, two exchanged, or one taken out (`maxon-bin/dev/fuzz/moveddecls.maxon`, `maxon-bin/dev/fuzzstore.maxon`). They
   may leave the program refused, and what the last check finds must be what a store that keeps nothing finds. So that the order has an ordinal
   of another module's typealias to look up, relay names a module `listed` by one alone.
 
@@ -9694,8 +9694,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   as it was judged, its twin as `seed<N>-joined.maxon` the program after edit K as `seed<N>-edited<K>/` and the one after the refused edit as `seed<N>-refused/`. `--seed=N --count=1` runs the seed
   alone, and `--dump` and the report write each file under the spec's `// --- file: <path>` marker, the twin after them and then each edited
   program. The gate runs 100 seeds natively (`fuzz --modules --native --count=100`).
-- **`fuzz --stacks`** judges programs that carry the truth of their run (`maxon-bin/fuzz/stacks.maxon`,
-  `stacksections.maxon` and `stacktimed.maxon`, judged by `maxon-bin/driver/fuzzstacks.maxon`): what each prints, its exit code, its panic line and
+- **`fuzz --stacks`** judges programs that carry the truth of their run (`maxon-bin/dev/fuzz/stacks.maxon`,
+  `stacksections.maxon` and `stacktimed.maxon`, judged by `maxon-bin/dev/fuzzstacks.maxon`): what each prints, its exit code, its panic line and
   the names of the failing thread's calls, all computed by the generator; no program is interpreted. A program runs its
   sections, prints one line and then, as `seed mod 3` says, exits clean, panics under a chain of 1 to 4 calls, or runs out of
   the stack of `main`. Its sections and its chain reach functions through one table of doors (plain, method, function value,
@@ -9722,7 +9722,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   its file and message, without the line. `--seed=N --count=1` runs a seed alone. The gate runs 12 seeds
   (`fuzz --stacks --count=12`), about 20 s, and the nightly 2,000.
 - **`fuzz --splits`** holds the checker to one verdict on a program however its declarations are placed into modules
-  (`maxon-bin/fuzz/splits.maxon`, judged by `maxon-bin/driver/fuzzsplits.maxon`). A program is chains of generic functions and static
+  (`maxon-bin/dev/fuzz/splits.maxon`, judged by `maxon-bin/dev/fuzzsplits.maxon`). A program is chains of generic functions and static
   methods of generic types, each from a root of its own to a leaf, whose type arguments nest about as deep as an instance of a generic is
   made (16 levels), some past it. A leaf awaits a reply, sends a kind that names no policy, parks until every other thread is idle, calls
   through a bound of a type parameter, or does pure work; the pure and awaiting leaves are those of `waits.txt`. In place of a chain, a
@@ -9748,7 +9748,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the function which makes the send is held apart: it must be there where the root does not send itself, and name a declaration from which
   the program comes to a send of that kind, as the generator knows, since each module names the last one on the way that it sees.
 
-  Seven seeds of sixteen write another program (`maxon-bin/fuzz/conformances.maxon`), about what a type implements and which module sees it:
+  Seven seeds of sixteen write another program (`maxon-bin/dev/fuzz/conformances.maxon`), about what a type implements and which module sees it:
   a value of a library's generic type at a type of the program that meets the library's bounds by an extension which the library does not
   see, passed, nested, boxed, called through a bound or walked by a `for`, in a body or in a parameter's default, reached by a held root or
   not, where the generic type implements the interface in one way or in two, each under a condition or none, that the conformance is given
@@ -9756,7 +9756,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   conformance to an interface that requires service whose method another module published (`E3957`); and a call that comes to an entry of
   the runtime in a library of the program's own, through a bound or past a call nested too deep, which is checked for `wasm32-wasi`, whose
   runtime lacks the entry (`E3104`). Two of the seven are of a type that two modules or more extend with one interface, each by a method of its own
-  that waits, sends or does neither (`maxon-bin/fuzz/givers.maxon`): the chain that a held method starts comes to that type in another type, in a part of one
+  that waits, sends or does neither (`maxon-bin/dev/fuzz/givers.maxon`): the chain that a held method starts comes to that type in another type, in a part of one
   or bare, past modules that see one of the extensions, another or none, and the method of the module that wrote it runs. No module may see two, so
   every form of such a program keeps each declaration in its module, and draws the names of the modules and the order of the
   declarations. The generator knows what each of these comes to, and every form must come to it. An accepted one runs
@@ -9764,8 +9764,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   form and the first form that differs from it, which are what `--keep` holds, and `--seed=N --count=1` replays it; `--dump` prints every form. A worker records all six forms before it checks any, so one that dies or hangs on them leaves them all. The run's summary counts the
   programs by each code of their one-module verdict. The gate runs 8 seeds (`fuzz --splits --seed=398433 --count=8`),
   about 2 s, which hold some of these kinds; the nightly fuzz runs the lane over its whole range of seeds.
-- **`fuzz --brands`** writes programs over the brands of values (docs/SUBSET.md, "Brands of generic instances"; `maxon-bin/fuzz/brands.maxon`,
-  over the library `maxon-bin/fuzz/brands.txt`, judged by `maxon-bin/driver/fuzzbrands.maxon`): four to eight cases, each a function whose
+- **`fuzz --brands`** writes programs over the brands of values (docs/SUBSET.md, "Brands of generic instances"; `maxon-bin/dev/fuzz/brands.maxon`,
+  over the library `maxon-bin/dev/fuzz/brands.txt`, judged by `maxon-bin/dev/fuzzbrands.maxon`): four to eight cases, each a function whose
   value starts with one of two brands and goes through one to four doors, each written for a brand. The values are of two typealiases of an
   array, and in each program of one more matter: two typealiases of a union's instance, an instance written out at an argument of either
   brand, the typealias that a generic type or a generic service declares for each of two instances, or a tuple nested up to 31 deep in both of its items, whose
@@ -9778,8 +9778,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   refuse each such case with `E3005` (`E2028` where the branches of a conditional differ) and no other case, and must accept the program
   whole with an `as` before each such door. On half of the seeds the declarations are a module of their own. A brand is nothing at run time,
   so no program is run. A program is checked twice on the library checked once, so 100 seeds take about 5 s. The gate runs 200.
-- **`fuzz --joins`** holds the places where values meet to one rule in every order (`maxon-bin/fuzz/joins.maxon`, over the library
-  `maxon-bin/fuzz/joins.txt`, judged by `maxon-bin/fuzz/joinsjudge.maxon` and run by `maxon-bin/driver/fuzzjoins.maxon`). A seed draws a
+- **`fuzz --joins`** holds the places where values meet to one rule in every order (`maxon-bin/dev/fuzz/joins.maxon`, over the library
+  `maxon-bin/dev/fuzz/joins.txt`, judged by `maxon-bin/dev/fuzz/joinsjudge.maxon` and run by `maxon-bin/dev/fuzzjoins.maxon`). A seed draws a
   multiset of two to four values of one family, the families in turn: numbers (literals, u64.max, floats, related and unrelated
   aliases, computed ranges, `let`s, conditionals of literals), open values (empty and payload cases of generic unions, arrays), messages of a
   generic service, function values, classes beside interfaces and fixed arrays, and enums. The values are wrapped alike, up to twice,
@@ -9796,18 +9796,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   or its `let`s at a time while the same judge finds the same place at fault; the seed keeps the program of the orders that are told
   apart and the report names every judge and place that failed. A seed takes about 0.6 s; the gate runs 120.
 
-  The program also returns the values from inside closures that write no result (`maxon-bin/fuzz/joinsreturned.maxon`). A closure
+  The program also returns the values from inside closures that write no result (`maxon-bin/dev/fuzz/joinsreturned.maxon`). A closure
   gives the first value of an order by a `try` of a function that writes that value's type, and returns another value, or a literal
   of the case, in the `try`'s fallback or its handler block (under an `if`, a loop or a `match`), or from a closure inside it; others
   return bare, where the closure gives a value and where it gives nothing. Where it gives nothing, one returns each value of the case
   in turn, one has a handler that returns under an `if` and else runs off its end, and one ignores the refusal. Each
   stands beside its twin, the named functions that write the result and hold the same text. The lane judges that the two are accepted
   alike or refused with one code, and that the accepted ones print the same; the orders of these places are not held to one another.
-- **`fuzz --mutants`** gives the compiler programs that are nearly right (`maxon-bin/driver/fuzzmutants.maxon`). Seed 0 and
+- **`fuzz --mutants`** gives the compiler programs that are nearly right (`maxon-bin/dev/fuzzmutants.maxon`). Seed 0 and
   the first 24 seeds of each hundred from 1 are synthetic. The others each edit one program of the checkout
-  (`maxon-bin/fuzz/realedits.maxon`). The check must finish and report no hidden refusal. No mutant runs.
+  (`maxon-bin/dev/fuzz/realedits.maxon`). The check must finish and report no hidden refusal. No mutant runs.
 
-  A synthetic seed (`maxon-bin/fuzz/mutants.maxon`) takes two to four parts of `mutants.txt` and writes eight mutants of
+  A synthetic seed (`maxon-bin/dev/fuzz/mutants.maxon`) takes two to four parts of `mutants.txt` and writes eight mutants of
   them, each with one or two edits: tokens are dropped or copied from another line, a member and its call or the arguments of one are
   dropped, a word is replaced by another of the program or by a name that nothing declares, a declared name is written in place of
   another of its kind wherever that one stands, what a binding or a return takes is put into a closure that is then called, one to
@@ -9826,7 +9826,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `--keep` holds the program before the mutations as `seed<N>.maxon` and its mutants as `seed<N>-variant<K>.maxon`.
   `--dump` prints the synthetic program before the mutations.
 
-  The catalogue (`maxon-bin/fuzz/mutantsources.tsv`) names run and check tests, projects with their companion files and
+  The catalogue (`maxon-bin/dev/fuzz/mutantsources.tsv`) names run and check tests, projects with their companion files and
   self-contained spec cases. Seeds 25–63 of each hundred draw one mutation, 64–87 aim to drop a top-level declaration, and
   88, 89 and 90 start an editor sequence by leaving half a word, removing an `end` line and deleting a line respectively.
   Each kind numbers its draws from 1 across hundreds (`RealDraw`). The draw number seeds the edit and picks the row,
@@ -9834,8 +9834,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   same catalogue, file order and source text. A catalogue seed checks the project after the first edit and leaves
   formatting to the synthetic seeds.
 
-  Seeds 91–96 of each hundred run deterministic damaged-file trials (`maxon-bin/driver/fuzzdamaged.maxon`,
-  `maxon-bin/fuzz/damage.maxon`), one reader per slot: `.maxproj` (91), `.maxtasks` (92), `.mxpv` compiler-version records
+  Seeds 91–96 of each hundred run deterministic damaged-file trials (`maxon-bin/dev/fuzzdamaged.maxon`,
+  `maxon-bin/dev/fuzz/damage.maxon`), one reader per slot: `.maxproj` (91), `.maxtasks` (92), `.mxpv` compiler-version records
   (93), `.mxcov` coverage sidecars (94), `.mxbr` build records (95) and `.seg`/`.idx` build cache records (96). `.maxproj`,
   `.maxtasks` and `.mxpv` alternate byte-level and token-level damage across cycles; `.mxcov`, build records and build cache
   records take byte-level damage including truncation and extreme counts. No reader may panic or hang. For `.maxproj`,
@@ -9846,7 +9846,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   in the damage before that program's entry, another file at the output, and nothing changed. Those of the cache alternate
   between its index and every record of one kind in its segment, damaged where it lies.
 
-  Seeds 97–100 of each hundred run deterministic deep-nesting trials (`maxon-bin/fuzz/deepnest.maxon`) across all bracketed
+  Seeds 97–100 of each hundred run deterministic deep-nesting trials (`maxon-bin/dev/fuzz/deepnest.maxon`) across all bracketed
   forms (`parens`, `array`, `map`, `tuple`, `generic`, `call`, `record`) and all block forms (`if`, `while`, `for`, `match`,
   `try`, `#if`) at depths from 200 to 1,500, checked through the formatter and compiler stages as single-file mutants. Each is a
   program the compiler accepts, so that every stage meets it, but for `map` and `generic`, whose types nest past the limit of
@@ -9879,7 +9879,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   hang, a hidden refusal, a fault of the formatter, a disagreement between stores, a violation of the stray-token rule
   or an error with no place in the source
   whose code is not the one of a program without a `main`. The findings of one identity (`findingIdentity`,
-  `maxon-bin/driver/fuzzfindings.maxon`) are one. A panic is its `file:line`, its message without quoted names and numbers, with
+  `maxon-bin/dev/fuzzfindings.maxon`) are one. A panic is its `file:line`, its message without quoted names and numbers, with
   the first broken rule where it lists them, as the verifier's, and the function that panicked with its caller; a fault or a
   fatal error its kind and those two calls; an overflow of the stack and a hang the stage; a hidden refusal, an unplaced error and
   a stray token's error their code. A disagreement between stores is identified by the source draw, step and kind of
@@ -9889,7 +9889,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   error that the runtime raises, the two calls are still the runtime's, so its reason is what tells such findings apart. A listed
   finding fails the run. After the seeds, every finding is listed, the most often found first, each with its count, its seeds and
   the program that first showed it, and then each is reduced in that order; a run that is given up lists them and reduces none.
-  The reducer's driver (`maxon-bin/driver/fuzzreduced.maxon`, over `fuzz.Reduction`) knows no lane: a worker holds what tries a
+  The reducer's driver (`maxon-bin/dev/fuzzreduced.maxon`, over `dev.fuzz.Reduction`) knows no lane: a worker holds what tries a
   candidate, here the one build of the stage that failed, writes the state of the reduction into its record before each candidate,
   and tries them one after another; a candidate that ends it is answered by the supervisor, which starts another worker, and one of
   a finding that ends no process is answered by the worker itself. A worker ended as it moved on to the next candidate blames
@@ -9904,14 +9904,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and those of a run 10, after which the smallest text so far is printed and said to be unfinished.
 
   Where `FUZZ_SHARD_SECONDS` says how long the process has, as `tools/fuzzshards` does under a budget, the run keeps to it
-  (`maxon-bin/driver/fuzzclock.maxon`): its seeds end while time is left for the list and for the reductions of what it has found,
+  (`maxon-bin/dev/fuzzclock.maxon`): its seeds end while time is left for the list and for the reductions of what it has found,
   2 minutes and 5 more for each finding, at most 12 in all and half the time for the reductions, since each death costs a
   worker's setup and a night of them would otherwise end before anything is listed. The supervisor starts no worker after that, a
   worker stops between two seeds, and the run says which seeds are left. A seed that overran and has no time for its second run
   is listed as a hang that is not confirmed, which fails the run and is not reduced.
 - **`fuzz --foreign`** holds the rule by which a part of a library value may be lent to the C function that is called on the value
-  (`ast.isReadBeforeCall`; `maxon-bin/fuzz/foreign.maxon`, over the library `maxon-bin/fuzz/foreign.txt`, judged by
-  `maxon-bin/driver/fuzzforeign.maxon`). Each of a program's three to six cases opens a library value of its own and has C's linear search
+  (`ast.isReadBeforeCall`; `maxon-bin/dev/fuzz/foreign.maxon`, over the library `maxon-bin/dev/fuzz/foreign.txt`, judged by
+  `maxon-bin/dev/fuzzforeign.maxon`). Each of a program's three to six cases opens a library value of its own and has C's linear search
   call a function of the program for each element. That function replaces a field of the library value at a drawn call, the lent part, a neighbour or
   all of them, and writes down what C gives it. A case draws what the part is (a number, a text, a record, an array or a pointer, with and without null), how
   it is named (a field, a nested one, an element, a `let` of one, what a function lends, a copy), who is called (the C function, a wrapper, a
@@ -9921,9 +9921,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and run, and must print that C read the part as it was before the call: a compiler that read what is lent once C had started would print what the
   function put there, or read what it had freed. A host that takes foreign types runs the programs, over its own C library; any other checks them for x64-windows. 100 seeds take about
   30 s. The gate runs 40.
-- **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
+- **`fuzz --services`** is the brute force of backpressure (`maxon-bin/dev/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
-  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter. The program runs in three copies, a run of each in
+  gives (6,898), runs `maxon-bin/dev/fuzz/services.txt` under the interpreter. The program runs in three copies, a run of each in
   turn: as it is written, where every service under test has the stop policy `Discard`, and two that the driver derives. In
   one of them each has `Drain`, no message has an unrun body and the lines that only a draining service can have are in (a
   reply behind an interface handle). In the other each has a stop policy of the program's own, which the comment `//asks` on
@@ -10011,7 +10011,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   All of the graphs take over twenty minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`), and
   the nightly runs them all (see "Continuous integration").
 - **`fuzz --scheduler [--model=<arch>-<os>] [--seed=N] [--count=M] [--harness=NAME] [--list-races]`** searches the runtime's scheduler on the machine model (see "The machine model"),
-  once for each seed from N up, M of them, 20 unless `--count` says (`maxon-bin/driver/fuzzscheduler.maxon`). The gate and nightly run
+  once for each seed from N up, M of them, 20 unless `--count` says (`maxon-bin/dev/fuzzscheduler.maxon`). The gate and nightly run
   200 and 40,000 seeds on the default image, `x64-linux`, and 100 and 5,000 on `x64-windows` (see "Continuous integration").
   Each image draws separately from the harnesses the corpus runs on that image. A harness joins the Linux search unless it excludes
   the target, and the Windows search when it carries `// model-target: x64-windows`. Shares apply within each image.
@@ -10048,7 +10048,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     error says so, `fuzz: seed N of <harness> has not passed; replay: <command>`, in the order that the runs end and each in one
     write, so a lane that is cut within a batch has told of the failures that it found.
   - **A seed that ends the process.** A panic of the model is a defect of the compiler and ends the worker, which has several seeds in
-    hand (`maxon-bin/driver/fuzzlaneworker.maxon`). A worker records which seeds it has in hand, and what the run of each came to as it
+    hand (`maxon-bin/dev/fuzzlaneworker.maxon`). A worker records which seeds it has in hand, and what the run of each came to as it
     ends. After such an end the supervisor runs each seed that was in hand again alone, in a worker of its own: a run on the
     model is the same run every time, so the seed that ended the worker ends its own too. It has failed: it gets its
     notice, and its report says `its run ended the lane's process, which <how the process ended>:` and then what the process wrote,
@@ -10082,7 +10082,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     M that a run may take (its line says ...)` and what to do. Where every seed from 0 to 199 ran the harness in this lane and
     passed, it gives the `steps` to write, the most one of them took, or, where K took more than twice that, says that the
     harness's runs must vary less. Where one of those seeds did not pass, it says that the run gives no figure. Otherwise it
-    gives the command that measures the figure, `maxon fuzz --scheduler --harness=<harness> --seed=0 --count=200` with
+    gives the command that measures the figure, `maxon-dev fuzz --scheduler --harness=<harness> --seed=0 --count=200` with
     `--model=x64-windows` for the Windows image, whose summary
     line says it as `largest`. A run that did not pass keeps its own verdict and says nothing of the line: a livelock may be a
     true one. A lane of one seed, which replays a run, judges no line, and a planted run (below) passes over this failure.
@@ -10138,7 +10138,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     at most 10000, and, unless every seed finds it, at least five times as many as find it once on average, so that a change of the runtime's steps, which draws the first find
     anew, turns a row red by chance in fewer than one case in a hundred. An optional `steps <n>` before the old lines bounds the steps of the first seed that finds the fault.
     The runner takes one seed per batch for such a row, reports the step count from that run's summary and fails if
-    it exceeds the bound. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
+    it exceeds the bound. A line that starts with `#` and an empty line say nothing. `maxon-bin/dev/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where
     `modelplants.manual.maxtest` has no test of a row, or one of a row that is not there. That manual file has one test for each row, named
@@ -10153,7 +10153,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     texts came before it and the time to its error stream, which the report of a passed test shows with `--json`:
 
     ```text
-    maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
+    maxon-dev test maxon-bin/dev --filter=modelplants.manual --manual --timeout=3600000 --json
     ```
 
     A filter of a harness's name runs that harness's rows alone, and one of a test's whole name that row. A landing plants the rows that
@@ -13566,7 +13566,7 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   still fails the case.
 - **The compiler's own source.** `maxon rewrite` over `maxon-bin` and `runtime` renames keywords in the compiler, its
   tests and its runtime. The program generator spells each keyword it writes through one constant
-  (`maxon-bin/fuzz/keywords.maxon`), so a rename edits that; the only other keyword spellings are in the generators' tests
+  (`maxon-bin/dev/fuzz/keywords.maxon`), so a rename edits that; the only other keyword spellings are in the generators' tests
   (`tools/gen/grammar/grammar.maxtest`) and the converter (`tools/convert/`), which `maxon test tools/convert` finds.
 - **The seed.** The pinned seed (`tools/scripts/seed-tag`) has the language as it was when it was built, and it must compile `maxon-bin/`
   against its own release's `runtime/` and `stdlib/` (C1; "Use"). A change that `maxon-bin/` must follow therefore takes two commits: first the
@@ -13608,7 +13608,7 @@ A typical change touches one file per stage. `.claude/skills/write-self` has the
    `maxon-bin/ast/builtins_functions.tsv` (or `builtins_library.tsv`, `builtins_raw.tsv`), and the dispatch names the function for it in the checker, the lowerer and the interpreter.
 6. **Tests:** a `tests/run/` program for the behaviour (it runs natively and under the interpreter), a `tests/errors/` program
    for each diagnostic, and a test in the module's `.maxtest` files only when a part needs one. A new construct that the memory model's
-   rules cover also goes into the program generator (`maxon-bin/fuzz`).
+   rules cover also goes into the program generator (`maxon-bin/dev/fuzz`).
 
 A rule that is only a diagnostic, such as a new ownership or sharing check, usually needs steps 3 or 4 and a test, and nothing
 else. Before a commit `.\tools\gate.ps1 check` passes (see "Tests").

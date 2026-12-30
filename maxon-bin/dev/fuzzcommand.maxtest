@@ -1,0 +1,33 @@
+function fuzzRoster() returns commandline.Roster
+	return commandline.Roster.with(commandline.programName, rows: FuzzCommands.make().rows(false))
+end 'fuzzRoster'
+
+test 'help fuzz lists every lane flag in its description'
+	let roster = commandline.Roster.with(commandline.programName, rows: FuzzCommands.make().rows(true), data: driver.helpData())
+	let text = roster.helpSection(fuzzCommandName).split("\n").joined(separator: " ")
+	for lane in FuzzLane.allCases 'lanes'
+		let word = try lane.flag() otherwise continue 'lanes'
+		if not text.contains("{word},") and not text.contains("{word}.") then panic("help fuzz omits {word}: {text}")
+	end 'lanes'
+end 'help fuzz lists every lane flag in its description'
+
+test 'fuzz is a runner: its programs are attachable, honour the hash pins and are built without debug info'
+	let options = driver.optionsFor(fuzzCommandName, roster: fuzzRoster())
+	if not options.attachable or not options.honoursHashEnvironment then panic("fuzz: attachable {options.attachable}, hash environment {options.honoursHashEnvironment}")
+	if options.debugInfo then panic("fuzz: its programs are built with debug info")
+end 'fuzz is a runner: its programs are attachable, honour the hash pins and are built without debug info'
+
+test 'fuzz takes an option of its own, one that the compiler takes too and one that every command takes'
+	let roster = fuzzRoster()
+	if roster.takersOf("{fuzzSeedFlag}3") != [fuzzCommandName, commandline.interpCommandName] then panic("fuzz: {fuzzSeedFlag} is taken by {roster.takersOf("{fuzzSeedFlag}3").joined(separator: " ")}")
+	for flag in [commandline.sanitizeFlag, "{commandline.modelFlagPrefix}x", commandline.listRacesFlag, commandline.exitOnStdinEofFlag] 'shared'
+		if not roster.takersOf(flag).contains(fuzzCommandName) then panic("fuzz: it takes no {flag}")
+	end 'shared'
+	let disagreements = FuzzCommands.make().rows(false).valueDisagreements()
+	if disagreements.count() != 0 then panic("fuzz: a value on one side alone: {disagreements.joined(separator: " ")}")
+end 'fuzz takes an option of its own, one that the compiler takes too and one that every command takes'
+
+test 'a rerun line of a run on the machine model names the program that runs'
+	let line = driver.HashPins.forRun("maxon-dev").modelled(1).rerunAutoTier(["fuzz"])
+	if not line.startsWith("maxon-dev ") then panic("rerun: the line of a run on the model is '{line}'")
+end 'a rerun line of a run on the machine model names the program that runs'

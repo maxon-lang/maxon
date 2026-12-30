@@ -1,0 +1,62 @@
+function editorProject(body String, call String = "run") returns dev.fuzz.GeneratedProgram
+	let main = dev.fuzz.GeneratedFile.make("main.maxon", text: "function main() returns ExitCode\n\tlib.{call}()\n\treturn 0\nend 'main'\n")
+	let lib = dev.fuzz.GeneratedFile.make("lib/lib.maxon", text: "export function run()\n\tlet value = {body}\n\tprint(\"\{value\}\")\nend 'run'\n")
+	return dev.fuzz.GeneratedProgram.make([main, lib] as dev.fuzz.GeneratedFileList)
+end 'editorProject'
+
+function editorHistory(body String) returns dev.fuzz.EditStates
+	return [editorProject("true"), editorProject("true", call: "ru"), editorProject(body, call: "ru"), editorProject(body), editorProject("true")]
+end 'editorHistory'
+
+test 'an editor checks a broken dependency and its repair against fresh snapshots'
+	var process = driver.TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	var report = ""
+	try sequenceDifference(options, states: editorHistory("tru")) otherwise (difference) 'differs'
+		report = difference.message()
+	end 'differs'
+	process.ended()
+	if report != "" then panic("{report}")
+end 'an editor checks a broken dependency and its repair against fresh snapshots'
+
+function staleEditorCheck(mutates store driver.CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
+	if version == 4 'stale'
+		return driver.checkedBy(store, files: project.SourceFiles.whole(generatedFiles(editorProject("true"))), version: version)
+	end 'stale'
+	return driver.checkedBy(store, files: files, version: version)
+end 'staleEditorCheck'
+
+test 'a transient stale local names the first repair step and both types'
+	var process = driver.TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	var report = ""
+	var identity = ""
+	try sequenceDifference(options, states: editorHistory("\"hello\""), checkEdit: staleEditorCheck) otherwise (found) 'stale'
+		report = found.message()
+		identity = findingIdentity(found.evidence())
+	end 'stale'
+	process.ended()
+	if report == "" then panic("the editor missed a stale local")
+	Expect.equal(identity, expected: findingIdentity(FindingEvidence.editor("step 4", answer: "locals")))
+	if not report.startsWith("step 4:") or not report.contains("value bool") or not report.contains("value String") then panic("the editor reported {report}")
+end 'a transient stale local names the first repair step and both types'
+
+test 'a hidden refusal fails an intermediate check even when the stores agree'
+	var errs = diag.ErrorList.create(0)
+	diag.pushSiteError(errs, code: diag.errUnknownType, message: "{ast.hiddenRefusalNote}Unknown type", module: 0 as diag.ModuleID, offset: 0 as diag.U32)
+	let empty = diag.ErrorList.create(0)
+	var said = ""
+	var both = ""
+	try editorRefusal("step 3", kept: errs, fresh: errs) otherwise (found) 'both'
+		said = found.message()
+		both = findingIdentity(found.evidence())
+	end 'both'
+	Expect.contains(said, needle: "step 3")
+	let identity = findingIdentity(FindingEvidence.hiddenRefusal(diag.errUnknownType))
+	Expect.equal(both, expected: identity)
+	var one = ""
+	try editorRefusal("step 3", kept: empty, fresh: errs) otherwise (found) 'one'
+		one = findingIdentity(found.evidence())
+	end 'one'
+	Expect.equal(one, expected: identity)
+end 'a hidden refusal fails an intermediate check even when the stores agree'

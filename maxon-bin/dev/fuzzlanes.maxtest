@@ -1,0 +1,87 @@
+// The checks that hold the table of fuzz lanes and the lanes of `fuzz` to each other. fuzzlanes_gen.maxtest, made from the
+// table, gives the rows and declares the tests.
+
+// RowNight is whether the night runs a row's lane, and with which words.
+union RowNight
+	unscheduled
+	scheduled(words StringArray)
+
+	function words() returns StringArray throws driver.Miss
+		return match self 'night'
+			unscheduled throws driver.Miss.notFound
+			scheduled(words) gives words.clone()
+		end 'night'
+	end 'words'
+end 'RowNight'
+
+type FuzzLaneRow
+	var lane as FuzzLane
+	var counts as bool
+	var gate as StringArray
+	var nightly as RowNight
+
+	static function make(lane FuzzLane, counts bool, consumes gate StringArray, consumes nightly RowNight) returns FuzzLaneRow
+		return FuzzLaneRow{lane: lane, counts: counts, gate: gate, nightly: nightly}
+	end 'make'
+end 'FuzzLaneRow'
+
+typealias FuzzLaneRows = Array with FuzzLaneRow
+
+function expectOneRowOfEachLane(rows FuzzLaneRows)
+	for lane in FuzzLane.allCases 'lanes'
+		for image in driver.CorpusImage.allCases 'images'
+			if (image == driver.CorpusImage.native) == (lane == FuzzLane.scheduler) then continue 'images'
+			var found = 0 as Count
+			for row in rows 'rows'
+				if row.lane != lane then continue 'rows'
+				if lane == FuzzLane.scheduler and expectCommandLine(lane, words: row.gate) != image then continue 'rows'
+				found = table.successor(found)
+			end 'rows'
+			if found != 1 then panic("fuzz: the table has {found} rows of the lane {lane.name} for {image.name}")
+		end 'images'
+	end 'lanes'
+end 'expectOneRowOfEachLane'
+
+function expectFlags(rows FuzzLaneRows)
+	for row in rows 'rows'
+		if let flag = try row.lane.flag() 'flagged'
+			if row.lane == FuzzLane.standard then panic("fuzz: the standard lane has a flag")
+			if flag != "--{row.lane.name}" then panic("fuzz: the flag of the lane {row.lane.name} is not --{row.lane.name}")
+		end 'flagged' else 'unflagged'
+			if row.lane != FuzzLane.standard then panic("fuzz: the flag of the lane {row.lane.name} is not --{row.lane.name}")
+		end 'unflagged'
+	end 'rows'
+end 'expectFlags'
+
+function expectCounts(rows FuzzLaneRows)
+	for row in rows 'rows'
+		if row.counts != row.lane.printsCounts() then panic("fuzz: the table of fuzz lanes says counts {row.counts} of the lane {row.lane.name}")
+	end 'rows'
+end 'expectCounts'
+
+// expectCommandLine panics unless `fuzz` with the words is a command line that maxon takes as a run of the lane.
+function expectCommandLine(lane FuzzLane, words StringArray) returns driver.CorpusImage
+	let line = "{fuzzCommandName} {words.joined(separator: " ")}"
+	try fuzzRoster().refuseCommandLine(fuzzCommandName, options: words, words: StringArray.create(0)) otherwise panic("fuzz: `{line}` is refused")
+	// The driver takes --sanitize into the options before the command reads its own words.
+	var process = driver.TestProcess.start()
+	var given = process.options(driver.checkoutHome())
+	given.runtimeSwitches.sanitizes = words.contains(commandline.sanitizeFlag)
+	var args = [fuzzCommandName.clone()]
+	for word in words 'words'
+		if word != commandline.sanitizeFlag then args.push(word.clone())
+	end 'words'
+	let options = try readFuzzOptions(args, given: given) otherwise panic("fuzz: `{line}` is not read as a run")
+	process.ended()
+	if options.lane != lane then panic("fuzz: `{line}` is not a run of the lane {lane.name}")
+	return options.schedulerImage() if lane == FuzzLane.scheduler else driver.CorpusImage.native
+end 'expectCommandLine'
+
+function expectCommandLines(rows FuzzLaneRows)
+	for row in rows 'rows'
+		let image = expectCommandLine(row.lane, words: row.gate)
+		if let words = try row.nightly.words() 'night'
+			if image != expectCommandLine(row.lane, words: words) then panic("fuzz: the gate and night of {row.lane.name} select different images")
+		end 'night'
+	end 'rows'
+end 'expectCommandLines'

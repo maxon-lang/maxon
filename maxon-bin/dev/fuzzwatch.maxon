@@ -1,0 +1,284 @@
+// How a fuzz supervisor runs a worker: it reads the worker's record (fuzzkept.maxon) and ends the worker's process tree once
+// the record has named no seed for the limit of the worker's setup, or no further seed for the limit of one seed, so that a
+// hang costs that limit however long its chunk. The end is a deadline of the wait for the worker, which looks for its exit
+// first: a worker that had ended by itself died, however late that is seen. A RunEnd would have such a worker overrun
+// wherever nothing had seen its exit yet.
+
+// WorkerLimits are how long a worker has before its record names its first seed, and then for each seed.
+type WorkerLimits
+	var setupMs as Count
+	var seedMs as Count
+
+	static function of(setupMs Count, seedMs Count) returns WorkerLimits
+		return WorkerLimits{setupMs: setupMs, seedMs: seedMs}
+	end 'of'
+end 'WorkerLimits'
+
+// NamedSeed is the seed that a watch of a worker's record has seen it name last.
+union NamedSeed
+	unnamed
+	named(seed Count)
+
+	function isNamed() returns bool
+		return match self 'record'
+			unnamed gives false
+			named(_) gives true
+		end 'record'
+	end 'isNamed'
+
+	function number() returns Count throws driver.Miss
+		return match self 'record'
+			unnamed throws driver.Miss.notFound
+			named(seed) gives seed
+		end 'record'
+	end 'number'
+
+	function isAt(wanted Count) returns bool
+		let seed = try self.number() otherwise return false
+		return seed == wanted
+	end 'isAt'
+end 'NamedSeed'
+
+// WorkerRun is how a run of a worker ended.
+type WorkerRun
+	var output as String
+	// said is what the worker wrote on standard error where it exited.
+	var said as String
+	// death is what the seed the worker had in hand fails with, where the output holds no counts.
+	var death as String
+	// overran is whether the run was ended for passing a limit of its time, and seen is the seed the watch had seen last then.
+	var overran as bool
+	var seen as NamedSeed
+	// outlived is empty, or says that part of the process tree of a worker that was ended is still there.
+	var outlived as String
+
+	static function ofExit(consumes output String, said String) returns WorkerRun
+		return WorkerRun{output: output, said: said.clone(), death: "internal compiler error: {driver.trimSpace(said)}", overran: false, seen: NamedSeed.unnamed, outlived: ""}
+	end 'ofExit'
+
+	static function ofLostStatus(consumes output String) returns WorkerRun
+		return WorkerRun{output: output, said: "", death: "the worker ended and its exit status was lost", overran: false, seen: NamedSeed.unnamed, outlived: ""}
+	end 'ofLostStatus'
+
+	static function ofOverrun(consumes output String, consumes death String, consumes seen NamedSeed, consumes outlived String) returns WorkerRun
+		return WorkerRun{output: output, said: "", death: death, overran: true, seen: seen, outlived: outlived}
+	end 'ofOverrun'
+end 'WorkerRun'
+
+// WorkerRefusal is a worker that could not be run, which is no seed's fault.
+union WorkerRefusal implements Error
+	unrunnable(reason String)
+end 'WorkerRefusal'
+
+// looksPerLimit is how many times within the limit of a seed a supervisor reads a worker's record.
+let looksPerLimit = 10
+
+// endNowMs is the deadline of a wait that is to end a worker which runs still.
+let endNowMs = 1 as Count
+
+union WorkerArrival
+	printed(text String)
+	complained(text String)
+	looked
+
+	function isLook() returns bool
+		return match self 'arrival'
+			looked gives true
+			printed or
+			complained gives false
+		end 'arrival'
+	end 'isLook'
+end 'WorkerArrival'
+
+typealias WorkerArrivals = Array with Promise with WorkerArrival
+
+// namedSeed is the number of the seed that the record has in hand.
+function namedSeed(record String) returns Count throws driver.Miss
+	let hand = try recordedSeed(record)
+	return hand.seed
+end 'namedSeed'
+
+// RecordWatch is what a supervisor has seen of a worker's record since it started the worker.
+type RecordWatch
+	var record as String
+	var seen as NamedSeed
+	var since as InstantMs
+	var started as InstantMs
+
+	static function of(record String) returns RecordWatch
+		let now = Clock.nowMs()
+		var watch = RecordWatch{record: record.clone(), seen: NamedSeed.unnamed, since: now, started: now}
+		if let seed = try namedSeed(record) 'named'
+			watch.seen = NamedSeed.named(seed)
+		end 'named'
+		return watch
+	end 'of'
+
+	// overdue throws why a worker of count seeds is to be ended now, and returns where it has time still.
+	function overdue(mutates self, limits WorkerLimits, count Count, backstopMs Count) throws driver.RunFault
+		if self.stalled(limits) 'stalled'
+			if seen.isNamed() then throw driver.RunFault.failed("did not finish the seed in {limits.seedMs} ms")
+			throw driver.RunFault.failed("recorded no seed in {limits.setupMs} ms")
+		end 'stalled'
+		if Clock.elapsedMs(started) >= backstopMs as DurationMs then throw driver.RunFault.failed("did not end its {count} seeds in {backstopMs} ms")
+	end 'overdue'
+
+	// stalled reads the record, and says whether it has named no seed, or no further one, for as long as limits give.
+	function stalled(mutates self, limits WorkerLimits) returns bool
+		if let now = try namedSeed(record) 'named'
+			if not seen.isAt(now) 'moved'
+				seen = NamedSeed.named(now)
+				since = Clock.nowMs()
+				return false
+			end 'moved'
+		end 'named'
+		let limitMs = limits.seedMs if seen.isNamed() else limits.setupMs
+		return Clock.elapsedMs(since) >= limitMs as DurationMs
+	end 'stalled'
+end 'RecordWatch'
+
+// WaitedWorker is what the wait for a worker came to: its exit, an end that the wait's deadline made, with what outlived it
+// where something did, or a status that was lost. It is unwaited before the worker has been waited for.
+union WaitedWorker
+	unwaited
+	exited
+	ended(outlived String)
+	lost
+
+	function isUnwaited() returns bool
+		return match self 'worker'
+			unwaited gives true
+			exited gives false
+			ended(_) gives false
+			lost gives false
+		end 'worker'
+	end 'isUnwaited'
+end 'WaitedWorker'
+
+// waitedFor waits for a worker, ending it where it runs still once withinMs have passed. A tree is left unended by that
+// deadline, or by a start that failed after the child ran, which is a worker that was not run.
+function waitedFor(mutates worker StreamingSubprocess, withinMs Count) returns WaitedWorker throws WorkerRefusal
+	let bound = try withinMs as WaitDeadlineMs otherwise panic("fuzz: a wait of {withinMs} ms is no deadline")
+	_ = try worker.wait(WaitDeadline.within(bound)) otherwise (e) 'unexited'
+		match e 'refusal'
+			timeout then return WaitedWorker.ended("")
+			treeNotEnded(cause, _, _, left) then return try unendedWorker(cause, outlived: driver.survivorsNote(toolchild.leftReason(left)), refusal: e.displayReason())
+			statusLost then return WaitedWorker.lost
+			outputHeld then return WaitedWorker.exited
+			#if not bootstrap(true)
+				outputTooLong or
+			#endif
+			executableNotFound or
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge then throw WorkerRefusal.unrunnable(e.displayReason())
+		end 'refusal'
+	end 'unexited'
+	return WaitedWorker.exited
+end 'waitedFor'
+
+function unendedWorker(cause TreeEndCause, outlived String, refusal String) returns WaitedWorker throws WorkerRefusal
+	if not cause.deadlineFired() then throw WorkerRefusal.unrunnable(refusal.clone())
+	return WaitedWorker.ended(outlived.clone())
+end 'unendedWorker'
+
+// allWritten is what a stream of a worker holds up to its end, which is that of its pipe or of the worker's run.
+function allWritten(consumes reader ChildOutputReader) returns String
+	var owned = reader
+	let whole = try owned.readToEnd() otherwise 'held'
+		// A read of a pipe that is held past the run's end throws with what it took still unread.
+		return String.from(try owned.readBytes(owned.unreadBytes()) otherwise panic("fuzz: what was read of a worker's output is gone"))
+	end 'held'
+	return String.from(whole)
+end 'allWritten'
+
+function collectedOutput(consumes reader ChildOutputReader) returns WorkerArrival
+	return WorkerArrival.printed(allWritten(reader))
+end 'collectedOutput'
+
+function collectedErrors(consumes reader ChildOutputReader) returns WorkerArrival
+	return WorkerArrival.complained(allWritten(reader))
+end 'collectedErrors'
+
+function lookedAfter(waitMs Count) returns WorkerArrival
+	sleep(waitMs as Milliseconds)
+	return WorkerArrival.looked
+end 'lookedAfter'
+
+// WorkerStreams is what the two output streams of a worker have given.
+type WorkerStreams
+	var output as String
+	var said as String
+	var open as Count
+
+	static function unread() returns WorkerStreams
+		return WorkerStreams{output: "", said: "", open: 2}
+	end 'unread'
+
+	function takes(mutates self, consumes arrival WorkerArrival)
+		match consumes arrival 'arrival'
+			printed(text) then output = text
+			complained(text) then said = text
+			looked then panic("fuzz: a look is no stream of a worker")
+		end 'arrival'
+		open = try open - 1 otherwise panic("fuzz: a worker has two streams")
+	end 'takes'
+end 'WorkerStreams'
+
+// watchedRun runs a worker of count seeds, which records them in record, and ends it where its setup or one of its seeds
+// takes longer than limits give.
+function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits, environment Environment = Environment.inherit) returns WorkerRun throws WorkerRefusal
+	let lookMs = limits.seedMs / looksPerLimit
+	// The deadline of the run is a backstop above what the watch lets count seeds take. The watch sees a limit passed up to a
+	// look late, and the seed more than count is room for looks that are themselves late.
+	let backstopMs = try (limits.setupMs + lookMs + (count + 1) * (limits.seedMs + lookMs)) as Count otherwise panic("fuzz: a worker of {count} seeds has no deadline")
+	// A process that a dead worker left would hold its output open, and its death would be taken for a hang.
+	var worker = try StreamingSubprocess.spawnTraceable(executable, arguments: arguments.clone(), workingDirectory: WorkingDirectory.inherit, environment: environment.clone(), traced: false, standardInput: StreamingInput.none, endsTreeAtExit: true) otherwise (e) 'unstarted'
+		throw WorkerRefusal.unrunnable(e.displayReason())
+	end 'unstarted'
+	let standard = try worker.takeStdout() otherwise panic("fuzz: the output of a worker just started is taken")
+	let errors = try worker.takeStderr() otherwise panic("fuzz: the error output of a worker just started is taken")
+	var watch = RecordWatch.of(record)
+	var arrivals = WorkerArrivals.create(0)
+	arrivals.push(async collectedOutput(standard))
+	arrivals.push(async collectedErrors(errors))
+	arrivals.push(async lookedAfter(lookMs))
+	var streams = WorkerStreams.unread()
+	var waited = WaitedWorker.unwaited
+	var seen = NamedSeed.unnamed
+	// Why the worker was ended, should the wait for it say that it was.
+	var reason = ""
+	while streams.open > 0 'watching'
+		let at = arrivals.awaitAny() as Count
+		let arrived = try arrivals.remove(at) otherwise panic("fuzz: an arrival past the worker's")
+		let arrival = await arrived
+		if not arrival.isLook() 'stream'
+			streams.takes(arrival)
+			continue 'watching'
+		end 'stream'
+		arrivals.push(async lookedAfter(lookMs))
+		if not waited.isUnwaited() then continue 'watching'
+		try watch.overdue(limits, count: count, backstopMs: backstopMs) otherwise (overdue) 'overdue'
+			reason = overdue.message()
+			seen = watch.seen.clone()
+			waited = try waitedFor(worker, withinMs: endNowMs)
+			// A worker that had ended by itself may have left a process, outside its tree, that holds its output.
+			_ = worker.endAtDeadline()
+		end 'overdue'
+	end 'watching'
+	if waited.isUnwaited() 'closed'
+		reason = "closed its output and did not exit in {limits.seedMs} ms"
+		seen = watch.seen.clone()
+		waited = try waitedFor(worker, withinMs: limits.seedMs)
+	end 'closed'
+	worker.release()
+	match consumes waited 'waited'
+		unwaited then panic("fuzz: a worker that was not waited for has no end")
+		exited then return WorkerRun.ofExit(streams.output.clone(), said: streams.said)
+		ended(outlived) then return WorkerRun.ofOverrun(streams.output.clone(), death: "the worker {reason} and was ended{outlived}", seen: seen, outlived: outlived.clone())
+		lost then return WorkerRun.ofLostStatus(streams.output.clone())
+	end 'waited'
+end 'watchedRun'

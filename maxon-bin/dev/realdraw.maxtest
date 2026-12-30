@@ -1,0 +1,59 @@
+test 'each kind has its own consecutive sequence across cycles'
+	if let draw = try realDraw(0) 'unexpected'
+		panic("unexpected real draw {draw.ordinal} for 0")
+	end 'unexpected'
+	if let draw = try realDraw(24) 'unexpected'
+		panic("unexpected real draw {draw.ordinal} for 24")
+	end 'unexpected'
+	Expect.equal((try realDraw(25) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 1)
+	Expect.equal((try realDraw(63) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 39)
+	Expect.equal((try realDraw(163) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 78)
+	Expect.equal((try realDraw(64) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 1)
+	Expect.equal((try realDraw(164) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 25)
+	Expect.isTrue((try realDraw(88) otherwise panic("realdraw: the seed draws no real edit")).kind == dev.fuzz.RealEdit.word)
+	Expect.isTrue((try realDraw(89) otherwise panic("realdraw: the seed draws no real edit")).kind == dev.fuzz.RealEdit.block)
+	Expect.isTrue((try realDraw(90) otherwise panic("realdraw: the seed draws no real edit")).kind == dev.fuzz.RealEdit.line)
+	for seed in 188 upto 191 'editor'
+		Expect.equal((try realDraw(seed) otherwise panic("realdraw: the seed draws no real edit")).ordinal, expected: 2)
+	end 'editor'
+	for seed in 91 upto 101 'nonCatalogue'
+		if let draw = try realDraw(seed) 'unexpected'
+			panic("unexpected real draw {draw.ordinal} for {seed}")
+		end 'unexpected'
+	end 'nonCatalogue'
+	Expect.isTrue((try damagedDraw(91) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.maxproj)
+	Expect.isTrue((try damagedDraw(92) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.maxtasks)
+	Expect.isTrue((try damagedDraw(93) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.mxpv)
+	Expect.isTrue((try damagedDraw(94) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.mxcov)
+	Expect.isTrue((try damagedDraw(95) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.buildRecord)
+	Expect.isTrue((try damagedDraw(96) otherwise panic("realdraw: the seed draws no damaged file")).kind == DamagedKind.buildCache)
+	for seed in 191 upto 197 'damagedSecond'
+		Expect.equal((try damagedDraw(seed) otherwise panic("realdraw: the seed draws no damaged file")).ordinal, expected: 2)
+	end 'damagedSecond'
+	if let draw = try damagedDraw(97) 'unexpected'
+		panic("unexpected damaged draw {draw.ordinal} for 97")
+	end 'unexpected'
+	Expect.equal((try deepNestDraw(97) otherwise panic("realdraw: the seed draws no deep nest")).ordinal, expected: 1)
+	Expect.equal((try deepNestDraw(100) otherwise panic("realdraw: the seed draws no deep nest")).ordinal, expected: 4)
+	Expect.equal((try deepNestDraw(197) otherwise panic("realdraw: the seed draws no deep nest")).ordinal, expected: 5)
+	if let draw = try deepNestDraw(96) 'unexpected'
+		panic("unexpected deep nest draw {draw.ordinal}")
+	end 'unexpected'
+end 'each kind has its own consecutive sequence across cycles'
+
+test 'a declaration draw can remove the extension that meets a service policy bound'
+	let draw = try realDraw(182) otherwise panic("realdraw: the seed draws no real edit")
+	Expect.equal(draw.ordinal, expected: 43)
+	Expect.isTrue(draw.kind == dev.fuzz.RealEdit.declaration)
+	var program = dev.fuzz.GeneratedProgram.oneFile("let x = 0\n")
+	program.files.push(dev.fuzz.GeneratedFile.make("names/names.maxon", text: "export interface Namer\nend 'Namer'\n"))
+	program.files.push(dev.fuzz.GeneratedFile.make("shapes/shapes.maxon", text: "export type Meter\nend 'Meter'\n"))
+	program.files.push(dev.fuzz.GeneratedFile.make("svc/svc.maxon", text: "export typealias Amount = int(0 to 10)\n\nextension shapes.Meter implements names.Namer\nend 'Meter'\n\ntype Gate\nend 'Gate'\n\nexport service Api\nend 'Api'\n"))
+	let sources = [RealSource.make("service policy", program: program)] as RealSources
+	let trial = draw.trial(sources)
+	Expect.isTrue(trial.name.contains("service policy"))
+	Expect.isTrue(trial.text().contains("export service Api"))
+	Expect.isFalse(trial.text().contains("extension shapes.Meter"))
+	Expect.equal(trial.primary().files.count(), expected: 4)
+	Expect.equal((try realDraw(182) otherwise panic("realdraw: the seed draws no real edit")).trial(sources).written(), expected: trial.written())
+end 'a declaration draw can remove the extension that meets a service policy bound'

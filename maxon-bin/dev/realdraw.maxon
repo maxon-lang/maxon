@@ -1,0 +1,126 @@
+let projectTrialMark = "project "
+
+type ProjectReduction
+	var options as FuzzOptions
+	var trial as RealTrial
+
+	static function make(options FuzzOptions, consumes trial RealTrial) returns ProjectReduction
+		return ProjectReduction{options: options.clone(), trial: trial}
+	end 'make'
+end 'ProjectReduction'
+
+let mutantCycle = 100 as Count
+
+let syntheticShare = 24 as Count
+
+let mutationThrough = 63 as Count
+
+let declarationThrough = 87 as Count
+
+let editorThrough = 90 as Count
+
+let damagedThrough = 96 as Count
+
+let deepNestShare = 4 as Count
+
+type DeepNestDraw
+	var ordinal as Count
+
+	static function of(ordinal Count) returns DeepNestDraw
+		return DeepNestDraw{ordinal: ordinal}
+	end 'of'
+end 'DeepNestDraw'
+
+type RealDraw
+	var kind as dev.fuzz.RealEdit
+	var ordinal as Count
+
+	static function of(kind dev.fuzz.RealEdit, cycle Count, within Count, after Count, through Count) returns RealDraw
+		let ordinal = try cycle * (through - after) + (within - after) otherwise panic("fuzz: a draw outside its share")
+		return RealDraw{kind: kind, ordinal: ordinal}
+	end 'of'
+
+	function trial(sources RealSources) returns RealTrial
+		let index = try table.predecessor(ordinal) mod sources.count() otherwise panic("fuzz: empty catalogue")
+		let source = table.itemAt(sources, at: index)
+		let states = dev.fuzz.editSequence(ordinal, program: source.program, kind: kind)
+		let editor = kind != dev.fuzz.RealEdit.mutation and kind != dev.fuzz.RealEdit.declaration
+		return RealTrial.make("{source.name}, {kind.name} draw {ordinal}", editor: editor, states: states)
+	end 'trial'
+end 'RealDraw'
+
+function drawPosition(seed Count) returns Count throws driver.Miss
+	if seed == 0 then throw driver.Miss.notFound
+	return table.successor((seed - 1) mod mutantCycle)
+end 'drawPosition'
+
+function drawsReal(seed Count) returns bool
+	let within = try drawPosition(seed) otherwise return false
+	return inRealShare(within)
+end 'drawsReal'
+
+function inRealShare(within Count) returns bool
+	return within > syntheticShare and within <= editorThrough
+end 'inRealShare'
+
+function drawsDamaged(seed Count) returns bool
+	let within = try drawPosition(seed) otherwise return false
+	return inDamagedShare(within)
+end 'drawsDamaged'
+
+function inDamagedShare(within Count) returns bool
+	return within > editorThrough and within <= damagedThrough
+end 'inDamagedShare'
+
+// Each kind walks the catalogue independently so a common divisor of a share and the catalogue size skips no source.
+function realDraw(seed Count) returns RealDraw throws driver.Miss
+	let within = try drawPosition(seed)
+	if not inRealShare(within) then throw driver.Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
+	if within <= mutationThrough then return RealDraw.of(dev.fuzz.RealEdit.mutation, cycle: cycle, within: within, after: syntheticShare, through: mutationThrough)
+	if within <= declarationThrough then return RealDraw.of(dev.fuzz.RealEdit.declaration, cycle: cycle, within: within, after: mutationThrough, through: declarationThrough)
+	let kind = dev.fuzz.RealEdit.line if within == editorThrough else (dev.fuzz.RealEdit.word if within == declarationThrough + 1 else dev.fuzz.RealEdit.block)
+	return RealDraw.of(kind, cycle: cycle, within: 1, after: 0, through: 1)
+end 'realDraw'
+
+function damagedDraw(seed Count) returns DamagedDraw throws driver.Miss
+	let within = try drawPosition(seed)
+	if not inDamagedShare(within) then throw driver.Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
+	let kindIndex = try within - editorThrough - 1 otherwise panic("fuzz: damaged draw outside its share")
+	let kind = try damagedKinds.get(kindIndex) otherwise panic("fuzz: damaged kind index out of range")
+	return DamagedDraw.of(kind, ordinal: table.successor(cycle))
+end 'damagedDraw'
+
+function deepNestDraw(seed Count) returns DeepNestDraw throws driver.Miss
+	let within = try drawPosition(seed)
+	if within <= damagedThrough then throw driver.Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
+	let ordinal = try cycle * deepNestShare + (within - damagedThrough) otherwise panic("fuzz: deep nesting draw outside its share")
+	return DeepNestDraw.of(ordinal)
+end 'deepNestDraw'
+
+function mutantPrograms(options FuzzOptions, seed Count, library String, sources RealSources) returns SeedPrograms
+	if let damaged = try damagedDraw(seed) 'damaged'
+		return SeedPrograms.alone(dev.fuzz.GeneratedProgram.oneFile(damagedDumpText(damaged)))
+	end 'damaged'
+	if let deep = try deepNestDraw(seed) 'deep'
+		return SeedPrograms.alone(dev.fuzz.GeneratedProgram.oneFile(dev.fuzz.deepNestCase(deep.ordinal).program.clone()))
+	end 'deep'
+	let picked = try realDraw(seed) otherwise return SeedPrograms.alone(dev.fuzz.GeneratedProgram.oneFile(dev.fuzz.generateMutants(seed, library: library).whole.clone()))
+	let trial = picked.trial(realSources(options.base.home)) if sources.isEmpty() else picked.trial(sources)
+	var written = SeedPrograms.alone(table.itemAt(trial.states, at: 0).clone())
+	written.real = ProgramOrigin.drawn(trial)
+	return written
+end 'mutantPrograms'
+
+function realOutcome(options FuzzOptions, stage MutantStage, build driver.SharedRuntime, trial RealTrial) returns StageOutcome
+	let tier = try stage.compileTier() otherwise 'editor'
+		var edited = StageVerdict.passed
+		try sequenceDifference(options, states: trial.states, source: trial.name) otherwise (found) 'faulted'
+			edited = StageVerdict.faulted(found)
+		end 'faulted'
+		return StageOutcome.make(false, verdict: edited)
+	end 'editor'
+	return compiledOutcome(build, program: trial.primary(), tier: tier, strays: false)
+end 'realOutcome'

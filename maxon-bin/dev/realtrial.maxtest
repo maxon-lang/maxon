@@ -1,0 +1,43 @@
+function trialSnapshot(consumes main String, consumes sibling String) returns dev.fuzz.GeneratedProgram
+	return dev.fuzz.GeneratedProgram.make([dev.fuzz.GeneratedFile.make("main.maxon", text: main), dev.fuzz.GeneratedFile.make("svc/あ file.maxon", text: sibling)])
+end 'trialSnapshot'
+
+function editorTrial(first String) returns RealTrial
+	let original = trialSnapshot("client", sibling: "original")
+	return RealTrial.make("tests/modules/あ word", editor: true, states: [original.clone(), trialSnapshot("client", sibling: first.clone()), trialSnapshot("second", sibling: "both"), trialSnapshot("second", sibling: "original"), original])
+end 'editorTrial'
+
+test 'an editor record keeps every project through reduction'
+	let damage = "é🙂\t\"\\\r\n\0\n// file: another.maxon\n"
+	let trial = editorTrial(damage)
+	let record = trial.written()
+	Expect.isTrue(not record.contains("\n") and not record.contains("\r"))
+	let saved = RealTrial.read(record)
+	Expect.equal(saved.written(), expected: record)
+	Expect.equal(saved.text(), expected: damage)
+	let report = saved.listing()
+	for part in [trial.name.clone(), "svc/あ file.maxon", "main.maxon", "original", damage.clone(), "both", "second", "// step 5"] 'parts'
+		Expect.isTrue(report.contains(part), message: "trial listing lacks {part}")
+	end 'parts'
+	for candidate in ["", "reduced", "original"] 'candidates'
+		let reduced = RealTrial.read(saved.replacing(candidate).written())
+		Expect.equal(reduced.text(), expected: candidate)
+		if candidate != "original" then Expect.equal(reduced.written(), expected: editorTrial(candidate).written())
+		Expect.equal(reduced.replacing(damage).written(), expected: record)
+	end 'candidates'
+	Expect.equal(saved.written(), expected: record)
+end 'an editor record keeps every project through reduction'
+
+test 'a mutation record names its single file'
+	let trial = RealTrial.make("case line", editor: false, states: [dev.fuzz.GeneratedProgram.oneFile("start"), dev.fuzz.GeneratedProgram.oneFile("end")])
+	let saved = RealTrial.read(trial.written())
+	Expect.isTrue(not saved.editor and saved.states.count() == 2)
+	Expect.equal(saved.primary().onlyText(), expected: "end")
+	Expect.isTrue(saved.listing().contains(mainFileName))
+end 'a mutation record names its single file'
+
+test 'trial paths stay below the project on every host'
+	for path in ["", "/main.maxon", "C:/main.maxon", "C:main.maxon", "\\\\host\\main.maxon", "../x", "x/../y", "x/.. /y", "x\\..\\y", "x/./y", "x//y", "x\0y", "x/"] 'paths'
+		Expect.isTrue(not trialPath(path), message: "accepted {path}")
+	end 'paths'
+end 'trial paths stay below the project on every host'

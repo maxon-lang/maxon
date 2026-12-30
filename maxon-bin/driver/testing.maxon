@@ -4,11 +4,11 @@
 
 // checkoutHome is the home of the checkout these tests run in, found as the build finds its own (project.homeFrom), from the
 // working directory that their paths are named from.
-function checkoutHome() returns ast.Home
+export function checkoutHome() returns ast.Home
 	return project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
 end 'checkoutHome'
 
-union TestCache
+export union TestCache
 	run
 	cold
 	dedicated(dir String)
@@ -16,19 +16,19 @@ end 'TestCache'
 
 // TestProcess is the scratch.Registry, the writer of the build cache and the watch of the signals that a test's compiles run in, as a
 // process's run in those its entry point creates; the test ends it.
-type TestProcess
+export type TestProcess
 	var registry as scratch.Registry.owner
 	var store as SegmentStore.owner
 	var signals as toolchild.CommandSignals.owner
 
-	static function start() returns TestProcess
+	export static function start() returns TestProcess
 		let registry = spawn scratch.Registry.create()
 		let signals = spawn toolchild.CommandSignals.create(registry.handle)
 		return TestProcess{registry: registry, store: spawn SegmentStore.create(), signals: signals}
 	end 'start'
 
 	// options are those of a compile at home in this process.
-	function options(consumes home ast.Home, cache TestCache = TestCache.run) returns Options
+	export function options(consumes home ast.Home, cache TestCache = TestCache.run) returns Options
 		var options = Options.new(home, scratches: registry.handle)
 		options.store = HeldStore.retained(self.writer())
 		options.signals = CommandSignals.connected(signals.handle.clone())
@@ -54,7 +54,7 @@ type TestProcess
 
 	// ended ends the store and the registry in the order of the process's exit (scratch.Registry.settleThenExit), which a test
 	// cannot take: every record put is written before the holds go.
-	function ended(destructs self)
+	export function ended(destructs self)
 		signals.stop()
 		store.stop()
 		try registry.handle.release(commandline.programName) otherwise panic("test: the registry ended before the test")
@@ -64,12 +64,12 @@ end 'TestProcess'
 
 // TestDirectory is a directory that a test made empty for itself (emptyTemporaryDirectory), held in a process of its own until
 // ended removes it. The test works at path: the directory, or the directory of tests in it.
-type TestDirectory
-	var process as TestProcess
+export type TestDirectory
+	export var process as TestProcess
 	let root as FilePath
-	var path as String
+	export var path as String
 
-	static function make(use String, of String) returns TestDirectory
+	export static function make(use String, of String) returns TestDirectory
 		let process = TestProcess.start()
 		let root = try emptyTemporaryDirectory(process.scratches(), use: use, of: of) otherwise panic("test: the directory of {use} {of} could not be made")
 		let path = root.path.clone()
@@ -83,24 +83,24 @@ type TestDirectory
 	end 'ofTests'
 
 	// madeBelow is the directory called name at path, which it makes.
-	function madeBelow(name String) returns String
+	export function madeBelow(name String) returns String
 		let below = FilePath.joinedSpelling(path, name: name)
 		makeTestDirectory(below)
 		return below
 	end 'madeBelow'
 
-	function ended(destructs self)
+	export function ended(destructs self)
 		removeMadeTree(process.scratches(), directory: root)
 		process.ended()
 	end 'ended'
 end 'TestDirectory'
 
-function makeTestDirectory(path String)
+export function makeTestDirectory(path String)
 	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
 	try Directory.createAll(at) otherwise panic("the directory {path} cannot be made")
 end 'makeTestDirectory'
 
-function writeTestFile(path String, text String)
+export function writeTestFile(path String, text String)
 	try ast.writeOutputText(path, content: text) otherwise (refusal) 'refused'
 		panic("test: {refusal.message()}")
 	end 'refused'
@@ -119,7 +119,7 @@ function endOfRun(run ExecutableRun) returns String
 end 'endOfRun'
 
 // outputOfRan is what a run of what gave that ended by itself, which it must have.
-function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
+export function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
 	return match run 'run'
 		ran(out) gives out.clone()
 		leftRunning or
@@ -131,7 +131,7 @@ function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
 end 'outputOfRan'
 
 // homeTests is the directory of the corpus that the compiler finds.
-function homeTests() returns String
+export function homeTests() returns String
 	return match consumes project.findHome().tests.clone() 'tests'
 		located(dir) gives dir
 		absent gives panic("the compiler finds no directory of tests")
@@ -139,12 +139,12 @@ function homeTests() returns String
 end 'homeTests'
 
 // runtimeTestFile is the path of the corpus's test of the runtime called name.
-function runtimeTestFile(name String) returns String
+export function runtimeTestFile(name String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: "runtime"), name: name)
 end 'runtimeTestFile'
 
 // loweredIn is the count of the modules the compiles of a build lowered, as the rows of its metrics file say.
-function loweredIn(metrics FilePath) returns Count
+export function loweredIn(metrics FilePath) returns Count
 	var count = 0 as Count
 	for lowered in loweredByCompile(metrics) 'compiles'
 		count = try count + lowered otherwise panic("more modules lowered than memory")
@@ -162,7 +162,7 @@ end 'fixtureFile'
 
 // fixtureProgramFiles are the files, held whole in memory, of the fixture's program whose one file is main.maxon, of the text
 // main.
-function fixtureProgramFiles(main String) returns project.SourceFiles
+export function fixtureProgramFiles(main String) returns project.SourceFiles
 	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
 	files.add(fixtureFile(FilePath.joinedSpelling(fixtureProgram, name: "main.maxon"), text: main))
 	return files
@@ -171,7 +171,7 @@ end 'fixtureProgramFiles'
 // compiledFixture is the project of the program of the files, held in memory, compiled with options and a library: with
 // addsFixtureLibrary the one the files hold, and else the checkout's, which the discovery adds where the options' home is the
 // checkout's (checkoutHome).
-function compiledFixture(files project.SourceFiles, options Options, addsFixtureLibrary bool, mutates errs diag.ErrorList) returns ast.Project
+export function compiledFixture(files project.SourceFiles, options Options, addsFixtureLibrary bool, mutates errs diag.ErrorList) returns ast.Project
 	var p = projectFor(options)
 	var walk = project.Walk.new()
 	if not project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, walk: walk, errs: errs) then panic("the fixture program has no root module")
@@ -187,11 +187,11 @@ end 'compiledFixture'
 // 2 + 2s where it is the share s of the growth: the bound refuses the first, and the second from about 2.5% of the growth. The
 // count of allocations is the program's, not the machine's, so the bound is held without a margin for noise. The bytes are not
 // held: their total moves by ~2% between runs of the same compile, which these differences magnify past any bound.
-let linearGrowthBound = 2.05 as FullRangeFloat
+export let linearGrowthBound = 2.05 as FullRangeFloat
 
 // growthRatio is how many times as far a figure of a compile went from second to third, its values at three sizes, as from
 // first to second. The differences cancel what the compile costs at every size.
-function growthRatio(first FullRangeFloat, second FullRangeFloat, third FullRangeFloat, figure String) returns FullRangeFloat
+export function growthRatio(first FullRangeFloat, second FullRangeFloat, third FullRangeFloat, figure String) returns FullRangeFloat
 	if second <= first then panic("the {figure} did not grow from the first size to the second ({first}, {second})")
 	return (third - second) / (second - first)
 end 'growthRatio'
@@ -228,7 +228,7 @@ function writeSource(file String, text String)
 end 'writeSource'
 
 // checkAllocations is how many allocations the check of the program source, written in work under name, made.
-function checkAllocations(work TestDirectory, name String, source String) returns Count
+export function checkAllocations(work TestDirectory, name String, source String) returns Count
 	let dir = FilePath.joinedSpelling(work.path, name: name)
 	try Directory.createAll(FilePath.init(dir)) otherwise panic("the directory {dir} cannot be made")
 	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: source)
@@ -247,13 +247,13 @@ function expectationOf(lines StringArray) returns Expectation
 	return expect
 end 'expectationOf'
 
-function expectationOfLine(line String) returns Expectation
+export function expectationOfLine(line String) returns Expectation
 	var lines = StringArray.create(0)
 	lines.push(line.clone())
 	return expectationOf(lines)
 end 'expectationOfLine'
 
-function twoLines(first String, second String) returns Expectation
+export function twoLines(first String, second String) returns Expectation
 	var lines = StringArray.create(0)
 	lines.push(first.clone())
 	lines.push(second.clone())
@@ -261,7 +261,7 @@ function twoLines(first String, second String) returns Expectation
 end 'twoLines'
 
 // requireRefusal fails unless the directives were refused once, by a message with every fragment.
-function requireRefusal(expect Expectation, fragments StringArray, what String)
+export function requireRefusal(expect Expectation, fragments StringArray, what String)
 	if expect.refusals.count() != 1 then panic("nativeonly: {what}: {expect.refusals.count()} refusals, not 1")
 	let refusal = expect.refusals.get(0)
 	for fragment in fragments 'fragments'
@@ -269,16 +269,16 @@ function requireRefusal(expect Expectation, fragments StringArray, what String)
 	end 'fragments'
 end 'requireRefusal'
 
-function fragmentsOf(first String, second String) returns StringArray
+export function fragmentsOf(first String, second String) returns StringArray
 	var fragments = StringArray.create(0)
 	fragments.push(first.clone())
 	fragments.push(second.clone())
 	return fragments
 end 'fragmentsOf'
 
-let firstPinnedSeed = "0123456789abcdef"
+export let firstPinnedSeed = "0123456789abcdef"
 
-function foundTier(found ast.HomePath) returns String
+export function foundTier(found ast.HomePath) returns String
 	return match found 'found'
 		located(dir) gives dir.clone()
 		absent panic("the checkout has no directory of the requested tier")
@@ -286,18 +286,18 @@ function foundTier(found ast.HomePath) returns String
 end 'foundTier'
 
 // readWhole is what the stream of a child holds up to its end.
-function readWhole(consumes stream ChildOutputReader) returns String
+export function readWhole(consumes stream ChildOutputReader) returns String
 	var from = stream
-	return String.from(try from.readToEnd() otherwise panic("fuzz scheduler: a stream of the lane cannot be read"))
+	return String.from(try from.readToEnd() otherwise panic("driver: a stream of a child cannot be read"))
 end 'readWhole'
 
 // interpreterPins are the pins of a test's own run of the interpreter, the same in every run.
-function interpreterPins() returns HashPins
+export function interpreterPins() returns HashPins
 	return HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierSoftwareName)
 end 'interpreterPins'
 
 // optionsFor are the options the driver compiles the programs of command with.
-function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.unsaid, roster commandline.Roster = commandline.Roster.compiler()) returns Options
+export function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.unsaid, roster commandline.Roster = commandline.Roster.compiler()) returns Options
 	var process = TestProcess.start()
 	var options = process.options(ast.Home.none())
 	options.buildsFor(command, asked: asked, roster: roster)
@@ -305,7 +305,7 @@ function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.unsaid, ro
 	return options
 end 'optionsFor'
 
-let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
+export let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
 
 // loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
 // program that does not compile is a panic of the test that what names.
@@ -320,7 +320,7 @@ function loweredForInterpreter(made TestDirectory, file String, source String, w
 end 'loweredForInterpreter'
 
 // loweredInItsOwn is loweredForInterpreter of source in a directory made for it alone, which is gone again.
-function loweredInItsOwn(use String, of String, source String) returns CompiledProgram
+export function loweredInItsOwn(use String, of String, source String) returns CompiledProgram
 	var made = TestDirectory.make(use, of: of)
 	let file = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
 	let compiled = loweredForInterpreter(made, file: file, source: source, what: use)
