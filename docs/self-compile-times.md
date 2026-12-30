@@ -2307,6 +2307,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 13:12:36 | 24aa07db | Every reader of a layout asks ast.storageLayout (#1217) | 592784 | 9915 | 9847 | 10039 | 28625024 | 2183.9 | 2301.0 | eric-pc x64-windows | Lint +1.3% since 626d430e | 5561 | 124930 | 1.6 | 1.2 | 0.3 | 31973 | — | 280248314770 (index 94.578918, 7525614d) |
 | 2026-12-30 13:16:08 | ed5c1afe | runtime, stdlib and tools return what they made through `sets` | 592784 | 10240 | 9840 | 10114 | 28633024 | 2150.1 | 2264.8 | eric-pc x64-windows | Lint +0.6% since 626d430e | 5472 | 124757 | 11.2 | 1.4 | 1.2 | 31730 | — | 280328317289 (index 94.576328, 7525614d) |
 | 2026-12-30 13:35:25 | 8404965a | ast, table and syntax declare no `sets` parameter (#1179, part D piece 1) | 592543 | 9652 | 9959 | 9764 | 28635712 | 2177.6 | 2292.4 | eric-pc x64-windows | Lint +1.7% since 626d430e | 5450 | 124757 | 1.0 | 0.1 | 0.2 | 32081 | — | 280696473098 (index 94.582594, 7525614d) |
+| 2026-12-30 13:43:24 | 967781fb | fuzz's standard lane gains loops that count where a float comparison fails | 592987 | 9981 | 9915 | 9977 | 28661568 | 2149.1 | 2289.5 | eric-pc x64-windows |  | 5444 | 124757 | 1.4 | 0.1 | 1.8 | 31406 | — | 280062642308 (index 94.644214, 7525614d) |
 
 ## Accepted rises
 
@@ -3782,6 +3783,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 13:12:36 | 24aa07db | eric-pc x64-windows | 6 | 46599444 | 11329.8 | 15437 | 1204.2 | 1.998 | 2.32 | 1.82 | — | 27519768 | 2.000 |
 | 2026-12-30 13:16:08 | ed5c1afe | eric-pc x64-windows | 6 | 46761885 | 11362.4 | 15515 | 1205.1 | 1.998 | 2.19 | 1.81 | — | 27519768 | 2.000 |
 | 2026-12-30 13:35:25 | 8404965a | eric-pc x64-windows | 6 | 46923960 | 11364.5 | 15609 | 1200.0 | 1.998 | 2.25 | 1.82 | — | 27647266 | 2.000 |
+| 2026-12-30 13:43:24 | 967781fb | eric-pc x64-windows | 6 | 46923960 | 11364.5 | 15828 | 1203.5 | 1.998 | 2.41 | 1.86 | — | 27647266 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
