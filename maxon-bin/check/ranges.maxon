@@ -826,12 +826,6 @@ function ruledOut(r Ranges, st Count, from Count) returns bool
 	return r.states.isPast(st, b: from)
 end 'ruledOut'
 
-// testedState is st, in which a test was applied to the state forgotten, which knows nothing of the places tested (States.pastTest), or
-// forgotten where the test rules out every value of their types too.
-function testedState(r Ranges, st Count, forgotten Count) returns Count
-	return forgotten if ruledOut(r, st: st, from: forgotten) else st
-end 'testedState'
-
 // pastHere is how many points that no path passes lie before the current state (RangeState.past).
 function pastHere(r Ranges) returns Count
 	return r.states.listAt(r.st).past
@@ -1607,21 +1601,30 @@ end 'rangeLoopBody'
 // values v and lies below bound and at or above start, where the loop leaves each of those places so. typed is what the types of the
 // bounds say of the values, which a body that never runs knows, with the places of the bounds forgotten.
 function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, local ast.LocalID, v Span, typed Span, bound FollowedOffset, start FollowedOffset) returns Count
-	var body = r.states.copyOf(top)
 	let counter = Place.local(slotOf(r, local: local))
+	let runs = rangeCount(r, p: p, ms: ms, s: s, from: top, counter: counter, v: v, bound: bound, start: start)
+	if runs != top then return runs
+	var places = [counter.clone()] as PlaceList
+	for side in [bound.clone(), start.clone()] 'sides'
+		let o = try side.offset() otherwise continue 'sides'
+		places.push(o.at.clone())
+	end 'sides'
+	let held = typed.clamp(heldSpan(ms.types, reads: p.types, t: r.typing.localType(local)))
+	var forgotten = top
+	for compares in [true, false] 'ways'
+		forgotten = r.states.pastTest(top, places: places, compares: compares)
+		let body = rangeCount(r, p: p, ms: ms, s: s, from: forgotten, counter: counter, v: held, bound: bound, start: start)
+		if body != forgotten then return body
+	end 'ways'
+	return forgotten
+end 'rangeCountedBody'
+
+// rangeCount is the state in the body of the for loop s, from the state from, whose variable at counter takes the values v and lies
+// below bound and at or above start, where the loop leaves each of those places so, or from where that leaves the variable no value.
+function rangeCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, from Count, counter Place, v Span, bound FollowedOffset, start FollowedOffset) returns Count
+	let body = r.states.copyOf(from)
 	r.states.narrow(body, p: counter, v: v)
-	if ruledOut(r, st: body, from: top) 'never'
-		var places = [counter.clone()] as PlaceList
-		for side in [bound.clone(), start.clone()] 'sides'
-			let o = try side.offset() otherwise continue 'sides'
-			places.push(o.at.clone())
-		end 'sides'
-		let forgotten = r.states.pastTest(top, places: places)
-		let held = typed.clamp(heldSpan(ms.types, reads: p.types, t: r.typing.localType(local)))
-		if held.isEmpty() then return forgotten
-		r.states.refine(forgotten, p: counter, v: held)
-		body = forgotten
-	end 'never'
+	if ruledOut(r, st: body, from: from) then return from
 	match bound 'bound'
 		followed(o) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: o, counter: counter)
 		unfollowed then break
@@ -1630,8 +1633,10 @@ function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s
 		followed(o) then rangeRelateStart(r, p: p, ms: ms, s: s, body: body, start: o, counter: counter)
 		unfollowed then break
 	end 'start'
-	return body
-end 'rangeCountedBody'
+	// What a dead state knows of the bounds may leave the variable no value.
+	if isDead(r, s: from) then r.states.narrow(body, p: counter, v: v)
+	return from if ruledOut(r, st: body, from: from) else body
+end 'rangeCount'
 
 // rangeRelateBound records that the counter of the for loop s is below its bound, a place moved by a constant: 'bound >
 // counter', or 'bound >= counter' for a loop that reaches its bound, where the body only raises the place or leaves it. The
@@ -1639,7 +1644,7 @@ end 'rangeCountedBody'
 function rangeRelateBound(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, body Count, bound Offset, counter Place)
 	if not risesOnly(rangeLoopMoves(r, p: p, ms: ms, s: s, q: bound.at)) then return
 	if let gap = try boundGap(bound.by, exact: bound.exact, inclusive: ast.forStmtInclusive(ms.tree(), id: s)) 'gap'
-		r.states.listAt(body).relate(bound.at, lo: counter, gap: gap)
+		r.states.relate(body, hi: bound.at, lo: counter, gap: gap)
 	end 'gap'
 end 'rangeRelateBound'
 
@@ -1648,7 +1653,7 @@ end 'rangeRelateBound'
 function rangeRelateStart(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, body Count, start Offset, counter Place)
 	if not fallsOnly(rangeLoopMoves(r, p: p, ms: ms, s: s, q: start.at)) then return
 	if let gap = try startGap(start.by, exact: start.exact) 'gap'
-		r.states.listAt(body).relate(counter, lo: start.at, gap: gap)
+		r.states.relate(body, hi: counter, lo: start.at, gap: gap)
 	end 'gap'
 end 'rangeRelateStart'
 
@@ -2114,10 +2119,14 @@ function rangeArmState(mutates r Ranges, p ast.Project, ms ast.ModuleState, star
 	let narrowedTo = rangeSpanAt(r, p: p, ms: ms, s: start, place: subject, t: t).clamp(values)
 	r.states.narrow(out, p: subject, v: narrowedTo)
 	if ruledOut(r, st: out, from: start) 'never'
-		let forgotten = r.states.pastTest(start, places: [subject.clone()])
-		let named = r.states.copyOf(forgotten)
-		r.states.narrow(named, p: subject, v: rangeSpanAt(r, p: p, ms: ms, s: forgotten, place: subject, t: t).clamp(values))
-		return testedState(r, st: named, forgotten: forgotten)
+		var forgotten = start
+		for compares in [true, false] 'ways'
+			forgotten = r.states.pastTest(start, places: [subject.clone()], compares: compares)
+			let named = r.states.copyOf(forgotten)
+			r.states.narrow(named, p: subject, v: rangeSpanAt(r, p: p, ms: ms, s: forgotten, place: subject, t: t).clamp(values))
+			if not ruledOut(r, st: named, from: forgotten) then return named
+		end 'ways'
+		return forgotten
 	end 'never'
 	return out
 end 'rangeArmState'

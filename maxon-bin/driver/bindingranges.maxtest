@@ -286,17 +286,27 @@ test 'a branch that no path takes is guarded by its own condition'
 	cases.judge()
 end 'a branch that no path takes is guarded by its own condition'
 
-test 'a test that no value meets takes what was known of the places it tests, and nothing else'
+test 'a test that no value meets takes what was known of the values it tests, and nothing else'
 	var cases = BoundCases.none()
 	// The setup of each case knows at < xs.count() and s <= 9.
 	cases.add("a guard of other places", body: "if s > 100 then return xs.get(at)\nreturn 0", refusal: false)
-	cases.add("the guard of the place tested", body: "if s >= xs.count() then return 0\nif s > 100 then return xs.get(s)\nreturn 0", refusal: true)
+	cases.add("the guard of the place tested", body: "if s >= xs.count() then return 0\nif s > 100 then return xs.get(s)\nreturn 0", refusal: false)
+	cases.add("a guard that the test contradicts", body: "let small = 1 as Count\nif s >= small then return 0\nif small > xs.count() then return 0\nif s > 2 then return xs.get(s)\nreturn 0", refusal: true)
+	cases.add("the number in a guard that the test contradicts", body: "let small = 1 as Count\nif s >= small then return 0\nif s > 2 then return nine(small)\nreturn 0", refusal: false)
+	cases.add("the guard of a number beside the one that the test contradicts", body: "let small = 1 as Count\nif s >= small or small > xs.count() then return 0\nif s > 2 then return xs.get(small - 1)\nreturn 0", refusal: false)
+	cases.add("a guard of a number a constant above the one tested", body: "let level = 0 as Count\nlet above = level + 1\nif above >= xs.count() then return 0\nif level > 2 then return xs.get(above)\nreturn 0", refusal: false)
+	cases.add("a number a constant above the one tested", body: "let level = 0 as Count\nlet above = level + 1\nif level > 2 then return nine(above)\nreturn 0", refusal: false)
+	cases.add("the one tested, a constant below a number", body: "let level = 0 as Count\nlet above = level + 1\nif above >= xs.count() then return 0\nif level > 2 then return xs.get(level)\nreturn 0", refusal: true)
+	cases.add("two numbers a constant apart, tested against each other", body: "let level = 0 as Count\nlet above = level + 1\nif above < level then return xs.get(above)\nreturn 0", refusal: true)
+	cases.add("what the bound of a loop that never runs lies below", body: "let level = 0 as Count\nif level > xs.count() then return 0\nfor k in 0 upto level 'each'\n\tprint(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", refusal: false)
+	cases.add("what the bound of a loop that never runs cannot lie below", body: "let level = 0 as Count\nlet none = 0 as Count\nif level > none or none > xs.count() then return 0\nfor k in 0 upto level 'each'\n\tprint(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", refusal: true)
 	cases.add("the span of the place tested", body: "if s > 100 then return nine(s)\nreturn 0", refusal: true)
 	cases.add("what lies on both sides of the place tested", body: "if n >= s or s >= xs.count() then return 0\nif s > 100 then return xs.get(n)\nreturn 0", refusal: false)
 	cases.add("the span of a place that the one tested was", body: "let copied = s\nif copied > 100 then return nine(s)\nreturn 0", refusal: false)
-	cases.add("the guard of the second place tested", body: "let low = 5 as Count\nif at < 7 then return 0\nif at < low then return xs.get(at)\nreturn 0", refusal: true)
+	cases.add("the guard of a place tested against another", body: "let low = 5 as Count\nif at < 7 then return 0\nif at < low then return xs.get(at)\nreturn 0", refusal: false)
+	cases.add("the span of a place tested against another", body: "let low = 5 as Count\nif s < 7 then return 0\nif s < low then return nine(s)\nreturn 0", refusal: true)
 	cases.add("a guard beside a test of two places", body: "let low = 5 as Count\nif s < 7 then return 0\nif s < low then return xs.get(at)\nreturn 0", refusal: false)
-	cases.add("the count tested", body: "if xs.isEmpty() then return xs.get(at)\nreturn 0", refusal: true)
+	cases.add("a guard by the count tested", body: "if xs.isEmpty() then return xs.get(at)\nreturn 0", refusal: true)
 	cases.add("a count beside the one tested", body: "if xs.isEmpty() then return g.rows.get(root)\nreturn 0", refusal: false)
 	cases.add("the subject of an arm", body: "match s 'arms'\n\t200 then return nine(s)\n\tdefault then return 0\nend 'arms'", refusal: true)
 	cases.add("a guard beside the subject of an arm", body: "match s 'arms'\n\t200 then return xs.get(at)\n\tdefault then return 0\nend 'arms'", refusal: false)
@@ -304,12 +314,12 @@ test 'a test that no value meets takes what was known of the places it tests, an
 	cases.add("a guard beside a branch in the branch", body: "if s > 100 'never'\n\tif s < 50 then return xs.get(at)\nend 'never'\nreturn 0", refusal: false)
 	cases.add("a pop of what is empty", body: "xs.clear()\nif xs.count() > 0 then return 0\n_ = try xs.pop() otherwise 0\nreturn xs.get(at)", refusal: true)
 	cases.judge()
-end 'a test that no value meets takes what was known of the places it tests, and nothing else'
+end 'a test that no value meets takes what was known of the values it tests, and nothing else'
 
 test 'a branch gets one verdict whatever the number tested is known to be'
 	var cases = BoundCases.none()
 	let refused = ["let level = # as Count\nif level > 2 then return xs.get(n)\nreturn 0", "let level = # as Count\nif level > 2 then return n - 1\nreturn 0", "let level = # as Count\nif level > 2 then return nine(n)\nreturn 0", "let level = # as Count\nif level > 2 then return xs.get(level)\nreturn 0", "let level = # as Count\nfor k in 0 to xs.count() 'each'\n\tif level > 2 then print(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\ng = Graph.new()\nif level > 2 then return g.rows.get(root)\nreturn 0", "let level = # as Count\nfor k in 0 upto level 'each'\n\tprint(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\nvar j = 0 as Count\nfor _ in 0 upto level 'each'\n\tprint(\"\{xs.get(j)\}\")\n\tj = n\nend 'each'\nreturn 0"]
-	let accepted = ["let level = # as Count\nif level > 2 then return xs.get(at)\nreturn 0", "let level = # as Count\nlet parts = 4 as Count\nif level > 2 then return n / parts\nreturn 0", "let level = # as Count\nif s > 9 then return 0\nif level > 2 then return nine(s)\nreturn 0", "let level = # as Count\nif level < xs.count() and level > 2 then return xs.get(level)\nreturn 0", "let level = # as Count\nfor k in 0 upto xs.count() 'each'\n\tif level > 2 then print(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\nif level > 2 then return g.rows.get(root)\nreturn 0", "let level = # as Count\nlet sides = g.rows.side(0 as Num)\nif level > 2 then return sides.get(root)\nreturn 0", "let level = # as Count\nfor k in g.rows.keys() 'each'\n\tif level > 2 then print(\"\{g.rows.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\nfor k in 0 upto level 'each'\n\tprint(\"\{xs.get(0)\}\{k + 1\}\")\nend 'each'\nreturn 0", "let level = # as Count\nvar j = 0 as Count\nfor _ in 0 upto level 'each'\n\tprint(\"\{xs.get(j)\}\")\nend 'each'\nj = 1\nreturn j"]
+	let accepted = ["let level = # as Count\nif level > 2 then return xs.get(at)\nreturn 0", "let level = # as Count\nlet parts = 4 as Count\nif level > 2 then return n / parts\nreturn 0", "let level = # as Count\nif s > 9 then return 0\nif level > 2 then return nine(s)\nreturn 0", "let level = # as Count\nif level < xs.count() and level > 2 then return xs.get(level)\nreturn 0", "let level = # as Count\nif level < xs.count() 'inside'\n\tif level > 2 then return xs.get(level)\nend 'inside'\nreturn 0", "let level = # as Count\nif level >= xs.count() then return 0\nif level > 2 then return xs.get(level)\nreturn 0", "let level = # as Count\nfor k in 0 upto xs.count() 'each'\n\tif level > 2 then print(\"\{xs.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\nif level > 2 then return g.rows.get(root)\nreturn 0", "let level = # as Count\nlet sides = g.rows.side(0 as Num)\nif level > 2 then return sides.get(root)\nreturn 0", "let level = # as Count\nfor k in g.rows.keys() 'each'\n\tif level > 2 then print(\"\{g.rows.get(k)\}\")\nend 'each'\nreturn 0", "let level = # as Count\nfor k in 0 upto level 'each'\n\tprint(\"\{xs.get(0)\}\{k + 1\}\")\nend 'each'\nreturn 0", "let level = # as Count\nvar j = 0 as Count\nfor _ in 0 upto level 'each'\n\tprint(\"\{xs.get(j)\}\")\nend 'each'\nj = 1\nreturn j"]
 	for level in ["0", "2", "3", "6"] 'levels'
 		for (i, body) in refused.enumerated() 'refused'
 			cases.add("refused {i}, at {level}", body: body.replace("#", with: level), refusal: true)

@@ -279,7 +279,7 @@ end 'isCountOfAny'
 // slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, and how places compare. past is how
 // many points that no path passes lie before it: 0 where a path reaches it. A state past one knows what was known there and learns
 // from the code that follows as any does, so that code no path reaches is judged as other code is; past a test that no value meets it
-// knows of the places tested what the test says and no more (States.pastTest), so what it knows never contradicts itself. A join takes
+// knows of the values of the places tested what the test says and no more (States.pastTest). A join takes
 // no notice of it beside a state that lies past fewer. A state that something keeps to come back to is kept, and is copied before it changes; the
 // current state is changed in place otherwise, so a run of statements copies nothing.
 type RangeState
@@ -342,6 +342,12 @@ type RangeState
 		end 'found'
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
 	end 'refineField'
+
+	// forgetField takes out what is known of an integer place that is not a local, beyond its type.
+	function forgetField(mutates self, p Place)
+		let at = try self.fieldIndex(p) otherwise return
+		_ = try fields.remove(at) otherwise panic("ranges: no field at its own index")
+	end 'forgetField'
 
 	// relate records that hi - lo >= gap.
 	function relate(mutates self, hi Place, lo Place, gap ast.I128)
@@ -854,20 +860,25 @@ type States
 		return out
 	end 'pastEnd'
 
-	// pastTest is the state of code past s and a test of the places that no value meets: it knows what s does, but of the places tested
-	// what their types say. What the test says of them is the caller's to add.
-	function pastTest(mutates self, s Count, places PlaceList) returns Count
+	// pastTest is the state of code past s and a test of the places that no value meets: it knows what s does, but of the values of the
+	// places tested what their types say. What the test says of them is the caller's to add, and rules every value out where it
+	// contradicts how the places compare with others: the caller then asks for the state with compares false, which knows nothing of that.
+	function pastTest(mutates self, s Count, places PlaceList, compares bool) returns Count
 		let out = self.pastEnd(s)
 		for place in places 'places'
-			self.forget(out, p: place)
+			self.forget(out, p: place, compares: compares)
 		end 'places'
 		return out
 	end 'pastTest'
 
-	// forget takes out what the state s knows of the place p beyond its type, and how any other compares with it.
-	function forget(mutates self, s Count, p Place)
-		(try list.get(s) otherwise panic("ranges: a state past the arena's")).drop(Gone.overlapping(p.clone()))
-		if not p.isLocal() then return
+	// forget takes out what the state s knows of the value of the place p beyond its type, and, but where compares, how it compares with
+	// other places.
+	function forget(mutates self, s Count, p Place, compares bool)
+		if not compares and self.listAt(s).compared.isKnown(p) then (try list.get(s) otherwise panic("ranges: a state past the arena's")).compared.forget([p.clone()])
+		if not p.isLocal() 'field'
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).forgetField(p)
+			return
+		end 'field'
 		let typed = trie.spanAt(self.listAt(s).typed, n: self.listAt(s).slots, slot: p.root).clone()
 		self.setSpan(s, slot: p.root, v: typed)
 	end 'forget'
@@ -923,15 +934,32 @@ type States
 		(try list.get(s) otherwise panic("ranges: a state past the arena's")).refineField(p, v: v)
 	end 'refine'
 
-	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten.
+	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten. Where no path
+	// reaches s, so does one that no value holds of by how p compares: what a branch knows must not contradict its own test, while a live
+	// state that does is only not found to be dead.
 	function narrow(mutates self, s Count, p Place, v Span)
-		if rulesOut(v) 'never'
+		if rulesOut(v) or (self.listAt(s).past > 0 and rulesOut(self.tightened(s, p: p, cur: v))) 'never'
 			(try list.get(s) otherwise panic("ranges: a state past the arena's")).passNone()
-			self.forget(s, p: p)
+			self.forget(s, p: p, compares: false)
 			return
 		end 'never'
 		self.refine(s, p: p, v: v)
 	end 'narrow'
+
+	// relate records in the state s that hi - lo >= gap, or, where no path reaches s and it knows that hi lies less above lo, that no path
+	// passes (narrow).
+	function relate(mutates self, s Count, hi Place, lo Place, gap ast.I128)
+		if self.listAt(s).past > 0 and self.liesApart(s, hi: lo, lo: hi, gap: gap.neg()) 'never'
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).passNone()
+			return
+		end 'never'
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).relate(hi, lo: lo, gap: gap)
+	end 'relate'
+
+	// liesApart is whether the relations of the state s put hi more than gap above lo.
+	function liesApart(s Count, hi Place, lo Place, gap ast.I128) returns bool
+		return try self.leastAt(s, hi: hi, lo: lo).gt(gap) otherwise false
+	end 'liesApart'
 
 	// keepThrough makes the state s at the top of a loop from the state where the loop is entered: what an effect of the
 	// body can falsify goes, and what none can stays. The effects are those of every statement of the body, whatever path

@@ -102,18 +102,23 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 		end 'both'
 	end 'logical'
 	let before = st
-	var next = before
-	rangeNarrowTerm(r, p: p, ms: ms, st: next, from: before, bare: bare, truth: truth, since: since)
-	if not ruledOut(r, st: next, from: before) 'taken'
-		st = next
-		return
-	end 'taken'
-	if again then return
-	let forgotten = r.states.pastTest(before, places: testedPlaces(r, p: p, ms: ms, bare: bare, since: since))
-	next = forgotten
-	rangeNarrowTerm(r, p: p, ms: ms, st: next, from: forgotten, bare: bare, truth: truth, since: since)
-	st = testedState(r, st: next, forgotten: forgotten)
+	if termHolds(r, p: p, ms: ms, st: st, from: before, bare: bare, truth: truth, since: since) or again then return
+	let places = testedPlaces(r, p: p, ms: ms, bare: bare, since: since)
+	for compares in [true, false] 'ways'
+		let forgotten = r.states.pastTest(before, places: places, compares: compares)
+		if termHolds(r, p: p, ms: ms, st: st, from: forgotten, bare: bare, truth: truth, since: since) then return
+	end 'ways'
 end 'rangeNarrow'
+
+// termHolds is whether some value meets the part bare of a condition in the state from (rangeNarrowTerm), and gives st what is known
+// where it holds, or from where none does.
+function termHolds(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, bare ast.NodeID, truth bool, since Count) returns bool
+	st = from
+	rangeNarrowTerm(r, p: p, ms: ms, st: st, from: from, bare: bare, truth: truth, since: since)
+	if not ruledOut(r, st: st, from: from) then return true
+	st = from
+	return false
+end 'termHolds'
 
 // testedPlaces are the places whose values the part bare of a condition tells of (rangeNarrowTerm): the count that it tests, or those of
 // its sides.
@@ -386,7 +391,7 @@ end 'rangeOffsetSpan'
 
 // rangeRefineAt gives a place the span next in st, where it had cur: a span that holds no value means no path gets here.
 function rangeRefineAt(mutates r Ranges, mutates st Count, from Count, place Place, cur Span, next Span)
-	if next.same(cur) then return
+	if next.same(cur) or ruledOut(r, st: st, from: from) then return
 	if st == from then st = r.states.copyOf(from)
 	r.states.narrow(st, p: place, v: next)
 end 'rangeRefineAt'
@@ -414,8 +419,9 @@ function rangeRelateOffsets(mutates r Ranges, mutates st Count, from Count, x Of
 end 'rangeRelateOffsets'
 
 function rangeRelateBy(mutates r Ranges, mutates st Count, from Count, x Place, y Place, gap ast.I128)
+	if ruledOut(r, st: st, from: from) then return
 	if st == from then st = r.states.copyOf(from)
-	r.states.listAt(st).relate(x, lo: y, gap: gap)
+	r.states.relate(st, hi: x, lo: y, gap: gap)
 end 'rangeRelateBy'
 
 // rangePeek is the span in the state s of an operand that has been evaluated already, from when since places had been written: a
