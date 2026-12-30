@@ -1,0 +1,268 @@
+// The veneers of an arm64 image: over sections of stated sizes that hold no code, at the reach that a branch has, and in the bytes of a
+// small program that is linked as if a branch reached a few KB.
+
+// StatedBranch is a branch of a layout of stated sizes: the section it is in, how far from the section's start, and the one it goes to.
+type StatedBranch
+	var section as Count
+	var at as Count
+	var to as Count
+
+	static function make(section Count, at Count, to Count) returns StatedBranch
+		return StatedBranch{section: section, at: at, to: to}
+	end 'make'
+end 'StatedBranch'
+
+typealias StatedBranches = Array with StatedBranch
+
+let mebibyte = 1048576 as Count
+
+// StatedCode is a link of one unit whose sections have the sizes and the branches of a list. No byte of them is written.
+type StatedCode
+	var units as LinkUnits
+	var links as LinkUnitList
+	var defined as LinkTargetList
+	var branches as StatedBranches
+	// bytes is how much code the sections take without a veneer, once plan has laid them out.
+	var bytes as Count
+
+	static function of(sizes project.CountList, consumes branches StatedBranches) returns StatedCode
+		var u = CodeUnit.new()
+		var sections = CodeSectionList.create(0)
+		var starts = project.CountList.create(0)
+		var defined = [LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0)] as LinkTargetList
+		var start = 0 as Count
+		for s in 0 upto target.sum(sizes.count(), b: 1) 'sections'
+			sections.push(CodeSection.make(start, symbolFixups: u.asm.symbolFixups.count(), dataFixups: 0, importFixups: 0, alignment: functionAlignment, walk: CodeWalk.framed, kind: SectionKind.intrinsic, steps: 0))
+			starts.push(start)
+			if s == sizes.count() then break 'sections'
+			defined.push(LinkTarget.make(LinkTargetKind.linkCode, unit: 0, part: s, offset: start))
+			for branch in branches 'branches'
+				if branch.section == s then u.asm.addSymbolFixup(FixupKind.branch26, at: target.sum(start, b: branch.at), symbol: "section{branch.to}", addend: 0)
+			end 'branches'
+			start = target.sum(start, b: table.itemAt(sizes, at: s))
+		end 'sections'
+		var layout = UnitSections.of(CodeUnit.new())
+		layout.sections = sections
+		layout.sectionStarts = starts
+		u.linkSections = LinkSections.ready(freeze(layout))
+		var link = newLinkUnit(u)
+		for s in 0 upto link.liveCode.count() 'live'
+			link.liveCode.set(s, value: true)
+		end 'live'
+		for (j, branch) in branches.enumerated() 'targets'
+			try link.targets.set(j as Count, value: target.sum(branch.to, b: 1)) otherwise panic("a branch past the unit's")
+		end 'targets'
+		var own = UnitList.create(0)
+		own.push(u)
+		var links = LinkUnitList.create(0)
+		links.push(link)
+		return StatedCode{units: LinkUnits.make(freeze(UnitList.create(0)), own: own), links: links, defined: defined, branches: branches, bytes: 0}
+	end 'of'
+
+	function plan(mutates self) returns Veneers throws RunOverflow
+		bytes = layOut(links, arch: arm64Arch).code
+		return try planVeneers(links, units: units, defined: defined, codeBytes: bytes, reach: arm64FarBranchBytes)
+	end 'plan'
+
+	// veneers are those of the plan, which must not refuse a section.
+	function veneers(mutates self) returns Veneers
+		return try self.plan() otherwise panic("a section is said to be too long")
+	end 'veneers'
+
+	// refusal is what the link for platform says of the plan, which must refuse a section.
+	function refusal(mutates self, platform ast.Target) returns String
+		let planned = try self.plan() otherwise (fault) 'long'
+			return tooLongText(links, units: units, fault: fault, reach: arm64FarBranchBytes, platform: platform)
+		end 'long'
+		panic("the code is laid out with {planned.islands.count()} islands")
+	end 'refusal'
+
+	function link() returns borrowed LinkUnit
+		return linkAt(links, i: 0)
+	end 'link'
+end 'StatedCode'
+
+// expectReached holds every branch of the code to an instruction that its field reaches: the start of the section that it names, or a
+// veneer to it. It gives how many take a veneer.
+function expectReached(code StatedCode, veneers Veneers, what String) returns Count
+	let l = code.link()
+	var through = 0 as Count
+	for (j, branch) in code.branches.enumerated() 'branches'
+		let pos = l.placed(branch.section, offset: target.sum(l.sectionAt(branch.section).code, b: branch.at))
+		let to = l.placedStart(branch.to)
+		let id = l.targetAt(j as Count)
+		let way = veneers.wayTo(id, pos: pos, start: l.placedStart(branch.section), to: to)
+		let distance = linkDistance(pos, textRva: 0, target: way)
+		if not arm64BranchReaches(FixupKind.branch26, distance: distance) then panic("{what}: the branch at {branch.at} of section {branch.section} to section {branch.to} goes {distance} bytes")
+		if way == to then continue 'branches'
+		through = table.successor(through)
+		var isVeneer = false
+		for island in veneers.islands 'islands'
+			if island.places.has(id) and island.veneerOf(id) == way then isVeneer = true
+		end 'islands'
+		if not isVeneer then panic("{what}: the branch at {branch.at} of section {branch.section} goes to {way}, which is no veneer to section {branch.to}")
+	end 'branches'
+	return through
+end 'expectReached'
+
+// expectApart holds the sections and the islands to one place each, and the map of the code to a row for each island that has a veneer.
+function expectApart(code StatedCode, veneers Veneers, bytes Count, what String)
+	let l = code.link()
+	var finish = 0 as Count
+	var islands = 0 as Count
+	for s in 0 upto l.liveCode.count() 'sections'
+		let start = l.placedStart(s)
+		if start mod functionAlignment != 0 or start < finish then panic("{what}: section {s} starts at {start}, and the code before it ends at {finish}")
+		for i in veneers.between(finish, start: start) 'islands'
+			finish = table.itemAt(veneers.islands, at: i).finish()
+			islands = table.successor(islands)
+		end 'islands'
+		if start < finish then panic("{what}: section {s} starts at {start}, within an island that ends at {finish}")
+		finish = target.sum(start, b: l.keptLength(s))
+	end 'sections'
+	islands = target.sum(islands, b: veneers.between(finish, start: bytes).count())
+	var filled = 0 as Count
+	for island in veneers.islands 'filled'
+		if not island.isEmpty() then filled = table.successor(filled)
+	end 'filled'
+	if islands != filled then panic("{what}: {islands} islands lie between the sections, of {filled} that have a veneer")
+	let map = CodeMap.of(code.links, wanted: true, codeBytes: bytes, veneers: veneers)
+	var opaque = 0 as Count
+	for row in 0 upto map.starts.count() 'rows'
+		if rowText(map, row: row) == "opaque" then opaque = table.successor(opaque)
+	end 'rows'
+	if opaque != filled then panic("{what}: the map of the code has {opaque} opaque rows for {filled} islands")
+end 'expectApart'
+
+test 'an arm64 branch to code past its reach goes through a veneer that it reaches, forward and back'
+	for (what, sizes, veneered) in [("even sections", [60, 60, 60, 60, 60], 4), ("small ones", [10, 10, 10, 10, 10], 0), ("small between large", [120, 1, 120, 1, 120], 4), ("two to a reach", [64, 64, 64, 64, 64], 6)] 'layouts'
+		var bytes = project.CountList.create(0)
+		for size in sizes 'sizes'
+			bytes.push(target.product(size as Count, b: mebibyte))
+		end 'sizes'
+		let last = after(arm64WordBytes as Count, at: table.itemAt(bytes, at: 0))
+		var code = StatedCode.of(bytes, branches: [StatedBranch.make(0, at: 0, to: 4), StatedBranch.make(0, at: 4, to: 4), StatedBranch.make(0, at: last, to: 1), StatedBranch.make(0, at: last, to: 3), StatedBranch.make(1, at: 0, to: 0), StatedBranch.make(2, at: 0, to: 4), StatedBranch.make(3, at: 0, to: 0), StatedBranch.make(4, at: 0, to: 0), StatedBranch.make(4, at: 8, to: 3)])
+		let veneers = code.veneers()
+		let through = expectReached(code, veneers: veneers, what: what)
+		if through != veneered as Count then panic("{what}: {through} branches go through a veneer, and {veneered} were expected")
+		expectApart(code, veneers: veneers, bytes: veneers.codeBytes(code.bytes), what: what)
+	end 'layouts'
+end 'an arm64 branch to code past its reach goes through a veneer that it reaches, forward and back'
+
+test 'an arm64 branch that an island of veneers moves out of reach gets a veneer too'
+	// The second branch reaches the third section by its last word, until the veneer of the first lies between them.
+	var code = StatedCode.of([target.product(64, b: mebibyte), target.product(64, b: mebibyte), mebibyte, mebibyte], branches: [StatedBranch.make(0, at: 0, to: 3), StatedBranch.make(0, at: 4, to: 2)])
+	let veneers = code.veneers()
+	let through = expectReached(code, veneers: veneers, what: "a branch at its reach")
+	if through != 2 then panic("{through} branches go through a veneer, and both were expected")
+end 'an arm64 branch that an island of veneers moves out of reach gets a veneer too'
+
+test 'code that every arm64 branch reaches across is laid out as it is with no veneers, and one more byte is not'
+	for (tail, islands) in [(0, 0), (16, 2)] 'sides'
+		var code = StatedCode.of([target.product(64, b: mebibyte), after(16, at: target.product(64, b: mebibyte)), target.sum(16, b: tail as Count)], branches: [StatedBranch.make(0, at: 0, to: 2)])
+		let veneers = code.veneers()
+		if veneers.islands.count() != islands as Count then panic("{veneers.islands.count()} islands with a tail of {tail} bytes")
+	end 'sides'
+end 'code that every arm64 branch reaches across is laid out as it is with no veneers, and one more byte is not'
+
+test 'a function longer than an arm64 branch reaches is refused by its name'
+	var code = StatedCode.of([mebibyte, target.product(129, b: mebibyte), mebibyte], branches: [StatedBranch.make(0, at: 0, to: 2)])
+	table.assertEqStr(code.refusal(ast.Target.make(arm64Arch, system: ast.TargetSystem.linux)), expected: "'the program' takes 135266304 bytes of code, and a branch reaches 134217728 on arm64-linux: divide the function", label: "the refusal")
+	let refused = linkResult(LinkUnits.make(freeze(UnitList.create(0)), own: steppingUnits(ast.TargetSystem.linux)), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: ast.Target.make(arm64Arch, system: ast.TargetSystem.linux), branchReach: 1024).refused.clone()
+	table.assertEqStr(refused.joined(separator: "; "), expected: "'home' takes {steppingBytes} bytes of code, and a branch reaches 1024 on arm64-linux: divide the function", label: "the link's refusal")
+end 'a function longer than an arm64 branch reaches is refused by its name'
+
+test 'the refusal of a program too large for an executable names its size and the most'
+	let platform = ast.Target.windowsX64()
+	table.assertEqStr(tooLargeText(target.sum(imageMostBytes, b: 1), platform: platform), expected: "the program takes 2080374785 bytes of code and data, and an executable for x64-windows holds 2080374784: divide the program, or read its largest constants from files", label: "the refusal")
+end 'the refusal of a program too large for an executable names its size and the most'
+
+test 'the reach of each kind of arm64 branch ends at its last word, and a b past it in one function is left to the link'
+	for (kind, reach) in [(FixupKind.branch26, 134217728), (FixupKind.branch19, 1048576)] 'kinds'
+		let far = reach as FullRangeInt
+		if not arm64BranchReaches(kind, distance: far - 4) or arm64BranchReaches(kind, distance: far) then panic("{kind.name} forward")
+		if not arm64BranchReaches(kind, distance: 0 - far) or arm64BranchReaches(kind, distance: 0 - far - 4) then panic("{kind.name} back")
+	end 'kinds'
+	var u = CodeUnit.new()
+	encodeArm64B(u.asm.code, rel: 0)
+	u.asm.patchUse(FixupKind.branch26, at: 0, target: arm64FarBranchBytes)
+	if fileWord32(u.asm.code, at: 0) != 0x14000000 then panic("a b past its reach is patched")
+	u.asm.patchUse(FixupKind.branch26, at: 0, target: after(4, at: arm64FarBranchBytes))
+	if fileWord32(u.asm.code, at: 0) != 0x15FFFFFF then panic("a b at its reach is {fileWord32(u.asm.code, at: 0)}")
+end 'the reach of each kind of arm64 branch ends at its last word, and a b past it in one function is left to the link'
+
+// steppingUnits are a program whose functions, each of steppingBytes but the entry, call and jump to each other across the ones between
+// them: the exit code counts the functions that ran, step7 by 20, home by 10 and each other by 1.
+function steppingUnits(system ast.TargetSystem) returns UnitList
+	let count = arm64StubArg(0)
+	let kept = target.Arm64Register.x9
+	var u = CodeUnit.new()
+	beginOwn(u, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	u.asm.arm64MovImm(count, value: 1)
+	u.asm.arm64CallSymbol("step7")
+	u.asm.arm64CallSymbol("step7")
+	emitArm64Exit(u, system: system)
+	beginStep(u, symbol: "home", counts: 10)
+	u.asm.arm64Ret()
+	for step in 1 upto 7 'steps'
+		beginStep(u, symbol: "step{step}", counts: 1)
+		if step == 6 'last'
+			u.asm.arm64Ret()
+		end 'last' else 'next'
+			u.asm.arm64JumpSymbol("step{step + 1}")
+		end 'next'
+	end 'steps'
+	beginStep(u, symbol: "step7", counts: 20)
+	u.asm.arm64Mov(kept, src: arm64LinkRegister)
+	u.asm.arm64CallSymbol("step1")
+	u.asm.arm64Mov(arm64LinkRegister, src: kept)
+	u.asm.arm64JumpSymbol("home")
+	u.asm.endLabels()
+	var own = UnitList.create(0)
+	own.push(u)
+	return own
+end 'steppingUnits'
+
+let steppingBytes = 2004 as Count
+
+// beginStep begins a function of the program, whose code goes on behind nops that leave it steppingBytes long where one instruction follows.
+function beginStep(mutates u CodeUnit, symbol String, counts FullRangeInt)
+	beginOwn(u, symbol: symbol)
+	u.asm.arm64AddImm(arm64StubArg(0), src: arm64StubArg(0), value: counts)
+	for _ in 0 upto 499 'nops'
+		encodeArm64Nop(u.asm.code)
+	end 'nops'
+end 'beginStep'
+
+// branchEnd is where the branch at address in the image goes, through a veneer or not, and whether through one.
+function branchEnd(linked Linked, address Count) returns (Count, bool)
+	let start = target.sum(linked.image.base, b: linked.image.textRva)
+	let word = fileWord32(linked.image.file, at: target.sum(linked.image.codeOffset, b: after(start, at: address)))
+	let reached = movedBy(address, units: word and 0x3FFFFFF, bits: 26, shift: 2)
+	let at = target.sum(linked.image.codeOffset, b: after(start, at: reached))
+	if (fileWord32(linked.image.file, at: at) and 0x9F00001F) != 0x90000010 then return (reached, false)
+	if fileWord32(linked.image.file, at: target.sum(at, b: 8)) != 0xD61F0200 then panic("a veneer does not end in br x16")
+	return (pageAddressAt(linked.image.file, at: at, place: reached), true)
+end 'branchEnd'
+
+test 'a program linked with veneers has each branch end where it names, and runs, on both arm64 systems'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		let platform = ast.Target.make(arm64Arch, system: system)
+		let u = steppingUnits(system)
+		let linked = accepted(linkResult(LinkUnits.make(freeze(UnitList.create(0)), own: steppingUnits(system)), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform, describes: true, branchReach: 4096))
+		var through = 0 as Count
+		for fixup in u.get(0).asm.symbolFixups 'branches'
+			var from = u.get(0).codeSymbols.get(0).clone()
+			for def in u.get(0).codeSymbols 'symbols'
+				if def.offset <= fixup.pos then from = def.clone()
+			end 'symbols'
+			let address = target.sum(addressOf(linked, symbol: from.symbol), b: after(from.offset, at: fixup.pos))
+			let (reached, veneered) = branchEnd(linked, address: address)
+			if reached != addressOf(linked, symbol: fixup.symbol) then panic("{platform.name()}: the branch of {from.symbol} to {fixup.symbol} goes to {reached}")
+			if veneered then through = table.successor(through)
+		end 'branches'
+		if through != 4 then panic("{platform.name()}: {through} branches go through a veneer, and the calls of step7, step1 and home were expected")
+		if platform.name() != ast.Target.host().name() then continue 'systems'
+		runImage(linked.image, name: "maxon_veneers", expectedCode: 73, expectedOutput: "")
+	end 'systems'
+end 'a program linked with veneers has each branch end where it names, and runs, on both arm64 systems'

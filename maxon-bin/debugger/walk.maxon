@@ -1,7 +1,25 @@
 interface CodeSource
 	function sidecar() returns borrowed mxdbg.MxdbgReader
 	function codeOf(f Count) returns ByteArray throws Miss
+	// codeAt is count bytes of the code from an offset of it on.
+	function codeAt(offset Count, count Count) returns ByteArray throws Miss
 end 'CodeSource'
+
+// veneerTarget is the offset of the code that a veneer goes on to where offset is at one of its instructions, and misses elsewhere. Only
+// arm64 has veneers, and one is in no function.
+function veneerTarget(arch ast.TargetArch, code C, offset Count, textBase Count) uses C returns Count throws Miss where C implements CodeSource
+	if arch != ast.TargetArch.arm64 then throw Miss.notFound
+	if code.sidecar().holdsCodeAt(offset) then throw Miss.notFound
+	var before = 0 as Count
+	while before < arm64VeneerBytes and before <= offset 'starts'
+		let start = minus(offset, by: before)
+		before = plus(before, by: arm64InstructionBytes)
+		let read = try code.codeAt(start, count: arm64VeneerBytes) otherwise continue 'starts'
+		let leads = try arm64VeneerTarget(read, place: plus(textBase, by: start)) otherwise continue 'starts'
+		return minus(leads, by: textBase)
+	end 'starts'
+	throw Miss.notFound
+end 'veneerTarget'
 
 // ImageCode is the code of an image no debugger has written a trap into, so the text its file holds is the text that runs.
 type ImageCode implements CodeSource
@@ -18,14 +36,18 @@ type ImageCode implements CodeSource
 
 	function codeOf(f Count) returns ByteArray throws Miss
 		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
-		let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
+		return try self.codeAt(start, count: minus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count, by: start))
+	end 'codeOf'
+
+	function codeAt(offset Count, count Count) returns ByteArray throws Miss
+		let past = plus(offset, by: count)
 		if past > text.count() then throw Miss.notFound
 		var code = ByteArray.create(0)
-		for i in start upto past 'bytes'
+		for i in offset upto past 'bytes'
 			code.push(text.get(i))
 		end 'bytes'
 		return code
-	end 'codeOf'
+	end 'codeAt'
 end 'ImageCode'
 
 let tsdSlotBytes = wordBytes
@@ -1129,7 +1151,9 @@ type FrameWalk
 		let f = try self.functionOf(code, frame: frame)
 		let read = try code.codeOf(f)
 		let distance = try calledBefore(arch, code: read, at: self.pastEntry(code, frame: frame, func: f)) otherwise throw Miss.notFound
-		let callee = try code.sidecar().functionAt(plus(minus(frame.pc, by: textBase), by: distance)) otherwise throw Miss.notFound
+		let named = plus(minus(frame.pc, by: textBase), by: distance)
+		let called = try veneerTarget(arch, code: code, offset: named, textBase: textBase) otherwise named
+		let callee = try code.sidecar().functionAt(called) otherwise throw Miss.notFound
 		return callee
 	end 'calledBy'
 

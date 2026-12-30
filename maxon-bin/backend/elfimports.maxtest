@@ -109,9 +109,9 @@ function linkedAlone(consumes u CodeUnit, platform ast.Target, describes bool = 
 end 'linkedAlone'
 
 // linkResult is what the link of the units that starts at entry gives, an image or what it refuses.
-function linkResult(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
+function linkResult(consumes units LinkUnits, entry String, platform ast.Target, describes bool = false, consumes foreignParts ForeignParts = ForeignParts.create(0), branchReach Count = arm64FarBranchBytes) returns Linked
 	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
-	return link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: describes, countsCopies: false, foreignParts: foreignParts)
+	return link(units, entry: entry, choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: describes, countsCopies: false, foreignParts: foreignParts, branchReach: branchReach)
 end 'linkResult'
 
 // expectRefused holds the link of u alone to refuse it with refusal.
@@ -141,14 +141,18 @@ function addressNamed(linked Linked, u CodeUnit, symbol String) returns Count
 	panic("the code does not name {symbol}")
 end 'addressNamed'
 
-// pageAddressAt is the address that the adrp at an offset of the file, which is at the address place, and the add after it give: of a page
-// that is not below place's.
+// pageAddressAt is the address that the adrp at an offset of the file, which is at the address place, and the add after it give.
 function pageAddressAt(file ByteArray, at Count, place Count) returns Count
 	let adrp = fileWord32(file, at: at)
 	let pages = (((adrp shr 5) and 0x7FFFF) shl 2) or ((adrp shr 29) and 3)
 	let low = (fileWord32(file, at: target.sum(at, b: arm64InstrBytes)) shr 10) and 0xFFF
-	return target.sum(target.sum(place and 0xFFFFFFFFFFFFF000, b: target.product(pages, b: 0x1000)), b: low)
+	return target.sum(movedBy(place and 0xFFFFFFFFFFFFF000, units: pages, bits: 21, shift: 12), b: low)
 end 'pageAddressAt'
+
+// movedBy is the address so many units of a field of bits with a sign from address, each of 2 to the shift bytes.
+function movedBy(address Count, units Count, bits Count, shift Count) returns Count
+	return ((address as Arm64Bits) + ((target.signExtended(units, bits: bits) as Arm64Bits) shl shift)) as Count
+end 'movedBy'
 
 // ProgramHeader is a program header of an ELF image, of any type.
 type ProgramHeader

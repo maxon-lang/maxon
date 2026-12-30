@@ -1,0 +1,235 @@
+// The veneers of an arm64 image: a branch to a symbol reaches 128 MB either way, so in an image of more code one whose target lies
+// farther goes to a veneer, which goes on to the target by an address that reaches 4 GB. As Go's linker does with its trampolines
+// (cmd/link/internal/ld, trampoline) and lld with its thunks, the link lays the veneers between the sections, in islands: the
+// sections are cut into runs, each short enough that any branch of it reaches the island behind it.
+
+// arm64FarBranchBytes is how far a branch to a symbol reaches back, and one word past how far it reaches forward.
+let arm64FarBranchBytes = (1 shl (arm64Imm26Bits - 1)) * arm64WordBytes as Count
+
+// veneerBytes is a veneer: an adrp and an add that make the target's address, and the br to it.
+let veneerBytes = arm64WordBytes * 3 as Count
+
+// VeneerIsland is the veneers of a run of sections. A run without a branch too far has an island of no byte.
+type VeneerIsland
+	// at is where in the image's code the island is: where the last section of its run ends.
+	var at as Count
+	// room is how far the island has moved the runs behind it.
+	var room as Count
+	// targets are the ids of what the veneers go to, in their order, and places the place of each among them.
+	var targets as project.CountList
+	var places as table.IntMap with Count
+
+	static function make(at Count) returns VeneerIsland
+		return VeneerIsland{at: at, room: 0, targets: project.CountList.create(0), places: table.IntMap.new()}
+	end 'make'
+
+	function isEmpty() returns bool
+		return targets.count() == 0
+	end 'isEmpty'
+
+	function finish() returns Count
+		return target.sum(at, b: target.product(targets.count(), b: veneerBytes))
+	end 'finish'
+
+	// add gives the island a veneer to the symbol id, and says whether it had none.
+	function add(mutates self, id Count) returns bool
+		if places.has(id) then return false
+		places.insert(id, value: targets.count())
+		targets.push(id)
+		return true
+	end 'add'
+
+	// moved moves the island by shift, gives it the room that its veneers take now, and is by how much the run behind it moves.
+	function moved(mutates self, shift Count, boundary Count) returns Count
+		at = target.sum(at, b: shift)
+		let held = room
+		room = table.alignUp(target.product(targets.count(), b: veneerBytes), alignment: boundary)
+		return target.sum(shift, b: after(held, at: room))
+	end 'moved'
+
+	// veneerOf is where in the image's code the veneer to the symbol id is.
+	function veneerOf(id Count) returns Count
+		let place = places.expect(id, what: "veneer to the target of a branch too far")
+		return target.sum(at, b: target.product(place, b: veneerBytes))
+	end 'veneerOf'
+end 'VeneerIsland'
+
+typealias VeneerIslandList = Array with VeneerIsland
+
+// Veneers are the islands of an image in the order of its code, none where every branch reaches whatever it names.
+type Veneers
+	var islands as VeneerIslandList
+	// reach is how many bytes a branch is taken to go at most: arm64FarBranchBytes but in a test.
+	var reach as Count
+
+	static function none() returns Veneers
+		return Veneers{islands: VeneerIslandList.create(0), reach: arm64FarBranchBytes}
+	end 'none'
+
+	function reaches(pos Count, to Count) returns bool
+		return to < target.sum(pos, b: reach) and pos <= target.sum(to, b: reach)
+	end 'reaches'
+
+	// islandOf is the place of the island of the run that holds the section of code at start. It holds also while the islands before it
+	// have veneers that the runs are not moved for yet.
+	function islandOf(start Count) returns Count
+		for i in 0 upto islands.count() 'islands'
+			if islands.get(i).at > start then return i
+		end 'islands'
+		panic("link: a section of code behind the last island of veneers")
+	end 'islandOf'
+
+	// wayTo is where in the image's code the branch at pos, in the section at start, goes to reach the symbol id, which is at to: there,
+	// or to its veneer.
+	function wayTo(id Count, pos Count, start Count, to Count) returns Count
+		if islands.count() == 0 or self.reaches(pos, to: to) then return to
+		return table.itemAt(islands, at: self.islandOf(start)).veneerOf(id)
+	end 'wayTo'
+
+	// codeBytes is how much code an image has whose sections alone take bytes, past the last of which the last island is.
+	function codeBytes(bytes Count) returns Count
+		if islands.count() == 0 then return bytes
+		return table.itemAt(islands, at: table.predecessor(islands.count())).finish()
+	end 'codeBytes'
+
+	// between are the islands that hold a veneer and lie from the end of one section of the code to the start of the next.
+	function between(finish Count, start Count) returns table.Places
+		var held = table.Places.create(0)
+		for i in 0 upto islands.count() 'islands'
+			let island = islands.get(i)
+			if not island.isEmpty() and island.at >= finish and island.finish() <= start then held.push(i)
+		end 'islands'
+		return held
+	end 'between'
+
+	// write writes the veneers that lie between what is written of the code and the place start.
+	function write(mutates code ByteArray, start Count, links LinkUnitList, defined LinkTargetList, image Image, places TablePlaces)
+		for i in self.between(code.count(), start: start) 'islands'
+			let island = table.itemAt(islands, at: i)
+			encodeTraps(code, arch: ast.TargetArch.arm64, bytes: after(code.count(), at: island.at))
+			for id in island.targets 'veneers'
+				writeVeneer(code, textRva: image.textRva, to: targetRva(links, t: targetOf(defined, id: id), image: image, places: places))
+			end 'veneers'
+		end 'islands'
+	end 'write'
+end 'Veneers'
+
+// writeVeneer writes a veneer to an address of an image whose code sits at textRva, by the register that no code holds a value in where
+// it branches to a symbol.
+function writeVeneer(mutates code ByteArray, textRva Count, to Count)
+	let page = code.count()
+	encodeArm64Adrp(code, dest: arm64Scratch, pages: 0)
+	linkPatch(code, kind: FixupKind.page21, pos: page, textRva: textRva, target: to)
+	let offset = code.count()
+	encodeArm64AddPageOff(code, dest: arm64Scratch, src: arm64Scratch, offset: 0)
+	linkPatch(code, kind: FixupKind.pageOffset12, pos: offset, textRva: textRva, target: to)
+	encodeArm64Br(code, target: arm64Scratch)
+end 'writeVeneer'
+
+// RunOverflow is the first section whose own code is too long for a branch of it to reach behind it.
+union RunOverflow implements Error
+	atSection(unit Count, index Count)
+
+	export function message() returns String
+		return match self 'fault'
+			atSection(unit, index) gives "section {index} of unit {unit} is longer than a branch reaches"
+		end 'fault'
+	end 'message'
+end 'RunOverflow'
+
+// planVeneers lays the veneers that code of codeBytes needs, where a branch reaches reach bytes, and moves the sections behind them.
+function planVeneers(mutates links LinkUnitList, units LinkUnits, defined LinkTargetList, codeBytes Count, reach Count) returns Veneers throws RunOverflow
+	var veneers = Veneers.none()
+	veneers.reach = reach
+	if codeBytes <= reach then return veneers
+	try cutRuns(links, units: units, veneers: veneers)
+	// An island that grows moves the runs behind it, and can put more branches out of reach, but none back out of an island.
+	while addVeneers(links, units: units, defined: defined, veneers: veneers) 'grown'
+		moveRuns(links, veneers: veneers)
+	end 'grown'
+	return veneers
+end 'planVeneers'
+
+// cutRuns gives veneers an empty island behind each run of the live sections. A run is as long as it may be with a veneer for each of its branches behind it, so that its first branch reaches the last of them.
+function cutRuns(links LinkUnitList, units LinkUnits, mutates veneers Veneers) throws RunOverflow
+	var start = 0 as Count
+	var finish = 0 as Count
+	var branches = 0 as Count
+	for u in 0 upto links.count() 'units'
+		let l = linkAt(links, i: u)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			let own = farBranchesOf(l, u: units.at(u), section: s).count()
+			let sectionStart = l.placedStart(s)
+			let sectionFinish = target.sum(sectionStart, b: l.keptLength(s))
+			branches = target.sum(branches, b: own)
+			if runBytes(start, finish: sectionFinish, branches: branches) > veneers.reach 'full'
+				if runBytes(sectionStart, finish: sectionFinish, branches: own) > veneers.reach then throw RunOverflow.atSection(u, index: s)
+				veneers.islands.push(VeneerIsland.make(finish))
+				start = sectionStart
+				branches = own
+			end 'full'
+			finish = sectionFinish
+		end 'sections'
+	end 'units'
+	veneers.islands.push(VeneerIsland.make(finish))
+end 'cutRuns'
+
+function runBytes(start Count, finish Count, branches Count) returns Count
+	return target.sum(after(start, at: finish), b: target.product(branches, b: veneerBytes))
+end 'runBytes'
+
+// farBranchesOf are the places among the unit's symbol fixups of the branches to symbols that the image holds of a section.
+function farBranchesOf(l LinkUnit, u CodeUnit, section Count) returns table.Places
+	var held = table.Places.create(0)
+	let next = table.successor(section)
+	let finish = l.sectionAt(next).code
+	for j in l.sectionAt(section).symbolFixups upto l.sectionAt(next).symbolFixups 'fixups'
+		let fixup = u.asm.symbolFixupAt(j)
+		if fixup.kind != FixupKind.branch26 or fixup.pos < l.keptStart(section) or fixup.pos >= finish then continue 'fixups'
+		if fixup.addend != 0 then panic("link: a branch past the start of {fixup.symbol}")
+		held.push(j)
+	end 'fixups'
+	return held
+end 'farBranchesOf'
+
+// addVeneers gives each island a veneer for every branch of its run that does not reach its target where the sections are now, and says
+// whether any lacked one.
+function addVeneers(links LinkUnitList, units LinkUnits, defined LinkTargetList, mutates veneers Veneers) returns bool
+	var added = false
+	for u in 0 upto links.count() 'units'
+		let l = linkAt(links, i: u)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			for j in farBranchesOf(l, u: units.at(u), section: s) 'branches'
+				let pos = l.placed(s, offset: units.at(u).asm.symbolFixupAt(j).pos)
+				let id = l.targetAt(j)
+				if veneers.reaches(pos, to: codeOffset(links, t: targetOf(defined, id: id))) then continue 'branches'
+				let island = veneers.islandOf(l.placedStart(s))
+				if (try veneers.islands.get(island) otherwise panic("link: an island of veneers past the last")).add(id) then added = true
+			end 'branches'
+		end 'sections'
+	end 'units'
+	return added
+end 'addVeneers'
+
+// moveRuns moves each run by what the islands before it have grown since they were last given room. The room is a whole number of the
+// boundaries that code is placed by, so that every section keeps its place within its lines.
+function moveRuns(mutates links LinkUnitList, mutates veneers Veneers)
+	let boundary = codeBoundary(ast.TargetArch.arm64)
+	var shift = 0 as Count
+	var next = 0 as Count
+	for u in 0 upto links.count() 'units'
+		for s in 0 upto links.get(u).liveCode.count() 'sections'
+			if not links.get(u).liveCodeAt(s) then continue 'sections'
+			let finish = target.sum(links.get(u).placedStart(s), b: links.get(u).keptLength(s))
+			let at = target.sum(links.get(u).codeAtAt(s), b: shift)
+			try links.get(u).codeAt.set(s, value: at) otherwise panic("LinkUnit.codeAt: an index past the end")
+			// An island's place is still the end of the last section of its run before that section moved.
+			if next < veneers.islands.count() and veneers.islands.get(next).at == finish 'behind'
+				shift = veneers.islands.get(next).moved(shift, boundary: boundary)
+				next = table.successor(next)
+			end 'behind'
+		end 'sections'
+	end 'units'
+end 'moveRuns'

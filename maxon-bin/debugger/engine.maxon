@@ -1043,8 +1043,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	function codeOf(f Count) returns ByteArray throws Miss
 		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 		let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
-		return try self.cleanCode(plus(frameWalk.textBase, by: start), count: minus(past, by: start))
+		return try self.codeAt(start, count: minus(past, by: start))
 	end 'codeOf'
+
+	function codeAt(offset Count, count Count) returns ByteArray throws Miss
+		return try self.cleanCode(plus(frameWalk.textBase, by: offset), count: count)
+	end 'codeAt'
 
 	// cleanCode is count bytes of the program's code at an address with the bytes each trap covers put back. It is the one read
 	// of code that decoding and unwinding make, since a breakpoint's trap is not the instruction it covers.
@@ -2058,9 +2062,10 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		var w = walk
 		let offset = minus(self.programCounter(thread), by: frameWalk.textBase)
 		if let call = try self.callMade(w) 'called'
-			let f = try reader.functionAt(offset) otherwise return self.runOver(w, call: call)
+			let called = try veneerTarget(frameWalk.arch, code: self, offset: offset, textBase: frameWalk.textBase) otherwise offset
+			let f = try reader.functionAt(called) otherwise return self.runOver(w, call: call)
 			// What a stub calls in its place, or holds a copy of, is what the step is to go into.
-			if not (w.mode == WalkMode.into and (isAuthored(reader, f: f) or isStubAt(reader, offset: offset))) then return self.runOver(w, call: call)
+			if not (w.mode == WalkMode.into and (isAuthored(reader, f: f) or isStubAt(reader, offset: called))) then return self.runOver(w, call: call)
 			w.entering = true
 			w.callee = f
 		end 'called'
@@ -2121,6 +2126,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'returning'
 		let pc = self.programCounter(thread)
 		let offset = minus(pc, by: frameWalk.textBase)
+		if let _ = try veneerTarget(frameWalk.arch, code: self, offset: offset, textBase: frameWalk.textBase) 'veneer'
+			return self.goOn(w)
+		end 'veneer'
 		if w.entering and isStubAt(reader, offset: reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeStart) as Count) 'stub'
 			let copied = siteDepth(reader, offset: offset) > 0
 			let begun = callEntriesAt(reader, offset: offset)

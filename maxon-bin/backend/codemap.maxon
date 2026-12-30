@@ -137,12 +137,15 @@ export type CodeMap
 	var says as ByteArray
 	var codeBytes as Count
 
-	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
+	// of is the map of the code that the link lays out with veneers, whose islands are opaque: x30 at a stop in one is the return of
+	// whatever branched to it.
+	static function of(links LinkUnitList, wanted bool, codeBytes Count, veneers Veneers = Veneers.none()) returns CodeMap
 		var map = CodeMap.create()
 		if not wanted 'unwanted'
 			map.wanted = false
 			return map
 		end 'unwanted'
+		var finish = 0 as Count
 		for u in 0 upto links.count() 'units'
 			for s in 0 upto links.get(u).liveCode.count() 'sections'
 				if not links.get(u).liveCodeAt(s) then continue 'sections'
@@ -151,6 +154,8 @@ export type CodeMap
 				let asks = l.sectionAt(s).asksDepth
 				let standsForC = l.sectionAt(s).standsForC
 				var at = l.placedStart(s)
+				map.addIslands(veneers, finish: finish, start: at)
+				finish = target.sum(at, b: l.keptLength(s))
 				if l.hasCheck(s) and not l.cutAt(s) 'apart'
 					if let check = try walk.check() 'kept'
 						map.add(check, at: at, asks: false, standsForC: standsForC)
@@ -160,9 +165,17 @@ export type CodeMap
 				map.add(walk, at: at, asks: asks, standsForC: standsForC)
 			end 'sections'
 		end 'units'
+		map.addIslands(veneers, finish: finish, start: codeBytes)
 		map.close(codeBytes)
 		return map
 	end 'of'
+
+	// addIslands adds the rows of the islands of veneers from the end of one section to the start of the next.
+	function addIslands(mutates self, veneers Veneers, finish Count, start Count)
+		for i in veneers.between(finish, start: start) 'islands'
+			self.add(CodeWalk.opaque, at: table.itemAt(veneers.islands, at: i).at, asks: false)
+		end 'islands'
+	end 'addIslands'
 
 	// create is a map of no row yet, of rows that add gives in the order of the code and close ends.
 	export static function create() returns CodeMap

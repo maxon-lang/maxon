@@ -888,6 +888,17 @@ function arm64BranchDistance(instruction Count) returns Count
 	return ((target.signExtended(instruction and arm64BranchDistanceMask, bits: arm64BranchBits) as Word) shl arm64InstructionShift) as Count
 end 'arm64BranchDistance'
 
+// arm64VeneerTarget is the address that the veneer whose code this is goes to, which lies at place. It misses where the code is no veneer. By a
+// veneer of the link's a branch goes on to code that it does not reach itself.
+function arm64VeneerTarget(code ByteArray, place Count) returns Count throws Miss
+	let branch = arm64InstructionAt(code, at: minus(arm64VeneerBytes, by: arm64InstructionBytes))
+	if not arm64Is(branch, form: Arm64Form.branchScratch) then throw Miss.notFound
+	return try arm64PageAddress(arm64InstructionAt(code, at: 0), add: arm64InstructionAt(code, at: arm64InstructionBytes), place: place)
+end 'arm64VeneerTarget'
+
+// A veneer is three instructions: an adrp, an add and a br.
+let arm64VeneerBytes = arm64InstructionBytes * 3
+
 // How many bits the distance of a branch has, and by how many it is shifted to bytes.
 let arm64BranchBits = 26 as Count
 
@@ -972,6 +983,7 @@ enum Arm64Form
 	addStack
 	addToFramePointer
 	movToFramePointer
+	branchScratch
 end 'Arm64Form'
 
 function arm64Mask(form Arm64Form) returns Count
@@ -985,12 +997,13 @@ function arm64Mask(form Arm64Form) returns Count
 		subStack or
 		addStack gives 0xFF8003FF
 		movToFramePointer gives 0xFFE0FFFF
+		branchScratch gives 0xFFFFFFFF
 	end 'form'
 end 'arm64Mask'
 
 // arm64Bits are the fixed bits of each form: bl, blr of any register, ret of any register, `stp x29, x30, [sp, #-n]!`, `ldp x29, x30, [sp], #n`, a sub
 // or an add of an immediate to sp into sp, `add x29, xn, #0` and `mov x29, xm` (an orr with xzr), each of the frame pointer
-// set in a prologue.
+// set in a prologue, and `br x16`, which ends a veneer.
 function arm64Bits(form Arm64Form) returns Count
 	return match form 'form'
 		branchLink gives 0x94000000
@@ -1002,6 +1015,7 @@ function arm64Bits(form Arm64Form) returns Count
 		addStack gives 0x910003FF
 		addToFramePointer gives 0x9100001D
 		movToFramePointer gives 0xAA0003FD
+		branchScratch gives 0xD61F0200
 	end 'form'
 end 'arm64Bits'
 

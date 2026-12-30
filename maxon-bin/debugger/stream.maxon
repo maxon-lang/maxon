@@ -489,7 +489,7 @@ function tableAddress(image ByteArray, places ImagePlaces) returns Count throws 
 	let second = (try image.readWord32(plus(at, by: secondAt)) otherwise throw Miss.notFound) as Count
 	return match places.arch 'arch'
 		x64 gives try x64TableAddress(first, displacement: second, entry: places.entry)
-		arm64 gives try arm64TableAddress(first, add: second, entry: places.entry)
+		arm64 gives try arm64PageAddress(first, add: second, place: places.entry)
 		wasm32 gives panic("debugger: wasm32 has no tableAddress")
 	end 'arch'
 end 'tableAddress'
@@ -500,15 +500,16 @@ function x64TableAddress(first Count, displacement Count, entry Count) returns C
 	return plus(plus(entry, by: leaRaxRipBytes), by: target.signExtended(displacement, bits: leaDisplacementBits))
 end 'x64TableAddress'
 
-function arm64TableAddress(adrp Count, add Count, entry Count) returns Count throws Miss
+// arm64PageAddress is the address that an adrp at place and the add after it give one register. It misses where they are no such two.
+function arm64PageAddress(adrp Count, add Count, place Count) returns Count throws Miss
 	if (adrp and adrpMask) != adrpBits or (add and addImmediateMask) != addImmediateBits then throw Miss.notFound
 	let register = adrp and arm64RegisterMask
 	if (add and arm64RegisterMask) != register or ((add shr arm64SourceShift) and arm64RegisterMask) != register then throw Miss.notFound
 	let pages = (((adrp shr adrpHighShift) and adrpHighMask) shl adrpLowBits) or ((adrp shr adrpLowShift) and adrpLowMask)
-	let page = entry and arm64PageMask
+	let page = place and arm64PageMask
 	let pageOffset = arm64Imm12(add)
 	return plus(plus(page, by: ((target.signExtended(pages, bits: adrpPageBits) as Word) shl arm64PageShift) as Count), by: pageOffset)
-end 'arm64TableAddress'
+end 'arm64PageAddress'
 
 // The percent of the ring the summary's peak is of.
 let tracePercent = 100 as Count
