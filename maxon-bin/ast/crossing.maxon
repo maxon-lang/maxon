@@ -319,6 +319,41 @@ export function releasesOnDrop(mutates tt TypeSlot, reads TypeTable, t TypeID) r
 	return holdsKind(tt, reads: reads, t: t, held: Held.release)
 end 'releasesOnDrop'
 
+// tiedToItsScope is whether a program may tell where the scope of a binding of a value of the type t ends: it holds a borrow
+// until then, as a view, a cursor and a function value do, or it drops the value there and the drop may be seen, the value
+// being or holding a promise, a Reply, an interface value or a record with a drop of the library's own. A type parameter may
+// be any of them. A value with a destructor, and the owner of a service, are never dropped where their scope ends: the
+// program ends them by a call. It reads the types as they are declared and makes none, so that a walk that holds its module
+// unchanged can ask.
+export function tiedToItsScope(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var visiting = TypesWalked.new()
+	return tiedWithin(tt, reads: reads, t: t, unnamed: true, visiting: visiting)
+end 'tiedToItsScope'
+
+// tiedWithin is tiedToItsScope of t. unnamed says that a type parameter here stands for a type nothing names, as it does in t
+// and its type arguments, where a part that a declaration writes with its own parameter is judged by the argument.
+function tiedWithin(tt TypeSlot, reads TypeTable, t TypeID, unnamed bool, mutates visiting TypesWalked) returns bool
+	if t == noType then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	if kind == TypeKind.typeParam then return unnamed
+	if kind == TypeKind.builtinView or kind == TypeKind.builtinCursor or kind == TypeKind.funcTy then return true
+	if kind == TypeKind.builtinPromise or kind == TypeKind.builtinReply or kind == TypeKind.interfaceTy then return true
+	if kind == TypeKind.record and hasNativeDrop(tt, reads: reads, t: t) then return true
+	if not visiting.enters(t) then return false
+	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'arguments'
+		if tiedWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), unnamed: unnamed, visiting: visiting) then return true
+	end 'arguments'
+	if kind != TypeKind.record and kind != TypeKind.unionTy then return false
+	let origin = originOf(tt, reads: reads, t: t)
+	var group = 0 as Count
+	var index = 0 as Count
+	while true 'parts'
+		let part = try nextDeclared(tt, reads: reads, orig: origin, group: group, index: index) otherwise break 'parts'
+		if tiedWithin(tt, reads: reads, t: part, unnamed: false, visiting: visiting) then return true
+	end 'parts'
+	return false
+end 'tiedWithin'
+
 // copiesThroughTable is whether the copy of a value of the type t runs code that only a table names, by the parts holdsReply
 // looks through: it is or holds an interface value, whose copy runs its conformer's clone through its witness.
 export function copiesThroughTable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
@@ -446,7 +481,7 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 		erased gives kind == TypeKind.primVoid and typeEntry(tt, reads: reads, t: t).name == erasedTypeName
 		function gives kind == TypeKind.funcTy or kind == TypeKind.interfaceTy or kind == TypeKind.typeParam or kind == TypeKind.builtinPromise or kind == TypeKind.builtinReply
 		nesting gives typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).nestsByPromise
-		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (hasDestructor(tt, reads: reads, t: t) or hasNativeDrop(tt, reads: reads, t: t)))
+		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinReply or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (hasDestructor(tt, reads: reads, t: t) or hasNativeDrop(tt, reads: reads, t: t)))
 	end 'held'
 end 'isHeld'
 

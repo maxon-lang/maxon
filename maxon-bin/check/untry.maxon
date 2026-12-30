@@ -1,0 +1,768 @@
+// The fixes that remove what does nothing: a try that covers nothing that can fail, with its handler or its 'else', and
+// the statement that is left doing nothing.
+
+let tryPrefix = "try "
+
+let endKeyword = "end"
+
+// alwaysRuns is the condition that keeps a block in its scope, and neverRunsText what the panic of its 'else' says.
+let alwaysRuns = "if true"
+
+let neverRunsText = "unreachable"
+
+// DroppedTry is how what a try that covers nothing that can fail covers stands once the try is removed.
+union DroppedTry
+	// stands is in the place of the try.
+	stands
+	// discarded is behind '_ = ', in a statement that would be no call.
+	discarded
+	// idle is nowhere: the statement drops it and computing it does nothing, so the statement goes with it.
+	idle
+end 'DroppedTry'
+
+// droppedTry is how what the try expression site covers stands without it, and stands for a site that is a statement. A
+// statement of its own is a call, a panic, an await, a spawn or another try, and '_ =' takes a value that is made by doing
+// something (E3067).
+function droppedTry(ms ast.ModuleState, p ast.Project, typing ast.Typing, site ast.NodeID) returns DroppedTry
+	let t = ms.tree()
+	if t.kindOf(site) != ast.NodeKind.tryExpr then return DroppedTry.stands
+	let statement = ast.statementDropping(t, e: site)
+	if statement == 0 then return DroppedTry.stands
+	let covered = ast.tryExprE(t, id: site)
+	let bare = t.kindOf(statement) == ast.NodeKind.exprStmt
+	if bare and isStatementValue(t.kindOf(covered)) then return DroppedTry.stands
+	if not deedsOf(p, ms: ms, tree: t, typing: typing, root: covered, catchesAround: false).acts() then return DroppedTry.idle
+	if bare then return DroppedTry.discarded
+	return DroppedTry.stands
+end 'droppedTry'
+
+// isStatementValue is whether an expression of the kind is a statement on its own.
+function isStatementValue(kind ast.NodeKind) returns bool
+	return kind == ast.NodeKind.callExpr or kind == ast.NodeKind.panicExpr or kind == ast.NodeKind.awaitExpr or kind == ast.NodeKind.spawnExpr or kind == ast.NodeKind.tryExpr
+end 'isStatementValue'
+
+// ScopeHeld is what a try block or an 'if try' asks of its block's scope.
+union ScopeHeld
+	// free is a block that may be moved into the block around it.
+	free
+	// tied is a block that keeps its scope, since name, which it binds, is tied to it (ast.tiedToItsScope).
+	tied(name String)
+	// unread is an 'if try' that binds name, tied to its scope, and whose block never reads it: a 'let' of it would be an
+	// unused local, and the call alone would drop it at once, so it has no fix.
+	unread(name String)
+end 'ScopeHeld'
+
+// scopeHeld is what the statement site, or nothing where it is no try block or 'if try', asks of its block's scope. The scope
+// ends where it did when nothing runs between the end of the block and the end of the block around it: the statement is the
+// last there, or the block it moves always leaves. An 'else if try' keeps its block, so only a name it never reads holds it.
+function scopeHeld(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID) returns ScopeHeld
+	let t = ms.tree()
+	let kind = t.kindOf(site)
+	var body = 0 as diag.U32
+	if kind == ast.NodeKind.ifTryStmt 'conditional'
+		body = ast.ifTryStmtThenRef(t, id: site)
+		let name = ast.ifTryStmtName(t, id: site)
+		if name != "" and name != ast.discardName and bindsTied(ms, p: p, typing: typing, statement: site) 'owned'
+			let bodyBegin = lineAfterLabel(t, labelRef: ast.ifTryStmtLabelRef(t, id: site))
+			let tailBegin = t.lineTable.startOf(t.startOf(ast.ifTryStmtCloser(t, id: site)) as Count)
+			if not namedWithin(ms, p: p, fn: fn, name: name, from: bodyBegin, until: tailBegin) then return ScopeHeld.unread(name.clone())
+			if not isElseIf(t, s: site) and not scopeEndStays(t, site: site, body: body) then return ScopeHeld.tied(name.clone())
+		end 'owned'
+		if isElseIf(t, s: site) then return ScopeHeld.free
+	end 'conditional' else if kind == ast.NodeKind.tryStmt 'block'
+		body = ast.tryStmtBodyRef(t, id: site)
+	end 'block' else 'expression'
+		return ScopeHeld.free
+	end 'expression'
+	if scopeEndStays(t, site: site, body: body) then return ScopeHeld.free
+	for i in 0 upto t.listLen(body) 'statements'
+		let s = t.listAt(body, index: i) as ast.NodeID
+		if not bindsTied(ms, p: p, typing: typing, statement: s) then continue 'statements'
+		var bound = Respellings.create(0)
+		addScopeNames(t, s: s, into: bound)
+		// A tuple assigned to names that stand already is held in a local of its own to the end of the block.
+		if bound.count() > 0 then return ScopeHeld.tied(bound.get(0).name.clone())
+		if t.kindOf(s) == ast.NodeKind.tupleAssignStmt then return ScopeHeld.tied(exprText(t, e: ast.tupleAssignStmtValue(t, id: s)))
+	end 'statements'
+	return ScopeHeld.free
+end 'scopeHeld'
+
+// bindsTied is whether what the statement binds in its block is tied to the block's scope: what a 'let', a 'var' or an
+// 'if try' binds, or the tuple that a statement takes apart.
+function bindsTied(ms ast.ModuleState, p ast.Project, typing ast.Typing, statement ast.NodeID) returns bool
+	let t = ms.tree()
+	let kind = t.kindOf(statement)
+	var bound = ast.noType
+	if kind == ast.NodeKind.destructStmt 'destructured'
+		bound = ast.nodeType(typing, node: ast.destructStmtInit(t, id: statement))
+	end 'destructured' else if kind == ast.NodeKind.tupleAssignStmt 'tuple'
+		bound = ast.nodeType(typing, node: ast.tupleAssignStmtValue(t, id: statement))
+	end 'tuple' else if kind == ast.NodeKind.letStmt or kind == ast.NodeKind.ifTryStmt 'named'
+		let local = try typing.nodeLocals.copied(statement as Count) otherwise return false
+		bound = typing.localType(local)
+	end 'named'
+	return ast.tiedToItsScope(ms.types, reads: p.types, t: bound)
+end 'bindsTied'
+
+// scopeEndStays is whether the scope of the block body of the statement site ends where it did once the block is the block
+// around it: the block always leaves, or nothing but the 'end' of the block around follows the statement.
+function scopeEndStays(t ast.Tree, site ast.NodeID, body diag.U32) returns bool
+	if ast.blockEnds(t, s: t.listAt(body, index: table.predecessor(t.listLen(body))) as ast.NodeID) then return true
+	var finish as Count
+	if t.kindOf(site) == ast.NodeKind.ifTryStmt 'conditional'
+		finish = branchEnd(t, s: site)
+	end 'conditional' else 'block'
+		finish = ast.blockStop(t, closer: ast.tryStmtCloser(t, id: site), endLabel: ast.tryStmtEnd(t, id: site))
+		if ast.tryStmtHasOtherwise(t, id: site) then finish = try handlerEnd(t, site: site) otherwise return false
+	end 'block'
+	let next = ast.skipSpace(t, at: finish)
+	return next == t.text.byteLength() or t.text.sliceBytes(next, endPos: ast.wordEnd(t.text, at: next)) == endKeyword
+end 'scopeEndStays'
+
+// untryFix removes a try that covers nothing that can fail, with the handler or the 'else' that never runs, leaving the
+// code the try covers as dropped says (droppedTry) and the scope as held does (scopeHeld). fn is the declared function that
+// holds site, or noFunc for a value, and typing is the module's.
+function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID, dropped DroppedTry, held ScopeHeld) returns diag.Fix
+	let t = ms.tree()
+	let kind = t.kindOf(site)
+	if kind == ast.NodeKind.tryExpr 'expression'
+		return match dropped 'dropped'
+			stands gives untryExprFix(t, site: site, lead: "")
+			discarded gives untryExprFix(t, site: site, lead: discardPrefix)
+			idle gives removalFix(ms, p: p, typing: typing, s: ast.statementDropping(t, e: site), kind: diag.FixKind.untry)
+		end 'dropped'
+	end 'expression'
+	var tied = false
+	match held 'scope'
+		unread(_) then return diag.Fix.none()
+		tied(_) then tied = true
+		free then break
+	end 'scope'
+	if kind == ast.NodeKind.tryStmt then return untryBlockFix(ms, p: p, fn: fn, site: site, tied: tied)
+	if kind == ast.NodeKind.ifTryStmt then return untryIfFix(ms, p: p, typing: typing, fn: fn, site: site, tied: tied)
+	panic("untry: a try fix for a node that is no try")
+end 'untryFix'
+
+// untryExprFix writes what a try expression covers, behind lead, in place of the try, whichever of the forms of handler it
+// has, and of the parentheses the try is written in. What it covers keeps its own, and is given them where it is compound
+// and the try stood as an operand. What it covers may end where no text says (a match whose `end` has no label): the try
+// alone is then removed, where nothing needs its end, which a handler to remove, a parenthesis to close or one to add do.
+function untryExprFix(t ast.Tree, site ast.NodeID, lead String) returns diag.Fix
+	let covered = ast.tryExprE(t, id: site)
+	let needsGrouping = t.groupingOf(covered) == 0 and isCompound(t, e: covered) and ast.isOperand(t, e: site)
+	let kept = try ast.exprExtent(t, e: covered) otherwise 'unended'
+		if ast.tryFailure(t, e: site).handles() or t.groupingOf(site) != 0 or needsGrouping then return diag.Fix.none()
+		return replaceFix(t, kind: diag.FixKind.untry, begin: ast.textOffset(ast.exprStart(t, e: site)), until: ast.textOffset(ast.exprStart(t, e: covered)), text: lead.clone())
+	end 'unended'
+	let until = try writtenTryEnd(t, site: site) otherwise return diag.Fix.none()
+	var open = lead.clone()
+	var close = ""
+	if needsGrouping 'grouped'
+		open = "{lead}("
+		close = ")"
+	end 'grouped'
+	let before = diag.FixEdit.make(t.module, begin: ast.textOffset(ast.exprStart(t, e: site)), until: kept.begin, text: open)
+	return pairFix(diag.FixKind.untry, first: before, second: diag.FixEdit.make(t.module, begin: kept.until, until: ast.textOffset(until), text: close))
+end 'untryExprFix'
+
+// writtenTryEnd is past the try expression site as it is written, its handler and the parentheses it stands in with it.
+function writtenTryEnd(t ast.Tree, site ast.NodeID) returns Count throws ast.Miss
+	var finish = try ast.exprExtent(t, e: ast.tryExprE(t, id: site)).until as Count
+	let failure = ast.tryFailure(t, e: site)
+	if failure.handles() 'handled'
+		finish = try tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t, at: finish)))
+	end 'handled'
+	return ast.groupedEnd(t, e: site, inner: finish)
+end 'writtenTryEnd'
+
+// writtenEnd is past the expression e as it is written, which for a try with a handler is past its handler.
+function writtenEnd(t ast.Tree, e ast.NodeID) returns Count throws ast.Miss
+	if t.kindOf(e) == ast.NodeKind.tryExpr then return try writtenTryEnd(t, site: e)
+	return try ast.exprExtent(t, e: e).until as Count
+end 'writtenEnd'
+
+// untryBlockFix removes the 'try' line of a try block, the line of the 'end' that closes its body and its handler, and one
+// tab of each line of the body, which it keeps. The handler never runs, so what it holds is dropped with it. A block that
+// keeps its scope (tied), or whose names cannot be respelled where they clash, stays where it is (scopedFix). A block whose
+// 'try' or 'end' shares its line with other code has no fix.
+function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID, tied bool) returns diag.Fix
+	let t = ms.tree()
+	let closer = ast.tryStmtCloser(t, id: site)
+	var finish = ast.blockStop(t, closer: closer, endLabel: ast.tryStmtEnd(t, id: site))
+	if ast.tryStmtHasOtherwise(t, id: site) then finish = try handlerEnd(t, site: site) otherwise return diag.Fix.none()
+	let headerBegin = t.lineTable.startOf(t.startOf(site) as Count)
+	let tailAt = t.startOf(closer) as Count
+	let tailBegin = t.lineTable.startOf(tailAt)
+	if not ast.isIndent(t.text, begin: headerBegin, until: t.startOf(site) as Count) or not ast.isIndent(t.text, begin: tailBegin, until: tailAt) 'shared'
+		return diag.Fix.none()
+	end 'shared'
+	// Past the block is also where the next file starts when it ends a file with no final newline, so the line is found by the
+	// block's last byte.
+	var scoped = tied
+	let tailUntil = t.lineTable.afterOf(table.predecessor(finish))
+	let bodyBegin = lineAfterLabel(t, labelRef: ast.tryStmtLabelRef(t, id: site))
+	let kept = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(tailUntil))
+	var edits = splicedEdits(t, headerBegin: headerBegin, bodyBegin: bodyBegin, header: "", tailBegin: tailBegin, tailUntil: tailUntil)
+	if not scoped 'moved'
+		try respellClashes(ms, p: p, fn: fn, site: site, body: ast.tryStmtBodyRef(t, id: site), kept: kept, until: tailBegin, edits: edits) otherwise 'bound'
+			scoped = true
+		end 'bound'
+	end 'moved'
+	if not scoped then return diag.Fix.make(diag.FixKind.untry, edits: edits)
+	let at = t.startOf(site) as Count
+	let header = diag.FixEdit.make(t.module, begin: ast.textOffset(at), until: ast.textOffset(ast.wordEnd(t.text, at: at)), text: alwaysRuns)
+	let blockUntil = ast.blockStop(t, closer: closer, endLabel: ast.tryStmtEnd(t, id: site))
+	return scopedFix(t, site: site, header: header, labelRef: ast.tryStmtLabelRef(t, id: site), blockUntil: blockUntil, finish: finish)
+end 'untryBlockFix'
+
+// untryIfFix writes an 'if try' whose call cannot fail as that call and the statements of its block, which always runs: the
+// name it binds is bound by a 'let' or a 'var', and a call whose value the block reads no name of is kept where computing it
+// does something. The block and the call move into the block around the 'if', where a name they bind is respelled if the
+// function spells it elsewhere. A block that keeps its scope (tied), or whose names cannot be respelled, stays where it is
+// (scopedFix). An 'else if try' keeps its block, as the block of the 'else'.
+function untryIfFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID, tied bool) returns diag.Fix
+	let t = ms.tree()
+	let call = ast.ifTryStmtCall(t, id: site)
+	let covered = try ast.exprExtent(t, e: call) otherwise return diag.Fix.none()
+	let closer = ast.ifTryStmtCloser(t, id: site)
+	let tailAt = t.startOf(closer) as Count
+	let tailBegin = t.lineTable.startOf(tailAt)
+	if not ast.isIndent(t.text, begin: tailBegin, until: tailAt) then return diag.Fix.none()
+	let nested = isElseIf(t, s: site)
+	let ifAt = t.startOf(site) as Count
+	let headerBegin = t.lineTable.startOf(ifAt)
+	if not nested and not ast.isIndent(t.text, begin: headerBegin, until: ifAt) then return diag.Fix.none()
+	let finish = branchEnd(t, s: site)
+	let tailUntil = t.lineTable.afterOf(table.predecessor(finish))
+	let bodyBegin = lineAfterLabel(t, labelRef: ast.ifTryStmtLabelRef(t, id: site))
+	let name = ast.ifTryStmtName(t, id: site)
+	let written = t.text.sliceBytes(covered.begin as Count, endPos: covered.until as Count)
+	let reads = name != "" and name != ast.discardName and namedWithin(ms, p: p, fn: fn, name: name, from: bodyBegin, until: tailBegin)
+	var renamed = diag.FixEdits.create(0)
+	var spelled = name.clone()
+	var scoped = tied
+	if not nested and not scoped 'moved'
+		let kept = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(tailUntil))
+		if reads and (spelledOutside(ms, p: p, fn: fn, name: name, except: kept) or holdsNameWord(t.text, begin: covered.begin as Count, until: covered.until as Count, word: name)) 'clash'
+			spelled = freshName(ms, p: p, fn: fn, name: name, site: site)
+			let binding = Respelling.make(name.clone(), from: bodyBegin, initFrom: bodyBegin, initUntil: bodyBegin)
+			try respell(ms, p: p, fn: fn, binding: binding, fresh: spelled, until: tailBegin, edits: renamed) otherwise 'read'
+				scoped = true
+			end 'read'
+		end 'clash'
+		try respellClashes(ms, p: p, fn: fn, site: site, body: ast.ifTryStmtThenRef(t, id: site), kept: kept, until: tailBegin, edits: renamed) otherwise 'bound'
+			scoped = true
+		end 'bound'
+	end 'moved'
+	if scoped then spelled = name.clone()
+	var value = ""
+	if reads 'bound'
+		let word = varKeyword if ast.ifTryStmtIsVar(t, id: site) else letKeyword
+		value = "{word} {spelled} = {written}"
+	end 'bound' else if deedsOf(p, ms: ms, tree: t, typing: typing, root: call, catchesAround: false).acts() 'acts'
+		value = written.clone() if isStatementValue(t.kindOf(call)) else "{discardPrefix}{written}"
+	end 'acts'
+	if scoped and not nested 'kept'
+		let labelRef = ast.ifTryStmtLabelRef(t, id: site)
+		var opened = "{alwaysRuns} {labelText(t, labelRef: labelRef)}\n"
+		if value != "" then opened = "{opened}{indentOf(t, at: ifAt)}\t{value}\n"
+		let header = diag.FixEdit.make(t.module, begin: ast.textOffset(ifAt), until: ast.textOffset(bodyBegin), text: opened)
+		return scopedFix(t, site: site, header: header, labelRef: labelRef, blockUntil: ast.blockStop(t, closer: closer, endLabel: ast.ifTryStmtEnd(t, id: site)), finish: finish)
+	end 'kept'
+	var edits = diag.FixEdits.create(0)
+	if nested 'elsePart'
+		let labelAt = t.labelStart(ast.ifTryStmtLabelRef(t, id: site)) as Count
+		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(ifAt), until: ast.textOffset(labelAt), text: ""))
+		if value != "" then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(bodyBegin), text: "{indentOf(t, at: tailAt)}\t{value}\n"))
+		let blockUntil = ast.blockStop(t, closer: closer, endLabel: ast.ifTryStmtEnd(t, id: site))
+		if finish > blockUntil then edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(blockUntil), until: ast.textOffset(finish), text: ""))
+	end 'elsePart' else 'statement'
+		let header = "" if value == "" else "{indentOf(t, at: ifAt)}{value}\n"
+		edits = splicedEdits(t, headerBegin: headerBegin, bodyBegin: bodyBegin, header: header, tailBegin: tailBegin, tailUntil: tailUntil)
+		for edit in renamed 'respelled'
+			edits.push(edit.clone())
+		end 'respelled'
+	end 'statement'
+	return diag.Fix.make(diag.FixKind.untry, edits: edits)
+end 'untryIfFix'
+
+// scopedFix keeps the block of the statement site where it is, under a condition that always holds: header writes that
+// condition over the statement's opening, and what follows the block's 'end' at blockUntil, up to finish, becomes an 'else'
+// that never runs. With no 'else' the range analysis and the ownership checks would meet the path where the block never ran.
+function scopedFix(t ast.Tree, site ast.NodeID, consumes header diag.FixEdit, labelRef diag.U32, blockUntil Count, finish Count) returns diag.Fix
+	let label = labelText(t, labelRef: labelRef)
+	let indent = indentOf(t, at: t.startOf(site) as Count)
+	let never = " else {label}\n{indent}\tpanic(\"{neverRunsText}\")\n{indent}end {label}"
+	return pairFix(diag.FixKind.untry, first: header, second: diag.FixEdit.make(t.module, begin: ast.textOffset(blockUntil), until: ast.textOffset(finish), text: never))
+end 'scopedFix'
+
+// namedWithin is whether an expression of the function fn from the offset from until until names name, to read it or to
+// assign it.
+function namedWithin(ms ast.ModuleState, p ast.Project, fn ast.FuncID, name String, from Count, until Count) returns bool
+	let t = ms.tree()
+	let body = ast.ownBody(p, ms: ms, f: fn)
+	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
+		let node = n as ast.NodeID
+		if not t.holds(node) then continue 'nodes'
+		let at = t.startOf(node) as Count
+		if at >= from and at < until and spellsName(t, node: node, name: name) then return true
+	end 'nodes'
+	return false
+end 'namedWithin'
+
+// spellsName is whether the node names name: a name expression, or a target of a tuple assignment.
+function spellsName(t ast.Tree, node ast.NodeID, name String) returns bool
+	let kind = t.kindOf(node)
+	return (kind == ast.NodeKind.nameExpr and ast.nameExprName(t, id: node) == name) or (kind == ast.NodeKind.assignTarget and ast.assignTargetName(t, id: node) == name)
+end 'spellsName'
+
+// lineAfterLabel is the start of the line after the one that the label of labelRef ends, the first of the block it names.
+function lineAfterLabel(t ast.Tree, labelRef diag.U32) returns Count
+	return t.lineTable.afterOf(table.predecessor(ast.labelEnd(t.text, at: t.labelStart(labelRef) as Count)))
+end 'lineAfterLabel'
+
+// splicedEdits moves a block out of the statement that holds it: the lines from headerBegin until bodyBegin, where the
+// block's first line starts, are replaced by header, each line of the block loses one tab, and the lines from tailBegin until
+// tailUntil are deleted.
+function splicedEdits(t ast.Tree, headerBegin Count, bodyBegin Count, consumes header String, tailBegin Count, tailUntil Count) returns diag.FixEdits
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(headerBegin), until: ast.textOffset(bodyBegin), text: header))
+	var line = bodyBegin
+	while line < tailBegin 'body'
+		if t.text.byteAt(line) == tabByte 'indented'
+			edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(line), until: ast.textOffset(line + 1), text: ""))
+		end 'indented'
+		line = t.lineTable.afterOf(line)
+	end 'body'
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(tailUntil), text: ""))
+	return edits
+end 'splicedEdits'
+
+// respellClashes adds to edits a fresh spelling for each name that a statement of the list body, the block of site, binds in
+// the list's own scope and that the function fn spells outside the text kept: moving the block out would have the binding
+// take the place of another. It throws where respell does.
+function respellClashes(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID, body diag.U32, kept ast.Extent, until Count, mutates edits diag.FixEdits) throws ast.Miss
+	var bound = Respellings.create(0)
+	boundInList(ms.tree(), body: body, into: bound)
+	for binding in bound 'bound'
+		if not spelledOutside(ms, p: p, fn: fn, name: binding.name, except: kept) then continue 'bound'
+		let fresh = freshName(ms, p: p, fn: fn, name: binding.name, site: site)
+		try respell(ms, p: p, fn: fn, binding: binding, fresh: fresh, until: until, edits: edits)
+	end 'bound'
+end 'respellClashes'
+
+// Respelling is a name that a statement of a moved block binds: its reads are from the offset from on, but for those of its
+// initialiser, from initFrom until initUntil, which read what is around.
+type Respelling
+	var name as String
+	var from as Count
+	var initFrom as Count
+	var initUntil as Count
+
+	static function make(consumes name String, from Count, initFrom Count, initUntil Count) returns Respelling
+		return Respelling{name: name, from: from, initFrom: initFrom, initUntil: initUntil}
+	end 'make'
+end 'Respelling'
+
+typealias Respellings = Array with Respelling
+
+// boundInList adds the names that a statement of the list body binds in the list's own scope: a let's, a destructuring's or a
+// tuple assignment's new let or var. The other statements bind only in blocks of their own.
+function boundInList(t ast.Tree, body diag.U32, mutates into Respellings)
+	for i in 0 upto t.listLen(body) 'statements'
+		addScopeNames(t, s: t.listAt(body, index: i) as ast.NodeID, into: into)
+	end 'statements'
+end 'boundInList'
+
+// addScopeNames adds the names that the statement s binds in the scope of the list that holds it.
+function addScopeNames(t ast.Tree, s ast.NodeID, mutates into Respellings)
+	let k = t.kindOf(s)
+	if k == ast.NodeKind.letStmt 'let'
+		addScopeName(t, s: s, name: ast.letStmtName(t, id: s), init: ast.letStmtInit(t, id: s), into: into)
+	end 'let' else if k == ast.NodeKind.destructStmt 'destructured'
+		let names = ast.destructStmtNamesRef(t, id: s)
+		for j in 0 upto t.listLen(names) 'names'
+			addScopeName(t, s: s, name: ast.bindNameName(t, id: t.listAt(names, index: j) as ast.NodeID), init: ast.destructStmtInit(t, id: s), into: into)
+		end 'names'
+	end 'destructured' else if k == ast.NodeKind.tupleAssignStmt 'tuple'
+		let targets = ast.tupleAssignStmtTargetsRef(t, id: s)
+		for j in 0 upto t.listLen(targets) 'targets'
+			let target = t.listAt(targets, index: j) as ast.NodeID
+			let declares = t.kindOf(target) == ast.NodeKind.assignTarget and (ast.assignTargetIsLet(t, id: target) or ast.assignTargetIsVar(t, id: target))
+			if declares then addScopeName(t, s: s, name: ast.assignTargetName(t, id: target), init: ast.tupleAssignStmtValue(t, id: s), into: into)
+		end 'targets'
+	end 'tuple'
+end 'addScopeNames'
+
+// addScopeName adds name, which the statement s binds to init, or to nothing where init is 0. An initialiser whose end no text
+// says is taken for none, so that the whole statement is respelled.
+function addScopeName(t ast.Tree, s ast.NodeID, name String, init ast.NodeID, mutates into Respellings)
+	if name == ast.discardName then return
+	let from = t.startOf(s) as Count
+	var initFrom = from
+	var initUntil = from
+	if init != 0 'valued'
+		if let until = try writtenEnd(t, e: init) 'ended'
+			initFrom = ast.exprStart(t, e: init)
+			initUntil = until
+		end 'ended'
+	end 'valued'
+	into.push(Respelling.make(name.clone(), from: from, initFrom: initFrom, initUntil: initUntil))
+end 'addScopeName'
+
+// freshName is the spelling that name takes where the moved block of site clashes with it: name and the number of site
+// among the try blocks and 'if try's of the function, passed over where the function spells it (hoistedName), so that two
+// fixes of one round never give one spelling.
+function freshName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, name String, site ast.NodeID) returns String
+	let t = ms.tree()
+	let body = ast.ownBody(p, ms: ms, f: fn)
+	var rank = 1 as Count
+	var total = 0 as Count
+	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
+		let node = n as ast.NodeID
+		if not t.holds(node) then continue 'nodes'
+		let kind = t.kindOf(node)
+		if kind != ast.NodeKind.tryStmt and kind != ast.NodeKind.ifTryStmt then continue 'nodes'
+		total = table.successor(total)
+		if t.startOf(node) < t.startOf(site) then rank = table.successor(rank)
+	end 'nodes'
+	return hoistedName(ms, p: p, fn: fn, base: name, rank: table.successor(rank), total: total, taken: ast.StringList.create(0))
+end 'freshName'
+
+// respell adds to edits the spelling fresh for each place, before the offset until, that binds or reads the name of binding.
+// It throws where the function spells the name in a form this does not rewrite: a binder of a handler or of a pattern, or a
+// call of the name, which may be a call of a function that has it too.
+function respell(ms ast.ModuleState, p ast.Project, fn ast.FuncID, binding Respelling, fresh String, until Count, mutates edits diag.FixEdits) throws ast.Miss
+	let t = ms.tree()
+	let body = ast.ownBody(p, ms: ms, f: fn)
+	for n in (body.node as Count) upto (body.closer as Count) 'nodes'
+		let node = n as ast.NodeID
+		if not t.holds(node) then continue 'nodes'
+		let at = t.startOf(node) as Count
+		if at < binding.from or at >= until or (at >= binding.initFrom and at < binding.initUntil) then continue 'nodes'
+		let kind = t.kindOf(node)
+		if kind == ast.NodeKind.callExpr 'call'
+			let callee = ast.callExprCallee(t, id: node)
+			if t.kindOf(callee) == ast.NodeKind.nameExpr and ast.nameExprName(t, id: callee) == binding.name then throw ast.Miss.notFound
+		end 'call'
+		let renames = spellsName(t, node: node, name: binding.name) or (isBinderByWord(t, node: node) and ast.bindsName(t, node: node, name: binding.name))
+		if renames 'spelled'
+			let word = try nameWordAt(t.text, begin: at, until: until, word: binding.name)
+			edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(word), until: ast.textOffset(offsetPast(word, by: binding.name.byteLength())), text: fresh.clone()))
+		end 'spelled' else if ast.bindsName(t, node: node, name: binding.name) 'other'
+			throw ast.Miss.notFound
+		end 'other'
+	end 'nodes'
+end 'respell'
+
+// isBinderByWord is whether the name a node binds is the first word of its text that spells it.
+function isBinderByWord(t ast.Tree, node ast.NodeID) returns bool
+	let kind = t.kindOf(node)
+	if kind == ast.NodeKind.ifTryStmt then return ast.ifTryStmtErrName(t, id: node) == ""
+	return kind == ast.NodeKind.letStmt or kind == ast.NodeKind.bindName or kind == ast.NodeKind.forStmt or kind == ast.NodeKind.closureParam
+end 'isBinderByWord'
+
+// handlerEnd is past the handler of the try block site, which has an 'otherwise': the 'end' of the block it is, or the one
+// statement it is, which ends as the handler of a try expression of the same form does.
+function handlerEnd(t ast.Tree, site ast.NodeID) returns Count throws ast.Miss
+	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 then return ast.blockStop(t, closer: ast.tryStmtHandlerCloser(t, id: site), endLabel: ast.tryStmtHandlerEnd(t, id: site))
+	let stmt = t.listAt(ast.tryStmtHandlerRef(t, id: site), index: 0) as ast.NodeID
+	return try tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
+end 'handlerEnd'
+
+// lineHandlerFailure is the failure that the one statement stmt of a try block's handler writes, which the grammar limits to
+// a panic and a throws.
+function lineHandlerFailure(t ast.Tree, stmt ast.NodeID) returns ast.TryFailure
+	let kind = t.kindOf(stmt)
+	if kind == ast.NodeKind.exprStmt then return ast.TryFailure.panics(ast.exprStmtE(t, id: stmt))
+	if kind == ast.NodeKind.throwStmt then return ast.TryFailure.throws(stmt)
+	panic("untry: the one-line handler of a try block is a {kind.name}")
+end 'lineHandlerFailure'
+
+// tryEnd is where a try ends whose failure is failure and whose handler is written from afterOtherwise, past its 'otherwise'
+// and the name it binds: after its fallback, the value of its return or throw, the statement or the block its handler is, or
+// the word ignore.
+function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Count throws ast.Miss
+	return match failure 'failure'
+		ignores gives ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise))
+		handler(block) gives ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block))
+		passes or
+		returns or
+		throws or
+		breaks or
+		continues or
+		value or
+		panics gives try ast.failureEnd(t, failure: failure) otherwise throw ast.Miss.notFound
+	end 'failure'
+end 'tryEnd'
+
+// StatementHolder is what holds a statement, which decides what its removal leaves.
+union StatementHolder
+	// body is a function's body, the one block that may hold no statement.
+	body
+	loop
+	thenBlock(branch ast.NodeID)
+	elseBlock(branch ast.NodeID)
+	handler(block ast.NodeID)
+	tryBlock
+	matchArm
+end 'StatementHolder'
+
+// HeldStatement is where a statement stands, and whether it is the one statement there.
+type HeldStatement
+	var holder as StatementHolder
+	var sole as bool
+
+	static function make(consumes holder StatementHolder, sole bool) returns HeldStatement
+		return HeldStatement{holder: holder, sole: sole}
+	end 'make'
+end 'HeldStatement'
+
+// holdingOf is where the statement s stands. A list that no node holds is a function's body.
+function holdingOf(t ast.Tree, s ast.NodeID) returns HeldStatement
+	for at in 1 upto t.records.count() 'records'
+		let node = ast.nodeOf(at)
+		if not t.holds(node) then continue 'records'
+		let kind = t.kindOf(node)
+		if kind == ast.NodeKind.ifStmt 'if'
+			if listHolds(t, ref: ast.ifStmtThenRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.thenBlock(node), sole: t.listLen(ast.ifStmtThenRef(t, id: node)) == 1)
+			if listHolds(t, ref: ast.ifStmtElseRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.elseBlock(node), sole: t.listLen(ast.ifStmtElseRef(t, id: node)) == 1)
+		end 'if' else if kind == ast.NodeKind.ifTryStmt 'ifTry'
+			if listHolds(t, ref: ast.ifTryStmtThenRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.thenBlock(node), sole: t.listLen(ast.ifTryStmtThenRef(t, id: node)) == 1)
+			if listHolds(t, ref: ast.ifTryStmtElseRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.elseBlock(node), sole: t.listLen(ast.ifTryStmtElseRef(t, id: node)) == 1)
+		end 'ifTry' else if kind == ast.NodeKind.whileStmt 'while'
+			if listHolds(t, ref: ast.whileStmtBodyRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.loop, sole: t.listLen(ast.whileStmtBodyRef(t, id: node)) == 1)
+		end 'while' else if kind == ast.NodeKind.forStmt 'for'
+			if listHolds(t, ref: ast.forStmtBodyRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.loop, sole: t.listLen(ast.forStmtBodyRef(t, id: node)) == 1)
+		end 'for' else if kind == ast.NodeKind.tryStmt 'try'
+			if listHolds(t, ref: ast.tryStmtBodyRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.tryBlock, sole: t.listLen(ast.tryStmtBodyRef(t, id: node)) == 1)
+			if listHolds(t, ref: ast.tryStmtHandlerRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.tryBlock, sole: t.listLen(ast.tryStmtHandlerRef(t, id: node)) == 1)
+		end 'try' else if kind == ast.NodeKind.handlerBlock 'handler'
+			if listHolds(t, ref: ast.handlerBlockBodyRef(t, id: node), s: s) then return HeldStatement.make(StatementHolder.handler(node), sole: t.listLen(ast.handlerBlockBodyRef(t, id: node)) == 1)
+		end 'handler' else if kind == ast.NodeKind.matchArm and ast.matchArmAction(t, id: node) == s 'arm'
+			return HeldStatement.make(StatementHolder.matchArm, sole: true)
+		end 'arm'
+	end 'records'
+	return HeldStatement.make(StatementHolder.body, sole: false)
+end 'holdingOf'
+
+function listHolds(t ast.Tree, ref diag.U32, s ast.NodeID) returns bool
+	for i in 0 upto t.listLen(ref) 'statements'
+		if t.listAt(ref, index: i) as ast.NodeID == s then return true
+	end 'statements'
+	return false
+end 'listHolds'
+
+// removalFix removes the statement s, which does nothing, as a fix of kind. A block other than a function's body may not be
+// empty, so where s is all of one: the action of a match arm becomes the 'break' that leaves the match; the body of a loop,
+// a 'continue'; an 'else' goes; an 'if' goes where its condition does nothing, and otherwise its condition stays; a handler
+// block becomes 'ignore'. A try block of nothing but s covers nothing that can fail, and its own fix comes first.
+function removalFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, s ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let t = ms.tree()
+	let held = holdingOf(t, s: s)
+	return match held.holder 'holder'
+		body gives deletionFix(t, s: s, kind: kind)
+		matchArm gives statementFix(t, s: s, kind: kind, text: "break")
+		loop gives statementFix(t, s: s, kind: kind, text: "continue") if held.sole else deletionFix(t, s: s, kind: kind)
+		thenBlock(branch) gives emptiedBranchFix(ms, p: p, typing: typing, branch: branch, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
+		elseBlock(branch) gives droppedElseFix(t, branch: branch, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
+		handler(block) gives ignoredHandlerFix(t, block: block, kind: kind) if held.sole else deletionFix(t, s: s, kind: kind)
+		tryBlock gives diag.Fix.none() if held.sole else deletionFix(t, s: s, kind: kind)
+	end 'holder'
+end 'removalFix'
+
+// statementBegin and statementEnd are the bytes of a statement that removalFix removes: a discard, a statement of an
+// expression or an 'if'.
+function statementBegin(t ast.Tree, s ast.NodeID) returns Count
+	if t.kindOf(s) == ast.NodeKind.exprStmt then return ast.exprStart(t, e: ast.exprStmtE(t, id: s))
+	return t.startOf(s) as Count
+end 'statementBegin'
+
+function statementEnd(t ast.Tree, s ast.NodeID) returns Count throws ast.Miss
+	let kind = t.kindOf(s)
+	if kind == ast.NodeKind.discardStmt then return try writtenEnd(t, e: ast.discardStmtValue(t, id: s))
+	if kind == ast.NodeKind.exprStmt then return try writtenEnd(t, e: ast.exprStmtE(t, id: s))
+	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return branchEnd(t, s: s)
+	panic("untry: the removal of a {kind.name}")
+end 'statementEnd'
+
+// statementFix writes text in place of the statement s.
+function statementFix(t ast.Tree, s ast.NodeID, kind diag.FixKind, text String) returns diag.Fix
+	let until = try statementEnd(t, s: s) otherwise return diag.Fix.none()
+	return replaceFix(t, kind: kind, begin: ast.textOffset(statementBegin(t, s: s)), until: ast.textOffset(until), text: text.clone())
+end 'statementFix'
+
+// deletionFix deletes the lines of the statement s, which it has to stand alone on.
+function deletionFix(t ast.Tree, s ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let begin = statementBegin(t, s: s)
+	let until = try statementEnd(t, s: s) otherwise return diag.Fix.none()
+	if not aloneOnItsLine(t, begin: begin, until: until) then return diag.Fix.none()
+	return replaceFix(t, kind: kind, begin: ast.textOffset(ast.logicalLineBegin(t, at: begin)), until: ast.textOffset(ast.logicalLineAfter(t, at: until)), text: "")
+end 'deletionFix'
+
+// branchEnd is past the 'if' or the 'if try' s, its 'else' and the chain that follows that one with it.
+function branchEnd(t ast.Tree, s ast.NodeID) returns Count
+	if t.kindOf(s) == ast.NodeKind.ifStmt 'if'
+		if ast.ifStmtIsLine(t, id: s) then return ast.logicalLineEnd(t, at: t.startOf(s) as Count)
+		if not ast.ifStmtHasElse(t, id: s) then return ast.blockStop(t, closer: ast.ifStmtCloser(t, id: s), endLabel: ast.ifStmtEnd(t, id: s))
+		if ast.ifStmtElseLabelRef(t, id: s) != 0 then return ast.blockStop(t, closer: ast.ifStmtElseCloser(t, id: s), endLabel: ast.ifStmtElseEnd(t, id: s))
+		return branchEnd(t, s: t.listAt(ast.ifStmtElseRef(t, id: s), index: 0) as ast.NodeID)
+	end 'if'
+	if not ast.ifTryStmtHasElse(t, id: s) then return ast.blockStop(t, closer: ast.ifTryStmtCloser(t, id: s), endLabel: ast.ifTryStmtEnd(t, id: s))
+	if ast.ifTryStmtElseLabelRef(t, id: s) != 0 then return ast.blockStop(t, closer: ast.ifTryStmtElseCloser(t, id: s), endLabel: ast.ifTryStmtElseEnd(t, id: s))
+	return branchEnd(t, s: t.listAt(ast.ifTryStmtElseRef(t, id: s), index: 0) as ast.NodeID)
+end 'branchEnd'
+
+// isElseIf is whether the 'if' or 'if try' s is written after the 'else' of another, with no block of its own around it.
+function isElseIf(t ast.Tree, s ast.NodeID) returns bool
+	let held = holdingOf(t, s: s)
+	return match held.holder 'holder'
+		elseBlock(branch) gives (ast.ifStmtElseLabelRef(t, id: branch) if t.kindOf(branch) == ast.NodeKind.ifStmt else ast.ifTryStmtElseLabelRef(t, id: branch)) == 0
+		body or
+		loop or
+		thenBlock or
+		handler or
+		tryBlock or
+		matchArm gives false
+	end 'holder'
+end 'isElseIf'
+
+// indentOf is the tabs that start the line that holds at.
+function indentOf(t ast.Tree, at Count) returns String
+	let begin = ast.logicalLineBegin(t, at: at)
+	return t.text.sliceBytes(begin, endPos: offsetPast(begin, by: indentWidth(t.text, begin: begin))).clone()
+end 'indentOf'
+
+// labelText is the label of labelRef as it is written, its quotes with it.
+function labelText(t ast.Tree, labelRef diag.U32) returns String
+	let begin = t.labelStart(labelRef) as Count
+	return t.text.sliceBytes(begin, endPos: ast.labelEnd(t.text, at: begin)).clone()
+end 'labelText'
+
+// droppedElseFix deletes the 'else' of the 'if' or 'if try' branch.
+function droppedElseFix(t ast.Tree, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+	var thenUntil as Count
+	if t.kindOf(branch) == ast.NodeKind.ifStmt 'if'
+		thenUntil = ast.blockStop(t, closer: ast.ifStmtCloser(t, id: branch), endLabel: ast.ifStmtEnd(t, id: branch))
+	end 'if' else 'ifTry'
+		thenUntil = ast.blockStop(t, closer: ast.ifTryStmtCloser(t, id: branch), endLabel: ast.ifTryStmtEnd(t, id: branch))
+	end 'ifTry'
+	return replaceFix(t, kind: kind, begin: ast.textOffset(thenUntil), until: ast.textOffset(branchEnd(t, s: branch)), text: "")
+end 'droppedElseFix'
+
+// emptiedBranchFix is removalFix of the one statement of the block of branch, which runs when its condition or its call
+// succeeds.
+function emptiedBranchFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let t = ms.tree()
+	if t.kindOf(branch) == ast.NodeKind.ifTryStmt then return triedBranchFix(t, branch: branch, kind: kind)
+	if ast.ifStmtHasElse(t, id: branch) then return negatedBranchFix(t, branch: branch, kind: kind)
+	let cond = ast.ifStmtCond(t, id: branch)
+	// An operation of the condition may fail into a try around the 'if', which the check of a discard has not judged.
+	if not deedsOf(p, ms: ms, tree: t, typing: typing, root: cond, catchesAround: true).acts() then return removalFix(ms, p: p, typing: typing, s: branch, kind: kind)
+	let extent = try ast.exprExtent(t, e: cond) otherwise return diag.Fix.none()
+	return inPlaceFix(t, branch: branch, labelRef: ast.ifStmtLabelRef(t, id: branch), statement: "{discardPrefix}{t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)}", kind: kind)
+end 'emptiedBranchFix'
+
+// inPlaceFix writes statement in place of the whole of branch: where branch is an 'else if', as the block of the 'else',
+// under the label of labelRef.
+function inPlaceFix(t ast.Tree, branch ast.NodeID, labelRef diag.U32, statement String, kind diag.FixKind) returns diag.Fix
+	let begin = t.startOf(branch) as Count
+	var text = statement.clone()
+	if isElseIf(t, s: branch) 'elsePart'
+		let indent = indentOf(t, at: begin)
+		let label = labelText(t, labelRef: labelRef)
+		text = "{label}\n{indent}\t{statement}\n{indent}end {label}"
+	end 'elsePart'
+	return replaceFix(t, kind: kind, begin: ast.textOffset(begin), until: ast.textOffset(branchEnd(t, s: branch)), text: text)
+end 'inPlaceFix'
+
+// negatedBranchFix writes an 'if' whose block does nothing as the 'if' of the opposite condition over the block of its 'else'.
+function negatedBranchFix(t ast.Tree, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let cond = ast.ifStmtCond(t, id: branch)
+	let extent = try ast.exprExtent(t, e: cond) otherwise return diag.Fix.none()
+	var negated = "not {t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)}"
+	if t.kindOf(cond) == ast.NodeKind.unaryExpr and ast.unaryExprOp(t, id: cond) == "not" 'negation'
+		let operand = try ast.exprExtent(t, e: ast.unaryExprE(t, id: cond)) otherwise return diag.Fix.none()
+		negated = t.text.sliceBytes(operand.begin as Count, endPos: operand.until as Count).clone()
+	end 'negation' else if t.groupingOf(cond) == 0 and isCompound(t, e: cond) 'compound'
+		negated = "not ({t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)})"
+	end 'compound'
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: extent.begin, until: extent.until, text: negated))
+	let labelRef = ast.ifStmtLabelRef(t, id: branch)
+	let labelAt = t.labelStart(labelRef) as Count
+	let elseLabelRef = ast.ifStmtElseLabelRef(t, id: branch)
+	if elseLabelRef != 0 'block'
+		let elseAt = t.labelStart(elseLabelRef) as Count
+		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(labelAt), until: ast.textOffset(ast.labelEnd(t.text, at: elseAt)), text: labelText(t, labelRef: elseLabelRef)))
+	end 'block' else 'chain'
+		wrapChain(t, branch: branch, chain: t.listAt(ast.ifStmtElseRef(t, id: branch), index: 0) as ast.NodeID, from: ast.labelEnd(t.text, at: labelAt), lead: "", label: labelText(t, labelRef: labelRef), edits: edits)
+	end 'chain'
+	return diag.Fix.make(kind, edits: edits)
+end 'negatedBranchFix'
+
+// triedBranchFix writes an 'if try' whose block does nothing as the 'try' statement of its call: the 'else' is its handler,
+// and with none the failure is ignored. An 'else if try' with an 'else' has no fix.
+function triedBranchFix(t ast.Tree, branch ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let covered = try ast.exprExtent(t, e: ast.ifTryStmtCall(t, id: branch)) otherwise return diag.Fix.none()
+	let written = t.text.sliceBytes(covered.begin as Count, endPos: covered.until as Count)
+	let labelRef = ast.ifTryStmtLabelRef(t, id: branch)
+	if not ast.ifTryStmtHasElse(t, id: branch) then return inPlaceFix(t, branch: branch, labelRef: labelRef, statement: "{tryPrefix}{written} {otherwiseKeyword} ignore", kind: kind)
+	if isElseIf(t, s: branch) then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: t.startOf(branch), until: covered.begin, text: tryPrefix))
+	if ast.ifTryStmtElseLabelRef(t, id: branch) != 0 'block'
+		let thenUntil = ast.blockStop(t, closer: ast.ifTryStmtCloser(t, id: branch), endLabel: ast.ifTryStmtEnd(t, id: branch))
+		let elseEnd = ast.wordEnd(t.text, at: ast.skipSpace(t, at: thenUntil))
+		edits.push(diag.FixEdit.make(t.module, begin: covered.until, until: ast.textOffset(elseEnd), text: " {otherwiseKeyword}"))
+	end 'block' else 'chain'
+		let label = labelText(t, labelRef: labelRef)
+		wrapChain(t, branch: branch, chain: t.listAt(ast.ifTryStmtElseRef(t, id: branch), index: 0) as ast.NodeID, from: covered.until as Count, lead: " {otherwiseKeyword} {label}", label: label, edits: edits)
+	end 'chain'
+	return diag.Fix.make(kind, edits: edits)
+end 'triedBranchFix'
+
+// wrapChain writes the 'else if' chain that follows the block of branch as the one statement of a block labelled label: what
+// stands from from until the chain is replaced by lead and the line the chain then starts.
+function wrapChain(t ast.Tree, branch ast.NodeID, chain ast.NodeID, from Count, lead String, label String, mutates edits diag.FixEdits)
+	let indent = indentOf(t, at: t.startOf(branch) as Count)
+	let chainAt = t.startOf(chain) as Count
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(from), until: ast.textOffset(chainAt), text: "{lead}\n{indent}\t"))
+	let finish = branchEnd(t, s: branch)
+	var line = t.lineTable.afterOf(chainAt)
+	while line < finish 'chained'
+		if t.text.byteAt(line) == tabByte then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(line), text: "\t"))
+		line = t.lineTable.afterOf(line)
+	end 'chained'
+	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(finish), text: "\n{indent}end {label}"))
+end 'wrapChain'
+
+// ignoredHandlerFix writes 'ignore' in place of the handler block block, whose one statement does nothing.
+function ignoredHandlerFix(t ast.Tree, block ast.NodeID, kind diag.FixKind) returns diag.Fix
+	let site = try triedWith(t, block: block) otherwise return diag.Fix.none()
+	let covered = try ast.exprExtent(t, e: ast.tryExprE(t, id: site)) otherwise return diag.Fix.none()
+	let afterOtherwise = ast.wordEnd(t.text, at: ast.skipSpace(t, at: covered.until as Count))
+	let finish = ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block))
+	return replaceFix(t, kind: kind, begin: ast.textOffset(afterOtherwise), until: ast.textOffset(finish), text: " ignore")
+end 'ignoredHandlerFix'
+
+// triedWith is the try expression whose handler is the block block.
+function triedWith(t ast.Tree, block ast.NodeID) returns ast.NodeID throws ast.Miss
+	for at in 1 upto t.records.count() 'records'
+		let node = ast.nodeOf(at)
+		if not t.holds(node) or t.kindOf(node) != ast.NodeKind.tryExpr then continue 'records'
+		let held = match ast.tryFailure(t, e: node) 'failure'
+			handler(written) gives written == block
+			passes or
+			ignores or
+			value or
+			panics or
+			returns or
+			breaks or
+			continues or
+			throws gives false
+		end 'failure'
+		if held then return node
+	end 'records'
+	throw ast.Miss.notFound
+end 'triedWith'

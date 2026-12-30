@@ -84,6 +84,14 @@ function replaceFix(t ast.Tree, kind diag.FixKind, begin diag.U32, until diag.U3
 	return diag.Fix.make(kind, edits: edits)
 end 'replaceFix'
 
+// pairFix is the fix of kind that makes the edits first and second together.
+function pairFix(kind diag.FixKind, consumes first diag.FixEdit, consumes second diag.FixEdit) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	edits.push(first)
+	edits.push(second)
+	return diag.Fix.make(kind, edits: edits)
+end 'pairFix'
+
 // bindingFix writes prefix on the line of the statement that starts at start and holds the expression extent, and replacement in
 // place of the expression: as one edit where the expression is the whole of the statement's start.
 function bindingFix(t ast.Tree, kind diag.FixKind, extent ast.Extent, start Count, consumes prefix String, consumes replacement String) returns diag.Fix
@@ -237,7 +245,7 @@ function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.Fi
 		if hoistWords(t, from: start, until: span.begin as Count, before: true) != HoistWord.neutral or hoistWords(t, from: span.until as Count, until: lineEnd, before: false) == HoistWord.misplaced 'unbound'
 			return diag.Fix.none()
 		end 'unbound'
-		let name = hoistedName(ms, p: p, fn: fn, rank: rankOf(t, node: node, counted: counted), total: counted.count(), taken: taken)
+		let name = hoistedName(ms, p: p, fn: fn, base: hoistBase, rank: rankOf(t, node: node, counted: counted), total: counted.count(), taken: taken)
 		taken.push(name.clone())
 		bindings = "{bindings}{letKeyword} {name} = {t.text.sliceBytes(tried.begin as Count, endPos: tried.until as Count)}\n{indent}"
 		written = "{written}{t.text.sliceBytes(at, endPos: span.begin as Count)}{name}"
@@ -470,45 +478,19 @@ let zeroDigit = 48 as Byte
 
 let nineDigit = 57 as Byte
 
-// hoistedName is the name of the local that coverFix binds a try to: `tried` and the try's number among the counted tries of
-// its function fn (rank of total), so that the names come from the function alone, whatever the rest of the module holds. A
-// name that the function spells already (spelledOutside), or another of the fix's (taken), is passed over for the number
-// total further on, which no counted try of the function has.
-function hoistedName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, rank Count, total Count, taken ast.StringList) returns String
+// hoistedName is the name of a local that a fix adds: base and the number of what it is added for among the total counted of
+// the function fn (rank), so that the names come from the function alone, whatever the rest of the module holds. A name that
+// the function spells already (spelledOutside), or another of the fix's (taken), is passed over for the number total further
+// on, which nothing counted has.
+function hoistedName(ms ast.ModuleState, p ast.Project, fn ast.FuncID, base String, rank Count, total Count, taken ast.StringList) returns String
 	var number = rank
-	var name = "{hoistBase}{number}"
+	var name = "{base}{number}"
 	while spelledAnywhere(ms, p: p, fn: fn, name: name) or taken.contains(name) 'written'
-		number = try number + total otherwise panic("fixes: more tries than a module holds")
-		name = "{hoistBase}{number}"
+		number = try number + total otherwise panic("fixes: more names than a module holds")
+		name = "{base}{number}"
 	end 'written'
 	return name
 end 'hoistedName'
-
-// untryFix removes a try that covers nothing that can fail, with the handler that never runs, leaving the code the try
-// covers. A conditional try has no fix: its block and its else are written as a call and the code that follows it. Nor has a
-// try whose value a statement drops where what it covers cannot stand there without it (dropsWithout). fn is the declared
-// function that holds site, or noFunc for a value, and typing is the module's.
-function untryFix(ms ast.ModuleState, p ast.Project, typing ast.Typing, fn ast.FuncID, site ast.NodeID) returns diag.Fix
-	let t = ms.tree()
-	let kind = t.kindOf(site)
-	if kind == ast.NodeKind.tryExpr then return untryExprFix(t, site: site) if dropsWithout(ms, p: p, typing: typing, site: site) else diag.Fix.none()
-	if kind == ast.NodeKind.tryStmt then return untryBlockFix(ms, p: p, fn: fn, site: site)
-	if kind == ast.NodeKind.ifTryStmt then return diag.Fix.none()
-	panic("fixes: a try fix for a node that is no try")
-end 'untryFix'
-
-// dropsWithout is whether what the try expression site covers can stand where the try does once the try is removed, as far
-// as a statement's dropping its value goes: a statement of its own is a call, a panic, an await, a spawn or another try,
-// and '_ =' takes a value that is made by doing something (E3067).
-function dropsWithout(ms ast.ModuleState, p ast.Project, typing ast.Typing, site ast.NodeID) returns bool
-	let t = ms.tree()
-	let statement = ast.statementDropping(t, e: site)
-	if statement == 0 then return true
-	let covered = ast.tryExprE(t, id: site)
-	if t.kindOf(statement) == ast.NodeKind.discardStmt then return deedsOf(p, ms: ms, tree: t, typing: typing, root: covered, catchesAround: false).acts()
-	let kind = t.kindOf(covered)
-	return kind == ast.NodeKind.callExpr or kind == ast.NodeKind.panicExpr or kind == ast.NodeKind.awaitExpr or kind == ast.NodeKind.spawnExpr or kind == ast.NodeKind.tryExpr
-end 'dropsWithout'
 
 // unrequireFix removes the invariant of the while loop s with its 'requires', which is the change a loop invariant that the
 // analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known. A header that the
@@ -528,134 +510,6 @@ function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
 	if past > below then fix.joined(replaceFix(t, kind: diag.FixKind.unrequire, begin: ast.textOffset(below), until: ast.textOffset(past), text: ""))
 	return fix
 end 'unrequireFix'
-
-// untryExprFix writes what a try expression covers in place of the try, whichever of the forms of handler it has, and of the
-// parentheses the try is written in. What it covers keeps its own, and is given them where it is compound and the try stood
-// as an operand. What it covers may end where no text says (a match whose `end` has no label): the try alone is then
-// removed, where nothing needs its end, which a handler to remove, a parenthesis to close or one to add do.
-function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
-	let covered = ast.tryExprE(t, id: site)
-	let needsGrouping = t.groupingOf(covered) == 0 and isCompound(t, e: covered)
-	let kept = try ast.exprExtent(t, e: covered) otherwise 'unended'
-		if ast.tryFailure(t, e: site).handles() or t.groupingOf(site) != 0 or needsGrouping then return diag.Fix.none()
-		var edits = diag.FixEdits.create(0)
-		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(ast.exprStart(t, e: site)), until: ast.textOffset(ast.exprStart(t, e: covered)), text: ""))
-		return diag.Fix.make(diag.FixKind.untry, edits: edits)
-	end 'unended'
-	var finish = kept.until as Count
-	let failure = ast.tryFailure(t, e: site)
-	if failure.handles() 'handled'
-		finish = try tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t, at: finish))) otherwise return diag.Fix.none()
-	end 'handled'
-	let begin = ast.textOffset(ast.exprStart(t, e: site))
-	let until = ast.textOffset(ast.groupedEnd(t, e: site, inner: finish))
-	var open = ""
-	var close = ""
-	if needsGrouping and ast.isOperand(t, e: site) 'grouped'
-		open = "("
-		close = ")"
-	end 'grouped'
-	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(t.module, begin: begin, until: kept.begin, text: open))
-	edits.push(diag.FixEdit.make(t.module, begin: kept.until, until: until, text: close))
-	return diag.Fix.make(diag.FixKind.untry, edits: edits)
-end 'untryExprFix'
-
-// untryBlockFix removes the 'try' line of a try block, the line of the 'end' that closes its body and its handler, and one
-// tab of each line of the body, which it keeps. The handler never runs, so what it holds is dropped with it. A block whose
-// 'try' or 'end' shares its line with other code has no fix, and nor has one whose body binds a name in its own scope that
-// the function fn spells outside the block: the binding would move into the scope around the block, where it could clash
-// with that name or change what a read of it means.
-function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID) returns diag.Fix
-	let t = ms.tree()
-	let closer = ast.tryStmtCloser(t, id: site)
-	var finish = ast.blockStop(t, closer: closer, endLabel: ast.tryStmtEnd(t, id: site))
-	if ast.tryStmtHasOtherwise(t, id: site) then finish = try handlerEnd(t, site: site) otherwise return diag.Fix.none()
-	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
-	let headerBegin = t.lineTable.startOf(t.startOf(site) as Count)
-	let tailAt = t.startOf(closer) as Count
-	let tailBegin = t.lineTable.startOf(tailAt)
-	if not ast.isIndent(t.text, begin: headerBegin, until: t.startOf(site) as Count) or not ast.isIndent(t.text, begin: tailBegin, until: tailAt) 'shared'
-		return diag.Fix.none()
-	end 'shared'
-	// Past the block is also where the next file starts when it ends a file with no final newline, so the line is found by the
-	// block's last byte.
-	let block = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))))
-	if scopeNameSpelled(ms, p: p, fn: fn, body: ast.tryStmtBodyRef(t, id: site), kept: block) then return diag.Fix.none()
-	var edits = diag.FixEdits.create(0)
-	var line = t.lineTable.afterOf(table.predecessor(opened))
-	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(headerBegin), until: ast.textOffset(line), text: ""))
-	while line < tailBegin 'body'
-		if t.text.byteAt(line) == tabByte 'indented'
-			edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(line), until: ast.textOffset(line + 1), text: ""))
-		end 'indented'
-		line = t.lineTable.afterOf(line)
-	end 'body'
-	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))), text: ""))
-	return diag.Fix.make(diag.FixKind.untry, edits: edits)
-end 'untryBlockFix'
-
-// scopeNameSpelled is whether a name that a statement of the list body binds in the list's own scope, a let's, a
-// destructuring's or a tuple assignment's new let or var, is spelled in the function fn outside the text kept
-// (spelledOutside). The other statements bind only in blocks of their own.
-function scopeNameSpelled(ms ast.ModuleState, p ast.Project, fn ast.FuncID, body diag.U32, kept ast.Extent) returns bool
-	let t = ms.tree()
-	for i in 0 upto t.listLen(body) 'statements'
-		let s = t.listAt(body, index: i) as ast.NodeID
-		let k = t.kindOf(s)
-		if k == ast.NodeKind.letStmt 'let'
-			if spelledOutside(ms, p: p, fn: fn, name: ast.letStmtName(t, id: s), except: kept) then return true
-		end 'let' else if k == ast.NodeKind.destructStmt 'destructured'
-			let names = ast.destructStmtNamesRef(t, id: s)
-			for j in 0 upto t.listLen(names) 'names'
-				let name = ast.bindNameName(t, id: t.listAt(names, index: j) as ast.NodeID)
-				if name != ast.discardName and spelledOutside(ms, p: p, fn: fn, name: name, except: kept) then return true
-			end 'names'
-		end 'destructured' else if k == ast.NodeKind.tupleAssignStmt 'tuple'
-			let targets = ast.tupleAssignStmtTargetsRef(t, id: s)
-			for j in 0 upto t.listLen(targets) 'targets'
-				let target = t.listAt(targets, index: j) as ast.NodeID
-				let declares = t.kindOf(target) == ast.NodeKind.assignTarget and (ast.assignTargetIsLet(t, id: target) or ast.assignTargetIsVar(t, id: target))
-				if declares and ast.assignTargetName(t, id: target) != ast.discardName and spelledOutside(ms, p: p, fn: fn, name: ast.assignTargetName(t, id: target), except: kept) then return true
-			end 'targets'
-		end 'tuple'
-	end 'statements'
-	return false
-end 'scopeNameSpelled'
-
-// handlerEnd is past the handler of the try block site, which has an 'otherwise': the 'end' of the block it is, or the one
-// statement it is, which ends as the handler of a try expression of the same form does.
-function handlerEnd(t ast.Tree, site ast.NodeID) returns Count throws ast.Miss
-	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 then return ast.blockStop(t, closer: ast.tryStmtHandlerCloser(t, id: site), endLabel: ast.tryStmtHandlerEnd(t, id: site))
-	let stmt = t.listAt(ast.tryStmtHandlerRef(t, id: site), index: 0) as ast.NodeID
-	return try tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
-end 'handlerEnd'
-
-// lineHandlerFailure is the failure that the one statement stmt of a try block's handler writes, which the grammar limits to
-// a panic and a throws.
-function lineHandlerFailure(t ast.Tree, stmt ast.NodeID) returns ast.TryFailure
-	let kind = t.kindOf(stmt)
-	if kind == ast.NodeKind.exprStmt then return ast.TryFailure.panics(ast.exprStmtE(t, id: stmt))
-	if kind == ast.NodeKind.throwStmt then return ast.TryFailure.throws(stmt)
-	panic("fixes: the one-line handler of a try block is a {kind.name}")
-end 'lineHandlerFailure'
-
-// tryEnd is where a try ends whose failure is failure and whose handler is written from afterOtherwise, past its 'otherwise'
-// and the name it binds: after its fallback, the value of its return or throw, the statement or the block its handler is, or
-// the word ignore.
-function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Count throws ast.Miss
-	return match failure 'failure'
-		ignores gives ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise))
-		handler(block) gives ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block))
-		passes or
-		returns or
-		throws or
-		breaks or
-		continues or
-		value or
-		panics gives try ast.failureEnd(t, failure: failure) otherwise throw ast.Miss.notFound
-	end 'failure'
-end 'tryEnd'
 
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
 function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
@@ -970,19 +824,25 @@ end 'nameReadAfter'
 
 // holdsNameWord is whether the text from begin until until has the word as a whole name.
 function holdsNameWord(text String, begin Count, until Count, word String) returns bool
+	let at = try nameWordAt(text, begin: begin, until: until, word: word) otherwise return false
+	return at < until
+end 'holdsNameWord'
+
+// nameWordAt is where word first stands as a whole name in the text from begin until until.
+function nameWordAt(text String, begin Count, until Count, word String) returns Count throws ast.Miss
 	let width = word.byteLength()
-	if until < begin or width > (until - begin) then return false
+	if until < begin or width > (until - begin) then throw ast.Miss.notFound
 	let last = try until - width otherwise panic("fixes: a word is longer than the text")
 	var i = begin
 	while i <= last 'positions'
 		let past = try i + width otherwise panic("fixes: an offset past a module")
 		if text.sliceBytes(i, endPos: past) == word and (i == begin or not isNameByte(text.byteAt(table.predecessor(i)))) and (past == until or not isNameByte(text.byteAt(past))) 'found'
-			return true
+			return i
 		end 'found'
 		i = table.successor(i)
 	end 'positions'
-	return false
-end 'holdsNameWord'
+	throw ast.Miss.notFound
+end 'nameWordAt'
 
 // hoistWords is the strongest of what the words of the text from from until until say (hoistWord), before the temporary
 // or after it.
@@ -1182,10 +1042,8 @@ function appendStringFix(t ast.Tree, call ast.NodeID, copied ast.NodeID) returns
 	let until = dot + maker.byteLength()
 	if until > t.text.byteLength() or t.text.sliceBytes(dot, endPos: until) != maker then return diag.Fix.none()
 	let begin = t.memberNameStart(appended)
-	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(t.module, begin: begin, until: ast.textOffset(ast.wordEnd(t.text, at: begin as Count)), text: appendStringMethod.clone()))
-	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(dot), until: ast.textOffset(until), text: ""))
-	return diag.Fix.make(diag.FixKind.appendString, edits: edits)
+	let renamed = diag.FixEdit.make(t.module, begin: begin, until: ast.textOffset(ast.wordEnd(t.text, at: begin as Count)), text: appendStringMethod.clone())
+	return pairFix(diag.FixKind.appendString, first: renamed, second: diag.FixEdit.make(t.module, begin: ast.textOffset(dot), until: ast.textOffset(until), text: ""))
 end 'appendStringFix'
 
 let appendStringMethod = "appendString"
@@ -1351,22 +1209,6 @@ function mentionsWord(text String, from Count, until Count, word String) returns
 	end 'words'
 	return false
 end 'mentionsWord'
-
-// discardFix removes the discard s of a value that already exists, which does nothing: the line it stands alone on or, as the
-// action of a match arm, the statement, which becomes the 'break' that leaves the match. A discard that is the one
-// statement of its block, which may not be empty, or that shares its line otherwise, has none.
-function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns diag.Fix
-	let value = ast.discardStmtValue(t, id: s)
-	let found = try ast.exprExtent(t, e: value) otherwise return diag.Fix.none()
-	if inArm 'arm'
-		var edits = diag.FixEdits.create(0)
-		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(s), until: found.until, text: "break"))
-		return diag.Fix.make(diag.FixKind.discard, edits: edits)
-	end 'arm'
-	let lines = StatementLines.of(t, statement: s, value: value)
-	if sole or not lines.alone then return diag.Fix.none()
-	return deletedLinesFix(t.module, begin: lines.linesBegin, until: lines.linesUntil)
-end 'discardFix'
 
 // deletedLinesFix deletes the lines of module from begin until until, which a statement that does nothing stands alone on.
 export function deletedLinesFix(module diag.ModuleID, begin diag.U32, until diag.U32) returns diag.Fix

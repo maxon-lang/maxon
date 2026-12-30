@@ -213,7 +213,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3944: <fragment>:11:2: '100.0 / zero' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+error E3944: <fragment>:11:2: '100.0 / zero' cannot fail here, so this 'try' handles a failure that never happens; the statement does nothing else: remove it
 ```
 
 ### A run-time `-0.0` divisor gives `-inf`

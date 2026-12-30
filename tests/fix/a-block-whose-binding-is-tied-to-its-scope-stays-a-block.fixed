@@ -1,0 +1,185 @@
+// expect-error: E3944
+// Moving a block out of its 'if try' or its try block moves where the scope of its bindings ends. Where a program could tell,
+// because the end of a value may be seen or a binding holds a borrow until then, and more of the outer block follows, the
+// block stays, under 'if true' with an 'else' that panics. It is moved where nothing follows it, where it always leaves, and
+// where nothing can tell. A name that is bound and never read is left to its author.
+typealias Num = int(0 to 1000)
+
+typealias Answer = Promise with Num
+
+typealias Answers = Array with Answer
+
+typealias Words = Array with String
+
+typealias Getter = function() returns Num
+
+typealias Ages = Map with (String, Num)
+
+interface Named
+	function name() returns Num
+end 'Named'
+
+type Plain implements Named
+	var n as Num
+
+	static function make(n Num) returns Plain
+		return Plain{n: n}
+	end 'make'
+
+	export function name() returns Num
+		return self.n
+	end 'name'
+end 'Plain'
+
+type Held
+	export var answer as Answer
+
+	static function make(tag Num) returns Held
+		return Held{answer: async work(tag)}
+	end 'make'
+end 'Held'
+
+type Shelf uses Item where Item implements Droppable
+	typealias Items = Array with Item
+	export var count as Num
+
+	static function make() returns Self
+		return Self{count: 0}
+	end 'make'
+
+	export function stock() returns Num
+		if true 'got'
+			let n = plain(self.count)
+			var kept = Items.create(0)
+			print("{n} {kept.count()}\n")
+		end 'got' else 'got'
+			panic("unreachable")
+		end 'got'
+		return self.count
+	end 'stock'
+end 'Shelf'
+
+typealias Shelves = Shelf with Num
+
+function work(tag Num) returns Num
+	print("work {tag}\n")
+	return tag
+end 'work'
+
+function tick()
+	print("tick\n")
+end 'tick'
+
+function plain(n Num) returns Num
+	return n
+end 'plain'
+
+function named() returns Named
+	return Plain.make(2)
+end 'named'
+
+function keptPromise()
+	if true 'got'
+		let n = plain(1)
+		let held = Held.make(n)
+		tick()
+	end 'got' else 'got'
+		panic("unreachable")
+	end 'got'
+	print("after\n")
+end 'keptPromise'
+
+function keptPromises()
+	if true 'held'
+		var answers = Answers.create(0)
+		answers.push(async work(2))
+		tick()
+	end 'held' else 'held'
+		panic("unreachable")
+	end 'held'
+	print("after\n")
+end 'keptPromises'
+
+function keptUnread()
+	if let held = try Held.make(plain(3)) 'got'
+		tick()
+	end 'got'
+end 'keptUnread'
+
+function keptInterface()
+	if true 'got'
+		let shape = named()
+		print("{shape.name()}\n")
+	end 'got' else 'got'
+		panic("unreachable")
+	end 'got'
+	print("after\n")
+end 'keptInterface'
+
+function keptClosure()
+	if true 'closure'
+		let get = function() returns Num gives plain(3)
+		print("{get()}\n")
+	end 'closure' else 'closure'
+		panic("unreachable")
+	end 'closure'
+	print("after\n")
+end 'keptClosure'
+
+function keptView()
+	var words = Words.create(0)
+	words.push("one")
+	if true 'walk'
+		let view = words.slice(0, endIndex: 1)
+		print("{view.count()}\n")
+	end 'walk' else 'walk'
+		panic("unreachable")
+	end 'walk'
+	words.push("two")
+end 'keptView'
+
+function lastInBlock()
+	print("before\n")
+	let n = plain(4)
+	let held = Held.make(n)
+	tick()
+end 'lastInBlock'
+
+function alwaysLeaves() returns Num
+	let n = plain(5)
+	let held = Held.make(n)
+	tick()
+	return n
+end 'alwaysLeaves'
+
+function unseen()
+	var words = Words.create(0)
+	words.push("one")
+	var ages = Ages.create()
+	let n = plain(6)
+	let first = words.get(0)
+	let shape = Plain.make(n)
+	try ages.insert(first.clone(), value: shape.name()) otherwise ignore
+	print("{first} {ages.count()}\n")
+	let path = try FilePath.from("kept.lock") otherwise panic("path")
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic("lock")
+	try lock.release() otherwise panic("release")
+	tick()
+	words.push("two")
+	print("{words.count()} {ages.count()}\n")
+end 'unseen'
+
+function main() returns ExitCode
+	var shelf = Shelves.make()
+	print("{shelf.stock()}\n")
+	keptPromise()
+	keptPromises()
+	keptUnread()
+	keptInterface()
+	keptClosure()
+	keptView()
+	lastInBlock()
+	print("{alwaysLeaves()}\n")
+	unseen()
+	return 0
+end 'main'

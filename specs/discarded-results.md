@@ -467,6 +467,46 @@ end 'main'
 0
 ```
 
+<!-- test: a-call-that-drops-a-reply-has-an-effect -->
+Dropping a Reply unanswered fails the sender's await, so a call that takes one and drops it does something, and its result
+may be discarded.
+
+```maxon
+typealias Tally = int(0 to 1000)
+
+typealias TallyReply = Reply with Tally
+
+function eat(consumes waiting TallyReply) returns Tally
+	return 1
+end 'eat'
+
+service Desk has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ask() returns Tally throws ReplyStopped
+		let pending = reply.later()
+		_ = eat(pending)
+		return
+	end 'ask'
+end 'Desk'
+
+function main() returns ExitCode
+	let desk = spawn Desk.create()
+	let total = try await desk.ask() otherwise 7
+	print("{total}\n")
+	desk.stop()
+	return 0
+end 'main'
+```
+```stdout
+7
+```
+```exitcode
+0
+```
+
 <!-- test: underscore-not-prefix-suppression -->
 An unused BINDING is E3219 and has nothing to do with a discarded RESULT: the name is what went unread, not a
 call's answer, and a `_` prefix does not suppress it.

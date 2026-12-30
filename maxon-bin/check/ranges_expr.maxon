@@ -1936,34 +1936,52 @@ function receiverText(t ast.Tree, call ast.NodeID, receiver ast.NodeID) returns 
 end 'receiverText'
 
 // needlessTryText is the error for a try that covers nothing that can fail: what it covers, when that is an expression or a
-// call, and the change that leaves the code saying what is true. access is the access that the analysis proved inside its
-// collection, or 0 where nothing was an access.
-function needlessTryText(t ast.Tree, site ast.NodeID, access ast.NodeID) returns String
+// call, and the change that leaves the code saying what is true, which follows from how what it covers stands without the
+// try (dropped). access is the access that the analysis proved inside its collection, or 0 where nothing was an access. held
+// is what a block asks of its scope.
+function needlessTryText(t ast.Tree, site ast.NodeID, access ast.NodeID, dropped DroppedTry, held ScopeHeld) returns String
 	let kind = t.kindOf(site)
 	if kind == ast.NodeKind.tryExpr 'expression'
 		let covered = ast.tryExprE(t, id: site)
 		let why = needlessReason(t, covered: covered, access: access)
-		if not ast.tryFailure(t, e: site).handles() 'passes'
-			return "{why}, so this 'try' passes on a failure that never happens; remove the 'try'"
-		end 'passes'
-		return "{why}, so this 'try' handles a failure that never happens; remove the 'try' and its handler"
+		let handles = ast.tryFailure(t, e: site).handles()
+		let does = "handles" if handles else "passes on"
+		let removed = "the 'try' and its handler" if handles else "the 'try'"
+		let remedy = match dropped 'dropped'
+			stands gives "remove {removed}"
+			discarded gives "remove {removed}, and write '{discardPrefix}' before what it covers"
+			idle gives "the statement does nothing else: remove it"
+		end 'dropped'
+		return "{why}, so this 'try' {does} a failure that never happens; {remedy}"
 	end 'expression'
 	if kind == ast.NodeKind.tryStmt 'block'
 		let why = "nothing in this 'try' block can fail" if access == 0 else "its only access, '{exprText(t, e: access)}', is proven: {provenText(t, access: access)}, and nothing else in this 'try' block can fail"
-		if ast.tryStmtHasOtherwise(t, id: site) 'handled'
-			return "{why}, so its handler never runs; remove the 'try' and the 'end' around the body, and the handler"
-		end 'handled'
-		return "{why}, so the 'try' passes on a failure that never happens; remove the 'try' and the 'end' around the body"
+		let handled = ast.tryStmtHasOtherwise(t, id: site)
+		let never = "its handler never runs" if handled else "the 'try' passes on a failure that never happens"
+		let removed = "remove the 'try' and the 'end' around the body, and the handler" if handled else "remove the 'try' and the 'end' around the body"
+		let kept = "write 'if true' in place of the 'try', and an 'else' that panics{" in place of the handler" if handled else ""}"
+		return "{why}, so {never}; {scopedRemedy(held, moved: removed, kept: kept)}"
 	end 'block'
 	if kind == ast.NodeKind.ifTryStmt 'conditional'
 		let tested = ast.ifTryStmtCall(t, id: site)
 		let why = needlessReason(t, covered: tested, access: access)
 		let kind = t.kindOf(tested)
 		let way = "call" if kind == ast.NodeKind.callExpr or kind == ast.NodeKind.awaitExpr else "write"
-		return "{why}, so the 'else' of this 'if try' never runs; {way} it without 'try' and write the block that follows, which 'fix' does not do for you"
+		let moved = "{way} it without 'try' and take the block out of the 'if', with no 'else'"
+		return "{why}, so the 'else' of this 'if try' never runs; {scopedRemedy(held, moved: moved, kept: "write 'if true' for the 'if try', {way} it in the block, and give an 'else' that panics")}"
 	end 'conditional'
 	panic("ranges: a needless try at a node that is no try")
 end 'needlessTryText'
+
+// scopedRemedy is the change that a message names for a block: moved where the block may go into the block around it, kept
+// where it has to stay, and the choice an unread name leaves its author.
+function scopedRemedy(held ScopeHeld, moved String, kept String) returns String
+	return match held 'held'
+		free gives moved.clone()
+		tied(name) gives "'{name}' is tied to the block's scope, so keep the block: {kept}"
+		unread(name) gives "'{name}' is never read and where it is dropped may be seen, so 'fix' does not choose: read it, or write '_' for it where it may be dropped at once"
+	end 'held'
+end 'scopedRemedy'
 
 // needlessReason says that the expression a try covers cannot fail.
 function needlessReason(t ast.Tree, covered ast.NodeID, access ast.NodeID) returns String

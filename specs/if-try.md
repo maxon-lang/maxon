@@ -586,7 +586,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3944: <fragment>:7:2: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and write the block that follows, which 'fix' does not do for you
+error E3944: <fragment>:7:2: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and take the block out of the 'if', with no 'else'
 ```
 
 <!-- test: error.the-else-of-a-needless-if-try-changes-nothing-in-its-loop -->
@@ -623,7 +623,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3944: <fragment>:12:3: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and write the block that follows, which 'fix' does not do for you
+error E3944: <fragment>:12:3: 'noThrow()' cannot fail here, so the 'else' of this 'if try' never runs; call it without 'try' and take the block out of the 'if', with no 'else'
 ```
 
 <!-- test: skipped-handlers-that-leave-nested-loops-prove-what-they-would-change -->

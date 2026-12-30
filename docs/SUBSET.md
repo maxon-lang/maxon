@@ -601,7 +601,21 @@ end 'sums'
   handler's value (`(try n mod 1 otherwise 8) + 1`). It is refused in the value of a constant, a static `let`, a raw value
   or a field's default as in a body. `fix` removes the `try` and its handler
   (a try block's `try` line, its `end` and its handler, keeping the body: the handler never runs, so nothing it holds
-  is lost), and gives no fix for an `if try`, which is rewritten as a call and the code that follows. A sharper
+  is lost). An `if try` becomes its call, bound to its name where the block reads it, and the statements of its block,
+  its `else` dropped (an `else if try` keeps its block, as the block of the `else`), and what then follows a `return`,
+  `break`, `continue` or `throw` goes too (`E3071`). A name that a moved statement binds and the function spells
+  elsewhere takes a number. A `try` block or an `if try` that binds a value tied to its scope stays a block, where more of
+  the block around follows and it does not always leave, and so does one whose names cannot be respelled: `if true`, with
+  an `else` that panics, which keeps every fact and every value where it was. A value that is or holds a view, a cursor or
+  a function value holds a borrow until its scope ends, and one that is or holds a promise, a `Reply`, an interface value,
+  a record with a drop of the library's own or a type parameter may be seen to be dropped there. There is no fix for an
+  `if try` that binds such a name and never reads it. A statement that would be no call takes `_ = ` where what the `try` covered does something.
+  One that does nothing goes, as does a discard that is `E3067`, and where it is all of its block, which may not be
+  empty, what holds the block says the same without it: an `if` goes, or keeps a condition that does something as
+  `_ = `, or runs its `else` under the opposite condition; an `else` goes; a loop `continue`s; a match arm `break`s; a
+  handler block becomes `ignore`; an `if try` becomes the `try` of its call. There is no fix where such a statement is
+  all of the handler of a `try` block, or of the block of an `else if try` that has an `else`; nor where the change would
+  take a comment. A sharper
   analysis therefore refuses programs the older one accepted, and every commit that sharpens it removes the `try`s it
   makes needless with `fix`, as the conversion of maxon's code does. The error is reported only for a module with no
   other error, since the proof takes the rest of the program to be right, and not for code the analysis proves
