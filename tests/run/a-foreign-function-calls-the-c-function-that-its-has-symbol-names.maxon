@@ -1,0 +1,72 @@
+// A `has symbol` says which C function a foreign function calls, and the program calls it by the name of the declaration. The open,
+// `missingFunctions` and the errors of a call name the C function. Two foreign types may each declare one C function, and a static
+// library is bound by the C function as a dynamic one is.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> 42 7 9
+//> nullPointer(getenv)
+//> missing: mx_no_such_function mx_nor_this_one
+//> open: symbolNotFound(mx_no_such_function)
+//> another type: 3
+
+#if os(Windows)
+	let libraries = "ucrtbase.dll"
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = "libc.so.6"
+#endif
+
+typealias Names = Array with String
+
+foreign type Renamed has library libraries
+	foreign function numberIn(text String) returns CInt has symbol "atoi"
+	foreign function magnitude(n CInt) returns CInt has symbol "abs"
+	foreign function longMagnitude(n CLong) returns CLong has symbol "labs"
+	foreign function environmentValue(name String) returns String has symbol "getenv"
+	foreign function uncalled(n CInt) returns CInt has symbol "mx_no_such_function"
+	foreign function mx_nor_this_one(n CInt) returns CInt
+end 'Renamed'
+
+foreign type Again has library libraries
+	foreign function distanceFromZero(n CInt) returns CInt has symbol "abs"
+end 'Again'
+
+foreign type Lacking has library libraries
+	foreign function absent(n CInt) returns CInt has symbol "mx_no_such_function"
+end 'Lacking'
+
+function renamed()
+	var c = try Renamed.open() otherwise panic("a worker did not start")
+	let number = try c.numberIn("42") otherwise panic("atoi failed")
+	let magnitude = try c.magnitude(-7) otherwise panic("abs failed")
+	let long = try c.longMagnitude(-9) otherwise panic("labs failed")
+	print("{number} {magnitude} {long}\n")
+	try c.environmentValue("MX_NO_SUCH_VARIABLE") otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	let missing = try c.missingFunctions() otherwise panic("missingFunctions failed")
+	print("missing: {missing.joined(" ")}\n")
+	c.close()
+end 'renamed'
+
+function lacking()
+	var c = try Lacking.open() otherwise (e) 'failed'
+		print("open: {openText(e)}\n")
+		return
+	end 'failed'
+	let n = try c.absent(1) otherwise panic("a function that no library has was called")
+	print("opened {n}\n")
+	c.close()
+end 'lacking'
+
+function main() returns ExitCode
+	renamed()
+	lacking()
+	var other = try Again.open() otherwise panic("a worker did not start")
+	let distance = try other.distanceFromZero(-3) otherwise panic("abs failed")
+	print("another type: {distance}\n")
+	other.close()
+	return 0
+end 'main'

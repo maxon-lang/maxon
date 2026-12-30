@@ -86,8 +86,8 @@ These words are names, with a meaning of their own in one place:
 | `from` | in `Type from literal` |
 | `to` | between the bounds of a range |
 | `spawn` | before a factory call |
-| `has` | begins a clause of a foreign type, a service, a message or a `parallel` loop |
-| `stopPolicy`, `backlogPolicy`, `workers`, `library` | after `has` |
+| `has` | begins a clause of a foreign type, a foreign function, a service, a message or a `parallel` loop |
+| `stopPolicy`, `backlogPolicy`, `workers`, `library`, `symbol` | after `has` |
 | `foreign` | before `type`, `function` or `pointer`, in a declaration |
 | `pointer` | after `foreign`, in a declaration |
 | `unrun` | after the end of a message, before a label |
@@ -278,16 +278,18 @@ foreign_type_decl = [ visibility ] 'foreign' 'type' Name [ uses_clause ] 'has' '
                     'end' [ end_label ]
 foreign_member    = type_member | foreign_function
 foreign_function  = [ visibility ] 'foreign' 'function' any_name '(' [ parameter { ',' parameter } ] ')'
-                    [ 'returns' type ]
+                    [ 'returns' type ] [ 'has' 'symbol' plain_string ]
 foreign_pointer_decl = [ visibility ] 'foreign' 'pointer' Name
 ```
 
-A `foreign function` has no body and no `end`, and a `foreign pointer` is one line. See [Foreign Libraries](/docs/language/foreign-libraries/).
+A `foreign function` has no body and no `end`, and a `foreign pointer` is one line. A `plain_string` is a string literal
+with no interpolation: the name of the C function that the declaration calls, where that is not the declaration's own. See [Foreign Libraries](/docs/language/foreign-libraries/).
 
 ```maxon
 #if os(Windows) and arch(x64)
 	foreign type Maths has library "ucrtbase.dll"
 		foreign function cos(x CDouble) returns CDouble
+		foreign function squareRoot(x CDouble) returns CDouble has symbol "sqrt"
 	end 'Maths'
 #endif
 ```

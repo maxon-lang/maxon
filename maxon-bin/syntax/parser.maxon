@@ -319,8 +319,8 @@ type Parser
 	var keptMembers as ast.NodeIDList
 	// brokenHeader is whether a clause of the header being read stands below the header's line (endsHeader).
 	var brokenHeader as bool
-	// setApart is where each requirement that a formatting parser sets apart as a method starts: those whose clauses the
-	// layout writes below them.
+	// setApart is where each requirement and foreign function that a formatting parser sets apart as a method starts: those
+	// whose clauses the layout writes below them.
 	var setApart as Offsets
 	// recovers is whether a syntax error abandons only what it is in, a function body or a declaration, and the parse goes on
 	// with the next declaration (recoverDeclaration); otherwise it abandons the rest of its file.
@@ -575,6 +575,17 @@ type Parser
 	function namesLibrary(mutates self, t Token) throws SyntaxError
 		try self.namesWord(t, word: ast.libraryWord)
 	end 'namesLibrary'
+
+	// namesSymbol takes the word of a foreign function's clause.
+	function namesSymbol(mutates self, t Token) throws SyntaxError
+		try self.namesWord(t, word: ast.symbolWord)
+	end 'namesSymbol'
+
+	// endsSymbol refuses a symbol, the string just read, that has an interpolation: it is no text of the source's.
+	function endsSymbol(mutates self) throws SyntaxError
+		let written = (try toks.get(table.predecessor(pos)) otherwise panic("toks: index out of range")).clone()
+		if holdsInterpolation(written.text(src.text)) then throw self.unexpected("a string with no interpolation", t: written)
+	end 'endsSymbol'
 
 	function namesWord(mutates self, t Token, word String) throws SyntaxError
 		if self.text(t) != word then throw self.unexpected("'{word}'", t: t)
@@ -869,13 +880,13 @@ type Parser
 		throw SyntaxError.refused
 	end 'endsHeader'
 
-	// endsRequirement ends a requirement's header, which no body follows.
-	function endsRequirement(mutates self, newline Token) throws SyntaxError
+	// endsBodiless ends the header of a declaration that no body follows, and any other member of a foreign type.
+	function endsBodiless(mutates self, newline Token) throws SyntaxError
 		let ended = try pos - 1 otherwise panic("a newline at the start")
 		if format.owesBlank then format.setApart.push((try toks.get(firstOfLine(toks, at: ended)) otherwise panic("toks: index out of range")).start as Count)
 		try self.endsHeader(newline)
 		try self.passesMembers(newline)
-	end 'endsRequirement'
+	end 'endsBodiless'
 
 	// pastBlockTokens is the first token at or after at that opens or closes no block.
 	function pastBlockTokens(at Count) returns Count
@@ -1217,8 +1228,9 @@ type Parser
 
 	// startsFunction is whether the line starting at the current token defines a function inside a declaration: a
 	// method or a static function. No statement starts with these words, so inside a function body it is never true.
-	// An interface's functions are signatures listed without blank lines between them, but for one whose clauses stand
-	// below it (setApart), which is set apart as a method is. The line may start after the dedents that close the lines above.
+	// An interface's functions and a foreign type's foreign functions are listed without blank lines between them, but for one
+	// whose clauses stand below it (setApart), which is set apart as a method is. The line may start after the dedents that
+	// close the lines above.
 	function startsFunction() returns bool
 		var first = pos
 		while (try toks.get(first) otherwise panic("toks: index out of range")).kind == TokenKind.dedent and table.successor(first) < toks.count() 'dedents'
@@ -1228,19 +1240,19 @@ type Parser
 	end 'startsFunction'
 
 	// declaresFunctionAt is whether the line that starts at the token first declares a function: its visibility, `static`
-	// or `function`, and a definition's header, or a requirement set apart.
+	// or `function`, and a definition's header, or a line set apart, which a foreign function's starts with the name `foreign`.
 	function declaresFunctionAt(first Count) returns bool
 		if first >= toks.count() then return false
-		let k = toks.get(first).kind
-		let next = first + 1
+		var k = toks.get(first).kind
 		if k == TokenKind.kw_export or k == TokenKind.kw_public 'visibility'
+			let next = first + 1
 			if next >= toks.count() then return false
-			let following = toks.get(next).kind
-			if following != TokenKind.kw_function and following != TokenKind.kw_static then return false
-		end 'visibility' else if k != TokenKind.kw_function and k != TokenKind.kw_static 'other'
-			return false
-		end 'other'
-		return self.headsDefinition(first) or setApart.contains(toks.get(first).start as Count)
+			k = toks.get(next).kind
+		end 'visibility'
+		let isSetApart = setApart.contains(toks.get(first).start as Count)
+		if k == TokenKind.name then return isSetApart
+		if k != TokenKind.kw_function and k != TokenKind.kw_static then return false
+		return isSetApart or self.headsDefinition(first)
 	end 'declaresFunctionAt'
 
 	// headsDefinition is whether the line starting at the token at first is followed by an indented body, or by the `end` of
@@ -1382,6 +1394,17 @@ end 'integer'
 // strLitParts reads the string literal or the byte string literal that t is and gives the parts it holds in the tree: a run
 // of the module's text is its offset and length, text that an escape changed is a string of its own, and an interpolation
 // is the expression that its text parses to. A byte string's bytes are one part, a string of them.
+// holdsInterpolation is whether the string literal written has a brace that no `\\` escapes.
+function holdsInterpolation(written String) returns bool
+	var at = 0 as Count
+	while at < written.byteLength() 'literal'
+		let c = written.byteAt(at)
+		if c == byteLBrace then return true
+		at = table.successor(table.successor(at)) if c == byteBackslash else table.successor(at)
+	end 'literal'
+	return false
+end 'holdsInterpolation'
+
 function strLitParts(mutates p Parser, t Token) returns diag.U32 throws SyntaxError
 	let file = p.fileNumber()
 	let bytes = t.kind == TokenKind.byteString

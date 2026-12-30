@@ -17,6 +17,39 @@ test 'a hover on a foreign function shows it as one'
 	try Expect.contains(rendering, needle: "foreign function cos(x CDouble) returns CDouble", message: "the hover did not show a foreign function. It rendered: {rendering}")
 end 'a hover on a foreign function shows it as one'
 
+test 'a hover on a foreign function says which C function it calls'
+	let rendering = try hoverRendering(foreignTypeFixture(), line: 4, character: 19)
+	try Expect.contains(rendering, needle: "foreign function sine(x CDouble) returns CDouble has symbol \"sin\"", message: "the hover did not show the symbol of a foreign function. It rendered: {rendering}")
+end 'a hover on a foreign function says which C function it calls'
+
+test 'a rename of a foreign function writes the symbol that it called, where it says none'
+	let edits = try foreignRenameEdits(3, character: 19, newName: "cosine")
+	try Expect.equal(edits.count(), expected: 2, message: "the rename of `cos` wrote {edits.count()} edits, where its name and its symbol are two.")
+	// Line 3 is `	foreign function cos(x CDouble) returns CDouble // of x`.
+	try expectForeignEdit(edits, line: 3, startCharacter: 18, endCharacter: 21, text: "cosine")
+	try expectForeignEdit(edits, line: 3, startCharacter: 48, endCharacter: 48, text: " has symbol \"cos\"")
+	let named = try foreignRenameEdits(4, character: 19, newName: "sineOf")
+	try Expect.equal(named.count(), expected: 1, message: "the rename of a function that says its symbol wrote {named.count()} edits, where its name is one.")
+end 'a rename of a foreign function writes the symbol that it called, where it says none'
+
+function foreignRenameEdits(line LspCoordinate, character LspCoordinate, newName String) returns TextEditArray throws TestFailure
+	var client = LspClient.start()
+	if let edits = try renameEditsAt(client, source: foreignTypeFixture(), line: line, character: character, newName: newName) 'renamed'
+		client.release()
+		return edits
+	end 'renamed' else (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming a foreign function did not complete")
+	end 'failed'
+	panic("foreignRenameEdits: abandonedSession throws")
+end 'foreignRenameEdits'
+
+function expectForeignEdit(edits TextEditArray, line LspCoordinate, startCharacter LspCoordinate, endCharacter LspCoordinate, text String) throws TestFailure
+	for edit in edits 'edits'
+		if edit.range.startLine == line and edit.range.startCharacter == startCharacter and edit.range.endCharacter == endCharacter and edit.newText == text then return
+	end 'edits'
+	try Expect.fail("no edit wrote '{text}' at line {line}, characters {startCharacter} to {endCharacter}.")
+end 'expectForeignEdit'
+
 type ForeignTypeBlocks
 	var ranges as FoldingRangeArray
 	var symbols as DocumentSymbolArray
@@ -45,5 +78,5 @@ function assertForeignTypeBlocks(found ForeignTypeBlocks) throws TestFailure
 end 'assertForeignTypeBlocks'
 
 function foreignTypeFixture() returns String
-	return String.from(b"foreign pointer Angle\n\nforeign type Maths has library \"ucrtbase.dll\"\n	foreign function cos(x CDouble) returns CDouble\n	foreign function sin(x CDouble) returns CDouble\nend 'Maths'\n\nfunction main() returns ExitCode\n	return 0\nend 'main'\n")
+	return String.from(b"foreign pointer Angle\n\nforeign type Maths has library \"ucrtbase.dll\"\n	foreign function cos(x CDouble) returns CDouble // of x\n	foreign function sine(x CDouble) returns CDouble has symbol \"sin\"\nend 'Maths'\n\nfunction main() returns ExitCode\n	return 0\nend 'main'\n")
 end 'foreignTypeFixture'

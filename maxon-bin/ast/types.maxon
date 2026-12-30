@@ -174,10 +174,12 @@ export enum ResultConv
 end 'ResultConv'
 
 // hasWord opens the clause of a declaration that names a policy or a setting: a service's `has stopPolicy`, a message's
-// `has backlogPolicy`, a parallel loop's `has workers` and a foreign type's `has library`.
+// `has backlogPolicy`, a parallel loop's `has workers`, a foreign type's `has library` and a foreign function's `has symbol`.
 export let hasWord = "has"
 
 export let libraryWord = "library"
+
+export let symbolWord = "symbol"
 
 // foreignWord stands before the `type` of a C library, before each `function` of it and before the `pointer` of a pointer that
 // such a function gives.
@@ -1354,7 +1356,8 @@ export type FuncEntry
 		self.requireDeclared()
 		return match declaredBody 'body'
 			written(text) gives FuncBody.make(module, node: nodeID, closer: text.closer, statements: text.statements, clauses: text.requiresList)
-			foreign(_) gives panic("ast: '{name}', a member of a foreign type, is asked for its body, which it has not (foreignMember)")
+			foreign or
+			cFunction gives panic("ast: '{name}', a member of a foreign type, is asked for its body, which it has not (foreignMember)")
 		end 'body'
 	end 'declBody'
 
@@ -1363,7 +1366,8 @@ export type FuncEntry
 		self.requireDeclared()
 		return match declaredBody 'body'
 			written(text) gives text.statements != 0
-			foreign(_) gives false
+			foreign or
+			cFunction gives false
 		end 'body'
 	end 'hasBody'
 
@@ -1372,7 +1376,8 @@ export type FuncEntry
 		self.requireDeclared()
 		return match declaredBody 'body'
 			written(text) gives text.closer != 0
-			foreign(_) gives false
+			foreign or
+			cFunction gives false
 		end 'body'
 	end 'hasEnd'
 
@@ -1380,7 +1385,8 @@ export type FuncEntry
 		self.requireDeclared()
 		return match declaredBody 'body'
 			written(text) gives text.requiresList != 0
-			foreign(_) gives false
+			foreign or
+			cFunction gives false
 		end 'body'
 	end 'hasRequires'
 
@@ -1391,7 +1397,8 @@ export type FuncEntry
 
 	export function isForeign() returns bool
 		return match declaredBody 'body'
-			foreign(_) gives true
+			foreign or
+			cFunction gives true
 			written(_) gives false
 		end 'body'
 	end 'isForeign'
@@ -1399,9 +1406,19 @@ export type FuncEntry
 	export function foreignMember() returns ForeignMember throws Miss
 		return match declaredBody 'body'
 			foreign(member) gives member
+			cFunction gives ForeignMember.cFunction
 			written(_) throws Miss.notFound
 		end 'body'
 	end 'foreignMember'
+
+	// cSymbol is the name of the function of its library that a C function of a foreign type calls (ast.foreignSymbol).
+	export function cSymbol() returns String
+		return match declaredBody 'body'
+			cFunction(symbol) gives symbol.clone()
+			foreign or
+			written gives panic("ast: '{name}', which is no C function, is asked for its symbol")
+		end 'body'
+	end 'cSymbol'
 
 	// isCFunction is whether the function is a C function of a foreign type.
 	export function isCFunction() returns bool
@@ -1411,6 +1428,11 @@ export type FuncEntry
 	export function setDeclared(mutates self, consumes body DeclaredBody)
 		declaredBody = body
 	end 'setDeclared'
+
+	// shareForeignBody gives the function what origin, a member of a foreign type, holds in the place of a body.
+	function shareForeignBody(mutates self, origin FuncEntry)
+		declaredBody = origin.declaredBody.clone()
+	end 'shareForeignBody'
 
 	function requireDeclared()
 		if genericOrigin != noFunc then panic("ast: '{name}', an instance, is asked for a node of its declaration, which its generic function holds")
@@ -4759,9 +4781,7 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.result = funcEntry(ft, funcReads: funcReads, f: origin).result
 	inst.genericOrigin = origin
 	// A supplied member of a generic foreign type is lowered at each instance, whose fields' types are its own.
-	if let member = try funcEntry(ft, funcReads: funcReads, f: origin).foreignMember() 'foreign'
-		inst.setDeclared(DeclaredBody.foreign(member))
-	end 'foreign'
+	if funcEntry(ft, funcReads: funcReads, f: origin).isForeign() then inst.shareForeignBody(funcEntry(ft, funcReads: funcReads, f: origin))
 	inst.retBrand = funcEntry(ft, funcReads: funcReads, f: origin).retBrand
 	inst.errBrand = funcEntry(ft, funcReads: funcReads, f: origin).errBrand
 	inst.facts.takesCount = funcEntry(ft, funcReads: funcReads, f: origin).facts.takesCount

@@ -102,10 +102,12 @@ export type WrittenBody
 end 'WrittenBody'
 
 // DeclaredBody is what a declaration holds in the place of a body: what it writes, or, for a member of a foreign type, no
-// statement at all. A stage reads a written one as the FuncBody that a door gives (exports.maxon).
+// statement at all: a member that the compiler supplies, or a C function, by the name of the function of its library that it
+// calls. A stage reads a written one as the FuncBody that a door gives (exports.maxon).
 export union DeclaredBody
 	written(text WrittenBody)
 	foreign(member ForeignMember)
+	cFunction(symbol String)
 end 'DeclaredBody'
 
 // declaresForeign is whether one of decls, a module's, is of the kind.
@@ -134,11 +136,34 @@ export function declaredForeignKind(td TypeDecl) returns ForeignKind
 	return ForeignKind.library if td.pointerWord == "" else ForeignKind.pointer
 end 'declaredForeignKind'
 
-// bodyOf is what the declaration f writes of the body of its function.
-export function bodyOf(f FuncDecl) returns DeclaredBody
-	if f.foreignWord != "" then return DeclaredBody.foreign(ForeignMember.cFunction)
+// bodyOf is what the declaration f of tree writes of the body of its function.
+export function bodyOf(tree Tree, f FuncDecl) returns DeclaredBody
+	if f.foreignWord != "" then return DeclaredBody.cFunction(foreignSymbol(tree, f: f))
 	return DeclaredBody.written(WrittenBody.make(f.body, requiresList: f.requiresList, closer: f.closer))
 end 'bodyOf'
+
+// foreignSymbol is the name of the C function that the foreign function f of tree calls, which its library has and its header
+// declares: the text of its `has symbol`, or its own name where it has no clause.
+export function foreignSymbol(tree Tree, f FuncDecl) returns String
+	if f.symbol == 0 then return f.name.clone()
+	return strPartsText(tree, partsRef: strLitPartsRef(tree, id: f.symbol))
+end 'foreignSymbol'
+
+let nulByte = 0 as Byte
+
+let verticalTabByte = 11 as Byte
+
+let formFeedByte = 12 as Byte
+
+// isSymbolText is whether text can be the name of a C function: not empty, with no white space and no NUL.
+export function isSymbolText(text String) returns bool
+	if text.isEmpty() then return false
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == nulByte or c == verticalTabByte or c == formFeedByte or isSpaceByte(c) then return false
+	end 'bytes'
+	return true
+end 'isSymbolText'
 
 export let libraryForeignModule = "foreign"
 

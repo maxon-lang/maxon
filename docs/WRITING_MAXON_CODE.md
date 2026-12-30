@@ -1462,7 +1462,8 @@ type that is not a number is the value itself, moved or borrowed as the operand 
 ### C libraries
 
 A `foreign type Name has library "<name>"` declares the functions of a C library
-([Foreign Libraries](LANGUAGE_REFERENCE.md#foreign-libraries)). Where the `.maxproj` file lists the library in
+([Foreign Libraries](LANGUAGE_REFERENCE.md#foreign-libraries)), each by its C name, or by a name of your own followed by
+`has symbol "<C name>"`. Where the `.maxproj` file lists the library in
 `foreignLibraries:` ([C Libraries](CLI_REFERENCE.md#c-libraries)), `maxon build`, `check` and `safeffi check` of the source
 root compare its declarations with the header. An entry compares the one foreign type that it names, so another type of the
 same library needs an entry of its own. `maxon safeffi check <path>` shows the `agrees if` conditions of what the entries
@@ -1823,7 +1824,7 @@ rules. The normal form:
   around `.`. No trailing whitespace, no tab inside a line.
 - A line breaks only where the grammar has a break: `fmt` writes a long call on one line, and joins what a bracket holds across lines.
 - A header ends with its clauses: `has` (a service's stop policy, a message's backlog policy, a `parallel` loop's
-  workers, before its label, a foreign type's library) and then `requires` (a function's, an interface requirement's, a
+  workers, before its label, a foreign type's library, a foreign function's symbol) and then `requires` (a function's, an interface requirement's, a
   `while`'s). `fmt` writes them on its line where that is at most 120 columns, a tab counted as four, and else each on a
   line of its own one tab deeper, with one blank line after the last unless `end` follows.
 - Exactly one blank line separates top-level declarations. Inside a type, enum or union, one blank line comes before each

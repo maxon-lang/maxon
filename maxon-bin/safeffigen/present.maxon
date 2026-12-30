@@ -75,8 +75,8 @@ export type DirectoryDeclarations implements Cloneable
 	var tops as DeclaredByName
 	// fields are those of each `type` of the directory.
 	var fields as FieldsByName
-	// functions are the foreign functions of the foreign type, and members every other name that it declares or an extension adds
-	// to it.
+	// functions are the foreign functions of the foreign type by their symbols (ast.foreignSymbol), and members every name that
+	// it declares or an extension adds to it, those of the functions among them.
 	var functions as NameSet
 	var members as NameSet
 	// tests are the symbols of the tests of the directory.
@@ -214,7 +214,7 @@ export type DirectoryDeclarations implements Cloneable
 		self.declare(td.name, kind: Declared.other if isTests else typeKind(td), at: td.id, starts: starts)
 		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library 'library'
 			self.takeLibraryNames(tree, clause: td.library)
-			self.takeNames(td.methods, statics: td.statics, aliases: td.aliases, starts: starts)
+			self.takeNames(tree, methods: td.methods, statics: td.statics, aliases: td.aliases, starts: starts)
 			for field in td.fields 'fields'
 				members.insert(field.name.clone(), value: true)
 			end 'fields'
@@ -237,13 +237,13 @@ export type DirectoryDeclarations implements Cloneable
 	end 'takeLibraryNames'
 
 	// takeNames keeps what a body of the foreign type or of an extension of it declares.
-	function takeNames(mutates self, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList, mutates starts DeclarationStarts)
+	function takeNames(mutates self, tree ast.Tree, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList, mutates starts DeclarationStarts)
 		for method in methods 'methods'
-			if isForeignFunction(method) 'foreign'
-				functions.insert(method.name.clone(), value: true)
-				starts.takeStart(method.name, isFunction: true, at: method.id)
-			end 'foreign'
-			if not isForeignFunction(method) then members.insert(method.name.clone(), value: true)
+			members.insert(method.name.clone(), value: true)
+			if not isForeignFunction(method) then continue 'methods'
+			let symbol = ast.foreignSymbol(tree, f: method)
+			functions.insert(symbol.clone(), value: true)
+			starts.takeStart(symbol, isFunction: true, at: method.id)
 		end 'methods'
 		for held in statics 'statics'
 			members.insert(held.name.clone(), value: true)
@@ -261,13 +261,13 @@ export type DirectoryDeclarations implements Cloneable
 				types.push(baseTypeName(tree, typeRef: param.typeRef))
 			end 'params'
 			if method.returnsRef != 0 as ast.NodeID then types.push(baseTypeName(tree, typeRef: method.returnsRef))
-			signatures.insert(method.name.clone(), value: types)
+			signatures.insert(ast.foreignSymbol(tree, f: method), value: types)
 		end 'methods'
 	end 'takeSignatures'
 
 	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, typeName String, mutates starts DeclarationStarts)
 		if x.isInt or ast.typeRefName(tree, id: x.target) != typeName then return
-		self.takeNames(x.methods, statics: x.statics, aliases: x.aliases, starts: starts)
+		self.takeNames(tree, methods: x.methods, statics: x.statics, aliases: x.aliases, starts: starts)
 	end 'takeExtension'
 
 	// takeModule is take of m, which is kept for its marks.
@@ -720,8 +720,5 @@ end 'endOfDeclarationLine'
 
 // isForeignFunction is whether the method f of a foreign type is a `foreign function`, which names a C function.
 export function isForeignFunction(f ast.FuncDecl) returns bool
-	return match ast.bodyOf(f) 'body'
-		foreign(_) gives true
-		written(_) gives false
-	end 'body'
+	return f.foreignWord != ""
 end 'isForeignFunction'

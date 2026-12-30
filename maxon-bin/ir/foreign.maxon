@@ -5,17 +5,18 @@
 typealias OwnedSlots = Array with Index
 
 // ForeignFunctionRow is a C function of a foreign type as the link's table names it (backend, ForeignFunctionTable): the type's key
-// (foreignTypeKey), the function's index in the type, by which a call names it to the worker, and what its stub passes. lister is the
-// link name of the type's `missingFunctions`, whose live code asks for every C function of the type.
+// (foreignTypeKey), the function's index in the type, by which a call names it to the worker, the name that its library has it by
+// (ast.foreignSymbol), and what its stub passes. lister is the link name of the type's `missingFunctions`, whose live code asks
+// for every C function of the type.
 export type ForeignFunctionRow
 	export var owner as String
 	export var lister as String
 	export var index as Count
-	export var name as String
+	export var symbol as String
 	export var signature as ast.ForeignSignature
 
-	export static function make(consumes owner String, consumes lister String, index Count, consumes name String, consumes signature ast.ForeignSignature) returns ForeignFunctionRow
-		return ForeignFunctionRow{owner: owner, lister: lister, index: index, name: name, signature: signature}
+	export static function make(consumes owner String, consumes lister String, index Count, consumes symbol String, consumes signature ast.ForeignSignature) returns ForeignFunctionRow
+		return ForeignFunctionRow{owner: owner, lister: lister, index: index, symbol: symbol, signature: signature}
 	end 'make'
 end 'ForeignFunctionRow'
 
@@ -25,7 +26,7 @@ export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let owner = foreignTypeKey(p, ms: ms, t: entry.ownerTy)
 	let lister = memberLinkName(p, ms: ms, t: entry.ownerTy, member: ast.ForeignMember.missingFunctions)
-	return ForeignFunctionRow.make(owner, lister: lister, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads))
+	return ForeignFunctionRow.make(owner, lister: lister, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), symbol: entry.cSymbol(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads))
 end 'foreignFunctionRow'
 
 // foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
@@ -421,7 +422,7 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let result = try ast.CallbackResult.value(ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy)) otherwise ast.CallbackResult.voidResult
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
 	enterForeign(l, worker: worker)
-	let cName = strReg(l, value: entry.name)
+	let cName = strReg(l, value: entry.cSymbol())
 	var call = ForeignCall.make(worker, cName: cName, from: from)
 	var arguments = foreignArguments(l, p: p, ms: ms, from: call.from, entry: entry)
 	var form = ResultForm.word

@@ -370,3 +370,28 @@ test 'a library constant that another file declares is not asked of the declarat
 		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
 	end 'answer'
 end 'a library constant that another file declares is not asked of the declarations'
+
+// rewrittenRun is what linux's build writes into written, a file of Windows, where it refutes lib_run, which written declares
+// as `run` with a clause that stands as separator says.
+function rewrittenRun(written String, separator String) returns String throws TestFailure
+	let renamed = replacedIn(written, old: "foreign function lib_run(row row_id, m mode) returns CInt\n", made: "foreign function run(row row_id, m CInt) returns CInt{separator}has symbol \"lib_run\"\n{"\n" if separator.contains("\n") else ""}")
+	expectLines(additionsTo(renamed, name: "paste", own: windowsShared(), others: SharedTargets.create(0)), expected: renamed, label: "nothing is lacking")
+	let there = ThereRun.of(renamed, name: "paste", own: pasteLinux(), others: [windowsShared()])
+	let refuted = safeffigen.RefutedNames from [safeffigen.RefutedName.make("lib_run", isFunction: true), safeffigen.RefutedName.make("lib_windows_call", isFunction: true)]
+	return match consumes safeffigen.linesForRefuted(there.source, listing: there.listing, library: there.library, request: there.request, bare: bareProject(pasteLinux().cTarget), refuted: refuted) 'answer'
+		paste(lines) gives lines.appliedTo(renamed)
+		byHand(_, _, changed) gives panic("to change by hand, into:\n{changed}")
+		holds gives panic("nothing to paste")
+		refused(why) gives panic("refused: {why}")
+	end 'answer'
+end 'rewrittenRun'
+
+test 'a declaration under another name declares the function of its symbol, and keeps its clause where it is written again'
+	let written = sharedText("paste", own: windowsShared(), others: SharedTargets.create(0))
+	let linuxArm = "#elseif os(Linux)\n\t\t// int lib_run(row_id row, enum mode m);\n\t\tforeign function run(row row_id, m mode) returns CInt"
+	let onLine = try rewrittenRun(written, separator: " ")
+	try Expect.contains(onLine, needle: "{linuxArm} has symbol \"lib_run\"\n\t#endif\n")
+	expectAgrees(onLine, header: headerFixture("paste.h"), targets: [pasteLinux()])
+	let below = try rewrittenRun(written, separator: "\n\t\t")
+	try Expect.contains(below, needle: "{linuxArm}\n\t\t\thas symbol \"lib_run\"\n\t#endif\n")
+end 'a declaration under another name declares the function of its symbol, and keeps its clause where it is written again'

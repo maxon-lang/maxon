@@ -18,6 +18,9 @@ function requireForeignModule(c Checker, p ast.Project, ms ast.ModuleState, td a
 	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errUnknownType, msg: "'{td.name}' is a foreign type, for whose members the compiler calls the functions of '{ast.ForeignWorkerMember.libraryType()}', and the standard library has no one module '{ast.libraryForeignModule}' to declare it: declare it as the compiler's own {ast.ForeignWorkerMember.libraryFile()} does, or run the compiler with its own standard library", errs: errs)
 end 'requireForeignModule'
 
+// DeclaredSymbols is, by the name of each C function that a foreign type declares, the name of the declaration.
+typealias DeclaredSymbols = table.StringMap with String
+
 // TakenType is a type that the compiler takes a declaration of the library to write: a field's, or what a function takes, gives
 // or fails with, and nothing for no result or no error.
 enum TakenType
@@ -728,7 +731,30 @@ function checkForeignType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errForeignFieldEnded, msg: fieldMustBeEnded(p, ms: ms, field: field.name, holder: td.name, t: field.ty, named: td.name), errs: errs)
 	end 'fields'
 	if ast.foreignCallsAvailable(p, reads: c.reads) then checkForeignLibraries(c, p: p, ms: ms, td: td, errs: errs)
+	checkForeignSymbols(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
 end 'checkForeignType'
+
+// checkForeignSymbols holds each `has symbol` of the foreign type tid to the text that a C function's name can be, and its C
+// functions to one declaration of each.
+function checkForeignSymbols(mutates c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	var declared = table.StringMap.new() as DeclaredSymbols
+	for method in td.methods 'methods'
+		if method.foreignWord == "" then continue 'methods'
+		// A declaration that its name alone has refused is no member of the type.
+		let fid = try ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(method.name) otherwise continue 'methods'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).declNode() != method.id then continue 'methods'
+		let symbol = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).cSymbol()
+		if method.symbol != 0 and not ast.isSymbolText(symbol) 'unnamable'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: method.symbol), code: diag.errForeignClauseText, msg: "the symbol of a foreign function is the name of a C function: a String literal that is not empty and holds no white space and no NUL", errs: errs)
+			continue 'methods'
+		end 'unnamable'
+		if let first = try declared.copied(symbol) 'shared'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: method.id), code: diag.errForeignSymbolShared, msg: "'{method.name}' and '{first}' of the foreign type '{td.name}' both call the C function '{symbol}': declare it once", errs: errs)
+			continue 'methods'
+		end 'shared'
+		declared.insert(symbol, value: method.name.clone())
+	end 'methods'
+end 'checkForeignSymbols'
 
 // endsAtNoInstance is whether a field of the declared type t is one that no instance of its foreign type can drop: it is or holds
 // a value with a destructor, or cannot be dropped for another reason than a type parameter that nothing says is Droppable. Any
@@ -794,5 +820,5 @@ function checkForeignLibraries(mutates c Checker, p ast.Project, mutates ms ast.
 end 'checkForeignLibraries'
 
 function failForeignLibraryName(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errForeignLibraryName, msg: "the library of a foreign type is a String known at compile time, or an array of them: a literal or a constant, with at least one name and no empty one", errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errForeignClauseText, msg: "the library of a foreign type is a String known at compile time, or an array of them: a literal or a constant, with at least one name and no empty one", errs: errs)
 end 'failForeignLibraryName'

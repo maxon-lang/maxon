@@ -224,7 +224,7 @@ constDecl
 // only after `foreign`.
 typeDecl
     : {atForeignType}? visibility=('export' | 'public')? foreignWord=Name 'type' name=Name{declares} typeParams=usesClause? Name{namesHas} libraryWord=Name{namesLibrary} library=expr Newline{opensMembers}
-      (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl | {atForeignFunc}? methods+=foreignFuncDecl) Newline{passesMembers})+ Dedent)?
+      (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl | {atForeignFunc}? methods+=foreignFuncDecl) Newline{endsBodiless})+ Dedent)?
       closer=blockEnd end=endLabel?
     | {atForeignPointer}? visibility=('export' | 'public')? foreignWord=Name pointerWord=Name name=Name{declares}
     | visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
@@ -233,10 +233,12 @@ typeDecl
       closer=blockEnd end=endLabel?
     ;
 
-// A function of a foreign type, which names a C function of its library and has no body and no `end`.
+// A function of a foreign type, which names a C function of its library and has no body and no `end`. Its `has symbol` names
+// that function where the program calls it by another name. `symbol` is a word only there.
 foreignFuncDecl builds FuncDecl
     : visibility=('export' | 'public')? foreignWord=Name 'function' name=(Name | Keyword){declares}
       ^'(' (params+=param (',' params+=param)*)? ')' ('returns' returns=typeRef)?
+      ({atHasClause}? Name{clause} Name{namesSymbol} symbol=strLit{endsSymbol})?
     ;
 
 // A static let is one constant of its type, which the rest of the program names as Type.name.
@@ -402,7 +404,7 @@ funcSig
       ^'(' ( receiver=('mutates' | 'consumes' | 'destructs') 'self' (',' params+=param)*
           | params+=param (',' params+=param)*
           )?
-      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? (requires+=requiresStmt)* Newline{endsRequirement}
+      ')' ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? (requires+=requiresStmt)* Newline{endsBodiless}
     ;
 
 @ast::FuncSig {

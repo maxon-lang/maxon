@@ -288,7 +288,8 @@ own, with `target:` and the same `output:`.
 branches of the file that hold for it. Its E3937 never says to delete the file. Where the file lacks the target's library
 name, or holds a type, a constant or a function that `safeffi generate` writes otherwise for this target or not at all,
 one E3937 names lines of the file and gives the lines to paste over them, which keep what the other targets have and add
-the target's own under `#if`; `check`, `lint`, `safeffi check` and the language server give the same lines. A declaration
+the target's own under `#if`; `check`, `lint`, `safeffi check` and the language server give the same lines. A function that
+they write again keeps the name and the `has symbol` of its declaration. A declaration
 under a `#if` that holds for the target already, or that takes no further arm, cannot be pasted over: one E3937 names every
 such declaration and gives each as the target is to have it, to be changed by hand. Each declaration that differs has an
 E3937 of its own beside these. The program is compared again with all that they ask done: where that settles a declaration's

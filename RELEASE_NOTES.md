@@ -1450,7 +1450,7 @@ release's version as its heading when the release is cut.
 - **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
   x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated
   worker process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays,
-  strings, `mutates`/`sets`/`consumes` parameters, what C gives or takes as null (`returns ForeignMaybeNull with File`,
+  strings, `mutates`/`sets`/`consumes` parameters, a C function called by another name (`has symbol`), what C gives or takes as null (`returns ForeignMaybeNull with File`,
   while a null where the declaration has a plain type, as `returns String`, throws `nullPointer`), `taking` for an
   address that C set, `uses` with per-instance lifecycle, worker memory (`allocate`, `ForeignBlock`, `readMemory`),
   pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon callbacks (including C background threads

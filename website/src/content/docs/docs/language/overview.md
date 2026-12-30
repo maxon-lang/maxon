@@ -113,14 +113,15 @@ what the declaration has.
 | `has backlogPolicy T` | a message, optionally ([Messages and Replies](/docs/language/async/#messages-and-replies)) |
 | `has workers n` | a `parallel` loop, optionally ([The Parallel Loop](/docs/language/async/#the-parallel-loop--parallel)) |
 | `has library c` | a `foreign type`, which must have one ([Foreign Libraries](/docs/language/foreign-libraries/)) |
+| `has symbol "name"` | a `foreign function`, optionally ([Declaring a Foreign Type](/docs/language/foreign-libraries/#declaring-a-foreign-type)) |
 | `requires a < b` | a function and an interface's requirement ([Preconditions](/docs/language/functions/#preconditions)), and a `while`, as its invariant |
 | `requires service` | an interface ([Holders Never Wait](/docs/language/async/#holders-never-wait)) |
 
 Clauses come after the rest of the header, `where` included, and a `has` clause comes before the `requires` clauses;
 another order is a syntax error. A declaration has at most one `has` clause. A clause stands on the declaration's line,
 or on a line of its own below it, one tab deeper. The two read as one line, and a declaration may use both. Where
-clauses stand below, a blank line follows the last of them, before the body, the members or an interface's next
-requirement; none stands before `end`. A loop's label follows its last clause.
+clauses stand below, a blank line follows the last of them, before the body, the members, an interface's next
+requirement or a foreign type's next member; none stands before `end`. A loop's label follows its last clause.
 
 `maxon fmt` writes the clauses on the declaration's line where that line is at most 120 columns, a tab counted as four,
 and otherwise each on a line of its own. A comment on a line of its own between clauses keeps them below. Written below
@@ -137,8 +138,8 @@ service Store
 	end 'progress'
 ```
 
-`has`, `stopPolicy`, `backlogPolicy`, `workers` and `library` are words only in a clause, and names everywhere else, as
-the `has` of `map.has(key)` is.
+`has`, `stopPolicy`, `backlogPolicy`, `workers`, `library` and `symbol` are words only in a clause, and names everywhere
+else, as the `has` of `map.has(key)` is.
 
 ### Conditional Compilation
 
@@ -301,7 +302,7 @@ else:
 | `borrowed` | after `returns` (see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)) |
 | `captures` | after `mutates` in a function type (see [Function Types](/docs/language/functions/#function-types-and-function-values)) |
 | `has` | it begins a [clause](#clauses) |
-| `stopPolicy`, `backlogPolicy`, `workers`, `library` | after the `has` of a clause |
+| `stopPolicy`, `backlogPolicy`, `workers`, `library`, `symbol` | after the `has` of a clause |
 | `foreign` | before `type`, `function` or `pointer` in a declaration of a [foreign library](/docs/language/foreign-libraries/) |
 | `pointer` | after `foreign` in the declaration of a foreign pointer |
 | `min`, `max` | the open end of a `match` range pattern |

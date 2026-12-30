@@ -1366,6 +1366,10 @@ The compiler reports it as:
 
 A top-level or `static` `let`, the raw value of an enum's or a union's case, or a field's default would lay out more than 16777216 bytes (2^24) in the executable's data, where a constant is laid out whole, before the program runs, and never changes. Every byte that it adds there counts: each array's header and its elements, the room that `zeroed: false` reserves, the text of each String, and each copy, so a constant named inside another counts again and `FixedArray.create(value:)` counts the value once for each element. Build the value in a function that returns it: each call builds it when the program runs.
 
+### E3228 — `foreignSymbolShared`
+
+Two `foreign function`s of one `foreign type` call the same C function: each has its name, or the name that its `has symbol` says, and a foreign type declares a C function once. Remove one of the two, or name in `has symbol` the other function of the library that it is meant to call. Two foreign types may each declare the same C function.
+
 ### E3900 — `moveOutOfBorrow`
 
 A borrowed value is moved somewhere that would own it.
@@ -1512,9 +1516,9 @@ A `ForeignMaybeNull` stands where C neither gives nor takes null, or holds a typ
 
 A static library that a `foreign type` names is not there or cannot be read. The message gives the path that was looked at in full. A static library is a file that the link reads, so its name is a path from the directory of the source file that declares the type, also where a constant of another file gives it, or an absolute path of the target's system. For x64-windows an absolute path begins with a drive or names a share, and a path that rests on the working directory or the current drive, as `C:x.lib` or `/x.lib`, is refused. For Linux and macOS an absolute path begins with `/`, and a name with a `\` or a drive in it is refused, on every host. No directory of the system is searched for it. In a package the path has to stay inside the package.
 
-### E3933 — `foreignLibraryName`
+### E3933 — `foreignClauseText`
 
-The `has library` clause of a `foreign type` is not text the compiler knows: a `String` literal, a constant that is one, or an array of them, with at least one name and no empty one. A call, an interpolation and a value that is no text are refused.
+A clause of a foreign declaration is not text that it can be. The `has library` clause of a `foreign type` is not text the compiler knows: a `String` literal, a constant that is one, or an array of them, with at least one name and no empty one. A call, an interpolation and a value that is no text are refused. The `has symbol` of a `foreign function` names the C function that it calls, and is a `String` literal that is not empty and holds no white space and no NUL: write the name as the library exports it.
 
 ### E3934 — `notForeignCrossing`
 

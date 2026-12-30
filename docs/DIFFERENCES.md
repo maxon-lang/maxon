@@ -2199,10 +2199,10 @@
   in a worker process (LANGUAGE_REFERENCE.md, "Foreign Libraries"). Maxon has no way to call C. `foreign` is a word only before `type`,
   `function` and `pointer`, and `pointer` only after `foreign`, so a Maxon name `foreign` or `pointer` stays a name.
 - **What a declaration has is a clause of it**, `has stopPolicy T` on a service, `has backlogPolicy T` on a message and
-  `has workers n` on a parallel loop, after `where` and before any `requires` clause, and `has library c` on a foreign
-  type. Maxon has none of the four.
-  `has`, `stopPolicy`, `backlogPolicy`, `workers` and `library` are words only there, so a Maxon name of one of them stays
-  a name.
+  `has workers n` on a parallel loop, after `where` and before any `requires` clause, `has library c` on a foreign
+  type and `has symbol "name"` on a foreign function. Maxon has none of the five.
+  `has`, `stopPolicy`, `backlogPolicy`, `workers`, `library` and `symbol` are words only there, so a Maxon name of one of
+  them stays a name.
 - A clause, `has` or `requires`, stands on its declaration's line or on a line of its own below it, and the two read as
   one line (see "Layout" in SUBSET.md). Where clauses stand below, the compiler requires a blank line after the last, one
   of the few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line

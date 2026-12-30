@@ -35,7 +35,7 @@ extension Gen
 		return t
 	end 'digestedType'
 
-	// recordParts are the fields a digest of the record n writes: the one its only row names, or every field.
+	// recordParts are the fields a digest of the record n writes: those its only rows name, or every field.
 	function recordParts(mutates self, n Named) returns Parts throws Problem
 		let d = w.at(n.decl)
 		let subst = substOf(n, d: d)
@@ -69,19 +69,19 @@ extension Gen
 		return all
 	end 'caseParts'
 
-	// writesField is whether a digest of the record writes its field: the one its only row names, or every field.
+	// writesField is whether a digest of the record writes its field: those its only rows name, or every field.
 	function writesField(record String, field String) returns bool
-		if not only.contains(record) then return true
-		return (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).part(2) == field
+		let rows = try only.get(record) otherwise return true
+		return rows.containsWhere(function(row FieldRow) gives row.part(2) == field)
 	end 'writesField'
 
-	// maskOf is the mask that the only row of the record n takes its field's bits by, where the digest writes no field whole.
-	function maskOf(n Named) returns String throws Miss
-		let record = "{n.module}.{n.name}"
-		if not only.contains(record) then throw Miss.notFound
-		let row = (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).clone()
-		if not row.isMasked() then throw Miss.notFound
-		return row.value.clone()
+	// maskOf is the mask that an only row of the record n takes the bits of its field by, where the digest writes it in part.
+	function maskOf(n Named, field String) returns String throws Miss
+		let rows = try only.get("{n.module}.{n.name}") otherwise throw Miss.notFound
+		for row in rows 'rows'
+			if row.part(2) == field and row.isMasked() then return row.value.clone()
+		end 'rows'
+		throw Miss.notFound
 	end 'maskOf'
 
 	// namesLinks is whether a digest of t names a function or a type by its link name, so that its function takes what names
@@ -282,20 +282,22 @@ extension Gen
 		return b
 	end 'partStmts'
 
-	// recordDigest writes the parts of the record n, all of them, or the one its only row names with its bits taken by the
-	// row's mask.
+	// recordDigest writes the parts of the record n, all of them, or those its only rows name, a masked one first, with its
+	// bits taken by the row's mask.
 	function recordDigest(mutates self, n Named, home String, head String, name String) returns String throws CacheError
 		let parts = try recordParts(n) otherwise (problem) 'refused'
 			throw CacheError.problem(problem)
 		end 'refused'
 		var stmts = ""
-		if let m = try maskOf(n) 'masked'
-			for part in parts 'parts'
+		var whole = Parts.create(0)
+		for part in parts 'parts'
+			if let m = try maskOf(n, field: part.name) 'masked'
 				stmts = "{stmts}\th.addCount((v.{part.name} and {m}) as Count)\n"
-			end 'parts'
-		end 'masked' else 'whole'
-			stmts = try partStmts(parts, prefix: "v.", home: home)
-		end 'whole'
+			end 'masked' else 'unmasked'
+				whole.push(part.clone())
+			end 'unmasked'
+		end 'parts'
+		stmts = "{stmts}{try partStmts(whole, prefix: "v.", home: home)}"
 		return "{head}{stmts}end '{name}'\n"
 	end 'recordDigest'
 

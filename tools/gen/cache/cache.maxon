@@ -5,7 +5,7 @@
 // type is covered without a word here, and a field of a type it cannot store or digest fails generation, naming it. The
 // table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
 // digested types (digest), the records whose digest is that of what their store writes (basis), the types whose store judges
-// their places alone (judged), the one field a digest of a record writes (only), the fields a stored value keeps the low bytes of
+// their places alone (judged), the fields a digest of a record writes where it writes not all (only), the fields a stored value keeps the low bytes of
 // (low), the keys of a digested map (keys), the fields a checked state holds in part (kept), how each field of a record held in part
 // places its places (part), whose the places of a stored field are (place), and the records and fields that hold another module's,
 // or an entry's made from another's (within).
@@ -401,7 +401,8 @@ end 'FieldRow'
 
 typealias FieldRowList = Array with FieldRow
 
-typealias FieldRows = Map with String, FieldRow
+// OnlyRows are the only rows of each record that has one, by its module.Type.
+typealias OnlyRows = Map with String, FieldRowList
 
 // PlaceRow is a place row: its field, a record's (module.Type.field) or a payload's (module.Type.case.part), and whose its places are.
 type PlaceRow
@@ -607,10 +608,8 @@ function fieldOf(mutates named Keys, row tsv.Row, kind RowKind) returns FieldRow
 	let first = row.column(1)
 	if first.split(".").count() != 3 then throw Problem.notField(row.line, field: first)
 	let fieldRow = FieldRow.make(first.clone(), value: row.column(2), line: row.line)
-	// A record has one only row, which names the one field its digest writes.
-	let subject = fieldRow.record() if kind == RowKind.only else first.clone()
-	let key = "{kind.name} {subject}"
-	if named.contains(key) then throw Problem.namedTwice(row.line, field: subject, kind: kind.name)
+	let key = "{kind.name} {first}"
+	if named.contains(key) then throw Problem.namedTwice(row.line, field: first, kind: kind.name)
 	named.insert(key)
 	return fieldRow
 end 'fieldOf'
@@ -722,7 +721,9 @@ extension Gen
 				unsigned = s.name.link() == Link.byValue and (s.read == ReadMode.wordRead or s.read == ReadMode.checkedRead)
 			end 'scalar'
 			if row.isMasked() and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
-			only.upsert(row.record(), value: row.clone())
+			var rows = (try only.get(row.record()) otherwise FieldRowList.create(0)).clone()
+			rows.push(row.clone())
+			only.upsert(row.record(), value: rows)
 		end 'only'
 		let lowRows = table.low.clone()
 		for row in lowRows 'low'

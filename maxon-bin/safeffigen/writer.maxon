@@ -12,8 +12,8 @@ typealias MacrosByName = table.StringMap with Count
 
 typealias EnumeratorValues = table.StringMap with String
 
-// calledThroughC says what a name that no foreign function may have is called through.
-let calledThroughC = "so it is called through C of your own (\"Names That Collide\")"
+// declaredByHand says how a C function is declared whose name no foreign function may have.
+let declaredByHand = "so declare it yourself under another name, with `has symbol` (\"Names That Collide\")"
 
 type Writer
 	var shapes as Shapes
@@ -157,9 +157,8 @@ type Writer
 		let f = table.itemAt(shapes.d.functions, at: id).clone()
 		if f.isInline then throw LeftOut.because("is an inline function")
 		try self.requireExported(f)
-		if ast.isReservedName(f.symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {calledThroughC}")
-		if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: f.symbol) then throw LeftOut.because("has a name that Maxon cannot write, {calledThroughC}")
-		if ast.isTakenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: f.symbol) then throw LeftOut.because("has the name of a member that every foreign type has, {calledThroughC}")
+		// A function that is declared has the name that its declaration gives it.
+		if not present.declaresFunction(f.symbol) then try requireWritableName(f.symbol)
 		try shapes.requireSignature(shapes.d.types.signatureAt(f.signature))
 		if let why = try f.undecided.why() 'undecided'
 			throw LeftOut.because(shapes.undecidedText(why))
@@ -842,3 +841,16 @@ function isNumber(value cheader.CMacroValue, text String) returns bool
 		hasParameters gives false
 	end 'value'
 end 'isNumber'
+
+// requireWritableName throws where symbol, which a new declaration has for its name, is no name of a foreign function.
+function requireWritableName(symbol String) throws LeftOut
+	if ast.isReservedName(symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {declaredByHand}")
+	if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: symbol) then throw LeftOut.because("has a name that Maxon cannot write, {declaredByHand}")
+	if ast.isTakenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: symbol) then throw LeftOut.because("has the name of a member that every foreign type has, {declaredByHand}")
+end 'requireWritableName'
+
+// isWritableName is whether a declaration that is written for symbol can have it for its name.
+function isWritableName(symbol String) returns bool
+	try requireWritableName(symbol) otherwise return false
+	return true
+end 'isWritableName'

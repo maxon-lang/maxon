@@ -14,7 +14,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
   destructors"). A `service` is a `type` written with `service` in place of `type`
   (see "Services"). A `foreign type`, on x64-windows, x64-linux, arm64-linux and arm64-macos, is a C library that a worker process
-  runs: its `foreign function`s have no body, the compiler supplies its `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`, and
+  runs: its `foreign function`s have no body, one with `has symbol "<name>"` calls the C function of that name, the compiler supplies its `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`, and
   every call of C waits (LANGUAGE_REFERENCE.md, "Foreign Libraries"). A C function may take a function that C calls, whose first
   parameter is the library value, for one call or kept until `release`. C may call it on a thread that it made too, which a
   `serve` answers while no call of C goes on. A `ForeignBlock` of `allocate` is memory of the worker that C may keep, ended by `freeBlock` alone. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
@@ -5255,7 +5255,7 @@ whitespace, more blank lines anywhere, CRLF line endings, a missing final newlin
   of them in the order of the text, and one before the code of its line goes on the line above, as does one between the
   `export`, `public` and `static` that open the line.
 - A header ends with its clauses: a `has` clause (a service's stop policy, a message's backlog policy, a parallel loop's
-  workers, a foreign type's library) and then any `requires` clauses (a function's, an interface requirement's, a
+  workers, a foreign type's library, a foreign function's symbol) and then any `requires` clauses (a function's, an interface requirement's, a
   `while`'s). The lexer makes no `Newline` and no `Indent` for a line that begins with `requires`, or with `has` and a
   name, so it continues the line before it: a clause is the same tokens on its declaration's line and on a line of its own one tab deeper (a continuing
   line deeper than that is `E2001`, and one no deeper than its declaration is the parser's generic `E2010`), and a
@@ -5270,8 +5270,8 @@ whitespace, more blank lines anywhere, CRLF line endings, a missing final newlin
   it is the first line of the body; a comment above the function goes after the blank line. Where a blank line comes
   before a declaration or a function, and at the start of a file, the comment lines above it may be split into
   paragraphs by one blank line each, and set apart from it by one more. An interface lists its
-  functions, one signature per line, with no blank lines between them but one before and one after a function whose
-  clauses stand below it, none at the start or end of the interface's body. The CPU-level marker `__Raw.avx2Level()` is
+  functions, one signature per line, as a foreign type does its foreign functions, with no blank lines between them but one
+  before and one after a function whose clauses stand below it, none at the start or end of the body. The CPU-level marker `__Raw.avx2Level()` is
   a body's first statement like any other: the blank line after clauses that stand below comes before it. There are no
   other blank lines: none between
   fields or cases, none elsewhere inside a function, none at the start or end of a file. A file ends with one newline and

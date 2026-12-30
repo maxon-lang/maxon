@@ -331,9 +331,9 @@ type DeclaredLibraryType
 end 'DeclaredLibraryType'
 
 function placedOnDisk(written PlacedName, plans DeclarationsPlans) returns PlacedName
-	var at = written.at.clone()
-	at.line = lineOnDisk(at.file, line: at.line, plans: plans)
-	return PlacedName.make(written.name.clone(), at: at)
+	var placed = written.clone()
+	placed.at.line = lineOnDisk(placed.at.file, line: placed.at.line, plans: plans)
+	return placed
 end 'placedOnDisk'
 
 typealias DeclaredLibraryTypes = Array with DeclaredLibraryType
@@ -451,7 +451,9 @@ type ForeignDeclaration
 	function functions(p ast.Project) returns PlacedNames
 		var names = PlacedNames.create(0)
 		for f in record.methods 'methods'
-			if safeffigen.isForeignFunction(f) then names.push(self.placed(p, name: f.name, node: f.id))
+			if not safeffigen.isForeignFunction(f) then continue 'methods'
+			let symbol = ast.foreignSymbol(p.moduleAt(ast.modIndex(module)).tree, f: f)
+			names.push(PlacedName.foreignFunction(f.name.clone(), symbol: symbol, at: declaredAt(p, m: ast.modIndex(module), node: f.id)))
 		end 'methods'
 		return names
 	end 'functions'
@@ -2112,10 +2114,10 @@ type LibraryFindings
 				let place = placePrefix(at)
 				match finding.verdict 'verdict'
 					found then continue 'functions'
-					foundNeeded(library, file) then lines.push("{place}'{finding.declared.name}' is found in {file}, a needed library of {library}\n")
-					missing(instead) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, instead: instead, header: try HeaderSource.standard(headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)) otherwise HeaderSource.other)}\n")
-					notFound(instead, _, why) then lines.push("{place}{notFoundText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), instead: instead, why: why)}\n")
-					notChecked(_, why) then lines.push("{place}'{finding.declared.name}' is not checked: {why}\n")
+					foundNeeded(library, file) then lines.push("{place}'{finding.declared.symbol}' is found in {file}, a needed library of {library}\n")
+					missing(instead) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.symbol, instead: instead, header: try HeaderSource.standard(headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)) otherwise HeaderSource.other)}\n")
+					notFound(instead, _, why) then lines.push("{place}{notFoundText(finding.declared.symbol, libraries: self.declaredNamesAt(declaredType.libraries), instead: instead, why: why)}\n")
+					notChecked(_, why) then lines.push("{place}'{finding.declared.symbol}' is not checked: {why}\n")
 				end 'verdict'
 			end 'functions'
 		end 'types'
@@ -2321,7 +2323,7 @@ end 'namedJson'
 
 function functionFields(finding FunctionFinding, mutates doc JsonDoc) returns JsonFields
 	var fields = JsonFields.new()
-	fields.text(doc, key: "name", value: finding.declared.name)
+	addDeclarationName(fields, doc: doc, declared: finding.declared)
 	addPlace(fields, doc: doc, at: finding.declared.at)
 	match finding.verdict 'verdict'
 		found(library) then addStatus(fields, doc: doc, status: "found", library: library)
@@ -2405,7 +2407,7 @@ function lookedUp(types DeclaredLibraryTypes, consumes search LibrarySearch, con
 		var functions = FunctionFindings.create(0)
 		var known = ExportedNames.new()
 		for declared in declaredType.functions 'functions'
-			let verdict = lookup.verdictOf(declared.name, libraries: searched, known: known)
+			let verdict = lookup.verdictOf(declared.symbol, libraries: searched, known: known)
 			functions.push(FunctionFinding.make(declared.clone(), verdict: verdict))
 		end 'functions'
 		findings.push(TypeFinding.make(declaredType.declared.name.clone(), at: declaredType.declared.at.clone(), libraries: libraries, functions: functions, definedBy: declaredType.definedBy.clone()))

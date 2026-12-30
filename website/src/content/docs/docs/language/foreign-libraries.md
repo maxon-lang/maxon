@@ -34,6 +34,7 @@ A library is a dynamic library, which the worker loads, or, for x64-windows, x64
 	foreign type Maths has library mathsLibrary
 		foreign function cos(x CDouble) returns CDouble
 		foreign function pow(x CDouble, y CDouble) returns CDouble
+		foreign function squareRoot(x CDouble) returns CDouble has symbol "sqrt"
 	end 'Maths'
 #endif
 
@@ -42,7 +43,8 @@ function main() returns ExitCode
 		var maths = try Maths.open() otherwise return 1
 		let one = try maths.cos(0.0) otherwise 0.0
 		let kilo = try maths.pow(2.0, y: 10.0) otherwise 0.0
-		print("{one} {kilo}\n") // 1.0 1024.0
+		let three = try maths.squareRoot(9.0) otherwise 0.0
+		print("{one} {kilo} {three}\n") // 1.0 1024.0 3.0
 		maths.close()
 	#endif
 	return 0
@@ -50,9 +52,15 @@ end 'main'
 ```
 
 `[export|public] foreign type Name has library <constant>` declares the type. Each
-`[export|public] foreign function name(parameters) [returns T]` in it names a function of the library by its C name, and
-has no body and no `end`. The type may also hold what a `type` does: fields, typealiases, `static let`s and methods.
-A foreign type takes no `implements`, `where` or `is noncopyable`.
+`[export|public] foreign function name(parameters) [returns T] [has symbol "<name>"]` in it declares a function of the
+library, and has no body and no `end`. The type may also hold what a `type` does: fields, typealiases, `static let`s and
+methods. A foreign type takes no `implements`, `where` or `is noncopyable`.
+
+The C function that a declaration calls is the one of its own name, or the one that its `has symbol` says, which the
+program then calls by the name of the declaration. The symbol is a `String` literal with no interpolation, not empty, with
+no white space and no NUL (**E3933**). What speaks of the library or its header names the C function: `open`,
+`missingFunctions()`, a [`ForeignError`](#errors-of-a-call), the link of a static library and `maxon safeffi check`. A
+foreign type declares each C function once (**E3228**), and two types may each declare one.
 
 The constant after `library` is a `String` literal, a constant that is one, or an array of them, with at least one name
 and none empty (**E3933**). A name that ends in `.lib` or `.a`, whatever the case of its letters, is a
@@ -63,7 +71,7 @@ that it needs. A library's file has another name on each system, so a program fo
 `#if`, as above.
 
 The compiler cannot check a declaration against the C code. A `foreign function` that differs from the C function it
-names gives wrong values or crashes the worker.
+calls gives wrong values or crashes the worker.
 
 [`maxon safeffi check`](/docs/cli/#checking-foreign-declarations) finds a name that its library does not have before
 the program runs, by reading the library's file. With
@@ -128,7 +136,7 @@ The compiler supplies these members of every foreign type:
 | `value.lastError()` | gives what [C's last error](#the-last-error-of-c) was |
 | `value.keep(f)` and `value.release(kept)` | keep a [function that C calls later](#kept-functions), and let it go |
 | `value.serve(deadline)` | waits for the [threads of C](#serving-the-threads-of-c) to call the program, and answers them |
-| `value.missingFunctions()` | gives the names of the declared functions that no library of the type has |
+| `value.missingFunctions()` | gives the names of the declared C functions that no library of the type has |
 | `value.setDeadline(deadline)` | sets the [time that each later call of C may take](#deadlines) |
 | `value.allocate(bytes)`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory` | allocate, free and copy [memory that C keeps](#memory-that-c-keeps) |
 | `value.ender()` | gives a [`ForeignEnder`](#enders), by which any green thread ends the worker |
@@ -140,8 +148,8 @@ value: `Name{...}` and `Self{...}` are **E3936**. A field cannot hold a value th
 call. A function that nothing can call is not looked up.
 
 `value.missingFunctions()` looks up every foreign function that the type declares, also one that nothing calls, and gives
-an `Array with String` of the names that no library of the type has, in the order of their declarations. It is empty where
-the libraries have them all. A declaration that a test calls nowhere is checked so against the library that is installed:
+an `Array with String` of the names of the C functions that no library of the type has, in the order of their
+declarations. It is empty where the libraries have them all. A declaration that a test calls nowhere is checked so against the library that is installed:
 
 ```maxon
 foreign type Crt has library "ucrtbase.dll"
@@ -1287,7 +1295,8 @@ or nothing.
 
 Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release`, `serve`, `missingFunctions` and the
 members about [memory that C keeps](#memory-that-c-keeps). `open`
-fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
+fails with `ForeignOpenError`. `close` and `lastError` cannot fail. Where an error names a C function, it names it as the
+library does, by the symbol of its declaration.
 
 | `ForeignError` | When |
 |----------------|------|
@@ -2074,23 +2083,24 @@ process and back, as does each call that C makes of the program, and `open` star
 ## Names That Collide
 
 The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
-`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**).
-A C function of such a name is called through a C function of your own with another name, in a library of your own:
+`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). A C function of such a
+name, and one whose name Maxon cannot write or keeps for itself, as a name that starts with `__`, is declared under a
+name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
 
-```c
-/* wrap.c */
-#include "device.h"
-#ifdef _WIN32
-#define EXPORT __declspec(dllexport)
-#else
-#define EXPORT
-#endif
-EXPORT int device_open(int port) { return open(port); }
-EXPORT int device_close(void) { return close(); }
+```maxon
+foreign type Device has library "device.dll"
+	foreign function openPort(port CInt) returns CInt has symbol "open"
+	foreign function closePort() returns CInt has symbol "close"
+end 'Device'
+
+function main() returns ExitCode
+	return 0
+end 'main'
 ```
 
-A foreign type declares a name once, as any type does. Of two libraries of one type that have a function of the same name,
-the first in the array is called, save that a [static library](#static-libraries) comes before every dynamic one.
+A foreign type declares a name once, as any type does, and a C function once (**E3228**). Of two libraries of one type
+that have a function of the same name, the first in the array is called, save that a [static library](#static-libraries)
+comes before every dynamic one.
 
 ## What Does Not Cross
 

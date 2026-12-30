@@ -6,18 +6,26 @@ let ChangesKey = "changes"
 
 let RawValueAssignment = " = "
 
-// RenamedSpan is a span of the document's text that a rename writes the new name over, and the text it writes after the name:
-// the raw value that a case written as its literal keeps, which the literal's text was both the name of and the value of.
+// RenamedText is what a rename writes over a span.
+union RenamedText
+	// newName is the new name, and after it the raw value that a case written as its literal keeps, which the literal's text
+	// was both the name of and the value of, or nothing.
+	newName(kept String)
+	// inserted is text of its own, written where nothing stood.
+	inserted(text String)
+end 'RenamedText'
+
+// RenamedSpan is a span of the document's text that a rename writes over.
 type RenamedSpan
 	var span as Span
-	var kept as String
+	var written as RenamedText
 
-	static function of(consumes span Span, consumes kept String) returns RenamedSpan
-		return RenamedSpan{span: span, kept: kept}
+	static function of(consumes span Span, consumes written RenamedText) returns RenamedSpan
+		return RenamedSpan{span: span, written: written}
 	end 'of'
 
 	static function name(consumes span Span) returns RenamedSpan
-		return RenamedSpan.of(span, kept: "")
+		return RenamedSpan.of(span, written: RenamedText.newName(""))
 	end 'name'
 end 'RenamedSpan'
 
@@ -142,6 +150,33 @@ function nameSpelledAt(tree ast.Tree, start Count) returns String
 	return tree.text.sliceBytes(inside, endPos: closing).clone()
 end 'nameSpelledAt'
 
+// symbolClausePlace is where the declaration of a foreign function takes a `has symbol`, where the name at site is that of
+// one with none: past its signature. A rename of the name writes the clause there, so that the function calls the C function
+// it did. It throws Miss for any other name.
+function symbolClausePlace(module ast.Module, site UseSite) returns Count throws Miss
+	for decl in module.decls 'decls'
+		match decl 'decl'
+			typeDecl(td) then return try symbolClauseAfter(module.tree, methods: td.methods, at: site.at) otherwise continue 'decls'
+			funcDecl or
+			constDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl or
+			extensionDecl then continue 'decls'
+		end 'decl'
+	end 'decls'
+	throw Miss.notFound
+end 'symbolClausePlace'
+
+function symbolClauseAfter(tree ast.Tree, methods ast.FuncDeclList, at Count) returns Count throws Miss
+	for method in methods 'methods'
+		if method.foreignWord.isEmpty() or method.symbol != 0 or tree.declNameStart(method.id) as Count != at then continue 'methods'
+		return ast.headerEnd(tree, at: at)
+	end 'methods'
+	throw Miss.notFound
+end 'symbolClauseAfter'
+
 // keptAfterName is what a rename of the name at the site leaves after the new name: for a case that its literal names, ` = ` and the
 // literal, so that the case keeps the raw value its literal was; nothing for any other name.
 function keptAfterName(tree ast.Tree, site UseSite) returns String
@@ -156,7 +191,11 @@ function renameReply(files RenamedFiles, newName String) returns jsonrpc.Reply
 	for file in files 'files'
 		var edits = JsonNodeIdArray.create(0)
 		for renamed in file.spans 'spans'
-			edits.push(textEditNode(renamed.span, text: "{newName}{renamed.kept}", doc: doc))
+			let text = match renamed.written 'written'
+				newName(kept) gives "{newName}{kept}"
+				inserted(written) gives written.clone()
+			end 'written'
+			edits.push(textEditNode(renamed.span, text: text, doc: doc))
 		end 'spans'
 		changes.putNode(file.uri, node: doc.add(JsonNode.arrayNode(edits)))
 	end 'files'
