@@ -1,0 +1,41 @@
+let adviceDeadlineMs = 15000 as DurationMs
+
+// A local landing can use gh's login without reading a credential into the CI tool.
+type GhHistory implements HistorySource
+	let started as InstantMs
+
+	static function make() returns Self
+		return Self{started: Clock.nowMs()}
+	end 'make'
+
+	function ask(arguments StringArray) returns JsonDoc throws CiFault
+		let elapsed = Clock.elapsedMs(started)
+		if elapsed >= adviceDeadlineMs then throw CiFault.failed("the GitHub query reached its {adviceDeadlineMs} ms deadline")
+		let remaining = (adviceDeadlineMs - elapsed) as WaitDeadlineMs
+		let run = try MxSubprocess.run(Executable.name("gh"), arguments: arguments, deadline: remaining) otherwise (error) 'failed'
+			throw CiFault.failed("gh api failed: {error.displayReason()}")
+		end 'failed'
+		if not run.succeeded() then throw CiFault.failed("gh api failed: {run.stderr.trim()}")
+		return try parsedAnswer(run.stdout, what: "gh api")
+	end 'ask'
+
+	function get(mutates self, path String) returns JsonDoc throws CiFault
+		return try self.ask(["api", path.clone()])
+	end 'get'
+
+	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
+		let query = try HistoryQuery.of(repository, expression: expression)
+		return try self.ask(query.arguments())
+	end 'history'
+end 'GhHistory'
+
+function mainAdviceCommand(args StringArray) returns ExitCode
+	var log = ActionsLog.ofEnvironment()
+	if not args.isEmpty() then return stoppedBy("main-advice", fault: CiFault.usage("usage: ci main-advice"), log: log)
+	var github = GhHistory.make()
+	let note = try mainAdvice(github, repository: "\{owner\}/\{repo\}") otherwise (fault) 'failed'
+		return stoppedBy("main-advice", fault: fault, log: log)
+	end 'failed'
+	log.say(note)
+	return exitOK
+end 'mainAdviceCommand'

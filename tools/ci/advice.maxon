@@ -1,0 +1,68 @@
+let adviceHashLength = 8
+
+let adviceRunsPerPage = 100
+
+function mainAdvice(mutates github G, repository String) uses G returns String throws CiFault where G implements HistorySource
+	let history = try historyVerdicts(github, repository: repository, expression: "refs/heads/main", limit: HistoryLimit.advice)
+	var newer = StringArray.create(0)
+	var undecided = SuppliedText.omitted
+	for entry in history 'entries'
+		if let state = try entry.decided() 'decision'
+			let note = decidedNote(entry, state: state, behind: newer.count())
+			if newer.isEmpty() then return note
+			let runs = try runNote(github, repository: repository, commits: newer, which: "newer ")
+			let extra = try undecided.value() otherwise ""
+			return "{note}\n{runs}{extra}"
+		end 'decision'
+		newer.push(entry.commit.clone())
+		if not undecided.isGiven() and entry.state.isGiven() then undecided = SuppliedText.given(undecidedNote(entry))
+	end 'entries'
+	let runs = try runNote(github, repository: repository, commits: newer, which: "")
+	let extra = try undecided.value() otherwise ""
+	return "NOTE: main's last decided CI verdict is not known (none of main's {newer.count()} commits has a decided {VerdictContext}): look it up before the report\n{runs}{extra}"
+end 'mainAdvice'
+
+function verdictLink(entry HistoryEntry) returns String
+	let url = try entry.url.value() otherwise return ""
+	return " ({url})"
+end 'verdictLink'
+
+function decidedNote(entry HistoryEntry, state String, behind Count) returns String
+	let short = firstCharacters(entry.commit, most: adviceHashLength)
+	let unit = "commit" if behind == 1 else "commits"
+	let distance = "main is {behind} {unit} ahead"
+	if state == "success" then return "main's last decided CI verdict: {short} green{verdictLink(entry)}, {distance}"
+	if state != "failure" then panic("decidedNote: {state} is not a decided verdict")
+	return "NOTE: main's last decided CI verdict: {short} red{verdictLink(entry)}, {distance}. A red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails"
+end 'decidedNote'
+
+function undecidedNote(entry HistoryEntry) returns String
+	let lead = "\nNOTE: main is undecided at {firstCharacters(entry.commit, most: adviceHashLength)}"
+	let link = verdictLink(entry)
+	if entry.state.equals("PENDING") then return "{lead}: a lane got no runner, and its re-run is due{link}"
+	if entry.state.equals("ERROR") then return "{lead}: a lane got no runner and no re-run will follow; re-run the failed jobs or push again{link}"
+	let state = try entry.state.value() otherwise panic("undecidedNote: missing status")
+	return "{lead}: its CI verdict is {state}{link}"
+end 'undecidedNote'
+
+// A run on a merge's other parent or a pull request says nothing about a later verdict on main.
+function runNote(mutates github G, repository String, commits StringArray, which String) uses G returns String throws CiFault where G implements HistorySource
+	let answer = try github.get("repos/{repository}/actions/workflows/{ciFile}/runs?branch=main&per_page={adviceRunsPerPage}")
+	let runs = try listOf(answer, node: answer.root, name: "workflow_runs")
+	let total = try numberOf(answer, node: answer.root, name: "total_count")
+	for run in runs 'runs'
+		let event = try textOf(answer, node: run, name: "event")
+		if event != "push" and event != "workflow_dispatch" then continue 'runs'
+		let branch = try textOf(answer, node: run, name: "head_branch")
+		if branch != "main" then continue 'runs'
+		let sha = try textOf(answer, node: run, name: "head_sha")
+		if not commits.contains(sha) then continue 'runs'
+		let status = try textOf(answer, node: run, name: "status")
+		if status == "completed" then continue 'runs'
+		if status != "in_progress" and status != "queued" and status != "requested" and status != "pending" and status != "waiting" then throw CiFault.refused("unknown CI run status '{status}'")
+		let link = try textOf(answer, node: run, name: "html_url")
+		return "{which}main CI run under way at {firstCharacters(sha, most: adviceHashLength)}: {status} ({link})"
+	end 'runs'
+	if total > (runs.count() as AnswerNumber) then return "no {which}active main run seen in the latest {runs.count()} {ciFile} runs (one-page limit)"
+	return "no {which}main CI run under way"
+end 'runNote'

@@ -314,7 +314,9 @@ the other units of every target for each other target, the corpus on `wasm32-was
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then
 `gate time: total X min; slowest: ...`. The self-build comparison (`gate selfab`) is not a step either: run it by hand when a layout, a
 lock or a hot path of the back end, the IR or the runtime moved.
-Main's last decided CI verdict (the newest commit of main whose status `ci/main-verdict` is green or red: an undecided one, whose lanes GitHub never gave a runner, says nothing and gets a NOTE of its own; read with `gh api`, main's newest 30 commits and then each one's status, newest first, up to the first that decides, and none among them is not known) is printed as a NOTE when it is red, which does not stop the landing.
+The focused gate gives `bin/ci main-advice` 15 seconds to follow first parents from main's tip for up to three pages of 100 commits.
+It names the last green or red `ci/main-verdict`, the number of commits since it, and whether a newer run is under way.
+A newer undecided verdict gets its own NOTE. A red verdict, a failed inquiry or a search limit is advice and leaves the gate running.
 
 **A compiler change that fixes tests in spec files the diff does not touch** records them with
 `.\tools\gate.ps1 specs --record <file.md>...` (the rows of those files alone, every other row as it was) and commits the list;

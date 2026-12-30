@@ -32,9 +32,10 @@ end 'commitVerdicts'
 type HistoryEntry
 	let commit as String
 	let state as SuppliedText
+	let url as SuppliedText
 
-	static function make(consumes commit String, consumes state SuppliedText) returns Self
-		return Self{commit: commit, state: state}
+	static function make(consumes commit String, consumes state SuppliedText, consumes url SuppliedText = SuppliedText.omitted) returns Self
+		return Self{commit: commit, state: state, url: url}
 	end 'make'
 
 	function isDecided() returns bool
@@ -56,9 +57,13 @@ typealias History = Array with HistoryEntry
 union HistoryLimit
 	previousDecision
 	through(commit String)
+	advice
 end 'HistoryLimit'
 
+let advicePages = 3
+
 function historyNodes(answer JsonDoc, repository String, expression String) returns JsonNodeIdArray throws CiFault
+	try refuseQueryErrors(answer)
 	let data = try requiredMember(answer, node: answer.root, name: "data")
 	let found = try requiredMember(answer, node: data, name: "repository")
 	let object = try memberOf(answer, node: found, name: "object") otherwise throw CiFault.failed("{repository} has no commit '{expression}'")
@@ -68,10 +73,20 @@ end 'historyNodes'
 
 // The second parent of a release merge can carry a green verdict without covering any of main's paused pushes.
 // GitHub interleaves both histories, so restart at the first parent whenever it falls outside the page.
-function historyVerdicts(mutates github G, repository String, expression String, limit HistoryLimit = HistoryLimit.previousDecision) uses G returns History throws CiFault where G implements GitHub
+function historyVerdicts(mutates github G, repository String, expression String, limit HistoryLimit = HistoryLimit.previousDecision) uses G returns History throws CiFault where G implements HistorySource
 	var history = History.create(0)
 	var next = expression.clone()
+	let bounded = match limit 'limit'
+		advice gives true
+		previousDecision or
+		through gives false
+	end 'limit'
+	var pages = 0 as Count
 	while true 'pages'
+		if bounded 'bounded'
+			if pages >= advicePages then throw CiFault.failed("no decided {VerdictContext} in {advicePages} pages of GitHub history (up to {historyDepth} commits per page)")
+			pages = pages + 1
+		end 'bounded'
 		let before = history.count()
 		let answer = try github.history(repository, expression: next)
 		for node in try historyNodes(answer, repository: repository, expression: next) 'nodes'
@@ -80,6 +95,7 @@ function historyVerdicts(mutates github G, repository String, expression String,
 			let done = match limit 'limit'
 				previousDecision gives history.count() != 0 and entry.isDecided()
 				through(commit) gives entry.commit == commit
+				advice gives entry.isDecided()
 			end 'limit'
 			history.push(entry)
 			if done then return history
@@ -98,7 +114,9 @@ function historyEntry(answer JsonDoc, node JsonNodeId) returns HistoryEntry thro
 	let unjudged = HistoryEntry.make(commit.clone(), state: SuppliedText.omitted)
 	let status = try memberOf(answer, node: node, name: "status") otherwise return unjudged
 	let context = try memberOf(answer, node: status, name: "context") otherwise return unjudged
-	return HistoryEntry.make(commit, state: SuppliedText.given(try textOf(answer, node: context, name: "state")))
+	var url = SuppliedText.omitted
+	try readTextIfPresent(answer, node: context, name: "targetUrl", field: url)
+	return HistoryEntry.make(commit, state: SuppliedText.given(try textOf(answer, node: context, name: "state")), url: url)
 end 'historyEntry'
 
 // A commit whose verdict is decided, its state in the status API's word.

@@ -1,0 +1,97 @@
+let adviceHead = "HISTORY o/r refs/heads/main"
+
+let adviceRuns = "GET repos/o/r/actions/workflows/ci.yml/runs?branch=main&per_page=100"
+
+let noNewerRun = "\nno newer main CI run under way"
+
+let ownerAdvice = ". A red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails"
+
+function adviceFixture(commits StringArray, runs StringArray = StringArray.create(0)) returns FixtureGitHub
+	var github = FixtureGitHub.make()
+	github.hold(adviceHead, body: historyJson(commits, urls: true))
+	github.hold(adviceRuns, body: "\{\"total_count\":{runs.count()},\"workflow_runs\":[{runs.joined(separator: ",")}]\}")
+	return github
+end 'adviceFixture'
+
+function adviceFor(mutates github FixtureGitHub) returns String
+	return try mainAdvice(github, repository: "o/r") otherwise (fault) 'failed'
+		panic("{fault.message()}")
+	end 'failed'
+end 'adviceFor'
+
+function refusedAdvice(mutates github FixtureGitHub) returns String
+	let note = try mainAdvice(github, repository: "o/r") otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+	panic("expected a refusal, got {note}")
+end 'refusedAdvice'
+
+test 'the note of main CI passes over undecided commits'
+	var error = adviceFixture(["c3 NONE", "c2 ERROR", "c1 SUCCESS"])
+	try Expect.equal(adviceFor(error), expected: "main's last decided CI verdict: c1 green (https://ci/c1), main is 2 commits ahead{noNewerRun}\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (https://ci/c2)")
+	var pending = adviceFixture(["c2 PENDING", "c1 FAILURE"])
+	try Expect.equal(adviceFor(pending), expected: "NOTE: main's last decided CI verdict: c1 red (https://ci/c1), main is 1 commit ahead{ownerAdvice}{noNewerRun}\nNOTE: main is undecided at c2: a lane got no runner, and its re-run is due (https://ci/c2)")
+	var both = adviceFixture(["c3 ERROR", "c2 PENDING", "c1 FAILURE"])
+	try Expect.equal(adviceFor(both), expected: "NOTE: main's last decided CI verdict: c1 red (https://ci/c1), main is 2 commits ahead{ownerAdvice}{noNewerRun}\nNOTE: main is undecided at c3: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (https://ci/c3)")
+	var none = adviceFixture(["c2 ERROR", "c1 NONE"])
+	try Expect.equal(adviceFor(none), expected: "NOTE: main's last decided CI verdict is not known (none of main's 2 commits has a decided ci/main-verdict): look it up before the report\nno main CI run under way\nNOTE: main is undecided at c2: a lane got no runner and no re-run will follow; re-run the failed jobs or push again (https://ci/c2)")
+end 'the note of main CI passes over undecided commits'
+
+test 'the verdicts of main are read newest first up to the first that decides'
+	var tip = adviceFixture(["c1 SUCCESS"])
+	try Expect.equal(adviceFor(tip), expected: "main's last decided CI verdict: c1 green (https://ci/c1), main is 0 commits ahead")
+	try Expect.equal(tip.asked.joined(separator: "|"), expected: adviceHead)
+	var long = adviceFixture(["0123456789abcdef SUCCESS c0"])
+	try Expect.equal(adviceFor(long), expected: "main's last decided CI verdict: 01234567 green (https://ci/0123456789abcdef), main is 0 commits ahead")
+	var github = adviceFixture(["c3 NONE", "c2 ERROR", "c1 FAILURE c0"])
+	let read = try historyVerdicts(github, repository: "o/r", expression: "refs/heads/main", limit: HistoryLimit.advice) otherwise panic("asked past the decided commit")
+	var states = StringArray.create(0)
+	for entry in read 'commits'
+		let state = try entry.state.value() otherwise "NONE"
+		states.push("{entry.commit} {state}")
+	end 'commits'
+	try Expect.equal(states.joined(separator: "|"), expected: "c3 NONE|c2 ERROR|c1 FAILURE")
+	var undecided = adviceFixture(["c3 NONE", "c2 PENDING"])
+	let all = try historyVerdicts(undecided, repository: "o/r", expression: "refs/heads/main", limit: HistoryLimit.advice) otherwise panic("failed on two undecided commits")
+	try Expect.equal(all.count(), expected: 2)
+end 'the verdicts of main are read newest first up to the first that decides'
+
+function adviceRun(sha String, status String, branch String = "main", event String = "push") returns String
+	return "\{\"event\":\"{event}\",\"head_branch\":\"{branch}\",\"head_sha\":\"{sha}\",\"status\":\"{status}\",\"html_url\":\"https://run/{sha}\"\}"
+end 'adviceRun'
+
+test 'a green release parent and its active run say nothing about main'
+	var github = adviceFixture(["merge NONE paused", "release SUCCESS", "paused NONE"], runs: [adviceRun("release", status: "in_progress"), adviceRun("merge", status: "queued", event: "pull_request"), adviceRun("paused", status: "pending", branch: "other"), adviceRun("merge", status: "completed")])
+	try Expect.equal(adviceFor(github), expected: "NOTE: main's last decided CI verdict is not known (none of main's 2 commits has a decided ci/main-verdict): look it up before the report\nno main CI run under way")
+end 'a green release parent and its active run say nothing about main'
+
+test 'landing advice reaches a decision over a hundred paused pushes behind an active run'
+	var page = StringArray.create(0)
+	for n in 0 upto 99 'paused'
+		page.push("p{n} NONE")
+	end 'paused'
+	page.push("p99 NONE p100")
+	var github = adviceFixture(page, runs: [adviceRun("old", status: "in_progress"), adviceRun("p100", status: "queued", event: "workflow_dispatch")])
+	github.hold("HISTORY o/r p100", body: historyJson(["p100 NONE", "old FAILURE first"], urls: true))
+	try Expect.equal(adviceFor(github), expected: "NOTE: main's last decided CI verdict: old red (https://ci/old), main is 101 commits ahead{ownerAdvice}\nnewer main CI run under way at p100: queued (https://run/p100)")
+	try Expect.equal(github.asked.joined(separator: "|"), expected: "{adviceHead}|HISTORY o/r p100|{adviceRuns}")
+end 'landing advice reaches a decision over a hundred paused pushes behind an active run'
+
+test 'landing advice limits the pages it asks for even where every page cuts off the first parent'
+	var github = adviceFixture(["merge NONE a", "release SUCCESS"])
+	github.hold("HISTORY o/r a", body: historyJson(["a NONE b"]))
+	github.hold("HISTORY o/r b", body: historyJson(["b NONE c"]))
+	try Expect.contains(refusedAdvice(github), needle: "3 pages")
+	try Expect.equal(github.asked.count(), expected: 3)
+end 'landing advice limits the pages it asks for even where every page cuts off the first parent'
+
+test 'landing advice reports missing replies and limits on newer runs'
+	var absent = FixtureGitHub.make()
+	try Expect.contains(refusedAdvice(absent), needle: adviceHead)
+	var noRuns = FixtureGitHub.make()
+	noRuns.hold(adviceHead, body: historyJson(["head NONE", "older SUCCESS"]))
+	try Expect.contains(refusedAdvice(noRuns), needle: adviceRuns)
+	var limited = adviceFixture(["head NONE", "older FAILURE"])
+	limited.stage(adviceRuns, body: "\{\"total_count\":2,\"workflow_runs\":[{adviceRun("head", status: "completed")}]\}")
+	try Expect.contains(adviceFor(limited), needle: "one-page limit")
+end 'landing advice reports missing replies and limits on newer runs'

@@ -874,7 +874,7 @@ function plannedWith(mutates run Focused, since String, checks NeedChecks) retur
 		let missing = suites.Missing.collect(run.root, host: run.suite.host, needs: needs)
 		if missing.refused or checks == NeedChecks.probe then try missing.require()
 		if checks == NeedChecks.beforeGeneration then return steps
-		if not missing.absent.contains(suites.Need.gh) then mainCINote(run.root)
+		if not missing.absent.contains(suites.Need.gh) then print(mainCINote(run.root, table: run.suite.host.table))
 	end 'probe'
 	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.allPaths().count()} changed paths\n")
 	var selectedNames = StringArray.create(0)
@@ -929,133 +929,36 @@ function passedWords(skipped StepChoice, only StepChoice) returns String
 	end 'only'
 end 'passedWords'
 
-// mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict, a call of GitHub's each: CI
-// batches pushes, so most commits have none. A verdict further back is not known.
-let mainVerdictsRead = 30
+// The machine lock stays held through every page of the inquiry.
+let adviceDeadlineMs = 15000 as WaitDeadlineMs
 
-// verdictContext is the commit status that ci.yml publishes for each run (`ci verdict publish`).
-let verdictContext = "ci/main-verdict"
-
-// The states of a commit status as GitHub's REST API spells them, and the word for a commit with no verdict. Green and red decide
-// (decided); every other state is undecided.
-let verdictGreen = "success"
-
-let verdictRed = "failure"
-
-let verdictPending = "pending"
-
-let verdictError = "error"
-
-let verdictNone = "none"
-
-// StatusSource is where the verdict of a commit of main is asked: GitHub, through gh run in the repository at root, or, for a test,
-// the lines "<sha>\t<state>\t<url>" that it holds.
-union StatusSource
-	github(root String)
-	listed(lines StringArray)
-end 'StatusSource'
-
-// mainCINote prints main's last decided CI verdict, and for a red one that it is a note and not a stop: a landing goes ahead on a
-// red main whose red has a known cause and an owner. A failure to ask is a note too.
-function mainCINote(root String)
-	let commits = try gitHub(root, path: "repos/\{owner\}/\{repo\}/commits?sha=main&per_page={mainVerdictsRead}", jq: ".[].sha") otherwise (error) 'unlisted'
-		print(unknownVerdictNote(error.text()))
-		return
-	end 'unlisted'
-	let read = try mainVerdicts(commits.lines(), source: StatusSource.github(root.clone())) otherwise (error) 'unasked'
-		print(unknownVerdictNote(error.text()))
-		return
+function mainCINote(root String, table hosts.Targets) returns String
+	let ci = try programs.seedBuilt(root, source: programs.ciSource, table: table) otherwise (error) 'unbuilt'
+		return unknownVerdictNote(error.text())
+	end 'unbuilt'
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: ci, args: ["main-advice"], deadline: adviceDeadlineMs) otherwise (error) 'unasked'
+		return adviceFailure(error)
 	end 'unasked'
-	print(mainVerdictNote(read))
+	return adviceOutput(out.status, stdout: out.standardOutput, stderr: out.output.sliceBytes(out.standardOutput.byteLength(), endPos: out.output.byteLength()))
 end 'mainCINote'
+
+function adviceFailure(error sys.Failure) returns String
+	return match error 'error'
+		overran gives unknownVerdictNote("ci main-advice reached its {adviceDeadlineMs} ms deadline")
+		failed or
+		unstarted gives unknownVerdictNote(error.text())
+	end 'error'
+end 'adviceFailure'
+
+function adviceOutput(status TerminationStatus, stdout String, stderr String) returns String
+	if not status.isSuccess() then return unknownVerdictNote("ci main-advice {status.description()}: {stderr.trim()}")
+	if stdout.trim().isEmpty() then return unknownVerdictNote("ci main-advice gave no answer")
+	return stdout.clone()
+end 'adviceOutput'
 
 function unknownVerdictNote(why String) returns String
 	return "NOTE: main's last decided CI verdict is not known ({why}): look it up before the report\n"
 end 'unknownVerdictNote'
-
-// gitHubDeadlineMs bounds one question of GitHub, which the gate asks with the machine's lock held.
-let gitHubDeadlineMs = 60000 as WaitDeadlineMs
-
-// gitHub is what `gh api` gives for the path, filtered by the jq expression; gh fills in the owner and the name of the repository
-// at root.
-function gitHub(root String, path String, jq String) returns String throws sys.Failure
-	var args = StringArray.create(0)
-	args.append(["api", path.clone(), "--jq", jq.clone()])
-	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: suites.ghProgram, args: args, deadline: gitHubDeadlineMs)
-	if not out.succeeded then throw sys.fail("gh api {path}: {out.ending}: {out.output.trim()}")
-	return out.standardOutput.clone()
-end 'gitHub'
-
-// mainVerdicts asks the verdict of main's commits, newest first, and stops at the first that decides: it gives the lines read,
-// "<sha>\t<state>\t<url>", the state none for a commit without one.
-function mainVerdicts(commits StringArray, source StatusSource) returns StringArray throws sys.Failure
-	var read = StringArray.create(0)
-	for sha in commits 'commits'
-		let line = try verdictOf(sha, source: source)
-		read.push(line.clone())
-		let fields = line.split("\t")
-		if fields.count() > 1 and decided(fields.get(1).trim()) then return read
-	end 'commits'
-	return read
-end 'mainVerdicts'
-
-function verdictOf(sha String, source StatusSource) returns String throws sys.Failure
-	return match source 'source'
-		github(root) gives try verdictOnGitHub(root, sha: sha)
-		listed(lines) gives try listedVerdict(sha, lines: lines)
-	end 'source'
-end 'verdictOf'
-
-function verdictOnGitHub(root String, sha String) returns String throws sys.Failure
-	let status = (try gitHub(root, path: "repos/\{owner\}/\{repo\}/commits/{sha}/status", jq: ".statuses[] | select(.context == \"{verdictContext}\") | [.state, (.target_url // \"\")] | join(\"\\t\")")).trim().clone()
-	if status == "" then return "{sha}\t{verdictNone}\t"
-	return "{sha}\t{status}"
-end 'verdictOnGitHub'
-
-function listedVerdict(sha String, lines StringArray) returns String throws sys.Failure
-	for line in lines 'lines'
-		if line.startsWith("{sha}\t") then return line.clone()
-	end 'lines'
-	throw sys.fail("no verdict is listed for {sha}")
-end 'listedVerdict'
-
-// decided is whether a state of the verdict decides it, green or red.
-function decided(state String) returns bool
-	return state == verdictGreen or state == verdictRed
-end 'decided'
-
-// mainVerdictNote reads main's newest commits, newest first, each "<sha>\t<state>\t<url>": the newest green or red one is main's
-// last decided verdict, and an undecided one newer than it gets a NOTE of its own, as it is neither green nor red and the next
-// decided run covers its commits.
-function mainVerdictNote(commits StringArray) returns String
-	var undecided = ""
-	for line in commits 'commits'
-		let fields = line.split("\t")
-		if fields.count() < 2 then return unknownVerdictNote("gh api gave the line \"{line}\"")
-		let state = fields.get(1).trim()
-		if state == verdictNone then continue 'commits'
-		let short = shortRevision(fields.get(0).trim())
-		var url = ""
-		if fields.count() > 2 then url = fields.get(2).trim().clone()
-		if decided(state) then return "{decidedNote(short, state: state, url: url)}{undecided}"
-		if undecided == "" then undecided = undecidedNote(short, state: state, url: url)
-	end 'commits'
-	return "{unknownVerdictNote("none of main's last {commits.count()} commits has a green or red {verdictContext}")}{undecided}"
-end 'mainVerdictNote'
-
-// decidedNote is the line of main's last decided verdict.
-function decidedNote(short String, state String, url String) returns String
-	if state == verdictGreen then return "main's last decided CI verdict: {short} green ({url})\n"
-	if state == verdictRed then return "NOTE: main is red: its last decided CI verdict is {short} red ({url}); a red main with a known owner does not stop a landing: name what is red and who has it in the report, and hold only if nobody owns it or this change touches what fails\n"
-	panic("focused: {state} is no decided state of the CI verdict")
-end 'decidedNote'
-
-// undecidedNote is the NOTE of a commit of main whose CI verdict is neither green nor red.
-function undecidedNote(short String, state String, url String) returns String
-	if state == verdictPending then return "NOTE: main is undecided at {short}: a lane got no runner, and its re-run is due ({url})\n"
-	if state == verdictError then return "NOTE: main is undecided at {short}: a lane got no runner and no re-run will follow; re-run the failed jobs or push again ({url})\n"
-	return "NOTE: main is undecided at {short}: its CI verdict is {state} ({url})\n"
-end 'undecidedNote'
 
 // nameWidth is the width of the column of names in the lines of the plan: the longest name of any step the run could choose, so that
 // every reason starts in one column whatever steps are added.

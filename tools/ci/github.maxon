@@ -8,18 +8,19 @@ typealias JsonDocs = Array with JsonDoc
 
 typealias RequestTries = int(1 to 6)
 
-interface GitHub
+interface HistorySource
 	// The answer of a GET of `path`, a path below the API's root.
 	function get(mutates self, path String) returns JsonDoc throws CiFault
+	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
+end 'HistorySource'
+
+interface GitHub extends HistorySource
 	// The answers of every page of a GET of `path`, in order.
 	function getPages(mutates self, path String) returns JsonDocs throws CiFault
 	// The body of the answer to a POST of `body`, which is JSON, to `path`.
 	function post(mutates self, path String, body String) returns String throws CiFault
 	// A PATCH of `body`, which is JSON, to `path`.
 	function patch(mutates self, path String, body String) throws CiFault
-	// The GraphQL answer of the history of `expression` in the repository `owner/name`, newest first, each commit with its
-	// status of `VerdictContext`.
-	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
 end 'GitHub'
 
 // One HTTP exchange, under the transport.
@@ -72,8 +73,30 @@ let apiVersion = "2022-11-28"
 let historyDepth = 100
 
 function historyQueryText() returns String
-	return "query($owner: String!, $name: String!, $expression: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ object(expression: $expression) \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid parents(first: 1) \{ nodes \{ oid \} \} status \{ context(name: \"{VerdictContext}\") \{ state \} \} \} \} \} \} \} \}"
+	return "query($owner: String!, $name: String!, $expression: String!, $depth: Int!) \{ repository(owner: $owner, name: $name) \{ object(expression: $expression) \{ ... on Commit \{ history(first: $depth) \{ nodes \{ oid parents(first: 1) \{ nodes \{ oid \} \} status \{ context(name: \"{VerdictContext}\") \{ state targetUrl \} \} \} \} \} \} \} \}"
 end 'historyQueryText'
+
+type HistoryQuery
+	let owner as String
+	let name as String
+	let expression as String
+
+	static function of(repository String, expression String) returns Self throws CiFault
+		let slash = try repository.findFirst("/") otherwise throw CiFault.usage("the repository must be owner/name, not '{repository}'")
+		let owner = repository.slice(repository.startIndex(), endIndex: slash).clone()
+		let name = repository.sliceBytes(try slash.bytePos() + 1 otherwise panic("HistoryQuery.of: a place in the repository's name"), endPos: repository.byteLength()).clone()
+		return Self{owner: owner, name: name, expression: expression.clone()}
+	end 'of'
+
+	function body() returns String
+		let variables = "\{\"owner\":{quotedText(owner)},\"name\":{quotedText(name)},\"expression\":{quotedText(expression)},\"depth\":{historyDepth}\}"
+		return "\{\"query\":{quotedText(historyQueryText())},\"variables\":{variables}\}"
+	end 'body'
+
+	function arguments() returns StringArray
+		return ["api", "graphql", "-f", "query={historyQueryText()}", "-F", "owner={owner}", "-F", "name={name}", "-f", "expression={expression}", "-F", "depth={historyDepth}"]
+	end 'arguments'
+end 'HistoryQuery'
 
 // A request that may be sent again is retried as the scripts' downloads are (download.sh): after a 5xx answer and a connection
 // that failed, and after no other answer.
@@ -147,16 +170,10 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 	end 'patch'
 
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
-		let slash = try repository.findFirst("/") otherwise throw CiFault.usage("the repository must be owner/name, not '{repository}'")
-		let owner = repository.slice(repository.startIndex(), endIndex: slash).clone()
-		let name = repository.sliceBytes(try slash.bytePos() + 1 otherwise panic("RestGitHub.history: a place in the repository's name"), endPos: repository.byteLength()).clone()
-		let variables = "\{\"owner\":{quotedText(owner)},\"name\":{quotedText(name)},\"expression\":{quotedText(expression)},\"depth\":{historyDepth}\}"
-		let body = "\{\"query\":{quotedText(historyQueryText())},\"variables\":{variables}\}"
+		let query = try HistoryQuery.of(repository, expression: expression)
 		let url = "{apiRoot}/graphql"
-		let response = try self.repeatable(HttpMethod.post, url: url, body: body)
-		let answer = try parsedAnswer(response.body(), what: "the history query")
-		try refuseQueryErrors(answer)
-		return answer
+		let response = try self.repeatable(HttpMethod.post, url: url, body: query.body())
+		return try parsedAnswer(response.body(), what: "the history query")
 	end 'history'
 
 	// A request that does no more sent twice than once: a read, or a PATCH. Gives the successful answer.
@@ -440,6 +457,12 @@ function textOrBlank(answer JsonDoc, node JsonNodeId, name String) returns Strin
 	let child = try memberOf(answer, node: node, name: name) otherwise return ""
 	return try memberText(answer, child: child, name: name)
 end 'textOrBlank'
+
+function readTextIfPresent(answer JsonDoc, node JsonNodeId, name String, mutates field SuppliedText) throws CiFault
+	if let child = try memberOf(answer, node: node, name: name) 'supplied'
+		field = SuppliedText.given(try memberText(answer, child: child, name: name))
+	end 'supplied'
+end 'readTextIfPresent'
 
 function hasMember(answer JsonDoc, node JsonNodeId, name String) returns bool
 	if let child = try memberOf(answer, node: node, name: name) 'found'

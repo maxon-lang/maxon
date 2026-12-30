@@ -307,9 +307,11 @@ runs, "Manual tests" below) and
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
 builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
 checkout holds `tools/ci/`, the action, `tools/scripts/fetch-seed.sh`, `tools/scripts/lib/`, `tools/scripts/seed-tag`,
-`tools/scripts/targets/targets.tsv` and `tools/gate/seed-build-flags`, and what its command reads. A command that asks GitHub reads the
-token from `GH_TOKEN` and then removes the variable from its environment, so no program that it starts has the token. The gate builds the program with the seed too, so a change the seed cannot build is refused before a job of CI
-meets it.
+`tools/scripts/targets/targets.tsv` and `tools/gate/seed-build-flags`, and what its command reads. A workflow command that asks GitHub
+reads the token from `GH_TOKEN` and then removes the variable from its environment, so no program that it starts has the token.
+The gate builds the program with the seed too, so a change the seed cannot build is refused before a job of CI meets it.
+For the focused gate's local inquiry, `bin/ci main-advice` uses the same first-parent walk through `gh api` with the checkout's
+repository and the user's GitHub CLI authentication.
 
 The jobs of a release are a second program, `tools/release`, a verb for each job (`docs/RELEASING.md`), which `release.yml` and the
 workflows that follow a release build the same way (`source: tools/release`, giving `bin/release`). The gate builds it with the seed
@@ -1059,12 +1061,16 @@ tests the change does not touch, the generators' tests but for a generator chang
 and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every
 cross and other-target lane: the compiles of the corpus and of the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. The run prints the steps it chose and the paths or cases that called for each,
-prints each step's time and processor use, ends with `gate time: total X min; slowest: ...` and the time and processor use of every step, prints main's last decided CI
-verdict (the newest commit of main whose `ci/main-verdict` is green or red, "Continuous integration"; read through GitHub's REST API with
-`gh api`: main's newest 30 commits in one call, then each one's commit status, newest first, up to the first that decides, and none
-among the 30 is not known), as a NOTE when it is red (a
-red main with a known owner does not stop a landing), and a NOTE of a newer commit whose verdict is undecided, and exits 1 at the
-first step that fails. A focused gate that passes on a working tree that holds `HEAD`'s commit and nothing else, and leaves it so but for
+prints each step's time and processor use, ends with `gate time: total X min; slowest: ...` and the time and processor use of every step,
+and exits 1 at the first step that fails.
+
+The focused gate gives `bin/ci main-advice` 15 seconds to find main's last decided CI verdict ("Continuous integration").
+It starts at main's tip and follows first parents for up to three GraphQL pages of 100 commits each. It gives the commit with
+the newest green or red `ci/main-verdict`, how many commits main has advanced, and a NOTE for a newer undecided verdict.
+When main has advanced, it checks the latest 100 runs of `ci.yml` on main for a run under way on a newer first-parent commit.
+The note reports an unavailable answer or a search limit. This inquiry is advisory, so a red or unknown verdict leaves the gate running.
+
+A focused gate that passes on a working tree that holds `HEAD`'s commit and nothing else, and leaves it so but for
 the rows that its own steps write in the lists of passes, records
 the pass for `HEAD`'s tree with those rows put in, which is the tree of the commit once they are amended into it, and the revision its paths
 were changed since (the merge base with `origin/main`, or `--since`), in
