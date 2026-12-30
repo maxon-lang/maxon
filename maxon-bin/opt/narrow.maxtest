@@ -81,7 +81,7 @@ function slotAnswers(written ir.Placed, value ir.Word, read ir.Placed) returns S
 	emitIn(fn, x: use)
 	var f = finishedIn(fn)
 	var slots = SlotAddrs.new()
-	if not slots.promote(f) then return stays
+	if not slots.promote(f) then return ir.staysHeld.clone()
 	var ssa = Ssa.new()
 	ssa.construct(f)
 	return answers(f)
@@ -91,10 +91,10 @@ test 'a slot whose narrow value is written and read through its address is a reg
 	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: true)), expected: "-5 -5", label: "a signed halfword")
 	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: typedAs(1, signed: false)), expected: "200 200", label: "a byte")
 	// 251 is what the first reads and 65531 the second, and 9 with its low byte 200 the third, each of another store.
-	table.assertEqStr(slotAnswers(typedAs(1, signed: true), value: -5, read: typedAs(1, signed: false)), expected: stays, label: "a signed byte read as an unsigned one")
-	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: false)), expected: stays, label: "a signed halfword read as an unsigned one")
-	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: rawAs(8)), expected: stays, label: "a byte read with the word around it")
-	table.assertEqStr(slotAnswers(rawAs(1), value: 300, read: typedAs(1, signed: false)), expected: stays, label: "the low byte of a register that holds more")
+	table.assertEqStr(slotAnswers(typedAs(1, signed: true), value: -5, read: typedAs(1, signed: false)), expected: ir.staysHeld, label: "a signed byte read as an unsigned one")
+	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: false)), expected: ir.staysHeld, label: "a signed halfword read as an unsigned one")
+	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: rawAs(8)), expected: ir.staysHeld, label: "a byte read with the word around it")
+	table.assertEqStr(slotAnswers(rawAs(1), value: 300, read: typedAs(1, signed: false)), expected: ir.staysHeld, label: "the low byte of a register that holds more")
 end 'a slot whose narrow value is written and read through its address is a register, where each access moves the same bits'
 
 // readsLeft is how many reads the merge of common subexpressions leaves of two of one address.
@@ -232,7 +232,7 @@ end 'a read of the first bytes of an element is no read of the element'
 // filled, or stays where it stays on the heap.
 function framedWords(made ir.Word, filled ir.Word) returns String
 	var p = ir.irProject()
-	let ty = partTypeNamed(p, name: "ref")
+	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
 	let count = fn.konst(entry, value: 4)
@@ -248,7 +248,7 @@ function framedWords(made ir.Word, filled ir.Word) returns String
 	var frames = ArrayFrames.new()
 	var looks = Looks.new()
 	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
-	if not frames.promote(f, p: p, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, own: Leaves.empty(), named: named, looks: looks) then return stays
+	if not frames.promote(f, p: p, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, own: Leaves.empty(), named: named, looks: looks) then return ir.staysHeld.clone()
 	for x in f.instrs 'areas'
 		if x.op == ir.Opcode.opFrameArea then return "{ir.frameAreaWords(x)}"
 	end 'areas'
@@ -261,15 +261,15 @@ test 'an array of narrow elements in the frame has the room that they take, and 
 	table.assertEqStr(framedWords(2, filled: 2), expected: "4", label: "elements of two bytes")
 	table.assertEqStr(framedWords(4, filled: 4), expected: "5", label: "elements of four bytes")
 	table.assertEqStr(framedWords(8, filled: 8), expected: "7", label: "elements of a word")
-	table.assertEqStr(framedWords(2, filled: 8), expected: stays, label: "words filled into the room of halfwords")
-	table.assertEqStr(framedWords(16, filled: 8), expected: stays, label: "elements of two words")
+	table.assertEqStr(framedWords(2, filled: 8), expected: ir.staysHeld, label: "words filled into the room of halfwords")
+	table.assertEqStr(framedWords(16, filled: 8), expected: ir.staysHeld, label: "elements of two words")
 end 'an array of narrow elements in the frame has the room that they take, and its fill is of elements of its own'
 
 // takenFindings is what the ownership verifier finds of a function that takes a value out of the field at field of a box, stores in the
 // box at at as place says, and then the field.
 function takenFindings(field Count, at Count, place ir.Placed) returns String
 	var p = ir.irProject()
-	let ty = partTypeNamed(p, name: "ref")
+	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
 	let box = heldParam(fn)
 	let managed = ir.rawAccess(ir.IrKind.kindManaged)
@@ -301,7 +301,7 @@ end 'a store beside the place that a value was taken out of does not reach it, a
 
 test 'a store of some bytes of a slot that owns a value is no store of the slot'
 	var p = ir.irProject()
-	let ty = partTypeNamed(p, name: "ref")
+	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
 	let slot = fn.b.f.newSlot(ir.IrKind.kindManaged)
 	let at = fn.b.typed(ty)

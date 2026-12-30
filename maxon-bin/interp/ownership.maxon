@@ -383,7 +383,9 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 	for i in 0 upto d.boxes.count() 'fill'
 		let o = try objects.get(i) otherwise panic("objects: index out of range")
 		let box = d.boxes.get(i).clone()
+		let stride = partedStride(d, box: box)
 		var at = 0 as Count
+		var into = o
 		for k in 0 upto box.count 'words'
 			let word = d.wordAt(try box.first + k otherwise panic("interp: a constant past memory")).clone()
 			if box.shape == ir.DatumShape.bytes 'byte'
@@ -391,26 +393,39 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 				continue 'words'
 			end 'byte'
 			var c = 0 as Count
-			if box.shape == ir.DatumShape.words 'field'
-				let offset = at
+			let isPart = box.shape == ir.DatumShape.words or stride != 0
+			if isPart 'part'
+				let offset = at mod stride if stride != 0 else at
+				if stride != 0 and offset == 0 then into = constantElement(vm, a: o, bytes: stride)
 				at = byteAfter(at, bytes: word.bytes)
 				// The box starts as zeros.
 				if mayBePadding(word) then continue 'words'
-				c = vm.h.partCell(o, offset: offset)
-			end 'field' else 'element'
+				c = vm.h.partCell(into, offset: offset)
+			end 'part' else 'element'
 				c = vm.h.newCell(o)
 				vm.h.changingElementsAt(vm.h.oDataAt(o)).push(c)
-				if vm.h.narrow then table.setItemAt(vm.h.oShape, at: o, value: word.bytes)
+				if vm.h.narrow then vm.h.noteElements(o, given: word.bytes, parts: false)
 			end 'element'
 			let ref = constantWordRef(vm, d: d, word: word, objects: objects)
 			vm.h.cellWords.set(c, n: constantWordNum(word), r: ref, lent: false)
-			if box.shape == ir.DatumShape.words then vm.h.noteMoved(c, moved: ir.movedAs(word.bytes, signed: word.signed))
+			if isPart then vm.h.noteMoved(c, moved: ir.movedAs(word.bytes, signed: word.signed))
 		end 'words'
 	end 'fill'
 	if d.shared then vm.h.sharedBoxes.push(try objects.get(d.root) otherwise panic("objects: index out of range"))
 	vm.h.constants.insert(d.symbol.clone(), value: try objects.get(d.root) otherwise panic("objects: index out of range"))
 	return try objects.get(d.root) otherwise panic("objects: index out of range")
 end 'constantObject'
+
+// constantElement is a new last element of the array a of a constant, a box of bytes bytes for its parts.
+function constantElement(mutates vm Vm, a Count, bytes Count) returns Count
+	let made = newBox(vm, bytes: bytes, shape: vm.prog.places.finest)
+	table.setItemAt(vm.h.oImmortal, at: made, value: true)
+	let c = vm.h.newCell(a)
+	vm.h.changingElementsAt(vm.h.oDataAt(a)).push(c)
+	vm.h.cellWords.set(c, n: 0, r: handleWord(made), lent: false)
+	vm.h.noteElements(a, given: bytes, parts: true)
+	return made
+end 'constantElement'
 
 // constantWordNum is the number a cell of a constant holds: the word itself for a scalar, the key of a tagged word, 0 for a
 // reference.

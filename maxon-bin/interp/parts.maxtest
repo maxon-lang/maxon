@@ -148,7 +148,10 @@ type Laid
 	// expect ends main, which frees obj, and requires its answers and no violation.
 	function expect(mutates self, label String, obj ir.Reg, wanted String)
 		b.drop(obj)
-		expectOutput(label, out: self.out(), wanted: wanted)
+		let main = b.idle()
+		expectOutput(label, out: runLaid(p, main: main, others: others), wanted: wanted)
+		let out = try runOptimized(p, main: main, others: others) otherwise return
+		expectOutput("{label}, once optimized", out: out, wanted: wanted)
 	end 'expect'
 
 	// expectRefused ends main and requires a mistyped place whose report has the fragments does and holds.
@@ -170,6 +173,40 @@ end 'writeWhole'
 function runLaid(p ast.Project, main ir.IrFunction, others ir.IrFunctionList) returns Outcome
 	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, purpose: ast.LayoutPurpose.proposed)
 end 'runLaid'
+
+// optimizedFunctions is main and the other functions as the optimizer leaves them for native code.
+function optimizedFunctions(mutates own ast.Project, main ir.IrFunction, others ir.IrFunctionList) returns ir.IrFunctionList
+	var fns = ir.IrFunctionList from [main.clone()]
+	fns.append(others.clone())
+	for mutates f in fns 'functions'
+		f.passesTupleWords = true
+		// What ir.scalarPlaced names.
+		f.places.push(ir.StoragePlace.make(ir.StoragePlaceKind.whole, owner: own.builtins.countTy, holding: ast.HoldingKind.word))
+	end 'functions'
+	var ms = ast.lendProject(own)
+	var optimizer = opt.Optimizer.new(true, arch: ast.TargetArch.x64)
+	opt.optimizeModule(optimizer, fns: fns, p: own, ms: ms)
+	var leaves = opt.Leaves.of(ast.funcSlotOf(main.decl))
+	var verdicts = opt.InlineVerdicts.of(false)
+	let named = opt.NamedModules.make(opt.LoweredLists.create(0), leaves: opt.LeavesList.create(0), places: ast.ModulePlaces.new())
+	opt.inlineModule(optimizer, fns: fns, own: leaves, preemptible: opt.Preemptible.every(), named: named, verdicts: verdicts, p: own, ms: ms)
+	ast.giveBack(own, ms: ms)
+	return fns
+end 'optimizedFunctions'
+
+// runOptimized is runLaid of the functions as the optimizer leaves them. It throws where that has an operation that only native code runs:
+// an access of an array through the address of its buffer.
+function runOptimized(p ast.Project, main ir.IrFunction, others ir.IrFunctionList) returns Outcome throws Miss
+	var own = p.clone()
+	var fns = optimizedFunctions(own, main: main, others: others)
+	for f in fns 'functions'
+		for x in f.instrs 'native'
+			if x.op == ir.Opcode.opBuffer then throw Miss.notFound
+		end 'native'
+	end 'functions'
+	let left = try fns.remove(0) otherwise panic("parts: no main among the optimized functions")
+	return runLaid(own, main: left, others: fns)
+end 'runOptimized'
 
 test 'a part in under a word is read as it was written, and a write of it leaves its neighbours'
 	var t = Laid.start()
@@ -366,16 +403,28 @@ function laidElement(mutates t Laid, a ir.Reg, index ir.Word, bytes ir.Word) ret
 	return foundAt(t.b, a: a, index: index, bytes: bytes)
 end 'laidElement'
 
-// constant is a register of the constant of one box of values, in the shape given.
+// constant is a register of the constant of one box of values, in the shape given, and constantElements that of an array of length
+// elements, each of as many of values.
 function constant(mutates t Laid, shape ir.DatumShape, values ir.DatumWordList) returns ir.Reg
+	return constantOf(t, box: ir.DatumBox.make(shape, first: 0, count: values.count()), values: values)
+end 'constant'
+
+function constantElements(mutates t Laid, length Count, values ir.DatumWordList) returns ir.Reg
+	var box = ir.DatumBox.make(ir.DatumShape.array, first: 0, count: values.count())
+	box.length = length
+	box.capacity = length
+	return constantOf(t, box: box, values: values)
+end 'constantElements'
+
+function constantOf(mutates t Laid, consumes box ir.DatumBox, values ir.DatumWordList) returns ir.Reg
 	var d = ir.Datum.make("const parts")
-	d.boxes.push(ir.DatumBox.make(shape, first: 0, count: values.count()))
+	d.boxes.push(box)
 	d.words.append(values.clone())
 	let made = t.b.reg(ir.IrKind.kindManaged)
 	let instr = t.b.b.datum(made, d: d)
 	t.b.emit(instr)
 	return made
-end 'constant'
+end 'constantOf'
 
 test 'a constant holds each part in its bytes and by its sign, and the elements of an array in theirs'
 	var t = Laid.start()
@@ -442,6 +491,123 @@ test 'records of no whole words in an array keep their parts, and a swap of two 
 	end 'elements'
 	t.expect("records of 4 bytes", obj: box, wanted: "200 0 100 -100 ")
 end 'records of no whole words in an array keep their parts, and a swap of two moves them'
+
+// readElement is what a read of the element at index of the array a gives, of 1 shl shift bytes.
+function readElement(mutates t Laid, a ir.Reg, index ir.Word, shift Count, signed bool = false) returns ir.Reg
+	let at = t.b.konst(index)
+	let v = t.b.reg(ir.IrKind.kindScalar)
+	t.b.emit(ir.newElemLoad(v, arr: a, index: at, shift: shift, filled: false, signed: signed))
+	return v
+end 'readElement'
+
+// filledElements is an array of a word that rt.array.fillSized appends count times, each in an element of bytes bytes.
+function filledElements(mutates t Laid, count ir.Word, word ir.Word, bytes ir.Word) returns ir.Reg
+	let a = t.b.newArray()
+	sized(t.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: count, second: word, bytes: bytes)
+	return a
+end 'filledElements'
+
+test 'a read of an element extends its bytes as it says, which must give what the element holds'
+	var t = Laid.start()
+	let halves = filledElements(t, count: 2, word: -300, bytes: 2)
+	let v = readElement(t, a: halves, index: 1, shift: 1, signed: true)
+	writeWhole(t.b, v: v)
+	let bytes = filledElements(t, count: 1, word: 200, bytes: 1)
+	let u = readElement(t, a: bytes, index: 0, shift: 0)
+	writeWhole(t.b, v: u)
+	t.b.drop(bytes)
+	t.expect("a signed halfword and a byte", obj: halves, wanted: "-300 200 ")
+	var zeros = Laid.start()
+	let low = filledElements(zeros, count: 1, word: -300, bytes: 2)
+	_ = readElement(zeros, a: low, index: 0, shift: 1)
+	zeros.expectRefused("moves -300 as 2 unsigned bytes", holds: "which do not hold it")
+	var wide = Laid.start()
+	let narrow = filledElements(wide, count: 1, word: 5, bytes: 2)
+	_ = readElement(wide, a: narrow, index: 0, shift: 2)
+	wide.expectRefused("moves 4 unsigned bytes at an element of array", holds: "whose elements take 2")
+end 'a read of an element extends its bytes as it says, which must give what the element holds'
+
+// option is a union of a case that carries a payload of the type ty, and one that carries nothing: where no pattern of the payload's bytes
+// is spare, a byte of the case, 0 for the first, and then the payload.
+function option(mutates t Laid, ty ast.TypeID) returns ast.TypeID
+	let some = ir.caseOf("some", payload: ast.TypeIDList from [ty])
+	let none = ir.caseOf("none", payload: ast.TypeIDList.create(0))
+	return ir.unionOf(t.p, name: "Option", cases: ast.CaseInfoList from [some, none], noncopyable: false)
+end 'option'
+
+// options is an array of two elements of bytes bytes of an option of the type ty, in a box of its own, which holds it.
+function options(mutates t Laid, ty ast.TypeID, bytes ir.Word) returns (ir.Reg, ir.Reg)
+	let element = option(t, ty: ty)
+	let list = ir.arrayType(t.p, element: element)
+	let holder = t.record("Holder", fields: ast.TypeIDList from [list])
+	let box = t.box(holder, bytes: 8)
+	let a = t.b.newArray()
+	fillRun(t.b, symbol: ir.Rt.rtRecsFillSized, a: a, count: 2, word: bytes)
+	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	return (box, a)
+end 'options'
+
+test 'an element that is a case index and a payload keeps each in its bytes, and a copy of its bytes moves both'
+	var t = Laid.start()
+	let (box, a) = options(t, ty: t.u32, bytes: 8)
+	let first = laidElement(t, a: a, index: 0, bytes: 8)
+	let second = laidElement(t, a: a, index: 1, bytes: 8)
+	t.fill(first, parts: [(0, 1, false, 0), (4, 4, false, u32Most)])
+	t.fill(second, parts: [(0, 1, false, 1)])
+	let one = readElement(t, a: a, index: 0, shift: 3)
+	let two = t.take(second, offset: 0, place: ir.rawAccess())
+	t.put(first, offset: 0, v: two, place: ir.rawAccess())
+	t.put(second, offset: 0, v: one, place: ir.rawAccess())
+	t.write(first, offset: 0, bytes: 1)
+	t.write(second, offset: 0, bytes: 1)
+	t.write(second, offset: 4, bytes: 4)
+	t.expect("options of a u32", obj: box, wanted: "0 4294967295 1 1 0 4294967295 ")
+	var small = Laid.start()
+	let (held, bytes) = options(small, ty: small.u8, bytes: 2)
+	let zero = small.b.konst(0)
+	let at = small.b.reg(ir.IrKind.kindScalar)
+	small.b.emit(ir.newElemAddr(at, arr: bytes, index: zero, shift: 1))
+	small.fill(at, parts: [(0, 1, false, 0), (1, 1, false, u8Most)])
+	let area = small.area(1)
+	let whole = readElement(small, a: bytes, index: 0, shift: 1)
+	small.put(area, offset: 0, v: whole, place: ir.rawScalar(2))
+	small.write(area, offset: 1, bytes: 1)
+	small.expect("options of a u8", obj: held, wanted: "0 255 255 ")
+end 'an element that is a case index and a payload keeps each in its bytes, and a copy of its bytes moves both'
+
+// expectOptionRefused requires that a store of n in bytes bytes at the byte offset of an element of options of a u8 is refused.
+function expectOptionRefused(offset Count, n ir.Word, bytes Count, does String, holds String)
+	var t = Laid.start()
+	let (_, a) = options(t, ty: t.u8, bytes: 2)
+	let element = laidElement(t, a: a, index: 1, bytes: 2)
+	t.store(element, offset: offset, n: n, bytes: bytes)
+	t.expectRefused(does, holds: holds)
+end 'expectOptionRefused'
+
+test 'a part of an element that is a case index and a payload takes what its type has there, and the element no read of other bytes'
+	expectOptionRefused(0, n: 2, bytes: 1, does: "writes 2 at byte 0 of record", holds: "a case index from 0 to 1")
+	expectOptionRefused(0, n: 1, bytes: 2, does: "a field write writes 2 unsigned bytes at byte 0 of record", holds: "a case index from 0 to 1 in 1 unsigned byte")
+	expectOptionRefused(1, n: 1, bytes: 2, does: "a field write writes 2 unsigned bytes at byte 2 of record", holds: "2 bytes")
+	var t = Laid.start()
+	let (_, a) = options(t, ty: t.u8, bytes: 2)
+	_ = readElement(t, a: a, index: 0, shift: 2)
+	t.expectRefused("moves 4 unsigned bytes of an element of 2 bytes", holds: "")
+end 'a part of an element that is a case index and a payload takes what its type has there, and the element no read of other bytes'
+
+test 'a constant array of a case index and a payload to each element has the parts of each'
+	var t = Laid.start()
+	var values = ir.DatumWordList.create(0)
+	// The first element is of a payload of 255, the second of none, whose payload byte is padding, and the third of a payload of 0.
+	for n in [0, u8Most, 1, 0, 0, 0] 'values'
+		values.push(ir.DatumWord.number(n, bytes: 1, signed: false))
+	end 'values'
+	let a = constantElements(t, length: 3, values: values)
+	for (index, offset) in [(0, 0), (0, 1), (1, 0), (2, 0), (2, 1)] 'parts'
+		let element = laidElement(t, a: a, index: index as ir.Word, bytes: 2)
+		t.write(element, offset: offset as Count, bytes: 1)
+	end 'parts'
+	expectOutput("a constant of options", out: t.out(), wanted: "0 255 1 0 0 ")
+end 'a constant array of a case index and a payload to each element has the parts of each'
 
 // expectUnread requires that a read of a trio at the byte offset is refused.
 function expectUnread(offset Count, place ir.Placed, does String, holds String)
@@ -659,3 +825,171 @@ test 'a part of a constant or of a let field takes no write'
 	t.store(held, offset: 0, n: 1, bytes: 1)
 	t.expectRefused("is part of a frozen value, which nothing may change", holds: "", kind: "change to a frozen value")
 end 'a part of a constant or of a let field takes no write'
+
+// trialFunction is main of a trial (ir.partCases), which writes what each of its reads gives.
+function trialFunction(mutates trial ir.PartsTrial) returns ir.IrFunction
+	trial.dropBoxes()
+	var main = Fn.of(trial.p, decl: trial.fn.decl)
+	main.b = trial.fn.b.clone()
+	main.cur = ir.block(0)
+	for r in trial.reads 'reads'
+		let managed = main.b.f.kindAt(r) != ir.IrKind.kindScalar
+		// The cases read no reference but an empty one.
+		let v = main.konst(0) if managed else r
+		writeWhole(main, v: v)
+	end 'reads'
+	return main.idle()
+end 'trialFunction'
+
+// saidBy is what a run writes, or what its first violation says is wrong, without the place of the instruction, which a pass moves.
+function saidBy(out Outcome) returns String
+	if out.violations.count() == 0 then return out.stdout.clone()
+	return "refused: {try out.violations.get(0).text.split("`): ").last() otherwise ""}"
+end 'saidBy'
+
+// heldAnswers is what a memory of bytes gives of each trial whose holder the passes leave in memory (ir.staysHeld), where the reads and the
+// writes are those of its types or raw ones. The others take a part for what it is not, which the interpreter refuses.
+let heldAnswers = ["a word that a String reaches over, of a frame area: 5 ", "a raw word over two parts, of a box: 8589934593 ", "a raw word over two parts, of a frame area: 8589934593 ", "a raw word that ends in a part met before it, of a box: 8589934592 ", "a raw word that ends in a part met before it, of a frame area: 8589934592 ", "a raw word stored over two parts, of a box: 0 ", "a raw word stored over two parts, of a frame area: 0 ", "words zeroed, of a frame area: 0 0 ", "words copied, of a frame area: 70000 ", "the first of two bytes lent, of a box: 254 ", "the first of two bytes lent, of a frame area: 254 ", "a signed byte over an unsigned one, of a frame area: 200 -100 "]
+
+test 'the trials of the passes that make slots give here what they give there, before the passes and after them'
+	var held = ast.StringList.create(0)
+	for case in ir.partCases() 'cases'
+		for isBox in [true, false] 'holders'
+			if not (case.ofBox if isBox else case.ofArea) then continue 'holders'
+			let label = "{case.label}, of {"a box" if isBox else "a frame area"}"
+			var trial = case.trial(isBox)
+			let main = trialFunction(trial)
+			var others = ir.IrFunctionList.create(0)
+			if trial.lendee != ast.noFunc 'lent'
+				var lendee = Fn.of(trial.p, decl: trial.lendee)
+				others.push(lendee.idle())
+			end 'lent'
+			let said = saidBy(runLaid(trial.p, main: main, others: others))
+			let optimized = try runOptimized(trial.p, main: main, others: others) otherwise panic("{label}: only native code runs it")
+			table.assertEqStr(saidBy(optimized), expected: said, label: "{label}, once optimized")
+			if case.want != ir.staysHeld 'slots'
+				table.assertEqStr(said, expected: "{case.want.replace(" dropped", with: "")} ", label: label)
+			end 'slots' else if not said.startsWith("refused") 'answered'
+				held.push("{label}: {said}")
+			end 'answered'
+		end 'holders'
+	end 'cases'
+	table.assertEqStr(held.joined(separator: "\n"), expected: heldAnswers.joined(separator: "\n"), label: "the holders that stay in memory")
+end 'the trials of the passes that make slots give here what they give there, before the passes and after them'
+
+// LentBox is a function that is given the address of a box of a record, which the optimizer therefore leaves in memory, and main, which fills
+// the box, passes it, and writes its parts after.
+type LentBox
+	var t as Laid
+	var body as Fn
+	// at is the box in the function.
+	var at as ir.Reg
+
+	static function box(consumes t Laid, ty ast.TypeID) returns LentBox
+		var own = t
+		let decl = signature(own.p, ty: ty, conv: ast.Convention.convMutates, lends: false)
+		var body = Fn.of(own.p, decl: decl)
+		let at = body.param(0, kind: ir.IrKind.kindManaged)
+		return LentBox{t: own, body: body, at: at}
+	end 'box'
+
+	function read(mutates self, offset Count, place ir.Placed, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+		let v = body.reg(kind)
+		body.emit(ir.newLoadField(v, obj: at, offset: offset, place: place))
+		return v
+	end 'read'
+
+	function store(mutates self, offset Count, v ir.Reg, place ir.Placed)
+		body.emit(ir.newStoreField(at, offset: offset, src: v, borrow: false, place: place))
+	end 'store'
+
+	function address(mutates self, offset Count) returns ir.Reg
+		let address = body.reg(ir.IrKind.kindScalar)
+		body.emit(ir.newFieldAddr(address, obj: at, offset: offset, place: ir.rawArea()))
+		return address
+	end 'address'
+
+	// expect has main pass box and then write its scalar parts, and holds the program to wanted, and what the optimizer leaves of the
+	// function to count operations op.
+	function expect(mutates self, label String, box ir.Reg, parts ScalarParts, op ir.Opcode, count Count, wanted String)
+		let callee = body.idle()
+		t.others.push(callee.clone())
+		t.b.call(callee.decl, args: ir.regs1(box))
+		for (offset, bytes, signed, _) in parts 'after'
+			t.write(box, offset: offset, bytes: bytes, signed: signed)
+		end 'after'
+		var own = t.p.clone()
+		let fns = optimizedFunctions(own, main: callee, others: ir.IrFunctionList.create(0))
+		var left = 0 as Count
+		for x in (try fns.get(0) otherwise panic("{label}: no function")).instrs 'left'
+			if x.op == op then left = table.successor(left)
+		end 'left'
+		if left != count then panic("{label}: {left} of {op.name}, not {count}")
+		t.expect(label, obj: box, wanted: wanted)
+	end 'expect'
+end 'LentBox'
+
+// mixedParts are an i16, a u8 beside it and an i16, at 0, 2 and 4 of 6 bytes, of -300, 200 and 7.
+let mixedParts = [(0, 2, true, -300), (2, 1, false, 200), (4, 2, true, 7)] as ScalarParts
+
+function mixedBox(mutates t Laid) returns (ast.TypeID, ir.Reg)
+	let ty = t.record("Mixed", fields: ast.TypeIDList from [t.i16, t.u8, t.i16])
+	let box = t.box(ty, bytes: 6)
+	for (offset, bytes, signed, n) in mixedParts 'parts'
+		t.store(box, offset: offset, n: n, bytes: bytes, signed: signed)
+	end 'parts'
+	return (ty, box)
+end 'mixedBox'
+
+test 'reads that the optimizer merges, and the store it drops, leave a narrow part and its neighbours as they were'
+	let half = ir.scalarPlaced(2, signed: true)
+	// The accesses of a test have one place (ir.scalarPlaced), so a store of any part keeps the second read.
+	for (stores, at, reads, wanted) in [(false, 0, 1, "-300 -300 -300 200 7 "), (true, 2, 2, "-300 -300 -300 9 7 "), (true, 0, 2, "-300 9 9 200 7 ")] 'between'
+		var t = Laid.start()
+		let (ty, box) = mixedBox(t)
+		var given = LentBox.box(t, ty: ty)
+		let first = given.read(0, place: half)
+		if stores 'stored'
+			let nine = given.body.konst(9)
+			given.store(at as Count, v: nine, place: half if at == 0 else ir.scalarPlaced(1))
+		end 'stored'
+		let second = given.read(0, place: half)
+		writeWhole(given.body, v: first)
+		writeWhole(given.body, v: second)
+		given.expect("two reads{" with a store at {at} between" if stores else ""}", box: box, parts: mixedParts, op: ir.Opcode.opLoadField, count: reads as Count, wanted: wanted)
+	end 'between'
+	var back = Laid.start()
+	let (ty, box) = mixedBox(back)
+	var given = LentBox.box(back, ty: ty)
+	let at = given.address(0)
+	let read = given.body.reg(ir.IrKind.kindScalar)
+	given.body.emit(ir.newLoadAt(read, addr: at, filled: false, place: half))
+	given.body.emit(ir.newStoreAt(at, src: read, place: half))
+	given.expect("a part stored back", box: box, parts: mixedParts, op: ir.Opcode.opStoreAt, count: 0, wanted: "-300 200 7 ")
+end 'reads that the optimizer merges, and the store it drops, leave a narrow part and its neighbours as they were'
+
+test 'a copy of a String that becomes a move out of its field leaves the narrow parts beside the field'
+	var t = Laid.start()
+	let ty = t.record("Named", fields: ast.TypeIDList from [t.u8, t.text, t.i16])
+	let box = t.box(ty, bytes: 32)
+	let string = ir.rawAccess(ir.IrKind.kindString)
+	let text = t.b.reg(ir.IrKind.kindString)
+	let made = t.b.b.str(text, text: "ab")
+	t.b.emit(made)
+	t.put(box, offset: 8, v: text, place: string)
+	t.store(box, offset: 0, n: 200, bytes: 1)
+	t.store(box, offset: 24, n: -300, bytes: 2, signed: true)
+	var given = LentBox.box(t, ty: ty)
+	let held = given.read(8, place: string, kind: ir.IrKind.kindString)
+	let copy = given.body.reg(ir.IrKind.kindString)
+	let copied = given.body.b.copy(copy, src: held, ty: given.t.text)
+	given.body.emit(copied)
+	let seven = given.body.konst(-7)
+	given.store(24, v: seven, place: ir.scalarPlaced(2, signed: true))
+	let at = given.address(8)
+	let index = given.body.b.typed(given.t.text)
+	given.body.emit(ir.newDropAt(at, ty: index))
+	given.store(8, v: copy, place: string)
+	given.body.writeTo(ir.standardOutputStream as ir.Word, text: copy)
+	given.expect("a copy that is a move", box: box, parts: [(0, 1, false, 200), (24, 2, true, -7)], op: ir.Opcode.opTakeAt, count: 1, wanted: "ab200 -7 ")
+end 'a copy of a String that becomes a move out of its field leaves the narrow parts beside the field'

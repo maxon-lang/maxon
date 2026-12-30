@@ -1444,7 +1444,7 @@ pass (`maxon-bin/interp/ssa.maxtest`, `fold.maxtest`) run their IR on the interp
 `interp`'s; the declare's and the bodies' tests (`maxon-bin/driver/declare.maxtest`, `bodies.maxtest`) and the chain of 200000
 terms (`maxon-bin/driver/codegen.maxtest`) compile source through the front end, so they are the driver's, as are its timings.
 Helpers that the tests of several modules use have one home, the lowest module that may name all they need
-(`maxon-bin/table/testing.maxon`, `maxon-bin/project/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
+(`maxon-bin/table/testing.maxon`, `maxon-bin/project/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/ir/parttrials.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
 call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
 and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the
@@ -8647,7 +8647,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   piece that meets another part, a padding or half a part is a mistyped place, and so is an instruction that takes the register for a number. A
   reference and a String's word are copied alone, in a register of their own.
   The entries of the runtime for elements of given bytes (`rt.array.insertSized` and the others) hold an array to the bytes that the first
-  such entry gave, or that its type has, and the word that each puts in to what those bytes hold.
+  such entry gave, or that its type has, and the word that each puts in to what those bytes hold. A read of an element (`ElemLoad`) is held to
+  those bytes and to the sign that it says. An element of several parts, a record held in place or a union that is its case index and then a
+  payload, is a box of its own that the array's cell owns, whose address is the element's; a read of it whole moves the bytes of its parts.
+  The trials of `ir/parttrials.maxon` run here before the optimizer's passes and after them, and in the tests of those passes.
 - **Let fields.** A `let` field is read-only on the road to a value, not in the value, so it is the reference that carries it
   (`seals.maxon`). A reference that lowering makes by selecting a `let` field (`ir.IrFunction.letFieldAt`; an assignment to one
   selects it the same way) is **sealed**: its number word names the field above the version, and every reference read or taken

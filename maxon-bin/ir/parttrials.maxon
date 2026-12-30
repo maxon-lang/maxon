@@ -1,0 +1,431 @@
+// Trials of the memory that a pass makes slots of (opt.Parts), in the narrow layout, shared by the tests of the passes and those of the
+// interpreter: each box and each frame area here has the parts that the layout's owner gives a record or a union in it, which each case
+// first holds to what the design says by hand, and what each read gives is written by hand from what a memory of bytes holds there. As the
+// helpers of testing.maxon, nothing but tests calls them.
+
+// PartStep is one access of the holder that a trial builds, or of a second one like it. put, get and lend name a part by its place, and lend
+// passes its address to a call; the others reach the bytes at an offset: a word or a byte of raw memory, and what a type named in the
+// layout's text keeps there.
+export union PartStep
+	put(part Count, value Word)
+	get(part Count)
+	lend(part Count)
+	putWord(at Count, value Word)
+	getWord(at Count)
+	putByte(at Count, value Word)
+	getAs(name String, at Count)
+	// copyPart and copyWord write what they read of the holder at the same place of the second one, which getCopy reads.
+	copyPart(part Count)
+	copyWord(at Count)
+	getCopy(part Count)
+	drop
+end 'PartStep'
+
+export typealias PartSteps = Array with PartStep
+
+// areaRoom is the words of a holder, more than any type here takes.
+let areaRoom = 4 as Count
+
+// partTypeNamed is the type that a name of the design's stands for: u8 for 0 to 255, i8 for -128 to 127, and so on, and ref for an array.
+export function partTypeNamed(mutates p ast.Project, name String) returns ast.TypeID
+	if name == "u8" then return narrowRange(p, low: 0, high: 255)
+	if name == "i8" then return narrowRange(p, low: -128, high: 127)
+	if name == "u16" then return narrowRange(p, low: 0, high: 65535)
+	if name == "i16" then return narrowRange(p, low: -32768, high: 32767)
+	if name == "u32" then return narrowRange(p, low: 0, high: 4294967295)
+	if name == "u64" then return p.builtins.countTy
+	if name == "bool" then return p.builtins.boolTy
+	if name == "text" then return p.builtins.stringTy
+	if name == "ref" then return arrayType(p, element: p.builtins.countTy)
+	panic("no type is named {name}")
+end 'partTypeNamed'
+
+function narrowRange(mutates p ast.Project, low Word, high Word) returns ast.TypeID
+	var lent = ast.lendProject(p)
+	let t = ast.internIntRange(lent.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(ast.I128.fromInt(low as FullRangeInt), hi: ast.I128.fromInt(high as FullRangeInt)), inferred: false)
+	ast.giveBack(p, ms: lent)
+	return t
+end 'narrowRange'
+
+function partTypes(mutates p ast.Project, names String) returns ast.TypeIDList
+	var types = ast.TypeIDList.create(0)
+	for name in names.split(" ") 'names'
+		types.push(partTypeNamed(p, name: name))
+	end 'names'
+	return types
+end 'partTypes'
+
+// PartsTrial is a function of one block that makes a holder, a box or a frame area, of the parts, and a second one like it.
+export type PartsTrial
+	export var p as ast.Project
+	export var fn as BpFn
+	var owner as ast.TypeID
+	var parts as NarrowParts
+	// boxBytes is the bytes of a box of the parts, and 0 where the holders are frame areas.
+	var boxBytes as Count
+	export var holder as Reg
+	export var copied as Reg
+	// lendee is the function that a step passes the address of a part to, or ast.noFunc.
+	export var lendee as ast.FuncID
+	// dropped is whether a step has dropped the holder.
+	export var dropped as bool
+	// The registers that the reads give, in their order.
+	export var reads as RegList
+
+	static function make(consumes p ast.Project, owner ast.TypeID, consumes parts NarrowParts, boxBytes Count) returns PartsTrial
+		var held = p
+		var fn = BpFn.new(held)
+		_ = fn.block()
+		var trial = PartsTrial{p: held, fn: fn, owner: owner, parts: parts, boxBytes: boxBytes, holder: noReg, copied: noReg, lendee: ast.noFunc, dropped: false, reads: RegList.create(0)}
+		let first = trial.made()
+		let second = trial.made()
+		trial.holder = first
+		trial.copied = second
+		return trial
+	end 'make'
+
+	// made is a new holder.
+	function made(mutates self) returns Reg
+		let r = fn.b.f.newReg(IrKind.kindManaged if boxBytes != 0 else IrKind.kindScalar)
+		if boxBytes != 0 'box'
+			let ty = fn.b.typed(owner)
+			self.emit(newAlloc(r, bytes: boxBytes, ty: ty, drop: 0))
+		end 'box' else 'area'
+			let box = fn.b.f.newFrameBoxes(frameAreaBoxes(areaRoom))
+			self.emit(newFrameArea(r, words: areaRoom, box: box))
+		end 'area'
+		return r
+	end 'made'
+
+	function partAt(part Count) returns borrowed NarrowPart
+		return table.itemAt(parts, at: part)
+	end 'partAt'
+
+	export function emit(mutates self, consumes x Instr)
+		fn.b.emit(block(0), i: x)
+	end 'emit'
+
+	function placeOf(mutates self, part Count) returns Placed
+		let place = self.partAt(part).place.clone()
+		return placedAt(fn.b.placeNumber(place), access: self.partAt(part).access)
+	end 'placeOf'
+
+	function kindOf(part Count) returns IrKind
+		return match self.partAt(part).place.holding 'holding'
+			word or
+			packed gives IrKind.kindScalar
+			box gives IrKind.kindManaged
+			text gives IrKind.kindString
+			tagged gives IrKind.kindTagged
+			address or
+			inPlace gives panic("a part that no register holds")
+		end 'holding'
+	end 'kindOf'
+
+	function constant(mutates self, value Word, kind IrKind = IrKind.kindScalar) returns Reg
+		let r = fn.b.f.newReg(kind)
+		self.emit(newConst(r, value: value))
+		return r
+	end 'constant'
+
+	function store(mutates self, into Reg, at Count, value Reg, place Placed)
+		self.emit(newStoreField(into, offset: at, src: value, borrow: false, place: place))
+	end 'store'
+
+	function load(mutates self, from Reg, at Count, place Placed, kind IrKind = IrKind.kindScalar) returns Reg
+		let r = fn.b.f.newReg(kind)
+		self.emit(newLoadField(r, obj: from, offset: at, place: place))
+		return r
+	end 'load'
+
+	// loadPart is a read of a part of a holder.
+	function loadPart(mutates self, from Reg, part Count) returns Reg
+		let place = self.placeOf(part)
+		return self.load(from, at: self.partAt(part).offset, place: place, kind: self.kindOf(part))
+	end 'loadPart'
+
+	// calls passes args to callee, a function that the trial knows nothing of.
+	export function calls(mutates self, callee ast.FuncID, args RegList)
+		let x = fn.b.call(noReg, target: callee, args: args, area: noReg, err: noReg, sig: FloatSignature.words())
+		self.emit(x)
+	end 'calls'
+
+	export function run(mutates self, step PartStep)
+		match step 'step'
+			put(part, value) then self.putPart(part, value: value)
+			get(part) then self.readPart(holder, part: part)
+			lend(part) then self.lendPart(part)
+			putWord(at, value) then self.store(holder, at: at, value: self.constant(value), place: rawAccess())
+			getWord(at) then self.readAt(at, place: rawAccess())
+			putByte(at, value) then self.store(holder, at: at, value: self.constant(value), place: rawByte())
+			getAs(name, at) then self.readAt(at, place: self.wholeOf(name))
+			copyPart(part) then self.copyPart(part)
+			copyWord(at) then self.store(copied, at: at, value: self.load(holder, at: at, place: rawAccess()), place: rawAccess())
+			getCopy(part) then self.readPart(copied, part: part)
+			drop then self.dropHolder()
+		end 'step'
+	end 'run'
+
+	// dropHolder frees the holder, a box, and dropBoxes each box that no step has dropped.
+	function dropHolder(mutates self)
+		self.emit(newDrop(holder, ty: fn.b.typed(owner), shell: false))
+		dropped = true
+	end 'dropHolder'
+
+	export function dropBoxes(mutates self)
+		if boxBytes == 0 then return
+		if not dropped then self.dropHolder()
+		self.emit(newDrop(copied, ty: fn.b.typed(owner), shell: false))
+	end 'dropBoxes'
+
+	// readPart and readAt note what a part of a holder, and what the bytes at an offset of the first one, give.
+	function readPart(mutates self, from Reg, part Count)
+		let r = self.loadPart(from, part: part)
+		reads.push(r)
+	end 'readPart'
+
+	function readAt(mutates self, at Count, place Placed)
+		let r = self.load(holder, at: at, place: place)
+		reads.push(r)
+	end 'readAt'
+
+	function putPart(mutates self, part Count, value Word)
+		let v = self.constant(value, kind: self.kindOf(part))
+		let place = self.placeOf(part)
+		self.store(holder, at: self.partAt(part).offset, value: v, place: place)
+	end 'putPart'
+
+	function copyPart(mutates self, part Count)
+		let v = self.loadPart(holder, part: part)
+		let place = self.placeOf(part)
+		self.store(copied, at: self.partAt(part).offset, value: v, place: place)
+	end 'copyPart'
+
+	// lendPart passes the address of a part of the holder to a call.
+	function lendPart(mutates self, part Count)
+		let address = fn.b.f.newReg(IrKind.kindScalar)
+		let place = self.placeOf(part)
+		self.emit(newFieldAddr(address, obj: holder, offset: self.partAt(part).offset, place: place))
+		var entry = interpEntry(p, name: "lendee", convs: convs0())
+		let ty = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: owner).fieldAt(self.partAt(part).place.index).ty
+		entry.addParam(ast.ParamSpec.make("lent", ty: ty, conv: ast.Convention.convLet))
+		entry.paramTypes.push(ty)
+		lendee = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+		self.calls(lendee, args: regs1(address))
+	end 'lendPart'
+
+	// wholeOf is a value of a type of the design's as the narrow layout of a record of it alone keeps it.
+	function wholeOf(mutates self, name String) returns Placed
+		let t = partTypeNamed(p, name: name)
+		let alone = plainRecord(p, name: "Alone", fields: ast.TypeIDList from [t])
+		let part = (try narrowFields(p, owner: alone).get(0) otherwise panic("a record of no field")).clone()
+		let place = StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: part.place.holding)
+		return placedAt(fn.b.placeNumber(place), access: part.access)
+	end 'wholeOf'
+end 'PartsTrial'
+
+// laid is where parts lie and how a read of them is extended, i for its sign and u for zeros, beside their bits.
+function laid(parts NarrowParts) returns String
+	var said = ast.StringList.create(0)
+	for part in parts 'parts'
+		let sign = "i" if accessSigned(part.access) else "u"
+		let bits = try accessBytes(part.access) * bitsOfByte otherwise panic("a part past memory")
+		said.push("{part.offset} {sign}{bits}")
+	end 'parts'
+	return said.joined(separator: ", ")
+end 'laid'
+
+// Held is a type whose boxes and areas the trials make, with its parts.
+type Held
+	var p as ast.Project
+	var owner as ast.TypeID
+	var parts as NarrowParts
+
+	// record is a record of fields of the names, whose narrow layout is the one that want says.
+	static function record(names String, want String) returns Held
+		var p = irProject()
+		let types = partTypes(p, names: names)
+		let owner = plainRecord(p, name: "Trial", fields: types)
+		let parts = narrowFields(p, owner: owner)
+		table.assertEqStr(laid(parts), expected: want, label: "the narrow layout of {names}")
+		return Held.of(p, owner: owner, parts: parts)
+	end 'record'
+
+	static function of(consumes p ast.Project, owner ast.TypeID, consumes parts NarrowParts) returns Held
+		return Held{p: p, owner: owner, parts: parts}
+	end 'of'
+
+	// trial is a function that makes a box, or a frame area, of the type.
+	function trial(isBox bool) returns PartsTrial
+		var own = p.clone()
+		let bytes = narrowBytes(own, owner: owner) if isBox else 0
+		return PartsTrial.make(own, owner: owner, parts: parts.clone(), boxBytes: bytes)
+	end 'trial'
+end 'Held'
+
+// PartCase is the steps of a trial, and what its reads give: want, the numbers in their order with "dropped" for each value that the drop of
+// the box drops, or staysHeld where a pass is to leave the holder in memory. It is of a box, of a frame area or of both.
+export type PartCase
+	export var label as String
+	export var steps as PartSteps
+	export var want as String
+	export var ofBox as bool
+	export var ofArea as bool
+	var held as Held
+
+	static function make(held Held, consumes label String, steps PartSteps, consumes want String, ofBox bool, ofArea bool) returns PartCase
+		return PartCase{label: label, steps: steps.clone(), want: want, ofBox: ofBox, ofArea: ofArea, held: held.clone()}
+	end 'make'
+
+	// trial is the function of the steps, of a box or of a frame area.
+	export function trial(isBox bool) returns PartsTrial
+		var made = held.trial(isBox)
+		for step in steps 'steps'
+			made.run(step)
+		end 'steps'
+		return made
+	end 'trial'
+end 'PartCase'
+
+export typealias PartCaseList = Array with PartCase
+
+// PartCases are the cases of a test.
+type PartCases
+	var list as PartCaseList
+
+	static function none() returns PartCases
+		return PartCases{list: PartCaseList.create(0)}
+	end 'none'
+
+	function add(mutates self, held Held, consumes label String, steps PartSteps, consumes want String, ofBox bool = true, ofArea bool = true)
+		list.push(PartCase.make(held, label: label, steps: steps, want: want, ofBox: ofBox, ofArea: ofArea))
+	end 'add'
+
+	// addStaying adds a holder that first fills to staying whole for what then does.
+	function addStaying(mutates self, held Held, first PartSteps, consumes label String, then PartSteps)
+		var steps = first.clone()
+		steps.append(then.clone())
+		self.add(held, label: label, steps: steps, want: staysHeld.clone())
+	end 'addStaying'
+end 'PartCases'
+
+// staysHeld is what a case wants of a holder that is made no slots of, whose reads stay reads of memory.
+export let staysHeld = "stays"
+
+// scattered is the record of a byte, four bytes and a byte, whose parts have room between them.
+function scattered() returns Held
+	return Held.record("u8 u32 u8", want: "0 u8, 4 u32, 8 u8")
+end 'scattered'
+
+// adjacentParts are the cases of parts of 1, 2 and 4 bytes next to each other.
+export function adjacentParts() returns PartCaseList
+	var trials = PartCases.none()
+	let mixed = scattered()
+	trials.add(mixed, label: "a byte, four and a byte", steps: [PartStep.put(0, value: 255), PartStep.put(1, value: 4294967295), PartStep.put(2, value: 7), PartStep.get(2), PartStep.get(1), PartStep.get(0)], want: "7 4294967295 255")
+	// A pass that took a part for the word around it would have the second store end the first's value.
+	let bytes = Held.record("i8 u8", want: "0 i8, 1 u8")
+	trials.add(bytes, label: "a signed byte beside an unsigned one", steps: [PartStep.put(0, value: -2), PartStep.put(1, value: 254), PartStep.get(0), PartStep.get(1)], want: "-2 254")
+	let halves = Held.record("i16 i16 bool u16", want: "0 i16, 2 i16, 4 u8, 6 u16")
+	trials.add(halves, label: "halfwords and a bool", steps: [PartStep.put(0, value: -32768), PartStep.put(1, value: 32767), PartStep.put(2, value: 1), PartStep.put(3, value: 65535), PartStep.put(1, value: -1), PartStep.get(0), PartStep.get(1), PartStep.get(2), PartStep.get(3)], want: "-32768 -1 1 65535")
+	return trials.list.clone()
+end 'adjacentParts'
+
+// partsBesideReferences are the cases of a narrow field beside a reference and beside a String.
+export function partsBesideReferences() returns PartCaseList
+	var trials = PartCases.none()
+	let held = Held.record("u8 ref i16", want: "0 u8, 8 u64, 16 i16")
+	trials.add(held, label: "a reference between two numbers", steps: [PartStep.put(0, value: 9), PartStep.put(1, value: 0), PartStep.put(2, value: -9), PartStep.get(0), PartStep.get(1), PartStep.get(2)], want: "9 0 -9")
+	trials.add(held, label: "a dropped box", steps: [PartStep.put(0, value: 9), PartStep.put(1, value: 0), PartStep.put(2, value: -9), PartStep.get(2), PartStep.drop], want: "-9 dropped", ofArea: false)
+	let text = Held.record("u8 text u8", want: "0 u8, 8 u128, 24 u8")
+	trials.add(text, label: "a String between two bytes", steps: [PartStep.put(0, value: 1), PartStep.put(1, value: 0), PartStep.put(2, value: 2), PartStep.get(0), PartStep.get(2)], want: "1 2")
+	// The second word of the String, which no part starts at.
+	trials.add(text, label: "a word that a String reaches over", steps: [PartStep.put(1, value: 0), PartStep.putWord(16, value: 5), PartStep.getWord(16)], want: staysHeld.clone())
+	return trials.list.clone()
+end 'partsBesideReferences'
+
+// overlappingAccesses are the cases of an access that shares a byte with a part and is not one of it.
+export function overlappingAccesses() returns PartCaseList
+	var trials = PartCases.none()
+	let held = scattered()
+	let filled = [PartStep.put(0, value: 1), PartStep.put(1, value: 2), PartStep.put(2, value: 3)] as PartSteps
+	// Memory then holds the bytes 1 . . . 2 0 0 0, which are none of the numbers that a slot would give.
+	trials.addStaying(held, first: filled, label: "a raw word over two parts", then: [PartStep.getWord(0)])
+	trials.addStaying(held, first: filled, label: "a byte inside the four of a part", then: [PartStep.getAs("u8", at: 5)])
+	trials.addStaying(held, first: filled, label: "a byte at the start of the four of a part", then: [PartStep.getAs("u8", at: 4)])
+	trials.addStaying(held, first: filled, label: "four bytes that start before a part", then: [PartStep.getAs("u32", at: 6)])
+	trials.addStaying(held, first: [PartStep.put(1, value: 2)], label: "a raw word that ends in a part met before it", then: [PartStep.getWord(0)])
+	trials.addStaying(held, first: filled, label: "a raw word stored over two parts", then: [PartStep.putWord(0, value: 0), PartStep.get(1)])
+	// The byte leaves the three above it as they were: 511 is then 263, and neither 511 nor 7.
+	trials.add(held, label: "a byte stored in the four of a part", steps: [PartStep.put(1, value: 511), PartStep.putByte(4, value: 7), PartStep.get(1)], want: staysHeld.clone())
+	let last = wordOffset(areaRoom - 1)
+	let half = try last + 4 otherwise panic("a word past memory")
+	trials.add(held, label: "the last word of the area", steps: [PartStep.putWord(last, value: 5), PartStep.getWord(last)], want: "5", ofBox: false)
+	trials.add(held, label: "a word that ends past the area", steps: [PartStep.putWord(half, value: 5), PartStep.getWord(half)], want: staysHeld.clone(), ofBox: false)
+	return trials.list.clone()
+end 'overlappingAccesses'
+
+// otherExtensions are the cases of a read that extends the bits of a part in another way than its store does.
+export function otherExtensions() returns PartCaseList
+	var trials = PartCases.none()
+	let held = Held.record("i8 u8", want: "0 i8, 1 u8")
+	// The byte of -2 is 254 to a read that extends it with zeros, and that of 254 is -2 to one that extends its sign.
+	trials.add(held, label: "a signed byte read as an unsigned one", steps: [PartStep.put(0, value: -2), PartStep.getAs("u8", at: 0)], want: staysHeld.clone())
+	trials.add(held, label: "an unsigned byte read as a signed one", steps: [PartStep.put(1, value: 254), PartStep.getAs("i8", at: 1)], want: staysHeld.clone())
+	trials.add(held, label: "a signed byte read as one of another place", steps: [PartStep.put(0, value: -2), PartStep.getAs("i8", at: 0)], want: "-2")
+	// A raw store of a byte writes the low one of 300, which reads back as 44.
+	trials.add(held, label: "a byte of a register that holds more", steps: [PartStep.putByte(1, value: 300), PartStep.get(1)], want: staysHeld.clone())
+	return trials.list.clone()
+end 'otherExtensions'
+
+// zeroedAndCopied are the cases of a holder zeroed and copied, part by part and by words.
+export function zeroedAndCopied() returns PartCaseList
+	var trials = PartCases.none()
+	let held = scattered()
+	let filled = [PartStep.put(0, value: 200), PartStep.put(1, value: 70000), PartStep.put(2, value: 3)] as PartSteps
+	trials.add(held, label: "a part zeroed", steps: [PartStep.put(0, value: 200), PartStep.put(1, value: 70000), PartStep.put(2, value: 3), PartStep.put(1, value: 0), PartStep.get(0), PartStep.get(1), PartStep.get(2)], want: "200 0 3")
+	trials.add(held, label: "the parts copied", steps: [PartStep.put(0, value: 200), PartStep.put(1, value: 70000), PartStep.put(2, value: 3), PartStep.copyPart(0), PartStep.copyPart(1), PartStep.copyPart(2), PartStep.put(1, value: 1), PartStep.getCopy(0), PartStep.getCopy(1), PartStep.getCopy(2)], want: "200 70000 3")
+	trials.addStaying(held, first: filled, label: "words zeroed", then: [PartStep.putWord(0, value: 0), PartStep.putWord(8, value: 0), PartStep.get(0), PartStep.get(2)])
+	trials.addStaying(held, first: filled, label: "words copied", then: [PartStep.copyWord(0), PartStep.copyWord(8), PartStep.getCopy(1)])
+	// Each word of these is one part, and a copy of the words one of the parts.
+	let words = Held.record("u64 u64", want: "0 u64, 8 u64")
+	trials.add(words, label: "words copied that are parts", steps: [PartStep.put(0, value: 5), PartStep.put(1, value: 6), PartStep.copyWord(0), PartStep.copyWord(8), PartStep.getCopy(0), PartStep.getCopy(1)], want: "5 6")
+	return trials.list.clone()
+end 'zeroedAndCopied'
+
+// lentParts are the cases of a holder whose narrow part is lent.
+export function lentParts() returns PartCaseList
+	var trials = PartCases.none()
+	let held = Held.record("i8 u8", want: "0 i8, 1 u8")
+	trials.add(held, label: "the first of two bytes lent", steps: [PartStep.put(0, value: -2), PartStep.put(1, value: 254), PartStep.lend(0), PartStep.get(1)], want: staysHeld.clone())
+	return trials.list.clone()
+end 'lentParts'
+
+// narrowCases are the cases of the narrow payloads of a tagged union.
+export function narrowCases() returns PartCaseList
+	var trials = PartCases.none()
+	var p = irProject()
+	let small = partTypeNamed(p, name: "u8")
+	let signed = partTypeNamed(p, name: "i8")
+	let wide = partTypeNamed(p, name: "u32")
+	let cases = ast.CaseInfoList from [caseOf("small", payload: ast.TypeIDList from [small]), caseOf("signed", payload: ast.TypeIDList from [signed]), caseOf("wide", payload: ast.TypeIDList from [wide])]
+	let owner = unionOf(p, name: "Tagged", cases: cases, noncopyable: false)
+	let parts = narrowPayloads(p, owner: owner)
+	table.assertEqStr(laid(parts), expected: "0 u64, 8 u8, 8 i8, 8 u32", label: "the narrow layout of the union")
+	let held = Held.of(p, owner: owner, parts: parts)
+	trials.add(held, label: "the case of a signed byte", steps: [PartStep.put(0, value: 1), PartStep.put(2, value: -100), PartStep.get(0), PartStep.get(2)], want: "1 -100")
+	trials.add(held, label: "a signed byte over an unsigned one", steps: [PartStep.put(1, value: 200), PartStep.get(1), PartStep.put(2, value: -100), PartStep.get(2)], want: staysHeld.clone())
+	trials.add(held, label: "four bytes over one", steps: [PartStep.put(1, value: 200), PartStep.put(3, value: 70000), PartStep.get(1)], want: staysHeld.clone())
+	return trials.list.clone()
+end 'narrowCases'
+
+// partCases are all of them.
+export function partCases() returns PartCaseList
+	var cases = adjacentParts()
+	cases.append(partsBesideReferences())
+	cases.append(overlappingAccesses())
+	cases.append(otherExtensions())
+	cases.append(zeroedAndCopied())
+	cases.append(lentParts())
+	cases.append(narrowCases())
+	return cases
+end 'partCases'

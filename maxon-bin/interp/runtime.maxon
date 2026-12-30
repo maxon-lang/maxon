@@ -581,7 +581,7 @@ end 'elementCell'
 
 // execElemAddr gives the address of an element, as entryArrayElem does in range, or of a byte of a byte array, as
 // entryBytesElem does. No check guards it, so an index past the end is a proof that was wrong.
-function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
+function execElemAddr(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = vm.ref(ir.elemAddrArr(x))
 	if vm.h.oKindAt(o) == kindBytes 'byte'
 		let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteAddress))
@@ -591,7 +591,12 @@ function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 		giveByteAddress(vm, x: x, b: b, i: i, arr: ir.elemAddrArr(x))
 		return
 	end 'byte'
-	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: ir.accessName(ir.AccessKind.elementAddress))
+	let what = ir.accessName(ir.AccessKind.elementAddress)
+	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: what)
+	if vm.h.narrow and (try partsOf(vm, c: c) otherwise 0 as Count) != 0 'parts'
+		try giveCell(vm, f: f, x: x, c: c, through: vm.num(ir.elemAddrArr(x)), what: what)
+		return
+	end 'parts'
 	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(ir.elemAddrArr(x)))
 end 'execElemAddr'
 
@@ -628,6 +633,7 @@ function execElemLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		try requireFilledCell(vm, c: c, what: "{what}{ir.reportIndexText}{ir.bitsOfWord(vm.num(ir.elemLoadIndex(x)))}")
 	end 'filled'
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
+	if vm.h.narrow and (try readsElement(vm, f: f, dst: x.dst, c: c, moved: ir.elementMoved(ir.elemLoadShift(x), signed: ir.elemLoadSigned(x)), through: vm.num(ir.elemLoadArr(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
 	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.elemLoadArr(x)), what: what)
 end 'execElemLoad'
@@ -858,7 +864,7 @@ end 'recordBytes'
 // openRecord puts a cell at an index of the array a, which may be the length, that owns a new box of bytes bytes, 0, and
 // gives the cell.
 function openRecord(mutates vm Vm, a Count, i Count, bytes Count, what String) returns Count throws Halt
-	try noteElementBytes(vm, a: a, bytes: bytes, what: what)
+	try noteElementBytes(vm, a: a, bytes: bytes, parts: true, what: what)
 	let e = try openCell(vm, a: a, i: i)
 	let box = newBox(vm, bytes: bytes, shape: vm.prog.places.shapeAt(vm.h.oTypeAt(a)))
 	try adopt(vm, c: e, o: box, n: 0, what: "the insert")

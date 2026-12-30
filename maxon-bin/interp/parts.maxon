@@ -108,6 +108,10 @@ function noteAccess(mutates places PlaceMaps, x ir.Instr)
 		if takesElementBytes(ir.callRuntimeSymbol(x)) then places.narrow = true
 		return
 	end 'entry'
+	if x.op == ir.Opcode.opElemLoad 'element'
+		places.noteMoved(0, bytes: ir.accessBytes(ir.elementMoved(ir.elemLoadShift(x), signed: ir.elemLoadSigned(x))))
+		return
+	end 'element'
 	if not ir.hasPlace(x.op) then return
 	let lentByte = (x.op == ir.Opcode.opLoadByteAt or x.op == ir.Opcode.opStoreByteAt) and not ir.accessSigned(ir.bitsMoved(x.placed()))
 	var bytes = ir.placedBytes(x.placed())
@@ -125,19 +129,29 @@ function noteDatum(mutates places PlaceMaps, d ir.Datum)
 	if places.constants.has(d.symbol) then return
 	places.constants.insert(d.symbol.clone(), value: places.constants.count())
 	for box in d.boxes 'boxes'
+		let stride = partedStride(d, box: box)
 		if box.shape == ir.DatumShape.bytes or box.count == 0 then continue 'boxes'
 		if box.shape == ir.DatumShape.array 'array'
-			places.noteMoved(0, bytes: d.wordAt(box.first).bytes)
-			continue 'boxes'
+			if stride == 0 'whole'
+				places.noteMoved(0, bytes: d.wordAt(box.first).bytes)
+				continue 'boxes'
+			end 'whole'
 		end 'array'
 		var at = 0 as Count
 		for k in 0 upto box.count 'values'
 			let word = d.wordAt(try box.first + k otherwise panic("interp: a constant past memory")).clone()
-			if not mayBePadding(word) then places.noteMoved(at, bytes: word.bytes)
+			if not mayBePadding(word) then places.noteMoved(at mod stride if stride != 0 else at, bytes: word.bytes)
 			at = byteAfter(at, bytes: word.bytes)
 		end 'values'
 	end 'boxes'
 end 'noteDatum'
+
+// partedStride is the bytes from one element to the next of a box of a constant whose elements are values of parts, each of more than one of
+// the box's values, and 0 for any other box.
+function partedStride(d ir.Datum, box ir.DatumBox) returns Count
+	if box.shape != ir.DatumShape.array or box.length == 0 or box.count == box.length then return 0
+	return ir.datumPartsBytes(d.words, first: box.first, count: box.count) / box.length
+end 'partedStride'
 
 // mayBePadding is whether a value of a constant may be the zeros between two others, which no read takes for a value.
 function mayBePadding(word ir.DatumWord) returns bool
@@ -289,7 +303,7 @@ function requireElementMoved(mutates vm Vm, c Count, moved ir.AccessCode, raw bo
 	// The address of an element held in place is that of its box.
 	if vm.h.refOf(c) != 0 and vm.h.oKindAt(vm.h.refOf(c)) == kindBox and not vm.prog.places.boxedAt(m) then return
 	let wide = raw and ir.accessBytes(moved) == ir.wordBytes
-	var held = vm.h.oShapeAt(a)
+	var held = vm.h.elementBytes(a)
 	if m != untyped 'typed'
 		let here = vm.prog.places.placeAt(vm.prog.places.rowOf(m, index: 0)).moved
 		held = ir.accessBytes(here)
@@ -302,14 +316,42 @@ function requireElementMoved(mutates vm Vm, c Count, moved ir.AccessCode, raw bo
 	throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} at an element of {objectText(vm, o: a)}, whose elements take {held}")
 end 'requireElementMoved'
 
+// partsOf is, in a narrow heap, the first cell of the parts of the element c of an array, where the element is a value of parts.
+function partsOf(vm Vm, c Count) returns Count throws Miss
+	if vm.h.refOf(c) == 0 then throw Miss.notFound
+	let a = vm.h.cellHolderAt(c)
+	let m = vm.h.oTypeAt(a)
+	if not (vm.prog.places.inPlaceAt(m) if m != untyped else vm.h.holdsParts(a)) then throw Miss.notFound
+	return vm.h.cellIn(vm.h.refOf(c), i: 0)
+end 'partsOf'
+
+// readsElement reads the element c of an array into the register dst of f where it is a value of parts, whole, as any copy of one moves the
+// bytes of its parts, and is whether it did. An element of one part is read by the caller, once the bytes moved are held to it.
+function readsElement(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, moved ir.AccessCode, through ir.Word, what String) returns bool throws Halt
+	let first = try partsOf(vm, c: c) otherwise 0 as Count
+	if first == 0 'one'
+		try requireElementMoved(vm, c: c, moved: moved, raw: false, what: what)
+		if f.kindAt(dst) == ir.IrKind.kindScalar then try requireHeldIn(vm, n: vm.h.cellWords.nAt(c), r: vm.h.cellWords.rAt(c), moved: moved, what: what)
+		return false
+	end 'one'
+	let box = vm.h.cellHolderAt(first)
+	if ir.accessBytes(moved) != vm.h.oSizeAt(box) then throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} of an element of {vm.h.oSizeAt(box)} bytes")
+	let placed = ir.placedAt(ir.rawPlace, access: ir.scalarAccess(ir.accessBytes(moved), signed: ir.accessSigned(moved)))
+	if (try readsPieces(vm, f: f, dst: dst, c: first, placed: placed, through: through, what: what)) then return true
+	raceCell(vm, c: first, write: false)
+	try copyToReg(vm, f: f, dst: dst, c: first, through: through, what: what)
+	return true
+end 'readsElement'
+
 // noteElementBytes holds the array a to elements of the bytes that a runtime entry is given for one, which the first such entry says.
-function noteElementBytes(mutates vm Vm, a Count, bytes Count, what String) throws Halt
+// parts is whether the entry makes a box for each.
+function noteElementBytes(mutates vm Vm, a Count, bytes Count, parts bool = false, what String) throws Halt
 	if not vm.h.narrow then return
-	var known = vm.h.oShapeAt(a)
+	var known = vm.h.elementBytes(a)
 	let m = vm.h.oTypeAt(a)
 	if m != untyped then known = vm.prog.places.sizeAt(m)
 	if known != 0 and known != bytes then throw violation(vm, kind: mistypedPlace, message: "{what} is of elements of {bytes} bytes, and those of {objectText(vm, o: a)} take {known}")
-	table.setItemAt(vm.h.oShape, at: a, value: bytes)
+	vm.h.noteElements(a, given: bytes, parts: parts or vm.h.holdsParts(a))
 end 'noteElementBytes'
 
 // requireWordIn goes on when an element of bytes bytes holds the word n, by its sign or without one.
