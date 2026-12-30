@@ -498,20 +498,25 @@ extension Machine
 		return SyscallOutcome.restored
 	end 'rtSigreturnCall'
 
-	function resumable(pc Count) returns bool
+	function resumable(mutates self, pc Count) returns bool
 		match consumes program.partAt(pc) 'part'
-			some(at) then return resumableIn(program.part(at), pc: pc)
+			some(at) then return self.resumableIn(at, pc: pc)
 			none then return process.libc.isSome() and cStepAt(pc).isSome()
 		end 'part'
 	end 'resumable'
-end 'Machine'
 
-function resumableIn(part CodePart, pc Count) returns bool
-	return match part.kind 'kind'
-		irCode gives true
-		intrinsicCode gives pc == part.start
-		routineCode or
-		unloweredCode or
-		dataBytes gives false
-	end 'kind'
-end 'resumableIn'
+	// resumableIn is resumable of a part of the image. In a function these are its entry, the return into its check, its body, and the two points that
+	// the pc of its frame can hold (resumeFrame).
+	function resumableIn(mutates self, at Count, pc Count) returns bool
+		let entry = program.part(at).entry
+		let body = program.part(at).body
+		let walk = program.part(at).walk.clone()
+		return match program.part(at).kind.clone() 'kind'
+			irCode gives pc == entry or pc == checkReturn(entry) or pc == body or pc == ir.wrapAdd(body, b: returnOffset) or pc == ir.wrapAdd(body, b: self.stoppedOffsetOf(body, walk: walk))
+			intrinsicCode gives pc == program.part(at).start
+			routineCode or
+			unloweredCode or
+			dataBytes gives false
+		end 'kind'
+	end 'resumableIn'
+end 'Machine'

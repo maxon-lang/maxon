@@ -123,12 +123,22 @@ function outsideCode(mutates m Machine)
 	unheldCode(m)
 end 'outsideCode'
 
-// unheldCode is a jump to an address no code of the image holds: a fetch from a page that is not mapped faults, and one from
-// a page that is, the image's data or the heap, is a gap.
+// unheldCode is a jump to an address no code of the image holds. The fetch faults as the system has it: on a page that is not mapped, and on one that
+// holds no code, the image's data, a stack or the heap. Between two functions of the image a thread goes on by nothing that the program made, and
+// code that the program mapped is a gap.
 function unheldCode(mutates m Machine)
 	let address = m.thread.pc
-	_ = m.load(address, width: ir.RawWidth.width8)
-	if not m.halted() then m.gap(GapKind.unmodelled, what: "a jump to {address:x}, which holds no code of the image")
+	if not m.memory.isOfCode(address) 'fetch'
+		// The fault is at the address gone to, not in the code that left it.
+		m.thread.running = Running.irRunning
+		m.faulted(Fault.of(Access.read, address: address))
+		return
+	end 'fetch'
+	if m.memory.isOfImage(address) 'between'
+		m.strayReturn()
+		return
+	end 'between'
+	m.gap(GapKind.unmodelled, what: "a jump to {address:x}, code that the program mapped")
 end 'unheldCode'
 
 // runFunction runs the function at code, whose code is the part of the image at part, from its start where it is entered.
@@ -216,6 +226,11 @@ function runRoutine(mutates m Machine, routine Count)
 	let step = m.program.routineAt(routine).stepAt(m.thread.pc)
 	match consumes step 'step'
 		some(at) then runStep(m, routine: routine, at: at)
-		none then m.gap(GapKind.unmodelled, what: "a jump to {m.thread.pc:x}, inside a step of {m.program.routineAt(routine).symbol}")
+		none then insideStep(m, routine: routine)
 	end 'step'
 end 'runRoutine'
+
+function insideStep(mutates m Machine, routine Count)
+	m.thread.running = Running.routineRunning(routine)
+	m.strayStep()
+end 'insideStep'

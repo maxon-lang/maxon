@@ -48,3 +48,47 @@ let leftTwiceSource = "let testStackBytes = 65536 as Count\n\nfunction main() re
 test 'a switch that leaves a stack where the frames of another are parked ends the run as two threads on one stack'
 	assertFinds(interp.Oracle.runTwice, name: "left-twice", source: leftTwiceSource, steps: model.stepBound, wanted: "where the frames of another are parked")
 end 'a switch that leaves a stack where the frames of another are parked ends the run as two threads on one stack'
+
+// jumpSource is a program whose testChanges writes value over the word of its frame record at offset, and then returns.
+function jumpSource(offset String, value String) returns String
+	return "function main() returns ExitCode\n\tlet room = alloc(wordBytes)\n\tprint(\"\{room:x\}\")\n\t_ = __Raw.callCode1(__Raw.codeAddress(\"testChanges\"), arg1: room)\n\treturn 0\nend 'main'\n\nfunction testChanges(room Count) returns Count\n\tlet frame = __Raw.framePointer()\n\t__Raw.storeWord(frame, offset: {offset}, value: {value})\n\treturn 0\nend 'testChanges'\n\nfunction testOther() returns Count\n\treturn __Raw.wrappingAdd(testDeeper(1), right: testDeeper(2))\nend 'testOther'\n\nfunction testDeeper(n Count) returns Count\n\treturn 0 if n == 0 else __Raw.wrappingAdd(testDeeper(__Raw.wrappingSub(n, right: 1)), right: __Raw.codeAddress(\"testOther\"))\nend 'testDeeper'\n"
+end 'jumpSource'
+
+// assertStrays holds the run of jumpSource to a stray jump whose finding holds wanted.
+function assertStrays(name String, offset String, value String, wanted String)
+	assertFinds(interp.Oracle.strayJump, name: name, source: jumpSource(offset, value: value), steps: model.stepBound, wanted: wanted)
+end 'assertStrays'
+
+test 'a return into a function that waits for no call ends the run as a stray jump'
+	assertStrays("into-a-function", offset: "wordBytes", value: "__Raw.wrappingAdd(__Raw.codeAddress(\"testOther\"), right: 1)", wanted: "where no function waits for a call")
+end 'a return into a function that waits for no call ends the run as a stray jump'
+
+test 'a return into hand-written code past its steps ends the run as a stray jump that names the code'
+	assertStrays("into-a-stub", offset: "wordBytes", value: "__Raw.wrappingAdd(__Raw.preemptHandlerAddress(), right: 2)", wanted: "inside {ir.rtSymbol(ir.Rt.rtPreemptHandler)}, where none of its steps starts")
+end 'a return into hand-written code past its steps ends the run as a stray jump that names the code'
+
+test 'a call that comes back with another frame pointer ends the run as a stray jump that names the caller'
+	assertStrays("another-frame", offset: "0", value: "room", wanted: "a call did not give the frame of ")
+end 'a call that comes back with another frame pointer ends the run as a stray jump that names the caller'
+
+test 'a return into the heap faults at the address gone to, as the system refuses to fetch code there'
+	let run = outcomeOfSource("into-the-heap", source: jumpSource("wordBytes", value: "room"), steps: model.stepBound, races: model.RaceMode.ends)
+	let text = run.outcome.text()
+	let err = String.from(run.outcome.err)
+	match consumes run.outcome.ending 'ending'
+		exited(code) then assertExitCode("into-the-heap", code: code, expected: backend.fatalExitCode as Count)
+		default panic("model state: a jump into the heap ended as {text}")
+	end 'ending'
+	let digits = String.from(run.outcome.out)
+	let line = "{backend.faultLineOpening(target.Fault.accessViolation)}{zeroPadded(digits)}{backend.diagBaseTag()}"
+	if not err.startsWith(line) then panic("model state: a jump into the heap at {digits} wrote {err}")
+end 'a return into the heap faults at the address gone to, as the system refuses to fetch code there'
+
+// A program whose handler has its signal's frame go back to an address of its own choice, which the processor would go on at.
+let handlerGoesSource = "function main() returns ExitCode\n\tlet action = alloc(linuxSigactionBytes)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: 0x04000004)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)\n\tif __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigusr1, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes) != 0 then return 3\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr1)\n\treturn 0\nend 'main'\n\nfunction onSignal(_ Count, context Count, _ Count)\n\t__Raw.storeWord(context, offset: linuxUcontextPcOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: linuxUcontextPcOffset), right: 1))\nend 'onSignal'\n"
+
+test 'a handler that has its thread go on at an instruction of its choice is a gap, since the model runs no instruction of a function alone'
+	let run = outcomeOfSource("handler-goes", source: handlerGoesSource, steps: model.stepBound, races: model.RaceMode.ends)
+	let text = run.outcome.text()
+	if not run.outcome.ending.gapKind().holds(model.GapKind.unmodelled) or not text.contains("a return from a signal's handler to ") then panic("model state: the run ended as {text}")
+end 'a handler that has its thread go on at an instruction of its choice is a gap, since the model runs no instruction of a function alone'

@@ -969,14 +969,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		thread.running = Running.irRunning
 		if thread.pc == stopped 'stopped'
 			if thread.regs.sp() != self.frameTop() or thread.regs.fp() != thread.frames.base() 'moved'
-				self.gap(GapKind.unmodelled, what: "a thread that did not give the frame of {program.symbolOf(code)} back as it stopped")
+				self.strayFrame("a thread did not give the frame of {program.symbolOf(code)} back as it stopped")
 				return
 			end 'moved'
 			thread.inFrame = true
 			return
 		end 'stopped'
 		if thread.regs.sp() != thread.frames.callSp() or thread.regs.fp() != thread.frames.base() 'moved'
-			self.gap(GapKind.unmodelled, what: "a call that did not give the frame of {program.symbolOf(code)} back as it found it")
+			self.strayFrame("a call did not give the frame of {program.symbolOf(code)} back as it found it")
 			return
 		end 'moved'
 		thread.regs.setSp(self.frameTop())
@@ -988,8 +988,22 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'resumeFrame'
 
 	function strayReturn(mutates self)
-		self.gap(GapKind.unmodelled, what: "a return to {thread.pc:x}, where no function waits for a call")
+		let place = self.placeName()
+		self.found(interp.Oracle.strayJump, what: "the thread goes on at {thread.pc:x}, where no function waits for a call, and the last place known of it is in {place}")
 	end 'strayReturn'
+
+	// strayFrame ends the run where a function goes on with another stack or frame pointer than it left, as text says.
+	function strayFrame(mutates self, consumes text String)
+		let (sp, fp) = (thread.regs.sp(), thread.regs.fp())
+		self.found(interp.Oracle.strayJump, what: "{text}: the stack pointer is {sp:x} and the frame pointer {fp:x}")
+	end 'strayFrame'
+
+	// strayStep ends the run where the thread stands inside the hand-written code that runs at none of its steps. Each address that a program is
+	// given of such code, by a call, by the link or by the kernel, is that of a step, so only a word that was written over leads to another.
+	function strayStep(mutates self)
+		let place = self.placeName()
+		self.found(interp.Oracle.strayJump, what: "the thread stands at {thread.pc:x}, inside {place}, where none of its steps starts")
+	end 'strayStep'
 
 	// takeResult takes what a call returned into dst, if the IR keeps it: a float from the float result's register, and a
 	// String's second word; and its error into err, if it throws.
