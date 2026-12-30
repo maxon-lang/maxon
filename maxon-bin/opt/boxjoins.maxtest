@@ -1,0 +1,136 @@
+// Boxes that edges join share their slots only where each is dropped before another is made and before another value of them
+// is dropped. BoxJoins, which decides it, and the ownership verifier, which holds the phase to it, answer alike.
+
+// expectShared holds the boxes of the function, which are one class, to sharing their slots, or to the findings want of the
+// verifier where they may not.
+function expectShared(p ast.Project, b OwnedFn, label String, want ast.StringList)
+	let f = b.fn.b.clone().finish()
+	ir.expectVerified(label, p: p, f: f, optimized: false)
+	var joins = BoxJoins.new()
+	if not ir.markDefs(joins.fresh, f: f, op: ir.Opcode.opAlloc) then panic("{label}: no box is made")
+	joins.find(f)
+	var sharers = table.Places.create(0)
+	for r in 0 upto f.regs.count() 'regs'
+		sharers.push(table.successor(joins.classOf(r)) if joins.allFresh(joins.classOf(r)) else 0)
+	end 'regs'
+	var interferes = false
+	for r in 0 upto f.regs.count() 'made'
+		if table.itemAt(joins.fresh, at: r) and joins.interferes(joins.classOf(r)) then interferes = true
+	end 'made'
+	if interferes != (want.count() > 0) then panic("{label}: the boxes interfere: {interferes}")
+	var findings = FindingList.create(0)
+	var verifier = verifierOf(p, f: f)
+	verifier.judgeSharing(f, sharing: sharers, findings: findings)
+	table.assertEqStr(findingTexts(findings), expected: want.joined(separator: "\n"), label: label)
+	// The verifier holds the function itself to nothing more: only what shares its slots breaks.
+	verifier.verify(f, findings: findings)
+	table.assertEqStr(findingTexts(findings), expected: want.joined(separator: "\n"), label: "{label}, no boxes to share")
+end 'expectShared'
+
+// replaced makes a box and, on one way, drops it and makes another, which on one way of that moves into its place, and then
+// drops the second one's variable, first where innerFirst, and the first one's.
+function replaced(mutates p ast.Project, innerFirst bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let makes = b.block()
+	let moves = b.block()
+	let stays = b.block()
+	let skips = b.block()
+	let ends = b.block()
+	let outer = b.managedParam(ends)
+	let inner = b.managedParam(ends)
+	let first = b.made(start)
+	b.flagged(start, ifTrue: makes, ifFalse: skips)
+	b.drop(makes, r: first)
+	let second = b.made(makes)
+	b.flagged(makes, ifTrue: moves, ifFalse: stays)
+	let left = b.nothing(moves, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(moves, target: ends, args: ir.regs2(second, b: left))
+	let eaten = b.nothing(stays, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(stays, target: ends, args: ir.regs2(eaten, b: second))
+	let unmade = b.nothing(skips, kind: ir.IrKind.kindManaged)
+	b.fn.jumpTo(skips, target: ends, args: ir.regs2(first, b: unmade))
+	b.drop(ends, r: inner if innerFirst else outer)
+	b.drop(ends, r: outer if innerFirst else inner)
+	b.ret(ends)
+	return b
+end 'replaced'
+
+test 'boxes share no slots where the drop of a value that is 0 on one way would drop what another holds there'
+	var p = ir.irProject()
+	let inner = replaced(p, innerFirst: true)
+	expectShared(p, b: inner, label: "the inner one first", want: ["what instruction 0 (Alloc) gives is held in slots that the drop of another value drops: instruction 12 (Drop) of b5", "what instruction 5 (Alloc) gives is held in slots that the drop of another value drops: instruction 12 (Drop) of b5"])
+	let outer = replaced(p, innerFirst: false)
+	expectShared(p, b: outer, label: "the outer one first", want: ["what instruction 5 (Alloc) gives is held in slots that the drop of another value drops: instruction 12 (Drop) of b5"])
+end 'boxes share no slots where the drop of a value that is 0 on one way would drop what another holds there'
+
+// picked makes a box, and on one way another, dropping the first before it where dropped, and passes on one of them, which it
+// drops before it returns, or leaves for the panic that the function ends in where traps.
+function picked(mutates p ast.Project, dropped bool, traps bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let keeps = b.block()
+	let makes = b.block()
+	let ends = b.block()
+	let held = b.managedParam(ends)
+	let first = b.made(start)
+	b.flagged(start, ifTrue: keeps, ifFalse: makes)
+	b.fn.jumpTo(keeps, target: ends, args: ir.regs1(first))
+	if dropped then b.drop(makes, r: first)
+	let second = b.made(makes)
+	b.fn.jumpTo(makes, target: ends, args: ir.regs1(second))
+	if traps 'traps'
+		_ = b.fieldOf(ends, holder: held, moved: false)
+		b.fn.b.terminate(ends, t: ir.newTrap())
+		return b
+	end 'traps'
+	b.drop(ends, r: held)
+	b.ret(ends)
+	return b
+end 'picked'
+
+test 'a box that nothing drops before a panic shares no slots with one made after it'
+	var p = ir.irProject()
+	let left = picked(p, dropped: false, traps: true)
+	expectShared(p, b: left, label: "left behind", want: ["what instruction 0 (Alloc) gives is held in slots that another box is made in: instruction 4 (Alloc) of b2"])
+	let ended = picked(p, dropped: true, traps: true)
+	expectShared(p, b: ended, label: "dropped before a panic", want: ast.StringList.create(0))
+	let returned = picked(p, dropped: true, traps: false)
+	expectShared(p, b: returned, label: "dropped before a return", want: ast.StringList.create(0))
+end 'a box that nothing drops before a panic shares no slots with one made after it'
+
+// handled makes a box or none, says which by a number, and on the way where there is none makes another, as the handler of a
+// call that throws does; what it ends with is one of them.
+function handled(mutates p ast.Project) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let start = b.block()
+	let given = b.block()
+	let failed = b.block()
+	let after = b.block()
+	let handles = b.block()
+	let goesOn = b.block()
+	let ends = b.block()
+	let value = b.managedParam(after)
+	let error = b.fn.param(after)
+	let held = b.managedParam(ends)
+	b.flagged(start, ifTrue: given, ifFalse: failed)
+	let first = b.made(given)
+	let fine = b.fn.konst(given, value: 0)
+	b.fn.jumpTo(given, target: after, args: ir.regs2(first, b: fine))
+	let none = b.nothing(failed, kind: ir.IrKind.kindManaged)
+	let thrown = b.fn.konst(failed, value: 1)
+	b.fn.jumpTo(failed, target: after, args: ir.regs2(none, b: thrown))
+	b.tested(after, r: error, full: handles, empty: goesOn)
+	let second = b.made(handles)
+	b.fn.jumpTo(handles, target: ends, args: ir.regs1(second))
+	b.fn.jumpTo(goesOn, target: ends, args: ir.regs1(value))
+	b.drop(ends, r: held)
+	b.ret(ends)
+	return b
+end 'handled'
+
+test 'a box that a call gives shares its slots with the one that the handler of its error makes'
+	var p = ir.irProject()
+	let b = handled(p)
+	expectShared(p, b: b, label: "a handler's box", want: ast.StringList.create(0))
+end 'a box that a call gives shares its slots with the one that the handler of its error makes'

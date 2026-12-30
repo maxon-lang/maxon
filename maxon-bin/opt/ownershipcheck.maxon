@@ -45,8 +45,22 @@ type OwnershipCheck
 		findings.clear()
 		verifier.verify(f, findings: findings)
 		self.noteUntold(f, phase: phase)
+		return self.faultOf(f, broken: "breaks the ownership of its values in the phase {phase.name}")
+	end 'broken'
+
+	// wronglyShared is what is wrong with the boxes of f that are to share slots, by register the number of its class or 0, or
+	// nothing.
+	function wronglyShared(mutates self, f ir.IrFunction, consumes sharers Array with Count) returns Option with String
+		findings.clear()
+		verifier.judgeSharing(f, sharing: sharers, findings: findings)
+		self.noteUntold(f, phase: OptPhase.boxes)
+		return self.faultOf(f, broken: "has boxes that may not share their slots")
+	end 'wronglyShared'
+
+	// faultOf is the findings of f, or nothing.
+	function faultOf(f ir.IrFunction, broken String) returns Option with String
 		if findings.count() == 0 then return Option.none
-		var lines = ast.StringList from ["'{self.nameOf(f)}' breaks the ownership of its values in the phase {phase.name}:"]
+		var lines = ast.StringList from ["'{self.nameOf(f)}' {broken}:"]
 		for i in 0 upto findings.count() 'findings'
 			if i == maxReported 'more'
 				lines.push("and {findings.count() - i} more")
@@ -55,7 +69,7 @@ type OwnershipCheck
 			lines.push(self.lineOf(findings.get(i)))
 		end 'findings'
 		return Option.some(lines.joined(separator: "\n  "))
-	end 'broken'
+	end 'faultOf'
 
 	// noteUntold says the first value of f that phase left with too many states to judge.
 	function noteUntold(mutates self, f ir.IrFunction, phase OptPhase)

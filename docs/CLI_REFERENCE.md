@@ -157,7 +157,8 @@ each pass of the optimizer that changed it and after the checks of `--sanitize` 
 once on every path. The compile stops with an internal error at the first phase after which a function breaks that, `lowering` for the IR as lowered and
 otherwise the pass as `--timings` names it, and the error names the function, the phase and, for each value and place, at most 20 of them, the instruction
 that made the value or the parameter word it came in, the instruction or the exit it breaks at with its block, and what is wrong: the value is owned and never taken, is taken again, or is
-borrowed and is taken, or was taken out of a place that something reaches before the place is stored to again, or a call gives it to its caller and no register receives it. It also stops at a value that the check cannot judge, such as one given to an import, or one in a slot when something is written through an address that may be the slot's.
+borrowed and is taken, or was taken out of a place that something reaches before the place is stored to again, or a call gives it to its caller and no register receives it. The boxes that the phase boxes is to keep in one set of slots are
+held to one at a time before it does, since past it a drop of another of them is no fault that the slots show. It also stops at a value that the check cannot judge, such as one given to an import, or one in a slot when something is written through an address that may be the slot's.
 A value that branches name in more combinations than the check follows does not stop it: the compile goes on and a line on standard error, `note: --verify-ir does not judge a value of <function> in the phase <phase>: …`, says so once
 for each function that a module's checks meet one in. Such a value is held by `--sanitize` and the interpreter alone, on the paths a run takes. A compile that passes says nothing of:
 

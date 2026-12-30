@@ -1,0 +1,61 @@
+// On one way an inner record is made and may move into the place of the outer one, so an edge joins the two. Where the inner one
+// is never made, or has moved, the end of its scope frees nothing: the list of the outer one is freed with the outer one.
+// native-only: heapCounts
+//> 1: frees in the scope false, by the end true
+//> 2: frees in the scope true, by the end true
+//> 3: frees in the scope false, by the end true
+//> 6: frees in the scope true, by the end true
+//> 1, made in the scope: frees there false
+//> 2, made in the scope: frees there true
+
+typealias Counts = Array with Count
+
+type Row
+	export var list as Counts
+	export var weight as Count
+
+	static function make(number Count) returns Row
+		return Row{list: Counts.filled(1000, value: number), weight: number}
+	end 'make'
+
+	function eaten(consumes self) returns Count
+		return self.weight
+	end 'eaten'
+end 'Row'
+
+function freedInScope(n Count) returns Count
+	var outer = Row.make(n)
+	let before = HeapStats.threadFrees()
+	if n < 90 'scope'
+		var inner as Row
+		if n mod 2 == 0 'made'
+			_ = outer.eaten()
+			inner = Row.make(100 + n)
+			if n mod 3 == 0 then outer = inner
+		end 'made'
+	end 'scope'
+	return try HeapStats.threadFrees() - before otherwise panic("the frees went back")
+end 'freedInScope'
+
+function freedWhereMade(n Count) returns Count
+	var kept as Row
+	let before = HeapStats.threadFrees()
+	if n < 90 'scope'
+		let made = Row.make(n)
+		if n mod 2 == 1 then kept = made
+	end 'scope'
+	return try HeapStats.threadFrees() - before otherwise panic("the frees went back")
+end 'freedWhereMade'
+
+function main() returns ExitCode
+	for n in [1, 2, 3, 6] as Counts 'each'
+		let before = HeapStats.threadFrees()
+		let inScope = freedInScope(n)
+		let all = try HeapStats.threadFrees() - before otherwise panic("the frees went back")
+		print("{n}: frees in the scope {inScope > 0}, by the end {all > 0}\n")
+	end 'each'
+	for n in [1, 2] as Counts 'made'
+		print("{n}, made in the scope: frees there {freedWhereMade(n) > 0}\n")
+	end 'made'
+	return 0
+end 'main'

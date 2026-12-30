@@ -5980,12 +5980,17 @@ what a later pass such as reference counting or an optimization changes.
   directly or through the block parameters that edges pass it to, becomes a slot for each field. The boxes that edges join
   are one class (`maxon-bin/opt/boxjoins.maxon`: a union over each edge's argument and parameter, as out-of-SSA joins a phi's
   operands; an argument that is 0, the join after the copy of a function that throws, joins any class), made slots or kept
-  together: one set of slots, where every definition in the class is an allocation of the function and no value of it is
-  live, by SSA liveness over `ir.Flow`, where another of its boxes is made, so the two arms of a select share one set; a loop
-  whose old box is read or dropped after its next one is made keeps its box. A dead box holds nothing only where it was dropped, and no
-  drop follows it where no way on returns or throws (each ends in a panic or an exit, or runs for ever), while what it holds may be lent out
-  still; so the class is kept too where, on such a way, another of its boxes is made or another value of it dropped while a box of it was
-  dropped by nothing (`tests/run/a-list-lent-before-a-panic-outlives-the-drop-of-another-record.maxon`)
+  together: one set of slots, where every definition in the class is an allocation of the function and, from where each box is made
+  to where it is dropped, no other box of the class is made and no other value of it dropped: such a value is 0 there, and its drop,
+  which did nothing, would drop the slots. So the two arms of a select share one set; a loop
+  whose old box is read or dropped after its next one is made keeps its box, and so does a record that may move into the place of
+  another whose life goes past its scope (`tests/run/a-record-that-another-may-replace-is-freed-at-its-own-end.maxon`). A box is
+  followed from where it is made, through the parameters that edges pass it to. Where a way on returns or throws, a value that is
+  dead by SSA liveness over `ir.Flow` holds none, since its owner would drop it yet; where none does (each ends in a panic or an exit, or
+  runs for ever), no drop may follow and what the box holds may be lent out still, so the box is held whether or not a value of it is
+  live (`tests/run/a-list-lent-before-a-panic-outlives-the-drop-of-another-record.maxon`). Under `--verify-ir` the ownership verifier
+  judges the same of the boxes chosen before they are made slots (`OwnershipVerifier.judgeSharing`), as past that the drop of another
+  value is the box's own
   (`tests/ir/a-record-chosen-between-two-fresh-records-has-no-box.maxon`, `tests/ir/a-record-chosen-between-two-records-both-live-keeps-their-boxes.maxon`). Each drop becomes the drop of each field that holds something to drop,
   as the record's drop routine does (`ir.recordDrops`: no destructor, no field that is an instance over the
   record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws

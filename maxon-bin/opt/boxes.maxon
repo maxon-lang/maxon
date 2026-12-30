@@ -8,9 +8,9 @@
 //
 // The boxes that edges join, the allocations on the two arms of a select and the block parameter after them, or a loop's
 // parameter and the boxes its edges pass it, are one class (BoxJoins), made slots or kept together: one set of slots, where
-// every definition in the class is an allocation of the function and no two of its boxes may be held at once. An edge that
-// passes 0 instead, as the join after the copy of a function that throws is passed where it threw, joins any class: nothing
-// reads a field of it, and its drop drops slots that the last drop left empty.
+// every definition in the class is an allocation of the function and, while one box is held, no other is made and no other
+// value of the class dropped. An edge that passes 0 instead, as the join after the copy of a function that throws is passed where
+// it threw, joins any class: nothing reads a field of it, and its drop finds the slots empty.
 //
 // A box is kept when its address goes anywhere else (a call, a store, a return), when a field is
 // written as a borrow, when a field is read or written as two kinds, as a vector or across another, or when a drop of it
@@ -50,9 +50,9 @@ type BoxSlots
 		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), partByPlace: table.IntMap.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
-	// promote makes slots of the fields of each class of boxes that f allocates and that nothing but the reads and writes of
-	// their fields and their drops names, the types of f read through tt and reads, and gives whether it made any.
-	function promote(mutates self, mutates f ir.IrFunction, mutates joins BoxJoins, mutates split SplitDebug, mutates ssa Ssa, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins) returns bool
+	// choose finds the classes of the boxes that f allocates to make slots of, whose fields and drops alone name them and which
+	// may share their slots, the types of f read through tt and reads, and gives whether there is any.
+	function choose(mutates self, f ir.IrFunction, mutates joins BoxJoins, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins) returns bool
 		if not self.findBoxes(f, joins: joins) then return false
 		self.findAddresses(f)
 		self.findUses(f, tt: tt, reads: reads, b: b)
@@ -62,7 +62,20 @@ type BoxSlots
 			if joins.allFresh(c) and joins.interferes(c) then table.setItemAt(kept, at: c, value: true)
 			any = any or not table.itemAt(kept, at: c)
 		end 'classes'
-		if not any then return false
+		return any
+	end 'choose'
+
+	// sharers is, by register, the number of the class that it is of, of those that choose found, or noBox.
+	function sharers() returns Array with Count
+		var out = boxOfReg.clone()
+		for r in 0 upto out.count() 'regs'
+			if not self.promoted(ir.regOf(r)) then table.setItemAt(out, at: r, value: noBox)
+		end 'regs'
+		return out
+	end 'sharers'
+
+	// promote makes slots of the fields of each class that choose found in f.
+	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
 		for i in 0 upto partBox.count() 'slots'
 			if (try kept.get(partBox.get(i)) otherwise panic("kept: index out of range")) then continue 'slots'
 			let slot = f.newSlot(try partKind.get(i) otherwise panic("partKind: index out of range"))
@@ -111,7 +124,6 @@ type BoxSlots
 			end 'parts'
 			split.record(f, ssa: ssa)
 		end 'debug'
-		return true
 	end 'promote'
 
 	// findBoxes finds the classes of the boxes that f allocates (BoxJoins), and gives whether it allocates any. A class

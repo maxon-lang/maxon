@@ -247,6 +247,10 @@ union Fault
 	heldTaken(slot Count)
 	// overwritten: the slot that owns it is stored over.
 	overwritten(slot Count)
+	// The faults of boxes that are to share one set of slots (judgeSharing): while the value is held, sharedMade another box
+	// is made in the slots, and sharedDropped another value of them drops what they hold.
+	sharedMade
+	sharedDropped
 	// The faults of a TakeAt (takenplaces.maxon), whose place notItsPlace says the value was not read from, and placeChanged
 	// that it may have changed since.
 	notItsPlace
@@ -291,6 +295,8 @@ type Finding
 			unreceived gives "is received by no register of its kind"
 			heldTaken(slot) gives "is taken while slot {slot} owns it"
 			overwritten(slot) gives "is owned by slot {slot}, which is stored over"
+			sharedMade gives "is held in slots that another box is made in"
+			sharedDropped gives "is held in slots that the drop of another value drops"
 			notItsPlace gives "is not read from the place it is taken out of"
 			placeChanged gives "is taken out of a place that may have changed since the read"
 			reachedUnstored gives "is taken out of a place that is reached before its next store"
@@ -658,6 +664,8 @@ type OwnershipVerifier
 	var failTo as Array with Count
 	var blockFails as Array with Count
 	var origins as Array with Origin
+	// sharers is, by register, the number of the boxes whose slots it is to share, or 0, and empty but in judgeSharing.
+	var sharers as Array with Count
 	// loadsOf is, by parameter word, how many instructions load it.
 	var loadsOf as Array with Count
 	// The nodes that one value can pass between, linkFrom to linkTo, which links holds both ways for the classes and then back
@@ -721,7 +729,7 @@ type OwnershipVerifier
 	var nextFacts as FactSet
 
 	static function new() returns OwnershipVerifier
-		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: Option.none, isErrorRead: true, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
+		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), sharers: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: Option.none, isErrorRead: true, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
 	end 'new'
 
 	// verify appends to findings each origin of f, and of the bodies in it, whose ownership breaks, once for each place it
@@ -752,6 +760,13 @@ type OwnershipVerifier
 			end 'instrs'
 		end 'blocks'
 	end 'findUnreceived'
+
+	// judgeSharing judges f, without the bodies in it, before the boxes that sharing numbers share their slots.
+	function judgeSharing(mutates self, f ir.IrFunction, consumes sharing Array with Count, mutates findings FindingList)
+		sharers = sharing
+		self.judge(f, findings: findings)
+		sharers = Array.create(0)
+	end 'judgeSharing'
 
 	function judge(mutates self, f ir.IrFunction, mutates findings FindingList)
 		self.scan(f)
@@ -1637,7 +1652,7 @@ type OwnershipVerifier
 		let to = table.itemAt(eventTo, at: e)
 		let k = table.itemAt(eventInstr, at: e)
 		return match table.itemAt(eventKinds, at: e) 'kind'
-			taken gives not self.isNamed(at) or self.take(f, place: atInstr(f, k: k), findings: findings)
+			taken gives self.take(f, place: atInstr(f, k: k), findings: findings) if self.isNamed(at) else self.sharesUntouched(f, k: k, other: at, fault: Fault.sharedDropped, findings: findings)
 			unjudged gives not (self.isNamed(at) or self.isHeld(f, node: at)) or self.unjudged(f, k: k, findings: findings)
 			carried gives self.renamed(at, to: to)
 			stored gives self.store(f, k: k, node: at, src: to, borrow: false, findings: findings)
@@ -1647,9 +1662,19 @@ type OwnershipVerifier
 			dropped gives self.drop(f, k: k, node: at, findings: findings)
 			changed gives self.change(f, node: at)
 			filled gives self.fill(f, k: k, node: at, findings: findings)
-			made gives table.successor(e) != table.itemAt(origins, at: current).next or self.runsAgain(f, k: k, findings: findings)
+			made gives self.sharesUntouched(f, k: k, other: at, fault: Fault.sharedMade, findings: findings) and (table.successor(e) != table.itemAt(origins, at: current).next or self.runsAgain(f, k: k, findings: findings))
 		end 'kind'
 	end 'apply'
+
+	// sharesUntouched is whether what the instruction k does to other, which does not name the value, leaves the slots that the
+	// value is held in, where it is to share them.
+	function sharesUntouched(mutates self, f ir.IrFunction, k Count, other Count, consumes fault Fault, mutates findings FindingList) returns bool
+		let node = table.itemAt(origins, at: current).node
+		if status != Status.inFlight or node >= sharers.count() or other >= sharers.count() then return true
+		let shared = table.itemAt(sharers, at: node)
+		if shared == 0 or table.itemAt(sharers, at: other) != shared then return true
+		return self.broken(f, place: atInstr(f, k: k), fault: fault, findings: findings)
+	end 'sharesUntouched'
 
 	function isNamed(node Count) returns bool
 		let at = table.firstPlace(names, key: node)
