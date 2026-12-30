@@ -2051,23 +2051,19 @@ function brandBefore(c Checker, local ast.LocalID, from Count) returns ast.Brand
 	return c.typing.localAt(local as Count).brand
 end 'brandBefore'
 
-// refusesJoinedBrand refuses the value of a branch, an arm or a fallback that carries another brand than the values it is
-// joined with (brandsConflict), as maxon refuses a merge of two brands. A match joins its arms one at a time: joined is the
-// brand of those before, which the arm's own brand becomes where they carried none (MatchState.brand), and other their type.
-// at is the type that the two join at.
-function refusesJoinedBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, joined ast.Brand, other ast.TypeID, value ast.NodeID, at ast.TypeID, clash Clash, off diag.U32, mutates errs diag.ErrorList) returns bool
+// joinedBrandClash names the two sides where the value of a branch, an arm or a fallback carries another brand than the values
+// it is joined with (brandsConflict), as maxon refuses a merge of two brands, and is none where it does not. A match joins its
+// arms one at a time: joined is the brand of those before, which the arm's own brand becomes where they carried none
+// (MatchState.brand), and other their type. at is the type that the two join at.
+function joinedBrandClash(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, joined ast.Brand, other ast.TypeID, value ast.NodeID, at ast.TypeID) returns Option with ClashNames
 	// Where a side only implements the interface they join at, the two meet as values of it (brandAs).
 	let valueType = ast.nodeType(c.typing, node: value)
 	let meetsAsInterface = isConformerAt(p, ms: ms, place: at, valueType: other) or isConformerAt(p, ms: ms, place: at, valueType: valueType)
 	let place = at if meetsAsInterface else valueType
 	let expected = brandAs(c, p: p, ms: ms, t: other, own: joined, at: place)
-	if expected == ast.noBrand then return false
-	match consumes brandClash(c, p: p, ms: ms, expected: expected, place: place, value: value) 'clash'
-		some(names) then failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
-		none then return false
-	end 'clash'
-	return true
-end 'refusesJoinedBrand'
+	if expected == ast.noBrand then return Option.none
+	return brandClash(c, p: p, ms: ms, expected: expected, place: place, value: value)
+end 'joinedBrandClash'
 
 // setLocalBrand gives the local that the let at node binds the brand b.
 function setLocalBrand(mutates c Checker, node ast.NodeID, brand ast.Brand)

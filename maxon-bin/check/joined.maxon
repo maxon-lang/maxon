@@ -793,9 +793,11 @@ type BranchedValues
 	var unconverted as bool
 	var incomplete as bool
 	var tried as Option with TriedCall
+	// arm is the arm being read, by its index in Checker.standingArms, or none where no value of the expression is a match's.
+	var arm as Option with Count
 
 	static function make(consumes place JoinPlace, stated ast.TypeID, needed ast.TypeID) returns Self
-		return Self{place: place, stated: stated, needed: needed, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0), unconverted: false, incomplete: false, tried: Option.none}
+		return Self{place: place, stated: stated, needed: needed, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0), unconverted: false, incomplete: false, tried: Option.none, arm: Option.none}
 	end 'make'
 
 	// hasValues is whether a value was read, one that never comes among them.
@@ -816,10 +818,12 @@ type BranchedValues
 		(try values.parts.get(at) otherwise panic("retype: no part at {at}")).ty = t
 	end 'retype'
 
-	// standFrom says that the values whose parts were added after the first from stand in arm.
-	function standFrom(mutates self, from Count, arm StandingArm)
+	// standFrom says that the values whose parts were added after the first from stand in the arm being read.
+	function standFrom(mutates self, from Count)
+		if not arm.isSome() then return
+		let innermost = arm.clone().unwrap()
 		for i in from upto values.parts.count() 'given'
-			values.parts.get(i).standIn(arm)
+			values.parts.get(i).stands = JoinStand.arms(innermost)
 		end 'given'
 	end 'standFrom'
 end 'BranchedValues'
@@ -884,7 +888,10 @@ function readBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		if read then branches.place.nested.push(NestedBranching.make(node, clash: Clash.arms if isMatch else Clash.branches, off: offsetOf(c, p: p, ms: ms, node: core), from: from, until: branches.nodes.count()))
 		return read
 	end 'nested'
-	if not readBranchPart(c, p: p, ms: ms, branches: branches, node: node, errs: errs) then return false
+	let before = branches.partCount()
+	let read = readBranchPart(c, p: p, ms: ms, branches: branches, node: node, errs: errs)
+	branches.standFrom(before)
+	if not read then return false
 	if branches.tried.isSome() 'fallback'
 		let last = table.predecessor(branches.partCount())
 		let mark = errs.count()
@@ -1027,7 +1034,7 @@ function branchSite(site JoinSite) returns (Clash, diag.U32)
 end 'branchSite'
 
 // refusesJoinedBrands refuses, where judged, the first of the values of branches, which join at at, that carries another
-// brand than the ones before it (refusesJoinedBrand), and notes the brand that each that only implements at has there
+// brand than the ones before it (joinedBrandClash), and notes the brand that each that only implements at has there
 // (noteConformedBrand). It is whether it refused one, at the site that joins it and the value that gave the brand.
 function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, branches BranchedValues, at ast.TypeID, judged bool, mutates errs diag.ErrorList) returns bool
 	var brand = ast.noBrand
@@ -1035,8 +1042,13 @@ function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	for value in branches.nodes 'values'
 		let t = ast.nodeType(c.typing, node: value)
 		if t == p.builtins.neverTy then continue 'values'
-		let (clash, off) = branchSite(branches.place.site.clone() if brand == ast.noBrand else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
-		if judged and refusesJoinedBrand(c, p: p, ms: ms, joined: brand, other: at, value: value, at: at, clash: clash, off: off, errs: errs) then return true
+		let clashing = joinedBrandClash(c, p: p, ms: ms, joined: brand, other: at, value: value, at: at) if judged else Option.none
+		if clashing.isSome() 'refused'
+			let names = clashing.unwrap()
+			let (clash, off) = branchSite(branches.place.site.clone() if brand == ast.noBrand else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
+			failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
+			return true
+		end 'refused'
 		noteConformedBrand(c, p: p, ms: ms, value: value, joined: at)
 		if not isInertBrand(c, p: p, ms: ms, b: brand) then continue 'values'
 		brand = adoptedBrand(brand, given: brandAs(c, p: p, ms: ms, t: t, own: brandOf(c, p: p, ms: ms, e: value), at: at))

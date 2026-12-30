@@ -439,6 +439,10 @@ type ArgumentSpan
 	function overlaps(other ArgumentSpan) returns bool
 		return line == other.line and first < other.past and other.first < past
 	end 'overlaps'
+
+	function precedes(other ArgumentSpan) returns bool
+		return line < other.line or (line == other.line and first < other.first)
+	end 'precedes'
 end 'ArgumentSpan'
 
 typealias ArgumentSpans = Array with ArgumentSpan
@@ -906,8 +910,12 @@ type Mutator
 		let start = try starts.get(drawn) otherwise panic("fuzz: past the functions of a mutant")
 		let past = try starts.get(table.successor(drawn)) otherwise ones.count()
 		let pair = wrapAdd(start, b: rng.pick(try past - start otherwise panic("fuzz: the pairs of a function that end before they start")))
-		let early = try spans.get(try ones.get(pair) otherwise panic("fuzz: past the pairs")) otherwise panic("fuzz: past the arguments")
-		let late = try spans.get(try others.get(pair) otherwise panic("fuzz: past the pairs")) otherwise panic("fuzz: past the arguments")
+		let one = table.itemAt(ones, at: pair)
+		let other = table.itemAt(others, at: pair)
+		// The arguments of a call within an argument come after all of the outer call's, so the pair may stand the other way round.
+		let isNested = table.itemAt(spans, at: other).precedes(table.itemAt(spans, at: one))
+		let early = table.itemAt(spans, at: other if isNested else one)
+		let late = table.itemAt(spans, at: one if isNested else other)
 		// The later one is written first, so that the places of the earlier one stand where both are of one line.
 		self.rewrite(late.line, tokens: splicedRun(self.tokensAt(late.line), first: late.first, past: late.past, word: early.text))
 		self.rewrite(early.line, tokens: splicedRun(self.tokensAt(early.line), first: early.first, past: early.past, word: late.text))

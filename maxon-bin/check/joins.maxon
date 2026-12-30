@@ -257,24 +257,26 @@ function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) r
 	return "the messages that meet here name two instances, '{table.itemAt(names, at: 0)}' and '{table.itemAt(names, at: 1)}', and no one type holds both: make each a message of the same instance"
 end 'twoInstancesText'
 
-// StandingArm is an arm of a match that gives values, whose patterns bind the names of scope, in the block of the match.
+// StandingArm is an arm of a match that gives values, whose patterns bind the names of scope, in the block of the match. outer
+// is the arm that the match is a value of, by its index in Checker.standingArms.
 type StandingArm
 	var scope as LocalScope
 	var block as BlockFrame
+	var outer as Option with Count
 
-	static function make(consumes scope LocalScope, consumes block BlockFrame) returns Self
-		return Self{scope: scope, block: block}
+	static function make(consumes block BlockFrame, consumes outer Option with Count) returns Self
+		return Self{scope: LocalScope.new(), block: block, outer: outer}
 	end 'make'
 end 'StandingArm'
 
 typealias StandingArms = Array with StandingArm
 
 // JoinStand is where a value that joins others stands, which its second reading stands in again: anywhere that its node alone
-// says, in arms, each in the one before it, under a try that catches its failures and names their error or not, or as an
-// argument of call.
+// says, in the arm at innermost of Checker.standingArms and those it stands in, under a try that catches its failures and names
+// their error or not, or as an argument of call.
 union JoinStand
 	plain
-	arms(within StandingArms)
+	arms(innermost Count)
 	tried(names bool)
 	argument(call ast.NodeID)
 end 'JoinStand'
@@ -316,34 +318,12 @@ type JoinedPart
 		return part
 	end 'waiting'
 
-	// standIn says that the part stands in arm, and in what it stands in already in it. A value of a match stands in no try
-	// and is no argument.
-	function standIn(mutates self, arm StandingArm)
-		var within = StandingArms from [arm.clone()]
-		match stands 'stands'
-			plain then break
-			arms(inner) then within = armsWithin(arm, inner: inner)
-			tried or
-			argument then panic("standIn: a value of a match that is an argument or that a try covers")
-		end 'stands'
-		stands = JoinStand.arms(within)
-	end 'standIn'
-
 	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
 	function movePast(mutates self, run Reading)
 		if reading.isSome() then reading = Option.some(reading.clone().unwrap().movedPast(run))
 		if waits.isSome() then waits = Option.some(waits.clone().unwrap().movedPast(run))
 	end 'movePast'
 end 'JoinedPart'
-
-// armsWithin are arm and then inner, which stand in it.
-function armsWithin(arm StandingArm, inner StandingArms) returns StandingArms
-	var arms = StandingArms from [arm.clone()]
-	for each in inner 'inner'
-		arms.push(each.clone())
-	end 'inner'
-	return arms
-end 'armsWithin'
 
 typealias JoinedParts = Array with JoinedPart
 
@@ -567,28 +547,44 @@ function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	match part.stands 'stands'
 		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
 		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: part.want, errs: errs)
-		arms(within) then enterArms(c, arms: within)
+		arms(innermost) then enterArms(c, innermost: innermost)
 		tried(names) then beginCatching(c, names: names)
 	end 'stands'
 	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
 	match part.stands 'stood'
 		plain or
 		argument then break
-		arms(within) then leaveArms(c, arms: within)
+		arms(innermost) then leaveArms(c, innermost: innermost)
 		tried then _ = endCatching(c, p: p, ms: ms)
 	end 'stood'
 	return t
 end 'readStanding'
 
-function enterArms(mutates c Checker, arms StandingArms)
-	for arm in arms 'arms'
-		c.blocks.push(arm.block.clone())
-		c.scopes.push(arm.scope.clone())
+// armsAround are the arm at innermost of Checker.standingArms and each that it stands in, from the innermost out.
+function armsAround(c Checker, innermost Count) returns table.Places
+	var around = table.Places from [innermost]
+	var outer = table.itemAt(c.standingArms, at: innermost).outer.clone()
+	while outer.isSome() 'outer'
+		let at = outer.unwrap()
+		around.push(at)
+		outer = table.itemAt(c.standingArms, at: at).outer.clone()
+	end 'outer'
+	return around
+end 'armsAround'
+
+function enterArms(mutates c Checker, innermost Count)
+	let around = armsAround(c, innermost: innermost)
+	var i = around.count()
+	while i > 0 'arms'
+		i = i - 1
+		let at = table.itemAt(around, at: i)
+		c.blocks.push(table.itemAt(c.standingArms, at: at).block.clone())
+		c.scopes.push(table.itemAt(c.standingArms, at: at).scope.clone())
 	end 'arms'
 end 'enterArms'
 
-function leaveArms(mutates c Checker, arms StandingArms)
-	for _ in arms 'arms'
+function leaveArms(mutates c Checker, innermost Count)
+	for _ in armsAround(c, innermost: innermost) 'arms'
 		popScope(c)
 		popBlock(c)
 	end 'arms'
