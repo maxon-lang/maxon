@@ -590,6 +590,23 @@ function ownershipLibrary() returns String
 	return library
 end 'ownershipLibrary'
 
+function requireMainRefusals(program fuzz.GeneratedProgram, path String)
+	var errs = diag.ErrorList.create(0)
+	errs.push(diag.CompileError.at(diag.errTypeMismatch, message: "a mismatch", file: path.clone(), line: 1, col: 1))
+	errs.push(diag.CompileError.at(diag.errTypeMismatch, message: "a mismatch", file: FilePath.fromSlash("other/main.maxon"), line: 1, col: 1))
+	let run = mainRefusals(errs, program: program)
+	let own = try run.rejectedLines.get(0) otherwise panic("fuzz: no refusal in {path}")
+	let other = try run.rejectedLines.get(1) otherwise panic("fuzz: no refusal outside {path}")
+	if own != 1 or other != 0 then panic("fuzz: a refusal on line one was misplaced for {path}")
+end 'requireMainRefusals'
+
+test 'only the generated main contributes lines to the verdict of a unit'
+	var program = fuzz.GeneratedProgram.oneFile("")
+	requireMainRefusals(program, path: generatedPath)
+	program.files.push(fuzz.GeneratedFile.make("other/main.maxon", text: ""))
+	requireMainRefusals(program, path: FilePath.joinedSpelling(generatedRoot, name: fuzz.brandsMain))
+end 'only the generated main contributes lines to the verdict of a unit'
+
 // ownershipRefusedAt is the check of a program refused with code at line.
 function ownershipRefusedAt(code String, line Count) returns GeneratedRun
 	return waitsRefusedAt(code, lines: [line])

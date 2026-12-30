@@ -32,6 +32,23 @@ test 'a sample of the splits generator reaches every rule the lane aims at, and 
 	end 'aimed'
 end 'a sample of the splits generator reaches every rule the lane aims at, and programs it accepts'
 
+let splitsLayerSeed = 398437 as Count
+
+test 'a split verdict locates a library error outside the program and reaches the unsupported entry'
+	var process = TestProcess.start()
+	let options = splitsLaneOptions(process)
+	let forms = fuzz.generateSplits(splitsLayerSeed, library: "")
+	let form = try forms.get(0) otherwise panic("fuzz: no form for the layered program")
+	if form.expects.layer == "" or form.program.files.count() != 1 then panic("fuzz: expected a one-file program with its own library")
+	let site = try form.sites.get(0) otherwise panic("fuzz: no declaration in the layered program")
+	let foreignFile = FilePath.joinedSpelling(layerRoot, name: FilePath.fromSlash(site.file))
+	let place = declarationAt(form, file: foreignFile, line: site.first)
+	if place != "{foreignFile}:{site.first}" then panic("fuzz: a library error stands at {place}")
+	let verdict = FormVerdict.of(form, errs: layeredCheck(form, options: laneChecking(options, reverses: false)))
+	process.ended()
+	if verdict.codes.count() != 1 or not verdict.codes.contains(diag.errTargetUnsupported) then panic("fuzz: expected only {diag.errTargetUnsupported}, got {verdict.written()}")
+end 'a split verdict locates a library error outside the program and reaches the unsupported entry'
+
 // requireSubjects panics where the names that the message keeps are not wanted, joined by spaces.
 function requireSubjects(message String, wanted String)
 	let modules = ["cedar"] as ast.StringList
