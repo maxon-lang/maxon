@@ -290,6 +290,32 @@ test 'a store through what a load of a slot gives writes what a store through th
 	expectWritesAt("stored", facts: effectsOf(b), param: 0, depth: 0)
 end 'a store through what a load of a slot gives writes what a store through the slot address put there'
 
+// paramRow is the one row that reaches the record the parameter index gives.
+function paramRow(index Count) returns ReachRows
+	var rows = ReachRows.of(1, paramWords: maskWords(try index + 1 otherwise panic("opt: parameters past memory")))
+	rows.markParam(0, index: index)
+	return rows
+end 'paramRow'
+
+function outsideRow() returns ReachRows
+	var rows = ReachRows.of(1, paramWords: 1)
+	rows.markOther(0)
+	return rows
+end 'outsideRow'
+
+// resultRow is the one row that reaches the record the call at the place call gave.
+function resultRow(call Count) returns ReachRows
+	var rows = ReachRows.of(1, paramWords: 1)
+	rows.markResult(0, call: call)
+	return rows
+end 'resultRow'
+
+function madeRow() returns ReachRows
+	var rows = ReachRows.of(1, paramWords: 1)
+	rows.markMade(0)
+	return rows
+end 'madeRow'
+
 // levelsOfRow is what a value reaches at each depth below it, where the function made none of what it holds: the one row, and
 // what is held below it one depth further down at each depth.
 function levelsOfRow(row ReachRows) returns ReachRows
@@ -317,10 +343,10 @@ end 'deepenedRow'
 function addCalling(mutates functions FunctionEffectsList, first Count, then Count, passing bool)
 	var f = FunctionEffects.of(functions.count(), params: 1)
 	var firstArgs = ArgBindings.create(0)
-	if passing then firstArgs.push(ArgBinding.reaching(levelsOfRow(ReachRows.param(0))))
+	if passing then firstArgs.push(ArgBinding.reaching(levelsOfRow(paramRow(0))))
 	f.calls.push(EffectCall.make(first, args: firstArgs))
 	var thenArgs = ArgBindings.create(0)
-	thenArgs.push(ArgBinding.reaching(levelsOfRow(ReachRows.result(0))))
+	thenArgs.push(ArgBinding.reaching(levelsOfRow(resultRow(0))))
 	f.calls.push(EffectCall.make(then, args: thenArgs))
 	functions.push(f)
 end 'addCalling'
@@ -331,7 +357,7 @@ function madeAbove(made Count, then ReachRows) returns ReachRows
 	var levels = ReachRows.of(0, paramWords: 1)
 	for depth in 0 upto ReachDepths 'depths'
 		if depth < made 'made'
-			levels.appendFrom(ReachRows.madeHere(), row: 0, count: 1)
+			levels.appendFrom(madeRow(), row: 0, count: 1)
 		end 'made' else 'below'
 			levels.appendFrom(then, row: 0, count: 1)
 		end 'below'
@@ -343,7 +369,7 @@ end 'madeAbove'
 function addWriting(mutates functions FunctionEffectsList, depth Count)
 	var f = FunctionEffects.of(functions.count(), params: 1)
 	f.writes = ReachRows.of(1, paramWords: 1)
-	f.writes.copyRows(0, source: levelsOfRow(ReachRows.param(0)), sourceRow: depth, count: 1)
+	f.writes.copyRows(0, source: levelsOfRow(paramRow(0)), sourceRow: depth, count: 1)
 	functions.push(f)
 end 'addWriting'
 
@@ -357,8 +383,8 @@ end 'addReturning'
 // shellRow is the row that a record holds which holds the parameter 0, below a record the function made: the parameter and the
 // records it holds, and a record the function made.
 function shellRow() returns ReachRows
-	var shell = deepenedRow(ReachRows.param(0))
-	_ = shell.unionRows(0, source: ReachRows.madeHere(), sourceRow: 0, count: 1)
+	var shell = deepenedRow(paramRow(0))
+	_ = shell.unionRows(0, source: madeRow(), sourceRow: 0, count: 1)
 	return shell
 end 'shellRow'
 
@@ -390,8 +416,8 @@ function freshModules() returns ModuleEffectsList
 	names.push("deepestStep")
 	names.push("deepestStepsNest")
 	var functions = FunctionEffectsList.create(0)
-	addReturning(functions, levels: madeAbove(1, then: deepenedRow(ReachRows.param(0))))
-	addReturning(functions, levels: levelsOfRow(ReachRows.param(0)))
+	addReturning(functions, levels: madeAbove(1, then: deepenedRow(paramRow(0))))
+	addReturning(functions, levels: levelsOfRow(paramRow(0)))
 	addWriting(functions, depth: 0)
 	addWriting(functions, depth: 1)
 	addCalling(functions, first: 0, then: 2, passing: true)
@@ -401,9 +427,9 @@ function freshModules() returns ModuleEffectsList
 	addCalling(functions, first: 7, then: 3, passing: true)
 	addWriting(functions, depth: 2)
 	addCalling(functions, first: 7, then: 9, passing: true)
-	addReturning(functions, levels: levelsOfRow(ReachRows.outside()))
+	addReturning(functions, levels: levelsOfRow(outsideRow()))
 	addCalling(functions, first: 11, then: 2, passing: false)
-	addReturning(functions, levels: madeAbove(3, then: deepenedRow(ReachRows.param(0))))
+	addReturning(functions, levels: madeAbove(3, then: deepenedRow(paramRow(0))))
 	addCalling(functions, first: 13, then: 9, passing: true)
 	addWriting(functions, depth: 3)
 	addCalling(functions, first: 13, then: 15, passing: true)
@@ -485,7 +511,7 @@ test 'a write to a record two below the record a call returned stays the caller 
 end 'a write to a record two below the record a call returned stays the caller own where the callee made it, and one below it does not'
 
 test 'a write at the deepest depth a reach tells apart reaches every record below it'
-	let below = levelsOfRow(ReachRows.param(0))
+	let below = levelsOfRow(paramRow(0))
 	var held = ReachRows.of(1, paramWords: 1)
 	held.setHeld(0, source: below, sourceRow: MaxReachDepth)
 	if below.paramsAt(MaxReachDepth, depth: MaxReachDepth, word: 0) != maskBit(0) or held.paramsAt(0, depth: MaxReachDepth, word: 0) != maskBit(0) then panic("saturated: the record of a parameter far below is not at the deepest depth")
