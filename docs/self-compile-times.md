@@ -2255,6 +2255,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 23:10:30 | bd47408a | The compile that the turns test compares has two tasks open by construction | 579057 | 13594 | 11153 | 11008 | 28252928 | 2155.0 | 2272.9 | eric-pc x64-windows | busy machine | 6135 | 124118 | 6.7 | 12.6 | 0.4 | 33917 | — | 282553055849 (index 97.733124, 8331e678) |
 | 2026-12-29 23:34:03 | 44574838 | Lint refuses an append of the array that toByteArray() makes, and lint --fix writes appendString | 578752 | 9882 | 10195 | 10115 | 28260800 | 2155.2 | 2272.6 | eric-pc x64-windows | Instructions +3.60% since f885fe9b | 5444 | 124118 | 0.9 | 1.9 | 1.7 | 33036 | — | 282461725072 (index 97.583396, 8331e678) |
 | 2026-12-29 23:40:59 | 58fbc913 | One call of C and the ends that meet in it are searched on the machine model | 578752 | 10866 | 11228 | 10462 | 28260800 | 2149.9 | 2270.2 | eric-pc x64-windows | Lint +4.3%, Instructions +3.47% since f885fe9b | 5468 | 124118 | 10.7 | 1.9 | 1.1 | 34031 | — | 282132290295 (index 97.464135, 8331e678) |
+| 2026-12-29 23:55:56 | ac549696 | The macOS debugger holds the program while it writes over its code, and a DAP stop says which exception it is | 578762 | 10560 | 10986 | 10385 | 28261504 | 2153.0 | 2271.5 | eric-pc x64-windows | busy machine | 5583 | 124130 | 2.2 | 6.9 | 0.3 | 34491 | — | 282570837242 (index 97.566690, 8331e678) |
 
 ## Accepted rises
 
@@ -3676,6 +3677,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 23:10:30 | bd47408a | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 16453 | 1199.2 | 1.998 | 2.54 | 1.83 | — | 31806941 | 2.000 |
 | 2026-12-29 23:34:03 | 44574838 | eric-pc x64-windows | 6 | 51561997 | 11490.7 | 16328 | 1204.0 | 1.998 | 1.85 | 1.76 | — | 31807390 | 2.000 |
 | 2026-12-29 23:40:59 | 58fbc913 | eric-pc x64-windows | 6 | 51561997 | 11490.7 | 16343 | 1202.2 | 1.998 | 2.26 | 1.79 | — | 31807390 | 2.000 |
+| 2026-12-29 23:55:56 | ac549696 | eric-pc x64-windows | 6 | 51562007 | 11490.7 | 16640 | 1199.9 | 1.998 | 2.18 | 1.81 | — | 31807390 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
