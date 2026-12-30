@@ -366,8 +366,8 @@ function makeAndDrop(mutates p ast.Project, mutates b Fn, shape Shape, filler as
 	end 'unknown'
 end 'makeAndDrop'
 
-// rowsHeld is the most rows of objects and of cells that a run holds at once that makes and drops count values of the shape.
-function rowsHeld(shape Shape, count ir.Word) returns (Count, Count)
+// shapeRun is a run that makes and drops count values of the shape, which must be clean.
+function shapeRun(shape Shape, count ir.Word, sweeping Sweeping) returns Outcome
 	var p = ir.irProject()
 	var filler = Fn.new(p, name: "fill", convs: ir.convs0())
 	let box = areaBoxes(filler, words: 1)
@@ -377,14 +377,21 @@ function rowsHeld(shape Shape, count ir.Word) returns (Count, Count)
 	let passes = Loop.start(b, count: count)
 	makeAndDrop(p, b: b, shape: shape, filler: fillerFn.decl)
 	passes.goesOn(b)
-	let out = runAlone(p, main: b.idle(), other: fillerFn)
+	let out = runSweeping(p, main: b.idle(), others: others1(fillerFn), sweeping: sweeping)
 	expectClean("{shape.name} {count}", out: out, exit: 0)
+	return out
+end 'shapeRun'
+
+// rowsHeld is the most rows of objects and of cells that such a run holds at once.
+function rowsHeld(shape Shape, count ir.Word) returns (Count, Count)
+	let out = shapeRun(shape, count: count, sweeping: Sweeping.whenDue)
 	if out.sweeps == 0 then panic("{shape.name}: {count} values made no sweep due")
 	return (out.objectRows, out.cellRows)
 end 'rowsHeld'
 
 test 'a run that makes and drops four times as many values holds no more rows, of every kind of value'
 	for shape in Shape.allCases 'shapes'
+		_ = shapeRun(shape, count: fewObjects, sweeping: Sweeping.everyInstruction)
 		let (objects, cells) = rowsHeld(shape, count: manyObjects)
 		let (moreObjects, moreCells) = rowsHeld(shape, count: manyObjects * 4)
 		if moreObjects != objects or moreCells != cells then panic("{shape.name}: {objects} and {cells} rows grew to {moreObjects} and {moreCells}")

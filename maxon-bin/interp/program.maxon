@@ -469,33 +469,35 @@ export function targetOf(p ast.Project) returns ast.Target
 	return p.targetReadBy(unrecorded).clone()
 end 'targetOf'
 
-// Sweeping is when a run gives back what nothing names (reclaim.maxon): once a sweep is due, or, for a test, once anything
-// was made, so that what is given back is taken at once (Heap.sweepEagerly), or before every instruction, with what it gave
-// back poisoned (Heap.startPoisoning).
+// Sweeping is when a run gives back what nothing names (reclaim.maxon): as sweepVariable asks, and else once a sweep is due; or, for a
+// test of one of these, which it then is whatever the variable asks, once a sweep is due, once anything was made, so that what is given
+// back is taken at once (Heap.sweepEagerly), or before every instruction, with what it gave back poisoned (Heap.startPoisoning).
 export enum Sweeping
+	asAsked
 	whenDue
 	eagerly
 	everyInstruction
 end 'Sweeping'
 
-// sweepVariable is a testing aid (CLI_REFERENCE.md, "Environment Variables"), which runs any test or program under
-// Sweeping.everyInstruction by hand.
+// sweepVariable is a testing aid (CLI_REFERENCE.md, "Environment Variables"), which runs any program, and any test that says no Sweeping of
+// its own, under Sweeping.everyInstruction by hand.
 let sweepVariable = "MAXON_INTERP_SWEEP"
 
 let sweepEveryInstruction = "every-instruction"
 
 // sweepsEveryInstruction is whether a run asked to sweep as sweeping says does so before every instruction.
 function sweepsEveryInstruction(sweeping Sweeping) returns bool
+	if sweeping != Sweeping.asAsked then return sweeping == Sweeping.everyInstruction
 	let asked = try Process.environmentVariable(sweepVariable) otherwise ""
 	if asked != "" and asked != sweepEveryInstruction 'unknown'
 		panic("interp: {sweepVariable} is '{asked}', and its only value is '{sweepEveryInstruction}': unset it, or set it to {sweepEveryInstruction}")
 	end 'unknown'
-	return asked != "" or sweeping == Sweeping.everyInstruction
+	return asked != ""
 end 'sweepsEveryInstruction'
 
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
 // makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces.
-export function run(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
+export function run(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.asAsked, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
 	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash, sweeping: sweeping, purpose: purpose)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
@@ -523,7 +525,7 @@ end 'oracleFailuresText'
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
 // purpose is which layout of its types the program was lowered for.
 // The oracles that failed are the outcome's to judge, for a caller whose verdict depends on which failed (the fuzz lanes).
-export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
+export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.asAsked, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
 	var prog = Program.new(purpose)
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
