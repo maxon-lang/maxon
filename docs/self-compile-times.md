@@ -2282,6 +2282,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 07:02:34 | 5c1c9bb1 | Remove the unused fixpoint script and its scratch directory helper | 581405 | 10891 | 10425 | 10640 | 28395392 | 2164.1 | 2284.4 | eric-pc x64-windows | Cached +3.1%, Lint +1.7%, Instructions +3.64% since f885fe9b | 5625 | 124309 | 6.9 | 0.8 | 1.7 | 33300 | — | 284692180197 (index 97.618320, 8331e678) |
 | 2026-12-30 07:05:37 | 74e0fdab | The main fuzzer draws records that nothing drops before a panic, and ones that move out of an inner scope | 581665 | 10749 | 11172 | 10291 | 28428224 | 2167.5 | 2284.5 | eric-pc x64-windows | Cached +3.5% since 5c1c9bb1, Lint +2.0% since 5c1c9bb1, Instructions +3.65% since f885fe9b | 5647 | 124309 | 3.0 | 0.5 | 1.3 | 33420 | — | 283880755480 (index 97.631951, 8331e678) |
 | 2026-12-30 07:32:39 | b8eb34b1 | Pause main CI while a release branch exists and resume on deletion | 581665 | 10248 | 10216 | 10164 | 28428224 | 2169.6 | 2286.4 | eric-pc x64-windows | Instructions +3.59% since f885fe9b | 5609 | 124309 | 2.8 | 0.3 | 0.8 | 33037 | — | 283864533735 (index 97.574894, 8331e678) |
+| 2026-12-30 08:05:10 | 8cf7e5c0 | Hold the HTTP reader and service senders at the events the cases measure | 581665 | 10694 | 10342 | 10957 | 28428224 | 2175.1 | 2288.0 | eric-pc x64-windows | C2 +9.6%, Cached +3.8% since 5c1c9bb1, Lint +3.9%, Instructions +3.70% since f885fe9b | 5664 | 124309 | 5.7 | 0.9 | 1.4 | 34041 | — | 284055686493 (index 97.682304, 8331e678) |
 
 ## Accepted rises
 
@@ -3730,6 +3731,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 07:02:34 | 5c1c9bb1 | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 15578 | 1204.2 | 1.998 | 2.14 | 1.80 | — | 31857283 | 2.000 |
 | 2026-12-30 07:05:37 | 74e0fdab | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 15734 | 1211.8 | 1.998 | 2.20 | 1.81 | — | 31857283 | 2.000 |
 | 2026-12-30 07:32:39 | b8eb34b1 | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 15734 | 1197.0 | 1.998 | 2.22 | 1.81 | — | 31857283 | 2.000 |
+| 2026-12-30 08:05:10 | 8cf7e5c0 | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 17015 | 1204.5 | 1.998 | 1.49 | 1.69 | — | 31857283 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
