@@ -2305,6 +2305,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 12:41:58 | aa493673 | An expression proves nothing of a place that it changes after reading it | 592604 | 10595 | 10191 | 9957 | 28610496 | 2174.6 | 2293.8 | eric-pc x64-windows | Instructions +0.98% since b8fb05af | 5565 | 124930 | 2.5 | 2.5 | 0.1 | 31577 | — | 281588050420 (index 95.113343, 7525614d) |
 | 2026-12-30 12:54:09 | 626d430e | fuzz builds with debug info in the standard, proofs and ownership lanes | 592778 | 10250 | 10243 | 10126 | 28616768 | 2181.0 | 2295.9 | eric-pc x64-windows | Lint +1.6%, Instructions +1.05% since b8fb05af | 5532 | 124930 | 2.7 | 0.8 | 0.7 | 32070 | — | 281398039027 (index 95.185884, 7525614d) |
 | 2026-12-30 13:12:36 | 24aa07db | Every reader of a layout asks ast.storageLayout (#1217) | 592784 | 9915 | 9847 | 10039 | 28625024 | 2183.9 | 2301.0 | eric-pc x64-windows | Lint +1.3% since 626d430e | 5561 | 124930 | 1.6 | 1.2 | 0.3 | 31973 | — | 280248314770 (index 94.578918, 7525614d) |
+| 2026-12-30 13:16:08 | ed5c1afe | runtime, stdlib and tools return what they made through `sets` | 592784 | 10240 | 9840 | 10114 | 28633024 | 2150.1 | 2264.8 | eric-pc x64-windows | Lint +0.6% since 626d430e | 5472 | 124757 | 11.2 | 1.4 | 1.2 | 31730 | — | 280328317289 (index 94.576328, 7525614d) |
 
 ## Accepted rises
 
@@ -3778,6 +3779,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 12:41:58 | aa493673 | eric-pc x64-windows | 6 | 46680927 | 11332.9 | 15640 | 1196.5 | 1.998 | 2.18 | 1.82 | — | 27658116 | 2.000 |
 | 2026-12-30 12:54:09 | 626d430e | eric-pc x64-windows | 6 | 46680927 | 11332.9 | 15890 | 1203.1 | 1.998 | 2.37 | 1.86 | — | 27658116 | 2.000 |
 | 2026-12-30 13:12:36 | 24aa07db | eric-pc x64-windows | 6 | 46599444 | 11329.8 | 15437 | 1204.2 | 1.998 | 2.32 | 1.82 | — | 27519768 | 2.000 |
+| 2026-12-30 13:16:08 | ed5c1afe | eric-pc x64-windows | 6 | 46761885 | 11362.4 | 15515 | 1205.1 | 1.998 | 2.19 | 1.81 | — | 27519768 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
