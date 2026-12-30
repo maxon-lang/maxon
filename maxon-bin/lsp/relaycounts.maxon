@@ -112,15 +112,16 @@ type DeathCount
 	var documents as StringArray
 	var serving as Count
 	var replaying as Count
+	var uncertainRequest as bool
 	// The last edit of the project that is not settled yet.
 	var editedAt as ProjectEdit
 	var refusal as RequestRefusal
 
 	static function of(consumes work CountedWork) returns DeathCount
-		return DeathCount{work: work, documents: StringArray.create(0), serving: 0, replaying: 0, editedAt: ProjectEdit.settled, refusal: RequestRefusal.none}
+		return DeathCount{work: work, documents: StringArray.create(0), serving: 0, replaying: 0, uncertainRequest: false, editedAt: ProjectEdit.settled, refusal: RequestRefusal.none}
 	end 'of'
 
-	function addDeath(mutates self, piece DeathPiece, isBlamed bool, replays bool, mutates episode Episode) returns Count
+	function addDeath(mutates self, piece DeathPiece, cause DeathCause, alone bool, replays bool, mutates episode Episode) returns Count
 		if replays 'replayed'
 			self.replaying = table.successor(self.replaying)
 		end 'replayed' else 'served'
@@ -128,7 +129,8 @@ type DeathCount
 		end 'served'
 		self.documents = piece.begun.work.documents.clone()
 		self.editedAt = ProjectEdit.settled
-		if self.work.isRequest() then self.refuses(isBlamed)
+		if self.work.isRequest() then self.refuses(alone and cause == DeathCause.compiler)
+		self.uncertainRequest = alone and self.work.isRequest() and cause == DeathCause.uncertain
 		if let text = try self.ceasedText() 'ceased'
 			episode.ceased.push(text)
 		end 'ceased'
@@ -212,14 +214,25 @@ type DeathCounts
 		return DeathCounts{counts: DeathCountList.create(0), unnamedReplays: 0}
 	end 'create'
 
+	// A shared exit code says nothing on its own. Repeating it at the same unanswered request alone stops that request.
+	function causeOf(manner DeathManner, pieces DeathPieces) returns DeathCause
+		if manner.cause != DeathCause.uncertain or pieces.count() != 1 then return manner.cause
+		let only = pieces.get(0)
+		if self.counts.containsWhere(function(count DeathCount) gives count.uncertainRequest and count.work.isOf(only.counted)) then return DeathCause.compiler
+		return manner.cause
+	end 'causeOf'
+
 	// servingDied counts the death of a compiler that served at each of pieces, and begins the episode that follows it. The one piece it was
 	// at, where that is a request and the death is evidence, is refused at once: a replay does not ask it, so none tells whether it kills.
 	function servingDied(mutates self, death DeathNote, pieces DeathPieces, cacheless bool) returns DeathVerdict
-		var episode = Episode.begun(DeathRecord.noted(death.clone()), cacheless: cacheless, holds: 0)
-		if death.manner.isEvidence() then episode.diedAt(pieces)
+		let cause = self.causeOf(death.manner, pieces: pieces)
+		var noted = death.clone()
+		noted.manner.cause = cause
+		var episode = Episode.begun(DeathRecord.noted(noted), cacheless: cacheless, holds: 0)
+		if cause == DeathCause.compiler then episode.diedAt(pieces)
 		var held = DeathPieces.create(0)
 		for piece in pieces 'pieces'
-			let inARow = self.countDeath(piece, isBlamed: death.manner.isEvidence() and pieces.count() == 1, replays: false, episode: episode)
+			let inARow = self.countDeath(piece, cause: cause, alone: pieces.count() == 1, replays: false, episode: episode)
 			if piece.isHoldable and inARow >= DeathsToHold and not piece.counted.isRequest() 'held'
 				held.push(piece.clone())
 				episode.heldOne()
@@ -234,14 +247,15 @@ type DeathCounts
 	// evidence is only counted, and the next start is as the last one was.
 	function replayDied(mutates self, consumes episode Episode, death DeathNote, pieces DeathPieces) returns DeathVerdict
 		var next = episode
-		let isEvidence = death.manner.isEvidence()
+		let cause = self.causeOf(death.manner, pieces: pieces)
+		let isEvidence = cause == DeathCause.compiler
 		next.replayDied = true
 		if isEvidence then next.diedAt(pieces)
 		if pieces.isEmpty() then return self.unnamedDied(next, death: death)
 		var held = DeathPieces.create(0)
 		var projects = 0 as Count
 		for piece in pieces 'pieces'
-			let inARow = self.countDeath(piece, isBlamed: isEvidence and pieces.count() == 1, replays: true, episode: next)
+			let inARow = self.countDeath(piece, cause: cause, alone: pieces.count() == 1, replays: true, episode: next)
 			if piece.counted.isRequest() then continue 'pieces'
 			projects = table.successor(projects)
 			if inARow >= DeathsToHold or (isEvidence and next.triedCacheless and pieces.count() == 1) then held.push(piece.clone())
@@ -287,12 +301,12 @@ type DeathCounts
 	end 'nothingServed'
 
 	// countDeath counts one death more at the piece, and is how many in a row there are now.
-	function countDeath(mutates self, piece DeathPiece, isBlamed bool, replays bool, mutates episode Episode) returns Count
+	function countDeath(mutates self, piece DeathPiece, cause DeathCause, alone bool, replays bool, mutates episode Episode) returns Count
 		for mutates count in self.counts 'counts'
-			if count.work.isOf(piece.counted) then return count.addDeath(piece, isBlamed: isBlamed, replays: replays, episode: episode)
+			if count.work.isOf(piece.counted) then return count.addDeath(piece, cause: cause, alone: alone, replays: replays, episode: episode)
 		end 'counts'
 		var fresh = DeathCount.of(piece.counted.clone())
-		let total = fresh.addDeath(piece, isBlamed: isBlamed, replays: replays, episode: episode)
+		let total = fresh.addDeath(piece, cause: cause, alone: alone, replays: replays, episode: episode)
 		self.counts.push(fresh)
 		return total
 	end 'countDeath'
@@ -301,6 +315,7 @@ type DeathCounts
 		self.unnamedReplays = 0
 		for mutates count in self.counts 'counts'
 			count.replaying = 0
+			if count.serving == 0 then count.uncertainRequest = false
 		end 'counts'
 	end 'replaySettled'
 

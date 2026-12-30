@@ -3187,7 +3187,9 @@ with every stage, and a child given a plant and no pass dies as any compile woul
 
 A `build`, `check`, `execute` or `test`, or a language server of one question, asked to replay (a pass but none) compiles and
 does no more: its compile delivers nothing, writes no file that its command line names or implies (`Options.replays`) and
-exits where it ends, so `execute` and `test` never reach the program, and `build` places no file and runs no second stage. A
+exits where it ends, so `execute` and `test` never reach the program, and `build` places no file and runs no second stage.
+With `--emit-ir`, the replay renders the requested IR in memory. A death while printing a function names it in the
+program stage's report, with its source location where available. A
 project file's program that it runs writes its standard error onto the command's standard output, so that nothing but the
 compiler writes among the marks. The compile of a project file's program gives its
 errors back and goes on, and before it runs that program the command writes `stopped`, with the project file, and exits
@@ -4789,6 +4791,10 @@ the compiler's own; one from outside is only counted (below):
   the last one was. It is counted, and the third death in a row holds the project, refuses the request or, of replays at no work they
   named, holds everything, since the memory that the work takes may be what has the system end the compiler. A trial that ends so is made
   again, and the third such end in a row counts as a trial (`Hold.isTriedBy`).
+- On Windows a relayed compiler that exits with `0xFFFFFFFF` was ended from outside (`Stop-Process`). Exit 1 can mean either
+  `taskkill /F` or an abnormal end of the LSP session. The relay counts it without assigning a cause or changing the cache policy.
+  Two such ends at the same unanswered request alone count as evidence against that request on the second end. An end after the
+  relay closes its input or receives `exit` is part of ending the session.
 - Where several pieces were in hand, none is held or refused before its third. A replay does one at a time, so it finds the one that
   kills.
 - A change begins the judgement of the disk cache anew only where it is of a document that the episode's deaths were at, or of its
@@ -4809,8 +4815,9 @@ what a dead one registered or showed as loading is taken back.
 (`table.silentChildBound`): no message, no notice and no mark, one of which comes at every function. The bound counts for a compiler that
 wrote `asked` alone, since one that records nothing may be silent for long over a large project, and only while a stage is open
 (`OpenWork.isBound`), since a project file's program that it runs between stages, or a discovery, may be silent for as long as it likes. A
-stage that begins after such a silence begins the count anew (`Relay.silenceIsDue`). A test sets it by the file `silence`, in
-milliseconds, in the directory that `MAXON_LSP_GATES` names.
+stage that begins after such a silence begins the count anew (`Relay.silenceIsDue`). The relay, MCP replays and run workers
+read the same `silent` setting in their gate directories (`WorkGates.silentBound`). Its positive millisecond count applies
+only after a child with a stage open has reported reaching its planted hang.
 
 ## Debug info
 

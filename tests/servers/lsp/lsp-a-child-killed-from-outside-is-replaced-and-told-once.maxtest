@@ -1,7 +1,5 @@
 let KilledCaseDirName = "lsp-child-killed"
 
-let KilledGatesDirName = "lsp-child-killed-gates"
-
 let KilledFirstName = "missingName"
 
 let KilledSecondName = "otherMissingName"
@@ -26,17 +24,40 @@ end 'AcrossAKill'
 
 // Something else ends the compiler the relay started: TerminateProcess on Windows, SIGKILL elsewhere.
 test 'lsp: a compiler killed from outside is replaced and told of once, and the session is served again'
-	let root = harness.freshOutsideCheckoutDir(KilledCaseDirName)
-	var gate = WorkGate.openOnSpawnOf(harness.testedCompilerPath(), gatesDirName: KilledGatesDirName)
+	#if os(Windows)
+		let reason = "exited with 1"
+	#else
+		let reason = "ended by signal 9 (SIGKILL)"
+	#endif
+	try requireReplacement(KilledCaseDirName, endChild: killedProcess, expectedCode: reason)
+end 'lsp: a compiler killed from outside is replaced and told of once, and the session is served again'
+
+#if os(Windows)
+	test 'lsp: Stop-Process ends the compiler with minus one and the relay serves again'
+		try requireReplacement("lsp-stopped", endChild: stoppedProcess, expectedCode: "exited with -1 (0xffffffff)")
+	end 'lsp: Stop-Process ends the compiler with minus one and the relay serves again'
+
+	function stoppedProcess(pid Pid)
+		_ = harness.runSystemTool("powershell", arguments: ["-NoProfile", "-NonInteractive", "-Command", "Stop-Process -Id {pid} -Force -ErrorAction Stop"], what: "Stop-Process on the compiler")
+	end 'stoppedProcess'
+#endif
+
+typealias EndCompiler = function(Pid)
+
+function requireReplacement(name String, endChild EndCompiler, expectedCode String) throws TestFailure
+	let root = harness.freshOutsideCheckoutDir(name)
+	var gate = WorkGate.openOnSpawnOf(harness.testedCompilerPath(), gatesDirName: "{name}-gates")
 	var starts = gate.listenedToSpawns()
 	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
-	if let seen = try servedAcrossAKill(client, root: root, starts: starts) 'seen'
+	if let seen = try servedAcrossAKill(client, root: root, starts: starts, endChild: endChild) 'seen'
 		client.release()
 		starts.close()
 		gate.discard()
 		harness.discardStagedDir(root)
 		try Expect.contains(seen.before, needle: KilledFirstName, message: "the compiler the relay started did not check the document.")
 		try Expect.contains(seen.warning, needle: KilledToldOnceNeedle, message: "the user was not told that the compiler ended and was replaced.")
+		try Expect.contains(seen.warning, needle: expectedCode, message: "the user was told an incorrect exit status.")
+		try Expect.isFalse(seen.warning.contains(RelayDefectSentence), message: "an outside kill was blamed on the compiler: {seen.warning}")
 		try Expect.contains(seen.after, needle: KilledSecondName, message: "a change after the kill was not checked.")
 		try Expect.equal(seen.laterWarnings, expected: 0, message: "one death was told of more than once.")
 		try Expect.notEqual(seen.firstPid, expected: seen.secondPid, message: "the compiler that replaced the killed one was not another process.")
@@ -44,16 +65,16 @@ test 'lsp: a compiler killed from outside is replaced and told of once, and the 
 		starts.close()
 		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-end 'lsp: a compiler killed from outside is replaced and told of once, and the session is served again'
+end 'requireReplacement'
 
-function servedAcrossAKill(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous) returns AcrossAKill throws LspClientError
+function servedAcrossAKill(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous, endChild EndCompiler) returns AcrossAKill throws LspClientError
 	let uri = fileUriOf(root.join(harness.OneFileName))
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
 	try client.openDocument(uri, content: missingNameProgram(KilledFirstName))
 	let before = firstMessageOf(try client.awaitPublishedDiagnostics(uri))
 	let firstPid = try startedPid(starts, boundMs: KilledStartBoundMs)
-	killedProcess(firstPid)
+	endChild(firstPid)
 	let warning = try client.awaitWarning()
 	let secondPid = try startedPid(starts, boundMs: KilledStartBoundMs)
 	try client.changeDocument(uri, content: missingNameProgram(KilledSecondName), version: 2)

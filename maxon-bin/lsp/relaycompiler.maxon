@@ -330,11 +330,6 @@ type RelayCompiler
 		return self.brokenBy.holds(table.silentWords())
 	end 'wasSilent'
 
-	// isSilentFor is whether its silence is counted (OpenWork.isBound) and it has written nothing for boundMs.
-	function isSilentFor(boundMs DurationMs) returns bool
-		return self.child.marks.isBound() and Clock.elapsedMs(self.child.saidAt) >= boundMs
-	end 'isSilentFor'
-
 	// mannerOf is how the compiler ended, and what it was at.
 	function mannerOf(ending toolchild.ChildEnd) returns DeathManner
 		var manner = self.endedAs(ending)
@@ -345,22 +340,46 @@ type RelayCompiler
 	// endedAs is how the compiler ended. One that the relay killed, as it did not read, was ended by no other.
 	function endedAs(ending toolchild.ChildEnd) returns DeathManner
 		match self.brokenBy 'broken'
-			broken(detail) then return DeathManner.of(detail.clone(), isFromOutside: false)
+			broken(detail) then return DeathManner.of(detail.clone(), cause: DeathCause.compiler)
 			intact then break
 		end 'broken'
 		return match ending 'ending'
-			ended(status) gives DeathManner.of(target.endWords(status), isFromOutside: not self.child.isKilled and target.endedBy(status) == target.EndedBy.outside)
-			notEnded(reason) gives DeathManner.of(reason.clone(), isFromOutside: false)
-			lost gives DeathManner.of(ChildOutputClosedReason, isFromOutside: false)
+			ended(status) gives DeathManner.of(target.endWords(status), cause: self.causeOf(status))
+			notEnded(reason) gives DeathManner.of(reason.clone(), cause: DeathCause.compiler)
+			lost gives DeathManner.of(ChildOutputClosedReason, cause: DeathCause.compiler)
 		end 'ending'
 	end 'endedAs'
+
+	function causeOf(status TerminationStatus) returns DeathCause
+		if self.child.isKilled then return DeathCause.compiler
+		if target.endedBy(status) == target.EndedBy.outside then return DeathCause.outside
+		#if os(windows)
+			return match status 'status'
+				exited(code) gives windowsRelayCause(code as Count)
+				signalled gives DeathCause.compiler
+			end 'status'
+		#else
+			return DeathCause.compiler
+		#endif
+	end 'causeOf'
 end 'RelayCompiler'
+
+#if os(windows)
+	let StopProcessExit = 0xFFFFFFFF as Count
+
+	// Stop-Process uses -1. taskkill uses the same code as a server that loses its input before shutdown.
+	function windowsRelayCause(code Count) returns DeathCause
+		if code == StopProcessExit then return DeathCause.outside
+		if code == (AbnormalExitCode as Count) then return DeathCause.uncertain
+		return DeathCause.compiler
+	end 'windowsRelayCause'
+#endif
 
 // A process ended from outside before it could speak counts as a refused start.
 function isStartRefused(compiler RelayCompiler, ending toolchild.ChildEnd) returns bool
 	if compiler.heardAt.isSet() or compiler.brokenBy.isBroken() then return false
 	return match ending 'ending'
-		ended(status) gives target.endedBy(status) == target.EndedBy.outside
+		ended(status) gives compiler.causeOf(status) == DeathCause.outside
 		lost or
 		notEnded gives false
 	end 'ending'
@@ -738,8 +757,9 @@ extension Relay
 		let at = try self.compilerAt(generation) otherwise return
 		if at >= self.compilers.count() then panic("Relay.silenceIsDue: the compiler was just found")
 		if self.compilers.get(at).stage == CompilerStage.settled or self.compilers.get(at).child.ends() then return
-		if not self.compilers.get(at).isSilentFor(self.silenceMs) 'heard'
-			self.watchSilence(generation, since: self.compilers.get(at).child.saidAt)
+		let since = self.compilers.get(at).child.saidAt
+		if not self.compilers.get(at).child.marks.isSilentSince(since, boundMs: self.silenceMs) 'heard'
+			self.watchSilence(generation, since: since)
 			return
 		end 'heard'
 		self.compilers.get(at).brokenBy = BrokenOutput.broken(table.silentWords())
@@ -748,8 +768,9 @@ extension Relay
 
 	// watchSilence looks at the compiler of generation once it could have been silent since for the bound.
 	function watchSilence(mutates self, generation Generation, since InstantMs)
-		let left = Clock.remainingMs(since, deadlineMs: self.silenceMs)
-		self.arrivals.push(async arrivalAfter(left if left > 0 else self.silenceMs, arrival: RelayArrival.silenceDue(generation)))
+		let interval = table.silenceCheckMs(self.silenceMs) as DurationMs
+		let left = Clock.remainingMs(since, deadlineMs: interval)
+		self.arrivals.push(async arrivalAfter(left if left > 0 else interval, arrival: RelayArrival.silenceDue(generation)))
 	end 'watchSilence'
 
 	function endAt(mutates self, at ElementIndex)

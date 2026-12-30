@@ -29,10 +29,12 @@ type CountedSession
 
 	function take(mutates self, what String, of String)
 		if what == "dies" 'died'
-			self.dies(of, manner: DeathManner.of("exited with 101", isFromOutside: false))
+			self.dies(of, manner: DeathManner.of("exited with 101", cause: DeathCause.compiler))
 		end 'died' else if what == "killed" 'killed'
-			self.dies(of, manner: DeathManner.of("was killed", isFromOutside: true))
-		end 'killed' else if what == "diesTogether" 'together'
+			self.dies(of, manner: DeathManner.of("was killed", cause: DeathCause.outside))
+		end 'killed' else if what == "uncertain" 'uncertain'
+			self.dies(of, manner: DeathManner.of("exited with 1", cause: DeathCause.uncertain))
+		end 'uncertain' else if what == "diesTogether" 'together'
 			self.episode = self.counts.togetherDied(try self.episode.clone().take() otherwise panic("a replay runs together outside an episode")).episode.clone()
 			self.start()
 		end 'together' else if what == "settles" 'settled'
@@ -205,6 +207,16 @@ test 'a request that kills is refused until a change, and at the third in a row 
 	expectCounts("dies:hover@a settles edits:a answers:a dies:hover@a settles edits:a dies:hover@a", expected: "ccc /  / a:untilAChange")
 	expectCounts("dies:hover@a settles edits:a dies:hover@b settles edits:b dies:hover@a", expected: "ccc /  / a:untilAChange b:none")
 end 'a request that kills is refused until a change, and at the third in a row until its document is opened again'
+
+test 'an uncertain end refuses only a repeated unanswered request and keeps the disk cache'
+	expectCounts("uncertain:hover@a settles", expected: "c /  / a:none")
+	expectCounts("uncertain:hover@a settles uncertain:hover@a settles", expected: "cc /  / a:untilAChange")
+	expectCounts("uncertain:hover@a settles uncertain:hover@a settles edits:a uncertain:hover@a", expected: "ccc /  / a:untilOpenedAgain")
+	expectCounts("uncertain:hover@a settles answers:a uncertain:hover@a", expected: "cc /  / a:none")
+	expectCounts("uncertain:hover@a settles uncertain:hover@b", expected: "cc /  / a:none b:none")
+	expectCounts("killed:hover@a settles uncertain:hover@a", expected: "cc /  / a:none")
+	expectCounts("uncertain:a uncertain:a uncertain:a", expected: "ccc / a / ")
+end 'an uncertain end refuses only a repeated unanswered request and keeps the disk cache'
 
 test 'of several pieces of work in hand none is held or refused but at the third in a row'
 	expectCounts("dies:hover@a+b settles", expected: "c /  / a:none")

@@ -1904,12 +1904,19 @@ function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns 
 	end 'fault'
 end 'verifyFunctionsIn'
 
+function irDoor(options Options) returns ast.ProjectDoor
+	let work = try stageWork(options, stage: Stage.program) otherwise compileWork(options)
+	if not work.isOn then return ast.ProjectDoor.off
+	return ast.ProjectDoor.visiting(work, ms: ast.ModuleState.ofProject())
+end 'irDoor'
+
 // programIrText is the text of the IR of the functions of each of modules, in their order, as --emit-ir writes it.
 function programIrText(c Compile, p ast.Project, known Known, modules ast.ModuleIndexes) returns String
 	let unowned = ast.TypeSlot.none()
+	let door = irDoor(c.options)
 	var text = ByteArray.create(0)
 	for m in modules 'modules'
-		text.appendString(ir.moduleIrText(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: codeOfProduct(productOf(c, known: known, m: m))))
+		text.appendString(ir.moduleIrText(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: codeOfProduct(productOf(c, known: known, m: m)), door: door))
 	end 'modules'
 	return String.from(text)
 end 'programIrText'
@@ -1931,7 +1938,7 @@ end 'namesNoIrFunction'
 function writeIr(c Compile, p ast.Project, known Known, reached ReachedModules, path String, names ast.StringList, mutates errs diag.ErrorList)
 	let modules = reportedModules(c, p: p, reached: reached, ofRuntime: true)
 	if names.isEmpty() 'every'
-		writeCompileOutput(path, content: programIrText(c, p: p, known: known, modules: modules), errs: errs)
+		writeCompileOutput(c.options, path: path, content: programIrText(c, p: p, known: known, modules: modules), errs: errs)
 		return
 	end 'every'
 	var found = Array.create(names.count()) as Array with bool
@@ -1939,23 +1946,24 @@ function writeIr(c Compile, p ast.Project, known Known, reached ReachedModules, 
 		found.push(false)
 	end 'unfound'
 	let unowned = ast.TypeSlot.none()
+	let door = irDoor(c.options)
 	var text = ByteArray.create(0)
 	for m in modules 'modules'
 		let functions = codeOfProduct(productOf(c, known: known, m: m))
 		for i in 0 upto functions.count() 'functions'
-			namedIr(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), f: functions.get(i), printed: false, names: names, found: found, out: text)
+			namedIr(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), f: functions.get(i), printed: false, names: names, found: found, out: text, door: door)
 		end 'functions'
 	end 'modules'
 	let mark = errs.count()
 	for i in 0 upto names.count() 'names'
 		if not (try found.get(i) otherwise panic("driver: a name past the names")) then diag.pushFlagRefusal(errs, message: namesNoIrFunction(names.get(i)))
 	end 'names'
-	if errs.count() == mark then writeCompileOutput(path, content: String.from(text), errs: errs)
+	if errs.count() == mark then writeCompileOutput(c.options, path: path, content: String.from(text), errs: errs)
 end 'writeIr'
 
-// writeCompileOutput writes content to the output at path that a compile makes beside its program, whose refusal is an error of
-// errs.
-function writeCompileOutput(path String, content String, mutates errs diag.ErrorList)
+// A replay must finish rendering to reproduce a printer failure, but must leave the file alone.
+function writeCompileOutput(options Options, path String, content String, mutates errs diag.ErrorList)
+	if not options.writesFiles() then return
 	try ast.writeOutputText(path, content: content) otherwise (refusal) 'refused'
 		errs.push(refusal.diagnostic())
 	end 'refused'
@@ -1964,7 +1972,7 @@ end 'writeCompileOutput'
 // namedIr adds the text of f to out where the symbol of its IR header is one of names, and marks the names it finds in found, by
 // their place. A function inside f, a behaviour's or a closure's body, is named on its own too; it is printed with f where f is
 // printed (printed), and by itself otherwise.
-function namedIr(p ast.Project, tt ast.TypeSlot, f ir.IrFunction, printed bool, names ast.StringList, mutates found Array with bool, mutates out ByteArray)
+function namedIr(p ast.Project, tt ast.TypeSlot, f ir.IrFunction, printed bool, names ast.StringList, mutates found Array with bool, mutates out ByteArray, door ast.ProjectDoor)
 	let symbol = ir.irSymbol(p, tt: tt, reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
 	var named = false
 	for i in 0 upto names.count() 'names'
@@ -1972,9 +1980,9 @@ function namedIr(p ast.Project, tt ast.TypeSlot, f ir.IrFunction, printed bool, 
 		named = true
 		try found.set(i, value: true) otherwise panic("driver: a name past the names")
 	end 'names'
-	if named and not printed then out.appendString(ir.irText(p, tt: tt, reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f))
+	if named and not printed then out.appendString(ir.irText(p, tt: tt, reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, door: door))
 	for b in 0 upto f.bodies.count() 'bodies'
-		namedIr(p, tt: tt, f: f.bodies.get(b), printed: printed or named, names: names, found: found, out: out)
+		namedIr(p, tt: tt, f: f.bodies.get(b), printed: printed or named, names: names, found: found, out: out, door: door)
 	end 'bodies'
 end 'namedIr'
 

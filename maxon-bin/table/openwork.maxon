@@ -14,6 +14,11 @@ export let workerFieldSeparator = "\t"
 // from the child's `asked`, since a compiler that writes no marks may be silent that long over one large project.
 export let silentChildBound = 120000 as WaitDeadlineMs
 
+// A look can already be waiting when the child reaches its planted hang.
+export function silenceCheckMs(gate WaitDeadlineMs) returns WaitDeadlineMs
+	return gate if gate < silentChildBound else silentChildBound
+end 'silenceCheckMs'
+
 let msPerSecond = 1000 as WaitDeadlineMs
 
 let stageWord = "stage"
@@ -301,7 +306,7 @@ type OpenTask
 				unparsed gives "{self.doing()} {spot.file}:{spot.line}{", {forModule}" if inner.elsewhere else ""}"
 			end 'named'
 			unplaced gives match inner.name 'unplaced'
-				named(name) gives "{self.doing()} `{name}` {forModule}"
+				named(name) gives "{self.doing()} `{name}`{"" if module.isEmpty() else " {forModule}"}"
 				unparsed gives self.stagePhrase()
 			end 'unplaced'
 		end 'place'
@@ -319,7 +324,7 @@ end 'ReplayStop'
 // OpenWork is what a child that records what it is at has open, as the lines of its standard error say.
 export type OpenWork
 	var tasks as OpenTasks
-	export var hanging as bool
+	var hanging as bool
 	var sawAsked as bool
 	var sawPass as bool
 	var stoppedAt as ReplayStop
@@ -406,6 +411,11 @@ export type OpenWork
 	export function isBound() returns bool
 		return self.asked() and self.hasOpen()
 	end 'isBound'
+
+	export function isSilentSince(since InstantMs, boundMs WaitDeadlineMs, gated bool = true) returns bool
+		let bound = silentChildBound if gated and not hanging else boundMs
+		return self.isBound() and Clock.elapsedMs(since) >= bound as DurationMs
+	end 'isSilentSince'
 
 	// sentence is what the child was at.
 	export function sentence() returns String

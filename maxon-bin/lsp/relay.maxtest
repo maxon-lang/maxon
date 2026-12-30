@@ -324,16 +324,29 @@ end 'findings under another spelling of a uri take the place of those under the 
 
 test 'the end of a compiler from outside is told apart where the system tells it'
 	let compiler = compilerOf(1, stage: ChildEnding.none)
-	expectTrue(compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).isFromOutside, what: "a kill")
-	expectTrue(not compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(11))).isFromOutside, what: "a fault")
+	expectTrue(compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).cause == DeathCause.outside, what: "a kill")
+	expectTrue(compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(11))).cause == DeathCause.compiler, what: "a fault")
 	var killed = compilerOf(1, stage: ChildEnding.none)
 	killed.child.isKilled = true
-	expectTrue(not killed.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).isFromOutside, what: "a kill of the relay's own")
+	expectTrue(killed.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).cause == DeathCause.compiler, what: "a kill of the relay's own")
 end 'the end of a compiler from outside is told apart where the system tells it'
+
+#if os(windows)
+	test 'a compiler ended by Stop-Process is external and a taskkill status is inconclusive'
+		let compiler = compilerOf(1, stage: ChildEnding.none)
+		let uncertain = toolchild.ChildEnd.ended(TerminationStatus.exited(1))
+		let stopped = toolchild.ChildEnd.ended(TerminationStatus.exited(0xFFFFFFFF))
+		expectTrue(not compiler.mannerOf(uncertain).isEvidence(), what: "no blame for a code shared with taskkill")
+		expectTrue(not isStartRefused(compiler, ending: uncertain), what: "no claim of an outside kill on a shared status")
+		expectTrue(isStartRefused(compiler, ending: stopped), what: "Stop-Process before any word")
+		expectTrue(not compiler.mannerOf(stopped).isEvidence(), what: "no blame for Stop-Process")
+		expectTrue(compiler.mannerOf(toolchild.ChildEnd.ended(TerminationStatus.exited(2))).isEvidence(), what: "a panic")
+	end 'a compiler ended by Stop-Process is external and a taskkill status is inconclusive'
+#endif
 
 // spentEpisode has made each start it has: its own and the one beside it, and holds nothing.
 function spentEpisode() returns Episode
-	var episode = Episode.begun(DeathRecord.noted(DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: NamedWork.unknown)), cacheless: false, holds: 0)
+	var episode = Episode.begun(DeathRecord.noted(DeathNote.of(DeathManner.of("exited with 101", cause: DeathCause.compiler), work: NamedWork.unknown)), cacheless: false, holds: 0)
 	episode.started()
 	episode.started()
 	return episode
@@ -432,7 +445,7 @@ end 'a line of a panic that a mark cuts is kept whole, and the last one of the o
 function lookedAt(consumes compiler RelayCompiler) returns String
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	var relay = relayAt(input.handle, slot: scratchRoot("relay-silence"))
-	expectTrue(relay.silenceMs == table.silentChildBound as DurationMs, what: "that the bound is the one of every child that records")
+	expectTrue(relay.silenceMs == table.silentChildBound, what: "that the bound is the one of every child that records")
 	relay.compilers.push(compiler)
 	relay.silenceIsDue(1)
 	// One that is gone is no more looked at.
@@ -478,7 +491,7 @@ test 'a compiler is asked to record after a death alone, and for one task at a t
 	expectNoRecording(relay, isNew: false, what: "that a start which no death brought is asked nothing")
 	relay.episode = HeldEpisode.ongoing(spentEpisode())
 	expectTrue(try (relay.marksAsked(false) == RelayMarks.both) otherwise false, what: "that a replay is asked for both passes")
-	let outside = DeathNote.of(DeathManner.of("was killed", isFromOutside: true), work: NamedWork.unknown)
+	let outside = DeathNote.of(DeathManner.of("was killed", cause: DeathCause.outside), work: NamedWork.unknown)
 	var ended = Episode.begun(DeathRecord.noted(outside), cacheless: false, holds: 0)
 	relay.episode = HeldEpisode.ongoing(ended.clone())
 	expectNoRecording(relay, isNew: false, what: "that the first replay after an end from outside is asked nothing")

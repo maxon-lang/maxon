@@ -156,16 +156,28 @@ test 'what a project file\'s program writes on standard error is no part of a re
 	try expectDiedInTheTarget(stagedProjectOf("mcp-runs-forging-file", statements: forging))
 end 'what a project file\'s program writes on standard error is no part of a replay\'s record'
 
-// The death is one that the replay one task at a time lives past, so that replay comes to the end of its build.
-test 'a replay of a build that emits its IR leaves the IR file as it was'
-	let staged = stagedReplayProgram("mcp-runs-ir")
+function replayWithIr(staged harness.CommandCase, plant String) returns JsonDoc throws TestFailure
 	let output = staged.root.join("kept-output")
 	let arguments = argumentsOf([pathMember(staged.tree), textMember(ReplayTargetArgumentName, value: CachedReplayTarget), outputMember(output), "\"emitIr\":true"])
 	let irFile = staged.root.join("kept-output.ir")
 	harness.writeStagedFile(irFile, content: OldContent)
-	let answer = plantedCall(staged, plant: "@lower:plantedTarget=panic+together", tool: BuildTool, argumentsJson: arguments)
+	let answer = plantedCall(staged, plant: plant, tool: BuildTool, argumentsJson: arguments)
 	let ir = harness.fileText(irFile)
 	staged.discard()
-	try Expect.startsWith(errorOf(answer), needle: deathAndWords(TogetherLead), message: toolCallText(answer))
+	try Expect.isTrue(toolCallIsError(answer), message: "the compiler never reached the planted death")
 	try Expect.equal(ir, expected: OldContent, message: "the replay wrote the IR of its build")
+	return answer
+end 'replayWithIr'
+
+// The death is one that the replay one task at a time lives past, so that replay comes to the end of its build.
+test 'a replay of a build that emits its IR leaves the IR file as it was'
+	let answer = try replayWithIr(stagedReplayProgram("mcp-runs-ir"), plant: "@lower:plantedTarget=panic+together")
+	try Expect.startsWith(errorOf(answer), needle: deathAndWords(TogetherLead), message: toolCallText(answer))
 end 'a replay of a build that emits its IR leaves the IR file as it was'
+
+test 'a replay that dies printing the IR names the function without writing the file'
+	let staged = stagedReplayProgram("mcp-runs-ir-printer")
+	let file = staged.tree.join(harness.StagedProgramFileName).path.clone()
+	let answer = try replayWithIr(staged, plant: "@program:main=panic")
+	try expectDiedWhile(answer, at: "preparing the code of `main`, {file}:1")
+end 'a replay that dies printing the IR names the function without writing the file'

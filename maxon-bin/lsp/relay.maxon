@@ -50,9 +50,6 @@ let TextIdLead = "s"
 
 let ReapDeadlineMs = 3000 as DurationMs
 
-// SilenceSettingName names the file of a test's gates that holds how long a compiler which replays may be silent, in milliseconds.
-let SilenceSettingName = "silence"
-
 let SpawnHeldReason = "its spawn gate holds it"
 
 typealias InFlightRequests = Array with InFlightRequest
@@ -337,7 +334,7 @@ type Relay
 	var oneTaskUntold as Warning
 	// Where a test has each compiler die (toolchild.WorkPlant), as an entry writes it.
 	var plant as RelayPlant
-	let silenceMs as DurationMs
+	let silenceMs as WaitDeadlineMs
 	var heldAll as HeldService
 	// How many of the last episodes in a row a file alone began, where everything is held.
 	var fileStarts as Count
@@ -351,7 +348,7 @@ type Relay
 	var triedLast as RelayTime
 
 	static function make(input jsonrpc.ClientInput.handle, source ChildSource, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
-		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: InitializeKey.unasked, nextAsk: 0, initializedBody: InitializedBody.waiting, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: HeldGeneration.detached, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: ReadReport.clear, slotWrite: WriteWait.ready, retry: RetryWait.fresh, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: HeldEpisode.settled, cacheless: false, oneTaskAtATime: false, oneTaskUntold: Warning.silent, plant: RelayPlant.unplanted, silenceMs: silenceOf(gates), heldAll: HeldService.serving, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: HeldGeneration.detached, trialPause: RetryWait.fresh, trialArmed: false, triedLast: RelayTime.unset}
+		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: InitializeKey.unasked, nextAsk: 0, initializedBody: InitializedBody.waiting, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: HeldGeneration.detached, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: ReadReport.clear, slotWrite: WriteWait.ready, retry: RetryWait.fresh, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: HeldEpisode.settled, cacheless: false, oneTaskAtATime: false, oneTaskUntold: Warning.silent, plant: RelayPlant.unplanted, silenceMs: gates.silentBound(), heldAll: HeldService.serving, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: HeldGeneration.detached, trialPause: RetryWait.fresh, trialArmed: false, triedLast: RelayTime.unset}
 	end 'make'
 
 	function report(reason String)
@@ -860,7 +857,7 @@ type Relay
 		try requireStartWithin(self.compilers.count(), ending: self.endingCompilers(), episode: counting) otherwise (failure) 'bound'
 			let bound = failure.message()
 			self.report("no further compiler is started, as {bound}; nothing is checked until a file changes. {DefectText}")
-			let manner = deathMannerOf(counting, otherwise: DeathManner.of(bound, isFromOutside: false))
+			let manner = deathMannerOf(counting, otherwise: DeathManner.of(bound, cause: DeathCause.compiler))
 			self.retireServing()
 			self.episode = HeldEpisode.settled
 			self.restartDue = false
@@ -1105,12 +1102,6 @@ type Relay
 		end 'releasing'
 	end 'releaseCompilers'
 end 'Relay'
-
-// silenceOf is how long a compiler that replays and records what it is at may be silent before it is taken for hung.
-function silenceOf(gates project.WorkGates) returns DurationMs
-	let written = try gates.settingNamed(SilenceSettingName) otherwise return table.silentChildBound as DurationMs
-	return try (try int.fromString(written.trim()) otherwise panic("relay: the gates' silence is '{written}'")) as DurationMs otherwise panic("relay: the gates' silence is '{written}'")
-end 'silenceOf'
 
 // reapBoundMs is what the end of every compiler takes at most: that of a write it does not read, its own, and the last that it wrote.
 function reapBoundMs() returns DurationMs

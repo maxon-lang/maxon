@@ -13,7 +13,7 @@ test 'relay: a compiler ended from outside while it serves is replayed, and told
 		harness.discardStagedDir(caseDir)
 		try Expect.equal(observed.0, expected: "{ContentModifiedCode}", message: "a hover whose compiler was ended was not refused with the LSP ContentModified code.")
 		try Expect.contains(observed.1, needle: EndedServingToldNeedle, message: "the user was not told of the first end from outside.")
-		try Expect.equal(observed.1.contains(RelayDefectSentence), expected: relayKillLooksLikeAnExit(), message: "the user was told of a defect of the compiler where the system says that something else ended it, or was not told where it does not.")
+		try Expect.isFalse(observed.1.contains(RelayDefectSentence), message: "an outside kill was blamed on the compiler: {observed.1}")
 		try Expect.equal(observed.2, expected: "generation 2 saw: again", message: "the compiler ended while it served was not started again, with its file unchanged and no notification of it.")
 		try Expect.contains(observed.3, needle: EndedServingToldNeedle, message: "the user was not told of the second end from outside.")
 		try Expect.equal(observed.4, expected: 3, message: "two ends from outside did not start two compilers beside the first.")
@@ -35,28 +35,44 @@ function startedAgainAfterEachKill(mutates client LspClient, caseDir FilePath) r
 	return (refusal, first, published, try client.awaitWarning(), relayStarts(caseDir).count())
 end 'startedAgainAfterEachKill'
 
-// Where a system tells the parent of a kill no more than an exit code, a kill is a death of the compiler's own.
 test 'relay: a request that an end from outside cut off is asked again, with nothing changed'
-	let caseDir = stagedRelayCase("relay-ended-at-a-hover")
+	try expectHoverAfterKills("relay-ended-at-a-hover", kills: 1, expected: AnsweredText)
+end 'relay: a request that an end from outside cut off is asked again, with nothing changed'
+
+#if os(Windows)
+	test 'relay: two Windows exits with code one on the same request hold it until an edit'
+		try expectHoverAfterKills("relay-ended-twice-at-a-hover", kills: 2, expected: relayHeldRequestText("textDocument/hover"))
+	end 'relay: two Windows exits with code one on the same request hold it until an edit'
+#endif
+
+function expectHoverAfterKills(name String, kills Count, expected String) throws TestFailure
+	let caseDir = stagedRelayCase(name)
 	installRelaySlot(caseDir, generation: 1)
 	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let answer = try hoveredAgainAfterAKill(client, caseDir: caseDir) 'observed'
+	if let observed = try hoveredAgainAfterKills(client, caseDir: caseDir, kills: kills) 'observed'
 		client.release()
 		harness.discardStagedDir(caseDir)
-		let expected = relayHeldRequestText("textDocument/hover") if relayKillLooksLikeAnExit() else AnsweredText
-		try Expect.equal(answer, expected: expected, message: "the hover was not asked again after an end from outside, or was after one that looks like the compiler's own.")
+		try Expect.equal(observed.0, expected: expected, message: "the request was held at the wrong number of exits")
+		try Expect.equal(observed.1, expected: AnsweredText, message: "the request was held past the edit")
+		try Expect.equal(observed.2.contains(RelayDefectSentence), expected: kills > 1, message: observed.2)
 	end 'observed' else (e) 'failed'
 		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-end 'relay: a request that an end from outside cut off is asked again, with nothing changed'
+end 'expectHoverAfterKills'
 
-function hoveredAgainAfterAKill(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+function hoveredAgainAfterKills(mutates client LspClient, caseDir FilePath, kills Count) returns (String, String, String) throws LspClientError
 	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "served")
-	armRelayKillOnHover(caseDir)
-	_ = try relayHoverRefusal(client, uri: uri)
-	_ = try client.awaitWarning()
-	return try relayHoverText(client, uri: uri)
-end 'hoveredAgainAfterAKill'
+	var warning = ""
+	for _ in 0 upto kills 'kills'
+		armRelayKillOnHover(caseDir)
+		let response = try relayHoverText(client, uri: uri)
+		if response != RelayEndedRefusal then throw LspClientError.transportFailed("the hover was not interrupted: {response}")
+		warning = try client.awaitWarning()
+	end 'kills'
+	let next = try relayHoverText(client, uri: uri)
+	try client.changeDocument(uri, content: "edited", version: 2)
+	return (next, try relayHoverText(client, uri: uri), warning)
+end 'hoveredAgainAfterKills'
 
 test 'relay: a trial that something else ends is made again, and the edit that it tried is served'
 	let caseDir = stagedRelayCase("relay-ended-trial")
@@ -71,8 +87,6 @@ test 'relay: a trial that something else ends is made again, and the edit that i
 	end 'failed'
 end 'relay: a trial that something else ends is made again, and the edit that it tried is served'
 
-// triedAgainAfterAKill edits the document once more where a kill looks like the compiler's own exit, after which a trial waits for a
-// change.
 function triedAgainAfterAKill(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
 	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
 	let uri = relayUri(caseDir, document: EndedTrialDocument)
@@ -83,6 +97,5 @@ function triedAgainAfterAKill(mutates client LspClient, caseDir FilePath) return
 	armRelayKillAfterAnswer(caseDir, killed: 1)
 	try client.changeDocument(uri, content: "fixed", version: 2)
 	_ = try client.awaitLogMessage(RelayDeathNeedle)
-	if relayKillLooksLikeAnExit() then try client.changeDocument(uri, content: "fixed", version: 3)
 	return [relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed")), "{relayStarts(caseDir).count()}"]
 end 'triedAgainAfterAKill'

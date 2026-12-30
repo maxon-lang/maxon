@@ -31,6 +31,7 @@ function requireNoChildAfter(ending ClientEnd, name String, expected ProcessExit
 		harness.discardStagedDir(root)
 		try Expect.equal(seen.0, expected: expected, message: "the session did not end with the exit code of the protocol.")
 		try Expect.isTrue(seen.1, message: "the compiler the relay started was still running once the relay had exited.")
+		try Expect.equal(seen.2, expected: 0, message: "the end of a session was reported as the compiler's death.")
 	end 'seen' else (e) 'failed'
 		starts.close()
 		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
@@ -38,7 +39,7 @@ function requireNoChildAfter(ending ClientEnd, name String, expected ProcessExit
 end 'requireNoChildAfter'
 
 // endedSessionOf is the exit code of a session ended as ending says, and whether its compiler had ended when the relay had.
-function endedSessionOf(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous, ending ClientEnd) returns (ProcessExitCode, bool) throws LspClientError
+function endedSessionOf(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous, ending ClientEnd) returns (ProcessExitCode, bool, ElementIndex) throws LspClientError
 	let uri = fileUriOf(root.join(harness.OneFileName))
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
@@ -52,7 +53,9 @@ function endedSessionOf(mutates client LspClient, root FilePath, mutates starts 
 	end 'unended'
 	let ended = try child.hasEnded() otherwise false
 	child.close()
-	return (code, ended)
+	try client.collectFinalMessages()
+	let deaths = try client.takeLogMessages(RelayDeathNeedle)
+	return (code, ended, deaths.count())
 end 'endedSessionOf'
 
 function endedAs(mutates client LspClient, ending ClientEnd) returns ProcessExitCode throws LspClientError

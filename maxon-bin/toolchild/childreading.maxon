@@ -32,13 +32,12 @@ export union SilenceBound
 	within(ms WaitDeadlineMs)
 	gated(ms WaitDeadlineMs)
 
-	// A look may already be waiting when the child reaches the gate.
 	function watch(mutates arrivals ChildArrivals)
 		var interval as WaitDeadlineMs
 		match self 'bound'
 			unwatched then return
 			within(ms) then interval = ms
-			gated(ms) then interval = ms if ms < table.silentChildBound else table.silentChildBound
+			gated(ms) then interval = table.silenceCheckMs(ms)
 		end 'bound'
 		arrivals.push(async lookedAtAfter(lookMs(interval)))
 	end 'watch'
@@ -111,27 +110,18 @@ export type ChildReading
 	end 'tookLeftOver'
 
 	function tookLook(mutates self) returns ChildSaid throws Miss
-		var bound as WaitDeadlineMs
-		match boundMs 'watched'
-			within(ms) then bound = ms
-			gated(ms) then bound = ms if marks.hanging else table.silentChildBound
-			unwatched then throw Miss.notFound
+		let silent = match boundMs 'watched'
+			within(ms) gives marks.isSilentSince(heardAt, boundMs: ms, gated: false)
+			gated(ms) gives marks.isSilentSince(heardAt, boundMs: ms)
+			unwatched throws Miss.notFound
 		end 'watched'
-		if not self.isSilentPast(bound) 'heard'
+		if not silent 'heard'
 			boundMs.watch(arrivals)
 			throw Miss.notFound
 		end 'heard'
 		boundMs = SilenceBound.unwatched
 		return ChildSaid.silent
 	end 'tookLook'
-
-	// isSilentPast is whether a child whose silence is counted (table.OpenWork.isBound) has written nothing for bound. A child
-	// that said nothing of a record may be a compiler that writes no mark, which one large project keeps silent as long.
-	function isSilentPast(bound WaitDeadlineMs) returns bool
-		if not marks.isBound() then return false
-		let silentMs = try Clock.nowMs() - heardAt otherwise panic("toolchild: the clock went backwards")
-		return silentMs >= bound as InstantMs
-	end 'isSilentPast'
 end 'ChildReading'
 
 function lookMs(bound WaitDeadlineMs) returns Count
