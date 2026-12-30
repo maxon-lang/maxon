@@ -317,8 +317,9 @@
 
 	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun), and returns at once in a
 	// process started as no reaper: it checks the two fds it was given, names itself, becomes the subreaper of what it starts, takes
-	// the fds of the child's streams, starts the child, leaves the program's job (jobLeft), relays START, gives up every fd it inherited
-	// from the program but its three, and serves the run (reaperLoop).
+	// the fds of the child's streams, makes the signalfd of SIGCHLD, starts the child, leaves the program's job (jobLeft), gives up every fd
+	// it inherited from the program but its three, relays START, and serves the run (reaperLoop). What the system may refuse it comes before the
+	// child, or before START at the latest: a reaper that ended after START would take the child's status with it.
 	function serveRun()
 		if not isMarker(startWord(1 + startMarkerIndex), name: reaperName) then return
 		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
@@ -336,6 +337,8 @@
 		_ = closeOnExec(program)
 		let untaken = takeStreams(run, given: reaperStreamsIndex)
 		if untaken != 0 then relayStartAndExit(run, relay: relay, pid: 0, errno: untaken)
+		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
+		if failed(signals) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(signals))
 		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, given: mask or not standardSignals)
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
 		jobLeft()
@@ -345,11 +348,9 @@
 		// ends before its Start returns: a reaper that still held one would keep a reader on an input the child closed, or a writer
 		// on an output past the child's end. So are the fds of the run's list (keepInChild), which came here open on exec and went on
 		// to the child: one held here would hide the child's close of it from its peer.
-		quietOwnFds(run, relay: relay, program: program)
+		quietOwnFds(relay, second: program, third: signals)
 		relayStart(run, relay: relay, pid: child, errno: 0)
 		if environmentIsSet(reaperHoldVariable) then holdUntilEnded(child)
-		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
-		if failed(signals) then exitProcess(startRefusedExitCode)
 		reaperLoop(run, child: child, serverWatch: watch, relay: relay, program: program, signals: signals)
 	end 'serveRun'
 
@@ -491,20 +492,40 @@
 	end 'keptAbove'
 
 	// quietOwnFds gives up every fd the process holds of the program's but its standard streams, which takeStreams made the null
-	// device, and two of its own, relay and program, either noFd: every other is closed, so that the reaper holds no other run's pipe
+	// device, and those of its own that it keeps, any of them noFd: every other is closed, so that the reaper holds no other run's pipe
 	// and no file a run of it would find busy. An fd that stayed open here would hide the end of the child from whoever reads the
 	// other end, so a refusal of one way goes on to the next: close_range, which is Linux 5.9's where the floor is 5.3, the listing of
 	// the fds, which a full table of files or a /proc that is not there refuses, and each number below the limit. Go has no
 	// counterpart: no process of its own lies between a program and its child.
-	function quietOwnFds(run Count, relay Count, program Count)
-		let first = relay if relay < program else program
-		let second = program if relay < program else relay
-		var closed = fdsClosed(standardStreams, until: first)
-		if first != noFd then closed = closed and fdsClosed(__Raw.wrappingAdd(first, right: 1), until: second)
-		if second != noFd then closed = closed and fdsClosed(__Raw.wrappingAdd(second, right: 1), until: noFd)
+	function quietOwnFds(first Count, second Count, third Count = noFd)
+		let count = keptFdsMost
+		let kept = __Raw.frameBuffer(keptFdsMost * wordBytes)
+		__Raw.storeWord(kept, offset: 0, value: first)
+		__Raw.storeWord(kept, offset: wordBytes, value: second)
+		__Raw.storeWord(kept, offset: 2 * wordBytes, value: third)
+		var from = standardStreams
+		var closed = true
+		while closed and from != noFd 'ranges'
+			let next = nextKept(kept, count: count, from: from)
+			closed = fdsClosed(from, until: next)
+			from = noFd if next == noFd else __Raw.wrappingAdd(next, right: 1)
+		end 'ranges'
 		if closed then return
-		if not listedFdsClosed(relay, program: program) then numberedFdsClosed(relay, program: program)
+		if not listedFdsClosed(kept, count: count) then numberedFdsClosed(kept, count: count)
 	end 'quietOwnFds'
+
+	// How many fds of its own quietOwnFds keeps at most.
+	let keptFdsMost = 3 as Count
+
+	// nextKept is the lowest of the kept fds from one on, or noFd, which is above every fd.
+	function nextKept(kept Count, count Count, from Count) returns Count
+		var next = noFd
+		for i in 0 upto count 'fds'
+			let fd = __Raw.loadWord(kept, offset: entriesBytes(i, each: wordBytes))
+			if fd >= from and fd < next then next = fd
+		end 'fds'
+		return next
+	end 'nextKept'
 
 	// The last number that close_range takes for an fd, past every one that a process may have.
 	let lastFd = 0xFFFFFFFF as Count
@@ -517,7 +538,7 @@
 	end 'fdsClosed'
 
 	// listedFdsClosed is quietOwnFds by the listing of the process's fds, and says whether the system gave the whole of it.
-	function listedFdsClosed(relay Count, program Count) returns bool
+	function listedFdsClosed(kept Count, count Count) returns bool
 		let directory = openPath(ownFdsPath, flags: linuxOpenDirectory, mode: 0)
 		if failed(directory) then return false
 		let buffer = allocUncounted(directoryBufferBytes)
@@ -533,7 +554,7 @@
 				while at < filled 'records'
 					let record = __Raw.wrappingAdd(buffer, right: at)
 					let fd = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
-					if fd != noFd and fd >= standardStreams and fd != relay and fd != program and fd != directory then closeFd(fd)
+					if fd != noFd and fd >= standardStreams and fd != directory and nextKept(kept, count: count, from: fd) != fd then closeFd(fd)
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batch'
@@ -545,11 +566,11 @@
 
 	// numberedFdsClosed is quietOwnFds by every number below the hard limit of the process's fds, past which only a fd that was opened
 	// before a privileged process lowered that limit can be.
-	function numberedFdsClosed(relay Count, program Count)
+	function numberedFdsClosed(kept Count, count Count)
 		let limit = __Raw.frameBuffer(fileLimitBytes)
 		if failed(readFileLimit(limit)) then panic("maxon-reaper: the system does not say how many descriptors the process may have")
 		for fd in standardStreams upto __Raw.loadWord(limit, offset: fileLimitHardOffset) 'numbers'
-			if fd != relay and fd != program then closeFd(fd)
+			if nextKept(kept, count: count, from: fd) != fd then closeFd(fd)
 		end 'numbers'
 	end 'numberedFdsClosed'
 
@@ -572,7 +593,8 @@
 	// then; a child that a tracer holds is watched for a slice alone, since its pidfd may tell of no end of it, and where no pidfd can
 	// be had, or a listing could not say, it lists again after a short while. A listing that reaped and left no child that runs is made
 	// again at once, after a look at what else has come, so that children that go on ending and starting never keep the loop from the
-	// program's end or the relay.
+	// program's end or the relay. One that the system refused is made again after a pause that grows, whatever is asked for: the signal of a
+	// child that it missed is taken, and no other may come.
 	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
@@ -593,7 +615,9 @@
 		// The wait status of a foreign library's worker that the reaper ended because the thread that serves had ended, by that thread's end.
 		var serverStatus = noServerStatus
 		// How long until the thread that serves is looked at again without a signal (foreignServerLooked).
-		var serverPause = noServerPause
+		var serverPause = noPause
+		// How long until the children are listed again without a signal, after a listing that the system refused for now.
+		var listingPause = noPause
 		// What the child ended with, as its reap reads it.
 		var reapedStatus = 0 as Count
 		let atOnce = allocUncounted(linuxTimespecBytes)
@@ -619,7 +643,9 @@
 			var taken = 0 as Count
 			__Raw.storeWord(unreaped, offset: unreapedEndedOffset, value: 0)
 			__Raw.storeWord(unreaped, offset: unreapedRunningOffset, value: 0)
-			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken), unreapedAddress: unreaped if childlessAsked else 0)
+			var refused = unset
+			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken), unreapedAddress: unreaped if childlessAsked else 0, refusedAddress: __Raw.addressOf(refused))
+			listingPause = noPause if refused == unset else pauseAfter(listingPause)
 			let ended = __Raw.loadWord(unreaped, offset: unreapedEndedOffset)
 			let newlyEnded = ended != endedBefore
 			endedBefore = ended
@@ -662,22 +688,23 @@
 					timeout = shortly
 				end 'unsaid'
 			end 'awaited'
-			if timeout == noTimeout and serverPause != noServerPause 'serverUnsettled'
-				__Raw.storeWord(sliced, offset: wordBytes, value: serverPause)
+			let pause = serverPause if listingPause == noPause or (serverPause != noPause and serverPause < listingPause) else listingPause
+			if timeout == noTimeout and pause != noPause 'unsettled'
+				__Raw.storeWord(sliced, offset: wordBytes, value: pause)
 				timeout = sliced
-			end 'serverUnsettled'
+			end 'unsettled'
 			pollSet(polls, index: reaperPollChild, fd: watch)
 			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if watch != unpolledFd then closeFd(watch)
 			if not failed(ready) 'woken'
 				if pollAnswered(polls, index: reaperPollProgram) 'programEnded'
-					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
+					treeEndedForGood()
 					exitProcess(0)
 				end 'programEnded'
 				let signalled = pollAnswered(polls, index: reaperPollSignals)
 				if signalled then drainSignals(signals, buffer: scratch)
-				if relayed then serverPause = noServerPause
-				if not relayed and (signalled or serverPause != noServerPause) then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus), pauseAddress: __Raw.addressOf(serverPause))
+				if relayed then serverPause = noPause
+				if not relayed and (signalled or serverPause != noPause) then foreignServerLooked(serverWatch, child: child, statusAddress: __Raw.addressOf(serverStatus), pauseAddress: __Raw.addressOf(serverPause))
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
@@ -691,9 +718,23 @@
 						pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
 					end 'released'
 				end 'asked'
-			end 'woken'
+			end 'woken' else if not interrupted(ready) 'unpolled'
+				sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+			end 'unpolled'
 		end 'serve'
 	end 'reaperLoop'
+
+	// treeEndedForGood ends every process below the reaper of a program that has ended. No one is left to ask for another end, so one that did not reach
+	// the whole tree by a refusal that may pass (refusedForNow) is made again until a tree's bound has passed.
+	function treeEndedForGood()
+		let deadline = treeEndDeadline()
+		while true 'ends'
+			var forNow = unset
+			_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false, forNowAddress: __Raw.addressOf(forNow))
+			if forNow == unset or deadlinePassed(deadline, now: monotonicNanos()) then return
+			sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+		end 'ends'
+	end 'treeEndedForGood'
 
 	function pollSet(polls Count, index Count, fd Count)
 		let poll = pollAt(polls, index: index)
@@ -808,7 +849,7 @@
 	end 'serveLaunch'
 
 	// serveLaunchProgram is the launcher's life, in its ending form or not: it names itself, becomes the subreaper of what
-	// it starts, makes the signalfd of every signal, takes its own streams for the program's, starts the program with every signal
+	// it starts, takes its own streams for the program's, makes the signalfd of every signal, starts the program with every signal
 	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
 	// ending form keeps it, and serves the program (launchLoop), until the deadline that the deadline form was given, counted from the
 	// program's start. A program that did not execute ends it as a shell's exec does, with the path named on the error stream it was
@@ -825,16 +866,17 @@
 		let path = startWord(1 + programIndex)
 		let token = startWord(1 + launchTokenIndex)
 		let run = startedRecord(launcherName)
-		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
-		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd, token: token)
 		let untaken = takeStreams(run, given: ownStreams)
 		if untaken != 0 then launchFailed(cStringOf(nullDeviceName) if (untaken and nullDeviceMark) != 0 else path, errno: untaken and failureCodeMask, errors: stderrFd, token: token)
+		// Past the streams, so that it takes the place of none that was closed.
+		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
+		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: childStream(run, stream: stderrFd), token: token)
 		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsGroup)
 		let program = startReaped(run, path: path, at: programIndex, given: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd), token: token)
 		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else eventNoDeadline
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
-		quietOwnFds(run, relay: signals, program: errors)
+		quietOwnFds(signals, second: errors)
 		launchLoop(run, program: program, signals: signals, errors: errors, token: token if ending else noToken, deadline: deadline, graceMs: graceMs)
 	end 'serveLaunchProgram'
 
@@ -1033,7 +1075,8 @@
 				endAsProgram(run, status: status)
 			end 'ended'
 			var taken = 0 as Count
-			_ = reapOthers(program, takenAddress: __Raw.addressOf(taken), unreapedAddress: 0)
+			var refused = unset
+			_ = reapOthers(program, takenAddress: __Raw.addressOf(taken), unreapedAddress: 0, refusedAddress: __Raw.addressOf(refused))
 			if look == WaitLook.spent 'due'
 				if not dumpAsked and graceMs != noDumpGrace and not failed(signalProcess(program, signal: dumpSignal)) 'dump'
 					dumpAsked = true
@@ -1106,18 +1149,19 @@
 	// launcher has no scheduler). Given a token it writes a line to the error stream of errors where the end was not complete, and where
 	// eachFramed, a frame of each process it ended first (writeFramedLines). It gives belowEndedWhole, belowRefused where a process that
 	// still ran had a signal refused, and else belowIncomplete: a process that could not be opened, or that still ran after the end's
-	// bound.
-	function belowEnded(pid Count, errors Count, token Count, eachFramed bool) returns Count
+	// bound. Where a refusal that may pass (refusedForNow) kept it from the whole tree it says so at forNowAddress, unless that is 0.
+	function belowEnded(pid Count, errors Count, token Count, eachFramed bool, forNowAddress Count = 0) returns Count
 		var opened = 0 as Count
 		let own = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if own == noMember 'unopened'
+			if forNowAddress != 0 and opened == memberOpenRefusedForNow then __Raw.storeWord(forNowAddress, offset: 0, value: set)
 			if token != noToken then launchEndIncomplete(errors, verdict: leftUnlisted, unended: 0, refused: 0)
 			return belowIncomplete
 		end 'unopened'
 		var verdict = leftEnded
 		var unended = 0 as Count
 		var refused = 0 as Count
-		let found = endBelow(own, kept: noneKept, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused))
+		let found = endBelow(own, kept: noneKept, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused), forNowAddress: forNowAddress)
 		if token != noToken and eachFramed 'framed'
 			let length = foundReport(found, report: 0, capacity: 0)
 			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
@@ -1193,11 +1237,14 @@
 
 	// reapOthers lists the reaper's children once, reaps each that has ended but the pinned one, by its id (P_PID, never P_ALL, which
 	// would answer the pinned zombie for ever), adding it to the word at takenAddress, and gives how many are left, the pinned one
-	// included. A listing that could not be read has one more child than the reaper keeps. What it leaves but the pinned one is noted
-	// at unreapedAddress, unless that is 0 (noteUnreaped).
-	function reapOthers(pinned Count, takenAddress Count, unreapedAddress Count) returns Count
+	// included. A listing that could not be read has one more child than the reaper keeps, and where the system refused it for now
+	// (refusedForNow), that is said at refusedAddress. What it leaves but the pinned one is noted at unreapedAddress, unless that is 0 (noteUnreaped).
+	function reapOthers(pinned Count, takenAddress Count, unreapedAddress Count, refusedAddress Count) returns Count
 		let fd = openPath(childrenPath, flags: linuxOpenReadOnly, mode: 0)
-		if failed(fd) then return __Raw.wrappingAdd(childrenHeld(pinned), right: 1)
+		if failed(fd) 'unopened'
+			if refusedForNow(errnoOf(fd)) then __Raw.storeWord(refusedAddress, offset: 0, value: set)
+			return __Raw.wrappingAdd(childrenHeld(pinned), right: 1)
+		end 'unopened'
 		let text = allocUncounted(childrenFileBytes)
 		var left = 0 as Count
 		var child = 0 as Count
@@ -1205,6 +1252,7 @@
 		while reading 'reads'
 			let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: text, arg3: childrenFileBytes)
 			if failed(length) 'unread'
+				if refusedForNow(errnoOf(length)) then __Raw.storeWord(refusedAddress, offset: 0, value: set)
 				left = __Raw.wrappingAdd(left, right: 1)
 				reading = false
 			end 'unread' else if length == 0 'done'

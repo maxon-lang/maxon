@@ -5,12 +5,16 @@
 // The seed draws how the thread ends: by the bare system call, by pthread_exit, or by pthread_exit in a callback. The first two are the watch's to tell of,
 // each with the thread's own code. In a callback C's unwinder leaves the frame of the entry before the thread ends, and that breaks the protocol: the
 // worker says so itself, and the watch has nothing to tell.
+//
+// Of every other seed the system refuses the reaper a descriptor and a poll from the open's return on, for longer than the thread takes to end: a
+// reaper that then ends, or that does not look again, leaves the program asleep.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-// model-harness: processors 1 2 3, steps 391805, share 4
+// model-harness: processors 1 2 3, steps 513967, share 4
 //> the end of the thread that serves is told of
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
+// with: runtime/denials
 
 let functionIndex = 0 as Count
 
@@ -27,10 +31,22 @@ let inACallback = 1 as Count
 
 let ways = 4 as Count
 
+// How long the reaper is refused what it opens, by the model's clock.
+let refusedNanos = 200 * nanosPerMilli
+
+// What the green thread that gives the reaper its descriptors back shares with main: the reaper, and the limit that it had.
+let refusedReaper = 0 as Count
+
+let refusedBefore = 8 as Count
+
+let refusedBytes = 16 as Count
+
 function main() returns ExitCode
 	let worker = foreignOpen()
+	let drawn = drawnNumber()
+	let giver = reaperRefused(worker) if (drawn / ways) mod 2 == 1 else noGreen
 	done(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load")
-	let way = drawnWay()
+	let way = drawn mod ways
 	if way == byItself 'exits'
 		handKnown(worker, index: exitsIndex, code: __Raw.codeAddress("exitsBesideAThread"))
 		requireEnd(worker, status: callOfWords(worker, index: exitsIndex, words: 1), wanted: "exited 0", way: "by pthread_exit")
@@ -39,16 +55,33 @@ function main() returns ExitCode
 	end 'inside' else 'bare'
 		endsBarely(worker)
 	end 'bare'
+	if giver != noGreen then _ = greenAwait(giver)
 	foreignClose(worker)
 	print("the end of the thread that serves is told of\n")
 	return 0
 end 'main'
 
-function drawnWay() returns Count
+function drawnNumber() returns Count
 	let room = __Raw.frameBuffer(wordBytes)
 	if failed(__Raw.syscall3(linuxSysGetrandom, arg1: room, arg2: wordBytes, arg3: 0)) then panic("no random bytes")
-	return wordAt(room, offset: 0) mod ways
-end 'drawnWay'
+	return wordAt(room, offset: 0)
+end 'drawnNumber'
+
+// reaperRefused has the worker's reaper get no descriptor for a while, and gives the green thread that gives them back.
+function reaperRefused(worker Count) returns Count
+	let refused = keep(refusedBytes)
+	let reaper = wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitReaperOffset)
+	__Raw.storeWord(refused, offset: refusedReaper, value: reaper)
+	__Raw.storeWord(refused, offset: refusedBefore, value: descriptorsRefused(reaper))
+	return startHelper(__Raw.codeAddress("givesBack"), argument: refused)
+end 'reaperRefused'
+
+function givesBack(g Count) returns Count
+	let refused = greenArgument(g, index: 0)
+	greenSleep(refusedNanos)
+	descriptorsGiven(wordAt(refused, offset: refusedBefore), process: wordAt(refused, offset: refusedReaper))
+	return 0
+end 'givesBack'
 
 function requireEnd(worker Count, status Count, wanted String, way String)
 	let told = outcomeName(worker, status: status)

@@ -14,10 +14,13 @@
 //> waitid: two peeks agree on the leader's or the group's exit: true
 //> pidfd_open: the descriptor closes on exec and is quiet while the child lives: true
 //> kill and waitid: the child exists and has no report yet: true
+//> prlimit64: the limit of another process is set, is read there and is no limit of the caller: true
 //> pidfd_send_signal: the descriptor wakes for the killed child: true
+//> prlimit64: a process that has ended has its limits until it is waited for: true
 //> wait4: the signal is the one waitid reported: true
 //> wait4: peak memory agrees with the waitid snapshot: true
 //> pidfd_send_signal: after the reap: ESRCH
+//> prlimit64: after the reap: ESRCH
 
 let childArgument = "group"
 
@@ -26,6 +29,8 @@ let groupCode = 7 as Count
 let leaderCode = 0 as Count
 
 let childKilled = 2 as Count
+
+let childOpenFiles = 5 as Count
 
 let unwrittenPeak = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -87,6 +92,13 @@ function peekChild(kind Count, id Count, child Count, code Count, usage Count = 
 	return __Raw.loadWord32(info, offset: linuxSiginfoStatusOffset)
 end 'peekChild'
 
+// openFiles is the soft limit of open files of a process, 0 for this one.
+function openFiles(process Count) returns Count
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: process, arg2: linuxRlimitNofile, arg3: 0, arg4: limit)) then panic("the limit of the process {process} was not told")
+	return wordAt(limit, offset: 0)
+end 'openFiles'
+
 function killedChild()
 	let pipe = __Raw.frameBuffer(pairBytes)
 	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pipe, arg2: 0)) then panic("no pipe to hold the child")
@@ -108,6 +120,13 @@ function killedChild()
 	let exists = __Raw.syscall2(linuxSysKill, arg1: child, arg2: 0) == 0
 	let asked = syscallRetrying(linuxSysWaitid, arg1: linuxIdPidfd, arg2: fd, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang)
 	print("kill and waitid: the child exists and has no report yet: {exists and asked == 0 and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == 0}\n")
+	let own = openFiles(0)
+	let asInherited = openFiles(child) == own
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	if failed(readFileLimit(limit)) then panic("the limit of descriptors was not told")
+	__Raw.storeWord(limit, offset: 0, value: childOpenFiles)
+	let set = __Raw.syscall4(linuxSysPrlimit64, arg1: child, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)
+	print("prlimit64: the limit of another process is set, is read there and is no limit of the caller: {asInherited and set == 0 and openFiles(child) == childOpenFiles and openFiles(0) == own}\n")
 	let sent = __Raw.syscall4(linuxSysPidfdSendSignal, arg1: fd, arg2: linuxSigkill, arg3: 0, arg4: 0)
 	if failed(sent) then panic("pidfd_send_signal failed: {errnoOf(sent)}")
 	let event = __Raw.frameBuffer(linuxEpollEventBytes)
@@ -119,6 +138,7 @@ function killedChild()
 	let usage = __Raw.frameBuffer(linuxRusageBytes)
 	__Raw.storeWord(usage, offset: linuxRusageMaxRssOffset, value: unwrittenPeak)
 	let signal = peekChild(linuxIdPidfd, id: fd, child: child, code: childKilled, usage: usage)
+	print("prlimit64: a process that has ended has its limits until it is waited for: {openFiles(child) == childOpenFiles}\n")
 	let peak = wordAt(usage, offset: linuxRusageMaxRssOffset)
 	__Raw.storeWord(usage, offset: linuxRusageMaxRssOffset, value: unwrittenPeak)
 	let status = __Raw.frameBuffer(wordBytes)
@@ -127,6 +147,7 @@ function killedChild()
 	print("wait4: peak memory agrees with the waitid snapshot: {peak != unwrittenPeak and peak == wordAt(usage, offset: linuxRusageMaxRssOffset)}\n")
 	let gone = __Raw.syscall4(linuxSysPidfdSendSignal, arg1: fd, arg2: 0, arg3: 0, arg4: 0)
 	print("pidfd_send_signal: after the reap: {answerName(gone)}\n")
+	print("prlimit64: after the reap: {answerName(__Raw.syscall4(linuxSysPrlimit64, arg1: child, arg2: linuxRlimitNofile, arg3: 0, arg4: limit))}\n")
 	closeIt(queue)
 	closeIt(fd)
 	closeIt(writerOf(pipe))

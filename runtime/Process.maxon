@@ -1112,6 +1112,9 @@ end 'endHold'
 
 	let processOpenFailed = 0xFFFFFFFFFFFFFFFD as Count
 
+	// What a member's open answers besides (memberOpen), where the system refuses it for now (refusedForNow).
+	let memberOpenRefusedForNow = 0xFFFFFFFFFFFFFFFC as Count
+
 	let processDetailsNoProcess = 0xFFFFFFFFFFFFFFFF as Count
 
 	// wordPadded is a number of bytes rounded up to a whole number of words.
@@ -1132,7 +1135,7 @@ end 'endHold'
 		let failure = hostOpen(record, start: start, check: check != 0)
 		if failure != 0 'refused'
 			freeUncounted(record)
-			return failure
+			return processOpenFailed if failure == memberOpenRefusedForNow else failure
 		end 'refused'
 		// A process that another open record of it was told has ended is ended for this record too, whatever the system still shows of
 		// it: asked once the record is in the table, so that a mark that is made meanwhile either finds it there or is seen here.
@@ -2576,7 +2579,7 @@ end 'endHold'
 		// times count, how long its confirmations of stops may still look (stopConfirmShare), the session of the root of a tree that leaves
 		// other sessions (endRooted), whether a start on its way has outlasted the end's bound once (endWalked, undecidedSettled), the numbers of the last start of a
 		// worker as the end began and as its round had listed (startsListed), how many had left the tracking's lists before that listing
-		// (leftNoted), and the account (accountBytes).
+		// (leftNoted), whether a listing was incomplete by a refusal that may pass (listingRefusedForNow), and the account (accountBytes).
 		let walkBeganOffset = 80 as Count
 
 		let walkConfirmLeftOffset = 88 as Count
@@ -2591,7 +2594,9 @@ end 'endHold'
 
 		let walkLeftOffset = 128 as Count
 
-		let walkAccountOffset = 136 as Count
+		let walkRefusedForNowOffset = 136 as Count
+
+		let walkAccountOffset = 144 as Count
 
 		let walkBytes = (walkAccountOffset + accountBytes) as Count
 
@@ -2744,6 +2749,14 @@ end 'endHold'
 			#endif
 		end 'endRound'
 
+		// What the word of a listing that is incomplete says, beside set: that a refusal which may pass made it so (refusedForNow).
+		let listingRefusedForNow = 2 as Count
+
+		// listingLost says at an address that a listing is incomplete. A refusal that may pass is said over any other: a later listing gives more.
+		function listingLost(unlistedAddress Count, forNow bool)
+			if forNow or __Raw.loadWord(unlistedAddress, offset: 0) != listingRefusedForNow then __Raw.storeWord(unlistedAddress, offset: 0, value: listingRefusedForNow if forNow else set)
+		end 'listingLost'
+
 		// endWalked ends the tree that a list holds the root of: round after round it stops every process it finds, until a round finds no
 		// new one and no listed child had moved, then kills them newest first and waits for them, and looks again, until a look finds none.
 		// A listing the host could not give and a process that outlives the deadline fail the end. The deadline bounds the waits, and never
@@ -2798,6 +2811,7 @@ end 'endHold'
 					list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
 					endHold(greenThread, hold: testHoldEndRound)
 					if unlisted != 0 then cause = causeKept(cause, next: leftUnlisted)
+					if unlisted == listingRefusedForNow then __Raw.storeWord(walk, offset: walkRefusedForNowOffset, value: set)
 					startsLeft = not undecidedSettled(tracking, walk: walk, deadline: startsDeadline(deadline), greenThread: greenThread, movedAddress: __Raw.addressOf(moved)) or not started
 					// A start that is late makes no further round by itself: it may never be over.
 					let grew = foundCount(list) != before or (not startsLeft and not startsQuiet(tracking, begun: begun))
@@ -3374,7 +3388,7 @@ end 'endHold'
 				if opened == processOpenNotFound 'gone'
 					hostMoved(tracking, walk: walk, pid: pid, parent: parent, movedAddress: movedAddress)
 				end 'gone' else 'refused'
-					__Raw.storeWord(unlistedAddress, offset: 0, value: set)
+					listingLost(unlistedAddress, forNow: opened == memberOpenRefusedForNow)
 				end 'refused'
 				return list
 			end 'unopened'
@@ -3465,14 +3479,16 @@ end 'endHold'
 		// the end's verdict (endVerdict), the id of the first process that ran on and why the system refused a signal of a process that
 		// the end leaves running (endRefusal), and gives the list of what it found, which the caller releases (foundRelease). What an
 		// earlier end of the tree kept is of the tree too (foundResumed). A root that its caller stopped (endStop) has its stop confirmed
-		// first, as each member's is, so that a fork it was making is done before the first round.
-		function endBelow(record Count, kept Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count, refusedAddress Count) returns Count
+		// first, as each member's is, so that a fork it was making is done before the first round. Where a listing was incomplete by a refusal that
+		// may pass, it stores that at forNowAddress, unless that is 0.
+		function endBelow(record Count, kept Count, leavers bool, killRoot bool, leads bool, greenThread bool, deadline Count, verdictAddress Count, unendedAddress Count, refusedAddress Count, forNowAddress Count = 0) returns Count
 			let pid = wordAt(record, offset: openPidOffset)
 			let walk = endWalk(pid, deadline: deadline)
 			if __Raw.loadAcquire(record, offset: openStoppedOffset) != unset then _ = confirmStopped(record, walk: walk, greenThread: greenThread)
 			let root = record if killRoot else noMember
 			let rooted = foundResumed(endRooted(record, walk: walk, leavers: leavers), kept: kept, walk: walk, greenThread: greenThread)
 			let found = endWalked(0, walk: walk, found: rooted, leavers: leavers, greenThread: greenThread, deadline: deadline, root: root, leads: leads, verdictAddress: verdictAddress, unendedAddress: unendedAddress, refusedAddress: refusedAddress)
+			if forNowAddress != 0 then __Raw.storeWord(forNowAddress, offset: 0, value: __Raw.loadWord(walk, offset: walkRefusedForNowOffset))
 			walkRecord(walk)
 			walkRelease(walk)
 			return found
@@ -3516,11 +3532,11 @@ end 'endHold'
 
 	#if os(Linux)
 		// walkRoundBegin readies a round of a walk: a walk by the listing lists every process and indexes them by parent. It says whether the
-		// host could list them.
-		function walkRoundBegin(walk Count) returns bool
+		// host could list them, and at the address why not (listingLost).
+		function walkRoundBegin(walk Count, unlistedAddress Count) returns bool
 			if __Raw.loadWord(walk, offset: walkListsOffset) == 0 then return true
 			var count = 0 as Count
-			let table = hostListProcesses(__Raw.addressOf(count))
+			let table = hostListProcesses(__Raw.addressOf(count), unlistedAddress: unlistedAddress)
 			if table == 0 then return false
 			var capacity = indexSlotFirstCapacity
 			while capacity / 2 < count 'grow'
@@ -3592,10 +3608,7 @@ end 'endHold'
 		function walkRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 			// Before the listing: a process that leaves the tracking's lists from here on may be on it.
 			leftListed(tracking, walk: walk)
-			if not walkRoundBegin(walk) 'unlisted'
-				__Raw.storeWord(unlistedAddress, offset: 0, value: set)
-				return found
-			end 'unlisted'
+			if not walkRoundBegin(walk, unlistedAddress: unlistedAddress) then return found
 			let own = osProcessId()
 			var skipped = 0 as Count
 			let refusals = __Raw.addressOf(skipped) if leavers else unlistedAddress
@@ -3789,6 +3802,15 @@ end 'endHold'
 		function namesNoProcess(errno Count) returns bool
 			return errno == linuxEnoent or errno == linuxEsrch
 		end 'namesNoProcess'
+
+		// refusedForNow is whether an errno of an open, or of a read below /proc, says that the system refuses it now and may not later: the process
+		// has no descriptor left (EMFILE, alloc_fd of fs/file.c), the system no file (ENFILE, alloc_empty_file of fs/file_table.c) or the kernel no
+		// memory (ENOMEM, there and in get_mm_cmdline of fs/proc/base.c). Any other stands: a system with no /proc, or with none of a
+		// file of it, answers ENOENT to each open. The kernel answers that too where it has no memory for the entry of a process that is there
+		// (proc_pid_instantiate of fs/proc/base.c), which nothing tells from the others.
+		function refusedForNow(errno Count) returns bool
+			return errno == errnoTooManyFiles or errno == errnoFileTableOverflow or errno == errnoNoMemory
+		end 'refusedForNow'
 
 		// hostMachineCpu reads the processors' times since the machine started from the first line of /proc/stat: the idle time is
 		// its idle and iowait, and the busy time the rest of its first eight fields.
@@ -4150,8 +4172,8 @@ end 'endHold'
 			if tracking == trackOff or not endedChildWaits() then return
 			let own = osProcessId()
 			let walk = walkNew(own)
-			if walkRoundBegin(walk) 'listed'
-				var unlisted = 0 as Count
+			var unlisted = 0 as Count
+			if walkRoundBegin(walk, unlistedAddress: __Raw.addressOf(unlisted)) 'listed'
 				let children = walkChildren(walk, pid: own, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted))
 				tracedLeft(children)
 				if tryLock(tracking, offset: trackHostLockOffset) 'held'
@@ -4259,7 +4281,7 @@ end 'endHold'
 		// errno says that the process or the thread the file is of has ended and been waited for.
 		function unlistedUnlessGone(result Count, unlistedAddress Count)
 			let error = errnoOf(result)
-			if not namesNoProcess(error) then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
+			if not namesNoProcess(error) then listingLost(unlistedAddress, forNow: refusedForNow(error))
 		end 'unlistedUnlessGone'
 
 		// procOpen opens the zero-terminated path of a directory or a file of /proc with flags, close on exec, and gives its fd or the failed result, which
@@ -4345,7 +4367,7 @@ end 'endHold'
 			var reads = 1 as Count
 			while not whole 'reads'
 				if reads == childrenReadsMost 'torn'
-					__Raw.storeWord(unlistedAddress, offset: 0, value: set)
+					listingLost(unlistedAddress, forNow: false)
 					break 'reads'
 				end 'torn'
 				let again = childrenNamed(pid, tid: tid, text: text, unlistedAddress: unlistedAddress)
@@ -4359,7 +4381,7 @@ end 'endHold'
 			end 'reads'
 			var list = candidates
 			for i in 0 upto idsCount(children) 'children'
-				list = candidateOfStat(list, pid: __Raw.loadWord(idsAt(children, index: i, each: wordBytes), offset: 0), parent: pid, stat: stat, greenThread: greenThread)
+				list = candidateOfStat(list, pid: __Raw.loadWord(idsAt(children, index: i, each: wordBytes), offset: 0), parent: pid, stat: stat, greenThread: greenThread, unlistedAddress: unlistedAddress)
 			end 'children'
 			freeUncounted(children)
 			return list
@@ -4409,12 +4431,13 @@ end 'endHold'
 		// candidateOfStat adds a child of a parent to a list of candidates as its stat says it is, its group, whether it has ended or leads a
 		// session, and its name, and gives the list. A child whose stat is gone has been waited for since the parent's children file named
 		// it, and is added ended, with no name, as one that a stat finds ended: it gave what it started to a subreaper after that read
-		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it. One
-		// that only its tracer has yet to collect is ended too (processShowsEnded): taken for one that runs, it is opened, found over and
+		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it;
+		// one whose stat it refuses for now is said at the address. One that only its tracer has yet to collect is ended too (processShowsEnded): taken for one that runs, it is opened, found over and
 		// given back by every round until the end's bound has passed. A test holds the read of the stat (testHoldChildListed).
-		function candidateOfStat(candidates Count, pid Count, parent Count, stat Count, greenThread bool) returns Count
+		function candidateOfStat(candidates Count, pid Count, parent Count, stat Count, greenThread bool, unlistedAddress Count) returns Count
 			endHold(greenThread, hold: testHoldChildListed)
 			let read = statRead(pid, scratch: stat)
+			if failed(read) and refusedForNow(errnoOf(read)) then listingLost(unlistedAddress, forNow: true)
 			let numbers = fieldAt(stat, offset: detailsStatBytes)
 			if failed(read) and namesNoProcess(errnoOf(read)) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, session: 0, name: stat, nameLength: 0)
 			if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
@@ -4434,12 +4457,16 @@ end 'endHold'
 
 		let listedFirstCapacity = 256 as Count
 
-		// hostListProcesses gives a table of every process /proc lists, with their count at countAddress, or 0 where it could not list them.
-		function hostListProcesses(countAddress Count) returns Count
+		// hostListProcesses gives a table of every process /proc lists, with their count at countAddress, or 0 where it could not list them, which
+		// it says at the other address. A process whose stat the system refuses for now is on the list all the same, so the list is none without it.
+		function hostListProcesses(countAddress Count, unlistedAddress Count) returns Count
 			let directory = cStringOf(procDirectory)
 			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: directory, arg3: linuxOpenDirectory or linuxOpenCloseOnExec, arg4: 0)
 			freeUncounted(directory)
-			if failed(fd) then return 0
+			if failed(fd) 'unopened'
+				listingLost(unlistedAddress, forNow: refusedForNow(errnoOf(fd)))
+				return 0
+			end 'unopened'
 			var capacity = listedFirstCapacity
 			var table = allocUncounted(entriesBytes(capacity, each: listedBytes))
 			var count = 0 as Count
@@ -4450,6 +4477,7 @@ end 'endHold'
 			while listing 'batches'
 				let filled = __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
 				if failed(filled) 'failed'
+					listingLost(unlistedAddress, forNow: refusedForNow(errnoOf(filled)))
 					listed = false
 					listing = false
 				end 'failed' else if filled == 0 'done'
@@ -4461,6 +4489,10 @@ end 'endHold'
 						let pid = pidOfName(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 						if pid != 0 'process'
 							let read = statRead(pid, scratch: statBuffer)
+							if failed(read) and refusedForNow(errnoOf(read)) 'unread'
+								listingLost(unlistedAddress, forNow: true)
+								listed = false
+							end 'unread'
 							let numbers = fieldAt(statBuffer, offset: detailsStatBytes)
 							if statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) 'read'
 								if count == capacity 'full'
@@ -4946,7 +4978,7 @@ end 'endHold'
 			let error = errnoOf(found)
 			if namesNoProcess(error) then return processOpenNotFound
 			if error == linuxEacces or error == linuxEperm then return processOpenNotPermitted
-			return processOpenFailed
+			return memberOpenRefusedForNow if refusedForNow(error) else processOpenFailed
 		end 'openStartOf'
 
 		// hostOpen opens a pidfd for the record's process where the kernel gives one, and keeps the start time that the record's process
@@ -4966,7 +4998,7 @@ end 'endHold'
 				end 'opened' else if noSuchProcess(fd) 'gone'
 					failure = processOpenNotFound
 				end 'gone' else if not pidfdMissing(errnoOf(fd)) 'refused'
-					failure = processOpenFailed
+					failure = memberOpenRefusedForNow if refusedForNow(errnoOf(fd)) else processOpenFailed
 				end 'refused'
 			end 'opening'
 			var after = 0 as Count

@@ -75,6 +75,10 @@
 
 	let handedNumberOffset = 16 as Count
 
+	let handedFirstArgumentOffset = handedNumberOffset + seccompFirstArgumentOffset
+
+	let handedTextMost = 128 as Count
+
 	let answerErrorOffset = 16 as Count
 
 	let answerFlagsOffset = 20 as Count
@@ -151,6 +155,30 @@
 	export function handedCallNumber(call Count) returns Count
 		return __Raw.loadWord32(call, offset: handedNumberOffset)
 	end 'handedCallNumber'
+
+	// handedCallArgument is an argument of a call that was taken, 0 for the first.
+	export function handedCallArgument(call Count, index Count) returns Count
+		return __Raw.loadWord(call, offset: headedBytes(handedFirstArgumentOffset, count: index, each: wordBytes))
+	end 'handedCallArgument'
+
+	// handedCallText is the zero-terminated text at an argument of a call that was taken, as far as the page that it starts in and handedTextMost
+	// bytes go, and empty where its maker has ended. The maker waits for its answer, in this process or one that it started.
+	export function handedCallText(call Count, index Count) returns String
+		let address = handedCallArgument(call, index: index)
+		let rest = __Raw.wrappingSub(physPageSize(), right: address and __Raw.wrappingSub(physPageSize(), right: 1))
+		let length = rest if rest < handedTextMost else handedTextMost
+		let text = __Raw.frameBuffer(handedTextMost)
+		let here = __Raw.frameBuffer(2 * wordBytes)
+		__Raw.storeWord(here, offset: 0, value: text)
+		__Raw.storeWord(here, offset: wordBytes, value: length)
+		let there = __Raw.frameBuffer(2 * wordBytes)
+		__Raw.storeWord(there, offset: 0, value: address)
+		__Raw.storeWord(there, offset: wordBytes, value: length)
+		let read = __Raw.syscall6(linuxSysProcessVmReadv, arg1: handedCallMaker(call), arg2: here, arg3: 1, arg4: there, arg5: 1, arg6: 0)
+		if failed(read) and errnoOf(read) != linuxEsrch then panic("the text of a call was not read: {errnoOf(read)}")
+		if failed(read) then return ""
+		return stringOfBytes(text, length: bytesStop(text, from: 0, limit: read, sought: 0))
+	end 'handedCallText'
 
 	// handedCallGiven has a call that was taken fail with an errno, or go on where that is 0, and is whether it took the answer.
 	export function handedCallGiven(calls Count, call Count, errno Count) returns bool
@@ -229,13 +257,13 @@
 		return answered
 	end 'filterPut'
 
-	// descriptorsRefused has the system give a process, 0 for this one, no new descriptor, whatever it opens, until descriptorsGiven is handed
-	// the limit that it gives.
-	export function descriptorsRefused(process Count = 0) returns Count
+	// descriptorsRefused has the system give a process, 0 for this one, no new descriptor of a number or above it, whatever it opens, until
+	// descriptorsGiven is handed the limit that it gives. A poll of more descriptors than the number is refused too.
+	export function descriptorsRefused(process Count = 0, from Count = 0) returns Count
 		let limit = __Raw.frameBuffer(2 * wordBytes)
 		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: process, arg2: linuxRlimitNofile, arg3: 0, arg4: limit)) then panic("the limit of descriptors was not told")
 		let before = __Raw.loadWord(limit, offset: 0)
-		__Raw.storeWord(limit, offset: 0, value: 0)
+		__Raw.storeWord(limit, offset: 0, value: from)
 		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: process, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)) then panic("the limit of descriptors was not set")
 		return before
 	end 'descriptorsRefused'
@@ -246,6 +274,29 @@
 		__Raw.storeWord(limit, offset: 0, value: before)
 		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: process, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)) then panic("the limit of descriptors was not set back")
 	end 'descriptorsGiven'
+
+	// The directory whose files a process of the runtime's opens for a look alone.
+	let lookedAtPrefix = "/proc/"
+
+	// lowestFreeDescriptor is the number that the next open of a process gets. A file of /proc counts as closed: a run's reaper has one open while it
+	// lists its children, and this may find it so.
+	export function lowestFreeDescriptor(process Count) returns Count
+		let link = allocUncounted(linuxPathBytes)
+		var fd = 0 as Count
+		while true 'numbers'
+			let path = cStringOf("/proc/{process}/fd/{fd}")
+			let read = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: path, arg3: link, arg4: linuxPathBytes)
+			freeUncounted(path)
+			let prefix = __Raw.stringLength(lookedAtPrefix)
+			if failed(read) or (read >= prefix and bytesEqual(link, other: __Raw.stringBytes(lookedAtPrefix), count: prefix)) 'free'
+				if failed(read) and errnoOf(read) != enoent then panic("the descriptors of {process} were not told: {errnoOf(read)}")
+				freeUncounted(link)
+				return fd
+			end 'free'
+			fd = __Raw.wrappingAdd(fd, right: 1)
+		end 'numbers'
+		panic("a loop that has no end has ended")
+	end 'lowestFreeDescriptor'
 
 	// descriptorsBounded has the system give this process, and those it starts, no more descriptors than a number, for good.
 	export function descriptorsBounded(most Count)

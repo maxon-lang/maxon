@@ -54,7 +54,7 @@ end 'limitsOf'
 
 extension Machine
 	// prlimit64Call is prlimit64(pid, resource, new, old) of the open files, the core file, the address space, the queued
-	// signals and the length of a file of the process, which is one without CAP_SYS_RESOURCE: it may not raise a hard limit, so that of the open files,
+	// signals and the length of a file of any process, every one of the caller's user, and the caller is one without CAP_SYS_RESOURCE: it may not raise a hard limit, so that of the open files,
 	// which starts at fs.nr_open, stays at or below it. The new limit is read before the old one is written (sys_prlimit64), so
 	// both may lie in one struct.
 	function prlimit64Call(mutates self, args Words) returns SyscallOutcome
@@ -64,19 +64,29 @@ extension Machine
 		let old = argumentAt(args, at: 3)
 		var asked = Words.create(0)
 		if given != 0 then asked = try memory.loadWords(given, count: 2) otherwise return failure(linuxEfault)
-		if not self.namesProcess(pid) then return failure(linuxEsrch)
+		let named = self.processOfTask(pid)
+		if not named.isSome() then return failure(linuxEsrch)
 		let slot = limitsOf(resource)
 		if not slot.isSome() then return gapOf(GapKind.unmodelled, what: "prlimit64 of the resource {resource}")
 		let at = slot.unwrap()
+		let caller = processAt
+		self.entersProcess(named.unwrap())
 		let kept = [table.itemAt(process.limits, at: at), table.itemAt(process.limits, at: table.successor(at))] as Words
+		var errno = 0 as Count
 		if given != 0 'set'
 			let soft = table.itemAt(asked, at: 0)
 			let hard = table.itemAt(asked, at: 1)
-			if soft > hard then return failure(linuxEinval)
-			if hard > table.itemAt(kept, at: 1) then return failure(linuxEperm)
-			table.setItemAt(process.limits, at: at, value: soft)
-			table.setItemAt(process.limits, at: table.successor(at), value: hard)
+			if soft > hard 'inverted'
+				errno = linuxEinval
+			end 'inverted' else if hard > table.itemAt(kept, at: 1) 'raised'
+				errno = linuxEperm
+			end 'raised' else 'taken'
+				table.setItemAt(process.limits, at: at, value: soft)
+				table.setItemAt(process.limits, at: table.successor(at), value: hard)
+			end 'taken'
 		end 'set'
+		self.entersProcess(caller)
+		if errno != 0 then return failure(errno)
 		if old != 0 then try memory.storeWords(old, words: kept) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'prlimit64Call'

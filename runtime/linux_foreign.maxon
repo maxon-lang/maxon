@@ -241,13 +241,15 @@
 	// the child has its new memory the kernel says of a lock that the child holds what it says where the holder has ended, ESRCH (futex_exec_release
 	// of kernel/futex/core.c counts the thread as dead, and futex_exec_done, the last step of exec_mmap, as alive again): a watch that asked
 	// then would be over with the thread alive. The execve clears pfForkedOnly after that step. A child that
-	// ends meanwhile is not waited for, nor one whose stat cannot be read. Any other is waited for without a bound, as the pipe is: until then the
-	// child has the reaper's memory, and nothing that is read of it is the worker's. It is whether the child has executed.
+	// ends meanwhile is not waited for, one whose stat the system refuses for now (refusedForNow) no longer than serverStartNanos, and one whose stat it
+	// has not at all is not either. Any other is waited for without a bound, as
+	// the pipe is: until then the child has the reaper's memory, and nothing that is read of it is the worker's. It is whether the child has executed.
 	function foreignExecuted(child Count) returns bool
 		let scratch = allocUncounted(statScratchBytes)
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: serverStartNanos)
 		var read = statRead(child, scratch: scratch)
-		while statFlagWithout(numbers, read: read, flag: pfForkedOnly, without: pfExiting) 'executes'
+		while statFlagWithout(numbers, read: read, flag: pfForkedOnly, without: pfExiting) or (failed(read) and refusedForNow(errnoOf(read)) and monotonicNanos() < until) 'executes'
 			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
 			read = statRead(child, scratch: scratch)
 		end 'executes'
@@ -340,7 +342,7 @@
 	//
 	// A watch may be over with the thread alive: the kernel had no memory for the lock, or said of the holder in the middle of its execve
 	// that it was gone (foreignExecuted). So whatever the look finds that is not an end or another program is looked at again. How long
-	// after, in nanoseconds, it stores at an address, or noServerPause where a signal tells what comes next. What the look before stored is there
+	// after, in nanoseconds, it stores at an address, or noPause where a signal tells what comes next. What the look before stored is there
 	// before: a pause comes before each new watch, so that watches which the kernel ends at once follow each other no faster.
 	function foreignServerLooked(watch Count, child Count, statusAddress Count, pauseAddress Count)
 		if watch == noServerWatch then return
@@ -353,7 +355,7 @@
 			endsWithItsProcess gives serverSettled(watch)
 			otherProgram gives serverLeftToOther(watch)
 			unwatched gives serverWatchedAgain(watch, child: child, pause: pause)
-			unknown gives serverPauseAfter(pause)
+			unknown gives pauseAfter(pause)
 		end 'standing'
 		freeUncounted(scratch)
 		__Raw.storeWord(pauseAddress, offset: 0, value: next)
@@ -362,7 +364,7 @@
 	// serverEndedAlone ends a worker whose thread that serves has ended by itself, with the status of a stat that it reads now (statMemoryGone). A stat
 	// with none, as one that the kernel keeps it from, reads as 0.
 	function serverEndedAlone(watch Count, child Count, scratch Count, statusAddress Count, pause Count) returns Count
-		if not threadEndsAlone(fieldAt(scratch, offset: detailsStatBytes), read: statRead(child, scratch: scratch)) then return serverPauseAfter(pause)
+		if not threadEndsAlone(fieldAt(scratch, offset: detailsStatBytes), read: statRead(child, scratch: scratch)) then return pauseAfter(pause)
 		var status = 0 as Count
 		_ = statExitStatus(scratch, close: wordAt(fieldAt(scratch, offset: detailsStatBytes), offset: statCloseOffset), statusAddress: __Raw.addressOf(status))
 		__Raw.storeWord(statusAddress, offset: 0, value: status)
@@ -404,7 +406,7 @@
 	// serverSettled has no signal look at the thread that serves again.
 	function serverSettled(watch Count) returns Count
 		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: unset)
-		return noServerPause
+		return noPause
 	end 'serverSettled'
 
 	// serverLeftToOther is serverSettled of a process that runs another program: its status is what its reap says (statusUnreaped).
@@ -415,21 +417,21 @@
 
 	// serverWatchedAgain starts a new watch once a pause has passed, each longer than the one before the last watch.
 	function serverWatchedAgain(watch Count, child Count, pause Count) returns Count
-		if pause == noServerPause 'waits'
-			let next = serverPauseAfter(wordAt(watch, offset: serverWatchPauseOffset))
+		if pause == noPause 'waits'
+			let next = pauseAfter(wordAt(watch, offset: serverWatchPauseOffset))
 			__Raw.storeWord(watch, offset: serverWatchPauseOffset, value: next)
 			return next
 		end 'waits'
-		if not failed(serverWatchStarted(watch, child: child)) then return noServerPause
+		if not failed(serverWatchStarted(watch, child: child)) then return noPause
 		__Raw.storeWord(watch, offset: serverWatchEndedOffset, value: set)
-		return serverPauseAfter(pause)
+		return pauseAfter(pause)
 	end 'serverWatchedAgain'
 
-	function serverPauseAfter(pause Count) returns Count
-		return endSliceNanos if pause == noServerPause else nextSlice(pause)
-	end 'serverPauseAfter'
+	function pauseAfter(pause Count) returns Count
+		return endSliceNanos if pause == noPause else nextSlice(pause)
+	end 'pauseAfter'
 
-	let noServerPause = 0 as Count
+	let noPause = 0 as Count
 
 	// serverStanding is what has become of the thread that serves, by its stat, which it reads into scratch, and by the program that its process
 	// runs. What cannot be told neither ends the process nor says that it has ended.
@@ -449,13 +451,18 @@
 	end 'serverStanding'
 
 	// serverPlacesNoted keeps in a watch where the arguments of a worker that has executed are, once the kernel has put them in place, for which it waits
-	// no longer than serverStartNanos. Without that the arguments themselves tell the worker.
+	// no longer than serverStartNanos, and not where the worker has ended meanwhile or its stat is refused for good: then it never does. Without that the
+	// arguments themselves tell the worker.
 	function serverPlacesNoted(watch Count, child Count)
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: serverStartNanos)
 		let places = fieldAt(watch, offset: serverWatchPlacesOffset)
+		let scratch = allocUncounted(statScratchBytes)
 		while serverProgramOf(watch, child: child, tid: child, places: places) != ServerProgram.workers and monotonicNanos() < until 'places'
+			let read = statRead(child, scratch: scratch)
+			if processExiting(fieldAt(scratch, offset: detailsStatBytes), read: read) or (failed(read) and not refusedForNow(errnoOf(read))) then break 'places'
 			sleepMicros(__Raw.threadContext(), micros: serverStartPauseMicros)
 		end 'places'
+		freeUncounted(scratch)
 	end 'serverPlacesNoted'
 
 	// serverProgram is which program a process runs, by one of its threads: a thread that has ended has no arguments any more, though the process goes

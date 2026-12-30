@@ -1,0 +1,111 @@
+// A run's reaper needs descriptors of its own, and the system may refuse it one at any time (EMFILE, ENFILE). What it cannot do without it asks
+// for before the run's start is over, which then fails with the reason. What it opens later it asks for again: a child that ends while the reaper
+// can list none is reaped all the same, though its signal has been taken, and the end of the program ends the run's tree though the reaper can list
+// none of it at first.
+//
+// The reaper of a run that has started is refused descriptors by its limit, which keeps those it has. The start is refused its descriptor by a
+// filter of the program's one thread, which the reaper starts with.
+// with: runtime/denials
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/trees
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes shell
+// deadline-ms: 60000
+//> a reaper that could not list its last child's end has ended: true
+//> the tree of a program that ended while the reaper could list nothing has ended: true
+//> a run whose reaper gets no signalfd does not start: true, with EMFILE: true
+
+let orphanLine = "orphan"
+
+let childVerb = "child"
+
+// This program run again as one that has a run, and what it and the run's child say.
+let programVerb = "program"
+
+let startedLine = "started"
+
+let runLine = "run"
+
+// How long the reaper gets no descriptor: many times what it takes to look.
+let refusedNanos = 200 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: childVerb) then return 0
+	if streq(ownArgument(1), right: programVerb) 'program'
+		_ = memberRun(runLine, port: ownArgument(2))
+		heldByTest(ownArgument(2), line: startedLine)
+		return 0
+	end 'program'
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	lastChildUnlisted(rendezvous)
+	programEndsUnlisted(rendezvous)
+	rendezvousClose(rendezvous)
+	startRefused()
+	schedUnpin()
+	return 0
+end 'main'
+
+// lastChildUnlisted lets go a run whose child has left a process to the reaper, which ends while the reaper can list no child.
+function lastChildUnlisted(rendezvous Count)
+	let handle = scriptRun("\"$0\" await \"$1\" {orphanLine} & exit 0", port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let orphan = heldMember(rendezvous, line: orphanLine, step: "the process that the child left")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let reaperOpen = opened(reaper)
+	subprocessReleaseHandle(handle)
+	let before = descriptorsRefused(reaper, from: lowestFreeDescriptor(reaper))
+	memberLetEnd(orphan)
+	greenSleep(refusedNanos)
+	descriptorsGiven(before, process: reaper)
+	print("a reaper that could not list its last child's end has ended: {osProcessWait(reaperOpen, ms: memberEndsWithinMs) == processWaitEnded}\n")
+	osProcessClose(reaperOpen)
+end 'lastChildUnlisted'
+
+// programEndsUnlisted kills a program that has a run, while the run's reaper can list no child. The program says its line once the start of the run
+// is over, and so its reaper holds nothing but its own from then on.
+function programEndsUnlisted(rendezvous Count)
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: programVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	let handle = runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0)
+	let one = memberMet(rendezvous, step: "the program or its run's child")
+	let other = memberMet(rendezvous, step: "the other of the two")
+	let member = memberThatSaid(runLine, one: one, other: other)
+	let program = memberThatSaid(startedLine, one: one, other: other)
+	let memberProcess = opened(memberPid(member))
+	let reaper = parentOf(memberPid(member))
+	let before = descriptorsRefused(reaper, from: lowestFreeDescriptor(reaper))
+	_ = signalProcess(memberPid(program), signal: killSignal)
+	greenSleep(refusedNanos)
+	// A reaper that has given up is there no more.
+	let reaperRuns = parentOf(memberPid(member)) == reaper
+	if reaperRuns then descriptorsGiven(before, process: reaper)
+	let ended = reaperRuns and osProcessWait(memberProcess, ms: memberEndsWithinMs) == processWaitEnded
+	print("the tree of a program that ended while the reaper could list nothing has ended: {ended}\n")
+	osProcessClose(memberProcess)
+	memberLetGo(member)
+	memberLetGo(program)
+	subprocessReleaseHandle(handle)
+end 'programEndsUnlisted'
+
+function startRefused()
+	callRefused(linuxSysSignalfd4, errno: errnoTooManyFiles)
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: childVerb)
+	let blob = collectionData(argv)
+	let request = newRunRequest(blob, programLength: terminatedLength(blob), blob: blob, argc: 2, inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
+	let run = allocUncounted(runRecordBytes)
+	let failure = startRequest(request, run: run)
+	print("a run whose reaper gets no signalfd does not start: {failure != 0}, with EMFILE: {failureCodeOf(failure) == errnoTooManyFiles}\n")
+	dropBytes(argv)
+	freeUncounted(run)
+end 'startRefused'
