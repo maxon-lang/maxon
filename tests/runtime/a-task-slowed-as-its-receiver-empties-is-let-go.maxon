@@ -12,6 +12,7 @@
 //   of the runtime's enters no blocking call, until the release that empties the receiver's queue, on the processor left for it,
 //   has looked (testCatchUpLooked).
 // One processor cannot hold the case: main keeps it while it is held.
+// processors: 2 or more
 //> a task slowed as its receiver emptied its queue was let go
 
 // Main and the receiver hold a processor each; a spinner holds every other.
@@ -33,44 +34,42 @@ end 'SlowedJoinReceiver'
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
-		let receiver = spawn SlowedJoinReceiver.create()
-		let r = receiver.handle
-		if not (try await r.ready() otherwise false) then panic("the receiver did not start")
-		let others = __Raw.wrappingSub(procCount(scheduler), right: mainAndReceiver)
-		let started = alloc(wordBytes)
-		__Raw.storeWord(started, offset: 0, value: 0)
-		let spinners = alloc(spinnerOffset(others))
-		for i in 0 upto others 'spawn'
-			let spinner = greenSpawn(__Raw.codeAddress("spin"))
-			greenSetArgument(spinner, index: 0, value: started)
-			greenReady(spinner)
-			__Raw.storeWord(spinners, offset: spinnerOffset(i), value: spinner)
-		end 'spawn'
-		// main keeps its processor while the spinners are stolen from it, so that they take every other one but the receiver's.
-		while __Raw.loadAcquire(started, offset: 0) != others 'starting'
-			__Raw.spinPause()
-		end 'starting'
-		let entered = alloc(wordBytes)
-		__Raw.storeWord(entered, offset: 0, value: 0)
-		try r.step(true, entered: entered) otherwise panic("an open mailbox takes the send")
-		while __Raw.loadAcquire(entered, offset: 0) == 0 'entering'
-			__Raw.spinPause()
-		end 'entering'
-		for i in 0 to turnBehaviours 'send'
-			try r.step(false, entered: entered) otherwise panic("an open mailbox takes the send")
-		end 'send'
-		if not testHeld(scheduler, bits: testJoinDecided) then panic("main's sends behind the first message were not slowed")
-		for i in 0 upto others 'await'
-			_ = greenAwait(__Raw.loadWord(spinners, offset: spinnerOffset(i)))
-		end 'await'
-		free(spinners)
-		free(started)
-		free(entered)
-		receiver.stop()
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
+	let receiver = spawn SlowedJoinReceiver.create()
+	let r = receiver.handle
+	if not (try await r.ready() otherwise false) then panic("the receiver did not start")
+	let others = __Raw.wrappingSub(procCount(scheduler), right: mainAndReceiver)
+	let started = alloc(wordBytes)
+	__Raw.storeWord(started, offset: 0, value: 0)
+	let spinners = alloc(spinnerOffset(others))
+	for i in 0 upto others 'spawn'
+		let spinner = greenSpawn(__Raw.codeAddress("spin"))
+		greenSetArgument(spinner, index: 0, value: started)
+		greenReady(spinner)
+		__Raw.storeWord(spinners, offset: spinnerOffset(i), value: spinner)
+	end 'spawn'
+	// main keeps its processor while the spinners are stolen from it, so that they take every other one but the receiver's.
+	while __Raw.loadAcquire(started, offset: 0) != others 'starting'
+		__Raw.spinPause()
+	end 'starting'
+	let entered = alloc(wordBytes)
+	__Raw.storeWord(entered, offset: 0, value: 0)
+	try r.step(true, entered: entered) otherwise panic("an open mailbox takes the send")
+	while __Raw.loadAcquire(entered, offset: 0) == 0 'entering'
+		__Raw.spinPause()
+	end 'entering'
+	for i in 0 to turnBehaviours 'send'
+		try r.step(false, entered: entered) otherwise panic("an open mailbox takes the send")
+	end 'send'
+	if not testHeld(scheduler, bits: testJoinDecided) then panic("main's sends behind the first message were not slowed")
+	for i in 0 upto others 'await'
+		_ = greenAwait(__Raw.loadWord(spinners, offset: spinnerOffset(i)))
+	end 'await'
+	free(spinners)
+	free(started)
+	free(entered)
+	receiver.stop()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("a task slowed as its receiver emptied its queue was let go\n")
 	return 0
 end 'main'

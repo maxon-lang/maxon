@@ -1,0 +1,84 @@
+// If main takes its strand back while both coroutines wait for the strand's lock, the two coroutines and the
+// green thread that holds the lock each need their own processor.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/looks
+// with: runtime/slowedtasks
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let lockNanos = 8000 * nanosPerMilli
+
+	export function chained(meanwhile bool)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+		let svc = newHandService()
+		let hold = heldBy(svc)
+		fills(svc, n: slowingLine)
+		let tally = Tally.make(3)
+		let oldestTask = newWord()
+		let firstTask = newWord()
+		let secondTask = newWord()
+		let oldest = async sendsOne(svc, tally: tally.word(), task: oldestTask)
+		let first = async sendsOne(svc, tally: tally.word(), task: firstTask)
+		let second = async sendsOne(svc, tally: tally.word(), task: secondTask)
+		// Each parks at its send, which hands the strand to the next, and the last to main.
+		Scheduler.yield()
+		for task in [oldestTask, firstTask, secondTask] 'tasks'
+			awaitSlowed(__Raw.loadAcquire(task, offset: 0))
+		end 'tasks'
+		let next = startSender(svc, tally: tally)
+		asyncRequestCancel(__Raw.loadWord(oldestTask, offset: 0))
+		if waitsOn(svc, g: __Raw.loadWord(oldestTask, offset: 0)) then panic("a cancelled sender is left on the receiver's list")
+		if await oldest then panic("the send of a task cancelled on the receiver's list was taken")
+		if meanwhile 'taken'
+			let taker = greenSpawn(__Raw.codeAddress("takesStrandForMain"))
+			greenSetArgument(taker, index: 0, value: greenCurrent())
+			greenSetArgument(taker, index: 1, value: hold.goesWord())
+			greenSetArgument(taker, index: 2, value: tally.word())
+			greenReady(taker)
+			let g = greenCurrent()
+			strandRelease(__Raw.threadContext(), root: g, g: g)
+			parkGreen(__Raw.threadContext(), g: g, reason: awaitsWaitReason, subject: noParkSubject)
+			_ = greenAwait(taker)
+		end 'taken' else 'throughout'
+			hold.ends()
+		end 'throughout'
+		tally.awaits(1)
+		let secondGreen = __Raw.loadWord(secondTask, offset: 0)
+		if waitsOn(svc, g: secondGreen) then panic("the sender went before one that was slowed ahead of it")
+		asyncRequestCancel(secondGreen)
+		let firstTaken = await first
+		let secondTaken = await second
+		if not firstTaken or not secondTaken then panic("a send whose task was let go lost its place")
+		_ = greenAwait(next)
+		endsByLast(svc)
+		let name = "taken meanwhile" if meanwhile else "held throughout"
+		print("{name}: the next sender went, and {tally.count()} messages came\n")
+		hold.forget()
+		tally.forget()
+		free(oldestTask)
+		free(firstTask)
+		free(secondTask)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	end 'chained'
+
+	// takesStrandForMain takes the strand that main gave up as it parked, once both of its coroutines sleep on the strand's lock, and has main
+	// go on once the next sender's message has come.
+	function takesStrandForMain(g Count) returns Count
+		let root = greenArgument(g, index: 0)
+		watchUntil(__Raw.codeAddress("isParkedForTaker"), argument: root)
+		lock(root, offset: greenStrandLockOffset)
+		opens(greenArgument(g, index: 1))
+		let slept = lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(root, right: greenStrandLockOffset), sleepers: 2), withinNanos: lockNanos)
+		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: root)
+		unlock(root, offset: greenStrandLockOffset)
+		if not slept then panic("the coroutines let go did not come for their strand")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: greenArgument(g, index: 2))
+		ready(__Raw.threadContext(), g: root)
+		return 0
+	end 'takesStrandForMain'
+
+	function isParkedForTaker(g Count) returns Count
+		return set if parkedFor(g, reason: awaitsWaitReason) else unset
+	end 'isParkedForTaker'
+#endif

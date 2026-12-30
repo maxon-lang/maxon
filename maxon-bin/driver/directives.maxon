@@ -165,6 +165,45 @@ let costlyModelSteps = 60000000 as Count
 // modelHarnessPrefix marks a test of the runtime that the scheduler lane runs (ModelHarness says what its value holds).
 let modelHarnessPrefix = "// model-harness:"
 
+let processorsPrefix = "// processors:"
+
+union ProcessorNeed
+	unstated
+	exact(count Count)
+	atLeast(count Count)
+
+	function accepts(count Count) returns bool
+		return match self 'need'
+			unstated gives true
+			exact(required) gives count == required
+			atLeast(required) gives count >= required
+		end 'need'
+	end 'accepts'
+
+	function reason() returns String
+		return match self 'need'
+			unstated panic("test: no processor requirement")
+			exact(n) gives "needs exactly {n} processors (processors: {n})"
+			atLeast(n) gives "needs {n} processors or more (processors: {n} or more)"
+		end 'need'
+	end 'reason'
+
+	function modelReason() returns String
+		return "{reason()}, the model provides at most {casewords.mostProcessors}"
+	end 'modelReason'
+
+	static function read(text String) returns ProcessorNeed throws RunFault
+		let words = clauseWords(text)
+		let minimum = words.count() == 3 and words.get(1) == "or" and words.get(2) == "more"
+		if not minimum and words.count() != 1 'malformed'
+			throw RunFault.failed("write {processorsPrefix} N or {processorsPrefix} N or more")
+		end 'malformed'
+		let word = try words.first() otherwise panic("test: a processor clause with no count")
+		let count = try requestedProcessors(word, directive: processorsPrefix)
+		return ProcessorNeed.atLeast(count) if minimum else ProcessorNeed.exact(count)
+	end 'read'
+end 'ProcessorNeed'
+
 let schedulesPrefix = "// schedules:"
 
 // A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
@@ -260,6 +299,7 @@ type Expectation
 	var image as CorpusImage
 	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix).
 	var modelHarness as StatedHarness
+	var processors as ProcessorNeed
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
 	var hosts as HostCapabilities
 	// reachesNetwork is whether the program reaches a real external host (networkPrefix).
@@ -278,7 +318,7 @@ type Expectation
 	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: StatedDeadline.unstated, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: StatedModelGap.unsaid, modelEnd: StatedModelEnd.unsaid, moveGap: StatedMoveGap.unsaid, modelsWindows: false, windowsSteps: HarnessBaseline.unmeasured, image: CorpusImage.native, modelHarness: StatedHarness.noHarness, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: StatedDeadline.unstated, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), processors: ProcessorNeed.unstated, reachesNetwork: false, modelGap: StatedModelGap.unsaid, modelEnd: StatedModelEnd.unsaid, moveGap: StatedMoveGap.unsaid, modelsWindows: false, windowsSteps: HarnessBaseline.unmeasured, image: CorpusImage.native, modelHarness: StatedHarness.noHarness, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -364,7 +404,19 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		expect.moveGap = StatedMoveGap.said(moveGapSaid(trimSpace(try line.cutPrefix(moveGapPrefix) otherwise panic("driver: the directive line begins with its prefix")), file: file))
 	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
 		applyModelHarness(expect, line: line, file: file)
-	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
+	end 'modelHarness' else if line.startsWith(processorsPrefix) 'processors'
+		let duplicate = match expect.processors 'need'
+			unstated gives false
+			exact or
+			atLeast gives true
+		end 'need'
+		if duplicate then expect.refusals.push("{file}: {processorsPrefix} may be given only once")
+		let value = try line.cutPrefix(processorsPrefix) otherwise panic("test: no processors prefix")
+		expect.processors = try ProcessorNeed.read(value) otherwise (fault) 'invalid'
+			expect.refusals.push("{file}: {fault.message()}")
+			return
+		end 'invalid'
+	end 'processors' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(try line.cutPrefix(expectSchedulerPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
@@ -475,6 +527,13 @@ function directivesOf(consumes files ast.StringList, texts ast.StringList, isPro
 		let text = try texts.get(i) otherwise panic("test: a program's file has no text")
 		applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: files.get(i))
 	end 'files'
+	if expect.isHarness() 'harness'
+		for count in expect.harnessAsks().processors.counts 'choices'
+			if expect.processors.accepts(count as Count) then continue 'choices'
+			let file = try files.first() otherwise panic("test: a harness in a program without a file")
+			expect.refusals.push("{file}: {modelHarnessPrefix} asks for {count} processors, which conflicts with {processorsPrefix} choose only counts the program can run on")
+		end 'choices'
+	end 'harness'
 	if expect.modelEnd.isSaid() and (expect.modelGap.isSaid() or expect.isHarness()) 'ends'
 		let file = try files.first() otherwise panic("test: a model end in a program without a file")
 		expect.refusals.push("{file}: {modelEndPrefix} beside {modelGapPrefix if expect.modelGap.isSaid() else modelHarnessPrefix}: a run on the machine model has one end: remove one")

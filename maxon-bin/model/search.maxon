@@ -401,8 +401,7 @@ type Search implements Scheduler
 		var breaks = interp.Rng.stream(seed, of: interp.DrawStream.breaks)
 		let selfEndRate = rateOf(breaks)
 		let cutRate = rateOf(breaks)
-		var processorDraws = interp.Rng.stream(seed, of: interp.DrawStream.processors)
-		let processorCount = drawnProcessors(processors, rng: processorDraws)
+		let processorCount = drawnProcessors(processors, seed: seed)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
 		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, reachesAgainAt: 0, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: GaveUp.nobody, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: DeferredKnobs.begun}
@@ -666,29 +665,38 @@ export union Marking
 	end 'mark'
 end 'Marking'
 
-// Schedule is how a run decides which thread runs: round robin, as a run in turn does; round robin as a calibration run does, which
-// notes the first entry of a marked function; round robin with each thread that ends left at its exit for as long as another can
+// Schedule is how a run decides which thread runs: round robin, with a count and a mark where the plan asks for them;
+// round robin with each thread that ends left at its exit for as long as another can
 // run; or the search a seed draws over the program's calibrated count of switch points.
 export union Schedule
 	roundRobin
-	calibrating(mark Marking)
+	inTurn(processors casewords.ProcessorCount, mark Marking)
 	lingering(calibrated Count)
 	searched(calibrated Count, processors casewords.ProcessorChoices, start SearchStart)
 
 	export function text(seed ir.Word) returns String
 		return match self 'schedule'
-			roundRobin or
-			calibrating gives "round robin"
+			roundRobin gives "round robin"
+			inTurn(count, _) gives "round robin, processors {count}"
 			lingering gives "round robin, with a thread's exit last"
 			searched(calibrated, processors, start) gives searchText(seed, calibrated: calibrated, processors: processors, start: start)
 		end 'schedule'
 	end 'text'
 
+	export function processorCount(seed ir.Word) returns casewords.ProcessorCount
+		return match self 'schedule'
+			roundRobin or
+			lingering gives oneProcessor
+			inTurn(count, _) gives count
+			searched(_, choices, _) gives drawnProcessors(choices, seed: seed)
+		end 'schedule'
+	end 'processorCount'
+
 	function scheduler(seed ir.Word) returns Scheduler
 		match self 'schedule'
 			roundRobin or
-			calibrating then return RoundRobin.new()
-			lingering then return RoundRobin.new(true)
+			inTurn then return RoundRobin.new(self.processorCount(seed))
+			lingering then return RoundRobin.new(self.processorCount(seed), lingers: true)
 			searched(calibrated, processors, start) then return Search.drawn(seed, calibrated: calibrated, processors: processors, start: start)
 		end 'schedule'
 	end 'scheduler'
@@ -698,7 +706,7 @@ export union Schedule
 		return match self 'schedule'
 			roundRobin or
 			lingering throws Miss.notFound
-			calibrating(marking) gives try marking.mark()
+			inTurn(_, marking) gives try marking.mark()
 			searched(_, _, start) gives try start.mark()
 		end 'schedule'
 	end 'mark'
@@ -707,7 +715,7 @@ export union Schedule
 	function stores(seed ir.Word, processors casewords.ProcessorCount) returns StoreBuffers
 		match self 'schedule'
 			roundRobin or
-			calibrating or
+			inTurn or
 			lingering then return StoreBuffers.none()
 			searched(_, _, start) then return searchedStores(seed, processors: processors, start: start)
 		end 'schedule'
@@ -717,7 +725,7 @@ export union Schedule
 	function network(seed ir.Word) returns Loopback
 		match self 'schedule'
 			roundRobin or
-			calibrating or
+			inTurn or
 			lingering then return Loopback.still()
 			searched(_, _, start) then return searchedNetwork(seed, start: start)
 		end 'schedule'
@@ -728,7 +736,7 @@ export union Schedule
 	function holds(consumes holding Holding, seed ir.Word) returns Holds
 		return match self 'schedule'
 			roundRobin or
-			calibrating gives Holds.none()
+			inTurn gives Holds.none()
 			lingering(calibrated) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
 			searched(calibrated, _, _) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
 		end 'schedule'
@@ -738,10 +746,11 @@ end 'Schedule'
 // calibrationRun is a program's calibration run, round robin with every knob off at calibrationSeed. PCT draws its change points
 // over its count of switch points (Schedule.searched), and a search from a mark starts after those that the run had reached at the
 // first entry of the mark (ModelOutcome.markedAt).
-export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Marking) returns ModelOutcome
-	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.calibrating(mark), steps: steps, races: RaceMode.unwatched)
+export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Marking, processors casewords.ProcessorCount) returns ModelOutcome
+	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.inTurn(processors, mark: mark), steps: steps, races: RaceMode.unwatched)
 end 'calibrationRun'
 
-function drawnProcessors(choices casewords.ProcessorChoices, mutates rng interp.Rng) returns casewords.ProcessorCount
+function drawnProcessors(choices casewords.ProcessorChoices, seed ir.Word) returns casewords.ProcessorCount
+	var rng = interp.Rng.stream(seed, of: interp.DrawStream.processors)
 	return table.itemAt(choices.counts, at: rng.intN(choices.counts.count()))
 end 'drawnProcessors'

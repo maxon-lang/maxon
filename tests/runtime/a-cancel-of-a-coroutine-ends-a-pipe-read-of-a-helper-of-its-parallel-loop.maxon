@@ -2,6 +2,7 @@
 // that nothing writes, parks, and its read ends cancelled once the coroutine is cancelled, as the coroutine's own read would. The
 // loop runs every index and returns. One processor makes no helper, so it cannot hold the case.
 // with: runtime/cancelledloops
+// processors: 2 or more
 //> a helper's read of a pipe ended with its coroutine's cancel
 
 let readBytes = 16 as Count
@@ -12,17 +13,15 @@ function main() returns ExitCode
 	if not eventPipe(ends) then panic("cannot make a pipe")
 	let reader = eventRegister(__Raw.loadWord(ends, offset: 0), kind: entryKindHandle)
 	if reader == noEntry then panic("the event queue refused a pipe's end")
-	if procCount(scheduler) >= 2 'helped'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-		let env = newLoop(__Raw.codeAddress("readUntilCancelled"), argument: reader, reason: eventWaitReason)
-		let canceller = startCanceller(env, target: env)
-		let looping = async runLoop(env)
-		let word = await looping
-		_ = greenAwait(canceller)
-		checkLoop(env, word: word, name: "the loop")
-		free(env)
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-	end 'helped'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let env = newLoop(__Raw.codeAddress("readUntilCancelled"), argument: reader, reason: eventWaitReason)
+	let canceller = startCanceller(env, target: env)
+	let looping = async runLoop(env)
+	let word = await looping
+	_ = greenAwait(canceller)
+	checkLoop(env, word: word, name: "the loop")
+	free(env)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	eventForget(reader)
 	closeSystemHandle(__Raw.loadWord(ends, offset: 0))
 	closeSystemHandle(__Raw.loadWord(ends, offset: wordBytes))

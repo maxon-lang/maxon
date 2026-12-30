@@ -2405,7 +2405,7 @@ debug: the text is of build 3f9c21aa04be7710, and app.mxdbg describes build 77d0
 | `MAXON_COMPILER` | the program of a project or task file (written, not read) | The path of the compiler running it, so the program can ask that compiler, for example for its `maxon version` |
 | `MAXON_ENCLOSING_RUNS` | every command that runs a target of a project file or a task | Set for the program of a target or a task to the runs of targets and tasks that it is part of, one a line, so that none of them is run inside itself: see [A target that runs the compiler](#a-target-that-runs-the-compiler). A line holds the run's key and the path of a file in the compiler's directory of temporary files that the compiler which started the run keeps locked until the run ends. A line whose file is not locked, as one left in a shell after the run, is passed over, and so is any other text. Not to be set by hand |
 | `MAXON_SECOND_STAGE` | `build` (project target) | Set to `1` for the program a build with `rebuild_with_output` runs; a build that finds it set ends at its own output. See [Building again with the written program](#building-again-with-the-written-program) |
-| `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes, and reaches each program it starts |
+| `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes. A corpus executable inherits it unless `--worker-counts` or an exact `processors:` directive sets its count. |
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test`, `dap` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch). `dap` sets them for the test it launches, but for one that the launch's `env` names |
 | `MAXON_TEST_VECTOR`, `MAXON_SPEC_PART` | `test`, `dap`, `spec-test` (written, not read) | Set for each test process that `test` starts: the first to the id of `--vector` and empty without it, the second empty. Both empty for the test that `dap` launches, but for one that the launch's `env` names. `spec-test` sets them for each run of a case with a `vectors:` line: the first empty, the second the run's part, or empty where the line has no parts. Empty means unset. `testing/specs` reads them, `MAXON_SPEC_PART` as `K/N`, the part of a spec that a check takes (see [Saved specs in a test run](#saved-specs-in-a-test-run)) |
 | `MAXON_TEST_PROGRESS` | every command, as it starts | A file that the command appends its progress to. A run of `test` or `spec-test` writes one line `<done> <selected>`: the first as its tests begin, with 0 done, then at most one a second, and one at the run's end. `test` counts the tests of a file as that file's process ends; `spec-test` counts each case as its result comes. A command that is to run a project file's program writes `project-file` before it does, to a regular file or one not there yet and nothing else. The command takes the variable out of its environment, so nothing it starts is given it: no test, program, worker or compiler. A file that cannot be written gets nothing, and the command goes on. Unset or empty, nothing is written. `maxon mcp` sets it for the child of a `test` or `spec_test` call that asks for progress, and for each child that it may run again to learn what the compiler was at |
@@ -3330,6 +3330,15 @@ within a quarter of a millisecond). The runner probes the host once for each cap
 that lacks one it prints the program as `SKIP` and names it at the end, on a line `skipped for this run or host: <program>
 (<reason>)`, apart from the programs not supported on the target. A program that says `// network: live` is skipped and named so
 unless the run is given `--network` or only compiles.
+
+A program that needs a particular number of scheduler processors says so with `// processors: 2` or
+`// processors: 2 or more`. The exact form sets `MAXON_MAX_PROCS` for the executable and replaces the list
+given by `--worker-counts`. The minimum form keeps the eligible counts. For example, with
+`--worker-counts=1,4` the runner names the program among the skips for one worker and runs it with four.
+Without a list, the minimum applies to the inherited `MAXON_MAX_PROCS` or the runtime's default.
+Both the directive and `--worker-counts` accept counts from 1 through 2147483647.
+The runtime can schedule more processors than the host has cores. The ordinary interpreter has one processor.
+Where the program needs more, the runner reports the omitted interpreter run separately from the native result.
 The two programs that listen on IPv6's wildcard, `::`, are `unsupported-targets: x64-windows`, since Windows Firewall asks the
 user to allow a program that listens on a non-loopback address, once for each executable path, and each test executable has a path
 of its own: no gate run raises a prompt. Every other listener of the corpus, the benchmark and the spec tests binds a loopback

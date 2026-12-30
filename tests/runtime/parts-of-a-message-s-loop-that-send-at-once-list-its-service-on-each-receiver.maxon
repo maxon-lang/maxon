@@ -3,6 +3,7 @@
 // one, past its first look at whether the service is listed, and lets both go. The service is then on both rings, its loop ends, and
 // once both receivers run every message has been handled and everything ends.
 // Main and the two parts keep a processor each, so fewer than three cannot hold the case.
+// processors: 3 or more
 // with: runtime/calls
 // with: runtime/looks
 // with: runtime/heldreceivers
@@ -10,8 +11,6 @@
 //> the service was listed on each receiver, and both messages were handled
 
 let receivers = 2 as Count
-
-let partsAndMain = 3 as Count
 
 typealias ReceiverHandles = Array with Receiver.handle
 
@@ -31,41 +30,39 @@ end 'Sender'
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	if procCount(scheduler) >= partsAndMain 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-		let goes = newWord()
-		let messageGoes = newWord()
-		let ran = newWord()
-		let name = newWord()
-		let first = Held.start(goes)
-		let second = Held.start(goes)
-		let sender = spawn Sender.create()
-		var to = ReceiverHandles.create(0)
-		to.push(first.owner.handle)
-		to.push(second.owner.handle)
-		lock(first.record, offset: serviceMutedLockOffset)
-		lock(second.record, offset: serviceMutedLockOffset)
-		try sender.sends(to, ran: ran, name: name, goes: messageGoes) otherwise panic("a live service takes the send")
-		let slept = asleepOnRing(first.record) and asleepOnRing(second.record)
-		unlock(second.record, offset: serviceMutedLockOffset)
-		unlock(first.record, offset: serviceMutedLockOffset)
-		if not slept then panic("the two parts did not both sleep on the lists' locks")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: name)
-		let svc = __Raw.loadWord(name, offset: 0)
-		let onFirst = onRing(first.record, sender: svc)
-		let onSecond = onRing(second.record, sender: svc)
-		if onFirst != 1 or onSecond != 1 or entriesOf(svc) != 2 then panic("the service is {onFirst} times on one receiver's list and {onSecond} times on the other's, and counts {entriesOf(svc)} entries")
-		letGo(goes)
-		first.ends()
-		second.ends()
-		letGo(messageGoes)
-		sender.stop()
-		if __Raw.loadAcquire(ran, offset: 0) != receivers then panic("a message of the loop was not handled")
-		free(goes)
-		free(messageGoes)
-		free(ran)
-		free(name)
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let goes = newWord()
+	let messageGoes = newWord()
+	let ran = newWord()
+	let name = newWord()
+	let first = Held.start(goes)
+	let second = Held.start(goes)
+	let sender = spawn Sender.create()
+	var to = ReceiverHandles.create(0)
+	to.push(first.owner.handle)
+	to.push(second.owner.handle)
+	lock(first.record, offset: serviceMutedLockOffset)
+	lock(second.record, offset: serviceMutedLockOffset)
+	try sender.sends(to, ran: ran, name: name, goes: messageGoes) otherwise panic("a live service takes the send")
+	let slept = asleepOnRing(first.record) and asleepOnRing(second.record)
+	unlock(second.record, offset: serviceMutedLockOffset)
+	unlock(first.record, offset: serviceMutedLockOffset)
+	if not slept then panic("the two parts did not both sleep on the lists' locks")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: name)
+	let svc = __Raw.loadWord(name, offset: 0)
+	let onFirst = onRing(first.record, sender: svc)
+	let onSecond = onRing(second.record, sender: svc)
+	if onFirst != 1 or onSecond != 1 or entriesOf(svc) != 2 then panic("the service is {onFirst} times on one receiver's list and {onSecond} times on the other's, and counts {entriesOf(svc)} entries")
+	letGo(goes)
+	first.ends()
+	second.ends()
+	letGo(messageGoes)
+	sender.stop()
+	if __Raw.loadAcquire(ran, offset: 0) != receivers then panic("a message of the loop was not handled")
+	free(goes)
+	free(messageGoes)
+	free(ran)
+	free(name)
 	print("the service was listed on each receiver, and both messages were handled\n")
 	return 0
 end 'main'

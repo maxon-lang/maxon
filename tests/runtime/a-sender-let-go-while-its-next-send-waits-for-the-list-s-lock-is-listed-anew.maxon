@@ -7,6 +7,7 @@
 // with: runtime/looks
 // with: runtime/heldreceivers
 // with: runtime/rings
+// processors: 2 or more
 //> the sender was let go and listed anew
 
 service Sender has stopPolicy Drain
@@ -28,35 +29,33 @@ end 'Sender'
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-		let receiverGoes = newWord()
-		let listed = newWord()
-		let senderGoes = newWord()
-		let looked = newWord()
-		let held = Held.start(receiverGoes)
-		let sender = spawn Sender.create()
-		try sender.sends(held.owner.handle, record: held.record, listed: listed, goes: senderGoes, looked: looked) otherwise panic("a live service takes the send")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: listed)
-		lock(held.record, offset: serviceMutedLockOffset)
-		letGo(senderGoes)
-		let slept = asleepOnRing(held.record)
-		let newest = __Raw.loadWord(held.record, offset: serviceMutedOffset)
-		// Nothing is left to unmute past the lock: the sender runs, so it is let go whole in this hold.
-		let list = oldestLeave(held.record, newest: newest, last: newest)
-		unlock(held.record, offset: serviceMutedLockOffset)
-		if list != noSender then panic("a sender that runs was left for an unmute")
-		if not slept then panic("the second send did not sleep on the list's lock")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: looked)
-		sender.requestStop()
-		letGo(receiverGoes)
-		sender.stop()
-		held.ends()
-		free(receiverGoes)
-		free(listed)
-		free(senderGoes)
-		free(looked)
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let receiverGoes = newWord()
+	let listed = newWord()
+	let senderGoes = newWord()
+	let looked = newWord()
+	let held = Held.start(receiverGoes)
+	let sender = spawn Sender.create()
+	try sender.sends(held.owner.handle, record: held.record, listed: listed, goes: senderGoes, looked: looked) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: listed)
+	lock(held.record, offset: serviceMutedLockOffset)
+	letGo(senderGoes)
+	let slept = asleepOnRing(held.record)
+	let newest = __Raw.loadWord(held.record, offset: serviceMutedOffset)
+	// Nothing is left to unmute past the lock: the sender runs, so it is let go whole in this hold.
+	let list = oldestLeave(held.record, newest: newest, last: newest)
+	unlock(held.record, offset: serviceMutedLockOffset)
+	if list != noSender then panic("a sender that runs was left for an unmute")
+	if not slept then panic("the second send did not sleep on the list's lock")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: looked)
+	sender.requestStop()
+	letGo(receiverGoes)
+	sender.stop()
+	held.ends()
+	free(receiverGoes)
+	free(listed)
+	free(senderGoes)
+	free(looked)
 	print("the sender was let go and listed anew\n")
 	return 0
 end 'main'

@@ -1,0 +1,55 @@
+// with: runtime/watches
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The batches within which a record whose grace has passed is taken again: what the processor holds, the take that seals,
+	// and the one that finds the sealed batch ready.
+	export let batchesAfter = 3 as Count
+
+	// What the words of a freed record are filled with.
+	let pattern = 0x5a5a5a5a5a5a5a5a as Count
+
+	// startRecord gives a record taken from the table the words of a service's that its end reads: its own end still to come,
+	// no arms, and its life hold beside a behaviour's, which its end leaves.
+	export function startRecord(record Count)
+		__Raw.storeWord(record, offset: serviceChildrenOffset, value: serviceOwnEnd)
+		__Raw.storeWord(record, offset: serviceArmedOffset, value: 0)
+		__Raw.storeWord(record, offset: serviceCountOffset, value: 2)
+	end 'startRecord'
+
+	export function releaseForReuse(first Count)
+		var offset = 0 as Count
+		while offset < serviceBytes 'fill'
+			if patterned(offset) then __Raw.storeWord(first, offset: offset, value: pattern)
+			offset = offset + wordBytes
+		end 'fill'
+		tableRelease(first)
+		flushEndedServices(__Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset))
+		var kept = true
+		offset = 0
+		while offset < serviceBytes 'kept'
+			if patterned(offset) and offset != serviceParentOffset and offset != serviceBatchOffset and __Raw.loadWord(first, offset: offset) != pattern then kept = false
+			offset = offset + wordBytes
+		end 'kept'
+		print("before its grace only its parent's word and its batch's are written: {kept}\n")
+	end 'releaseForReuse'
+
+	export function reusedRecord(first Count, scheduler Count) returns Count
+		var again = tableTake()
+		for _ in 1 upto batchesAfter * serviceBatch 'sealed'
+			if again == first then break 'sealed'
+			if graceOver(scheduler) == unset then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
+			again = tableTake()
+		end 'sealed'
+		return again
+	end 'reusedRecord'
+
+	// patterned is whether the case fills the word at an offset of a freed record: not its handle, and not the boxes that its reuse frees.
+	function patterned(offset Count) returns bool
+		return offset != serviceHandleOffset and offset != servicePendingOffset and offset != serviceHoldsOffset
+	end 'patterned'
+
+	// graceOver is whether the grace period of the table's sealed records has passed.
+	export function graceOver(scheduler Count) returns Count
+		return set if gracePassed(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), scheduler: scheduler) else unset
+	end 'graceOver'
+#endif

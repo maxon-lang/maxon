@@ -6,6 +6,7 @@
 // with: runtime/looks
 // with: runtime/heldreceivers
 // with: runtime/rings
+// processors: 2 or more
 //> the release let the service go, and it ended while its receiver was behind
 
 service Sender has stopPolicy Drain
@@ -24,31 +25,29 @@ let mainAndReceiver = 2 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-		let receiverGoes = newWord()
-		let name = newWord()
-		let held = Held.start(receiverGoes)
-		let sender = spawn Sender.create()
-		testHoldsChange(scheduler, clear: 0, add: testHoldListing)
-		try sender.sends(held.owner.handle, name: name) otherwise panic("a live service takes the send")
-		enterBlocking()
-		holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
-		exitBlocking()
-		let own = __Raw.loadAcquire(name, offset: 0)
-		sender.requestStop()
-		if __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitNone then panic("the send listed its service before the stop")
-		testHoldsChange(scheduler, clear: testHoldListing, add: 0)
-		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
-		watchUntil(__Raw.codeAddress("isReleased"), argument: own)
-		awaitRunning(mainAndReceiver)
-		if onRing(held.record, sender: own) != 0 then panic("the release left the closed service on the ring of its receiver")
-		sender.stop()
-		letGo(receiverGoes)
-		held.ends()
-		free(receiverGoes)
-		free(name)
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let receiverGoes = newWord()
+	let name = newWord()
+	let held = Held.start(receiverGoes)
+	let sender = spawn Sender.create()
+	testHoldsChange(scheduler, clear: 0, add: testHoldListing)
+	try sender.sends(held.owner.handle, name: name) otherwise panic("a live service takes the send")
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	let own = __Raw.loadAcquire(name, offset: 0)
+	sender.requestStop()
+	if __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitNone then panic("the send listed its service before the stop")
+	testHoldsChange(scheduler, clear: testHoldListing, add: 0)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	watchUntil(__Raw.codeAddress("isReleased"), argument: own)
+	awaitRunning(mainAndReceiver)
+	if onRing(held.record, sender: own) != 0 then panic("the release left the closed service on the ring of its receiver")
+	sender.stop()
+	letGo(receiverGoes)
+	held.ends()
+	free(receiverGoes)
+	free(name)
 	print("the release let the service go, and it ended while its receiver was behind\n")
 	return 0
 end 'main'

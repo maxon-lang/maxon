@@ -10,6 +10,7 @@
 // The coroutine's send then fails, and it returns while the receiver is still held. Once the receiver has run every message,
 // its gate counts no place: neither a parked one nor one that no message holds.
 // One processor cannot hold the case: the coroutine keeps it while it is held.
+// processors: 2 or more
 //> a task cancelled as it decided to wait for room failed that send: cancelled, its place given back
 
 let flood = 200 as Count
@@ -39,25 +40,23 @@ end 'CancelledJoinReceiver'
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
-		let receiver = spawn CancelledJoinReceiver.create()
-		if not (try await receiver.handle.ready() otherwise false) then panic("the receiver did not start")
-		try receiver.handle.hold() otherwise panic("an open mailbox takes the send")
-		let slot = alloc(wordBytes)
-		__Raw.storeWord(slot, offset: 0, value: noGreen)
-		let canceller = greenSpawn(__Raw.codeAddress("cancelHeld"))
-		greenSetArgument(canceller, index: 0, value: slot)
-		greenReady(canceller)
-		let pouring = async pour(receiver.handle, slot: slot)
-		let poured = await pouring
-		_ = greenAwait(canceller)
-		free(slot)
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-		if poured >= flood then panic("the cancelled coroutine's slowed send was not refused")
-		if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("the refused send's place was not given back")
-		receiver.stop()
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldSlowedJoin or testHoldNoPreempt)
+	let receiver = spawn CancelledJoinReceiver.create()
+	if not (try await receiver.handle.ready() otherwise false) then panic("the receiver did not start")
+	try receiver.handle.hold() otherwise panic("an open mailbox takes the send")
+	let slot = alloc(wordBytes)
+	__Raw.storeWord(slot, offset: 0, value: noGreen)
+	let canceller = greenSpawn(__Raw.codeAddress("cancelHeld"))
+	greenSetArgument(canceller, index: 0, value: slot)
+	greenReady(canceller)
+	let pouring = async pour(receiver.handle, slot: slot)
+	let poured = await pouring
+	_ = greenAwait(canceller)
+	free(slot)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	if poured >= flood then panic("the cancelled coroutine's slowed send was not refused")
+	if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("the refused send's place was not given back")
+	receiver.stop()
 	print("a task cancelled as it decided to wait for room failed that send: cancelled, its place given back\n")
 	return 0
 end 'main'

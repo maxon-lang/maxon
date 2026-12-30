@@ -1,22 +1,10 @@
-// The service table (runtime/servicetable.maxon): a handle finds its record by its index, a service's end with no child
-// completes it, which steps its generation once, so a send through a handle of it fails as one to a stopped service even with its gate open, and so
-// does one whose service ends between its compare and its reserve, which finds the gate closed; until its grace period has
-// passed a freed record is written only at its parent's word and its batch's, since a late reader may read the rest, and it
-// is not reused while another processor that was running when it was freed has not picked again (a spinner in the runtime's
-// holdProcessor, which the monitor never stops, where a spin in this file's own code, the program's, is stopped once its
-// slice is over and its processor picks), and is reused once it has, with its next generation; and a record whose generation
-// is the last is retired, listed with the retired ones and never taken again. With one processor there is no other to wait for. A freed record waits on its
-// processor until a batch of them goes to the table, which the case has its processor do at once (flushEndedServices).
+// The spinner holds a processor through the release. It runs in the runtime because the monitor could stop a program loop at its slice.
+// processors: 2 or more
+// with: runtime/recordgrace
 // with: runtime/watches
-//> a handle finds its record: true
-//> live before its end: true, after: false
-//> a second end steps nothing: true
-//> a send through a stale handle with the gate open: stopped
-//> a send to a service that ended after its compare: stopped
 //> before its grace only its parent's word and its batch's are written: true
 //> a freed record is reused while another processor has not picked: false
 //> after it has: true, with the next generation: true
-//> a retired record: listed: true, taken again: false
 
 // The spinner's flags: set once it spins, and set to stop it.
 let spinningOffset = 0 as Count
@@ -28,124 +16,39 @@ let flagsBytes = 16 as Count
 // The takes while the spinner holds its processor: several batches.
 let takesHeld = 200 as Count
 
-// The batches within which a record whose grace has passed is taken again: what the processor holds, the take that seals,
-// and the one that finds the sealed batch ready.
-let batchesAfter = 3 as Count
-
-// What the words of a freed record are filled with.
-let pattern = 0x5a5a5a5a5a5a5a5a as Count
-
 function main() returns ExitCode
 	let first = tableTake()
 	let handle = handleOf(first)
 	startRecord(first)
-	__Raw.storeWord(first, offset: serviceGateOffset, value: 0)
-	print("a handle finds its record: {serviceRecord(handle) == first}\n")
-	let liveBefore = serviceLive(first, given: handle)
 	serviceOwnEnded(first)
-	let ended = handleOf(first)
-	print("live before its end: {liveBefore}, after: {serviceLive(first, given: handle)}\n")
-	serviceOwnEnded(first)
-	print("a second end steps nothing: {ended != handle and handleOf(first) == ended}\n")
-	print("a send through a stale handle with the gate open: {sendWord(serviceReserve(handle))}\n")
-	// The end that comes between a sender's compare and its compare-exchange closes the gate before its generation steps.
-	let racing = tableTake()
-	startRecord(racing)
-	__Raw.storeWord(racing, offset: serviceGateOffset, value: serviceClosed)
-	print("a send to a service that ended after its compare: {sendWord(serviceReserve(handleOf(racing)))}\n")
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-	let others = procCount(scheduler) > 1
 	let flags = alloc(flagsBytes)
-	var spinner = 0 as Count
-	if others 'spin'
-		spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
-		greenSetArgument(spinner, index: 0, value: flags)
-		greenReady(spinner)
-		awaitCount(flags, offset: spinningOffset, count: set)
-	end 'spin'
-	var offset = 0 as Count
-	while offset < serviceBytes 'fill'
-		if patterned(offset) then __Raw.storeWord(first, offset: offset, value: pattern)
-		offset = offset + wordBytes
-	end 'fill'
-	tableRelease(first)
-	flushMine()
-	var kept = true
-	offset = 0
-	while offset < serviceBytes 'kept'
-		if patterned(offset) and offset != serviceParentOffset and offset != serviceBatchOffset and __Raw.loadWord(first, offset: offset) != pattern then kept = false
-		offset = offset + wordBytes
-	end 'kept'
-	print("before its grace only its parent's word and its batch's are written: {kept}\n")
+	let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
+	greenSetArgument(spinner, index: 0, value: flags)
+	greenReady(spinner)
+	awaitCount(flags, offset: spinningOffset, count: set)
+	releaseForReuse(first)
 	var early = false
-	if others 'held'
-		for _ in 0 upto takesHeld 'early'
-			if tableTake() == first then early = true
-		end 'early'
-	end 'held'
+	for _ in 0 upto takesHeld 'early'
+		if tableTake() == first then early = true
+	end 'early'
 	print("a freed record is reused while another processor has not picked: {early}\n")
-	if others 'stop'
-		__Raw.storeRelease(flags, offset: stopOffset, value: set)
-		_ = greenAwait(spinner)
-	end 'stop'
+	__Raw.storeRelease(flags, offset: stopOffset, value: set)
+	_ = greenAwait(spinner)
 	// The thread that ran the spinner may reach its next scheduling point long after the spinner's await returns here, and then tells of
 	// its stop. A processor that was idle is in the way too between its thread's taking it and its first pick.
-	var again = tableTake()
-	for _ in 1 upto batchesAfter * serviceBatch 'sealed'
-		if again == first then break 'sealed'
-		if graceOver(scheduler) == unset then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
-		again = tableTake()
-	end 'sealed'
+	let again = reusedRecord(first, scheduler: scheduler)
 	print("after it has: {again == first}, with the next generation: {handleOf(again) == __Raw.wrappingAdd(handle, right: serviceGenerationUnit)}\n")
-	let last = tableTake()
-	__Raw.storeWord(last, offset: serviceHandleOffset, value: __Raw.wrappingAdd(handleOf(last) and serviceIndexMask, right: lastServiceGeneration))
-	startRecord(last)
-	serviceOwnEnded(last)
-	tableRelease(last)
-	let listed = __Raw.loadWord(serviceTable(), offset: svcTableRetiredOffset) == last
-	var takenAgain = false
-	for _ in 0 upto batchesAfter * serviceBatch 'later'
-		greenYield()
-		if tableTake() == last then takenAgain = true
-	end 'later'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	print("a retired record: listed: {listed}, taken again: {takenAgain}\n")
 	free(flags)
 	return 0
 end 'main'
-
-// patterned is whether the case fills the word at an offset of a freed record: not its handle, and not the boxes that its reuse frees.
-function patterned(offset Count) returns bool
-	return offset != serviceHandleOffset and offset != servicePendingOffset and offset != serviceHoldsOffset
-end 'patterned'
-
-function flushMine()
-	flushEndedServices(__Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset))
-end 'flushMine'
-
-// graceOver is whether the grace period of the table's sealed records has passed.
-function graceOver(scheduler Count) returns Count
-	return set if gracePassed(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), scheduler: scheduler) else unset
-end 'graceOver'
 
 // testSpinner holds its processor, never picking, until it is told to stop.
 function testSpinner(g Count) returns Count
 	holdProcessor(greenArgument(g, index: 0), spinning: spinningOffset, stop: stopOffset)
 	return 0
 end 'testSpinner'
-
-// startRecord gives a record taken from the table the words of a service's that its end reads: its own end still to come,
-// no arms, and its life hold beside a behaviour's, which its end leaves.
-function startRecord(record Count)
-	__Raw.storeWord(record, offset: serviceChildrenOffset, value: serviceOwnEnd)
-	__Raw.storeWord(record, offset: serviceArmedOffset, value: 0)
-	__Raw.storeWord(record, offset: serviceCountOffset, value: 2)
-end 'startRecord'
-
-function sendWord(status Count) returns String
-	if status == sendStopped then return "stopped"
-	return "accepted"
-end 'sendWord'
 
 // unsupported-targets: wasm32-wasi

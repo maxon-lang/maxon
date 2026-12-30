@@ -496,6 +496,7 @@ type CorpusTally
 	var leftOut as Count
 	var byHand as ast.StringList
 	var forRunOrHost as ast.StringList
+	var skippedWorkers as ast.StringList
 	// moveCountFile is the file that the executables of a run that moves stacks count their moves in (CorpusOptions), "" for
 	// a run that moves none.
 	var moveCountFile as String
@@ -514,7 +515,7 @@ type CorpusTally
 	var alone as AloneTally
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0, alone: AloneTally.make(false)}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), skippedWorkers: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0, alone: AloneTally.make(false)}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -527,6 +528,9 @@ type CorpusTally
 			byHand.push(job.name.clone())
 			return
 		end 'byHand'
+		for reason in result.skippedWorkers 'workers'
+			skippedWorkers.push("{job.name} ({reason})")
+		end 'workers'
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
@@ -575,7 +579,9 @@ type CorpusTally
 		var manual = ""
 		if byHand.count() > 0 then manual = ", {byHand.count()} manual, left out: {byHand.joined(separator: ", ")}"
 		var skipped = ""
-		for named in forRunOrHost 'skipped'
+		var omissions = forRunOrHost.clone()
+		omissions.append(skippedWorkers.clone())
+		for named in omissions 'skipped'
 			print("{forRunOrHostPrefix}{named}\n")
 		end 'skipped'
 		if forRunOrHost.count() > 0 then skipped = ", {forRunOrHost.count()} skipped for this run or host"
@@ -1262,8 +1268,9 @@ end 'statedMoveGap'
 function moveGapVerdict(job Job, consumes result TestResult, stackMoves Count) returns TestResult
 	if stackMoves == 0 or (result.outcome != TestOutcome.testPassed and result.outcome != TestOutcome.testFailed) then return result
 	let why = try statedMoveGap(job) otherwise return result
-	if result.outcome == TestOutcome.testPassed then return TestResult.failed("the case says `{moveGapPrefix} {why}` and passes where every check moves stacks: remove the directive")
-	return TestResult.skippedForRunOrHost("left out of the move mode: {why}")
+	var verdict = TestResult.failed("the case says `{moveGapPrefix} {why}` and passes where every check moves stacks: remove the directive") if result.outcome == TestOutcome.testPassed else TestResult.skippedForRunOrHost("left out of the move mode: {why}")
+	verdict.skippedWorkers = result.skippedWorkers.clone()
+	return verdict
 end 'moveGapVerdict'
 
 // leftOutResult is the result of a test that the run leaves out: one that is run by hand is counted and named, one whose pass is
@@ -1582,16 +1589,27 @@ end 'runPending'
 // runCompiledProgram runs the executable of a program of the corpus, and its sanitized build when it is to, lets another
 // executable run, and then runs the program under the interpreter when it is to.
 function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPending)
-	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus, serial: pending.index, runScratch: bench.scratch)
+	// Select after staging so even a fully skipped program can supply its executable to a later run under other counts.
+	let selected = pending.expect.processors.workers(bench.corpus.workerCounts, inherited: bench.corpus.inheritedWorkers)
+	var result = TestResult.skippedForRunOrHost((try selected.skipped.first() otherwise panic("test: no workers and no reason")).clone()) if selected.counts.isEmpty() else runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, counts: selected.counts, options: bench.corpus, serial: pending.index, runScratch: bench.scratch)
 	if result.outcome == TestOutcome.testPassed 'passed'
 		if let compile = try CaseCompile.ofCorpus(bench.runtimes.sanitized, job: corpusJobAt(bench.jobs, index: pending.index), build: CorpusBuild.sanitized, corpus: bench.corpus) 'sanitized'
-			result = keepingTimes(sanitizedProgramRun(compile, expect: pending.expect, exe: bench.scratch.sanitizedExecutableAt(pending.index), options: bench.corpus, serial: pending.index, runScratch: bench.scratch), earlier: result)
+			let workers = match pending.expect.processors 'need'
+				unstated gives 0 as Count
+				exact or
+				atLeast gives try selected.counts.first() otherwise panic("test: passed without a worker count")
+			end 'need'
+			result = keepingTimes(sanitizedProgramRun(compile, expect: pending.expect, exe: bench.scratch.sanitizedExecutableAt(pending.index), options: bench.corpus, serial: pending.index, runScratch: bench.scratch, workers: workers), earlier: result)
 		end 'sanitized'
 	end 'passed'
 	releaseExecutable(bench)
-	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
+	if result.outcome == TestOutcome.testPassed and pending.interprets 'interpreted'
 		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect, pins: bench.corpus.pins)
 	end 'interpreted'
+	for (index, reason) in selected.skipped.enumerated() 'skipped'
+		if index == 0 and selected.counts.isEmpty() then continue 'skipped'
+		result.skippedWorkers.push(reason.clone())
+	end 'skipped'
 	if not pending.shared then try discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo) otherwise ignore
 	settleJob(bench, index: pending.index, result: result.checkedAs(pending.aloneChecks))
 end 'runCompiledProgram'
@@ -1624,6 +1642,11 @@ end 'ranSpecTest'
 // interpretedAfter is the result of the interpreter's run of a program whose native runs ended in native, with the time of
 // the native runs and the interpreter's.
 function interpretedAfter(native TestResult, compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
+	if not expect.processors.accepts(1) 'short'
+		var kept = native.clone()
+		kept.skippedWorkers.push("{expect.processors.reason()}, the interpreter has one processor")
+		return kept
+	end 'short'
 	let started = Clock.nowNanos() as Count
 	var result = keepingTimes(runInterpreted(compiled, expect: expect, pins: pins).failingAs(FailedRun.interpreted), earlier: native)
 	result.interpretedNanos = elapsedSince(started)

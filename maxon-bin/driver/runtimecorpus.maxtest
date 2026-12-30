@@ -1,6 +1,79 @@
 // A run of the corpus compiles the runtime once for its tests of the runtime, whose native builds are those of each compiled alone. The
 // runtime here is the small one of linkOnlyOptions.
 
+test 'a processor directive needs one positive count and agrees with every count of its model harness'
+	for value in ["", "0", "0 or more", "-1", "2 3", "2 or", "2 or more extra", "99999999999999999999999999"] 'values'
+		let line = "// processors: {value}"
+		requireRefusal(expectationOfLine(line), fragments: ["p.maxon", "processors:"], what: line)
+	end 'values'
+	let exact = "// processors: 2"
+	let minimum = "// processors: 2 or more"
+	requireRefusal(twoLines(exact, second: minimum), fragments: ["p.maxon", "processors:"], what: "two processor directives")
+	for (need, choices) in [(exact.clone(), "2 3"), (minimum.clone(), "1 2")] 'incompatible'
+		let harness = "// model-harness: processors {choices}"
+		for text in ["{need}\n{harness}\n", "{harness}\n{need}\n"] 'orders'
+			let conflict = directivesOf(["p.maxon"], texts: [text.clone()], isProject: false)
+			requireRefusal(conflict, fragments: ["p.maxon", "processors:", "model-harness:"], what: text)
+		end 'orders'
+	end 'incompatible'
+	for (need, choices) in [(exact.clone(), "2"), (minimum.clone(), "2 3 4")] 'compatible'
+		let valid = directivesOf(["p.maxon"], texts: ["{need}\n// model-harness: processors {choices}\n"], isProject: false)
+		if not valid.refusals.isEmpty() then panic("{need} with {choices}: {valid.refusals.joined(separator: ", ")}")
+	end 'compatible'
+end 'a processor directive needs one positive count and agrees with every count of its model harness'
+
+test 'an exact processor count runs once even when the worker counts omit it or include other counts'
+	let need = corpusExpectation("// processors: 2").processors.clone()
+	for requested in [project.CountList.create(0), [1, 4] as project.CountList, [1, 2, 4] as project.CountList] 'runs'
+		let selected = need.workers(requested, inherited: 1)
+		if selected.counts.count() != 1 or selected.counts.get(0) != 2 or not selected.skipped.isEmpty() then panic("the exact run did not select two processors alone")
+	end 'runs'
+end 'an exact processor count runs once even when the worker counts omit it or include other counts'
+
+test 'a processor minimum excludes a short inherited count and leaves a sufficient one alone'
+	let need = corpusExpectation("// processors: 3 or more").processors.clone()
+	let inherited = project.CountList.create(0)
+	let short = need.workers(inherited, inherited: 2)
+	if not short.counts.isEmpty() or short.skipped.count() != 1 then panic("the short inherited count was not left out once")
+	let enough = need.workers(inherited, inherited: 3)
+	if enough.counts.count() != 1 or not enough.skipped.isEmpty() then panic("the minimum inherited count did not run")
+end 'a processor minimum excludes a short inherited count and leaves a sufficient one alone'
+
+function expectOmittedRun(expect Expectation, result TestResult, requirement String, reason String)
+	var tally = CorpusTally.make(1, slowest: 0, copies: 1, pins: HashPins.forRun())
+	tally.take(corpusJob(expect.clone()), result: sent(result))
+	if tally.unsupported != 0 or not tally.forRunOrHost.isEmpty() or tally.skippedWorkers.count() != 1 then panic("the tally confused an omitted count with a skipped program")
+	let named = tally.skippedWorkers.get(0)
+	if not named.startsWith("p ") or not named.contains(requirement) or not named.contains(reason) then panic("the tally named {named}")
+end 'expectOmittedRun'
+
+test 'a case with one worker count left out still runs at four and the tally names the omitted run'
+	let expect = corpusExpectation("// processors: 3 or more")
+	let selected = expect.processors.workers([1, 4], inherited: 1)
+	if selected.counts.count() != 1 or selected.counts.get(0) != 4 then panic("the mixed run did not select four processors alone")
+	if selected.skipped.count() != 1 then panic("the mixed run left out {selected.skipped.count()} counts")
+	var result = TestResult.of(TestOutcome.testPassed)
+	result.skippedWorkers = selected.skipped.clone()
+	expectOmittedRun(expect, result: result, requirement: "needs 3 processors or more (processors: 3 or more)", reason: "MAXON_MAX_PROCS=1")
+end 'a case with one worker count left out still runs at four and the tally names the omitted run'
+
+test 'the interpreter names the runs that need more than its one processor and checks the others'
+	let pins = HashPins.forRun()
+	let compiled = loweredInItsOwn("processor-count", of: "wrong-exit", source: "function main() returns ExitCode\n\treturn 1\nend 'main'\n")
+	var native = TestResult.of(TestOutcome.testPassed)
+	native.runs = 2
+	for count in ["2", "2 or more"] 'short'
+		let expect = corpusExpectation("// processors: {count}")
+		let result = interpretedAfter(native, compiled: compiled, expect: expect, pins: pins)
+		if result.outcome != TestOutcome.testPassed or result.runs != native.runs then panic("the interpreter changed the native verdict for {count}")
+		expectOmittedRun(expect, result: result, requirement: "processors: {count}", reason: "the interpreter has one processor")
+	end 'short'
+	for count in ["1", "1 or more"] 'enough'
+		let result = interpretedAfter(native, compiled: compiled, expect: corpusExpectation("// processors: {count}"), pins: pins)
+		if result.outcome != TestOutcome.testFailed or result.failedRun != FailedRun.interpreted or not result.skippedWorkers.isEmpty() then panic("the interpreter did not check the exit for {count}")
+	end 'enough'
+end 'the interpreter names the runs that need more than its one processor and checks the others'
+
 // writtenRuntimeTests are the jobs of two tests of the runtime, which return other codes.
 function writtenRuntimeTests(made TestDirectory) returns Jobs
 	var jobs = Jobs.create(0)

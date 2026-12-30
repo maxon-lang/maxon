@@ -7,35 +7,35 @@
 // - the spinner stops spinning, looks, finds the green thread and no idle processor, and stops;
 // - the held thread goes on to idle its processor, and reads the ask.
 // with: runtime/calls
+// with: runtime/proccount
+// processors: 2
 //> a green thread that the last spinner could not take ran
 
 // The threads that run once the spinner has stopped: main's and the held one.
 let heldRunning = 2 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) == 2 'held'
-		// The spinner waits for no green thread back from a call, so that mark is set with the hold.
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldDrop or testHoldLostWake or testNoProcSeen)
-		wakeProc(scheduler)
-		holdUntil(scheduler, hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
-		let ran = alloc(wordBytes)
-		__Raw.storeWord(ran, offset: 0, value: 0)
-		let readied = greenSpawn(__Raw.codeAddress("markRan"))
-		greenSetArgument(readied, index: 0, value: ran)
-		greenReady(readied)
-		startThreadFor(scheduler, proc: noProc, spinning: false)
-		holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
-		testHoldsChange(scheduler, clear: 0, add: testRequeueDone)
-		awaitRunning(heldRunning)
-		testHoldsChange(scheduler, clear: 0, add: testDropGo)
-		while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
-			__Raw.spinPause()
-		end 'waiting'
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-		_ = greenAwait(readied)
-		free(ran)
-	end 'held'
+	let scheduler = schedulerWithProcessors(2)
+	// The spinner waits for no green thread back from a call, so that mark is set with the hold.
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldDrop or testHoldLostWake or testNoProcSeen)
+	wakeProc(scheduler)
+	holdUntil(scheduler, hold: testHoldLostWake, bits: testSpinnerIdled, value: testSpinnerIdled)
+	let ran = alloc(wordBytes)
+	__Raw.storeWord(ran, offset: 0, value: 0)
+	let readied = greenSpawn(__Raw.codeAddress("markRan"))
+	greenSetArgument(readied, index: 0, value: ran)
+	greenReady(readied)
+	startThreadFor(scheduler, proc: noProc, spinning: false)
+	holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
+	testHoldsChange(scheduler, clear: 0, add: testRequeueDone)
+	awaitRunning(heldRunning)
+	testHoldsChange(scheduler, clear: 0, add: testDropGo)
+	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+		__Raw.spinPause()
+	end 'waiting'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(readied)
+	free(ran)
 	print("a green thread that the last spinner could not take ran\n")
 	return 0
 end 'main'

@@ -4,29 +4,29 @@
 // other of two processors, not spinning, after its last look at the run queues; main readies a green thread on its own processor
 // then, and lets the held thread go on. Main never leaves its thread: it sleeps on the hold rather than yielding and spins while it
 // waits for the run, and testHoldNoPreempt keeps it from being preempted, so only the held thread can run the green thread.
+// with: runtime/proccount
+// processors: 2
 //> a green thread readied while no processor was idle ran
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) == 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldDrop or testHoldNoPreempt)
-		let dropper = greenSpawn(__Raw.codeAddress("returnAtOnce"))
-		greenReady(dropper)
-		holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
-		let ran = alloc(wordBytes)
-		__Raw.storeWord(ran, offset: 0, value: 0)
-		let readied = greenSpawn(__Raw.codeAddress("markRan"))
-		greenSetArgument(readied, index: 0, value: ran)
-		greenReady(readied)
-		testHoldsChange(scheduler, clear: 0, add: testDropGo)
-		while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
-			__Raw.spinPause()
-		end 'waiting'
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-		_ = greenAwait(dropper)
-		_ = greenAwait(readied)
-		free(ran)
-	end 'held'
+	let scheduler = schedulerWithProcessors(2)
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldDrop or testHoldNoPreempt)
+	let dropper = greenSpawn(__Raw.codeAddress("returnAtOnce"))
+	greenReady(dropper)
+	holdUntil(scheduler, hold: testHoldDrop, bits: testDropHeld, value: testDropHeld)
+	let ran = alloc(wordBytes)
+	__Raw.storeWord(ran, offset: 0, value: 0)
+	let readied = greenSpawn(__Raw.codeAddress("markRan"))
+	greenSetArgument(readied, index: 0, value: ran)
+	greenReady(readied)
+	testHoldsChange(scheduler, clear: 0, add: testDropGo)
+	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+		__Raw.spinPause()
+	end 'waiting'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(dropper)
+	_ = greenAwait(readied)
+	free(ran)
 	print("a green thread readied while no processor was idle ran\n")
 	return 0
 end 'main'

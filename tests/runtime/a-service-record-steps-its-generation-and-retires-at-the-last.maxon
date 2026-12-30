@@ -1,0 +1,56 @@
+// with: runtime/recordgrace
+// with: runtime/watches
+//> a handle finds its record: true
+//> live before its end: true, after: false
+//> a second end steps nothing: true
+//> a send through a stale handle with the gate open: stopped
+//> a send to a service that ended after its compare: stopped
+//> before its grace only its parent's word and its batch's are written: true
+//> after its grace: true, with the next generation: true
+//> a retired record: listed: true, taken again: false
+
+function main() returns ExitCode
+	let first = tableTake()
+	let handle = handleOf(first)
+	startRecord(first)
+	__Raw.storeWord(first, offset: serviceGateOffset, value: 0)
+	print("a handle finds its record: {serviceRecord(handle) == first}\n")
+	let liveBefore = serviceLive(first, given: handle)
+	serviceOwnEnded(first)
+	let ended = handleOf(first)
+	print("live before its end: {liveBefore}, after: {serviceLive(first, given: handle)}\n")
+	serviceOwnEnded(first)
+	print("a second end steps nothing: {ended != handle and handleOf(first) == ended}\n")
+	print("a send through a stale handle with the gate open: {sendWord(serviceReserve(handle))}\n")
+	// The end that comes between a sender's compare and its compare-exchange closes the gate before its generation steps.
+	let racing = tableTake()
+	startRecord(racing)
+	__Raw.storeWord(racing, offset: serviceGateOffset, value: serviceClosed)
+	print("a send to a service that ended after its compare: {sendWord(serviceReserve(handleOf(racing)))}\n")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	releaseForReuse(first)
+	let again = reusedRecord(first, scheduler: scheduler)
+	print("after its grace: {again == first}, with the next generation: {handleOf(again) == __Raw.wrappingAdd(handle, right: serviceGenerationUnit)}\n")
+	let last = tableTake()
+	__Raw.storeWord(last, offset: serviceHandleOffset, value: __Raw.wrappingAdd(handleOf(last) and serviceIndexMask, right: lastServiceGeneration))
+	startRecord(last)
+	serviceOwnEnded(last)
+	tableRelease(last)
+	let listed = __Raw.loadWord(serviceTable(), offset: svcTableRetiredOffset) == last
+	var takenAgain = false
+	for _ in 0 upto batchesAfter * serviceBatch 'later'
+		greenYield()
+		if tableTake() == last then takenAgain = true
+	end 'later'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("a retired record: listed: {listed}, taken again: {takenAgain}\n")
+	return 0
+end 'main'
+
+function sendWord(status Count) returns String
+	if status == sendStopped then return "stopped"
+	return "accepted"
+end 'sendWord'
+
+// unsupported-targets: wasm32-wasi

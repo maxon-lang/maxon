@@ -1,11 +1,12 @@
 // On macOS a signal that breaks off an open of a FIFO can lose it an end that comes as the signal does: XNU's fifo_open keeps
 // nothing of that end for the open made again, which then waits for good. So a thread blocks every signal for the open (openHeld).
-// In each round a green thread opens a FIFO to read, and main sends that thread the preemption signal over and over while it
-// brings the writer, which can open its end only once the reader is counted, and on until the reader has what was written.
+// In each round a green thread opens a FIFO to read. Main signals it on either side of the writer's arrival, which can happen only
+// once the reader is counted. A signal on every failed try can keep breaking off the reader's open before the writer sees it.
 // A round whose reader has not ended by its deadline has lost its writer. Linux's fifo_open keeps the end that came, so the
 // same holds there with nothing blocked. A second processor is what lets main signal while the reader's thread is in its open.
 // with: runtime/rounds
 // with: runtime/signals
+// processors: 2 or more
 //> the opens of 100 readers that signals reached had what their writer wrote
 
 let testRoundCount = 100 as Count
@@ -31,22 +32,20 @@ end 'testPath'
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) >= 2 'signalling'
-		let path = testPath()
-		let cPath = cPathOf(path)
-		if failed(dsFifoMade(cPath)) then panic("the FIFO was not made")
-		freeUncounted(cPath)
-		let round = alloc(testRoundBytes)
-		// A reader that stays on the thread it named is one that main's signals reach.
-		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-		for _ in 0 upto testRoundCount 'rounds'
-			testRound(scheduler, round: round, path: path)
-		end 'rounds'
-		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
-		free(round)
-		var refused = 0 as Count
-		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
-	end 'signalling'
+	let path = testPath()
+	let cPath = cPathOf(path)
+	if failed(dsFifoMade(cPath)) then panic("the FIFO was not made")
+	freeUncounted(cPath)
+	let round = alloc(testRoundBytes)
+	// A reader that stays on the thread it named is one that main's signals reach.
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	for _ in 0 upto testRoundCount 'rounds'
+		testRound(scheduler, round: round, path: path)
+	end 'rounds'
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	free(round)
+	var refused = 0 as Count
+	osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
 	write(standardOutputStream, text: "the opens of {testRoundCount} readers that signals reached had what their writer wrote\n")
 	return 0
 end 'main'
@@ -66,16 +65,16 @@ function testRound(scheduler Count, round Count, path String)
 	#else
 		let writing = macosOpenWriteOnly or openNonblock
 	#endif
+	threadSignalled(thread, signal: preemptionSignal)
 	var writer = openPath(path, flags: writing, mode: 0)
 	while failed(writer) 'uncounted'
-		threadSignalled(thread, signal: preemptionSignal)
 		if nanotime(__Raw.threadContext()) > deadline then panic("no reader of the FIFO was counted")
 		writer = openPath(path, flags: writing, mode: 0)
 	end 'uncounted'
+	threadSignalled(thread, signal: preemptionSignal)
 	if sysWrite(writer, data: __Raw.stringBytes(testWritten), length: __Raw.stringLength(testWritten)) != __Raw.stringLength(testWritten) then panic("the word was not written")
 	closeFd(writer)
 	while __Raw.loadAcquire(round, offset: testReadOffset) != set 'reading'
-		threadSignalled(thread, signal: preemptionSignal)
 		if nanotime(__Raw.threadContext()) > deadline then panic("a reader's open lost its writer")
 	end 'reading'
 	_ = greenAwait(reader)

@@ -8,6 +8,8 @@
 // - main lets the claimant go and waits for the stop of a service that nothing shuts down.
 // A claimant that the system runs only after the sleep is due fires it itself and claims nothing, so main arms another with twice the
 // lead. One processor cannot hold the case: main holds it, and nobody claims.
+// processors: 2 or more
+// with: runtime/idlestop
 // expect-scheduler: used
 // expect-exit: 2
 // expect-stderr: fatal error: all green threads are asleep - deadlock!
@@ -15,35 +17,12 @@
 // expect-deadlock: waitForTheService awaits the stop of Idle
 //> the last timer is fired
 
-typealias Tally = int(0 to 1000)
-
 let firstLeadNanos = 100000000 as Count
 
 let duePollMicros = 1000 as Count
 
-service Idle has stopPolicy Drain
-	var n as Tally
-
-	static function create() returns Self
-		return Self{n: 0}
-	end 'create'
-
-	export function touch(mutates self)
-		self.n = 1
-	end 'touch'
-end 'Idle'
-
-function waitForTheService() returns Count
-	let idle = spawn Idle.create()
-	try idle.touch() otherwise panic("an open mailbox with room takes the send")
-	await idle.stopped()
-	idle.stop()
-	return 0
-end 'waitForTheService'
-
 function main() returns ExitCode
-	let scheduler = schedulerOfThread()
-	if procCount(scheduler) >= 2 then fireTheTimerOfAClaim(scheduler)
+	fireTheTimerOfAClaim(schedulerOfThread())
 	print("the last timer is fired\n")
 	let waiting = async waitForTheService()
 	let index = await waiting

@@ -10,6 +10,7 @@
 //   and then wakes the event queue for the move, the two halves of expireSleep;
 // - a thread then waits in the event queue past the late wake, and the scan goes on once every other thread has stopped.
 // A lost break leaves the sleep to its hour, past the runner's deadline. One processor cannot hold the case: the scan holds it.
+// processors: 2 or more
 // with: runtime/lots
 //> a timer moved earlier while its heap was scanned fired
 
@@ -24,36 +25,34 @@ let moverRecordBytes = 16 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldAdjust or testHoldNoPreempt)
-		// Read once no stop can move main (testHoldNoPreempt).
-		let context = __Raw.threadContext()
-		let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
-		let dead = greenSpawn(__Raw.codeAddress("doNothing"))
-		let record = alloc(moverRecordBytes)
-		__Raw.storeWord(record, offset: moverStartedOffset, value: unset)
-		__Raw.storeWord(record, offset: moverSleeperOffset, value: sleeper)
-		let mover = greenSpawn(__Raw.codeAddress("mover"))
-		greenSetArgument(mover, index: 0, value: record)
-		// Apart, so that the mover runs beside main.
-		startApart(mover)
-		// Main stays on its thread, whose context it goes on with.
-		watchOnThread(__Raw.codeAddress("moverStarted"), argument: record)
-		let now = nanotime(context)
-		if not greenTimerArm(context, g: sleeper, due: __Raw.wrappingAdd(now, right: hourNanos), checkCancel: false) then panic("the sleep was not armed")
-		if not greenTimerArm(context, g: dead, due: __Raw.wrappingAdd(now, right: hourNanos + hourNanos), checkCancel: false) then panic("the dead entry was not armed")
-		greenTimerClear(dead)
-		_ = greenAwait(sleeper)
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-		lockEntry(dead)
-		let heap = entryHeap(dead)
-		unlockEntry(dead)
-		if heap != noProc then panic("the scan left the dead entry on its heap")
-		greenReady(dead)
-		_ = greenAwait(dead)
-		_ = greenAwait(mover)
-		free(record)
-	end 'held'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldAdjust or testHoldNoPreempt)
+	// Read once no stop can move main (testHoldNoPreempt).
+	let context = __Raw.threadContext()
+	let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
+	let dead = greenSpawn(__Raw.codeAddress("doNothing"))
+	let record = alloc(moverRecordBytes)
+	__Raw.storeWord(record, offset: moverStartedOffset, value: unset)
+	__Raw.storeWord(record, offset: moverSleeperOffset, value: sleeper)
+	let mover = greenSpawn(__Raw.codeAddress("mover"))
+	greenSetArgument(mover, index: 0, value: record)
+	// Apart, so that the mover runs beside main.
+	startApart(mover)
+	// Main stays on its thread, whose context it goes on with.
+	watchOnThread(__Raw.codeAddress("moverStarted"), argument: record)
+	let now = nanotime(context)
+	if not greenTimerArm(context, g: sleeper, due: __Raw.wrappingAdd(now, right: hourNanos), checkCancel: false) then panic("the sleep was not armed")
+	if not greenTimerArm(context, g: dead, due: __Raw.wrappingAdd(now, right: hourNanos + hourNanos), checkCancel: false) then panic("the dead entry was not armed")
+	greenTimerClear(dead)
+	_ = greenAwait(sleeper)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	lockEntry(dead)
+	let heap = entryHeap(dead)
+	unlockEntry(dead)
+	if heap != noProc then panic("the scan left the dead entry on its heap")
+	greenReady(dead)
+	_ = greenAwait(dead)
+	_ = greenAwait(mover)
+	free(record)
 	write(standardOutputStream, text: "a timer moved earlier while its heap was scanned fired\n")
 	return 0
 end 'main'

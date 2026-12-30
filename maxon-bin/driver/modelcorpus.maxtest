@@ -354,6 +354,24 @@ test 'the plan of a run on the machine model takes its step limit and its proces
 	end 'both'
 end 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
 
+test 'a processor directive holds on the model in turn, during calibration and under search'
+	var made = TestDirectory.make("model-processors", of: "count")
+	let source = "// processors: 2\n// model-harness: processors 2, searched from paired\nfunction paired()\n\tprint(\"paired\\n\")\nend 'paired'\n\nfunction main() returns ExitCode\n\tsleepMs(0)\n\tif procCount(schedulerOfThread()) == 2 then paired()\n\treturn 0\nend 'main'\n"
+	let held = loadedModelTest(writtenSource(made, name: "processors", source: source))
+	made.ended()
+	let pins = corpusModelPins()
+	for searched in [false, true] 'both'
+		let plan = held.planned(pins, runSeed: 0, searched: searched)
+		let outcome = plan.run(held.program, seed: 0, races: model.RaceMode.ends)
+		if String.from(outcome.out) != "paired\n" then panic("model processors: {plan.schedule.text(interp.seedOf(0))} ran to {outcome.text()}")
+	end 'both'
+	let minimum = expectationOfLine("// processors: 3 or more")
+	let choices = modelProcessors(minimum.processors)
+	if choices.counts.count() != 2 or not choices.counts.contains(3) or not choices.counts.contains(4) then panic("model processors: a minimum of three did not give three and four")
+	let tooMany = expectationOfLine("// processors: 5")
+	if not modelProcessors(tooMany.processors).isEmpty() then panic("model processors: five processors are available")
+end 'a processor directive holds on the model in turn, during calibration and under search'
+
 // movesVariableReader prints what its own environment says of MAXON_MOVE_STACKS. It runs no scheduler, so its stacks move at no check.
 let movesVariableReader = "function main() returns ExitCode\n\tlet moves = try Process.environmentVariable(\"MAXON_MOVE_STACKS\") otherwise \"unset\"\n\tprint(\"\{moves\}\\n\")\n\treturn 0\nend 'main'\n"
 

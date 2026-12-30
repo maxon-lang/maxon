@@ -79,6 +79,15 @@ within a quarter of a millisecond). The runner probes the host once for each cap
 that lacks one it prints the program as `SKIP` and names it at the end, on a line `skipped for this run or host: <program>
 (<reason>)`, apart from the programs not supported on the target. A program that says `// network: live` is skipped and named so
 unless the run is given `--network` or only compiles.
+
+A program that needs a particular number of scheduler processors says so with `// processors: 2` or
+`// processors: 2 or more`. The exact form sets `MAXON_MAX_PROCS` for the executable and replaces the list
+given by `--worker-counts`. The minimum form keeps the eligible counts. For example, with
+`--worker-counts=1,4` the runner names the program among the skips for one worker and runs it with four.
+Without a list, the minimum applies to the inherited `MAXON_MAX_PROCS` or the runtime's default.
+Both the directive and `--worker-counts` accept counts from 1 through 2147483647.
+The runtime can schedule more processors than the host has cores. The ordinary interpreter has one processor.
+Where the program needs more, the runner reports the omitted interpreter run separately from the native result.
 The two programs that listen on IPv6's wildcard, `::`, are `unsupported-targets: x64-windows`, since Windows Firewall asks the
 user to allow a program that listens on a non-loopback address, once for each executable path, and each test executable has a path
 of its own: no gate run raises a prompt. Every other listener of the corpus, the benchmark and the spec tests binds a loopback

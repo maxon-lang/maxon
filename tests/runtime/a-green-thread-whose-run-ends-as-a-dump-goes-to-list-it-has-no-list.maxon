@@ -4,88 +4,16 @@
 //
 // Two green threads run on threads of their own as the world is frozen, which the freeze misses, since nothing asks them to stop. Each is
 // readied as it runs and held for the list, and then parks or ends. The dump's own two steps are the test's here, with that end between them.
-//
-// The test freezes the world as the fatal door does, whose list is written by the thread that failed. The claim of SIGQUIT's dump would not
-// do: on Windows it is the monitor's alone, which writes the dump and ends the program as soon as it finds that claim.
+// with: runtime/dumpends
 // with: runtime/watches
+// processors: 3 or more
 // unsupported-targets: wasm32-wasi
 //> a park that meets its ready as the dump holds it: changing threads
 //> an end as the dump holds it: changing threads
 
-// The words that a green thread shares with the test: 1 once it runs, the word that lets it go on, and whether it then parks.
-let testRunsOffset = 0 as Count
-
-let testGoOffset = 8 as Count
-
-let testParksOffset = 16 as Count
-
-let testWordsBytes = 24 as Count
-
 function main() returns ExitCode
-	let scheduler = schedulerOfThread()
-	// The test has a processor of its own, and so has each of the two.
-	if procCount(scheduler) >= 2 then testEnds(scheduler, both: procCount(scheduler) >= 3)
+	testDumpEnds(true)
 	writeText(standardSlot(standardOutputStream), text: "a park that meets its ready as the dump holds it: changing threads\nan end as the dump holds it: changing threads\n")
 	// The threads that the freeze stopped hold their processors for good.
 	__Raw.exitProcess(0)
 end 'main'
-
-function testEnds(scheduler Count, both bool)
-	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-	let parks = testRunning(set)
-	let ends = testRunning(unset) if both else noGreen
-	// Before the thread's context is read, since its wait may move main. The test then ends the program with no thread suspended.
-	takeExitClaim(__Raw.threadContext())
-	let context = __Raw.threadContext()
-	__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context)
-	freezeWorld(scheduler, writer: context)
-	testEnded(scheduler, g: parks, status: greenRunnable, name: "a park that meets its ready")
-	if both then testEnded(scheduler, g: ends, status: greenDead, name: "an end")
-end 'testEnds'
-
-// testRunning is a green thread that turns on a thread of its own until its go, and that a ready has come for.
-function testRunning(parks Count) returns Count
-	let words = alloc(testWordsBytes)
-	fillWords(words, bytes: testWordsBytes, word: 0)
-	__Raw.storeWord(words, offset: testParksOffset, value: parks)
-	let g = greenSpawn(__Raw.codeAddress("testTurns"))
-	greenSetArgument(g, index: 0, value: words)
-	greenReady(g)
-	awaitCount(words, offset: testRunsOffset, count: 1)
-	if markReady(g) then testFail("a running green thread is to be queued")
-	return g
-end 'testRunning'
-
-function testTurns(g Count) returns Count
-	let words = greenArgument(g, index: 0)
-	countTold(words, offset: testRunsOffset)
-	while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'turns'
-		__Raw.spinPause()
-	end 'turns'
-	if __Raw.loadWord(words, offset: testParksOffset) == set then greenPark(awaitsWaitReason, subject: g)
-	return 0
-end 'testTurns'
-
-// testEnded holds a green thread for the list, lets its run end, with a status, and lists it.
-function testEnded(scheduler Count, g Count, status Count, name String)
-	if threadRunning(scheduler, g: g) == noThread then testFail("no thread runs the green thread")
-	let held = heldForList(g, switched: false)
-	if held != greenNotified or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed then testFail("the green thread is not held as notified")
-	__Raw.storeRelease(greenArgument(g, index: 0), offset: testGoOffset, value: set)
-	while threadRunning(scheduler, g: g) != noThread 'runs'
-		__Raw.spinPause()
-	end 'runs'
-	if __Raw.loadAcquire(g, offset: greenStatusOffset) != status then testFail("the run ended otherwise")
-	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	dumpGreenStack(line, scheduler: scheduler, g: g, status: held, switched: false, now: 0)
-	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
-	let past = dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: 0), text: " changing threads, its stack unavailable")
-	if not bytesEqual(line, other: wanted, count: past) then testFail(name)
-end 'testEnded'
-
-// testFail ends the program by itself: the fatal door would stop at the threads that the freeze stopped.
-function testFail(text String)
-	writeText(standardSlot(standardOutputStream), text: text)
-	writeText(standardSlot(standardOutputStream), text: ": no\n")
-	__Raw.exitProcess(1)
-end 'testFail'

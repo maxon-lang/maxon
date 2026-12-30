@@ -6,11 +6,23 @@
 // without one it would find nothing and go on as on a system that lacks the program.
 let modelSearchPath = "PATH=/usr/bin:/bin"
 
+function modelProcessors(need ProcessorNeed) returns casewords.ProcessorChoices
+	var choices = casewords.ProcessorChoices.every()
+	choices.counts = choices.counts.clone().filter(function(count casewords.ProcessorCount) gives need.accepts(count as Count))
+	return choices
+end 'modelProcessors'
+
 // PlanHolds is what the runs of a plan are held for.
 union PlanHolds
 	unheld
 	held(planned PlannedHolds)
 end 'PlanHolds'
+
+enum PlanGroup
+	none
+	drawn
+	drawnWithWorkers
+end 'PlanGroup'
 
 // ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment of the search path,
 // the hash pins that it holds and the `moves` variable of its harness, its standard input, the schedule that decides which of its
@@ -28,13 +40,12 @@ type ModelPlan
 	var steps as Count
 	// A run in turn is unheld whatever its harness asks.
 	var holds as PlanHolds
-	// groups is whether each seed of a search has the program in a control group of its own choice.
-	var groups as bool
+	var group as PlanGroup
 
 	// of is the plan of the test of the runtime at file, whose directives are expect, run under pins. A program copies its argument
 	// and its environment, so each byte of them moves its schedule: its one argument is the file's name alone, which no checkout or
 	// temporary directory changes, and its environment is modelSearchPath, the pins and, for a harness that says `moves`, the runtime's
-	// variable of that name alone. Its standard input is the text of its `// stdin:` directive. Its schedule is round robin, or, where
+	// variable of that name. A quota may also need a worker count. Its standard input is the text of its `// stdin:` directive. Its schedule is round robin, or, where
 	// searched, the search that a seed draws over the switch points of its calibration run, with a harness's processors, from
 	// the entry that its `searched from` names. A search is refused where the program has no function of that name or its
 	// calibration run never enters it.
@@ -44,23 +55,22 @@ type ModelPlan
 		for assignment in programAssignments(pins, token: "", assignments: StringArray.create(0), runner: TargetRunner.native, arms: false) 'pins'
 			env.push(assignment.clone())
 		end 'pins'
-		var steps = model.stepBound
-		var processors = casewords.ProcessorChoices.every()
-		if expect.isHarness() 'harness'
-			let harness = expect.harnessFor(program.image.linked.windows())
-			steps = harness.stepLimit()
-			processors = harness.processors.clone()
-		end 'harness'
-		let asks = expect.harnessAsks()
+		let choices = modelProcessors(expect.processors)
+		if choices.isEmpty() then throw ModelPlanFault.unsearchable("{file}: {expect.processors.modelReason()}")
+		let count = table.itemAt(choices.counts, at: 0)
+		let asks = expect.harnessFor(program.image.linked.windows()) if expect.isHarness() else expect.harnessAsks()
+		let steps = asks.stepLimit()
 		match asks.stackMoves 'moves'
 			every(checks) then env.push("{ir.moveStacksVariable}={checks}")
 			still then break
 		end 'moves'
 		var schedule = model.Schedule.roundRobin
 		if searched 'search'
-			let calibration = try ModelCalibration.of(program, file: file, args: args, env: env, input: expect.stdin.toByteArray(), steps: steps, from: asks.searchedFrom)
-			schedule = try calibration.searchedSchedule(processors)
-		end 'search'
+			let calibration = try ModelCalibration.of(program, file: file, args: args, env: env, input: expect.stdin.toByteArray(), steps: steps, from: asks.searchedFrom, processors: count)
+			schedule = try calibration.searchedSchedule(asks.processors if expect.isHarness() else choices)
+		end 'search' else if count > 1 'counts'
+			schedule = model.Schedule.inTurn(count, mark: model.Marking.unmarked)
+		end 'counts'
 		var holds = PlanHolds.unheld
 		if searched 'held'
 			match asks.holds 'holds'
@@ -68,7 +78,11 @@ type ModelPlan
 				unheld then break
 			end 'holds'
 		end 'held'
-		return ModelPlan{args: args, env: env, pins: pins.clone(), stdin: expect.stdin.clone(), schedule: schedule, steps: steps, holds: holds, groups: searched and asks.groups}
+		var group = PlanGroup.none
+		if searched and asks.groups 'quota'
+			group = PlanGroup.drawn if expect.processors.accepts(1) else PlanGroup.drawnWithWorkers
+		end 'quota'
+		return ModelPlan{args: args, env: env, pins: pins.clone(), stdin: expect.stdin.clone(), schedule: schedule, steps: steps, holds: holds, group: group}
 	end 'of'
 
 	// ofCorpus is the plan of the corpus's job: in turn, under the pins of the corpus's model runs (corpusModelPins), which the
@@ -90,7 +104,12 @@ type ModelPlan
 			held(planned) gives planned.holding()
 			unheld gives model.Holding.nothing
 		end 'holds'
-		return program.run(args, env: env, input: stdin.toByteArray(), seed: interp.seedOf(seed), schedule: schedule, steps: steps, races: races, holding: holding, group: model.ControlGroup.drawn(interp.seedOf(seed)) if groups else model.ControlGroup.none())
+		let draw = interp.seedOf(seed)
+		// A drawn quota can otherwise give the runtime fewer workers than its directive permits.
+		var variables = env.clone()
+		if group == PlanGroup.drawnWithWorkers then variables.push("{ir.maxProcsVariable}={schedule.processorCount(draw)}")
+		let quota = model.ControlGroup.none() if group == PlanGroup.none else model.ControlGroup.drawn(draw)
+		return program.run(args, env: variables, input: stdin.toByteArray(), seed: draw, schedule: schedule, steps: steps, races: races, holding: holding, group: quota)
 	end 'run'
 end 'ModelPlan'
 
@@ -107,16 +126,15 @@ type ModelCalibration
 
 	// of is the calibration run of program, the test of the runtime at file, under the inputs of its plan, which notes the first
 	// entry of the function that from names.
-	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from HarnessSearch) returns ModelCalibration throws ModelPlanFault
+	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from HarnessSearch, processors casewords.ProcessorCount) returns ModelCalibration throws ModelPlanFault
+		var mark = model.Marking.unmarked
 		if let name = try from.name() 'marked'
 			let functions = program.index.functionsWritten(name)
 			if functions.isEmpty() then throw ModelPlanFault.unsearchable("{file}: its harness says `{harnessSearchedFromWords} {name}`, and the program has no function written `{name}`: name a function of the test as the source writes it, `f` or `Type.f`")
-			let mark = model.Marking.marked(model.SearchMark.make(name.clone(), functions: functions))
-			let run = program.calibrated(args, env: env, input: input, steps: steps, mark: mark.clone())
-			return ModelCalibration{file: file.clone(), from: mark, run: run}
+			mark = model.Marking.marked(model.SearchMark.make(name.clone(), functions: functions))
 		end 'marked'
-		let run = program.calibrated(args, env: env, input: input, steps: steps, mark: model.Marking.unmarked)
-		return ModelCalibration{file: file.clone(), from: model.Marking.unmarked, run: run}
+		let run = program.calibrated(args, env: env, input: input, steps: steps, mark: mark.clone(), processors: processors)
+		return ModelCalibration{file: file.clone(), from: mark, run: run}
 	end 'of'
 
 	// searchedSchedule is the search that a seed draws over the switch points of the calibration, on one of the processors.

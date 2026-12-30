@@ -6,6 +6,7 @@
 // One processor makes no helper, so it cannot hold the case.
 // with: runtime/calls
 // with: runtime/cancelledloops
+// processors: 2 or more
 //> a helper's slowed send failed with its coroutine's cancel, and its place was given back to a later send
 
 // flood is more sends than a receiver that slows its senders takes from one of them.
@@ -33,38 +34,36 @@ end 'HeldReceiver'
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
-	if procCount(scheduler) >= 2 'helped'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
-		let record = newWord()
-		let called = newWord()
-		let goes = newWord()
-		let ran = newWord()
-		let sent = newWord()
-		let receiver = spawn HeldReceiver.create()
-		try receiver.handle.hold(record, called: called, goes: goes) otherwise panic("an open mailbox takes the send")
-		watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-		let env = newLoop(0, argument: 0, reason: sendWaitReason)
-		let canceller = startCanceller(env, target: env)
-		let looping = async sendInLoop(receiver.handle, env: env, ran: ran, sent: sent)
-		_ = greenAwait(canceller)
-		if places(__Raw.loadWord(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
-		await looping
-		checkLoop(env, word: noError, name: "the loop")
-		if __Raw.loadWord(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
-		let releaser = startReleaser(greenCurrent(), goes: goes)
-		try receiver.handle.step(ran) otherwise panic("a send that nothing cancelled was refused")
-		_ = greenAwait(releaser)
-		if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("a place was not given back")
-		if __Raw.loadAcquire(ran, offset: 0) != turnBehaviours + 1 then panic("the receiver did not run the messages that were sent")
-		receiver.stop()
-		free(env)
-		free(record)
-		free(called)
-		free(goes)
-		free(ran)
-		free(sent)
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
-	end 'helped'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let record = newWord()
+	let called = newWord()
+	let goes = newWord()
+	let ran = newWord()
+	let sent = newWord()
+	let receiver = spawn HeldReceiver.create()
+	try receiver.handle.hold(record, called: called, goes: goes) otherwise panic("an open mailbox takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	let env = newLoop(0, argument: 0, reason: sendWaitReason)
+	let canceller = startCanceller(env, target: env)
+	let looping = async sendInLoop(receiver.handle, env: env, ran: ran, sent: sent)
+	_ = greenAwait(canceller)
+	if places(__Raw.loadWord(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
+	await looping
+	checkLoop(env, word: noError, name: "the loop")
+	if __Raw.loadWord(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
+	let releaser = startReleaser(greenCurrent(), goes: goes)
+	try receiver.handle.step(ran) otherwise panic("a send that nothing cancelled was refused")
+	_ = greenAwait(releaser)
+	if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("a place was not given back")
+	if __Raw.loadAcquire(ran, offset: 0) != turnBehaviours + 1 then panic("the receiver did not run the messages that were sent")
+	receiver.stop()
+	free(env)
+	free(record)
+	free(called)
+	free(goes)
+	free(ran)
+	free(sent)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	print("a helper's slowed send failed with its coroutine's cancel, and its place was given back to a later send\n")
 	return 0
 end 'main'
