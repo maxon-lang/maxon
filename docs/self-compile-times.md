@@ -2349,6 +2349,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 19:20:48 | 0feba98b | maxon-dev is a second program of maxon-bin/, which the gate builds where it fuzzes | 602725 | 10807 | 11027 | 10694 | 29251904 | 2243.4 | 2364.3 | eric-pc x64-windows | Lint +6.6% since 5a26dad4, Instructions +0.53% since 8e481f52 | 5725 | 125457 | 6.4 | 3.9 | 1.6 | 34033 | — | 287461652540 (index 95.081402, 3ca358f7) |
 | 2026-12-30 19:25:21 | 934906ad | A test removes the tree that a program ran from through the wait for its image, and names what stays | 602751 | 16938 | 11957 | 11263 | 29251968 | 2238.2 | 2357.3 | eric-pc x64-windows | C2 +9.2%, Lint +4.1% since 5a26dad4, Instructions +0.51% since 8e481f52 | 5660 | 125457 | 8.2 | 3.4 | 0.4 | 33261 | — | 287367573049 (index 95.062804, 3ca358f7) |
 | 2026-12-30 19:38:46 | 1e7934ed | A branch that can never run is checked like any other | 603483 | 12093 | 11670 | 11050 | 29270144 | 2248.3 | 2366.3 | eric-pc x64-windows | busy machine | 5993 | 125457 | 8.4 | 4.8 | 0.4 | 37040 | — | 287897021715 (index 95.178328, 3ca358f7) |
+| 2026-12-30 19:49:06 | 363e7a1d | CI, the nightly fuzz and the server tests take maxon-dev for what runs the fuzzer | 603483 | 10571 | 11801 | 10792 | 29270144 | 2254.5 | 2371.1 | eric-pc x64-windows | Lint +4.7% since 5a26dad4, Instructions +0.71% since 8e481f52 | 5699 | 125457 | 6.3 | 0.9 | 0.4 | 33484 | — | 288124653017 (index 95.246167, 3ca358f7) |
 
 ## Accepted rises
 
@@ -3867,6 +3868,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 19:20:48 | 0feba98b | eric-pc x64-windows | 6 | 49039337 | 11285.5 | 16828 | 1206.6 | 1.998 | 2.45 | 1.86 | — | 29650997 | 2.000 |
 | 2026-12-30 19:25:21 | 934906ad | eric-pc x64-windows | 6 | 49039337 | 11285.5 | 18812 | 1214.5 | 1.998 | 1.48 | 1.70 | — | 29650997 | 2.000 |
 | 2026-12-30 19:38:46 | 1e7934ed | eric-pc x64-windows | 6 | 49566238 | 11318.2 | 19843 | 1211.5 | 1.998 | 1.98 | 1.85 | — | 30146469 | 2.000 |
+| 2026-12-30 19:49:06 | 363e7a1d | eric-pc x64-windows | 6 | 49566238 | 11318.2 | 16234 | 1207.6 | 1.998 | 2.20 | 1.82 | — | 30146469 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
