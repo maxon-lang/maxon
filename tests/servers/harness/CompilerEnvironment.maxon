@@ -1,0 +1,38 @@
+// The one place that makes the environment of a compiler that a test starts: every start takes it, so that no case meets what
+// the caller of `maxon test` has set (no-case-makes-an-environment-of-its-own).
+
+// RunCacheDirName is the directory of the build cache that `maxon test` makes beside the run's copy of the compiler and removes
+// with the run.
+let RunCacheDirName = ".build-cache"
+
+// CallerVariables are the variables by which whoever runs the tests would change what a started compiler, or a program it
+// builds, answers: the testing aids that hold, plant or count, and the choices of what is compiled and how it is reported. A
+// choice of how a whole run goes, under which a case answers the same, stays the caller's: MAXON_MAX_PROCS, MAXON_HASH_SEED,
+// MAXON_HASH_TIER, MAXON_MOVE_STACKS, MAXON_AFFINITY, MAXON_COVERAGE_DIR and MAXON_WER.
+let CallerVariables = [PreemptVariable, TraceHoldVariable, ProgramEndHoldVariable, WorkerDeathVariable, DebugWaitCountVariable, "MAXON_SOURCE_ORDER", "MAXON_SECOND_STAGE", "MAXON_IMAGE", "MAXON_ENCLOSING_RUNS", "MAXON_STORE_DELAY", "MAXON_STORE_HOLD", "MAXON_STORE_REFUSE", "MAXON_DEBUG_STOP_HOLD", "MAXON_LSP_GATES", "MAXON_MCP_GATES", "MAXON_INTERP_SWEEP", "MAXON_DEBUGSTREAM", "MAXON_SANITIZE", "MAXON_CPU_PROFILE", "MAXON_HEAP_PROFILE_RATE", "MAXON_ASYNC_TRACE", "MAXON_COUNT_PREEMPTS", "MAXON_COUNT_SLOWED_SENDS", "MAXON_TEST_HOLD_REAPER", "MAXON_TEST_REAPER_STATUS", "MAXON_TEST_HOLD_CONNECT"]
+
+// runDirectory is the run's scratch directory, which holds its copy of the compiler (TestCompiler) and goes with the run.
+public function runDirectory() returns FilePath
+	return try testedCompilerPath().parent() otherwise panic("the gate could not run — the compiler under test has no directory")
+end 'runDirectory'
+
+// runCacheRoot is the root of the build cache of a started compiler that its case names none for: the run's own, so that a test
+// reads and fills no cache of the caller's.
+public function runCacheRoot() returns FilePath
+	return runDirectory().join(RunCacheDirName)
+end 'runCacheRoot'
+
+// compilerEnvironment is the environment of a compiler that the tests start, and of a program that may start one: the run's
+// build cache, no variable of CallerVariables, and then overrides, by which a case says what it needs itself. A variable of
+// CallerVariables leaves this process's own environment, since no override takes an inherited one away.
+public function compilerEnvironment(overrides EnvMap = EnvMap.create()) returns Environment
+	for variable in CallerVariables 'callers'
+		try Process.removeEnvironmentVariable(variable) otherwise panic("the gate could not run — {variable} cannot be taken out of the environment")
+	end 'callers'
+	var variables = EnvMap.create()
+	variables.upsert(CacheRootVariable.clone(), value: "{runCacheRoot().path}")
+	for (variable, value) in overrides 'overrides'
+		variables.upsert(variable.clone(), value: value.clone())
+	end 'overrides'
+	return Environment.inheritUpdating(variables)
+end 'compilerEnvironment'

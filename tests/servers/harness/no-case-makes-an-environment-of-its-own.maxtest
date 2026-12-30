@@ -1,0 +1,69 @@
+let ScannedProjectDir = "tests/servers"
+
+// EnvironmentMakers are the arms of `Environment` that hand a child what the caller of the tests set.
+let EnvironmentMakers = ["Environment.inherit", "Environment.custom"]
+
+let MakingPlace = "harness/CompilerEnvironment.maxon"
+
+let ScanningCase = "harness/no-case-makes-an-environment-of-its-own.maxtest"
+
+let ScannedSuffixes = [".maxon", ".maxtest"]
+
+let SkippedEntryPrefix = "."
+
+let QuoteByte = 34 as Byte
+
+let EscapeByte = 92 as Byte
+
+// sourcesUnder leaves out the directories a build skips, which hold the project's build and its tests' scratch.
+function sourcesUnder(dir FilePath) returns FilePathArray
+	var found = FilePathArray.create(0)
+	for entry in listing(dir) 'eachEntry'
+		if entry.filename().startsWith(SkippedEntryPrefix) then continue
+		if Directory.isDirectory(entry) 'aDirectory'
+			found.append(sourcesUnder(entry))
+			continue
+		end 'aDirectory'
+		for suffix in ScannedSuffixes 'eachSuffix'
+			if entry.filename().endsWith(suffix) then found.push(entry.clone())
+		end 'eachSuffix'
+	end 'eachEntry'
+	return found
+end 'sourcesUnder'
+
+// codeOf is line with its string literals left out: the source of a program that a case writes makes its environment in the
+// compiler's child, which has the one the compiler was given.
+function codeOf(line String) returns String
+	var code = ByteArray.create(0)
+	var quoted = false
+	var escaped = false
+	for at in 0 upto line.byteLength() 'eachByte'
+		let byte = line.byteAt(at)
+		if escaped 'afterEscape'
+			escaped = false
+		end 'afterEscape' else if quoted and byte == EscapeByte 'escape'
+			escaped = true
+		end 'escape' else if byte == QuoteByte 'quote'
+			quoted = not quoted
+		end 'quote' else if not quoted 'outside'
+			code.push(byte)
+		end 'outside'
+	end 'eachByte'
+	return String.from(code)
+end 'codeOf'
+
+test 'no case makes an environment of its own'
+	let project = checkoutFile(ScannedProjectDir)
+	var findings = StringArray.create(0)
+	for file in sourcesUnder(project) 'eachFile'
+		let relative = relativeSlashPath(file, staged: project)
+		if relative == MakingPlace or relative == ScanningCase then continue
+		for (at, line) in outputLines(fileText(file)).enumerated() 'eachLine'
+			let code = codeOf(line)
+			for maker in EnvironmentMakers 'eachMaker'
+				if code.contains(maker) then findings.push("{file.path}:{at + FirstLineNumber}")
+			end 'eachMaker'
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(findings.isEmpty(), message: "these lines make an environment that hands the child whatever the caller of the tests set. Take `compilerEnvironment()`, or `compilerEnvironment(overrides)` for what the case needs:{listedLines(findings)}")
+end 'no case makes an environment of its own'
