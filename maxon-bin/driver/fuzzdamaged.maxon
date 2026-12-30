@@ -1,0 +1,433 @@
+// Damaged-file trials for the mutants fuzzer lane: exercises .maxproj, .maxtasks, .mxpv, .mxcov,
+// build records (.mxbr) and build cache records (.seg / .idx).
+
+enum DamagedKind
+	maxproj
+	maxtasks
+	mxpv
+	mxcov
+	buildRecord
+	buildCache
+
+	function label() returns String
+		return match self 'kind'
+			maxproj gives ".maxproj"
+			maxtasks gives ".maxtasks"
+			mxpv gives ".mxpv"
+			mxcov gives ".mxcov"
+			buildRecord gives "build record"
+			buildCache gives "build cache"
+		end 'kind'
+	end 'label'
+end 'DamagedKind'
+
+let damagedKinds = [DamagedKind.maxproj, DamagedKind.maxtasks, DamagedKind.mxpv, DamagedKind.mxcov, DamagedKind.buildRecord, DamagedKind.buildCache]
+
+let maxprojBaseline = "export function app() returns Project\n\treturn Project.executable(\"app\", source: \"main.maxon\")\nend 'app'\n"
+
+let maxtasksBaseline = "export function check() returns ExitCode\n\treturn 0\nend 'check'\n"
+
+let mxpvBaseline = "0.7.0\n"
+
+let mxcovBaselinePoints = 3 as Count
+
+function damagedProgram(word String, rounds Count) returns String
+	return "typealias Rounds = int(0 to 1000)\n\ntypealias Weight = int(0 to 1000002)\n\nfunction weighed(text String, rounds Rounds) returns Weight\n\tvar total = 0 as Weight\n\tfor i in 0 upto rounds 'rounds'\n\t\ttotal = (total * 31 + i + text.byteLength()) mod 1000003\n\tend 'rounds'\n\treturn total\nend 'weighed'\n\nfunction main() returns ExitCode\n\tfor word in [\"{word}\", \"damage\", \"record\"] 'words'\n\t\tprint(\"\{word\} \{weighed(word, rounds: {rounds})\}\\n\")\n\tend 'words'\n\treturn 0\nend 'main'\n"
+end 'damagedProgram'
+
+function currentProgram() returns String
+	return damagedProgram("current", rounds: 40)
+end 'currentProgram'
+
+// olderProgram compiles to other bytes than currentProgram, or a build that kept the older program would not show.
+function olderProgram() returns String
+	return damagedProgram("older", rounds: 30)
+end 'olderProgram'
+
+// A finding shows no more of the damaged bytes than this: a record of the runtime holds megabytes, and the seed makes them again.
+let shownDamageLimit = 65536 as Count
+
+let staleOutputMarker = "stale-output"
+
+type DamagedDraw
+	var kind as DamagedKind
+	var ordinal as Count
+
+	static function of(kind DamagedKind, ordinal Count) returns DamagedDraw
+		return DamagedDraw{kind: kind, ordinal: ordinal}
+	end 'of'
+
+	function label() returns String
+		return "damaged {kind.label()} draw {ordinal}"
+	end 'label'
+end 'DamagedDraw'
+
+type DamagedOutcome
+	var text as String
+	var fault as Option with StageFault
+
+	static function make(consumes text String, consumes fault Option with StageFault) returns DamagedOutcome
+		return DamagedOutcome{text: text, fault: fault}
+	end 'make'
+end 'DamagedOutcome'
+
+function damageModeFor(ordinal Count) returns fuzz.DamageMode
+	return fuzz.DamageMode.bytes if ordinal mod 2 == 1 else fuzz.DamageMode.tokens
+end 'damageModeFor'
+
+function mxcovBaselineBytes() returns ByteArray
+	var bytes = mxdbg.mxcovHeader(mxcovBaselinePoints)
+	for _ in 0 upto mxcovBaselinePoints * 8 'counters'
+		bytes.push(0 as Byte)
+	end 'counters'
+	return bytes
+end 'mxcovBaselineBytes'
+
+function damagedDumpText(draw DamagedDraw) returns String
+	return match draw.kind 'kind'
+		maxproj gives fuzz.damageText(draw.ordinal, text: maxprojBaseline, mode: damageModeFor(draw.ordinal))
+		maxtasks gives fuzz.damageText(draw.ordinal, text: maxtasksBaseline, mode: damageModeFor(draw.ordinal))
+		mxpv gives fuzz.damageText(draw.ordinal, text: mxpvBaseline, mode: damageModeFor(draw.ordinal))
+		mxcov gives "// {draw.label()}\n{fuzz.hexBytes(fuzz.damageBytes(draw.ordinal, bytes: mxcovBaselineBytes()))}"
+		buildRecord gives "// {draw.label()} (corrupted .mxbr generated at runtime)\n{currentProgram()}"
+		buildCache gives "// {draw.label()} (corrupted .seg/.idx generated at runtime)\n{currentProgram()}"
+	end 'kind'
+end 'damagedDumpText'
+
+// freshTemporaryDirectory is an empty directory of the temporary files, named name for this process.
+function freshTemporaryDirectory(name String) returns FilePath
+	let temporary = try Directory.temporary() otherwise panic("the system names no temporary directory")
+	let dir = temporary.join("{name}-{Process.idForName(Process.id())}")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("the temporary directory {dir.path} cannot be made")
+	return dir
+end 'freshTemporaryDirectory'
+
+function damagedTrialDirectory(seed Count, tag String) returns FilePath
+	return freshTemporaryDirectory("maxon-fuzz-damaged-{seed}-{tag}")
+end 'damagedTrialDirectory'
+
+function recordDamagedText(record String, stem String, text String)
+	keepProgram(record, stem: stem, program: fuzz.GeneratedProgram.oneFile(text.clone()))
+end 'recordDamagedText'
+
+function damagedStageFault(kind DamagedKind, problem String, message String) returns StageFault
+	return StageFault.make(FindingEvidence.damagedFile(kind.label(), problem: problem.clone()), message: message.clone())
+end 'damagedStageFault'
+
+function damagedFault(kind DamagedKind, problem String, message String) returns Option with StageFault
+	return Option.some(damagedStageFault(kind, problem: problem, message: message))
+end 'damagedFault'
+
+function checkDriverRefusal(kind DamagedKind, path String, refusal projectfile.Refusal) returns Option with StageFault
+	let hidden = errorFault(refusal.diagnostics, strays: false, unplacedFaults: false)
+	if hidden.isSome() then return hidden
+	let rendered = refusalText(refusal)
+	if not rendered.contains(path) then return damagedFault(kind, problem: "error does not name the file", message: "refusal for {path} does not name it:\n{rendered}")
+	return Option.none
+end 'checkDriverRefusal'
+
+function checkDeclaredDriverFile(kind DamagedKind, path String, damaged String, conditions syntax.BuildConditions) returns Option with StageFault
+	return match consumes syntax.parseModuleFiles(0 as diag.ModuleID, path: path.clone(), filePaths: [path.clone()], fileTexts: [damaged.clone()], conditions: conditions, order: ast.SourceOrder.forward, libraryTier: false, recovers: true, minted: ast.StringList.create(0)) 'parsed'
+		ok gives Option.none
+		err(_, errs) gives checkParsedFileErrors(kind, path: path, errs: errs)
+		recovered(_, errs) gives checkParsedFileErrors(kind, path: path, errs: errs)
+	end 'parsed'
+end 'checkDeclaredDriverFile'
+
+function judgeDriverFile(options FuzzOptions, seed Count, draw DamagedDraw, fileName String, baseline String, recordStem String) returns DamagedOutcome
+	let damaged = fuzz.damageText(draw.ordinal, text: baseline, mode: damageModeFor(draw.ordinal))
+	recordDamagedText(options.record, stem: recordStem, text: damaged)
+	let dir = damagedTrialDirectory(seed, tag: fileName)
+	let path = dir.join(fileName).path.clone()
+	var walk = project.Walk.new()
+	let conditions = projectfile.runnerConditions()
+	let fault = match consumes projectfile.rosterOf(path, held: Option.some(damaged.clone()), walk: walk, conditions: conditions) 'roster'
+		noProjectFile gives damagedFault(draw.kind, problem: "missing project file for held text", message: "rosterOf returned noProjectFile for {path}")
+		refused(refusal) gives checkDriverRefusal(draw.kind, path: path, refusal: refusal)
+		declared(_, _) gives checkDeclaredDriverFile(draw.kind, path: path, damaged: damaged, conditions: conditions)
+	end 'roster'
+	_ = Directory.removeTree(dir)
+	return DamagedOutcome.make(damaged, fault: fault)
+end 'judgeDriverFile'
+
+function checkParsedFileErrors(kind DamagedKind, path String, errs diag.ErrorList) returns Option with StageFault
+	let hidden = errorFault(errs, strays: false, unplacedFaults: false)
+	if hidden.isSome() then return hidden
+	var list = errs.clone()
+	let rendered = diagnosticsText(list, sections: SourceSections.create(0))
+	if not rendered.contains(path) then return damagedFault(kind, problem: "error does not name the file", message: "parse diagnostics for {path} do not name it:\n{rendered}")
+	return Option.none
+end 'checkParsedFileErrors'
+
+function judgeMxpv(options FuzzOptions, draw DamagedDraw, recordStem String) returns DamagedOutcome
+	let damaged = fuzz.damageText(draw.ordinal, text: mxpvBaseline, mode: damageModeFor(draw.ordinal))
+	recordDamagedText(options.record, stem: recordStem, text: damaged)
+	let path = "fuzz.mxpv"
+	var fault = Option.none as Option with StageFault
+	_ = try recordedReleaseIn(path, content: Option.some(damaged.clone())) otherwise (e) 'refused'
+		let rendered = e.text()
+		if not rendered.contains(path) then fault = damagedFault(draw.kind, problem: "error does not name the file", message: "recordedReleaseIn error for {path} does not name it:\n{rendered}")
+		return DamagedOutcome.make(damaged, fault: fault)
+	end 'refused'
+	return DamagedOutcome.make(damaged, fault: fault)
+end 'judgeMxpv'
+
+function judgeMxcov(options FuzzOptions, draw DamagedDraw, recordStem String) returns DamagedOutcome
+	let damaged = fuzz.damageBytes(draw.ordinal, bytes: mxcovBaselineBytes())
+	let text = "// {draw.label()}\n{fuzz.hexBytes(damaged)}"
+	recordDamagedText(options.record, stem: recordStem, text: text)
+	let path = "fuzz.exe.mxcov"
+	var fault = Option.none as Option with StageFault
+	let parsed = try mxdbg.MxcovData.parse(damaged) otherwise (e) 'refused'
+		let rendered = mxcovRefusal(path, error: e)
+		if not rendered.contains(path) then fault = damagedFault(draw.kind, problem: "error does not name the file", message: "the refusal of {path} does not name it:\n{rendered}")
+		return DamagedOutcome.make(text, fault: fault)
+	end 'refused'
+	if parsed.counters.count() > damaged.count() then fault = damagedFault(draw.kind, problem: "parsed counter count exceeds file size", message: "MxcovData.parse returned {parsed.counters.count()} counters from {damaged.count()} bytes")
+	return DamagedOutcome.make(text, fault: fault)
+end 'judgeMxcov'
+
+// DamagedBuildTrial is the directory of a trial that damages what a build keeps: its program, the output, and the build cache and
+// build records of its own.
+type DamagedBuildTrial
+	var dir as FilePath
+	var main as FilePath
+	var output as FilePath
+	var cache as FilePath
+	var records as FilePath
+
+	static function at(dir FilePath, target ast.Target) returns DamagedBuildTrial
+		let trial = DamagedBuildTrial{dir: dir.clone(), main: dir.join("main.maxon"), output: dir.join("out{executableExtension(target)}"), cache: dir.join("cache"), records: dir.join("records")}
+		trial.emptyKept()
+		return trial
+	end 'at'
+
+	// emptyKept leaves the trial an empty cache and no records.
+	function emptyKept()
+		for kept in [self.cache.clone(), self.records.clone()] 'directories'
+			_ = Directory.removeTree(kept.clone())
+			try Directory.createAll(kept.clone()) otherwise panic("fuzz: cannot create {kept.path}")
+		end 'directories'
+	end 'emptyKept'
+
+	function writeProgram(source String)
+		try File.writeText(self.main.clone(), content: source) otherwise panic("fuzz: cannot write {self.main.path}")
+	end 'writeProgram'
+
+	function outputBytes() returns ByteArray
+		return try File.readBinary(self.output.clone()) otherwise ByteArray.create(0)
+	end 'outputBytes'
+
+	// options are those of a build as a user's delivers it, but for the debug info, on the trial's cache and records alone.
+	function options(base Options) returns Options
+		var built = base.blank()
+		built.debugInfo = false
+		built.deliversBuild = true
+		built.answersErrors = true
+		built.cacheTemporary = Option.some(self.dir.path.clone())
+		takeCache(built, dir: self.cache.path, compiler: compilerIdentity())
+		return built
+	end 'options'
+
+	function build(options Options) returns ExitCode
+		let store = spawn SegmentStore.create()
+		var stored = options.clone()
+		stored.store = Option.some(store.handle)
+		let code = recordedBuild(self.main.path, output: self.output.path, options: stored, compiler: stored.compiler, cacheDir: stored.cacheDir, records: CacheFolder.at(self.records.path.clone()))
+		_ = try await store.handle.settled() otherwise false
+		store.stop()
+		return code
+	end 'build'
+end 'DamagedBuildTrial'
+
+union DamagedTrialFailure implements Error
+	found(fault StageFault)
+end 'DamagedTrialFailure'
+
+function damagedTrialFailure(kind DamagedKind, problem String, message String) returns DamagedTrialFailure
+	return DamagedTrialFailure.found(damagedStageFault(kind, problem: problem, message: message))
+end 'damagedTrialFailure'
+
+// trialProgramBytes builds the trial's program with options and is the program that then lies at the output.
+function trialProgramBytes(trial DamagedBuildTrial, options Options, kind DamagedKind, when String) returns ByteArray throws DamagedTrialFailure
+	let code = trial.build(options)
+	if code != 0 then throw damagedTrialFailure(kind, problem: "build {when} the damage failed", message: "the build {when} the damage exited {code}")
+	return trial.outputBytes()
+end 'trialProgramBytes'
+
+// keptFileIn is the one file with the extension wanted that a trial's build kept in dir.
+function keptFileIn(dir FilePath, wanted String, kind DamagedKind) returns FilePath throws DamagedTrialFailure
+	for entry in try Directory.list(dir.clone()) otherwise panic("fuzz: cannot list {dir.path}") 'entries'
+		if entry.path.endsWith(wanted) then return entry.clone()
+	end 'entries'
+	throw damagedTrialFailure(kind, problem: "the build kept no file", message: "the build kept no {wanted} in {dir.path}")
+end 'keptFileIn'
+
+// DamagedSpan is the bytes of a file of a build that a trial damages.
+type DamagedSpan
+	var start as Count
+	var finish as Count
+	// inPlace is whether the damage keeps the span's length and the bytes past it, where the file otherwise ends with the damage. A
+	// record of a segment lies where the index says, so one that moved the records after it would make each of them a miss.
+	var inPlace as bool
+
+	static function of(start Count, finish Count, inPlace bool) returns DamagedSpan
+		return DamagedSpan{start: start, finish: finish, inPlace: inPlace}
+	end 'of'
+
+	// damage damages the span in bytes.
+	function damage(mutates bytes ByteArray, ordinal Count)
+		let was = table.copiedBytes(bytes, start: self.start, stop: self.finish)
+		var damaged = fuzz.damageBytes(ordinal, bytes: was)
+		if self.inPlace then fitDamage(damaged, was: was)
+		var out = table.copiedBytes(bytes, start: 0, stop: self.start)
+		out.append(damaged)
+		if self.inPlace then out.append(table.copiedBytes(bytes, start: self.finish, stop: bytes.count()))
+		bytes = out
+	end 'damage'
+end 'DamagedSpan'
+
+typealias DamagedSpans = Array with DamagedSpan
+
+// fitDamage makes damaged as long as was, the bytes it was made of, and other than it.
+function fitDamage(mutates damaged ByteArray, was ByteArray)
+	if damaged.count() > was.count() then damaged.truncate(was.count())
+	while damaged.count() < was.count() 'short'
+		damaged.push(0 as Byte)
+	end 'short'
+	if not damaged.equals(was) then return
+	let last = table.predecessor(damaged.count())
+	try damaged.set(last, value: table.itemAt(damaged, at: last) xor (255 as Byte)) otherwise panic("fuzz: damage to no bytes")
+end 'fitDamage'
+
+function readTrialFile(file FilePath) returns ByteArray
+	return try File.readBinary(file.clone()) otherwise panic("fuzz: cannot read {file.path}")
+end 'readTrialFile'
+
+// DamagedTarget is what a draw of a build record or of the cache damages.
+union DamagedTarget
+	record
+	index
+	segment(kind SealedKind)
+end 'DamagedTarget'
+
+// segmentKinds are the kinds of the records that the cache keeps of a trial's program, its library and the runtime.
+let segmentKinds = [SealedKind.entry, SealedKind.checked, SealedKind.summary, SealedKind.latest, SealedKind.index]
+
+function targetOf(draw DamagedDraw) returns DamagedTarget
+	if draw.kind == DamagedKind.buildRecord then return DamagedTarget.record
+	if draw.ordinal mod 2 == 0 then return DamagedTarget.index
+	return DamagedTarget.segment(table.itemAt(segmentKinds, at: try (draw.ordinal / 2) mod segmentKinds.count() otherwise panic("fuzz: no kind of record")))
+end 'targetOf'
+
+// TrialChange is what a trial changes between its builds, beside the damage, so that a reader which wrongly trusts what is damaged
+// leaves or makes another program than the clean one.
+enum TrialChange
+	program
+	output
+	nothing
+end 'TrialChange'
+
+// changeOf is the change of the draw's trial, whose damage falls in target. A record is read up to what changed: to the program's
+// entry, to the output's, its last, or to its end, where it may rightly be fresh. The cache is read only by a build that compiles,
+// which another file at the output makes; its checked state and its predictions only by one of a changed program.
+function changeOf(draw DamagedDraw, target DamagedTarget) returns TrialChange
+	return match target 'target'
+		record gives TrialChange.program if draw.ordinal mod 2 == 1 else (TrialChange.output if draw.ordinal mod 4 == 0 else TrialChange.nothing)
+		index gives TrialChange.output
+		segment(kind) gives TrialChange.program if kind == SealedKind.checked or kind == SealedKind.summary else TrialChange.output
+	end 'target'
+end 'changeOf'
+
+// recordSpan is the whole of the build record in bytes, or for a changed program the part up to its entry, where the record then
+// ends: with the entry kept, the record would be stale for the program whatever its reader made of the damage.
+function recordSpan(trial DamagedBuildTrial, bytes ByteArray, change TrialChange) returns DamagedSpan throws DamagedTrialFailure
+	if change != TrialChange.program then return DamagedSpan.of(0, finish: bytes.count(), inPlace: false)
+	let around = String.from(bytes).split(trial.main.path)
+	if around.count() < 2 then throw damagedTrialFailure(DamagedKind.buildRecord, problem: "the record names no program", message: "the build record does not name {trial.main.path}")
+	return DamagedSpan.of(0, finish: table.itemAt(around, at: 0).byteLength(), inPlace: false)
+end 'recordSpan'
+
+// segmentSpans are the records of kind in the trial's cache: all of them, since a build reads those of some modules alone.
+function segmentSpans(trial DamagedBuildTrial, kind SealedKind) returns DamagedSpans throws DamagedTrialFailure
+	var spans = DamagedSpans.create(0)
+	for record in StoreIndex.load(trial.cache.path).records 'records'
+		if record.kind != kind then continue 'records'
+		let finish = try record.at.offset + record.at.length otherwise panic("fuzz: a cache record past memory")
+		spans.push(DamagedSpan.of(record.at.offset, finish: finish, inPlace: true))
+	end 'records'
+	if spans.isEmpty() then throw damagedTrialFailure(DamagedKind.buildCache, problem: "the cache holds no record of a kind", message: "the cache holds no record that starts with '{kind.magic()}'")
+	return spans
+end 'segmentSpans'
+
+// damageKept damages what the trial's build kept, target, and is the text that shows it.
+function damageKept(trial DamagedBuildTrial, draw DamagedDraw, target DamagedTarget, change TrialChange) returns String throws DamagedTrialFailure
+	let file = match target 'file'
+		record gives try keptFileIn(trial.records, wanted: buildRecordExtension, kind: draw.kind)
+		index gives try keptFileIn(trial.cache, wanted: segmentIndexExtension, kind: draw.kind)
+		segment gives try keptFileIn(trial.cache, wanted: segmentExtension, kind: draw.kind)
+	end 'file'
+	var bytes = readTrialFile(file)
+	let spans = match target 'spans'
+		record gives [try recordSpan(trial, bytes: bytes, change: change)]
+		index gives [DamagedSpan.of(0, finish: bytes.count(), inPlace: false)]
+		segment(kind) gives try segmentSpans(trial, kind: kind)
+	end 'spans'
+	var text = "// {draw.label()}, in {file.filename()}\n"
+	for span in spans 'spans'
+		span.damage(bytes, ordinal: draw.ordinal)
+		let stop = span.finish if span.finish < bytes.count() else bytes.count()
+		let limit = try span.start + shownDamageLimit otherwise panic("fuzz: a span past memory")
+		let shown = stop if stop < limit else limit
+		text = "{text}// bytes {span.start} to {stop}, shown to {shown}\n{fuzz.hexBytes(table.copiedBytes(bytes, start: span.start, stop: shown))}"
+	end 'spans'
+	try File.writeBinary(file.clone(), content: bytes) otherwise panic("fuzz: cannot write {file.path}")
+	return text
+end 'damageKept'
+
+// runDamagedBuildTrial builds as a user does, damages what the build kept, builds again the same way and compares the program that
+// then lies at the output with a clean build's, whatever the second build decided.
+function runDamagedBuildTrial(options FuzzOptions, trial DamagedBuildTrial, draw DamagedDraw, recordStem String, mutates outcome DamagedOutcome) throws DamagedTrialFailure
+	let target = targetOf(draw)
+	let change = changeOf(draw, target: target)
+	let delivered = trial.options(options.base)
+	trial.writeProgram(currentProgram())
+	// The cache is empty here, so this build compiles everything: it is the clean one.
+	let cleanBytes = try trialProgramBytes(trial, options: delivered, kind: draw.kind, when: "before")
+	if change == TrialChange.program 'older'
+		// A cache that held the current program would answer for it with nothing read of the damage.
+		if draw.kind == DamagedKind.buildCache then trial.emptyKept()
+		trial.writeProgram(olderProgram())
+		_ = try trialProgramBytes(trial, options: delivered, kind: draw.kind, when: "before")
+	end 'older'
+	outcome.text = try damageKept(trial, draw: draw, target: target, change: change)
+	recordDamagedText(options.record, stem: recordStem, text: outcome.text)
+	trial.writeProgram(currentProgram())
+	if change == TrialChange.output then try File.writeText(trial.output.clone(), content: staleOutputMarker) otherwise panic("fuzz: cannot write {trial.output.path}")
+	let bytes = try trialProgramBytes(trial, options: delivered, kind: draw.kind, when: "after")
+	if not bytes.equals(cleanBytes) then throw damagedTrialFailure(draw.kind, problem: "program differs from a clean build's", message: "the build after the damage left a program of {bytes.count()} bytes that is not the clean build's of {cleanBytes.count()}")
+end 'runDamagedBuildTrial'
+
+function judgeDamagedBuild(options FuzzOptions, seed Count, draw DamagedDraw, recordStem String) returns DamagedOutcome
+	let trial = DamagedBuildTrial.at(damagedTrialDirectory(seed, tag: "build"), target: options.base.target)
+	var outcome = DamagedOutcome.make("// {draw.label()}\n", fault: Option.none)
+	try runDamagedBuildTrial(options, trial: trial, draw: draw, recordStem: recordStem, outcome: outcome) otherwise (e) 'failed'
+		match e 'failure'
+			found(fault) then outcome.fault = Option.some(fault.clone())
+		end 'failure'
+	end 'failed'
+	_ = Directory.removeTree(trial.dir.clone())
+	return outcome
+end 'judgeDamagedBuild'
+
+function judgeDamagedFile(options FuzzOptions, seed Count, draw DamagedDraw, recordStem String) returns DamagedOutcome
+	return match draw.kind 'kind'
+		maxproj gives judgeDriverFile(options, seed: seed, draw: draw, fileName: "fuzz.maxproj", baseline: maxprojBaseline, recordStem: recordStem)
+		maxtasks gives judgeDriverFile(options, seed: seed, draw: draw, fileName: "fuzz.maxtasks", baseline: maxtasksBaseline, recordStem: recordStem)
+		mxpv gives judgeMxpv(options, draw: draw, recordStem: recordStem)
+		mxcov gives judgeMxcov(options, draw: draw, recordStem: recordStem)
+		buildRecord or
+		buildCache gives judgeDamagedBuild(options, seed: seed, draw: draw, recordStem: recordStem)
+	end 'kind'
+end 'judgeDamagedFile'

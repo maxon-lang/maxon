@@ -83,7 +83,7 @@ function startedProcess(mutates vm Vm, row Count) returns Vm
 	var stdin = vm.children.childAt(row).inputBytes.clone()
 	var held = vm.children.childAt(row).input == InputKind.hold
 	if vm.children.childAt(row).input == InputKind.inherit 'inherit'
-		stdin = copiedBytes(vm.stdin, start: vm.stdinRead, stop: vm.stdin.count())
+		stdin = table.copiedBytes(vm.stdin, start: vm.stdinRead, stop: vm.stdin.count())
 		held = vm.stdinHeld
 	end 'inherit'
 	let argv = vm.children.childAt(row).argv.clone()
@@ -198,16 +198,19 @@ function deliverOutput(mutates vm Vm, row Count, ended Vm)
 	var errors = 0 as Count
 	for run in ended.writeOrder.runs 'runs'
 		if run.stream == ir.standardOutputStream 'output'
-			let stop = try output + run.length otherwise panic("interp: a write past memory")
-			deliver(vm, row: row, stream: run.stream, bytes: copiedBytes(ended.stdout, start: output, stop: stop))
-			output = stop
+			output = deliverRun(vm, row: row, stream: run.stream, written: ended.stdout, start: output, length: run.length)
 		end 'output' else 'errors'
-			let stop = try errors + run.length otherwise panic("interp: a write past memory")
-			deliver(vm, row: row, stream: run.stream, bytes: copiedBytes(ended.stderr, start: errors, stop: stop))
-			errors = stop
+			errors = deliverRun(vm, row: row, stream: run.stream, written: ended.stderr, start: errors, length: run.length)
 		end 'errors'
 	end 'runs'
 end 'deliverOutput'
+
+// deliverRun delivers the length bytes of written from start on, and is where they end.
+function deliverRun(mutates vm Vm, row Count, stream Count, written ByteArray, start Count, length Count) returns Count
+	let stop = try start + length otherwise panic("interp: a write past memory")
+	deliver(vm, row: row, stream: stream, bytes: table.copiedBytes(written, start: start, stop: stop))
+	return stop
+end 'deliverRun'
 
 // deliver gives the bytes the child wrote to a standard stream to that stream's destination: the output's own, and the error's
 // where it is onto the output.

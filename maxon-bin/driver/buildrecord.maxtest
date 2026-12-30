@@ -196,6 +196,93 @@ test 'a damaged record with a huge stated count in libraryWordsChange is stale a
 	made.ended()
 end 'a damaged record with a huge stated count in libraryWordsChange is stale as recordBroken immediately'
 
+let damageZeroByte = 0 as Byte
+
+let damageFlipCount = 24 as Count
+
+let damageTruncationCount = 24 as Count
+
+let extremeBuildRecordCounts = [u64.max, 0xFFFFFFFFFFFFFFFE as Count, 0x80000000 as Count, 1000000 as Count]
+
+function truncatedBytes(bytes ByteArray, length Count) returns ByteArray
+	var cut = bytes.clone()
+	cut.truncate(length)
+	return cut
+end 'truncatedBytes'
+
+function requireStaleRecord(record String, made TestDirectory, key table.Digest, compiler table.Digest, what String)
+	match consumes freshness(record, key: key, compiler: compiler, cacheDir: made.path) 'found'
+		stale(_) then return
+		fresh(_) then panic("buildrecord damage sweep: {what} was judged fresh")
+	end 'found'
+end 'requireStaleRecord'
+
+function requireStaleBytes(record String, made TestDirectory, key table.Digest, compiler table.Digest, bytes ByteArray, what String)
+	writeFileBytes(record, bytes: bytes)
+	requireStaleRecord(record, made: made, key: key, compiler: compiler, what: what)
+end 'requireStaleBytes'
+
+function recordOfWords(key table.Digest, compiler table.Digest, words ast.LayoutWords) returns table.ByteWriter
+	var w = buildRecordHeader(key, compiler: compiler)
+	for word in words 'words'
+		w.count(word)
+	end 'words'
+	return w
+end 'recordOfWords'
+
+function writeExtremeCountRecords(record String, made TestDirectory, key table.Digest, compiler table.Digest)
+	for huge in extremeBuildRecordCounts 'counts'
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [huge]).bytes, what: "inputs count {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [0 as Count, huge]).bytes, what: "written count {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [1 as Count, fileInputTag, huge]).bytes, what: "file path length {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [1 as Count, libraryWordsInputTag, huge]).bytes, what: "libraryWords modules {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [1 as Count, libraryWordsInputTag, 1, 0, huge]).bytes, what: "libraryWords files {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [1 as Count, askedInputTag, huge]).bytes, what: "asked path length {huge}")
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: recordOfWords(key, compiler: compiler, words: [1 as Count, huge]).bytes, what: "unknown input tag {huge}")
+		var listing = recordOfWords(key, compiler: compiler, words: [1 as Count, listingInputTag])
+		listing.text(made.path)
+		listing.count(huge)
+		listing.count(huge)
+		requireStaleBytes(record, made: made, key: key, compiler: compiler, bytes: listing.bytes, what: "listing tag and length {huge}")
+	end 'counts'
+end 'writeExtremeCountRecords'
+
+test 'byte-flipped, truncated, and extreme-count build records are always stale'
+	var made = TestDirectory.make("buildrecord-damage-sweep", of: "test")
+	let src = FilePath.joinedSpelling(made.path, name: "src.maxon")
+	let header = FilePath.joinedSpelling(made.path, name: "inc.h")
+	let out = FilePath.joinedSpelling(made.path, name: "out")
+	writeFileBytes(src, bytes: "function main() returns ExitCode\n\treturn 0\nend 'main'\n".toByteArray())
+	writeFileBytes(header, bytes: "int f(void);\n".toByteArray())
+	writeFileBytes(out, bytes: "binary".toByteArray())
+	let key = table.Hasher.new().digest()
+	let compiler = table.Hasher.new().digest()
+	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
+	let plan = BuildPlan.make(record.clone(), key: key.clone(), compiler: compiler.clone())
+	let srcDigest = match consumes fileDigestNow(src) 'digest'
+		some(d) gives d
+		none gives panic("buildrecord damage sweep: src.maxon could not be digested")
+	end 'digest'
+	let listed = match consumes project.recordedListingNow(made.path, names: project.EntryNames.every) 'listed'
+		some(l) gives l
+		none gives panic("buildrecord damage sweep: directory could not be listed")
+	end 'listed'
+	let inputs = [RecordedInput.file(SourceRead.make(src.clone(), digest: srcDigest)), RecordedInput.listing(listed), RecordedInput.asked(cheader.AskedPath.make(header.clone(), held: heldAsHeader(header)))]
+	keepBuildRecord(plan, output: out, written: [out.clone()], inputs: inputs)
+	requireRecordFinds(record, made: made, expected: "fresh", of: "the untouched record")
+	let valid = fileBytes(record)
+	for (i, mutated) in fuzz.byteSweep(valid, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'mutations'
+		writeFileBytes(record, bytes: mutated)
+		requireStaleRecord(record, made: made, key: key, compiler: compiler, what: "mutation {i}")
+	end 'mutations'
+	var trailing = valid.clone()
+	trailing.push(damageZeroByte)
+	writeFileBytes(record, bytes: trailing)
+	requireStaleRecord(record, made: made, key: key, compiler: compiler, what: "trailing byte")
+	writeExtremeCountRecords(record, made: made, key: key, compiler: compiler)
+	made.ended()
+end 'byte-flipped, truncated, and extreme-count build records are always stale'
+
 #if not os(Windows)
 	// A `..` after a link steps out of the directory that the link leads to, which folding the text would not.
 	test 'a record reads a path through a link and dot-dot as the system does'

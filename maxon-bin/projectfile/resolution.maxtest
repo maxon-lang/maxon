@@ -490,3 +490,91 @@ test 'an exported method inside a type is not offered as a target'
 	let targets = rosterTargets(rosterOfText(methodInsideTypeProject.clone(), path: "app.maxproj", conditions: runnerConditions()))
 	table.assertEqStr(entryWordsOf(targets).joined(separator: listSeparator), expected: "app", label: "only top-level targets are offered")
 end 'an exported method inside a type is not offered as a target'
+
+let manifestDamageZeroByte = 0 as Byte
+
+let manifestDamageFlips = 20 as Count
+
+let manifestDamageTruncations = 20 as Count
+
+let validDescriptionJson = "\{\"output\": \"app\", \"sources\": [\"src\"], \"inputs\": [\"a.txt\"], \"defines\": [\"K=V\"], \"version\": \"1.0.0\"\}"
+
+let damagedRosterTokens = ["export function (", "export function 123() returns ExitCode\n\treturn 0\nend 'x'\n", "public function", "export", "end 'app'\n", "match\n", "union\n", "type\n", "return\n", "import\n", "((((((((", "export function app() returns ExitCode\n\tprint(\"open\nend 'app'\n", "#if os(windows)\n\texport function a() returns ExitCode\n\t\treturn 0\n\tend 'a'\n", "#else\n", "#endif\n", "#if os(\n", "#if unknown(true)\n#endif\n", "export function app() returns ExitCode\n   \treturn 0\nend 'app'\n"]
+
+let damagedDescriptionTexts = ["", " ", "null", "true", "123", "[]", "\{\}", "\{\},\{\}", "\{\"output\": 1, \"sources\": [\"src\"]\}", "\{\"output\": \"\", \"sources\": 1\}", "\{\"output\": \"\", \"sources\": []\}", "\{\"output\": \"\", \"sources\": [\"a\", \"b\"]\}", "\{\"output\": \"\", \"sources\": [1]\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"inputs\": 1\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"inputs\": [1]\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": 1\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": [1]\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": [\"NOSEP\"]\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"version\": 1\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"rebuildWithOutput\": \"yes\"\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"foreignLibraries\": 1\}", "\{\"output\": \"\", \"sources\": [\"src\"], \"foreignLibraries\": [\{\}]\}", "\{\"directory\": 1\}", "\{\"directory\": \"\", \"sources\": [\"src\"]\}", "\{\"directory\": \"sub\", \"sources\": [\"src\"]\}", "\{\"directory\": \"sub\", \"target\": 1\}"]
+
+function manifestMutatedTexts(base String) returns StringArray
+	var out = StringArray.create(0)
+	for bytes in fuzz.byteSweep(base.toByteArray(), maxFlips: manifestDamageFlips, maxTruncations: manifestDamageTruncations) 'each'
+		out.push(String.from(bytes))
+	end 'each'
+	return out
+end 'manifestMutatedTexts'
+
+function requireRefusalNames(refusal Refusal, path String, what String)
+	if refusal.text.contains(path) then return
+	for e in refusal.diagnostics 'diags'
+		if e.file == path or e.message.contains(path) then return
+	end 'diags'
+	panic("resolution damage sweep ({what}): refusal does not name {path}: text='{refusal.text}', diagnostics={refusal.diagnostics.count()}")
+end 'requireRefusalNames'
+
+function checkDamagedRoster(text String, path String, what String)
+	match consumes rosterOfText(text.clone(), path: path, conditions: runnerConditions()) 'roster'
+		declared(projectFile, _) then table.assertEqStr(projectFile, expected: path, label: "declared path for {what}")
+		refused(refusal) then requireRefusalNames(refusal, path: path, what: what)
+		noProjectFile then panic("resolution damage sweep ({what}): rosterOfText returned noProjectFile")
+	end 'roster'
+end 'checkDamagedRoster'
+
+function checkDamagedDescription(described String, manifest String, what String)
+	let request = RunRequest.make(manifest.clone(), entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+	let fileName = ast.lastComponent(manifest).clone()
+	match consumes resolveDescription(described, request: request) 'step'
+		refused(refusal, _) then requireRefusalNames(refusal, path: fileName, what: what)
+		resolved(built) then checkDamagedSettings(built, fileName: fileName, what: what)
+		run or
+		rooted or
+		ended then return
+	end 'step'
+end 'checkDamagedDescription'
+
+function checkDamagedSettings(built DescribedBuild, fileName String, what String)
+	match consumes settingsOf(built, target: ast.Target.linuxX64()) 'settings'
+		read(_) then return
+		refused(refusal) then requireRefusalNames(refusal, path: fileName, what: "{what} settings")
+	end 'settings'
+end 'checkDamagedSettings'
+
+function nulTokenDamageTexts() returns StringArray
+	var out = StringArray.create(0)
+	var mid = "export function a".toByteArray()
+	mid.push(manifestDamageZeroByte)
+	mid.appendString("b() returns ExitCode\n\treturn 0\nend 'a'\n")
+	out.push(String.from(mid))
+	var dir = "#if os(".toByteArray()
+	dir.push(manifestDamageZeroByte)
+	dir.appendString(")\n#endif\n")
+	out.push(String.from(dir))
+	return out
+end 'nulTokenDamageTexts'
+
+test 'byte-damaged and token-damaged project and task files refuse naming the file path'
+	for (path, baseline) in [("damage.maxproj", twoTargets), ("damage.maxtasks", conditionalTargets)] 'files'
+		for (i, mutated) in manifestMutatedTexts(baseline).enumerated() 'bytes'
+			checkDamagedRoster(mutated, path: path, what: "{path} byte mutation {i}")
+		end 'bytes'
+		for (i, token) in damagedRosterTokens.enumerated() 'tokens'
+			checkDamagedRoster(token, path: path, what: "{path} token damage {i}")
+		end 'tokens'
+		for (i, nulText) in nulTokenDamageTexts().enumerated() 'nuls'
+			checkDamagedRoster(nulText, path: path, what: "{path} NUL damage {i}")
+		end 'nuls'
+		for (i, mutated) in manifestMutatedTexts(validDescriptionJson).enumerated() 'descBytes'
+			checkDamagedDescription(mutated, manifest: path, what: "{path} description byte mutation {i}")
+		end 'descBytes'
+		for (i, bad) in damagedDescriptionTexts.enumerated() 'descTokens'
+			checkDamagedDescription(bad, manifest: path, what: "{path} description token damage {i}")
+		end 'descTokens'
+	end 'files'
+end 'byte-damaged and token-damaged project and task files refuse naming the file path'

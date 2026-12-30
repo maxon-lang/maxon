@@ -1,0 +1,286 @@
+// Deterministic byte-level and token-level damage generators for the mutants fuzzer lane.
+
+export enum DamageMode
+	bytes
+	tokens
+end 'DamageMode'
+
+let byteDamageTruncate = 0 as Count
+
+let byteDamageFlip = 1 as Count
+
+let byteDamageDelete = 2 as Count
+
+let byteDamageInsert = 3 as Count
+
+let byteDamageExtremeWord = 4 as Count
+
+let byteDamageKinds = 6 as Count
+
+let tokenDamageDrop = 0 as Count
+
+let tokenDamageDuplicate = 1 as Count
+
+let tokenDamageReplace = 2 as Count
+
+let tokenDamageSwap = 3 as Count
+
+let tokenDamageTruncate = 4 as Count
+
+let tokenDamageKinds = 6 as Count
+
+let asciiDigit0 = 48 as Byte
+
+let asciiDigit9 = 57 as Byte
+
+let asciiUpperA = 65 as Byte
+
+let asciiUpperZ = 90 as Byte
+
+let asciiLowerA = 97 as Byte
+
+let asciiLowerZ = 122 as Byte
+
+let asciiUnderscore = 95 as Byte
+
+let asciiSpace = 32 as Byte
+
+let asciiTab = 9 as Byte
+
+let asciiLf = 10 as Byte
+
+let asciiCr = 13 as Byte
+
+let hexBytesPerLine = 32 as Count
+
+let hexDigits = "0123456789abcdef"
+
+let specialBytes = [0 as Byte, 1 as Byte, 10 as Byte, 13 as Byte, 127 as Byte, 128 as Byte, 254 as Byte, 255 as Byte]
+
+let extremeWords = [18446744073709551615 as Count, 9223372036854775807 as Count, 9223372036854775808 as Count, 4294967295 as Count, 2147483647 as Count, 1000000000 as Count]
+
+let unexpectedTokens = ["end", "export", "'unclosed", "99999999999999999999999999", "===", "..", "#if", "#endif", "\0", "///", "\{\}", "((("]
+
+function writeLeWord(mutates out ByteArray, offset Count, word Count, width Count)
+	var v = word
+	for i in 0 upto width 'bytes'
+		let at = try offset + i otherwise panic("fuzz: word offset past memory")
+		if at >= out.count() then break 'bytes'
+		let byte = (v mod 256) as Byte
+		out.set(at, value: byte)
+		v = v / 256
+	end 'bytes'
+end 'writeLeWord'
+
+function ensureByteDifference(mutates out ByteArray, original ByteArray)
+	if not out.equals(original) then return
+	if out.isEmpty() 'empty'
+		out.push(255 as Byte)
+		return
+	end 'empty'
+	let first = out.get(0)
+	out.set(0, value: first xor (255 as Byte))
+end 'ensureByteDifference'
+
+// damageBytes returns a deterministically corrupted copy of bytes that never equals the input.
+export function damageBytes(seed Count, bytes ByteArray) returns ByteArray
+	var rng = Rand.new(seed)
+	var out = bytes.clone()
+	let len = out.count()
+	let kind = rng.pick(byteDamageKinds)
+	if kind == byteDamageTruncate and len > 0 'truncate'
+		let cut = rng.pick(len)
+		var kept = ByteArray.create(0)
+		kept.append(table.copiedBytes(out, start: 0, stop: cut))
+		out = kept
+	end 'truncate' else if kind == byteDamageFlip and len > 0 'flip'
+		let flips = rng.atLeast(1, extra: 4)
+		for _ in 0 upto flips 'each'
+			let at = rng.pick(len)
+			let before = try out.get(at) otherwise panic("fuzz: flip index out of range")
+			let mask = try rng.atLeast(1, extra: 255) as Byte otherwise panic("fuzz: mask out of Byte range")
+			let next = try specialBytes.get(rng.pick(specialBytes.count())) otherwise panic("fuzz: special byte out of range") if rng.chance(50) else before xor mask
+			try out.set(at, value: next) otherwise panic("fuzz: flip write out of range")
+		end 'each'
+	end 'flip' else if kind == byteDamageDelete and len > 1 'deleteSlice'
+		let start = rng.pick(len)
+		let maxSpan = try len - start otherwise panic("fuzz: delete start past length")
+		let span = rng.atLeast(1, extra: maxSpan)
+		let after = try start + span otherwise panic("fuzz: delete end past memory")
+		var kept = ByteArray.create(0)
+		kept.append(table.copiedBytes(out, start: 0, stop: start))
+		kept.append(table.copiedBytes(out, start: after, stop: len))
+		out = kept
+	end 'deleteSlice' else if kind == byteDamageInsert 'insert'
+		let at = 0 as Count if len == 0 else rng.pick(table.successor(len))
+		let added = rng.atLeast(1, extra: 16)
+		var kept = ByteArray.create(0)
+		kept.append(table.copiedBytes(out, start: 0, stop: at))
+		for _ in 0 upto added 'bytes'
+			let randomByte = try rng.pick(256) as Byte otherwise panic("fuzz: random byte out of Byte range")
+			let byte = try specialBytes.get(rng.pick(specialBytes.count())) otherwise panic("fuzz: special byte out of range") if rng.chance(50) else randomByte
+			kept.push(byte)
+		end 'bytes'
+		kept.append(table.copiedBytes(out, start: at, stop: len))
+		out = kept
+	end 'insert' else if kind == byteDamageExtremeWord and len >= 4 'extremeWord'
+		let word = try extremeWords.get(rng.pick(extremeWords.count())) otherwise panic("fuzz: extreme word out of range")
+		let width = 8 as Count if len >= 8 and rng.chance(60) else 4 as Count
+		let aligned = len / width
+		let at = (try rng.pick(aligned) * width otherwise panic("fuzz: aligned word offset past memory")) if aligned > 0 and rng.chance(60) else rng.pick(try len - width + 1 otherwise panic("fuzz: word offset range invalid"))
+		writeLeWord(out, offset: at, word: word, width: width)
+	end 'extremeWord' else 'appendTrailing'
+		let extra = rng.atLeast(1, extra: 16)
+		for _ in 0 upto extra 'bytes'
+			out.push(try rng.pick(256) as Byte otherwise panic("fuzz: trailing byte out of Byte range"))
+		end 'bytes'
+	end 'appendTrailing'
+	ensureByteDifference(out, original: bytes)
+	return out
+end 'damageBytes'
+
+function isWordChar(b Byte) returns bool
+	return (b >= asciiDigit0 and b <= asciiDigit9) or (b >= asciiUpperA and b <= asciiUpperZ) or (b >= asciiLowerA and b <= asciiLowerZ) or b == asciiUnderscore
+end 'isWordChar'
+
+function isSpaceChar(b Byte) returns bool
+	return b == asciiSpace or b == asciiTab or b == asciiLf or b == asciiCr
+end 'isSpaceChar'
+
+function splitDamageTokens(text String) returns StringList
+	var parts = StringList.create(0)
+	let len = text.byteLength()
+	var i = 0 as Count
+	while i < len 'scan'
+		let b = text.byteAt(i)
+		let start = i
+		if isWordChar(b) 'word'
+			while i < len and isWordChar(text.byteAt(i)) 'more'
+				i = table.successor(i)
+			end 'more'
+		end 'word' else if isSpaceChar(b) 'space'
+			while i < len and isSpaceChar(text.byteAt(i)) 'more'
+				i = table.successor(i)
+			end 'more'
+		end 'space' else 'punct'
+			i = table.successor(i)
+		end 'punct'
+		parts.push(text.sliceBytes(start, endPos: i).clone())
+	end 'scan'
+	return parts
+end 'splitDamageTokens'
+
+function damageTokens(seed Count, text String) returns String
+	var rng = Rand.new(seed)
+	var parts = splitDamageTokens(text)
+	let count = parts.count()
+	if count == 0 then return (try unexpectedTokens.get(rng.pick(unexpectedTokens.count())) otherwise panic("fuzz: missing unexpected token")).clone()
+	let edits = rng.atLeast(1, extra: 2)
+	for _ in 0 upto edits 'each'
+		let n = parts.count()
+		if n == 0 then break 'each'
+		let kind = rng.pick(tokenDamageKinds)
+		if kind == tokenDamageDrop 'drop'
+			_ = try parts.remove(rng.pick(n)) otherwise panic("fuzz: token drop out of range")
+		end 'drop' else if kind == tokenDamageDuplicate 'duplicate'
+			let at = rng.pick(n)
+			let tok = (try parts.get(at) otherwise panic("fuzz: token duplicate out of range")).clone()
+			try parts.set(at, value: "{tok} {tok}") otherwise panic("fuzz: token write out of range")
+		end 'duplicate' else if kind == tokenDamageReplace 'replace'
+			let at = rng.pick(n)
+			let bad = try unexpectedTokens.get(rng.pick(unexpectedTokens.count())) otherwise panic("fuzz: unexpected token out of range")
+			try parts.set(at, value: bad.clone()) otherwise panic("fuzz: token replace out of range")
+		end 'replace' else if kind == tokenDamageSwap and n >= 2 'swap'
+			let a = rng.pick(n)
+			let b = rng.pick(n)
+			parts.swap(a, j: b)
+		end 'swap' else if kind == tokenDamageTruncate 'truncateTokens'
+			let keep = rng.pick(n)
+			parts.truncate(keep)
+		end 'truncateTokens' else 'midToken'
+			let at = rng.pick(n)
+			let tok = (try parts.get(at) otherwise panic("fuzz: token cut out of range")).clone()
+			let cut = tok.byteLength() / 2
+			try parts.set(at, value: tok.sliceBytes(0, endPos: cut).clone()) otherwise panic("fuzz: token cut write out of range")
+		end 'midToken'
+	end 'each'
+	let result = parts.joined(separator: "")
+	if result != text then return result
+	let fallback = try unexpectedTokens.get(rng.pick(unexpectedTokens.count())) otherwise panic("fuzz: missing unexpected token")
+	return "{text} {fallback}"
+end 'damageTokens'
+
+// damageText returns a deterministically corrupted copy of text using byte-level or token-level edits.
+export function damageText(seed Count, text String, mode DamageMode) returns String
+	return match mode 'mode'
+		bytes gives String.from(damageBytes(seed, bytes: text.toByteArray()))
+		tokens gives damageTokens(seed, text: text)
+	end 'mode'
+end 'damageText'
+
+export typealias BytePayloads = Array with ByteArray
+
+let sweepZeroByte = 0 as Byte
+
+let sweepHighByte = 128 as Byte
+
+let sweepMaxByte = 255 as Byte
+
+function byteWithAt(src ByteArray, at Count, value Byte) returns ByteArray
+	var out = src.clone()
+	try out.set(at, value: value) otherwise panic("fuzz: byte sweep offset {at} past length {out.count()}")
+	return out
+end 'byteWithAt'
+
+// byteSweep returns deterministic truncated and byte-flipped variants of base for reader damage tests.
+export function byteSweep(base ByteArray, maxFlips Count, maxTruncations Count) returns BytePayloads
+	var out = BytePayloads.create(0)
+	out.push(ByteArray.create(0))
+	let total = base.count()
+	let truncSteps = total if total < maxTruncations else maxTruncations
+	if truncSteps > 0 'hasTrunc'
+		for i in 1 upto truncSteps 'truncs'
+			let length = try (i * total) / truncSteps otherwise panic("fuzz: truncation length overflow")
+			if length < total then out.push(table.copiedBytes(base, start: 0, stop: length))
+		end 'truncs'
+	end 'hasTrunc'
+	if total > 1 'ends'
+		out.push(table.copiedBytes(base, start: 0, stop: 1))
+		out.push(table.copiedBytes(base, start: 0, stop: total - 1))
+	end 'ends'
+	let flipSteps = total if total < maxFlips else maxFlips
+	if flipSteps > 0 'hasFlips'
+		for i in 0 upto flipSteps 'flips'
+			let at = try (i * total) / flipSteps otherwise panic("fuzz: flip offset overflow")
+			let before = try base.get(at) otherwise panic("fuzz: byte {at} past length {total}")
+			let inverted = (sweepMaxByte - before) as Byte
+			out.push(byteWithAt(base, at: at, value: inverted))
+			if before != sweepZeroByte then out.push(byteWithAt(base, at: at, value: sweepZeroByte))
+			if before != sweepHighByte then out.push(byteWithAt(base, at: at, value: sweepHighByte))
+			if before != sweepMaxByte then out.push(byteWithAt(base, at: at, value: sweepMaxByte))
+		end 'flips'
+	end 'hasFlips'
+	return out
+end 'byteSweep'
+
+// hexBytes formats bytes as commented hex lines for readable findings and --dump output.
+export function hexBytes(bytes ByteArray) returns String
+	var out = ByteArray.create(0)
+	let len = bytes.count()
+	if len == 0 then return "// <empty: 0 bytes>\n"
+	var i = 0 as Count
+	while i < len 'lines'
+		out.appendString("// ")
+		let remaining = len - i
+		let step = hexBytesPerLine if remaining > hexBytesPerLine else remaining
+		let endAt = i + step
+		for j in i upto endAt 'row'
+			let b = (try bytes.get(j) otherwise panic("fuzz: hex byte out of range")) as Count
+			out.push(hexDigits.byteAt(b / 16))
+			out.push(hexDigits.byteAt(b mod 16))
+		end 'row'
+		out.push(asciiLf)
+		i = endAt
+	end 'lines'
+	return String.from(out)
+end 'hexBytes'

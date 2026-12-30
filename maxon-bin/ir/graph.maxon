@@ -388,13 +388,17 @@ export type GraphLoops
 	export var parent as Array with Index
 	export var loopOf as Array with Index
 	export var depth as Array with Count
+	// The place of each loop in the preorder of the loops' tree, and the place past the last of the loops it holds, itself
+	// included: a loop holds exactly the loops whose places are from the one up to the other.
+	var place as Array with Count
+	var placeEnd as Array with Count
 	var isHeader as Array with bool
 	var latches as table.Csr
 	var stamp as Array with Count
 	var work as Array with Count
 
 	export static function new() returns GraphLoops
-		return GraphLoops{header: Array.create(0), parent: Array.create(0), loopOf: Array.create(0), depth: Array.create(0), isHeader: Array.create(0), latches: table.Csr.new(), stamp: Array.create(0), work: Array.create(0)}
+		return GraphLoops{place: Array.create(0), placeEnd: Array.create(0), header: Array.create(0), parent: Array.create(0), loopOf: Array.create(0), depth: Array.create(0), isHeader: Array.create(0), latches: table.Csr.new(), stamp: Array.create(0), work: Array.create(0)}
 	end 'new'
 
 	export function loopCount() returns Count
@@ -453,7 +457,38 @@ export type GraphLoops
 				end 'preds'
 			end 'members'
 		end 'headers'
+		self.findPlaces()
 	end 'find'
+
+	// findPlaces finds the places of the loops, whose parents come before them: from the last loop up, placeEnd counts the loops
+	// that each holds, and from the first down each takes the next of its parent's places that is free, which work holds.
+	function findPlaces(mutates self)
+		let loops = header.count()
+		table.resetCounts(place, n: loops)
+		table.resetCounts(placeEnd, n: loops)
+		var l = loops
+		while l > 0 'sizes'
+			l = l - 1
+			table.countUp(placeEnd, at: l)
+			let up = self.parentAt(l)
+			if up != noLoop then try placeEnd.set(up as Count, value: try table.itemAt(placeEnd, at: up as Count) + table.itemAt(placeEnd, at: l) otherwise panic("ir: more loops than memory")) otherwise panic("placeEnd: index out of range")
+		end 'sizes'
+		table.resetCounts(work, n: loops)
+		var rootFree = 0 as Count
+		for at in 0 upto loops 'places'
+			let up = self.parentAt(at)
+			let first = rootFree if up == noLoop else table.itemAt(work, at: up as Count)
+			let past = try first + table.itemAt(placeEnd, at: at) otherwise panic("ir: more loops than memory")
+			if up == noLoop 'root'
+				rootFree = past
+			end 'root' else 'inner'
+				try work.set(up as Count, value: past) otherwise panic("work: index out of range")
+			end 'inner'
+			try place.set(at, value: first) otherwise panic("place: index out of range")
+			try placeEnd.set(at, value: past) otherwise panic("placeEnd: index out of range")
+			try work.set(at, value: table.successor(first)) otherwise panic("work: index out of range")
+		end 'places'
+	end 'findPlaces'
 
 	function admit(mutates self, n Count, mark Count, loop Index)
 		try stamp.set(n, value: mark) otherwise panic("stamp: index out of range")
@@ -463,14 +498,19 @@ export type GraphLoops
 
 	// holds is whether the loop holds the node.
 	export function holds(loop Count, node Count) returns bool
-		var l = try loopOf.get(node) otherwise panic("loopOf: index out of range")
-		while l != noLoop 'up'
-			let at = l as Count
-			if at == loop then return true
-			l = try parent.get(at) otherwise panic("parent: index out of range")
-		end 'up'
-		return false
+		let l = self.loopOfAt(node)
+		if l == noLoop then return false
+		let at = self.placeAt(l as Count)
+		return at >= self.placeAt(loop) and at < self.placeEndAt(loop)
 	end 'holds'
+
+	export function placeAt(at Count) returns borrowed Count
+		return try place.get(at) otherwise panic("GraphLoops.place: an index past the end")
+	end 'placeAt'
+
+	export function placeEndAt(at Count) returns borrowed Count
+		return try placeEnd.get(at) otherwise panic("GraphLoops.placeEnd: an index past the end")
+	end 'placeEndAt'
 
 	export function depthAt(at Count) returns borrowed Count
 		return try depth.get(at) otherwise panic("GraphLoops.depth: an index past the end")

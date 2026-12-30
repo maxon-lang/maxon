@@ -13,9 +13,23 @@ let mutantCycle = 100 as Count
 
 let syntheticShare = 24 as Count
 
-let mutationThrough = 69 as Count
+let mutationThrough = 63 as Count
 
-let declarationThrough = 97 as Count
+let declarationThrough = 87 as Count
+
+let editorThrough = 90 as Count
+
+let damagedThrough = 96 as Count
+
+let deepNestShare = 4 as Count
+
+type DeepNestDraw
+	var ordinal as Count
+
+	static function of(ordinal Count) returns DeepNestDraw
+		return DeepNestDraw{ordinal: ordinal}
+	end 'of'
+end 'DeepNestDraw'
 
 type RealDraw
 	var kind as fuzz.RealEdit
@@ -40,15 +54,40 @@ function realDraw(seed Count) returns Option with RealDraw
 	if seed == 0 then return Option.none
 	let index = seed - 1
 	let within = table.successor(index mod mutantCycle)
-	if within <= syntheticShare then return Option.none
+	if within <= syntheticShare or within > editorThrough then return Option.none
 	let cycle = index / mutantCycle
 	if within <= mutationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.mutation, cycle: cycle, within: within, after: syntheticShare, through: mutationThrough))
 	if within <= declarationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.declaration, cycle: cycle, within: within, after: mutationThrough, through: declarationThrough))
-	let kind = fuzz.RealEdit.line if within == mutantCycle else (fuzz.RealEdit.word if within == declarationThrough + 1 else fuzz.RealEdit.block)
+	let kind = fuzz.RealEdit.line if within == editorThrough else (fuzz.RealEdit.word if within == declarationThrough + 1 else fuzz.RealEdit.block)
 	return Option.some(RealDraw.of(kind, cycle: cycle, within: 1, after: 0, through: 1))
 end 'realDraw'
 
+function damagedDraw(seed Count) returns Option with DamagedDraw
+	if seed == 0 then return Option.none
+	let index = seed - 1
+	let within = table.successor(index mod mutantCycle)
+	if within <= editorThrough or within > damagedThrough then return Option.none
+	let cycle = index / mutantCycle
+	let kindIndex = within - editorThrough - 1
+	let kind = try damagedKinds.get(kindIndex) otherwise panic("fuzz: damaged kind index out of range")
+	return Option.some(DamagedDraw.of(kind, ordinal: table.successor(cycle)))
+end 'damagedDraw'
+
+function deepNestDraw(seed Count) returns Option with DeepNestDraw
+	if seed == 0 then return Option.none
+	let index = seed - 1
+	let within = table.successor(index mod mutantCycle)
+	if within <= damagedThrough then return Option.none
+	let cycle = index / mutantCycle
+	let ordinal = try cycle * deepNestShare + (within - damagedThrough) otherwise panic("fuzz: deep nesting draw outside its share")
+	return Option.some(DeepNestDraw.of(ordinal))
+end 'deepNestDraw'
+
 function mutantPrograms(options FuzzOptions, seed Count, library String, sources RealSources) returns SeedPrograms
+	let damaged = damagedDraw(seed)
+	if damaged.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(damagedDumpText(damaged.unwrap())))
+	let deep = deepNestDraw(seed)
+	if deep.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.deepNestCase(deep.unwrap().ordinal).program.clone()))
 	let draw = realDraw(seed)
 	if not draw.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
 	let picked = draw.unwrap()

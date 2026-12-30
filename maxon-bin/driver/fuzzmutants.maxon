@@ -376,9 +376,19 @@ end 'lastPartOf'
 // seed which has failed goes on at: those before it are judged already, and the seed gets no verdict. builds are those of
 // --every-target (mutantBuilds).
 function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart Option with Count, mutates tally FuzzTally, builds SharedRuntimes = SharedRuntimes.create(0), real Option with RealTrial = Option.none)
+	let damaged = damagedDraw(seed)
+	if damaged.isSome() 'damaged'
+		judgeDamagedSeed(options, seed: seed, draw: damaged.unwrap(), counted: counted, handed: handed, firstPart: firstPart, tally: tally)
+		return
+	end 'damaged'
 	var variants = fuzz.Mutants.create(0)
 	var whole = ""
-	if real.isSome() 'edited'
+	let deep = deepNestDraw(seed)
+	if deep.isSome() 'deepNest'
+		let nested = fuzz.deepNestCase(deep.unwrap().ordinal)
+		variants.push(fuzz.Mutant.make(nested.program.clone(), changed: nested.label.clone(), strays: false))
+		whole = nested.program.clone()
+	end 'deepNest' else if real.isSome() 'edited'
 		let trial = real.clone().unwrap()
 		recordRealTrial(options.record, trial: trial)
 		variants.push(fuzz.Mutant.make(trial.text(), changed: trial.name.clone(), strays: false))
@@ -430,6 +440,35 @@ function judgeMutants(options FuzzOptions, seed Count, library String, libraries
 		tally.accepted = table.successor(tally.accepted)
 	end 'clean'
 end 'judgeMutants'
+
+function judgeDamagedSeed(options FuzzOptions, seed Count, draw DamagedDraw, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart Option with Count, mutates tally FuzzTally)
+	var from = 1 as Count
+	if firstPart.isSome() then from = firstPart.clone().unwrap()
+	var failed = false
+	if from <= 1 'run'
+		let partName = draw.label()
+		let stem = "{recordedStem}{variantMark}1"
+		recordDamagedText(options.record, stem: stem, text: damagedDumpText(draw))
+		recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(1, name: partName.clone()), counted: counted, countedParts: tally, handed: handed)
+		let outcome = judgeDamagedFile(options, seed: seed, draw: draw, recordStem: stem)
+		tally.judged.units = table.successor(tally.judged.units)
+		if outcome.fault.isSome() 'fault'
+			let fault = outcome.fault.unwrap()
+			if options.everyTarget 'everyTarget'
+				foundInWorker(options, finding: Finding.make(findingIdentity(fault.evidence.clone()), seed: seed, part: 1, name: partName.clone(), message: fault.message.clone(), program: outcome.text.clone(), strayed: Option.none))
+			end 'everyTarget' else 'single'
+				reportFailure(options, seed: seed, message: "{partName}: {fault.message}", whole: not firstPart.isSome() and tally.printsNextWhole())
+			end 'single'
+			failed = true
+		end 'fault'
+	end 'run'
+	if firstPart.isSome() then return
+	if failed 'failed'
+		tally.failures = table.successor(tally.failures)
+	end 'failed' else 'clean'
+		tally.accepted = table.successor(tally.accepted)
+	end 'clean'
+end 'judgeDamagedSeed'
 
 // mutantsSummary is what a run of the mutants lane came to, after the line every lane prints.
 function mutantsSummary(tally FuzzTally, options FuzzOptions) returns String

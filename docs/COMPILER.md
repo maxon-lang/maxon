@@ -9333,12 +9333,30 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `--dump` prints the synthetic program before the mutations.
 
   The catalogue (`maxon-bin/fuzz/mutantsources.tsv`) names run and check tests, projects with their companion files and
-  self-contained spec cases. Seeds 25–69 of each hundred draw one mutation, 70–97 aim to drop a top-level declaration, and
-  98, 99 and 100 start an editor sequence by leaving half a word, removing an `end` line and deleting a line respectively.
+  self-contained spec cases. Seeds 25–63 of each hundred draw one mutation, 64–87 aim to drop a top-level declaration, and
+  88, 89 and 90 start an editor sequence by leaving half a word, removing an `end` line and deleting a line respectively.
   Each kind numbers its draws from 1 across hundreds (`RealDraw`). The draw number seeds the edit and picks the row,
   wrapping at the end, so even a kind whose share divides the catalogue size visits every row. Replaying a seed needs the
   same catalogue, file order and source text. A catalogue seed checks the project after the first edit and leaves
   formatting to the synthetic seeds.
+
+  Seeds 91–96 of each hundred run deterministic damaged-file trials (`maxon-bin/driver/fuzzdamaged.maxon`,
+  `maxon-bin/fuzz/damage.maxon`), one reader per slot: `.maxproj` (91), `.maxtasks` (92), `.mxpv` compiler-version records
+  (93), `.mxcov` coverage sidecars (94), `.mxbr` build records (95) and `.seg`/`.idx` build cache records (96). `.maxproj`,
+  `.maxtasks` and `.mxpv` alternate byte-level and token-level damage across cycles; `.mxcov`, build records and build cache
+  records take byte-level damage including truncation and extreme counts. No reader may panic or hang. For `.maxproj`,
+  `.maxtasks`, `.mxpv` and `.mxcov`, any error must name the file. A trial of a build record or of the build cache builds a
+  program as `build` delivers it, on a cache and records of its own, damages what the build kept, builds again the same way and
+  compares the program that then lies at the output with a clean build's: a record may be found up to date or stale, but never
+  leave another program. The draws of a build record take in turn a program changed after the record was made, whose record ends
+  in the damage before that program's entry, another file at the output, and nothing changed. Those of the cache alternate
+  between its index and every record of one kind in its segment, damaged where it lies.
+
+  Seeds 97–100 of each hundred run deterministic deep-nesting trials (`maxon-bin/fuzz/deepnest.maxon`) across all bracketed
+  forms (`parens`, `array`, `map`, `tuple`, `generic`, `call`, `record`) and all block forms (`if`, `while`, `for`, `match`,
+  `try`, `#if`) at depths from 200 to 1,500, checked through the formatter and compiler stages as single-file mutants. Each is a
+  program the compiler accepts, so that every stage meets it, but for `map` and `generic`, whose types nest past the limit of
+  E3906.
 
   An editor sequence checks the original, the first edit, both edits together, the second edit alone and the original again.
   The second edit shortens a word in the next file where there is one, or on another line in a single file, starting a
@@ -9346,7 +9364,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a fresh store on diagnostics, fixes and, where accepted, the names and types of locals (`sequenceDifference`).
   A hidden refusal in either answer fails the check even when both answers agree. A repair
   can hide a stale answer at an earlier step. These fresh checks cost most of a sequence, so the gate's 200 seeds give
-  six sequences and the night's 20,000 give each of the 200 programs each kind of sequence once.
+  six sequences and the night's 16,000 give 160 sequences of each kind.
 
   The worker records every file at every step before judging an edit, so a worker that dies leaves the whole sequence.
   `--dump` prints the source name, kind and draw followed by each step. For a failure `--keep` holds the record as

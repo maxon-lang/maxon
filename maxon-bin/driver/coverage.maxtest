@@ -14,9 +14,7 @@ end 'CovTestPoint'
 
 let covTestBuildId = "build-id"
 
-// covTestReport is the join of a sidecar of the points, all of main.maxon, and counters of a completed run that give each
-// point its count.
-function covTestReport(points Array with CovTestPoint) returns CovReport
+function covTestReader(points Array with CovTestPoint) returns mxdbg.MxdbgReader
 	var w = mxdbg.MxdbgWriter.create()
 	w.addFunction("main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
 	w.addFile("main.maxon")
@@ -25,10 +23,16 @@ function covTestReport(points Array with CovTestPoint) returns CovReport
 		if p.eliminated then flags = flags or mxdbg.MxdbgCovFlagEliminated
 		w.addCoveragePoint(0, fileId: 0, line: p.line, column: 2, branchLine: p.branchLine, branchColumn: p.branchColumn, owner: "main", flags: flags)
 	end 'points'
-	let reader = match consumes mxdbg.MxdbgReader.parse(w.build(covTestBuildId.toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"), targets: target.debugInfoTargets()) 'parsed'
+	return match consumes mxdbg.MxdbgReader.parse(w.build(covTestBuildId.toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"), targets: target.debugInfoTargets()) 'parsed'
 		read(r) gives r
 		refused(reason) gives panic("the sidecar was refused: {reason}")
 	end 'parsed'
+end 'covTestReader'
+
+// covTestReport is the join of a sidecar of the points, all of main.maxon, and counters of a completed run that give each
+// point its count.
+function covTestReport(points Array with CovTestPoint) returns CovReport
+	let reader = covTestReader(points)
 	var image = mxdbg.mxcovHeader(points.count())
 	mxdbg.stampBuildId(image, at: mxdbg.MxcovOffBuildId, buildId: covTestBuildId.toByteArray())
 	while image.count() < mxdbg.covCounterOffset(points.count()) 'counters'
@@ -171,3 +175,65 @@ test 'the rows of each live arm are coverage rows alone in its owner, and every 
 	if liveArmsOf(builtSidecar(foldedArmsProgram, of: "folded", coverage: true, target: hostTarget())) != foldedLiveArms then panic("the folded program does not keep the code of {foldedLiveArms} arms")
 	if liveArmsOf(builtSidecar(probeProgram, of: "probe", coverage: true, target: hostTarget())) != probeLiveArms then panic("the probe does not keep the code of {probeLiveArms} arms")
 end 'the rows of each live arm are coverage rows alone in its owner, and every function starts with a line entry'
+
+let mxcovVersionOffset = 8 as Count
+
+let mxcovPointCountOffset = 24 as Count
+
+let mxcovExtremeWords = [0 as Count, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
+
+function mxcovDamageReader() returns mxdbg.MxdbgReader
+	return covTestReader([CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 2, branchLine: 0, branchColumn: 0, eliminated: false, count: 1), CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 3, branchLine: 0, branchColumn: 0, eliminated: false, count: 2)])
+end 'mxcovDamageReader'
+
+function mxcovValidImage(pointCount Count) returns ByteArray
+	var image = mxdbg.mxcovHeader(pointCount)
+	mxdbg.stampBuildId(image, at: mxdbg.MxcovOffBuildId, buildId: covTestBuildId.toByteArray())
+	while image.count() < mxdbg.covCounterOffset(pointCount) 'counters'
+		image.push(damageZeroByte)
+	end 'counters'
+	for i in 0 upto pointCount 'counts'
+		let countByte = try (i + 1) as Byte otherwise panic("mxcov damage sweep: counter byte overflow")
+		try image.set(mxdbg.covCounterOffset(i), value: countByte) otherwise panic("mxcov damage sweep: counter past image")
+	end 'counts'
+	try image.set(mxdbg.MxcovOffStatus, value: mxdbg.MxcovStatusCompleted as Byte) otherwise panic("mxcov damage sweep: status past image")
+	return image
+end 'mxcovValidImage'
+
+function checkDamagedMxcov(reader mxdbg.MxdbgReader, dataPath String, image ByteArray, what String)
+	writeFileBytes(dataPath, bytes: image)
+	let parsed = try mxdbg.MxcovData.parse(image) otherwise (e) 'refused'
+		if e.text() == "" then panic("mxcov damage sweep ({what}): empty MxcovReadError")
+		let code = reportAgainst("main", reader: reader, dataPath: dataPath, target: Option.none, json: false)
+		if code != coverageFailureExit then panic("mxcov damage sweep ({what}): reportAgainst returned {code}, expected {coverageFailureExit}")
+		return
+	end 'refused'
+	let code = reportAgainst("main", reader: reader, dataPath: dataPath, target: Option.none, json: false)
+	if not parsed.isOf(reader) or not parsed.countsEvery(reader) 'mismatch'
+		if code != coverageFailureExit then panic("mxcov damage sweep ({what}): mismatched reportAgainst returned {code}, expected {coverageFailureExit}")
+		return
+	end 'mismatch'
+	let expected = 0 as ExitCode if parsed.runCompleted() else coverageFailureExit
+	if code != expected then panic("mxcov damage sweep ({what}): accepted reportAgainst returned {code}, expected {expected}")
+end 'checkDamagedMxcov'
+
+test 'byte-flipped, truncated, and extreme-header mxcov files are refused cleanly by MxcovData.parse and reportAgainst'
+	let dir = storeDir("mxcov-damage")
+	let dataPath = FilePath.joinedSpelling(dir, name: "damaged.mxcov")
+	let reader = mxcovDamageReader()
+	let valid = mxcovValidImage(reader.coveragePointCount())
+	for (i, mutated) in fuzz.byteSweep(valid, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'mutations'
+		checkDamagedMxcov(reader, dataPath: dataPath, image: mutated, what: "mutation {i}")
+	end 'mutations'
+	for offset in [mxcovVersionOffset, mxcovPointCountOffset, mxdbg.MxcovOffBuildId, mxdbg.MxcovOffStatus] 'offsets'
+		for value in mxcovExtremeWords 'values'
+			var extreme = valid.clone()
+			let word = try value as Word32 otherwise panic("mxcov damage sweep: value past Word32")
+			try extreme.writeWord32(offset, value: word) otherwise panic("mxcov damage sweep: offset {offset} past image")
+			checkDamagedMxcov(reader, dataPath: dataPath, image: extreme, what: "offset {offset} value {value}")
+		end 'values'
+	end 'offsets'
+	let missing = FilePath.joinedSpelling(dir, name: "missing.mxcov")
+	if reportAgainst("main", reader: reader, dataPath: missing, target: Option.none, json: false) != coverageFailureExit then panic("mxcov damage sweep: missing file did not fail")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("coverage test: {dir} is not a path"))
+end 'byte-flipped, truncated, and extreme-header mxcov files are refused cleanly by MxcovData.parse and reportAgainst'

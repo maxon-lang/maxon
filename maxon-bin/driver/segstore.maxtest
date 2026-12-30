@@ -992,3 +992,67 @@ test 'a trim of the cache deletes the segments unused for five days with their i
 	store.expectStems(["stale-0", "a-0"], kept: ["a-1", "a-2"], what: "a trim of the cache")
 	store.discard()
 end 'a trim of the cache deletes the segments unused for five days with their indexes, and then the oldest over the bound, and counts every file it deleted'
+
+function sealedMergedWithBody(body ByteArray) returns ByteArray
+	var out = body.clone()
+	var h = table.Hasher.new()
+	h.addBytes(body)
+	var tail = table.ByteWriter.new()
+	tail.digest(h.digest())
+	out.append(tail.bytes)
+	return out
+end 'sealedMergedWithBody'
+
+function expectNoIndexRecords(bytes ByteArray, count Option with Count, segment String, what String)
+	var records = StoreRecords.create(0)
+	var r = table.ByteReader.of(String.from(bytes))
+	readIndexRecords(r, count: count, segment: segment, records: records)
+	if records.count() != 0 then panic("segstore damage sweep: {what} yielded {records.count()} index records")
+end 'expectNoIndexRecords'
+
+function expectNoMergedRecords(dir String, bytes ByteArray, what String)
+	var records = StoreRecords.create(0)
+	readMergedIndex(dir, text: String.from(bytes), records: records)
+	if records.count() != 0 then panic("segstore damage sweep: {what} yielded {records.count()} merged records")
+end 'expectNoMergedRecords'
+
+test 'byte-flipped and truncated index, merged index, and segment cache files return misses cleanly'
+	let dir = storeDir("damage-sweep")
+	var writer = SegmentWriter.own(dir.clone())
+	let locator = putText(writer, text: "damage-seg")
+	let indexPath = indexOfSegment(locator.segment)
+	let validIndex = StoreIndex.load(dir)
+	expectHit(validIndex, text: "damage-seg", what: "untouched segment")
+	let validSeg = fileBytes(locator.segment)
+	let validIdx = fileBytes(indexPath)
+	let validMerged = mergedIndexBytes(validIndex.records)
+	var checkMerged = StoreRecords.create(0)
+	readMergedIndex(dir, text: String.from(validMerged), records: checkMerged)
+	if checkMerged.count() != 1 then panic("segstore damage sweep: untouched merged index yielded {checkMerged.count()} records")
+	for (i, mutated) in fuzz.byteSweep(validIdx, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'idxMutations'
+		expectNoIndexRecords(mutated, count: Option.none, segment: locator.segment, what: "idx mutation {i}")
+	end 'idxMutations'
+	expectNoIndexRecords(ByteArray.create(0), count: Option.some(u64.max), segment: locator.segment, what: "empty idx with u64.max count")
+	expectNoIndexRecords(truncatedBytes(validIdx, length: 1), count: Option.some(u64.max), segment: locator.segment, what: "short idx with u64.max count")
+	for (i, mutated) in fuzz.byteSweep(validMerged, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'mergedMutations'
+		expectNoMergedRecords(dir, bytes: mutated, what: "merged mutation {i}")
+	end 'mergedMutations'
+	var hugeSegments = table.ByteWriter.new()
+	hugeSegments.count(u64.max)
+	expectNoMergedRecords(dir, bytes: sealedMergedWithBody(hugeSegments.bytes), what: "merged index with u64.max segments")
+	var hugeRecords = table.ByteWriter.new()
+	hugeRecords.count(1)
+	hugeRecords.text("a{segmentExtension}")
+	hugeRecords.count(u64.max)
+	expectNoMergedRecords(dir, bytes: sealedMergedWithBody(hugeRecords.bytes), what: "merged index with u64.max records")
+	for (i, mutated) in fuzz.byteSweep(validSeg, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'segMutations'
+		writeFileBytes(locator.segment, bytes: mutated)
+		expectMiss(validIndex, text: "damage-seg", what: "seg mutation {i}")
+	end 'segMutations'
+	writeFileBytes(locator.segment, bytes: validSeg)
+	for (i, mutated) in fuzz.byteSweep(validIdx, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'diskIdxMutations'
+		writeFileBytes(indexPath, bytes: mutated)
+		expectMiss(StoreIndex.load(dir), text: "damage-seg", what: "on-disk idx mutation {i}")
+	end 'diskIdxMutations'
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'byte-flipped and truncated index, merged index, and segment cache files return misses cleanly'

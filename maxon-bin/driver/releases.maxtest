@@ -143,3 +143,113 @@ test 'a project in the directory of temporary files has a record only where the 
 	if outsideBuild != "unkept" then panic("the build record of a place in the directory of temporary files under a cache root outside it is {outsideBuild}, not unkept")
 	if insideProject != "at" then panic("the project record of a project in the directory of temporary files under a cache root in it is {insideProject}, not at")
 end 'a project in the directory of temporary files has a record only where the cache root lies in it too, for a project record and a build record alike'
+
+let oversizedReleaseBytes = 16384 as Count
+
+let baselineReleaseRecord = "0.12.3\n"
+
+let damagedReleaseTokens = ["", " ", "\r\n", "0", "0.1", "0.1.2.3", "0..2", ".1.2", "0.1.", "-1.0.0", "+1.0.0", "1.2.3-rc1", "v1.2.3", "999999999999999999999999.0.0", "0.999999999999999999999999.0", "0.0.999999999999999999999999", "18446744073709551615.0.0", "18446744073709551616.0.0", "0.1.2\n0.1.3", "0.1.2 extra", "0x1.0.0", "1. 2.3", "1.2.3\t\n"]
+
+function repeatedBytes(byte Byte, count Count) returns ByteArray
+	var out = ByteArray.create(0)
+	for _ in 0 upto count 'fill'
+		out.push(byte)
+	end 'fill'
+	return out
+end 'repeatedBytes'
+
+function checkDamagedRelease(recordPath String, bytes ByteArray, what String)
+	writeFileBytes(recordPath, bytes: bytes)
+	let content = readCacheFile(recordPath, extent: CacheRead.whole)
+	let parsed = try recordedReleaseIn(recordPath, content: content) otherwise (e) 'refused'
+		if not e.text().contains(recordPath) then panic("releases damage sweep ({what}): error does not name {recordPath}: {e.text()}")
+		return
+	end 'refused'
+	match parsed 'release'
+		recorded(held, rank) then verifyParsedRelease(held, rank: rank, what: what)
+		absent then panic("releases damage sweep ({what}): existing record {recordPath} returned absent")
+	end 'release'
+end 'checkDamagedRelease'
+
+function verifyParsedRelease(held String, rank ReleaseRank, what String)
+	if rank.unreleased or rank.numbers.count() != releaseComponentCount then panic("releases damage sweep ({what}): invalid rank for '{held}'")
+	let reparsed = try ReleaseRank.ofRelease(held) otherwise (e) 'invalid'
+		panic("releases damage sweep ({what}): accepted '{held}' which is not X.Y.Z: {e.text()}")
+	end 'invalid'
+	if reparsed.numbers.count() != releaseComponentCount then panic("releases damage sweep ({what}): reparsed rank for '{held}' had {reparsed.numbers.count()} parts")
+end 'verifyParsedRelease'
+
+function nulReleasePayloads() returns ByteArrays
+	var out = ByteArrays.create(0)
+	var tailNul = "0.1.2".toByteArray()
+	tailNul.push(damageZeroByte)
+	out.push(tailNul)
+	var headNul = ByteArray.create(0)
+	headNul.push(damageZeroByte)
+	headNul.appendString("0.1.2")
+	out.push(headNul)
+	var midNul = "0.".toByteArray()
+	midNul.push(damageZeroByte)
+	midNul.appendString("1.2")
+	out.push(midNul)
+	out.push(repeatedBytes(damageZeroByte, count: releaseComponentCount))
+	return out
+end 'nulReleasePayloads'
+
+function oversizedReleasePayloads() returns ByteArrays
+	var out = ByteArrays.create(0)
+	let digitNine = 57 as Byte
+	let letterX = 120 as Byte
+	let spaceByte = 32 as Byte
+	out.push(repeatedBytes(digitNine, count: oversizedReleaseBytes))
+	var paddedBad = "0.1.2".toByteArray()
+	paddedBad.append(repeatedBytes(letterX, count: oversizedReleaseBytes))
+	out.push(paddedBad)
+	var paddedSpace = "0.1.2".toByteArray()
+	paddedSpace.append(repeatedBytes(spaceByte, count: oversizedReleaseBytes))
+	out.push(paddedSpace)
+	return out
+end 'oversizedReleasePayloads'
+
+function requireUnreadableRelease(recordPath String)
+	let parsed = try recordedReleaseIn(recordPath, content: Option.none) otherwise (e) 'unreadable'
+		if not e.text().contains(recordPath) then panic("releases damage sweep: unreadable error does not name {recordPath}: {e.text()}")
+		return
+	end 'unreadable'
+	match parsed 'unread'
+		absent then panic("releases damage sweep: unreadable existing record returned absent")
+		recorded(held, _) then panic("releases damage sweep: unreadable record parsed as '{held}'")
+	end 'unread'
+end 'requireUnreadableRelease'
+
+function checkRecordedReleaseOf(dir String)
+	let ofDir = try recordedReleaseOf(dir) otherwise (e) 'dirErr'
+		if e.text() == "" then panic("releases damage sweep: empty RecordError from recordedReleaseOf")
+		return
+	end 'dirErr'
+	match ofDir 'ofDir'
+		absent then return
+		recorded(held, rank) then verifyParsedRelease(held, rank: rank, what: "recordedReleaseOf")
+	end 'ofDir'
+end 'checkRecordedReleaseOf'
+
+test 'byte-damaged, truncated, NUL-containing, oversized, and token-damaged compiler-version records parse cleanly or fail naming the file'
+	let dir = storeDir("release-damage")
+	let recordPath = FilePath.joinedSpelling(dir, name: "damaged{recordExtension}")
+	for (i, mutated) in fuzz.byteSweep(baselineReleaseRecord.toByteArray(), maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'bytes'
+		checkDamagedRelease(recordPath, bytes: mutated, what: "byte mutation {i}")
+	end 'bytes'
+	for (i, payload) in nulReleasePayloads().enumerated() 'nuls'
+		checkDamagedRelease(recordPath, bytes: payload, what: "NUL payload {i}")
+	end 'nuls'
+	for (i, payload) in oversizedReleasePayloads().enumerated() 'oversized'
+		checkDamagedRelease(recordPath, bytes: payload, what: "oversized payload {i}")
+	end 'oversized'
+	for (i, token) in damagedReleaseTokens.enumerated() 'tokens'
+		checkDamagedRelease(recordPath, bytes: token.toByteArray(), what: "token payload {i}")
+	end 'tokens'
+	writeFileBytes(recordPath, bytes: baselineReleaseRecord.toByteArray())
+	requireUnreadableRelease(recordPath)
+	checkRecordedReleaseOf(dir)
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("releases test: {dir} is not a path"))
+end 'byte-damaged, truncated, NUL-containing, oversized, and token-damaged compiler-version records parse cleanly or fail naming the file'

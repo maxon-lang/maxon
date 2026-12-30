@@ -1,0 +1,184 @@
+// Deterministic deep-nesting program generator covering all bracketed forms and blocks.
+
+export enum DeepNestForm
+	parens
+	array
+	map
+	tuple
+	generic
+	call
+	record
+	ifBlock
+	whileBlock
+	forBlock
+	matchBlock
+	tryBlock
+	hashIfBlock
+
+	export function label() returns String
+		return match self 'form'
+			parens gives "parens"
+			array gives "array"
+			map gives "map"
+			tuple gives "tuple"
+			generic gives "generic"
+			call gives "call"
+			record gives "record"
+			ifBlock gives "if"
+			whileBlock gives "while"
+			forBlock gives "for"
+			matchBlock gives "match"
+			tryBlock gives "try"
+			hashIfBlock gives "#if"
+		end 'form'
+	end 'label'
+end 'DeepNestForm'
+
+export let deepNestForms = [DeepNestForm.parens, DeepNestForm.array, DeepNestForm.map, DeepNestForm.tuple, DeepNestForm.generic, DeepNestForm.call, DeepNestForm.record, DeepNestForm.ifBlock, DeepNestForm.whileBlock, DeepNestForm.forBlock, DeepNestForm.matchBlock, DeepNestForm.tryBlock, DeepNestForm.hashIfBlock]
+
+let shallowMinDepth = 200 as Count
+
+let shallowExtraDepth = 201 as Count
+
+let blockMinDepth = 200 as Count
+
+let blockExtraDepth = 401 as Count
+
+let exprMinDepth = 300 as Count
+
+let exprExtraDepth = 1201 as Count
+
+export type DeepNestCase
+	export var form as DeepNestForm
+	export var depth as Count
+	export var label as String
+	export var program as String
+
+	static function make(form DeepNestForm, depth Count, consumes program String) returns DeepNestCase
+		return DeepNestCase{form: form, depth: depth, label: "deep {form.label()} (depth {depth})", program: program}
+	end 'make'
+end 'DeepNestCase'
+
+function pushTabs(mutates out ByteArray, count Count)
+	for _ in 0 upto count 'tabs'
+		out.push(9 as Byte)
+	end 'tabs'
+end 'pushTabs'
+
+function pushRepeat(mutates out ByteArray, piece String, count Count)
+	let bytes = piece.toByteArray()
+	for _ in 0 upto count 'each'
+		out.append(bytes.clone())
+	end 'each'
+end 'pushRepeat'
+
+// wrappedExprProgram nests one bracketed form in head, which ends where an expression starts. rest is the lines after it.
+function wrappedExprProgram(head String, open String, inner String, close String, rest String, depth Count) returns String
+	var out = ByteArray.create(0)
+	out.appendString(head)
+	pushRepeat(out, piece: open, count: depth)
+	out.appendString(inner)
+	pushRepeat(out, piece: close, count: depth)
+	out.appendString("\n{rest}")
+	return String.from(out)
+end 'wrappedExprProgram'
+
+let levelMark = "@"
+
+// NestedBlocks is how a program nests one block form. Each part but the head is whole lines, a tab deeper than the block that
+// holds them, and levelMark in open and close stands for the number of the level, from first up.
+type NestedBlocks
+	var head as String
+	var open as String
+	var inner as String
+	var beforeClose as String
+	var close as String
+	var first as Count
+	// rest is the lines of main after the blocks.
+	var rest as String
+
+	static function of(head String, open String, inner String, close String, beforeClose String = "", first Count = 0, rest String = "") returns NestedBlocks
+		return NestedBlocks{head: head.clone(), open: open.clone(), inner: inner.clone(), beforeClose: beforeClose.clone(), close: close.clone(), first: first, rest: rest.clone()}
+	end 'of'
+
+	function program(depth Count) returns String
+		var out = self.head.toByteArray()
+		for level in self.first upto depth 'open'
+			pushNestedLine(out, tabs: table.successor(level), line: self.open.replace(levelMark, with: "{level}"))
+		end 'open'
+		pushNestedLine(out, tabs: table.successor(depth), line: self.inner)
+		var level = depth
+		while level > 0 'close'
+			pushNestedLine(out, tabs: table.successor(level), line: self.beforeClose)
+			level = level - 1
+			pushNestedLine(out, tabs: table.successor(level), line: self.close.replace(levelMark, with: "{level}"))
+		end 'close'
+		out.appendString("{self.rest}{mainEnd}")
+		return String.from(out)
+	end 'program'
+end 'NestedBlocks'
+
+function pushNestedLine(mutates out ByteArray, tabs Count, line String)
+	if line.isEmpty() then return
+	pushTabs(out, count: tabs)
+	out.appendString("{line}\n")
+end 'pushNestedLine'
+
+let mainHead = "function main() returns ExitCode\n"
+
+let mainEnd = "\treturn 0\nend 'main'\n"
+
+let nestedNumber = "typealias Count = int(0 to 1000000)\n\n"
+
+let tryNestHead = "enum Fail implements Error\n\tbad\nend 'Fail'\n\nfunction step(ok bool) throws Fail\n\tif not ok then throw Fail.bad\nend 'step'\n\n"
+
+let recordNestHead = "typealias Boxes = Array with Box\n\ntype Box\n\tvar held as Boxes\n\n\tstatic function nested() returns Box\n\t\treturn "
+
+let recordNestRest = "\tend 'nested'\n\n\tfunction isLeaf() returns bool\n\t\treturn self.held.isEmpty()\n\tend 'isLeaf'\nend 'Box'\n\n"
+
+// deepNestProgram is a program that nests form depth levels deep and that the compiler accepts, but for a map or a generic nested
+// past the depth of a type (E3906): a refused one tries none of the stages after the check.
+export function deepNestProgram(form DeepNestForm, depth Count) returns String
+	return match form 'form'
+		parens gives wrappedExprProgram("{mainHead}\tlet x = ", open: "(", inner: "1", close: ")", rest: "\tif x != 1 then return 1\n{mainEnd}", depth: depth)
+		array gives wrappedExprProgram("{mainHead}\tlet x = ", open: "[", inner: "1", close: "]", rest: "\tif x.isEmpty() then return 1\n{mainEnd}", depth: depth)
+		map gives wrappedExprProgram("{mainHead}\tlet x = ", open: "[1: ", inner: "1", close: "]", rest: "\tif x.count() == 0 then return 1\n{mainEnd}", depth: depth)
+		tuple gives wrappedExprProgram("{mainHead}\tlet (_, last) = ", open: "(", inner: "1", close: ", 1)", rest: "\tif last != 1 then return 1\n{mainEnd}", depth: depth)
+		generic gives wrappedExprProgram("{nestedNumber}{mainHead}\tlet x = Option.none as ", open: "Option with (", inner: "Count", close: ")", rest: "\tif x.isSome() then return 1\n{mainEnd}", depth: depth)
+		call gives wrappedExprProgram("{nestedNumber}function f(x Count) returns Count\n\treturn x\nend 'f'\n\n{mainHead}\tlet x = ", open: "f(", inner: "1", close: ")", rest: "\tif x != 1 then return 1\n{mainEnd}", depth: depth)
+		record gives wrappedExprProgram(recordNestHead, open: "Box\{held: [", inner: "Box\{held: Boxes.create(0)\}", close: "]\}", rest: "{recordNestRest}{mainHead}\tif Box.nested().isLeaf() then return 1\n{mainEnd}", depth: depth)
+		ifBlock gives NestedBlocks.of("{nestedNumber}{mainHead}\tvar x = 1 as Count\n", open: "if x > 0 'b@'", inner: "x = 2", close: "end 'b@'").program(depth)
+		whileBlock gives NestedBlocks.of("{nestedNumber}{mainHead}\tvar x = 1 as Count\n", open: "while x < 1 'w@'", inner: "x = 2", close: "end 'w@'").program(depth)
+		forBlock gives NestedBlocks.of(mainHead, open: "for i@ in 0 upto 1 'f@'", inner: "print(\"\{i0\}\\n\")", close: "end 'f@'").program(depth)
+		matchBlock gives NestedBlocks.of("{nestedNumber}{mainHead}\tlet x = 0 as Count\n\tlet y = (match x 'm0'\n", open: "0 gives (match x 'm@'", inner: "0 gives 0 as Count", close: "end 'm@')", beforeClose: "default gives 1 as Count", first: 1, rest: "\tif y != 0 then return 1\n").program(depth)
+		tryBlock gives NestedBlocks.of("{tryNestHead}{mainHead}", open: "try step(false) otherwise 't@'", inner: "return 1", close: "end 't@'").program(depth)
+		hashIfBlock gives NestedBlocks.of(mainHead, open: "#if not os(freestanding)", inner: "print(\"kept\\n\")", close: "#endif").program(depth)
+	end 'form'
+end 'deepNestProgram'
+
+function depthForForm(mutates rng Rand, form DeepNestForm) returns Count
+	return match form 'form'
+		parens or
+		call or
+		record gives rng.atLeast(exprMinDepth, extra: exprExtraDepth)
+		array or
+		map or
+		tuple or
+		generic gives rng.atLeast(shallowMinDepth, extra: shallowExtraDepth)
+		ifBlock or
+		whileBlock or
+		forBlock or
+		matchBlock or
+		tryBlock or
+		hashIfBlock gives rng.atLeast(blockMinDepth, extra: blockExtraDepth)
+	end 'form'
+end 'depthForForm'
+
+// deepNestCase deterministically generates a deeply nested Maxon program for ordinal (numbered from 1).
+export function deepNestCase(ordinal Count) returns DeepNestCase
+	let index = try table.predecessor(ordinal) mod deepNestForms.count() otherwise panic("fuzz: deep nesting ordinal must be at least 1")
+	let form = try deepNestForms.get(index) otherwise panic("fuzz: deep nesting form out of range")
+	var rng = Rand.new(ordinal)
+	let depth = depthForForm(rng, form: form)
+	return DeepNestCase.make(form, depth: depth, program: deepNestProgram(form, depth: depth))
+end 'deepNestCase'
