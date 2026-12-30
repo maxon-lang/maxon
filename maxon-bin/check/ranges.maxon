@@ -141,23 +141,30 @@ type Findings
 	export var stores as NotedStoreList
 	// sureAwaits are those of ast.Typing.sureAwaits.
 	export var sureAwaits as ast.NodeList
+	// The ownership pass must know which key proofs crossed a match binding before it advises copying the subject.
+	export var keyMatchSubjects as ast.NodeIDList
+	export var unprovenKey as bool
 
 	static function none() returns Self
-		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), counts: JudgedCountList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0)}
+		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), counts: JudgedCountList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0), keyMatchSubjects: ast.NodeIDList.create(0), unprovenKey: false}
 	end 'none'
 
 	// isEmpty is whether the walk told nothing.
 	function isEmpty() returns bool
-		return errs.count() == 0 and needless.count() == 0 and fails.count() == 0 and counts.count() == 0 and accesses.count() == 0 and stores.count() == 0 and sureAwaits.count() == 0
+		return errs.count() == 0 and needless.count() == 0 and fails.count() == 0 and counts.count() == 0 and accesses.count() == 0 and stores.count() == 0 and sureAwaits.count() == 0 and keyMatchSubjects.count() == 0
 	end 'isEmpty'
 
 	// add adds what the walk of another function or value found. A body with an error is given to no pass that reads more of it
 	// than its errors.
-	function add(mutates self, consumes found Findings)
+	function add(mutates self, consumes found Findings, walked Walked, mutates matches KeyMatches)
 		let refused = found.errs.count() > 0
+		if found.unprovenKey then unprovenKey = true
 		errs.append(found.errs)
 		needless.append(found.needless)
 		if refused then return
+		for subject in found.keyMatchSubjects 'subjects'
+			matches.insert(subject as Count, value: KeyMatch.candidate(walked.clone()))
+		end 'subjects'
 		fails.append(found.fails)
 		counts.append(found.counts)
 		accesses.append(found.accesses)
@@ -214,6 +221,8 @@ type Ranges
 	// found is what the walk being made found, and settled what the last walk of each function and value before it did.
 	export var found as Findings
 	export var settled as Findings
+	var keyMatchSubjects as KeyMatches
+	var keyWalk as KeyWalk
 	// failed is whether the walk of the function or the value has met its error, after which it reports nothing and goes on as if
 	// what it refused held: a try it still judges to cover nothing may, with its handler, be all that the refusal rests on.
 	export var failed as bool
@@ -314,17 +323,25 @@ type Ranges
 			spare(made) gives made
 			unmade gives ast.DeclMembersByDecl.new()
 		end 'members'
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), keyMatchSubjects: exchange(c.keyMatchSubjects, value: KeyMatches.new()), keyWalk: KeyWalk.original, failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
-	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
-	function handBack(consumes self, mutates c Checker) returns Findings
+	// An advisory walk returns the loan without publishing its judgements or adding to the module's step count.
+	function restored(consumes self, mutates c Checker) returns Findings
 		c.spareTyping = SpareTyping.spare(exchange(c.typing, value: self.typing))
 		c.spareReads = SpareReads.spare(exchange(c.reads, value: self.reads))
 		c.spareDeclMembers = SpareDeclMembers.spare(exchange(c.declMembers, value: self.declMembers))
-		c.typing.rangeSteps = try c.typing.rangeSteps + self.steps + self.states.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
-		self.settled.record(c.typing)
+		c.keyMatchSubjects = self.keyMatchSubjects
 		return self.settled
+	end 'restored'
+
+	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
+	function handBack(consumes self, mutates c Checker) returns Findings
+		let spent = try self.steps + self.states.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
+		let findings = self.restored(c)
+		c.typing.rangeSteps = try c.typing.rangeSteps + spent otherwise panic("ranges: more steps than a count holds")
+		findings.record(c.typing)
+		return findings
 	end 'handBack'
 
 	function boundAt(at Count) returns borrowed AccBound
@@ -417,6 +434,34 @@ union Walked
 	value(e ast.NodeID)
 end 'Walked'
 
+union KeyWalk
+	original
+	copied(subject ast.NodeID)
+end 'KeyWalk'
+
+union KeyMatch
+	candidate(walked Walked)
+	decided(needsBinding bool)
+end 'KeyMatch'
+
+typealias KeyMatches = table.IntMap with KeyMatch
+
+// A projected key can be read without ever being needed. Only a conflict pays for checking whether the proof is needed.
+function needsKeyBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, subject ast.NodeID) returns bool
+	let proof = try c.keyMatchSubjects.get(subject as Count).clone() otherwise return false
+	var walked as Walked
+	match consumes proof 'proof'
+		candidate(body) then walked = body
+		decided(needsBinding) then return needsBinding
+	end 'proof'
+	var r = Ranges.lentBy(c)
+	r.keyWalk = KeyWalk.copied(subject)
+	_ = rangeSettled(r, p: p, ms: ms, walked: walked)
+	let lost = r.restored(c).unprovenKey
+	c.keyMatchSubjects.insert(subject as Count, value: KeyMatch.decided(lost))
+	return lost
+end 'needsKeyBinding'
+
 // rangeSettled analyses walked, and again for as long as a walk judges a try to cover nothing that none before it did: the top of
 // a loop and the probe of its body are made before the walk judges the tries inside, so only a later walk reads through those
 // there too. What is found is what the last walk found. What an earlier walk took for true where it was refused, the last one
@@ -435,7 +480,9 @@ function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, walke
 			r.found = Findings.none()
 			continue 'walks'
 		end 'superseded'
-		if not r.found.isEmpty() then r.settled.add(exchange(r.found, value: Findings.none()))
+		if not r.found.isEmpty() 'settled'
+			r.settled.add(exchange(r.found, value: Findings.none()), walked: walked, matches: r.keyMatchSubjects)
+		end 'settled'
 		return span
 	end 'walks'
 end 'rangeSettled'

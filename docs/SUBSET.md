@@ -2391,6 +2391,11 @@ ends them.
 `try t.check(k)` whose handler leaves or falls back to a key of the table, or an `if let` of `t.check(k)`, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
 precondition `requires k < t.count()` that the function states with no clause of its own and every call proves (`E3976`).
+A loop that assigns a `var` key `k` can leave `t` unchanged and still lose the proof that `k` belongs to `t`.
+The single scan of the loop body forgets that relation at the top of the loop. After the loop, check the
+key with `let valid = try t.check(k) otherwise panic("no key")` and use `t.get(valid)`. Where a missing key is
+possible, handle it in the `otherwise` instead of panicking.
+
 A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
 the call is, and so is a conditional expression or a `match` of integers written there, by what each of its arms is known to be: the
 argument has a place of its own until the statement ends (`check.rangeArgument`), so what the call makes of it, a run
@@ -2482,6 +2487,11 @@ proves it at each store into an owner and knows it at each read out of one:
   the table, and one read through a `let` that is lent from a copy, or through a record, an array or a union that an arm binds out
   of one, never is: match on the part itself;
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
+  For example, an arm that binds `hop` from `g.tie` and reads `g.rows.get(hop.to)` needs the binding from
+  `g.tie` itself. Matching on `g.tie.clone()` loses the proof for `hop.to`. If a call such as `grown(g)`
+  changes `g` while the arm borrows it (`E3186`), make the call after the match, or bind `let n = grown(g)`
+  before the match and use `n` in the arm when the call should run for every case and leaves the choice unchanged.
+  An arm that binds the key itself can still use a copy where the table stays the same.
 - **A lend may hide the owner.** A call through a requirement, on a value of a type parameter or an interface, hides
   every owner. A method that lends a place, and is no built-in, hides the owners of a key `K` that its receiver's type
   holds inside it (or a type parameter, or an interface value whose requirements lend, that may be one), where one of them

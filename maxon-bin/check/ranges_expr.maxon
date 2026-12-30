@@ -872,7 +872,9 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let twin = accessTwin(p, ms: ms, checked: checked)
 	let width = ast.intrinsicWidth(info.intrinsic)
 	let proof = rangeCallProof(r, p: p, ms: ms, info: info, collection: receiver, args: args)
-	let keyed = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.tableOrigin
+	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))
+	let origin = ast.originOf(ms.types, reads: p.types, t: t)
+	let keyed = origin == p.builtins.tableOrigin
 	let proven = not isDead(r, s: r.st) and (provesCall(info, proof: proof) or keyed and provesStoredKey(r, p: p, ms: ms, at: args.first.node, receiver: receiver, since: args.first.began))
 	let row = twin if proven else checked
 	if starts and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).errTy == ast.noType then r.sureStarts.insert(e as Count, value: true)
@@ -885,19 +887,22 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	end 'inside'
 	let checkedIntrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic
 	// An access with no checked form has no try to be held to where no path reaches it, as a call's precondition has none.
-	if twin == checked and requirement == ast.Precondition.requiresRange 'run'
-		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenRunText(ms.tree(), call: e, receiver: receiver, args: args, compares: comparesArguments(r, p: p, ms: ms, args: args)))
-		return checkedIntrinsic
-	end 'run'
-	if twin == checked and ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.sideTableOrigin 'side'
-		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenSideText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
-		return checkedIntrinsic
-	end 'side'
 	if twin == checked 'keyed'
-		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenKeyText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
+		if not rangeJudges(r) then return checkedIntrinsic
+		var msg as String
+		if requirement == ast.Precondition.requiresRange 'run'
+			msg = unprovenRunText(ms.tree(), call: e, receiver: receiver, args: args, compares: comparesArguments(r, p: p, ms: ms, args: args))
+		end 'run' else if origin == p.builtins.sideTableOrigin 'side'
+			msg = unprovenSideText(ms.tree(), call: e, receiver: receiver, key: args.first.node)
+		end 'side' else if keyed 'table'
+			msg = unprovenKeyText(r, p: p, ms: ms, call: e, receiver: receiver, key: args.first.node)
+		end 'table' else 'unknown'
+			panic("ranges: an access without a checked form needs a table or side table")
+		end 'unknown'
+		if keyed or origin == p.builtins.sideTableOrigin then r.found.unprovenKey = true
+		rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: msg)
 		return checkedIntrinsic
 	end 'keyed'
-	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))
 	if requirement == ast.Precondition.requiresIndexBelow and statesItsCount(p, ms: ms, t: t) 'stated'
 		let count = ast.statedCount(ms.types, reads: p.types, t: t)
 		let last = ast.I128.fromCount(count).sub(ast.I128.one())
@@ -977,9 +982,20 @@ function accessTwin(p ast.Project, ms ast.ModuleState, checked ast.FuncID) retur
 end 'accessTwin'
 
 // unprovenKeyText is the error of an access of a table at a key that the analysis does not know is one of the table's.
-function unprovenKeyText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, key ast.NodeID) returns String
+function unprovenKeyText(r Ranges, p ast.Project, ms ast.ModuleState, call ast.NodeID, receiver ast.NodeID, key ast.NodeID) returns String
+	let t = ms.tree()
 	let table = placeText(t, e: receiver)
-	return "'{exprText(t, e: call)}' needs '{exprText(t, e: key)}' to be a key of '{table}', and the range analysis does not know it here: a key is known to be a table's where its push gave it, where a 'for' over its keys() walks it, and in a function whose parameters hold one table of the key's type, which every call proves; convert any other with 'try {table}.check({exprText(t, e: key)})'"
+	let index = exprText(t, e: key)
+	let need = "'{exprText(t, e: call)}' needs '{index}' to be a key of '{table}'"
+	let general = "{need}, and the range analysis does not know it here: a key is known to be a table's where its push gave it, where a 'for' over its keys() walks it, and in a function whose parameters hold one table of the key's type, which every call proves; convert any other with 'try {table}.check({index})'"
+	let slot = try r.typing.names.find(key as Count) otherwise return general
+	let name = r.typing.names.valueAt(slot)
+	if name.kind != ast.NameKind.nameLocal or name.local == ast.noLocal then return general
+	if not r.typing.localAt(name.local as Count).isVar then return general
+	let target = try rangePlaceOf(r, p: p, ms: ms, e: receiver) otherwise return general
+	if target.crossesElement() then return general
+	let valid = unusedName(ms, p: p, fn: r.declared, base: "valid", skip: 0)
+	return "{need}. Check the key before use with 'let {valid} = try {table}.check({index}) otherwise panic(\"no key\")' and use '{valid}' instead of '{index}'"
 end 'unprovenKeyText'
 
 // Operand is an expression that the walk evaluated: its node, 0 for none, the span its value had, and how many places had been

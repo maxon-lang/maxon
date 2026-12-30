@@ -1,0 +1,143 @@
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+type Hop
+	export var to as RowKey
+	export var worth as Num
+end 'Hop'
+
+union Tie
+	loose
+	tied(row RowKey, hop Hop)
+end 'Tie'
+
+type Graph
+	export var tie as Tie
+	export var rows as Rows
+end 'Graph'
+
+function grown(mutates g Graph) returns Num
+	_ = g.rows.push(7)
+	return 1
+end 'grown'
+
+function projected(mutates g Graph) returns Num
+	return match g.tie 'tie'
+		tied(_, hop) gives (grown(g) + g.rows.get(hop.to)) mod 1000
+		loose gives grown(g)
+	end 'tie'
+end 'projected'
+
+function direct(mutates g Graph) returns Num
+	return match g.tie 'tie'
+		tied(row, hop) gives (grown(g) + g.rows.get(row) + hop.worth) mod 1000
+		loose gives 0
+	end 'tie'
+end 'direct'
+
+function lookup(rows Rows, key RowKey) returns Num
+	return rows.get(key)
+end 'lookup'
+
+function throughLocal(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			return (grown(g) + g.rows.get(k)) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'throughLocal'
+
+function unused(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			return (grown(g) + hop.worth) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'unused'
+
+function throughCall(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			return (grown(g) + lookup(g.rows, key: k)) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'throughCall'
+
+function checked(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			return (grown(g) + g.rows.get(try g.rows.check(k) otherwise return 0)) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'checked'
+
+function keyRun(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			_ = g.rows.keys(from: k, to: k)
+			return (grown(g) + hop.worth) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'keyRun'
+
+function sideValue(mutates g Graph) returns Num
+	match g.tie 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			let side = g.rows.side(0 as Num)
+			let value = side.get(k)
+			return (grown(g) + value) mod 1000
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'sideValue'
+
+function copiedRun(g Graph) returns Num
+	match g.tie.clone() 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			_ = g.rows.keys(from: k, to: k)
+			return hop.worth
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'copiedRun'
+
+function copiedSide(g Graph) returns Num
+	match g.tie.clone() 'tie'
+		tied(_, hop) then return try (hop.worth - 1) as Num otherwise 'zero'
+			let k = hop.to
+			let side = g.rows.side(0 as Num)
+			return side.get(k)
+		end 'zero'
+		loose then return 0
+	end 'tie'
+end 'copiedSide'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 29:29 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; the arm uses a key of a table that this change reaches, so a copy of the subject does not help. Make the change before the match and keep its result with 'let', or make it after the match
+// expect-error: E3186 at 36:31 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; match on a copy: 'g.tie.clone()', or change it after the match
+// expect-error: E3186 at 49:18 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; the arm uses a key of a table that this change reaches, so a copy of the subject does not help. Make the change before the match and keep its result with 'let', or make it after the match
+// expect-error: E3186 at 59:18 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; match on a copy: 'g.tie.clone()', or change it after the match
+// expect-error: E3186 at 69:18 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; the arm uses a key of a table that this change reaches, so a copy of the subject does not help. Make the change before the match and keep its result with 'let', or make it after the match
+// expect-error: E3186 at 79:18 containing 'g' is borrowed by a binding of an enclosing match on 'g.tie'; match on a copy: 'g.tie.clone()', or change it after the match
+// expect-error: E3186 at 90:18 containing a copy of the subject does not help
+// expect-error: E3186 at 102:18 containing a copy of the subject does not help
+// expect-error: E3057 at 112:19 containing 'g.rows.keys(from: k, to: k)' needs
+// expect-error: E3057 at 124:19 containing 'side.get(k)' needs

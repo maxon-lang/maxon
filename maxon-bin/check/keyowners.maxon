@@ -237,6 +237,10 @@ function tablePlaceOf(r Ranges, p ast.Project, ms ast.ModuleState, h Holder, f C
 	return try placeField(at, field: f)
 end 'tablePlaceOf'
 
+function requireUncopied(subject ast.NodeID, copied ast.NodeID) throws ast.Miss
+	if subject == copied then throw ast.Miss.notFound
+end 'requireUncopied'
+
 // ownerKeyTable is the place of the table every key of the type key that the expression e reads out of an owner is below the
 // count of: the table of the key of the nearest owner of the key that holds e, through fields, lent places, lets bound to a lend,
 // and copies, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners). since is
@@ -252,11 +256,18 @@ function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	var bound = 0 as ast.NodeID
 	var steps = 0 as Count
 	var walks = ast.NodeIDList.create(0)
+	var subjects = ast.NodeIDList.create(0)
 	while h.found 'up'
 		steps = table.successor(steps)
 		if h.binding != 0 'bound'
 			bound = h.binding
 			steps = 0
+			if let subject = try r.typing.matchSubjects.get(bound as Count) 'match'
+				match r.keyWalk 'walk'
+					original then subjects.push(subject)
+					copied(held) then try requireUncopied(subject, copied: held)
+				end 'walk'
+			end 'match'
 		end 'bound'
 		if h.copied and bound != 0 'copied'
 			if steps != 1 or ms.tree().kindOf(bound) != ast.NodeKind.forStmt then throw ast.Miss.notFound
@@ -269,7 +280,9 @@ function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		if hiddenOwnersAt(r, p: p, ms: ms, h: h).hidesOwner(p, ms: ms, key: key) then throw ast.Miss.notFound
 		if let f = try ast.ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
 			let table = try tablePlaceOf(r, p: p, ms: ms, h: h, f: f)
-			return try keptThrough(r, p: p, ms: ms, table: table, since: read, loops: walks)
+			let kept = try keptThrough(r, p: p, ms: ms, table: table, since: read, loops: walks)
+			if not subjects.isEmpty() and rangeJudges(r) then r.found.keyMatchSubjects.append(subjects)
+			return kept
 		end 'owner'
 		if h.node == 0 then throw ast.Miss.notFound
 		h = holderOf(r, p: p, ms: ms, part: h.node, reads: true)
@@ -775,6 +788,7 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 			if not ast.holdsKey(p, ms: ms, t: fieldTy, key: key) then continue 'fields'
 			let bad = e if value == 0 else unprovenStored(r, p: p, ms: ms, e: value, place: fieldTy, proof: proof)
 			if bad != 0 'unproven'
+				r.found.unprovenKey = true
 				rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: "'{exprText(ms.tree(), e: e)}' makes an owner of a table of '{nameOfType(p, ms: ms, t: key)}' whose field '{(try fields.get(g) otherwise panic("ranges: a field past its record's")).name}' holds a key the range analysis does not know is below the count of its table '{(try fields.get(f) otherwise panic("ranges: a field past its record's")).name}' here: an owner holds only keys of its table, so give the field no key yet, as a case of its union that holds none, and store one after the push that gives it")
 				return
 			end 'unproven'
@@ -931,6 +945,7 @@ end 'unprovenArguments'
 // rangeRaiseUnproven reports the store that unprovenStoreText words, and rangeRaiseReplaced the change of a table that
 // replacedTableText does.
 function rangeRaiseUnproven(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String, bad ast.NodeID, changed ast.NodeID)
+	r.found.unprovenKey = true
 	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: unprovenStoreText(r, p: p, ms: ms, w: w, what: what, bad: bad, changed: changed))
 end 'rangeRaiseUnproven'
 
