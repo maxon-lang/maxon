@@ -5898,7 +5898,7 @@ what a later pass such as reference counting or an optimization changes.
   leaves at most `maxDispatchOps`), so that the next round copies that call, within `siteOps`. A call is copied too where the body returns only boxes it allocates and the caller
   only reads the fields of what it gives, or moves them out, and drops it, within `siteOps`: the copy's box is then made slots (below).
   The inliner follows the result through the block arguments it is passed as (`opt.BoxJoins`): the result's class must hold
-  only fresh boxes (allocations, 0, or calls of bodies that return only boxes they allocate), none live where another is
+  only fresh boxes (allocations, 0, or calls of bodies that return only boxes they allocate), none held where another is
   made, and be read only as a box, as boxes made slots requires, so a select of two factories' results is copied at both calls. A
   function is planned and copied into again after each fold while its copies bring calls, up to
   `maxInlineRounds` (4) times, and its copies of bodies add at most `maxCopiedOps` (2000). A *thin* body is copied at every call
@@ -5982,7 +5982,10 @@ what a later pass such as reference counting or an optimization changes.
   operands; an argument that is 0, the join after the copy of a function that throws, joins any class), made slots or kept
   together: one set of slots, where every definition in the class is an allocation of the function and no value of it is
   live, by SSA liveness over `ir.Flow`, where another of its boxes is made, so the two arms of a select share one set; a loop
-  whose old box is read or dropped after its next one is made keeps its box
+  whose old box is read or dropped after its next one is made keeps its box. A dead box holds nothing only where it was dropped, and no
+  drop follows it where no way on returns or throws (each ends in a panic or an exit, or runs for ever), while what it holds may be lent out
+  still; so the class is kept too where, on such a way, another of its boxes is made or another value of it dropped while a box of it was
+  dropped by nothing (`tests/run/a-list-lent-before-a-panic-outlives-the-drop-of-another-record.maxon`)
   (`tests/ir/a-record-chosen-between-two-fresh-records-has-no-box.maxon`, `tests/ir/a-record-chosen-between-two-records-both-live-keeps-their-boxes.maxon`). Each drop becomes the drop of each field that holds something to drop,
   as the record's drop routine does (`ir.recordDrops`: no destructor, no field that is an instance over the
   record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws

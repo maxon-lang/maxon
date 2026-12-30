@@ -5,6 +5,10 @@
 // box, and none of whose values is live where another of its boxes is made, can keep its boxes in one set of slots: at any
 // point at most one of them is live.
 //
+// A box that is dead holds nothing only where something dropped it. No drop follows it where no way on comes back, each
+// ending in a trap or running for ever, and what it holds may be lent out still. So a class is told apart too where, on such
+// a way, another of its boxes is made, or a value that is not that box is dropped, while a box of it was dropped by nothing.
+//
 // Liveness is of each value as SSA has it: a read by an instruction, a drop among them, is a use where it is, an edge's
 // argument a use at the end of the segment the edge leaves, and a read of the address of a field a use of the box. A block
 // parameter is defined where its block starts, so the argument an edge passes it does not overlap it.
@@ -23,7 +27,7 @@ type BoxJoins
 	var param as Array with bool
 	var addrObj as Array with Count
 	// By class: how many of its definitions are fresh boxes, whether one is not, whether a block parameter is in it, and
-	// whether two of its values are live at once.
+	// whether two of its boxes may be held at once.
 	var freshDefs as Array with Count
 	var stale as Array with bool
 	var hasParam as Array with bool
@@ -42,16 +46,24 @@ type BoxJoins
 	var segOf as Array with Count
 	var reachedBy as Array with Count
 	var work as Array with Count
+	// comesBack is, by segment, whether a way on from it returns or throws. owed is, by register, whether it holds an
+	// undropped box where it is defined, and owing is those of the class under test whose ways on are still to be walked.
+	var comesBack as Array with bool
+	var owed as Array with bool
+	var owing as Array with Count
+	// turns is where a box of the class under test is made or taken, ascending: table.pairKey of the instruction and of the
+	// register it takes, or, past every register, of the one it makes, so that what an instruction takes comes first.
+	var turns as Array with Count
 	var flow as ir.Flow
 	var edges as ir.SuccessorVisitor
 	var scratch as ir.RegList
 
 	static function new() returns BoxJoins
-		return BoxJoins{fresh: Array.create(0), parent: Array.create(0), classOfReg: Array.create(0), zero: Array.create(0), param: Array.create(0), addrObj: Array.create(0), freshDefs: Array.create(0), stale: Array.create(0), hasParam: Array.create(0), clash: Array.create(0), useReg: Array.create(0), useSeg: Array.create(0), useKey: Array.create(0), membersByClass: table.Csr.new(), usesByReg: table.Csr.new(), madeAt: Array.create(0), segOf: Array.create(0), reachedBy: Array.create(0), work: Array.create(0), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0)}
+		return BoxJoins{fresh: Array.create(0), parent: Array.create(0), classOfReg: Array.create(0), zero: Array.create(0), param: Array.create(0), addrObj: Array.create(0), freshDefs: Array.create(0), stale: Array.create(0), hasParam: Array.create(0), clash: Array.create(0), useReg: Array.create(0), useSeg: Array.create(0), useKey: Array.create(0), membersByClass: table.Csr.new(), usesByReg: table.Csr.new(), madeAt: Array.create(0), segOf: Array.create(0), reachedBy: Array.create(0), work: Array.create(0), comesBack: Array.create(0), owed: Array.create(0), owing: Array.create(0), turns: Array.create(0), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0)}
 	end 'new'
 
-	// find makes the classes of the registers of f, and finds which of the classes whose definitions are all fresh have two
-	// values live at once.
+	// find makes the classes of the registers of f, and finds which of the classes whose definitions are all fresh may hold two
+	// boxes at once.
 	function find(mutates self, f ir.IrFunction)
 		let n = f.regs.count()
 		table.fillPlaces(parent, n: n)
@@ -95,7 +107,7 @@ type BoxJoins
 		return table.itemAt(freshDefs, at: c) > 0 and not table.itemAt(stale, at: c)
 	end 'allFresh'
 
-	// interferes is whether a value of the class c, whose definitions are all fresh, is live where another of its boxes is made.
+	// interferes is whether two boxes of the class c, whose definitions are all fresh, may be held at once.
 	function interferes(c Count) returns bool
 		return table.itemAt(clash, at: c)
 	end 'interferes'
@@ -180,9 +192,11 @@ type BoxJoins
 		membersByClass.buildIndexes(classOfReg, nodes: self.classCount())
 		usesByReg.buildIndexes(useReg, nodes: f.regs.count())
 		table.resetCounts(reachedBy, n: flow.segCount())
+		ir.resetFlags(owed, n: f.regs.count())
+		let strays = self.findComesBack(f)
 		for c in 0 upto self.classCount() 'tests'
 			if self.tested(c) 'tested'
-				let overlap = self.overlaps(f, c: c)
+				let overlap = self.overlaps(f, c: c) or (strays and self.outlivesOwner(f, c: c))
 				table.setItemAt(clash, at: c, value: overlap)
 			end 'tested'
 		end 'tests'
@@ -280,6 +294,124 @@ type BoxJoins
 		end 'preds'
 	end 'pushPredecessors'
 
+	// findComesBack finds comesBack, and gives whether some segment never does.
+	function findComesBack(mutates self, f ir.IrFunction) returns bool
+		ir.resetFlags(comesBack, n: flow.segCount())
+		work.clear()
+		for bl in 0 upto f.blocks.count() 'ends'
+			let kind = f.blocks.get(bl).term.kind
+			if kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow then work.push(table.predecessor(flow.segBaseAt(table.successor(bl))))
+		end 'ends'
+		while work.count() > 0 'walk'
+			let s = work.pop()
+			if table.itemAt(comesBack, at: s) then continue 'walk'
+			table.setItemAt(comesBack, at: s, value: true)
+			self.pushPredecessors(s)
+		end 'walk'
+		return comesBack.contains(false)
+	end 'findComesBack'
+
+	// outlivesOwner is whether a box of the class c that nothing dropped may be held yet, on a way that never comes back, where
+	// another box of c is made or another value of c dropped.
+	function outlivesOwner(mutates self, f ir.IrFunction, c Count) returns bool
+		self.findTurns(f, c: c)
+		owing.clear()
+		for e in membersByClass.rowStart(c) upto membersByClass.rowEnd(c) 'members'
+			let r = membersByClass.entryAt(e)
+			table.setItemAt(owed, at: r, value: false)
+			if table.itemAt(fresh, at: r) then self.owe(r)
+		end 'members'
+		while owing.count() > 0 'held'
+			if self.strays(f, r: owing.pop()) then return true
+		end 'held'
+		return false
+	end 'outlivesOwner'
+
+	// findTurns finds the turns of the class c. A read that is no access of a field takes the box: it is a drop in each class
+	// that is made slots.
+	function findTurns(mutates self, f ir.IrFunction, c Count)
+		turns.clear()
+		for e in membersByClass.rowStart(c) upto membersByClass.rowEnd(c) 'members'
+			let r = membersByClass.entryAt(e)
+			if table.itemAt(fresh, at: r) then turns.push(table.pairKey(table.predecessor(self.placeOf(r)), value: sum(r, b: f.regs.count())))
+			for i in usesByReg.rowStart(r) upto usesByReg.rowEnd(r) 'uses'
+				let key = table.itemAt(useKey, at: usesByReg.entryAt(i))
+				if key == self.endKey(f) then continue 'uses'
+				let k = table.predecessor(key)
+				if not accessesField(f.instrAt(k)) then turns.push(table.pairKey(k, value: r))
+			end 'uses'
+		end 'members'
+		turns.sort()
+	end 'findTurns'
+
+	function owe(mutates self, r Count)
+		if table.itemAt(owed, at: r) then return
+		table.setItemAt(owed, at: r, value: true)
+		owing.push(r)
+	end 'owe'
+
+	// strays walks each way on from where r is defined, holding a box, up to what takes it or the edge that passes it on, and
+	// gives whether a turn of the class that is none of r's comes first where no way comes back. Where a way comes back, the
+	// owner of a box is live until it is dropped, and what is passed by here is a value of 0.
+	function strays(mutates self, f ir.IrFunction, r Count) returns bool
+		// liveAtOther marks what it reaches from r with r's successor.
+		let walk = table.successor(sum(r, b: f.regs.count()))
+		let home = flow.defs.segAt(r)
+		let at = flow.defs.instrAt(r)
+		work.clear()
+		if self.straysIn(home, from: flow.segFirstAt(home) if at == ir.noDef else table.successor(at as Count), r: r, f: f) then return true
+		while work.count() > 0 'walk'
+			let s = work.pop()
+			if table.itemAt(reachedBy, at: s) == walk then continue 'walk'
+			table.setItemAt(reachedBy, at: s, value: walk)
+			if self.straysIn(s, from: flow.segFirstAt(s), r: r, f: f) then return true
+		end 'walk'
+		return false
+	end 'strays'
+
+	// straysIn walks the segment s from the instruction from on, as strays does, and pushes onto work the segments after it that
+	// r's box is held in still.
+	function straysIn(mutates self, s Count, from Count, r Count, f ir.IrFunction) returns bool
+		let endless = not table.itemAt(comesBack, at: s)
+		var i = table.firstPlace(turns, key: table.pairKey(from, value: 0))
+		let past = table.pairKey(flow.segEndAt(s), value: 0)
+		while i < turns.count() and table.itemAt(turns, at: i) < past 'turns'
+			if table.pairValue(table.itemAt(turns, at: i)) == r then return false
+			if endless and not self.takesAt(i, r: r) then return true
+			i = table.successor(i)
+		end 'turns'
+		if flow.endsInFailure(s) 'fails'
+			for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'ways'
+				work.push(flow.graph.succ.entryAt(e))
+			end 'ways'
+			return false
+		end 'fails'
+		ir.visitBlock(edges, f: f, b: flow.segBlockAt(s))
+		for e in 0 upto edges.out.count() 'edges'
+			let target = ir.blockIndex(edges.outAt(e))
+			var passed = false
+			for j in 0 upto edges.argsCountAt(e) 'args'
+				if ir.regIndex(edges.argAt(f, e: e, j: j)) == r 'passes'
+					self.owe(ir.regIndex(f.blockParam(target, i: j)))
+					passed = true
+				end 'passes'
+			end 'args'
+			if passed then continue 'edges'
+			let next = flow.segBaseAt(target)
+			// The block gives its parameter r another value there, which its drop is of.
+			if next == flow.defs.segAt(r) and table.itemAt(param, at: r) and not table.itemAt(comesBack, at: next) then return true
+			work.push(next)
+		end 'edges'
+		return false
+	end 'straysIn'
+
+	// takesAt is whether the instruction of the turn at i takes r too, in a turn after it.
+	function takesAt(i Count, r Count) returns bool
+		let taken = table.pairKey(table.pairFirst(table.itemAt(turns, at: i)), value: r)
+		let at = table.firstPlace(turns, key: taken)
+		return at < turns.count() and table.itemAt(turns, at: at) == taken
+	end 'takesAt'
+
 	// placeOf is where in its segment the register r is defined, as ir.Defs.place counts.
 	function placeOf(r Count) returns Count
 		let at = flow.defs.instrAt(r)
@@ -287,3 +419,8 @@ type BoxJoins
 		return table.successor(at as Count)
 	end 'placeOf'
 end 'BoxJoins'
+
+// accessesField is whether x reads, writes, moves out or gives the address of a field of the box it names.
+function accessesField(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opStoreField or x.op == ir.Opcode.opFieldAddr or ir.ownsArrayPlace(x) or ir.movedOutOf(x) != ir.noReg
+end 'accessesField'
