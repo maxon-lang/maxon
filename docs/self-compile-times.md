@@ -2344,6 +2344,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 18:25:50 | 3ca358f7 | The programs of the narrow accesses have names that Windows starts | 602368 | 10256 | 10721 | 10708 | 29250944 | 2251.1 | 2363.3 | eric-pc x64-windows | Lint +6.8% since 5a26dad4, Instructions +0.67% since 8e481f52 | 5766 | 125461 | 5.6 | 7.4 | 0.6 | 34083 | — | 287678060155 (index 95.212978, 4b8f42d0) |
 | 2026-12-30 18:53:12 | c697c284 | The parameter convention `sets` leaves the language (#1179) | 601557 | 10527 | 10574 | 10475 | 29189952 | 2239.6 | 2355.2 | eric-pc x64-windows | Lint +3.9% since 5a26dad4 | 5706 | 125461 | 4.9 | 1.5 | 0.6 | 33133 | — | 286474933513 (index 94.973686, 3ca358f7) |
 | 2026-12-30 19:00:01 | 0ae94253 | The interpreter addresses the parts of a box by their bytes (#1217) | 602675 | 10286 | 10729 | 10459 | 29251776 | 2256.9 | 2376.2 | eric-pc x64-windows | busy machine | 5765 | 125461 | 1.4 | 11.6 | 0.9 | 33259 | — | 287537700487 (index 95.155255, 3ca358f7) |
+| 2026-12-30 19:04:09 | 41192d04 | The lowering that the tests read stays with the compiler, not in the interpreter's file | 602675 | 10505 | 10807 | 10652 | 29251776 | 2237.2 | 2357.0 | eric-pc x64-windows | Lint +4.1% since 5a26dad4, Instructions +0.54% since 8e481f52 | 5668 | 125461 | 7.2 | 6.4 | 1.4 | 33262 | — | 287679701525 (index 95.091103, 3ca358f7) |
 
 ## Accepted rises
 
@@ -3857,6 +3858,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 18:25:50 | 3ca358f7 | eric-pc x64-windows | 6 | 49046313 | 11286.1 | 17843 | 1207.3 | 1.998 | 3.68 | 1.93 | — | 29646208 | 2.000 |
 | 2026-12-30 18:53:12 | c697c284 | eric-pc x64-windows | 6 | 49027735 | 11284.4 | 16078 | 1203.7 | 1.998 | 2.15 | 1.81 | — | 29645408 | 2.000 |
 | 2026-12-30 19:00:01 | 0ae94253 | eric-pc x64-windows | 6 | 49039337 | 11285.5 | 18421 | 1205.5 | 1.998 | 2.01 | 1.85 | — | 29650997 | 2.000 |
+| 2026-12-30 19:04:09 | 41192d04 | eric-pc x64-windows | 6 | 49039337 | 11285.5 | 16203 | 1266.2 | 1.998 | 2.23 | 1.82 | — | 29650997 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
