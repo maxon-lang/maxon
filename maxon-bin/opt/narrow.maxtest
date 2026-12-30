@@ -1,0 +1,359 @@
+// What the passes that keep memory in registers, merge its reads or say what a store reaches do with accesses of fewer bytes than a word,
+// which no build emits but those of a byte: each case that a pass takes stands beside the one that it would take wrongly by the kind of the
+// register or by the offset alone.
+
+// typedAs is the access of a scalar of bytes bytes of the one place that narrowFn gives a function, and rawAs that of raw memory.
+function typedAs(bytes Count, signed bool) returns ir.Placed
+	return ir.placedAt(1, access: ir.scalarAccess(bytes, signed: signed))
+end 'typedAs'
+
+function rawAs(bytes Count) returns ir.Placed
+	return ir.placedAt(ir.rawPlace, access: ir.scalarAccess(bytes, signed: false))
+end 'rawAs'
+
+// narrowFn is a function being built, on its one block, with a place of its own.
+function narrowFn(mutates p ast.Project) returns ir.BpFn
+	var fn = ir.BpFn.new(p)
+	_ = fn.block()
+	_ = fn.b.placeNumber(ir.StoragePlace.make(ir.StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.word))
+	return fn
+end 'narrowFn'
+
+function emitIn(mutates fn ir.BpFn, consumes x ir.Instr)
+	fn.b.emit(ir.block(0), i: x)
+end 'emitIn'
+
+// readIn is the number that place reads at the address at.
+function readIn(mutates fn ir.BpFn, at ir.Reg, place ir.Placed) returns ir.Reg
+	let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newLoadAt(r, addr: at, filled: false, place: place))
+	return r
+end 'readIn'
+
+// heldParam is the box that the first parameter is.
+function heldParam(mutates fn ir.BpFn) returns ir.Reg
+	let r = fn.b.f.newReg(ir.IrKind.kindManaged)
+	emitIn(fn, x: ir.newLoadParam(r, param: 0))
+	return r
+end 'heldParam'
+
+// fieldIn is what place reads into a register of kind at the offset at of the box.
+function fieldIn(mutates fn ir.BpFn, box ir.Reg, at Count, place ir.Placed, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+	let r = fn.b.f.newReg(kind)
+	emitIn(fn, x: ir.newLoadField(r, obj: box, offset: at, place: place))
+	return r
+end 'fieldIn'
+
+// addressIn is the address of what lies at the offset at of the box, and slotAddressIn that of a slot.
+function addressIn(mutates fn ir.BpFn, box ir.Reg, at Count) returns ir.Reg
+	let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newFieldAddr(r, obj: box, offset: at, place: ir.rawArea()))
+	return r
+end 'addressIn'
+
+function slotAddressIn(mutates fn ir.BpFn, slot Count) returns ir.Reg
+	let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newSlotAddr(r, slot: slot))
+	return r
+end 'slotAddressIn'
+
+function finishedIn(mutates fn ir.BpFn) returns ir.IrFunction
+	fn.returnsConstant(ir.block(0), value: 0)
+	return fn.b.clone().finish()
+end 'finishedIn'
+
+// slotAnswers is what a slot of 9 gives, read through its address as read says and then by its name, once value was stored through the
+// address as written says, or stays where the pass leaves it in the frame.
+function slotAnswers(written ir.Placed, value ir.Word, read ir.Placed) returns String
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let entry = ir.block(0)
+	let slot = fn.b.f.newSlot(ir.IrKind.kindScalar)
+	let first = fn.konst(entry, value: 9)
+	emitIn(fn, x: ir.newStoreSlot(slot, src: first, borrow: false))
+	let address = slotAddressIn(fn, slot: slot)
+	let stored = fn.konst(entry, value: value)
+	emitIn(fn, x: ir.newStoreAt(address, src: stored, place: written))
+	let back = readIn(fn, at: address, place: read)
+	let whole = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newLoadSlot(whole, slot: slot))
+	let use = fn.b.call(ir.noReg, target: fn.decl, args: ir.regs2(back, b: whole), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+	emitIn(fn, x: use)
+	var f = finishedIn(fn)
+	var slots = SlotAddrs.new()
+	if not slots.promote(f) then return stays
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	return answers(f)
+end 'slotAnswers'
+
+test 'a slot whose narrow value is written and read through its address is a register, where each access moves the same bits'
+	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: true)), expected: "-5 -5", label: "a signed halfword")
+	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: typedAs(1, signed: false)), expected: "200 200", label: "a byte")
+	// 251 is what the first reads and 65531 the second, and 9 with its low byte 200 the third, each of another store.
+	table.assertEqStr(slotAnswers(typedAs(1, signed: true), value: -5, read: typedAs(1, signed: false)), expected: stays, label: "a signed byte read as an unsigned one")
+	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: false)), expected: stays, label: "a signed halfword read as an unsigned one")
+	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: rawAs(8)), expected: stays, label: "a byte read with the word around it")
+	table.assertEqStr(slotAnswers(rawAs(1), value: 300, read: typedAs(1, signed: false)), expected: stays, label: "the low byte of a register that holds more")
+end 'a slot whose narrow value is written and read through its address is a register, where each access moves the same bits'
+
+// readsLeft is how many reads the merge of common subexpressions leaves of two of one address.
+function readsLeft(first ir.Placed, second ir.Placed) returns Count
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let address = fn.loadedParam(ir.block(0), param: 0)
+	let a = readIn(fn, at: address, place: first)
+	let b = readIn(fn, at: address, place: second)
+	let sum = fn.bin(ir.block(0), op: ir.BinOp.binAdd, left: a, right: b, fail: ir.noBlock)
+	fn.b.terminate(ir.block(0), t: ir.newRet(sum))
+	var f = fn.b.clone().finish()
+	_ = eliminated(f)
+	return countOps(f, op: ir.Opcode.opLoadAt)
+end 'readsLeft'
+
+test 'two reads of one address are one only where they move the same bits in the same way'
+	if readsLeft(typedAs(2, signed: true), second: typedAs(2, signed: true)) != 1 then panic("two reads of a signed halfword stay two")
+	if readsLeft(typedAs(1, signed: false), second: rawAs(1)) != 1 then panic("a raw read of a byte stays beside one of its place")
+	if readsLeft(typedAs(2, signed: true), second: typedAs(2, signed: false)) != 2 then panic("a halfword read signed stands for one read unsigned")
+	if readsLeft(typedAs(4, signed: false), second: typedAs(2, signed: false)) != 2 then panic("four bytes stand for two")
+	if readsLeft(rawAs(8), second: typedAs(1, signed: false)) != 2 then panic("a word stands for its low byte")
+end 'two reads of one address are one only where they move the same bits in the same way'
+
+// storesLeft is how many stores the merge leaves of the one that writes, as written says, what a read of its place gave as read says.
+function storesLeft(read ir.Placed, written ir.Placed) returns Count
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let address = fn.loadedParam(ir.block(0), param: 0)
+	let held = readIn(fn, at: address, place: read)
+	emitIn(fn, x: ir.newStoreAt(address, src: held, place: written))
+	var f = finishedIn(fn)
+	_ = eliminated(f)
+	return countOps(f, op: ir.Opcode.opStoreAt)
+end 'storesLeft'
+
+test 'a store of what was just read from its place goes only where it writes the bytes that were read'
+	if storesLeft(typedAs(2, signed: true), written: typedAs(2, signed: true)) != 0 then panic("a halfword stored back where it was read stays")
+	// The word clears the bytes above the one that was read.
+	if storesLeft(typedAs(1, signed: false), written: rawAs(8)) != 1 then panic("a word is not stored over the byte it was read as")
+end 'a store of what was just read from its place goes only where it writes the bytes that were read'
+
+// fieldOffsetHere is where the field of the functions below lies in its box.
+let fieldOffsetHere = 8 as Count
+
+// movesField is whether the copy of a String that a field holds, stored back once the field is dropped, is made a move out of the
+// field, where a word is stored at at in the box between and as stored says what stores the copy back.
+function movesField(at Count, back ir.Placed) returns bool
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let entry = ir.block(0)
+	let box = heldParam(fn)
+	let text = fieldIn(fn, box: box, at: fieldOffsetHere, place: ir.rawAccess(ir.IrKind.kindString), kind: ir.IrKind.kindString)
+	let ty = fn.b.typed(p.builtins.stringTy)
+	let copy = fn.b.f.newReg(ir.IrKind.kindString)
+	emitIn(fn, x: ir.newCopy(copy, src: text, ty: ty))
+	let word = fn.konst(entry, value: 1)
+	emitIn(fn, x: ir.newStoreField(box, offset: at, src: word, borrow: false, place: ir.rawAccess()))
+	let address = addressIn(fn, box: box, at: fieldOffsetHere)
+	emitIn(fn, x: ir.newDropAt(address, ty: ty))
+	emitIn(fn, x: ir.newStoreField(box, offset: fieldOffsetHere, src: copy if back == ir.rawAccess(ir.IrKind.kindString) else word, borrow: false, place: back))
+	var f = finishedIn(fn)
+	var copies = Copies.new()
+	_ = copies.elide(f, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
+	return countOps(f, op: ir.Opcode.opTakeAt) == 1
+end 'movesField'
+
+test 'a copy of a field is a move out of it only where nothing between writes a byte of the field and the whole of it is stored next'
+	let whole = ir.rawAccess(ir.IrKind.kindString)
+	if not movesField(24, back: whole) then panic("a word past the String keeps the copy")
+	if not movesField(0, back: whole) then panic("a word before the String keeps the copy")
+	if movesField(16, back: whole) then panic("a word stored in the String is taken for another field")
+	if movesField(24, back: rawAs(1)) then panic("a byte is taken for a store of the String")
+end 'a copy of a field is a move out of it only where nothing between writes a byte of the field and the whole of it is stored next'
+
+// keepsElement is whether the element of 1 shl shift bytes that a loop reads and stores, as place says, stays in a slot through the loop.
+function keepsElement(shift Count, place ir.Placed) returns bool
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let entry = ir.block(0)
+	let body = fn.block()
+	let exit = fn.block()
+	let data = fn.loadedParam(entry, param: 0)
+	let index = fn.konst(entry, value: 1)
+	fn.b.terminate(entry, t: ir.newJump(body))
+	let read = fn.b.f.newReg(ir.IrKind.kindScalar)
+	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false))
+	let next = fn.bin(body, op: ir.BinOp.binAdd, left: read, right: index, fail: ir.noBlock)
+	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
+	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+	fn.b.emit(body, i: ir.newStoreAt(address, src: next, place: place))
+	fn.branchOn(body, op: ir.CmpOp.cmpLt, left: next, right: data, ifTrue: body, ifFalse: exit)
+	fn.returnsConstant(exit, value: 0)
+	(var f, let analysis, let facts) = loopsFound(fn)
+	var elements = ElementSlots.new()
+	return elements.promote(f, analysis: analysis, facts: facts)
+end 'keepsElement'
+
+test 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
+	if not keepsElement(ir.wordElementShift, place: ir.rawAccess()) then panic("a word stays in memory")
+	if not keepsElement(1, place: typedAs(2, signed: false)) then panic("an unsigned halfword stays in memory")
+	// The read of the element extends it with zeros, and says nothing of a sign.
+	if keepsElement(1, place: typedAs(2, signed: true)) then panic("a signed halfword is read back with its sign, as no read of the element does")
+	if keepsElement(ir.wordElementShift, place: typedAs(2, signed: false)) then panic("two bytes of a word are taken for the word")
+	if keepsElement(1, place: rawAs(2)) then panic("the low bytes of a register are taken for all of it")
+end 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
+
+// readsWhole is whether the expansion makes one read of an element out of its address and a read there that place says.
+function readsWhole(place ir.Placed) returns bool
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let array = heldParam(fn)
+	let index = fn.konst(ir.block(0), value: 1)
+	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
+	callIn(fn, block: ir.block(0), dst: address, symbol: ir.Rt.rtArrayElem, args: ir.regs2(array, b: index))
+	_ = readIn(fn, at: address, place: place)
+	var f = finishedIn(fn)
+	var expander = Expander.new()
+	_ = expander.expandFunction(f)
+	return countOps(f, op: ir.Opcode.opElemLoad) == 1
+end 'readsWhole'
+
+test 'a read of the first bytes of an element is no read of the element'
+	if not readsWhole(ir.rawAccess()) then panic("a read of the element stays one of its address")
+	if readsWhole(typedAs(4, signed: false)) then panic("four bytes are read as eight")
+end 'a read of the first bytes of an element is no read of the element'
+
+// framedWords is the words of the frame area of an array made with room for four elements of made bytes, and filled with as many of
+// filled, or stays where it stays on the heap.
+function framedWords(made ir.Word, filled ir.Word) returns String
+	var p = ir.irProject()
+	let ty = partTypeNamed(p, name: "ref")
+	var fn = narrowFn(p)
+	let entry = ir.block(0)
+	let count = fn.konst(entry, value: 4)
+	let bytes = fn.konst(entry, value: made)
+	let array = fn.b.f.newReg(ir.IrKind.kindManaged)
+	callIn(fn, block: entry, dst: array, symbol: ir.Rt.rtArrayNewWith, args: ir.regs2(count, b: bytes))
+	let each = fn.konst(entry, value: filled)
+	let zero = fn.konst(entry, value: 0)
+	callIn(fn, block: entry, dst: ir.noReg, symbol: ir.Rt.rtArrayFillSized, args: [array, count, zero, each])
+	let at = fn.b.typed(ty)
+	emitIn(fn, x: ir.newDrop(array, ty: at, shell: false))
+	var f = finishedIn(fn)
+	var frames = ArrayFrames.new()
+	var looks = Looks.new()
+	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	if not frames.promote(f, p: p, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, own: Leaves.empty(), named: named, looks: looks) then return stays
+	for x in f.instrs 'areas'
+		if x.op == ir.Opcode.opFrameArea then return "{ir.frameAreaWords(x)}"
+	end 'areas'
+	panic("an array is made a frame area that nothing names")
+end 'framedWords'
+
+test 'an array of narrow elements in the frame has the room that they take, and its fill is of elements of its own'
+	// Three words of the box, and then four elements of one, two, four or eight bytes.
+	table.assertEqStr(framedWords(1, filled: 1), expected: "4", label: "elements of a byte")
+	table.assertEqStr(framedWords(2, filled: 2), expected: "4", label: "elements of two bytes")
+	table.assertEqStr(framedWords(4, filled: 4), expected: "5", label: "elements of four bytes")
+	table.assertEqStr(framedWords(8, filled: 8), expected: "7", label: "elements of a word")
+	table.assertEqStr(framedWords(2, filled: 8), expected: stays, label: "words filled into the room of halfwords")
+	table.assertEqStr(framedWords(16, filled: 8), expected: stays, label: "elements of two words")
+end 'an array of narrow elements in the frame has the room that they take, and its fill is of elements of its own'
+
+// takenFindings is what the ownership verifier finds of a function that takes a value out of the field at field of a box, stores in the
+// box at at as place says, and then the field.
+function takenFindings(field Count, at Count, place ir.Placed) returns String
+	var p = ir.irProject()
+	let ty = partTypeNamed(p, name: "ref")
+	var fn = narrowFn(p)
+	let box = heldParam(fn)
+	let managed = ir.rawAccess(ir.IrKind.kindManaged)
+	let read = fieldIn(fn, box: box, at: field, place: managed, kind: ir.IrKind.kindManaged)
+	let address = addressIn(fn, box: box, at: field)
+	let taken = fn.b.f.newReg(ir.IrKind.kindManaged)
+	emitIn(fn, x: ir.newTakeAt(taken, addr: address, src: read))
+	let word = fn.konst(ir.block(0), value: 1)
+	emitIn(fn, x: ir.newStoreField(box, offset: at, src: word, borrow: false, place: place))
+	let empty = fn.b.f.newReg(ir.IrKind.kindManaged)
+	emitIn(fn, x: ir.newConst(empty, value: 0))
+	emitIn(fn, x: ir.newStoreField(box, offset: field, src: empty, borrow: false, place: managed))
+	let index = fn.b.typed(ty)
+	emitIn(fn, x: ir.newDrop(taken, ty: index, shell: false))
+	let f = finishedIn(fn)
+	var findings = FindingList.create(0)
+	var verifier = verifierOf(p, f: f)
+	verifier.verify(f, findings: findings)
+	return findingTexts(findings)
+end 'takenFindings'
+
+test 'a store beside the place that a value was taken out of does not reach it, and one of some of its bytes does not fill it'
+	table.assertEqStr(takenFindings(8, at: 4, place: typedAs(4, signed: false)), expected: "", label: "four bytes right before the place")
+	table.assertEqStr(takenFindings(8, at: 16, place: typedAs(1, signed: false)), expected: "", label: "a byte right after the place")
+	let reached = "what instruction 3 (TakeAt) gives is taken out of a place that is reached before its next store: instruction 5 (StoreField) of b0"
+	table.assertEqStr(takenFindings(8, at: 8, place: typedAs(1, signed: false)), expected: reached, label: "the first byte of the place")
+	table.assertEqStr(takenFindings(8, at: 4, place: ir.rawAccess()), expected: reached, label: "a word over half of the place")
+end 'a store beside the place that a value was taken out of does not reach it, and one of some of its bytes does not fill it'
+
+test 'a store of some bytes of a slot that owns a value is no store of the slot'
+	var p = ir.irProject()
+	let ty = partTypeNamed(p, name: "ref")
+	var fn = narrowFn(p)
+	let slot = fn.b.f.newSlot(ir.IrKind.kindManaged)
+	let at = fn.b.typed(ty)
+	let box = fn.b.f.newReg(ir.IrKind.kindManaged)
+	emitIn(fn, x: ir.newAlloc(box, bytes: 8, ty: at, drop: 0))
+	emitIn(fn, x: ir.newStoreSlot(slot, src: box, borrow: false))
+	let address = slotAddressIn(fn, slot: slot)
+	let word = fn.konst(ir.block(0), value: 1)
+	emitIn(fn, x: ir.newStoreAt(address, src: word, place: typedAs(4, signed: false)))
+	emitIn(fn, x: ir.newDropSlot(slot, ty: at))
+	let f = finishedIn(fn)
+	expectJudged(p, f: f, label: "half of an address stored over", want: ["what instruction 0 (Alloc) gives cannot be judged, as a call does not say who owns it: instruction 4 (StoreAt) of b0"], untold: ast.StringList.create(0))
+end 'a store of some bytes of a slot that owns a value is no store of the slot'
+
+// freedAs is the number that the sanitizer compares what a read gave with, of a field read as place says.
+function freedAs(place ir.Placed) returns ir.Word
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let box = heldParam(fn)
+	let read = fieldIn(fn, box: box, at: fieldOffsetHere, place: place)
+	fn.b.terminate(ir.block(0), t: ir.newRet(read))
+	var f = fn.b.clone().finish()
+	var checks = ReadChecks.new()
+	if not checks.test(f, p: p, name: "read") then panic("a read of a box is tested by nothing")
+	for x in f.instrs 'compares'
+		if x.op != ir.Opcode.opCmp then continue 'compares'
+		for y in f.instrs 'fill'
+			if y.dst == ir.cmpRight(x) and y.op == ir.Opcode.opConst then return ir.constValue(y)
+		end 'fill'
+	end 'compares'
+	panic("a read of a box is compared with nothing")
+end 'freedAs'
+
+// byteAddressIn is the address of the second element of the byte array that the first parameter is.
+function byteAddressIn(mutates fn ir.BpFn) returns ir.Reg
+	let bytes = heldParam(fn)
+	let data = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newBuffer(data, src: bytes))
+	let index = fn.konst(ir.block(0), value: 1)
+	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement))
+	return address
+end 'byteAddressIn'
+
+test 'the sanitizer tells the address that a signed byte is stored through as one of a write'
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let address = byteAddressIn(fn)
+	let value = fn.konst(ir.block(0), value: -2)
+	emitIn(fn, x: ir.newStoreAt(address, src: value, place: typedAs(1, signed: true)))
+	var f = finishedIn(fn)
+	var s = Sanitizer.new()
+	if not s.sanitize(f, p: p, ms: ast.ModuleState.ofProject()) then panic("the address of a byte is tested by nothing")
+	if not f.strings.contains(ir.accessName(ir.AccessKind.byteWrite)) then panic("the test of the address says nothing of a write")
+end 'the sanitizer tells the address that a signed byte is stored through as one of a write'
+
+test 'a read of fewer bytes than a word is compared with as many of the freed fill'
+	if freedAs(ir.rawAccess()) != 0x3F3F3F3F3F3F3F3F then panic("a word is compared with {freedAs(ir.rawAccess())}")
+	if freedAs(typedAs(2, signed: true)) != 0x3F3F then panic("a halfword is compared with {freedAs(typedAs(2, signed: true))}")
+	if freedAs(typedAs(1, signed: false)) != 0x3F then panic("a byte is compared with {freedAs(typedAs(1, signed: false))}")
+end 'a read of fewer bytes than a word is compared with as many of the freed fill'

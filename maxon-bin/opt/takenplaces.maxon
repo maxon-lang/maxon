@@ -125,7 +125,7 @@ type TakenPlaces
 		place = Spot.of(f, defs: flow.defs, address: ir.takeAtAddr(x), offset: 0)
 		slot = PlaceRoot.indirect
 		if definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opSlotAddr) then slot = PlaceRoot.slot(ir.slotAddrSlot(f.instrAt(defOf(flow.defs, r: place.root))))
-		bytes = bytesOf(f.kindAt(x.dst))
+		bytes = ir.bytesOfKind(f.kindAt(x.dst))
 		owners.clear()
 		var at = place.root
 		while at != ir.noReg 'up'
@@ -545,7 +545,7 @@ type TakenPlaces
 			return Contact.apart if bothSlots else Contact.reaches
 		end 'other'
 		let size = accessBytes(f, x: x)
-		if sum(offset, b: size) <= place.offset or sum(place.offset, b: bytes) <= offset then return Contact.apart
+		if not shareByte(offset, aBytes: size, b: place.offset, bBytes: bytes) then return Contact.apart
 		let stores = x.op == ir.Opcode.opStoreField or x.op == ir.Opcode.opStoreAt
 		return Contact.fills if stores and offset == place.offset and size == bytes else Contact.reaches
 	end 'spotContact'
@@ -605,23 +605,9 @@ end 'accessedAddress'
 // accessBytes is how many bytes x accesses from its address on. A drop says no kind, and two values never overlap: the
 // first word of what it drops tells it from the place.
 function accessBytes(f ir.IrFunction, x ir.Instr) returns Count
-	if x.op == ir.Opcode.opStoreField then return bytesOf(f.kindAt(ir.storeFieldSrc(x)))
-	if x.op == ir.Opcode.opStoreAt then return bytesOf(f.kindAt(ir.storeAtSrc(x)))
-	if x.op == ir.Opcode.opStoreByteAt or x.op == ir.Opcode.opDropAt then return ir.wordBytes
-	return bytesOf(f.kindAt(x.dst))
+	if ir.hasPlace(x.op) then return ir.placedBytes(x.placed())
+	return ir.bytesOfKind(ir.IrKind.kindManaged if x.op == ir.Opcode.opDropAt else f.kindAt(x.dst))
 end 'accessBytes'
-
-// bytesOf is how many bytes of memory hold a value of the kind.
-function bytesOf(kind ir.IrKind) returns Count
-	return match kind 'kind'
-		kindScalar or
-		kindManaged or
-		kindTagged gives ir.wordBytes
-		kindString or
-		kindVector gives ir.wordBytes * 2
-		kindVector256 gives ir.wordBytes * 4
-	end 'kind'
-end 'bytesOf'
 
 // holdsTake is whether f has a TakeAt.
 function holdsTake(f ir.IrFunction) returns bool

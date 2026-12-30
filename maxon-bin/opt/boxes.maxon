@@ -13,7 +13,7 @@
 // it threw, joins any class: nothing reads a field of it, and its drop finds the slots empty.
 //
 // A box is kept when its address goes anywhere else (a call, a store, a return), when a field is
-// written as a borrow, when a field is read or written as two kinds, as a vector or across another, or when a drop of it
+// written as a borrow, when a field is read or written in two ways, as a vector or across another (Parts), or when a drop of it
 // is of a type whose drop does more (a destructor, a promise to cancel). The slots start empty, as the frame zeroes them,
 // and each drop of a field leaves its slot empty, so a box made again in a loop sees no value the last pass left. An
 // allocation writes every field before any read, so a class's next box never reads what its last one left.
@@ -31,15 +31,8 @@ type BoxSlots
 	var addrBox as Array with Count
 	var addrOffset as Array with Count
 	var edges as ir.SuccessorVisitor
-	// The fields of the classes that are read, written or dropped: their class, where each sits, its kind and the slot it
-	// becomes.
-	var partBox as Array with Count
-	var partOffset as Array with Count
-	var partKind as ir.IrKindList
-	var partSlot as Array with Count
-	// The field at each place (table.pairKey of its class and offset), which only a lookup reads: the order of the fields is
-	// that of the lists above.
-	var partByPlace as table.IntMap with Count
+	// The fields of the classes that are read, written or dropped.
+	var parts as Parts
 	// What the drop of a record holds to drop, which ir.recordDrops gives.
 	var dropOffsets as Array with Count
 	var dropTypes as ast.TypeIDList
@@ -47,7 +40,7 @@ type BoxSlots
 	var editor as Editor
 
 	static function new() returns BoxSlots
-		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), partByPlace: table.IntMap.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
+		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), parts: Parts.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
 	// choose finds the classes of the boxes that f allocates to make slots of, whose fields and drops alone name them and which
@@ -56,7 +49,6 @@ type BoxSlots
 		if not self.findBoxes(f, joins: joins) then return false
 		self.findAddresses(f)
 		self.findUses(f, p: p, tt: tt)
-		self.keepOverlaps()
 		var any = false
 		for c in 0 upto kept.count() 'classes'
 			if joins.allFresh(c) and joins.interferes(c) then table.setItemAt(kept, at: c, value: true)
@@ -76,11 +68,8 @@ type BoxSlots
 
 	// promote makes slots of the fields of each class that choose found in f.
 	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa, p ast.Project, tt ast.TypeSlot)
-		for i in 0 upto partBox.count() 'slots'
-			if (try kept.get(partBox.get(i)) otherwise panic("kept: index out of range")) then continue 'slots'
-			let slot = f.newSlot(try partKind.get(i) otherwise panic("partKind: index out of range"))
-			try partSlot.set(i, value: slot) otherwise panic("partSlot: index out of range")
-			ssa.keepPart(slot)
+		for i in 0 upto parts.count() 'slots'
+			if not table.itemAt(kept, at: parts.holderAt(i)) then parts.makeSlot(f, part: i, ssa: ssa)
 		end 'slots'
 		if f.keepsSpans then ir.nameSlots(f, ends: true, slotOf: function(r ir.Reg, offset Count) gives self.debugSlot(r, offset: offset))
 		editor.begin(f)
@@ -91,20 +80,10 @@ type BoxSlots
 					// What the box was passed to, a block's parameter of its class, now passes 0 and is read by nothing.
 					ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
 				end 'promoted'
-			end 'alloc' else if x.op == ir.Opcode.opLoadField 'load'
-				if self.promoted(ir.loadFieldObj(x)) 'promoted'
-					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: try partSlot.get(self.partAt(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x))) otherwise panic("partSlot: index out of range")))
-				end 'promoted'
-			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				if self.promoted(ir.storeFieldObj(x)) 'promoted'
-					ir.putInstr(f, k: k, x: ir.newStoreSlot(try partSlot.get(self.partAt(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x))) otherwise panic("partSlot: index out of range"), src: ir.storeFieldSrc(x), borrow: false))
-				end 'promoted'
-			end 'store' else if ir.ownsArrayPlace(x) 'own'
-				if self.promoted(ir.ownAtBase(x)) 'promoted'
-					let slot = table.itemAt(partSlot, at: self.partAt(ir.ownAtBase(x), offset: ir.ownAtOffset(x)))
-					ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: slot, src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
-				end 'promoted'
-			end 'own' else if x.op == ir.Opcode.opDrop 'drop'
+			end 'alloc' else if isFieldAccess(x) 'field'
+				let (box, offset, _) = fieldAccess(x)
+				if self.promoted(box) then ir.putInstr(f, k: k, x: inSlot(x, slot: self.slotFor(box, offset: offset)))
+			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
 				if self.promoted(ir.dropSrc(x)) 'promoted'
 					self.dropFields(f, k: k, box: ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 				end 'promoted'
@@ -113,32 +92,21 @@ type BoxSlots
 			end 'address' else 'other'
 				let moved = try ir.movedOutOf(x) otherwise continue 'rewrite'
 				if not self.addressPromoted(moved) then continue 'rewrite'
-				let part = try self.partMovedOutOf(moved) otherwise panic("opt: {ir.panicName(f)} moves out of a box made slots, at an offset where no field of it is recorded")
-				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: table.itemAt(partSlot, at: part), vacant: false))
+				let r = ir.regIndex(moved)
+				let slot = parts.slotFor(table.predecessor(table.itemAt(addrBox, at: r)), at: table.itemAt(addrOffset, at: r))
+				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: slot, vacant: false))
 			end 'other'
 		end 'rewrite'
 		editor.finish(f)
-		if f.keepsSpans 'debug'
-			split.begin(f, classes: kept.count())
-			split.setNumberedRegClasses(boxOfReg, kept: kept, none: noBox)
-			for i in 0 upto partBox.count() 'parts'
-				let c = table.itemAt(partBox, at: i)
-				if not (try kept.get(c) otherwise panic("kept: index out of range")) then split.addPart(c, offset: table.itemAt(partOffset, at: i), slot: table.itemAt(partSlot, at: i))
-			end 'parts'
-			split.record(f, ssa: ssa)
-		end 'debug'
+		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: boxOfReg, none: noBox, kept: kept)
 	end 'promote'
 
 	// findBoxes finds the classes of the boxes that f allocates (BoxJoins), and gives whether it allocates any. A class
 	// with a definition that is no allocation of f is kept, and its registers are no class's here.
 	function findBoxes(mutates self, f ir.IrFunction, mutates joins BoxJoins) returns bool
 		if not ir.markDefs(joins.fresh, f: f, op: ir.Opcode.opAlloc) then return false
-		partBox.clear()
-		partOffset.clear()
-		partKind.clear()
-		partSlot.clear()
-		partByPlace = table.IntMap.new()
 		joins.find(f)
+		parts.begin(joins.classCount())
 		kept.clear()
 		for c in 0 upto joins.classCount() 'classes'
 			kept.push(not joins.allFresh(c))
@@ -171,16 +139,9 @@ type BoxSlots
 	function findUses(mutates self, f ir.IrFunction, p ast.Project, tt ast.TypeSlot)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrs.get(k).clone()
-			if x.op == ir.Opcode.opLoadField 'load'
-				self.usePart(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
-			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				self.usePart(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), kind: f.regAt(ir.regIndex(ir.storeFieldSrc(x))))
-				if ir.storeFieldBorrow(x) then self.keepRead(ir.storeFieldObj(x))
-				self.keepRead(ir.storeFieldSrc(x))
-			end 'store' else if ir.ownsArrayPlace(x) 'own'
-				self.usePart(ir.ownAtBase(x), offset: ir.ownAtOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
-				self.keepRead(ir.ownedArray(x))
-			end 'own' else if x.op == ir.Opcode.opDrop 'drop'
+			if isFieldAccess(x) 'field'
+				self.useAccess(f, x: x)
+			end 'field' else if x.op == ir.Opcode.opDrop 'drop'
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
@@ -190,7 +151,8 @@ type BoxSlots
 					let found = try addrBox.get(addr) otherwise panic("addrBox: index out of range")
 					if found != noBox 'field'
 						let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
-						self.usePartOf(table.predecessor(found), offset: offset, kind: f.regAt(ir.regIndex(x.dst)))
+						let kind = f.regAt(ir.regIndex(x.dst))
+						self.usePart(table.predecessor(found), offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawAccess(kind), kind: kind)
 						if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
 						continue 'instrs'
 					end 'field'
@@ -237,46 +199,32 @@ type BoxSlots
 		for i in 0 upto dropOffsets.count() 'fields'
 			let offset = try dropOffsets.get(i) otherwise panic("dropOffsets: index out of range")
 			let kind = heldKind(tt, reads: p.types, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
-			self.usePart(obj, offset: offset, kind: kind)
+			self.usePart(box - 1, offset: offset, moved: ir.rawAccess(kind), kind: kind)
 		end 'fields'
 	end 'useDrop'
 
-	// usePart records a read, a write or a drop of the field at offset bytes into the box whose address obj is, as kind.
-	function usePart(mutates self, obj ir.Reg, offset Count, kind ir.IrKind)
+	// useAccess records the access x of a field of f, where the address is a box's.
+	function useAccess(mutates self, f ir.IrFunction, x ir.Instr)
+		let (obj, _, _) = fieldAccess(x)
 		self.keepAddress(obj)
-		let box = try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")
-		if box == noBox then return
-		self.usePartOf(box - 1, offset: offset, kind: kind)
+		let box = table.itemAt(boxOfReg, at: ir.regIndex(obj))
+		if box != noBox and not self.isKept(box - 1) 'box'
+			let borrows = x.op == ir.Opcode.opStoreField and ir.storeFieldBorrow(x)
+			if borrows or not parts.addAccess(box - 1, f: f, x: x) then table.setItemAt(kept, at: box - 1, value: true)
+		end 'box'
+		let given = fieldSource(x)
+		if given != ir.noReg then self.keepRead(given)
+	end 'useAccess'
+
+	// usePart records a move or a drop of the field at offset bytes into the box x, which is moved as moved says and out of or into
+	// a register of kind.
+	function usePart(mutates self, x Count, offset Count, moved ir.Placed, kind ir.IrKind)
+		if not self.isKept(x) and not parts.add(x, at: offset, moved: moved, k: kind) then table.setItemAt(kept, at: x, value: true)
 	end 'usePart'
 
-	// usePartOf records a read, a write, a move or a drop of the field at offset bytes into the box x, as kind.
-	function usePartOf(mutates self, x Count, offset Count, kind ir.IrKind)
-		if offset mod ir.wordBytes != 0 or ir.isVectorKind(kind) 'odd'
-			try kept.set(x, value: true) otherwise panic("kept: index out of range")
-			return
-		end 'odd'
-		let place = table.pairKey(x, value: offset)
-		if let found = try partByPlace.find(place) 'known'
-			if (try partKind.get(partByPlace.valueAt(found)) otherwise panic("partKind: index out of range")) != kind then try kept.set(x, value: true) otherwise panic("kept: index out of range")
-			return
-		end 'known'
-		partByPlace.insert(place, value: partBox.count())
-		partBox.push(x)
-		partOffset.push(offset)
-		partKind.push(kind)
-		partSlot.push(0)
-	end 'usePartOf'
-
-	// keepOverlaps keeps each box where a field of two words, a String's, is read across the field after it.
-	function keepOverlaps(mutates self)
-		for i in 0 upto partBox.count() 'parts'
-			if (try partKind.get(i) otherwise panic("partKind: index out of range")) == ir.IrKind.kindString 'wide'
-				let next = try (try partOffset.get(i) otherwise panic("partOffset: index out of range")) + ir.wordBytes otherwise panic("opt: a field past memory")
-				let box = table.itemAt(partBox, at: i)
-				if partByPlace.has(table.pairKey(box, value: next)) then try kept.set(box, value: true) otherwise panic("kept: index out of range")
-			end 'wide'
-		end 'parts'
-	end 'keepOverlaps'
+	function isKept(box Count) returns bool
+		return table.itemAt(kept, at: box)
+	end 'isKept'
 
 	// keepScratch keeps each register in scratch (keepRead).
 	function keepScratch(mutates self)
@@ -318,30 +266,13 @@ type BoxSlots
 		if not field and not self.promoted(r) then return ir.notInSlot
 		let at = ir.regIndex(r)
 		let box = table.predecessor(table.itemAt(addrBox, at: at) if field else table.itemAt(boxOfReg, at: at))
-		let i = try self.recordedPart(box, offset: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0)) otherwise return ir.noBinding
-		return table.itemAt(partSlot, at: i)
+		return parts.debugSlot(box, at: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0))
 	end 'debugSlot'
 
-	// partMovedOutOf is the field, of those recorded, that addr is the address of.
-	function partMovedOutOf(addr ir.Reg) returns Count throws Miss
-		let r = ir.regIndex(addr)
-		return try self.recordedPart(table.predecessor(table.itemAt(addrBox, at: r)), offset: table.itemAt(addrOffset, at: r))
-	end 'partMovedOutOf'
-
-	// partAt is the field of the box obj at offset bytes into it.
-	function partAt(obj ir.Reg, offset Count) returns Count
-		let x = try (try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")) - 1 otherwise panic("opt: a field of what is no box")
-		return self.partOf(x, offset: offset)
-	end 'partAt'
-
-	// partOf is the field of the box x at offset bytes into it.
-	function partOf(x Count, offset Count) returns Count
-		return partByPlace.expect(table.pairKey(x, value: offset), what: "field of a box")
-	end 'partOf'
-
-	function recordedPart(x Count, offset Count) returns Count throws Miss
-		return try partByPlace.copied(table.pairKey(x, value: offset)) otherwise throw Miss.notFound
-	end 'recordedPart'
+	// slotFor is the slot of the field at offset bytes into the box whose address obj is, one made slots.
+	function slotFor(obj ir.Reg, offset Count) returns Count
+		return parts.slotFor(table.predecessor(table.itemAt(boxOfReg, at: ir.regIndex(obj))), at: offset)
+	end 'slotFor'
 
 	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds
 	// something to drop.
@@ -355,7 +286,7 @@ type BoxSlots
 		for i in 0 upto dropOffsets.count() 'fields'
 			let n = f.types.count()
 			f.types.push(try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
-			editor.replace(k, x: ir.newDropSlot(try partSlot.get(self.partAt(box, offset: dropOffsets.get(i))) otherwise panic("partSlot: index out of range"), ty: ir.indexOf(n)))
+			editor.replace(k, x: ir.newDropSlot(self.slotFor(box, offset: dropOffsets.get(i)), ty: ir.indexOf(n)))
 		end 'fields'
 	end 'dropFields'
 

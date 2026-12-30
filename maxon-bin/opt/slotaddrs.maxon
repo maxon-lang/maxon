@@ -4,21 +4,26 @@
 // that address (`addr s`, `loadat`, `storeat`), a load and a store of memory for each use that no read may be merged across,
 // and SSA construction (ssa.maxon) leaves the slot in the frame since an `addr` names it.
 //
-// Where nothing but the word reads and writes of a slot's own kind take the address of a scalar slot (a byte-wide read or
-// write too, whose place holds a value of 0 to 255 in the low byte of a word that nothing else writes), each of them becomes
+// Where nothing but the reads and writes of a slot's own kind take the address of a scalar slot, each of them becomes
 // a load or a store of the slot, and the `addr` a constant that nothing reads, for the fold to remove; SSA construction then
 // makes the slot registers, so a local that a copy of a helper updates stays in a register, as one the caller updated itself.
+// An access of fewer bytes than a word becomes one too, where every access through the address moves the same bits in the same
+// way: the slot holds a value of the type that lies there, which a register holds whole (readsAsStored).
 // A slot of a managed value (an array a helper only reads or writes the elements of) is made so where the address is only
 // read through, as the elements of a local array are, so that the array is a value the passes after it see. A slot of a
 // vector (a `mutates` vector of a function copied into each of its calls) is made so where only the vector loads and stores
 // of its width take its address.
 //
 // A slot is kept in the frame when its address goes anywhere else (a call that stays, a store of the address, a block's
-// argument, a return, a field's address), when a word read or written through it is of another kind than the slot, when
+// argument, a return, a field's address), when a word read or written through it is of another kind than the slot, when two
+// accesses through it move other bits, as a store of a byte that a read of a word around it sees, when
 // it is a String's, or when a managed value is written through it.
 
 // noSlotAddr is what slotOfReg holds for a register that is no slot's address.
 let noSlotAddr = 0 as Count
+
+// notAccessed is what SlotAddrs.accessed holds for a slot that no access with a place reached yet, which is no access's bits.
+let notAccessed = 0 as ir.AccessCode
 
 // addressPlace is the place of the address among the registers a word or a byte read or write through it reads.
 let addressPlace = 0 as Count
@@ -28,12 +33,14 @@ type SlotAddrs
 	var slotOfReg as Array with Count
 	// By slot: whether it stays in the frame, which every slot does that no `addr` names or that is no scalar's.
 	var kept as Array with bool
+	// By slot: which bits the accesses through its address move and how (ir.bitsMoved), or notAccessed.
+	var accessed as ir.AccessCodes
 	var reads as ir.RegList
 	// Never prepared: the reads and writes through an address that it answers for call nothing.
 	var calls as ir.CallUses
 
 	static function new() returns SlotAddrs
-		return SlotAddrs{slotOfReg: Array.create(0), kept: Array.create(0), reads: ir.RegList.create(0), calls: ir.CallUses.new()}
+		return SlotAddrs{slotOfReg: Array.create(0), kept: Array.create(0), accessed: ir.AccessCodes.create(0), reads: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
 	// promote makes loads and stores of the slots of f whose address only word and byte reads and writes of their own kind
@@ -96,8 +103,10 @@ type SlotAddrs
 			found = found or f.instrAt(k).op == ir.Opcode.opSlotAddr
 		end 'scan'
 		if not found then return false
+		accessed.clear()
 		for v in 0 upto kept.count() 'all'
 			kept.set(v, value: true)
+			accessed.push(notAccessed)
 		end 'all'
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
@@ -153,8 +162,18 @@ type SlotAddrs
 			lent or
 			unstated gives false
 		end 'use'
-		if not whole or not registersOfKind(f, x: x, reads: reads, from: table.successor(addressPlace), kind: slotKindOf(f, v: slot - 1)) then table.setItemAt(kept, at: slot - 1, value: true)
+		let fits = whole and registersOfKind(f, x: x, reads: reads, from: table.successor(addressPlace), kind: slotKindOf(f, v: slot - 1))
+		if not fits or ir.hasPlace(x.op) and not self.movesAsOthers(slot - 1, x: x) then table.setItemAt(kept, at: slot - 1, value: true)
 	end 'useWord'
+
+	// movesAsOthers is whether x, an access of the slot v through its address, moves what each one before it did, and gives a read of
+	// it what it stored where it stores.
+	function movesAsOthers(mutates self, v Count, x ir.Instr) returns bool
+		let way = ir.bitsMoved(x.placed())
+		let before = table.itemAt(accessed, at: v)
+		if before == notAccessed then table.setItemAt(accessed, at: v, value: way)
+		return (before == notAccessed or before == way) and (x.dst != ir.noReg or readsAsStored(x.placed()))
+	end 'movesAsOthers'
 
 	// keepRead keeps the slot whose address r is, which something reads as a value.
 	function keepRead(mutates self, r ir.Reg)

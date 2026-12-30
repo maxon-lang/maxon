@@ -173,7 +173,8 @@ function firstWord(mutates f ir.IrFunction, value ir.Reg) returns ir.Reg
 	return word
 end 'firstWord'
 
-// filledAt is what a read of width gives of a freed box, the poison's byte in each of its bytes.
+// filledAt is what a read of width gives of a freed box, the poison's byte in each of its bytes. The byte's top bit is clear, so a read
+// that extends the sign gives it too.
 function filledAt(width ir.RawWidth) returns ir.Word
 	let everyByte = match width 'width'
 		width8 gives 0x01 as ir.Word
@@ -197,6 +198,11 @@ end 'addressBase'
 function readAt(r ir.Reg, width ir.RawWidth) returns HeapRead
 	return HeapRead.loaded(ReadAddress.register(r), width: width)
 end 'readAt'
+
+// readOfPlace is a read of a place at address that at says how it moves, whose first word a check compares.
+function readOfPlace(consumes address ReadAddress, at ir.Placed) returns HeapRead
+	return HeapRead.loaded(address, width: ir.rawWidthOfBytes(ir.placedBytes(at)) if ir.isNarrow(at) else ir.RawWidth.width64)
+end 'readOfPlace'
 
 // readOfField is a read of the word at offset from the box base.
 function readOfField(base ir.Reg, offset Count) returns HeapRead
@@ -225,13 +231,13 @@ function heapRead(f ir.IrFunction, x ir.Instr) returns HeapRead
 		opLazyArg or
 		opLazyRead or
 		opLazyRelease gives panic("opt: {ir.opcodeName(x.op)} in the code the sanitizer checks, which the passes before it leave none of")
-		opLoadField gives readOfField(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x))
-		opLoadAt gives readAt(ir.loadAtAddr(x), width: ir.RawWidth.width64)
-		opLoadByteAt gives readAt(ir.loadByteAtAddr(x), width: ir.RawWidth.width8)
+		opLoadField gives readOfPlace(ReadAddress.field(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x)), at: x.placed())
+		opLoadAt gives readOfPlace(ReadAddress.register(ir.loadAtAddr(x)), at: x.placed())
+		opLoadByteAt gives readOfPlace(ReadAddress.register(ir.loadByteAtAddr(x)), at: x.placed())
 		opLoadRaw gives readAt(ir.loadRawAddr(x), width: ir.loadRawWidth(x))
 		opLoadAcquire gives readAt(ir.loadAcquireAddr(x), width: ir.RawWidth.width64)
 		opVecLoad gives readAt(ir.vecLoadAddr(x), width: ir.RawWidth.width64)
-		opMoveAt gives readAt(ir.moveAtAddr(x), width: ir.RawWidth.width64)
+		opMoveAt gives readOfPlace(ReadAddress.register(ir.moveAtAddr(x)), at: x.placed())
 		opAtomicAdd gives readAt(ir.atomicAddAddr(x), width: ir.RawWidth.width64)
 		opAtomicExchange gives readAt(ir.atomicExchangeAddr(x), width: ir.RawWidth.width64)
 		opCompareExchange gives readAt(f.argAt(ir.compareExchangeArgsStart(x)), width: ir.RawWidth.width64)

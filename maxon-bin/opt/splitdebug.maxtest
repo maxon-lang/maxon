@@ -75,8 +75,8 @@ function expectPieceValues(f ir.IrFunction, name String, off0 Count, off1 Count,
 end 'expectPieceValues'
 
 function initAggregate(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, off0 Count, v0 ir.Reg, off1 Count, v1 ir.Reg)
-	b.b.emit(blk, i: ir.newStoreField(obj, offset: off0, src: v0, borrow: false, place: ir.rawAccess()))
-	b.b.emit(blk, i: ir.newStoreField(obj, offset: off1, src: v1, borrow: false, place: ir.rawAccess()))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off0, src: v0, borrow: false, place: ir.rawAccess(b.b.f.kindAt(v0))))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off1, src: v1, borrow: false, place: ir.rawAccess(b.b.f.kindAt(v1))))
 end 'initAggregate'
 
 function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
@@ -85,11 +85,17 @@ function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Cou
 	return dst
 end 'emitLoadField'
 
-function promoteBoxes(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa)
+// boxesPromoted makes slots of the boxes of f that the pass chooses, and is whether it chose any.
+function boxesPromoted(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa) returns bool
 	var boxes = BoxSlots.new()
 	var joins = BoxJoins.new()
-	if not boxes.choose(f, joins: joins, p: p, tt: ast.TypeSlot.none()) then panic("expected BoxSlots promotion")
+	if not boxes.choose(f, joins: joins, p: p, tt: ast.TypeSlot.none()) then return false
 	boxes.promote(f, split: split, ssa: ssa, p: p, tt: ast.TypeSlot.none())
+	return true
+end 'boxesPromoted'
+
+function promoteBoxes(mutates f ir.IrFunction, p ast.Project, mutates split SplitDebug, mutates ssa Ssa)
+	if not boxesPromoted(f, p: p, split: split, ssa: ssa) then panic("expected BoxSlots promotion")
 end 'promoteBoxes'
 
 function runSplitAndVerify(mutates f ir.IrFunction, p ast.Project, isBox bool, label String)
@@ -553,7 +559,7 @@ function verifyMixedKindKept(mutates p ast.Project, ty ast.TypeID, isBox bool, c
 	end 'area'
 	let val = storeFieldWord(b, blk: entry, obj: obj, offset: 0, value: 7)
 	let mLoad = b.b.f.newReg(ir.IrKind.kindManaged)
-	b.b.emit(entry, i: ir.newLoadField(mLoad, obj: obj, offset: 0, place: ir.rawAccess()))
+	b.b.emit(entry, i: ir.newLoadField(mLoad, obj: obj, offset: 0, place: ir.rawAccess(ir.IrKind.kindManaged)))
 	b.b.terminate(entry, t: ir.newRet(val))
 	var f = finishKept(b)
 	let id = addLocal(f, name: name.clone(), ty: ty, body: ir.ownBody, reg: obj, block: 0, offset: 1)

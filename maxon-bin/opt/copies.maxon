@@ -522,13 +522,14 @@ export type Copies
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
 		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
+		let bytes = ir.placedBytes(f.instrAt(d).placed())
 		stamp = table.successor(stamp)
 		for j in table.successor(d) upto f.blockAt(b).endAt 'instrs'
 			if editor.isRemoved(j) or j == k then continue 'instrs'
 			if f.instrAt(j).op == ir.Opcode.opDropAt 'dropAt'
 				let at = self.fieldOf(f, addr: ir.dropAtAddr(f.instrAt(j)), base: base)
 				if at == field and j > k 'same'
-					if not self.storedNext(f, j: j, b: b, base: base, field: field) then return false
+					if not self.storedNext(f, j: j, b: b, base: base, field: field, bytes: bytes) then return false
 					self.stateMove(f, k: k, j: j, b: b)
 					return true
 				end 'same'
@@ -541,7 +542,7 @@ export type Copies
 				if fail != ir.noBlock and not self.endsUnchanged(f, t: ir.blockIndex(fail), c: c) then return false
 			end 'shared'
 			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
-				if table.successor(ir.storeFieldOffset(f.instrAt(j))) == field then return false
+				if shareByte(ir.storeFieldOffset(f.instrAt(j)), aBytes: ir.placedBytes(f.instrAt(j).placed()), b: table.predecessor(field), bBytes: bytes) then return false
 				continue 'instrs'
 			end 'store'
 			if not self.lendsAll(f, x: f.instrAt(j), r: x) then return false
@@ -632,18 +633,15 @@ export type Copies
 		return table.successor(ir.fieldAddrOffset(f.instrAt(i)))
 	end 'fieldOf'
 
-	// storedNext is whether the instruction after the drop j in block b stores the field of base at field (its offset
-	// plus 1) again.
-	function storedNext(f ir.IrFunction, j Count, b Count, base ir.Reg, field Count) returns bool
+	// storedNext is whether the instruction after the drop j in block b stores the whole field of base at field (its offset
+	// plus 1), of so many bytes, again.
+	function storedNext(f ir.IrFunction, j Count, b Count, base ir.Reg, field Count, bytes Count) returns bool
 		for n in table.successor(j) upto f.blockAt(b).endAt 'next'
 			if editor.isRemoved(n) then continue 'next'
-			if f.instrAt(n).op == ir.Opcode.opStoreField 'field'
-				return ir.storeFieldObj(f.instrAt(n)) == base and table.successor(ir.storeFieldOffset(f.instrAt(n))) == field
-			end 'field'
-			if f.instrAt(n).op == ir.Opcode.opStoreAt 'at'
-				return self.fieldOf(f, addr: ir.storeAtAddr(f.instrAt(n)), base: base) == field
-			end 'at'
-			return false
+			let x = f.instrAt(n)
+			if x.op != ir.Opcode.opStoreField and x.op != ir.Opcode.opStoreAt or ir.placedBytes(x.placed()) != bytes then return false
+			if x.op == ir.Opcode.opStoreAt then return self.fieldOf(f, addr: ir.storeAtAddr(x), base: base) == field
+			return ir.storeFieldObj(x) == base and table.successor(ir.storeFieldOffset(x)) == field
 		end 'next'
 		return false
 	end 'storedNext'

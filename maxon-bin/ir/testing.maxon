@@ -38,6 +38,68 @@ export function plainRecord(mutates p ast.Project, consumes name String, fields 
 	return allocRootType(p, entry: entry)
 end 'plainRecord'
 
+// scalarAccess is the access of a scalar kept in bytes bytes, whose sign a read extends where signed says so.
+export function scalarAccess(bytes Count, signed bool) returns AccessCode
+	return accessWith(bytes, signed: signed, what: Representation.word)
+end 'scalarAccess'
+
+// NarrowPart is a part of a box in the narrow layout, which no build emits: where it lies, and the place and the access that code
+// compiled for that layout would reach it by.
+export type NarrowPart
+	export var offset as Count
+	export var place as StoragePlace
+	export var access as AccessCode
+
+	static function make(offset Count, consumes place StoragePlace, access AccessCode) returns NarrowPart
+		return NarrowPart{offset: offset, place: place, access: access}
+	end 'make'
+end 'NarrowPart'
+
+export typealias NarrowParts = Array with NarrowPart
+
+// narrowFields are the fields of the record owner as the layout's owner has them for a native target.
+export function narrowFields(mutates p ast.Project, owner ast.TypeID) returns NarrowParts
+	var lent = ast.lendProject(p)
+	let layout = narrowLayout(lent, p: p, t: owner, holding: ast.HoldingKind.inPlace)
+	var parts = NarrowParts.create(0)
+	for i in 0 upto ast.typeEntry(lent.types, reads: p.types, t: owner).fields.count() 'fields'
+		let t = ast.fieldTypeIn(lent.types, reads: p.types, owner: owner, index: i)
+		let place = StoragePlace.make(StoragePlaceKind.part, owner: owner, holding: ast.fieldKind(lent.types, reads: p.types, t: t, owner: owner, index: i), index: i)
+		let offset = ast.partOffset(lent.types, reads: p.types, layout: layout, index: i)
+		parts.push(narrowPart(lent, p: p, offset: offset, place: place, t: t))
+	end 'fields'
+	ast.giveBack(p, ms: lent)
+	return parts
+end 'narrowFields'
+
+// narrowPayloads are the word that says the case of a box of the union owner, and the first payload of each of its cases, as
+// narrowFields gives the fields of a record.
+export function narrowPayloads(mutates p ast.Project, owner ast.TypeID) returns NarrowParts
+	var lent = ast.lendProject(p)
+	let layout = narrowLayout(lent, p: p, t: owner, holding: ast.HoldingKind.inPlace)
+	let tag = StoragePlace.make(StoragePlaceKind.caseTag, owner: owner, holding: ast.HoldingKind.word)
+	var parts = NarrowParts from [NarrowPart.make(ast.tagOffset, place: tag, access: tagAccess())]
+	for c in 0 upto ast.typeEntry(lent.types, reads: p.types, t: owner).cases.count() 'cases'
+		let t = ast.typeEntry(lent.types, reads: p.types, t: owner).caseAt(c).payloadAt(0).ty
+		let place = StoragePlace.make(StoragePlaceKind.payload, owner: owner, holding: ast.payloadKind(lent.types, reads: p.types, owner: owner, caseIndex: c, index: 0), caseIndex: c)
+		let offset = ast.payloadOffsetIn(lent.types, reads: p.types, layout: layout, caseIndex: c, index: 0)
+		parts.push(narrowPart(lent, p: p, offset: offset, place: place, t: t))
+	end 'cases'
+	ast.giveBack(p, ms: lent)
+	return parts
+end 'narrowPayloads'
+
+function narrowPart(mutates lent ast.ModuleState, p ast.Project, offset Count, consumes place StoragePlace, t ast.TypeID) returns NarrowPart
+	let holding = place.holding
+	let laid = narrowLayout(lent, p: p, t: t, holding: holding)
+	let access = accessWith(laid.bytes, signed: laid.signed and laid.bytes < wordBytes, what: representationOf(holding))
+	return NarrowPart.make(offset, place: place, access: access)
+end 'narrowPart'
+
+function narrowLayout(mutates lent ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
+	return ast.storageLayout(lent.types, reads: p.types, t: t, holding: holding, target: ast.Target.linuxX64(), purpose: ast.LayoutPurpose.proposed)
+end 'narrowLayout'
+
 // openRootTypes lends the root module's slot of the types from outside a compile, to change a type declared there, which
 // ast.keepTypeSlot gives back.
 export function openRootTypes(mutates p ast.Project) returns ast.TypeSlot

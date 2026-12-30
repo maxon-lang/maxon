@@ -5664,7 +5664,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   parameters and locals of a function copied into its
   caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
   in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box `BoxSlots`
-  made a slot per field, or a frame area `FrameAreas` made a slot per word, is described by its per-word piece records
+  made a slot per field, or a frame area `FrameAreas` made a slot per part, is described by the piece record of each part
   (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` or `sets` parameter of a copy is described by value
   where the caller's variable is in registers or a slot of the frame, and by reference where its place is in a box. Over code of the copy
   past the last read of the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where code still reads the value and nothing holds it, or where nothing holds it anywhere.
@@ -6094,15 +6094,15 @@ what a later pass such as reference counting or an optimization changes.
   `tests/ir/a-straight-addition-a-loop-calls-copies-its-wrappers-and-word-helpers.maxon`), and the compiler is 1% smaller
   (8,161,280 to 8,082,944 bytes). A kernel that a loop of another module calls keeps its calls, and bodies over `maxBodyOps` stay calls (#439).
 - **Frame areas made slots** (`maxon-bin/opt/frameareas.maxon`): after the copies into a function, each frame area (the
-  words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its words names,
-  whose words are each of one kind and no vector, and whose frame boxes no other area and no instruction of another kind
-  (string bytes, an interface value, a frame buffer's wipe: `ir.instrFrameBoxes`) names, becomes a slot for each word, and
+  words a caller lends a function that returns a tuple in place) that nothing but reads and writes of its parts names,
+  whose parts are each read and written in one way and as no vector, with no access across two ("Accesses and places"), and whose frame boxes no other area and no instruction of another kind
+  (string bytes, an interface value, a frame buffer's wipe: `ir.instrFrameBoxes`) names, becomes a slot for each part, and
   SSA construction runs again and makes them registers; so the elements of a
   tuple that a copy returns are registers, not a store and a load each. ChaCha20's block loop, whose quarter round returns
   four words, goes from 9.8 to 5.9 ns/B at 64 KiB. It runs before inlining too, on a function that returns or calls a tuple
   in registers.
 - **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
-  address (`addr`) only word and byte reads and writes of the slot's own kind name, and each managed slot (a local array that
+  address (`addr`) only reads and writes of the slot's own kind name, each of the same bits, and each managed slot (a local array that
   a helper reads or writes the elements of) whose address only `loadat`s name (`loadat`, `storeat`, `loadbyteat`,
   `storebyteat`: the places of a local that a `mutates` parameter lent, now read and written by the copy of the callee
   alone) becomes loads and stores of the slot, the `addr` a constant for the fold to remove, and SSA construction runs again
@@ -6132,7 +6132,7 @@ what a later pass such as reference counting or an optimization changes.
 - **Boxes made slots** (`maxon-bin/opt/boxes.maxon`): after the copies into a function, each box it allocates (a record's,
   once the copy of its factory is in the caller) that nothing but reads, writes and moves out of its fields (a `moveat` or a `takeat` of a
   `fieldaddr` that nothing else reads, which becomes a `moveslot`) and its drops names,
-  directly or through the block parameters that edges pass it to, becomes a slot for each field. The boxes that edges join
+  directly or through the block parameters that edges pass it to, becomes a slot for each field, unless an access reaches across two ("Accesses and places"). The boxes that edges join
   are one class (`maxon-bin/opt/boxjoins.maxon`: a union over each edge's argument and parameter, as out-of-SSA joins a phi's
   operands; an argument that is 0, the join after the copy of a function that throws, joins any class), made slots or kept
   together: one set of slots, where every definition in the class is an allocation of the function and, from where each box is made
@@ -6351,7 +6351,7 @@ what a later pass such as reference counting or an optimization changes.
     decided, keep a loop's preheader, a block that alone enters the loop by a jump to its header, which the elements pass
     needs.
   - **Elements kept in registers** (maxon-bin/opt/elements.maxon): an innermost loop that holds nothing that can fail, no
-    call and no store but of words to elements of one array of words at constant indices, which it reads only there, reads each
+    call and no store but of whole elements of one array at constant indices, each a word or fewer bytes that a read extends with zeros, which it reads only there, reads each
     such element once before the loop into a slot, works on the slots, and writes each element it wrote back on every way
     out; SSA construction then makes the slots registers, so ChaCha20's sixteen words of state stay in registers across its
     rounds. Each element is read or written in a segment that runs on every iteration before any way out, so the read
@@ -6991,6 +6991,19 @@ brings the callee's places behind the caller's own, so two numbers may name one 
 their numbers. Common subexpression elimination merges two reads of one address that move the same bits in the same way, whatever
 they name (two cases of a union may keep a payload at one offset); the read that stays has no place where the two name different
 ones. A place is therefore what is known of an access, and a raw access may reach whatever a typed one does.
+
+Two accesses of one box or area meet where their bytes do, from the offset of each for as many as it moves (`ir.placedBytes`,
+`opt.shareByte`), whatever kind of register they move: parts of one, two or four bytes next to each other are apart, and a word that
+is copied raw reaches every part it covers. A pass that takes memory apart into slots, boxes and frame areas (`opt.Parts`,
+`maxon-bin/opt/parts.maxon`), holds the accesses of one box to that: each part is a slot where every access of it moves the same bytes, with the same
+extension, into registers of one kind, and a box or an area where one access reaches only some bytes of what another does stays in
+memory. A register holds the value of a type whole, its sign or zeros past the bytes that the value's place keeps, so what is stored
+in a place of a type is what a read of it with the same access gives, and a slot stands for it with no extension of its own. A store of fewer
+bytes than a word to raw memory writes the low bytes of whatever its register holds, so nothing is given its register in place of a
+read (`opt.readsAsStored`). The other passes that take a store for all of what a place holds, or one access for another, ask the bytes in the same
+way: a slot whose address is taken, a field whose copy is made a move, the element that a loop keeps in a slot, the place of a `takeat`,
+and an owning slot reached through its address. No pass makes one store of two, nor a wider one of a narrow one, so what is next to a
+part that a call was lent, or that another turn of a parallel loop writes, is never written with it.
 
 The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
 moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that

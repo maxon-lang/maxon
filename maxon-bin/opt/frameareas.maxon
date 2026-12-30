@@ -1,13 +1,13 @@
 // Frame areas made slots: a function that returns a tuple in place fills the area its caller lends from the caller's
-// frame (FrameArea), and the caller reads its words back. Once the inliner has copied such a function into its caller,
-// the area's words are written and read by the caller alone, a store and a load of memory for each word every time, which
-// no read may be merged across. Where nothing but those writes and reads names an area, each of its words becomes a slot
+// frame (FrameArea), and the caller reads its elements back. Once the inliner has copied such a function into its caller,
+// the area's parts are written and read by the caller alone, a store and a load of memory for each part every time, which
+// no read may be merged across. Where nothing but those writes and reads names an area, each of its parts becomes a slot
 // of its own, which SSA construction (ssa.maxon) then makes registers, so the tuple's elements stay in registers. The areas
 // that a tuple returned in registers passes through, the function's own and its caller's, are made slots so before any copy
 // (promoteTupleAreas).
 //
 // An area is kept when its address goes anywhere else (a call, a store, a block's argument, a return), when one of its
-// words is read or written as two kinds or as a vector, or when its frame boxes are shared with another area or with an
+// parts is read or written in two ways, as a vector or across another (Parts), or when its frame boxes are shared with another area or with an
 // instruction of another kind that names them: a string's bytes, an interface value or the wipe of a frame buffer. Each
 // FrameArea instruction is left as it is, with no reader, for the fold to remove, and frameboxes.maxon drops its boxes.
 
@@ -15,28 +15,24 @@
 let noArea = 0 as Count
 
 type FrameAreas
-	// The areas found, by their first box and their words, and from where in the words of all of them their words are
-	// counted; whether each is kept in the frame.
+	// The areas found, by their first box and their words; whether each is kept in the frame.
 	var areaBox as Array with Count
 	var areaWords as Array with Count
-	var wordStart as Array with Count
 	var kept as Array with bool
 	// By register: the area, plus 1, whose address it is, or noArea.
 	var areaOfReg as Array with Count
 	// By frame box: the area, plus 1, that takes it, or noArea; and whether a string's bytes or an interface value use it.
 	var boxArea as Array with Count
 	var boxForeign as Array with bool
-	// By word of the areas: whether it is read or written, the kind it is of, and the slot it becomes.
-	var wordSeen as Array with bool
-	var wordKind as ir.IrKindList
-	var wordSlot as Array with Count
+	// The parts of the areas that are read or written.
+	var parts as Parts
 	var reads as ir.RegList
 
 	static function new() returns FrameAreas
-		return FrameAreas{areaBox: Array.create(0), areaWords: Array.create(0), wordStart: Array.create(0), kept: Array.create(0), areaOfReg: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), wordSeen: Array.create(0), wordKind: ir.IrKindList.create(0), wordSlot: Array.create(0), reads: ir.RegList.create(0)}
+		return FrameAreas{areaBox: Array.create(0), areaWords: Array.create(0), kept: Array.create(0), areaOfReg: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
-	// promote makes slots of the words of each frame area of f that nothing but word reads and writes names, and gives
+	// promote makes slots of the parts of each frame area of f that nothing but their reads and writes names, and gives
 	// whether it made any.
 	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa) returns bool
 		if not self.findAreas(f) then return false
@@ -46,71 +42,43 @@ type FrameAreas
 			any = any or not (try kept.get(a) otherwise panic("kept: index out of range"))
 		end 'areas'
 		if not any then return false
-		for w in 0 upto wordSeen.count() 'words'
-			wordSlot.push(0)
-		end 'words'
 		for a in 0 upto areaBox.count() 'slots'
-			if not (try kept.get(a) otherwise panic("kept: index out of range")) 'promoted'
-				for w in (try wordStart.get(a) otherwise panic("wordStart: index out of range")) upto areaSum(try wordStart.get(a) otherwise panic("wordStart: index out of range"), b: try areaWords.get(a) otherwise panic("areaWords: index out of range")) 'words'
-					if not (try wordSeen.get(w) otherwise panic("wordSeen: index out of range")) then continue 'words'
-					let slot = f.newSlot(try wordKind.get(w) otherwise panic("wordKind: index out of range"))
-					try wordSlot.set(w, value: slot) otherwise panic("wordSlot: index out of range")
-					ssa.keepPart(slot)
-				end 'words'
-			end 'promoted'
+			if table.itemAt(kept, at: a) then continue 'slots'
+			// An area's slots are made in the order of its parts, whichever was met first.
+			var next = parts.startOf(a)
+			while next != noPart 'parts'
+				let part = next - 1
+				parts.makeSlot(f, part: part, ssa: ssa)
+				next = parts.nextOf(part)
+			end 'parts'
 		end 'slots'
 		if f.keepsSpans then ir.nameSlots(f, ends: true, slotOf: function(r ir.Reg, offset Count) gives self.debugSlot(r, offset: offset))
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
-			if x.op == ir.Opcode.opLoadField 'load'
-				if let w = try self.promotedWord(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x)) 'w'
-					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: try wordSlot.get(w) otherwise panic("wordSlot: index out of range")))
-				end 'w'
-			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				if let w = try self.promotedWord(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x)) 'promoted'
-					ir.putInstr(f, k: k, x: ir.newStoreSlot(try wordSlot.get(w) otherwise panic("wordSlot: index out of range"), src: ir.storeFieldSrc(x), borrow: ir.storeFieldBorrow(x)))
-				end 'promoted'
-			end 'store' else if ir.ownsArrayPlace(x) 'own'
-				if let w = try self.promotedWord(ir.ownAtBase(x), offset: ir.ownAtOffset(x)) 'w'
-					ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: table.itemAt(wordSlot, at: w), src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
-				end 'w'
-			end 'own'
+			if not isFieldAccess(x) then continue 'rewrite'
+			let (obj, offset, _) = fieldAccess(x)
+			let a = try self.promotedArea(obj) otherwise continue 'rewrite'
+			ir.putInstr(f, k: k, x: inSlot(x, slot: parts.slotFor(a, at: offset)))
 		end 'rewrite'
-		if f.keepsSpans 'debug'
-			split.begin(f, classes: areaBox.count())
-			split.setNumberedRegClasses(areaOfReg, kept: kept, none: noArea)
-			for a in 0 upto areaBox.count() 'areas'
-				if (try kept.get(a) otherwise panic("kept: index out of range")) then continue 'areas'
-				let start = table.itemAt(wordStart, at: a)
-				for w in 0 upto table.itemAt(areaWords, at: a) 'words'
-					let idx = areaSum(start, b: w)
-					if (try wordSeen.get(idx) otherwise panic("wordSeen: index out of range")) then split.addPart(a, offset: try w * ir.wordBytes otherwise panic("opt: an offset past memory"), slot: table.itemAt(wordSlot, at: idx))
-				end 'words'
-			end 'areas'
-			split.record(f, ssa: ssa)
-		end 'debug'
+		if f.keepsSpans then parts.describe(f, split: split, ssa: ssa, numbered: areaOfReg, none: noArea, kept: kept)
 		return true
 	end 'promote'
 
-	// debugSlot is the slot of the promoted word that is offset past the area's address r, as ir.nameSlots takes it: no slot
-	// is a word that nothing reads or writes.
+	// debugSlot is the slot of the part that is offset past the promoted area's address r, as ir.nameSlots takes it: no slot is
+	// a place that nothing reads or writes.
 	function debugSlot(r ir.Reg, offset Count) returns Count
-		let w = try self.promotedWord(r, offset: offset) otherwise return ir.notInSlot
-		return table.itemAt(wordSlot, at: w) if table.itemAt(wordSeen, at: w) else ir.noBinding
+		let a = try self.promotedArea(r) otherwise return ir.notInSlot
+		return parts.debugSlot(a, at: offset)
 	end 'debugSlot'
 
 	// findAreas records the frame areas of f and the boxes each takes, and gives whether f has any.
 	function findAreas(mutates self, f ir.IrFunction) returns bool
 		areaBox.clear()
 		areaWords.clear()
-		wordStart.clear()
 		kept.clear()
 		areaOfReg.clear()
 		boxArea.clear()
 		boxForeign.clear()
-		wordSeen.clear()
-		wordKind.clear()
-		wordSlot.clear()
 		var found = false
 		for k in 0 upto f.instrs.count() 'scan'
 			found = found or f.instrs.get(k).op == ir.Opcode.opFrameArea
@@ -135,6 +103,7 @@ type FrameAreas
 				end 'boxes'
 			end 'other'
 		end 'instrs'
+		parts.begin(areaBox.count())
 		for a in 0 upto areaBox.count() 'claims'
 			let first = areaBox.get(a)
 			for b in first upto areaSum(first, b: ir.frameAreaBoxes(try areaWords.get(a) otherwise panic("areaWords: index out of range"))) 'boxes'
@@ -158,29 +127,18 @@ type FrameAreas
 		end 'known'
 		areaBox.push(box)
 		areaWords.push(words)
-		wordStart.push(wordSeen.count())
 		kept.push(false)
-		for _ in 0 upto words 'words'
-			wordSeen.push(false)
-			wordKind.push(ir.IrKind.kindScalar)
-		end 'words'
 		return areaBox.count() - 1
 	end 'areaOf'
 
-	// findUses keeps each area whose address an instruction or a terminator of f reads as anything but the place of a word
-	// it reads or writes, or whose word is read and written as two kinds, and records the kind of each word.
+	// findUses keeps each area whose address an instruction or a terminator of f reads as anything but that of a part it reads or
+	// writes, or whose parts cannot each be a slot, and records the parts.
 	function findUses(mutates self, f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k).clone()
-			if x.op == ir.Opcode.opLoadField 'load'
-				self.useWord(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
-			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				self.useWord(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), kind: f.regAt(ir.regIndex(ir.storeFieldSrc(x))))
-				self.keepRead(ir.storeFieldSrc(x))
-			end 'store' else if ir.ownsArrayPlace(x) 'own'
-				self.useWord(ir.ownAtBase(x), offset: ir.ownAtOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
-				self.keepRead(ir.ownedArray(x))
-			end 'own' else 'other'
+			if isFieldAccess(x) 'field'
+				self.useAccess(f, x: x)
+			end 'field' else 'other'
 				reads.clear()
 				ir.instrReads(f, x: x, out: reads)
 				self.keepReads()
@@ -193,20 +151,18 @@ type FrameAreas
 		end 'terms'
 	end 'findUses'
 
-	// useWord records a read or a write of the word at offset bytes into the area whose address obj is, as kind.
-	function useWord(mutates self, obj ir.Reg, offset Count, kind ir.IrKind)
-		let area = try areaOfReg.get(ir.regIndex(obj)) otherwise panic("areaOfReg: index out of range")
-		if area == noArea then return
-		let a = area - 1
-		if offset mod ir.wordBytes != 0 or offset / ir.wordBytes >= (try areaWords.get(a) otherwise panic("areaWords: index out of range")) or ir.isVectorKind(kind) 'odd'
-			try kept.set(a, value: true) otherwise panic("kept: index out of range")
-			return
-		end 'odd'
-		let w = areaSum(try wordStart.get(a) otherwise panic("wordStart: index out of range"), b: offset / ir.wordBytes)
-		if (try wordSeen.get(w) otherwise panic("wordSeen: index out of range")) and (try wordKind.get(w) otherwise panic("wordKind: index out of range")) != kind then try kept.set(a, value: true) otherwise panic("kept: index out of range")
-		try wordSeen.set(w, value: true) otherwise panic("wordSeen: index out of range")
-		try wordKind.set(w, value: kind) otherwise panic("wordKind: index out of range")
-	end 'useWord'
+	// useAccess records the access x of a part of f, where the address is an area's.
+	function useAccess(mutates self, f ir.IrFunction, x ir.Instr)
+		let (obj, offset, _) = fieldAccess(x)
+		let area = table.itemAt(areaOfReg, at: ir.regIndex(obj))
+		if area != noArea and not table.itemAt(kept, at: area - 1) 'area'
+			let a = area - 1
+			let inside = areaSum(offset, b: ir.placedBytes(x.placed())) <= ir.wordOffset(table.itemAt(areaWords, at: a))
+			if not inside or not parts.addAccess(a, f: f, x: x) then table.setItemAt(kept, at: a, value: true)
+		end 'area'
+		let given = fieldSource(x)
+		if given != ir.noReg then self.keepRead(given)
+	end 'useAccess'
 
 	// keepReads keeps the area of each register in reads (keepRead).
 	function keepReads(mutates self)
@@ -221,16 +177,15 @@ type FrameAreas
 		keepNumbered(kept, number: table.itemAt(areaOfReg, at: ir.regIndex(r)), none: noArea)
 	end 'keepRead'
 
-	// promotedWord is the word of the areas that the word at offset bytes into the area obj is the address of is, where
-	// that area is made slots.
-	function promotedWord(obj ir.Reg, offset Count) returns Count throws Miss
+	// promotedArea is the area whose address obj is, where it is made slots.
+	function promotedArea(obj ir.Reg) returns Count throws Miss
 		let area = try areaOfReg.get(ir.regIndex(obj)) otherwise panic("areaOfReg: index out of range")
-		if area == noArea or (try kept.get(area - 1) otherwise panic("kept: index out of range")) then throw Miss.notFound
-		return areaSum(try wordStart.get(area - 1) otherwise panic("wordStart: index out of range"), b: offset / ir.wordBytes)
-	end 'promotedWord'
+		if area == noArea or table.itemAt(kept, at: area - 1) then throw Miss.notFound
+		return area - 1
+	end 'promotedArea'
 end 'FrameAreas'
 
-// areaSum is a + b, a count of words or boxes of the frame.
+// areaSum is a + b, a count of bytes or boxes of the frame.
 function areaSum(a Count, b Count) returns Count
 	return try a + b otherwise panic("opt: a frame area past memory")
 end 'areaSum'
