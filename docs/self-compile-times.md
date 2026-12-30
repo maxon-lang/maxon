@@ -2325,6 +2325,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 15:05:07 | 4b8f42d0 | The runtime's arrays can work on elements of one, two and four bytes (#1217) | 598403 | 10198 | 10395 | 10324 | 29071808 | 2201.4 | 2318.0 | eric-pc x64-windows | Lint +1.3% | 5531 | 125461 | 3.1 | 2.8 | 0.6 | 32174 | — | 284478218273 (index 94.812602, per 1000 lines) |
 | 2026-12-30 15:07:35 | a25c59ce | The scan for numbers kept for a size names its files alike on Windows | 598403 | 9981 | 10552 | 10107 | 29071808 | 2206.8 | 2319.2 | eric-pc x64-windows | Lint +1.0% since 4b8f42d0 | 5580 | 125461 | 2.7 | 2.4 | 0.8 | 32056 | — | 284609134332 (index 94.711047, 4b8f42d0) |
 | 2026-12-30 15:17:47 | 2d8e427c | What a handler wrote before it left for another handler stays written | 598810 | 9892 | 10618 | 9966 | 29101504 | 2205.4 | 2318.7 | eric-pc x64-windows | Lint +0.5% since 4b8f42d0 | 5537 | 125461 | 2.5 | 3.1 | 0.2 | 31927 | — | 284705255111 (index 94.819642, 4b8f42d0) |
+| 2026-12-30 15:26:10 | d8098c73 | Tests take no `sets` parameter but where the convention itself is what they pin (#1179) | 598810 | 10291 | 10375 | 10084 | 29101504 | 2204.5 | 2317.6 | eric-pc x64-windows | Lint +0.8% since 4b8f42d0 | 5574 | 125461 | 5.1 | 1.1 | 0.2 | 32017 | — | 285477622960 (index 94.925279, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3819,6 +3820,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 15:05:07 | 4b8f42d0 | eric-pc x64-windows | 6 | 47617100 | 11606.8 | 15953 | 1289.5 | 1.998 | 2.09 | 1.78 | — | 28312546 | 2.000 |
 | 2026-12-30 15:07:35 | a25c59ce | eric-pc x64-windows | 6 | 47617100 | 11606.8 | 15937 | 1289.2 | 1.998 | 2.02 | 1.78 | — | 28312546 | 2.000 |
 | 2026-12-30 15:17:47 | 2d8e427c | eric-pc x64-windows | 6 | 47811252 | 25566.2 | 30750 | 3894.3 | 2.001 | 2.95 | 2.48 | — | 28456368 | 2.004 |
+| 2026-12-30 15:26:10 | d8098c73 | eric-pc x64-windows | 6 | 47811252 | 25566.2 | 30437 | 4210.5 | 2.001 | 3.39 | 2.59 | — | 28456368 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
