@@ -2316,6 +2316,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 14:19:25 | 4f26e90f | reach tells by counts which of the library's arms a seed reaches, and sets apart what nothing judges | 596656 | 10011 | 9888 | 10047 | 28902848 | 2184.4 | 2306.0 | eric-pc x64-windows | Lint +1.1% since a65e0ffa | 5499 | 125359 | 3.7 | 2.0 | 0.6 | 31995 | — | 282294161671 (index 94.606024, a1c9d3bb) |
 | 2026-12-30 14:25:18 | 77c296ac | The machine forms that loads and stores of 1, 2 and 4 bytes need (#1217) | 596923 | 9934 | 9883 | 10111 | 28911040 | 2185.4 | 2305.1 | eric-pc x64-windows | Lint +0.6% since a65e0ffa | 5422 | 125359 | 3.3 | 2.0 | 1.5 | 31874 | — | 282475276620 (index 94.673476, a1c9d3bb) |
 | 2026-12-30 14:26:43 | bb89deb0 | backend, lsp and fuzz declare no `sets` parameter (#1179, part D piece 6) | 597858 | 10137 | 10087 | 10324 | 29008448 | 2198.2 | 2314.9 | eric-pc x64-windows | Lint +0.6% since a65e0ffa | 5504 | 125359 | 5.1 | 0.9 | 0.3 | 31903 | — | 283692867804 (index 94.792619, a1c9d3bb) |
+| 2026-12-30 14:30:54 | c4e369ff | fuzz --ownership names an enum's case in a lazy argument that the callee reads on more than one way | 598258 | 10243 | 10537 | 10133 | 29047936 | 2198.6 | 2316.6 | eric-pc x64-windows | Lint +0.8% since a65e0ffa | 5501 | 125359 | 1.3 | 1.1 | 0.5 | 31983 | — | 283761150591 (index 94.710736, a1c9d3bb) |
 
 ## Accepted rises
 
@@ -3801,6 +3802,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 14:19:25 | 4f26e90f | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 15968 | 1288.4 | 1.998 | 2.17 | 1.81 | — | 28315723 | 2.000 |
 | 2026-12-30 14:25:18 | 77c296ac | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 15875 | 1288.2 | 1.998 | 2.22 | 1.80 | — | 28315723 | 2.000 |
 | 2026-12-30 14:26:43 | bb89deb0 | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 16015 | 1289.5 | 1.998 | 1.96 | 1.77 | — | 28315723 | 2.000 |
+| 2026-12-30 14:30:54 | c4e369ff | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 15984 | 1289.1 | 1.998 | 2.00 | 1.78 | — | 28315723 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
