@@ -2352,6 +2352,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 19:49:06 | 363e7a1d | CI, the nightly fuzz and the server tests take maxon-dev for what runs the fuzzer | 603483 | 10571 | 11801 | 10792 | 29270144 | 2254.5 | 2371.1 | eric-pc x64-windows | Lint +4.7% since 5a26dad4, Instructions +0.71% since 8e481f52 | 5699 | 125457 | 6.3 | 0.9 | 0.4 | 33484 | — | 288124653017 (index 95.246167, 3ca358f7) |
 | 2026-12-30 19:53:07 | 6c8b4283 | Check the compiler's library requirements when a module is reached | 604105 | 10253 | 10911 | 10565 | 29299392 | 2247.5 | 2365.6 | eric-pc x64-windows | Lint +5.3% since 5a26dad4, Instructions +0.71% since 8e481f52 | 5676 | 125457 | 3.5 | 0.6 | 0.4 | 33682 | — | 288773588301 (index 95.250303, 3ca358f7) |
 | 2026-12-30 20:07:33 | 91429bf0 | One layout for every box that a body is given its values in (#1217) | 604521 | 10527 | 11018 | 10522 | 29326272 | 2248.6 | 2364.1 | eric-pc x64-windows | Lint +5.1% since 5a26dad4, Instructions +0.80% since 8e481f52 | 5751 | 125457 | 7.4 | 6.7 | 0.3 | 33651 | — | 288794583367 (index 95.332379, 3ca358f7) |
+| 2026-12-30 20:19:11 | 307575c6 | Resolve primitive rename rules from the registry and hold LSP checks for tests | 604513 | 11050 | 11581 | 10785 | 29325824 | 2252.9 | 2369.5 | eric-pc x64-windows | Lint +8.2% since 5a26dad4, Instructions +0.75% since 8e481f52 | 5743 | 125457 | 5.5 | 3.6 | 0.5 | 34639 | — | 289148989540 (index 95.284569, 3ca358f7) |
 
 ## Accepted rises
 
@@ -3873,6 +3874,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 19:49:06 | 363e7a1d | eric-pc x64-windows | 6 | 49566238 | 11318.2 | 16234 | 1207.6 | 1.998 | 2.20 | 1.82 | — | 30146469 | 2.000 |
 | 2026-12-30 19:53:07 | 6c8b4283 | eric-pc x64-windows | 6 | 49565012 | 11318.2 | 16078 | 1212.9 | 1.998 | 2.29 | 1.83 | — | 30145243 | 2.000 |
 | 2026-12-30 20:07:33 | 91429bf0 | eric-pc x64-windows | 6 | 49565012 | 11318.6 | 16046 | 1205.9 | 1.998 | 2.22 | 1.82 | — | 30145243 | 2.000 |
+| 2026-12-30 20:19:11 | 307575c6 | eric-pc x64-windows | 6 | 49565012 | 11318.6 | 16703 | 1204.2 | 1.998 | 2.27 | 1.83 | — | 30145243 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
