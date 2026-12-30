@@ -4,6 +4,10 @@ let DumpGraceMs = 30000 as WaitDeadlineMs
 // ErrorsEndBoundMs bounds the wait for the end of an ended compiler's standard error, which a process that outlived it may hold open.
 let ErrorsEndBoundMs = 10000 as DurationMs
 
+// MostSaidLines is how many of its last lines a report of a compiler that did not end repeats. A compiler that records its stages
+// writes a hundred thousand before them.
+let MostSaidLines = 4000
+
 union ErrorsEnd
 	read(text String)
 	broken(reason String)
@@ -61,7 +65,19 @@ public type ErrorRead
 
 	// unended is what a case says of the compiler where it did not exit within boundMs of since.
 	public function unended(mutates self, boundMs WaitDeadlineMs, since String, failure MxSubprocessError) returns String
-		let written = self.text()
+		let written = lastLinesOf(self.text(), most: MostSaidLines)
 		return "{self.what} did not exit within {boundMs} ms of {since}: {failure.displayReason()}. It wrote to stderr, the dump of its runtime's state at the bound included: {written}"
 	end 'unended'
 end 'ErrorRead'
+
+// lastLinesOf is text, or its last lines, no more than most, after a line that counts those left out.
+function lastLinesOf(text String, most Count) returns String
+	let lines = text.split("\n")
+	if lines.count() <= most then return text.clone()
+	let left = lines.count() - most
+	var kept = StringArray.create(0)
+	for i in left upto lines.count() 'kept'
+		kept.push(lines.get(i).clone())
+	end 'kept'
+	return "({left} earlier lines are left out)\n{kept.joined(separator: "\n")}"
+end 'lastLinesOf'
