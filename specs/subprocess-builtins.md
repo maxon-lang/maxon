@@ -1859,6 +1859,7 @@ kind=0 code=0 outLen=60000 errLen=60000
 
 <!-- test: subprocess-builtins.capture-limit -->
 <!-- tier: stdlib -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The child writes far more than `stdoutLimit`. The run ends with the stdout limit status
 and the capture contains exactly the permitted prefix.
 ```maxon
@@ -1872,6 +1873,41 @@ function main() returns ExitCode
 	appendToken(argv, token: program)
 	appendToken(argv, token: "/c")
 	appendToken(argv, token: "for /L %i in (1,1,200) do @echo 0123456789012345678901234567890123456789")
+	let empty = ""
+	let env = ""
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 64, 0, empty.cstr(), 0, 0, 0)
+	let r = __Builtins.subprocessWaitCollect(h, 0)
+	let out = String.init(__Builtins.subprocessResultStdout(r))
+	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} capped={out.byteLength() == 64}")
+	__Builtins.subprocessResultRelease(r)
+	__Builtins.subprocessReleaseHandle(h)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+kind=9 code=0 capped=true
+
+```
+
+<!-- test: subprocess-builtins.posix-capture-limit -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows -->
+The child writes far more than `stdoutLimit`. The run ends with the stdout limit status
+and the capture contains exactly the permitted prefix.
+```maxon
+function appendToken(mutates out String, token String)
+	out = "{out}{token}\0"
+end 'appendToken'
+
+function main() returns ExitCode
+	let program = "/bin/sh"
+	var argv = ""
+	appendToken(argv, token: program)
+	appendToken(argv, token: "-c")
+	appendToken(argv, token: "i=0; while [ $i -lt 200 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done")
 	let empty = ""
 	let env = ""
 	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 64, 0, empty.cstr(), 0, 0, 0)
