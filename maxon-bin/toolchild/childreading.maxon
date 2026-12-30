@@ -30,6 +30,18 @@ let childStreams = 2 as Count
 export union SilenceBound
 	unwatched
 	within(ms WaitDeadlineMs)
+	gated(ms WaitDeadlineMs)
+
+	// A look may already be waiting when the child reaches the gate.
+	function watch(mutates arrivals ChildArrivals)
+		var interval as WaitDeadlineMs
+		match self 'bound'
+			unwatched then return
+			within(ms) then interval = ms
+			gated(ms) then interval = ms if ms < table.silentChildBound else table.silentChildBound
+		end 'bound'
+		arrivals.push(async lookedAtAfter(lookMs(interval)))
+	end 'watch'
 end 'SilenceBound'
 
 export type ChildReading
@@ -46,10 +58,7 @@ export type ChildReading
 		var arrivals = ChildArrivals.create(0)
 		arrivals.push(async reportedLine(output))
 		arrivals.push(async complainedLine(errors))
-		match boundMs 'watched'
-			within(ms) then arrivals.push(async lookedAtAfter(lookMs(ms)))
-			unwatched then break
-		end 'watched'
+		boundMs.watch(arrivals)
 		return ChildReading{arrivals: arrivals, open: childStreams, marks: table.OpenWork.new(), heardAt: Clock.nowMs(), boundMs: boundMs.clone()}
 	end 'of'
 
@@ -105,10 +114,11 @@ export type ChildReading
 		var bound as WaitDeadlineMs
 		match boundMs 'watched'
 			within(ms) then bound = ms
+			gated(ms) then bound = ms if marks.hanging else table.silentChildBound
 			unwatched then throw Miss.notFound
 		end 'watched'
 		if not self.isSilentPast(bound) 'heard'
-			arrivals.push(async lookedAtAfter(lookMs(bound)))
+			boundMs.watch(arrivals)
 			throw Miss.notFound
 		end 'heard'
 		boundMs = SilenceBound.unwatched

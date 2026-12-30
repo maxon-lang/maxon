@@ -26,6 +26,8 @@ let functionEndedWord = "functionEnded"
 
 let askedWord = "asked"
 
+let hangingWord = "hanging"
+
 let passWord = "pass"
 
 let stoppedWord = "stopped"
@@ -80,6 +82,7 @@ export union Mark
 	functionEnded(module String)
 	// asked is the first line of a child that records what it is at.
 	asked
+	hanging
 	// passBegan is that the child starts its second pass, which runs tasks as the compiler usually does.
 	passBegan
 	// stopped is that a replay ends where it may not go on: before the run of the program of the project file at projectFile.
@@ -93,6 +96,7 @@ export union Mark
 			functionBegan(module, name, place, elsewhere) then fields = functionBeganFields(module, name: name, place: place, elsewhere: elsewhere)
 			functionEnded(module) then fields = [functionEndedWord, module.clone()]
 			asked then fields = [askedWord]
+			hanging then fields = [hangingWord]
 			passBegan then fields = [passWord]
 			stopped(projectFile) then fields = [stoppedWord, projectFile.clone()]
 		end 'mark'
@@ -144,6 +148,7 @@ function parsedMark(body String) returns Mark throws Miss
 	if word == functionWord and count == functionFields then return try parsedFunction(fields)
 	if word == functionEndedWord and count == endedFields then return Mark.functionEnded(itemAt(fields, at: 1).clone())
 	if word == askedWord and count == wordAloneFields then return Mark.asked
+	if word == hangingWord and count == wordAloneFields then return Mark.hanging
 	if word == passWord and count == wordAloneFields then return Mark.passBegan
 	if word == stoppedWord and count == stoppedFields then return Mark.stopped(itemAt(fields, at: 1).clone())
 	throw Miss.notFound
@@ -155,7 +160,7 @@ function fieldsOf(word String) returns Count throws Miss
 	if word == functionWord then return functionFields
 	if word == stoppedWord then return stoppedFields
 	if word == stageEndedWord or word == functionEndedWord then return endedFields
-	if word == askedWord or word == passWord then return wordAloneFields
+	if word == askedWord or word == hangingWord or word == passWord then return wordAloneFields
 	throw Miss.notFound
 end 'fieldsOf'
 
@@ -164,7 +169,7 @@ function isCutShort(body String) returns bool
 	let fields = body.split(workerFieldSeparator)
 	let word = itemAt(fields, at: 0)
 	let count = fields.count()
-	if count == 1 then return [stageWord, stageEndedWord, functionWord, functionEndedWord, askedWord, passWord, stoppedWord].containsWhere(function(known String) gives known.startsWith(word))
+	if count == 1 then return [stageWord, stageEndedWord, functionWord, functionEndedWord, askedWord, hangingWord, passWord, stoppedWord].containsWhere(function(known String) gives known.startsWith(word))
 	let all = try fieldsOf(word) otherwise return false
 	return count <= all or (count == successor(all) and itemAt(fields, at: all).isEmpty())
 end 'isCutShort'
@@ -314,6 +319,7 @@ end 'ReplayStop'
 // OpenWork is what a child that records what it is at has open, as the lines of its standard error say.
 export type OpenWork
 	var tasks as OpenTasks
+	export var hanging as bool
 	var sawAsked as bool
 	var sawPass as bool
 	var stoppedAt as ReplayStop
@@ -324,13 +330,14 @@ export type OpenWork
 	var isMidLine as bool
 
 	export static function new() returns OpenWork
-		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, stoppedAt: ReplayStop.unstopped, ahead: ByteArray.create(0), isMidLine: false}
+		return OpenWork{tasks: OpenTasks.create(0), hanging: false, sawAsked: false, sawPass: false, stoppedAt: ReplayStop.unstopped, ahead: ByteArray.create(0), isMidLine: false}
 	end 'new'
 
 	// take reads a line of the child's standard error, without its newline, and is what its reader keeps or passes on of it. It
 	// throws Miss where the line ended with a mark: the text ahead of that is of the line that comes next. A line that starts as a
 	// mark and that a death cut short, or whose word a compiler of another version wrote, is the record's and says nothing.
 	export function take(mutates self, line String) returns String throws Miss
+		hanging = false
 		let startsLine = not exchange(isMidLine, value: false)
 		var whole = exchange(ahead, value: ByteArray.create(0))
 		whole.appendString(line)
@@ -339,6 +346,7 @@ export type OpenWork
 		var isMark = false
 		for at in 1 upto pieces.count() 'pieces'
 			let body = itemAt(pieces, at: at)
+			if at > 1 then hanging = false
 			isMark = self.takeBody(body, startsLine: startsLine and at == 1 and said.isEmpty())
 			if not isMark then said = "{said}{workerLinePrefix}{body}"
 		end 'pieces'
@@ -358,6 +366,7 @@ export type OpenWork
 
 	// takePart reads a piece of a line that goes on, and is what its reader keeps of it now.
 	export function takePart(mutates self, consumes part ByteArray) returns ByteArray
+		hanging = false
 		var whole = exchange(ahead, value: ByteArray.create(0))
 		whole.append(part)
 		let end_ = openEndOf(whole)
@@ -437,6 +446,7 @@ export type OpenWork
 			functionBegan(module, name, place, elsewhere) then self.beginFunction(module, function_: OpenFunction.make(name, place: place, elsewhere: elsewhere))
 			functionEnded(module) then self.endFunction(module)
 			asked then sawAsked = true
+			hanging then self.hanging = true
 			passBegan then sawPass = true
 			stopped(projectFile) then stoppedAt = ReplayStop.stoppedBefore(projectFile.clone())
 		end 'mark'

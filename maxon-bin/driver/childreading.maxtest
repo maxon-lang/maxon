@@ -33,7 +33,7 @@ end 'NotParent'
 
 // inSilentChild runs work, called name, in a child that runs the tests of this process again, of whose work only this does
 // anything, and is in the parent what became of the child.
-function inSilentChild(name String, work SilentChildWork) returns SilentChildBecame throws NotParent
+function inSilentChild(name String, work SilentChildWork, gated bool = false) returns SilentChildBecame throws NotParent
 	let asked = try Process.environmentVariable(silentChildVariable) otherwise ""
 	if asked == name 'child'
 		work()
@@ -45,7 +45,8 @@ function inSilentChild(name String, work SilentChildWork) returns SilentChildBec
 	var child = respawnedTests(environment, what: "childreading: {name}")
 	let output = try child.takeStdout() otherwise panic("childreading: the child's output cannot be taken")
 	let errors = try child.takeStderr() otherwise panic("childreading: the child's errors cannot be taken")
-	var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: toolchild.SilenceBound.within(silentChildBoundMs))
+	let bound = toolchild.SilenceBound.gated(silentChildBoundMs) if gated else toolchild.SilenceBound.within(silentChildBoundMs)
+	var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: bound)
 	var silent = false
 	var complaints = StringArray.create(0)
 	while true 'reading'
@@ -67,15 +68,29 @@ function endedTree(mutates child StreamingSubprocess) returns bool
 	return true
 end 'endedTree'
 
+function startChildStage(module String, task Count = 1, doing String = "lowering")
+	table.Mark.stageBegan(task, doing: doing.clone(), module: module.clone(), subject: "").write()
+end 'startChildStage'
+
 function recordsAStageAndFallsSilent()
 	table.Mark.asked.write()
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	startChildStage("app/a")
 	sleep(hungChildSleepMs)
 end 'recordsAStageAndFallsSilent'
 
+function hangsAfterSlowStage()
+	table.Mark.asked.write()
+	startChildStage("app/a", doing: "parsing")
+	sleep(silentChildSleepMs)
+	table.Mark.stageEnded(1).write()
+	startChildStage("app/b", task: 2)
+	table.Mark.hanging.write()
+	sleep(hungChildSleepMs)
+end 'hangsAfterSlowStage'
+
 function isSilentBetweenStages()
 	table.Mark.asked.write()
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	startChildStage("app/a")
 	table.Mark.stageEnded(1).write()
 	sleep(silentChildSleepMs)
 end 'isSilentBetweenStages'
@@ -84,13 +99,13 @@ end 'isSilentBetweenStages'
 function opensAStageAfterASilence()
 	table.Mark.asked.write()
 	sleep(silentChildSleepMs)
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	startChildStage("app/a")
 	sleep(stageSleepMs)
 	table.Mark.stageEnded(1).write()
 end 'opensAStageAfterASilence'
 
 function neverSaysThatItRecords()
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	startChildStage("app/a")
 	sleep(silentChildSleepMs)
 end 'neverSaysThatItRecords'
 
@@ -98,6 +113,12 @@ test 'a child that records a stage and falls silent is ended, and its record nam
 	let found = try inSilentChild("hung", work: recordsAStageAndFallsSilent) otherwise return
 	if not found.ended or found.at != "while lowering `app/a`" then panic("childreading: a silent child is not ended with what it had open: {found.ended}, {found.at}")
 end 'a child that records a stage and falls silent is ended, and its record names the stage'
+
+test 'the short bound begins when the child reaches its planted hang'
+	let found = try inSilentChild("gated", work: hangsAfterSlowStage, gated: true) otherwise return
+	if not found.ended or found.at != "while lowering `app/b`" then panic("childreading: expected the hang after parsing, got {found.ended}, {found.at}")
+	if found.complaints.joined(separator: "|").contains(table.Mark.hanging.line()) then panic("the hang mark escaped")
+end 'the short bound begins when the child reaches its planted hang'
 
 // expectNotEnded holds that the silent child that runs work, called name, is left to end by itself.
 function expectNotEnded(name String, work SilentChildWork)
@@ -121,11 +142,11 @@ end 'a child that never said that it records is not ended'
 function writesMarksWithinLines()
 	table.Mark.asked.write()
 	printError("panic at ")
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	startChildStage("app/a")
 	printError("a.maxon:3: x\n{toolchild.traceHeaderLead}")
 	table.Mark.stageEnded(1).write()
 	printError("0123456789abcdef\ncut ")
-	table.Mark.stageBegan(1, doing: "lowering", module: "app/b", subject: "").write()
+	startChildStage("app/b")
 	// An exit would have the run of tests write a line of its own after the mark.
 	let own = try Process.open(Process.id()) otherwise panic("childreading: the child cannot open its own process")
 	try own.kill() otherwise ignore

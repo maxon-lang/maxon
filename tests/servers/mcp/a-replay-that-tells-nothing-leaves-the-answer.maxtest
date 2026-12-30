@@ -11,7 +11,13 @@ let FakeDeathStatement = "if CommandLine.args().count() > 1 then panic(\"the com
 
 let AskedStatement = "printError(\"@run-worker\\tasked\\t.\\n\")"
 
+let ParsingStatement = "printError(\"@run-worker\\tstage\\t1\\tparsing\\tapp\\t\\t.\\n\")"
+
+let StageEndedStatement = "printError(\"@run-worker\\tstageEnded\\t1\\t.\\n\")"
+
 let LoweringStatement = "printError(\"@run-worker\\tstage\\t1\\tlowering\\tapp\\t\\t.\\n\")"
+
+let HangingStatement = "printError(\"@run-worker\\thanging\\t.\\n\")"
 
 let SilentBoundMs = 100
 
@@ -125,28 +131,39 @@ test 'a replay that stopped before a project file\'s program says that it is not
 end 'a replay that stopped before a project file\'s program says that it is not run again'
 
 test 'a replay that falls silent is ended, and the answer names what it was at'
-	let fake = stagedFake("mcp-fake-silent", replayed: [AskedStatement, LoweringStatement, "var reader = Console.stdin()", "_ = try reader.readBytes(1) otherwise ByteArray.create(0)", "sleep(600000)", "return 0"])
+	let fake = stagedFake("mcp-fake-silent", replayed: [AskedStatement, ParsingStatement, "sleep({SilentLongerMs})", StageEndedStatement, LoweringStatement, HangingStatement, "var reader = Console.stdin()", "_ = try reader.readBytes(1) otherwise ByteArray.create(0)", "sleep(600000)", "return 0"])
 	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
 	fake.discard()
 	try Expect.equal(answered.said, expected: deathAndWords("It did not answer for 120 s and was ended while lowering `app`."), message: answered.text)
 	try Expect.equal(answered.runs, expected: 2, message: "a replay that hangs is not run again")
+	try Expect.isFalse(answered.text.contains("@run-worker"), message: "a mark reached the answer: {answered.text}")
 end 'a replay that falls silent is ended, and the answer names what it was at'
 
 // The replay as usual is the third run of the compiler in the slot, and hangs with a stage open.
 test 'a replay as usual that falls silent is not told as a death that came again'
 	let counted = harness.testScratchDir().join("mcp-fake-silent-together").join(FakeInvocations)
 	let third = "let runs = try File.readText(try FilePath.from(\"{FilePath.toSlash(counted.path)}\") otherwise panic(\"a path\")) otherwise panic(\"the file\")"
-	let fake = stagedFake("mcp-fake-silent-together", replayed: [AskedStatement, third, "if runs.countOccurrences(\"{InvocationLine}\") < 3 then return 0", LoweringStatement, "sleep(600000)", "return 0"])
+	let fake = stagedFake("mcp-fake-silent-together", replayed: [AskedStatement, third, "if runs.countOccurrences(\"{InvocationLine}\") < 3 then return 0", LoweringStatement, HangingStatement, "sleep(600000)", "return 0"])
 	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
 	fake.discard()
 	try Expect.equal(answered.said, expected: deathAndWords("It did not come again with one task at a time, and as the compiler usually runs it did not answer for 120 s and was ended; open were: lowering `app`."), message: answered.text)
 end 'a replay as usual that falls silent is not told as a death that came again'
 
+test 'a replay may be silent between stages and the next stage starts with its own bound'
+	let pause = "sleep({SilentLongerMs})"
+	let fake = stagedFake("mcp-fake-between", replayed: [AskedStatement, ParsingStatement, StageEndedStatement, HangingStatement, pause.clone(), LoweringStatement, pause, StageEndedStatement, "return 0"])
+	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
+	fake.discard()
+	try Expect.equal(answered.said, expected: deathAndWords("It did not come again, so no module can be named."), message: answered.text)
+	try Expect.equal(answered.runs, expected: 3, message: "both replays must finish")
+	try Expect.isFalse(answered.text.contains("@run-worker"), message: "a mark reached the answer: {answered.text}")
+end 'a replay may be silent between stages and the next stage starts with its own bound'
+
 test 'a replay that never said it records is not ended for its silence'
 	let dir = harness.testScratchDir().join("mcp-fake-unasked")
 	let reached = dir.join(FakeReachedEnd)
 	let marking = "try File.writeText(try FilePath.from(\"{FilePath.toSlash(reached.path)}\") otherwise panic(\"a path\"), content: \"end\") otherwise panic(\"the file\")"
-	let fake = stagedFake("mcp-fake-unasked", replayed: ["sleep({SilentLongerMs})", marking, "return 0"])
+	let fake = stagedFake("mcp-fake-unasked", replayed: [LoweringStatement, HangingStatement, "sleep({SilentLongerMs})", marking, "return 0"])
 	let answered = checkedByFake(fake, environment: silentGateEnvironment(fake.dir, boundMs: SilentBoundMs))
 	let came = File.exists(reached)
 	fake.discard()
