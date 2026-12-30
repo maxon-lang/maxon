@@ -9138,8 +9138,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   progressions, ones that end at a limit of their type, ones that reach it and give their last constant again, ones with a step
   that leaves the word, at times with equal constants after it, ones with one odd constant, and constants at and beside the
   limits in no order. Each switch runs for every case of its enum, or from before its first case to past its last, and prints
-  what it gives, so what the lowering does to it shows with `--native`. It is written to be accepted and to end with no fault,
-  and it is no program of the run's counts. `--keep` holds that of a failed seed as `seed<N>-switched.maxon`.
+  what it gives. The program has three switches more whose arms compute with a second parameter, so the optimizer tests or
+  jumps for them: one of dense keys that run up to the highest of the word, one of dense keys from its lowest, and one whose two
+  or three arms take turns over every value of a small range, whose size, arms and run of values the seed takes in turn. Each
+  prints the line that the generator computed before the line of what the switch gives (`fuzz.foldedDiffers`). What the
+  lowering does to a switch shows with `--native`. The program is written to be accepted and to end with no fault, and it is no
+  program of the run's counts. `--keep` holds that of a failed seed as `seed<N>-switched.maxon`.
 - **`fuzz --proofs`** writes another kind of program (`maxon-bin/fuzz/proofs.maxon`, over the library `maxon-bin/fuzz/proofs.txt`): a few
   scenario functions that read and store at an index of an array (of numbers and of strings, in a record two deep, and a
   `FixedArray`) under guards, in loops over a count or a bound, in `while` loops that step or drain, some of them requiring

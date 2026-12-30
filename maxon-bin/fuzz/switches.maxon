@@ -1,9 +1,13 @@
-// The program of switches whose arms only give constants, which stands beside a seed's main program, is written to be accepted
-// and draws from a stream of its own. Each switch runs for every case, inside its arms and outside them, so that what the
-// executable computes or reads for it is held to the tests that the interpreter runs. Its constants are progressions, some at
-// the limits of their type or across the limits of a word, and ones that are none.
+// The program of switches, which stands beside a seed's main program, is written to be accepted and draws from streams of its
+// own. Each switch runs for every case, inside its arms and outside them, so that what the executable computes, reads or tests
+// for it is held to what the interpreter runs. Some have arms that only give constants: progressions, some at the limits of
+// their type or across the limits of a word, and ones that are none. The others have arms that compute with a second parameter,
+// which no constant or table of constants serves (ComputedSwitch).
 
 let switchSeedOffset = 982451653 as Count
+
+// The switches whose arms compute draw from a stream of their own.
+let computedSeedOffset = 715827883 as Count
 
 // switchSeedsIn is how many seeds take one such program.
 let switchSeedsIn = 8 as Count
@@ -449,15 +453,21 @@ function switchArms(plan SwitchPlan) returns StringList
 	return arms
 end 'switchArms'
 
+// matchFunction is the function name of one match of arms over its parameter n, returned from it or, where joins, gone on with
+// in it.
+function matchFunction(name String, header String, arms StringList, joins bool) returns StringList
+	if not joins then return block(header, label: name, body: block("{kwReturn} {kwMatch} n 'arm'", label: "arm", body: arms))
+	var body = block("{kwLet} given = {kwMatch} n 'arm'", label: "arm", body: arms)
+	body.push(printedText("joined"))
+	body.push("{kwReturn} given")
+	return block(header, label: name, body: body)
+end 'matchFunction'
+
 function switchFunction(plan SwitchPlan, index Count) returns StringList
 	let subject = switchEnum(index) if plan.enumerated else switchSubject.clone()
 	let name = "given{index}"
 	let header = "{kwFunction} {name}(n {subject}) {kwReturns} {plan.kind.rawValue}"
-	if not plan.joins then return block(header, label: name, body: block("{kwReturn} {kwMatch} n 'arm'", label: "arm", body: switchArms(plan)))
-	var body = block("{kwLet} given = {kwMatch} n 'arm'", label: "arm", body: switchArms(plan))
-	body.push(printedText("joined"))
-	body.push("{kwReturn} given")
-	return block(header, label: name, body: body)
+	return matchFunction(name, header: header, arms: switchArms(plan), joins: plan.joins)
 end 'switchFunction'
 
 // switchWalk prints what the switch gives for each case of an enum, or from before its first case to past its last.
@@ -473,6 +483,251 @@ function switchWalk(plan SwitchPlan, index Count) returns StringList
 	let line = "{printCall}\"{index} {braced(shown)}: {braced("given{index}(n)")}\\n\"{printClose}"
 	return labelled("{kwFor} n {kwIn} {over}", label: "walk{index}", body: [line])
 end 'switchWalk'
+
+// The keys of a switch up to a limit of the word, or from it. After at most computedMerged of them take the arm of the key
+// before, at least six runs are left, which the optimizer serves by a jump through a table.
+let computedKeysLeast = 8 as Count
+
+let computedKeysExtra = 7 as Count
+
+let computedMerged = 2 as Count
+
+let computedGapPercent = 25 as Count
+
+let computedMergePercent = 20 as Count
+
+// The arm at a place adds, subtracts or toggles computedConstantLeast and computedConstantStep for each place before it.
+let computedConstantLeast = 3 as Count
+
+let computedConstantStep = 7 as Count
+
+let computedStartBound = 1000 as Count
+
+// computedOtherStep is what the second parameter grows by from one subject to the next, so that no copy of a switch reads it
+// as a constant.
+let computedOtherStep = 9 as SwitchBits
+
+let computedOtherName = "SwOther"
+
+// The sizes of the range that the arms of an alternating switch take turns over, which the seed takes in turn with the arms and
+// with how many values in a row one of them takes. Up to the bits of a word the arms are bits of masks, and past them a table.
+let computedSizes = [12 as ComputedMeasure, 16, 63, 64, 65] as ComputedMeasures
+
+let computedArms = [2 as ComputedMeasure, 3] as ComputedMeasures
+
+let computedWidths = [1 as ComputedMeasure, 2] as ComputedMeasures
+
+let computedRangeStarts = [0 as SwitchWord, -7, 100] as SwitchWords
+
+typealias SwitchBits = bits(64)
+
+typealias ComputedMeasure = int(1 to 128)
+
+typealias ComputedMeasures = Array with ComputedMeasure
+
+enum ComputedOp
+	plus = "+"
+	minus = "-"
+	toggled = "xor"
+end 'ComputedOp'
+
+typealias ComputedOps = Array with ComputedOp
+
+// ComputedArm is what one arm does with the second parameter and its constant, which wraps.
+type ComputedArm
+	var op as ComputedOp
+	var constant as Count
+
+	static function make(op ComputedOp, constant Count) returns ComputedArm
+		return ComputedArm{op: op, constant: constant}
+	end 'make'
+
+	function applied(other SwitchBits) returns SwitchBits
+		let by = constant as SwitchBits
+		return match op 'op'
+			plus gives other + by
+			minus gives other - by
+			toggled gives other xor by
+		end 'op'
+	end 'applied'
+
+	function gives() returns String
+		return "{kwGives} other {op.rawValue} {constant}"
+	end 'gives'
+end 'ComputedArm'
+
+typealias ComputedWorks = Array with ComputedArm
+
+// ComputedSwitch is a match over an integer of the range whose arms compute: each key goes to the arm named beside it and
+// every other value to the default. works has one for each arm and then the default's. subjects are the values it is run for,
+// with a second parameter that starts at start.
+type ComputedSwitch
+	var range as SwitchLimits
+	var keys as SwitchWords
+	var armOf as project.CountList
+	var works as ComputedWorks
+	var subjects as SwitchWords
+	var start as Count
+	var joins as bool
+
+	static function make(consumes range SwitchLimits, consumes keys SwitchWords, consumes armOf project.CountList, consumes works ComputedWorks, consumes subjects SwitchWords, start Count, joins bool) returns ComputedSwitch
+		return ComputedSwitch{range: range, keys: keys, armOf: armOf, works: works, subjects: subjects, start: start, joins: joins}
+	end 'make'
+
+	function arms() returns Count
+		return table.predecessor(works.count())
+	end 'arms'
+
+	// given is what the switch gives for subject and other.
+	function given(subject SwitchWord, other SwitchBits) returns SwitchBits
+		var arm = self.arms()
+		for (at, key) in keys.enumerated() 'keys'
+			if key == subject then arm = table.itemAt(armOf, at: at as Count)
+		end 'keys'
+		return table.itemAt(works, at: arm).applied(other)
+	end 'given'
+end 'ComputedSwitch'
+
+typealias ComputedSwitches = Array with ComputedSwitch
+
+function drawWorks(mutates rng Rand, arms Count) returns ComputedWorks
+	var works = ComputedWorks.create(0)
+	for arm in 0 upto table.successor(arms) 'arms'
+		let constant = try computedConstantLeast + computedConstantStep * arm otherwise panic("fuzz: a constant past the word")
+		works.push(ComputedArm.make(chosen(rng, from: ComputedOp.allCases as ComputedOps), constant: constant))
+	end 'arms'
+	return works
+end 'drawWorks'
+
+// drawLimited is a switch whose keys, dense with a gap here and there, run up to the highest of the word, or from its lowest.
+function drawLimited(mutates rng Rand, highest bool) returns ComputedSwitch
+	let count = rng.atLeast(computedKeysLeast, extra: computedKeysExtra)
+	var offsets = SwitchWords.create(0)
+	var armOf = project.CountList.create(0)
+	var next = 0 as SwitchWord
+	var arm = 0 as Count
+	var merged = 0 as Count
+	for i in 0 upto count 'keys'
+		if i > 0 'later'
+			if rng.chance(computedGapPercent) then next = switchPlus(next, b: 1)
+			if merged < computedMerged and rng.chance(computedMergePercent) 'merged'
+				merged = table.successor(merged)
+			end 'merged' else 'own'
+				arm = table.successor(arm)
+			end 'own'
+		end 'later'
+		offsets.push(next)
+		armOf.push(arm)
+		next = switchPlus(next, b: 1)
+	end 'keys'
+	let limits = SwitchType.whole.limits()
+	let last = table.itemAt(offsets, at: table.predecessor(count))
+	let first = switchMinus(limits.highest, b: last) if highest else limits.lowest
+	var keys = SwitchWords.create(0)
+	for offset in offsets 'placed'
+		keys.push(switchPlus(first, b: offset))
+	end 'placed'
+	// Every value from the first key to the last and one beside them, then 0 and both limits of the word.
+	var subjects = [limits.lowest, 0, limits.highest] as SwitchWords
+	let beside = switchMinus(first, b: 1) if highest else first
+	for offset in 0 upto switchPlus(last, b: 2) 'values'
+		subjects.push(switchPlus(beside, b: offset))
+	end 'values'
+	let works = drawWorks(rng, arms: table.successor(arm))
+	let start = rng.pick(computedStartBound)
+	let joins = rng.chance(switchJoinPercent)
+	return ComputedSwitch.make(limits, keys: keys, armOf: armOf, works: works, subjects: subjects, start: start, joins: joins)
+end 'drawLimited'
+
+// measureInTurn is the one of from that the turn takes.
+function measureInTurn(from ComputedMeasures, turn Count) returns ComputedMeasure
+	let at = try turn mod from.count() otherwise panic("fuzz: no measure to take in turn")
+	return table.itemAt(from, at: at as Count)
+end 'measureInTurn'
+
+// turnPast is the turn of what is chosen after one of from.
+function turnPast(from ComputedMeasures, turn Count) returns Count
+	return try turn / from.count() otherwise panic("fuzz: no measure to take in turn")
+end 'turnPast'
+
+// drawAlternating is a switch whose arms take turns over every value of a small range, so that its default takes none.
+function drawAlternating(mutates rng Rand, seed Count) returns ComputedSwitch
+	let size = measureInTurn(computedSizes, turn: seed)
+	let turn = turnPast(computedSizes, turn: seed)
+	let arms = measureInTurn(computedArms, turn: turn)
+	let width = measureInTurn(computedWidths, turn: turnPast(computedArms, turn: turn))
+	let lowest = chosen(rng, from: computedRangeStarts)
+	var keys = SwitchWords.create(0)
+	var armOf = project.CountList.create(0)
+	for i in 0 upto size as Count 'values'
+		keys.push(switchPlus(lowest, b: switchWordOf(i)))
+		armOf.push(((i / (width as Count)) mod (arms as Count)) as Count)
+	end 'values'
+	let range = SwitchLimits.of(lowest, highest: table.itemAt(keys, at: table.predecessor(size as Count)))
+	let works = drawWorks(rng, arms: arms as Count)
+	let start = rng.pick(computedStartBound)
+	let joins = rng.chance(switchJoinPercent)
+	return ComputedSwitch.make(range, keys: keys.clone(), armOf: armOf, works: works, subjects: keys, start: start, joins: joins)
+end 'drawAlternating'
+
+// computedSwitches are those of a seed's program of switches.
+function computedSwitches(seed Count) returns ComputedSwitches
+	var rng = Rand.new((seed mod maxWord) + computedSeedOffset)
+	var out = ComputedSwitches.create(0)
+	out.push(drawLimited(rng, highest: true))
+	out.push(drawLimited(rng, highest: false))
+	out.push(drawAlternating(rng, seed: seed))
+	return out
+end 'computedSwitches'
+
+function computedArmLines(switched ComputedSwitch) returns StringList
+	var lines = StringList.create(0)
+	for arm in 0 upto switched.arms() 'arms'
+		var patterns = SwitchWords.create(0)
+		for (at, key) in switched.keys.enumerated() 'keys'
+			if table.itemAt(switched.armOf, at: at as Count) == arm then patterns.push(key)
+		end 'keys'
+		let last = table.predecessor(patterns.count())
+		for i in 0 upto last 'before'
+			lines.push("{table.itemAt(patterns, at: i)} {kwOr}")
+		end 'before'
+		lines.push("{table.itemAt(patterns, at: last)} {table.itemAt(switched.works, at: arm).gives()}")
+	end 'arms'
+	lines.push("{kwDefault} {table.itemAt(switched.works, at: switched.arms()).gives()}")
+	return lines
+end 'computedArmLines'
+
+function computedWalkName(index Count) returns String
+	return "computedWalk{index}"
+end 'computedWalkName'
+
+// computedDeclared writes the types and the function of a switch whose arms compute, and the function that walks it, which
+// prints the line that the generator computed before the line of what the switch gives.
+function computedDeclared(mutates out StringList, switched ComputedSwitch, index Count)
+	let subject = "SwComputed{index}"
+	let subjects = "SwComputedList{index}"
+	let name = "computed{index}"
+	let walk = computedWalkName(index)
+	out.push("{kwTypealias} {subject} = int({switched.range.lowest} {kwTo} {switched.range.highest})")
+	out.push("{kwTypealias} {subjects} = Array {kwWith} {subject}")
+	out.push("")
+	let header = "{kwFunction} {name}(n {subject}, other {computedOtherName}) {kwReturns} {computedOtherName}"
+	eitherDeclared(out, lines: matchFunction(name, header: header, arms: computedArmLines(switched), joins: switched.joins))
+	var other = switched.start as SwitchBits
+	var values = StringList.create(0)
+	var wanted = "{index}:"
+	for value in switched.subjects 'subjects'
+		values.push("{value}")
+		wanted = "{wanted} {switched.given(value, other: other)}"
+		other = other + computedOtherStep
+	end 'subjects'
+	let step = ["line = {quoted("{braced("line")} {braced("{name}(n, other: other)")}")}", "other = other + {computedOtherStep}"]
+	var body = ["{kwVar} other = {switched.start} {kwAs} {computedOtherName}", "{kwVar} line = {quoted("{index}:")}"]
+	body.append(labelled("{kwFor} n {kwIn} [{values.joined(separator: ", ")}] {kwAs} {subjects}", label: "each", body: step))
+	body.push(printedText("{wantedLine}{wanted}"))
+	body.push(printed("line"))
+	eitherDeclared(out, lines: block("{kwFunction} {walk}()", label: walk, body: body))
+end 'computedDeclared'
 
 // generateSwitches is the program of a seed, on the seeds that take one.
 export function generateSwitches(seed Count) returns GeneratedProgram throws Miss
@@ -490,6 +745,7 @@ export function generateSwitches(seed Count) returns GeneratedProgram throws Mis
 		out.push("{kwTypealias} {switchSubject} = int(-64 {kwTo} 128)")
 		break 'subjects'
 	end 'subjects'
+	out.push("{kwTypealias} {computedOtherName} = bits(64)")
 	out.push("")
 	var walks = StringList.create(0)
 	for (at, plan) in plans.enumerated() 'switches'
@@ -504,6 +760,11 @@ export function generateSwitches(seed Count) returns GeneratedProgram throws Mis
 		eitherDeclared(out, lines: switchFunction(plan, index: i))
 		walks.append(switchWalk(plan, index: i))
 	end 'switches'
+	for (at, switched) in computedSwitches(seed).enumerated() 'computed'
+		let i = at as Count
+		computedDeclared(out, switched: switched, index: i)
+		walks.push("{computedWalkName(i)}()")
+	end 'computed'
 	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(walks, after: ["{kwReturn} 0"])))
 	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")
 end 'generateSwitches'
