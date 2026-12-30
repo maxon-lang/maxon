@@ -228,7 +228,7 @@ function pushSectionHeader(mutates w ByteArray, s Section, fileOffset Count)
 	w.append(nameBytes)
 	target.pushU32(w, v: s.size)
 	target.pushU32(w, v: s.rva)
-	target.pushU32(w, v: target.alignUp(s.held, alignment: peFileAlignment))
+	target.pushU32(w, v: table.alignUp(s.held, alignment: peFileAlignment))
 	target.pushU32(w, v: fileOffset if s.held > 0 else 0)
 	target.pushU32(w, v: 0)
 	target.pushU32(w, v: 0)
@@ -280,12 +280,12 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	let dataSpan = dataSize if dataSize > 0 else 1
 	// A section with no data still has bytes in the file.
 	let constLength = layout.constSize if layout.constSize > 0 else peEmptyDataSize
-	let constRva = target.sum(peTextRva, b: target.alignUp(codeSpan, alignment: target.peSectionAlignment))
-	let dataRva = target.sum(constRva, b: target.alignUp(constLength, alignment: target.peSectionAlignment))
-	let idataRva = target.sum(dataRva, b: target.alignUp(dataSpan, alignment: target.peSectionAlignment))
-	let table = buildImports(idataRva, dll: dll, imports: imports)
-	let idataSize = table.bytes.count()
-	let relocRva = target.sum(idataRva, b: target.alignUp(idataSize, alignment: target.peSectionAlignment))
+	let constRva = target.sum(peTextRva, b: table.alignUp(codeSpan, alignment: target.peSectionAlignment))
+	let dataRva = target.sum(constRva, b: table.alignUp(constLength, alignment: target.peSectionAlignment))
+	let idataRva = target.sum(dataRva, b: table.alignUp(dataSpan, alignment: target.peSectionAlignment))
+	let imported = buildImports(idataRva, dll: dll, imports: imports)
+	let idataSize = imported.bytes.count()
+	let relocRva = target.sum(idataRva, b: table.alignUp(idataSize, alignment: target.peSectionAlignment))
 	let relocations = buildRelocations(dataRva, relocated: relocated)
 	let relocSize = relocations.count()
 	// A section with no data still has bytes in the file.
@@ -297,20 +297,20 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	sections.push(Section.make(".idata", size: idataSize, rva: idataRva, flags: peDataFlags))
 	if relocSize > 0 then sections.push(Section.make(".reloc", size: relocSize, rva: relocRva, flags: peRelocFlags))
 	var rsrcRva = relocRva
-	if relocSize > 0 then rsrcRva = target.sum(relocRva, b: target.alignUp(relocSize, alignment: target.peSectionAlignment))
+	if relocSize > 0 then rsrcRva = target.sum(relocRva, b: table.alignUp(relocSize, alignment: target.peSectionAlignment))
 	let resources = buildRsrcSection(rsrcRva, stamp: stamp)
 	let rsrcSize = resources.count()
 	let rsrcSection = sections.count()
 	sections.push(Section.make(".rsrc", size: rsrcSize, rva: rsrcRva, flags: peConstFlags))
-	var imageSize = target.sum(rsrcRva, b: target.alignUp(rsrcSize, alignment: target.peSectionAlignment))
+	var imageSize = target.sum(rsrcRva, b: table.alignUp(rsrcSize, alignment: target.peSectionAlignment))
 	let firstPartSection = sections.count()
 	var partCodeSize = 0 as Count
 	var partDataSize = 0 as Count
 	if layout.partRooms.count() > 0 'parts'
 		for segment in objects.PartSegment.allCases 'segments'
 			let section = partSection(segment, room: try layout.partRooms.get(segment.ordinal as Count) otherwise panic("pe: a segment with no room"), rva: imageSize)
-			imageSize = target.sum(imageSize, b: target.alignUp(section.size, alignment: target.peSectionAlignment))
-			let held = target.alignUp(section.held, alignment: peFileAlignment)
+			imageSize = target.sum(imageSize, b: table.alignUp(section.size, alignment: target.peSectionAlignment))
+			let held = table.alignUp(section.held, alignment: peFileAlignment)
 			if section.flags == peCodeContent 'code'
 				partCodeSize = target.sum(partCodeSize, b: held)
 			end 'code' else 'data'
@@ -320,12 +320,12 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 		end 'segments'
 	end 'parts'
 	let headerBytes = target.sum(peDosHeaderSize, b: target.sum(target.peOptionalHeaderAt, b: peOptionalSize))
-	let headersSize = target.alignUp(target.sum(headerBytes, b: target.product(target.peSectionHeaderSize, b: sections.count())), alignment: peFileAlignment)
+	let headersSize = table.alignUp(target.sum(headerBytes, b: target.product(target.peSectionHeaderSize, b: sections.count())), alignment: peFileAlignment)
 	var fileSize = headersSize
 	var fileOffsets = project.CountList.create(0)
 	for i in 0 upto sections.count() 'offsets'
 		fileOffsets.push(fileSize)
-		fileSize = target.sum(fileSize, b: target.alignUp(sections.get(i).held, alignment: peFileAlignment))
+		fileSize = target.sum(fileSize, b: table.alignUp(sections.get(i).held, alignment: peFileAlignment))
 	end 'offsets'
 	var w = ByteArray.create(0)
 	target.pushU16(w, v: target.peDosMagic)
@@ -342,9 +342,9 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	target.pushU16(w, v: peOptionalMagic)
 	target.pushU8(w, v: peLinkerMajor)
 	target.pushU8(w, v: 0)
-	target.pushU32(w, v: target.sum(target.alignUp(codeSize, alignment: peFileAlignment), b: partCodeSize))
-	let constFileSize = target.alignUp(constLength, alignment: peFileAlignment)
-	let programDataSize = target.sum(constFileSize, b: target.sum(target.sum(target.alignUp(dataSize, alignment: peFileAlignment), b: target.alignUp(idataSize, alignment: peFileAlignment)), b: target.sum(target.alignUp(relocSize, alignment: peFileAlignment), b: target.alignUp(rsrcSize, alignment: peFileAlignment))))
+	target.pushU32(w, v: target.sum(table.alignUp(codeSize, alignment: peFileAlignment), b: partCodeSize))
+	let constFileSize = table.alignUp(constLength, alignment: peFileAlignment)
+	let programDataSize = target.sum(constFileSize, b: target.sum(target.sum(table.alignUp(dataSize, alignment: peFileAlignment), b: table.alignUp(idataSize, alignment: peFileAlignment)), b: target.sum(table.alignUp(relocSize, alignment: peFileAlignment), b: table.alignUp(rsrcSize, alignment: peFileAlignment))))
 	target.pushU32(w, v: target.sum(programDataSize, b: partDataSize))
 	target.pushU32(w, v: 0)
 	target.pushU32(w, v: entryRva)
@@ -375,8 +375,8 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 			target.pushU32(w, v: idataRva)
 			target.pushU32(w, v: peImportDescriptorSize)
 		end 'imports' else if i == peIatDirectory 'iat'
-			target.pushU32(w, v: target.sum(idataRva, b: table.iatOffset))
-			target.pushU32(w, v: table.iatSize)
+			target.pushU32(w, v: target.sum(idataRva, b: imported.iatOffset))
+			target.pushU32(w, v: imported.iatSize)
 		end 'iat' else if i == peRelocDirectory and relocSize > 0 'reloc'
 			target.pushU32(w, v: relocRva)
 			target.pushU32(w, v: relocSize)
@@ -393,10 +393,10 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	end 'headers'
 	var file = ByteArray.create(fileSize)
 	target.copyInto(file, at: 0, src: w)
-	target.copyInto(file, at: try fileOffsets.get(peIdataSection) otherwise panic("fileOffsets: index out of range"), src: table.bytes)
+	target.copyInto(file, at: try fileOffsets.get(peIdataSection) otherwise panic("fileOffsets: index out of range"), src: imported.bytes)
 	if relocSize > 0 then target.copyInto(file, at: try fileOffsets.get(peRelocSection) otherwise panic("fileOffsets: index out of range"), src: relocations)
 	target.copyInto(file, at: try fileOffsets.get(rsrcSection) otherwise panic("pe: the resources have no section"), src: resources)
-	var image = Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: target.sum(idataRva, b: table.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
+	var image = Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: target.sum(idataRva, b: imported.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
 	for i in firstPartSection upto sections.count() 'partPlaces'
 		image.partSections.push(ImageSection.make(sections.get(i).rva, size: sections.get(i).size, fileOffset: (try fileOffsets.get(i) otherwise panic("pe: a section with no place")) if sections.get(i).held > 0 else 0, number: target.sum(i, b: 1)))
 	end 'partPlaces'

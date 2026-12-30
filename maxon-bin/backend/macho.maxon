@@ -248,18 +248,18 @@ type MachOSegment
 		if sections.count() == 0 then return
 		var finish = headerBytes if fileOffset == 0 else 0
 		for mutates section in sections 'sections'
-			let start = target.alignUp(finish, alignment: section.boundary)
+			let start = table.alignUp(finish, alignment: section.boundary)
 			section.offset = target.sum(fileOffset, b: start)
 			finish = target.sum(start, b: section.size)
 		end 'sections'
-		fileSize = target.alignUp(finish, alignment: target.machoPageBytes)
-		memorySize = target.alignUp(target.sum(finish, b: zeros), alignment: target.machoPageBytes)
+		fileSize = table.alignUp(finish, alignment: target.machoPageBytes)
+		memorySize = table.alignUp(target.sum(finish, b: zeros), alignment: target.machoPageBytes)
 	end 'place'
 
 	// holds gives a segment without sections the bytes that it has in the file.
 	function holds(mutates self, bytes Count)
 		fileSize = bytes
-		memorySize = target.alignUp(bytes, alignment: target.machoPageBytes)
+		memorySize = table.alignUp(bytes, alignment: target.machoPageBytes)
 	end 'holds'
 
 	function addressOf(section MachOSection) returns Count
@@ -349,7 +349,7 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	let hasGot = imports.count() > 0
 	let gotSize = target.product(imports.count(), b: importSlotBytes)
 	var segments = machoSegments(layout, gotSize: gotSize, unwindSize: 0)
-	let dylibCommandSize = target.alignUp(target.sum(dylibCommandHeaderSize, b: target.sum(libSystemPath.byteLength(), b: 1)), alignment: dylibCommandAlignment)
+	let dylibCommandSize = table.alignUp(target.sum(dylibCommandHeaderSize, b: target.sum(libSystemPath.byteLength(), b: 1)), alignment: dylibCommandAlignment)
 	// The sizes of the load commands that follow the segments', in the order they are written.
 	let linkCommandSizes = [symtabCommandSize, dysymtabCommandSize, dylinkerCommandSize, mainCommandSize, uuidCommandSize, dylibCommandSize, buildVersionCommandSize, sourceVersionCommandSize, chainedFixupsCommandSize, exportsTrieCommandSize, codeSignatureCommandSize] as project.CountList
 	var commandsSize = 0 as Count
@@ -386,11 +386,11 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	let pageStarts = machoPageStarts(fixups, pages: data.memorySize / target.machoPageBytes)
 	let chainedFixups = buildChainedFixups(segments, pageStarts: pageStarts, imports: imports)
 	let linkeditOffset = machoSegmentOf(segments, name: target.machoLinkeditSegment).fileOffset
-	let exportsTrieOffset = target.alignUp(target.sum(linkeditOffset, b: chainedFixups.count()), alignment: machoLinkeditAlignment)
-	let symtabOffset = target.alignUp(target.sum(exportsTrieOffset, b: machoEmptyExportsTrieBytes), alignment: machoLinkeditAlignment)
+	let exportsTrieOffset = table.alignUp(target.sum(linkeditOffset, b: chainedFixups.count()), alignment: machoLinkeditAlignment)
+	let symtabOffset = table.alignUp(target.sum(exportsTrieOffset, b: machoEmptyExportsTrieBytes), alignment: machoLinkeditAlignment)
 	// An empty string table is the one NUL that every string table opens with.
 	let stringTableSize = 1 as Count
-	let signatureOffset = target.alignUp(target.sum(symtabOffset, b: stringTableSize), alignment: machoSignatureAlignment)
+	let signatureOffset = table.alignUp(target.sum(symtabOffset, b: stringTableSize), alignment: machoSignatureAlignment)
 	let linkeditSize = try signatureOffset - linkeditOffset otherwise panic("macho: __LINKEDIT before its contents")
 	for mutates segment in segments 'linkedit'
 		if segment.name == target.machoLinkeditSegment then segment.holds(linkeditSize)
@@ -574,7 +574,7 @@ end 'machoPageStarts'
 function buildChainedFixups(segments MachOSegments, pageStarts project.CountList, imports NameList) returns ByteArray
 	let startsSize = target.product(target.sum(segments.count(), b: 1), b: dyldChainedStartsOffsetBytes)
 	let segmentStartsSize = target.sum(dyldChainedStartsInSegmentSize, b: target.product(pageStarts.count(), b: dyldChainedPageStartBytes))
-	let importsOffset = target.alignUp(target.sum(dyldChainedFixupsHeaderSize, b: target.sum(startsSize, b: segmentStartsSize)), alignment: dyldChainedAlignment)
+	let importsOffset = table.alignUp(target.sum(dyldChainedFixupsHeaderSize, b: target.sum(startsSize, b: segmentStartsSize)), alignment: dyldChainedAlignment)
 	let symbolsOffset = target.sum(importsOffset, b: target.product(imports.count(), b: dyldChainedImportBytes))
 	var cf = ByteArray.create(0)
 	target.pushU32(cf, v: dyldChainedFixupsVersion)
@@ -610,7 +610,7 @@ function buildChainedFixups(segments MachOSegments, pageStarts project.CountList
 		cf.appendString(imports.get(i))
 		cf.push(0)
 	end 'names'
-	target.pushZeros(cf, n: try target.alignUp(cf.count(), alignment: machoLinkeditAlignment) - cf.count() otherwise panic("macho: an alignment below the size"))
+	target.pushZeros(cf, n: try table.alignUp(cf.count(), alignment: machoLinkeditAlignment) - cf.count() otherwise panic("macho: an alignment below the size"))
 	return cf
 end 'buildChainedFixups'
 

@@ -6837,12 +6837,15 @@ A value that would lay out more than 16777216 bytes (2^24) is refused with `E322
 case's raw value and a field's default. The walk that gives a value its form (below) sizes it too (`ast.DataSize`): every
 box with its header and buffer, each text, a constant named inside at its full size and a `create`'s value once for each
 element, checked, a sum past a `Count` being past the limit. The limit and its message are the walk's, so no other code
-decides what is too big. The constants stage refuses a constant whose size it knows, which then has no value, so no
-constant that names it is refused too. The verify refuses the others, which a literal factory's body or a field's default
-takes part in, with the raw values and the defaults (`check.refuseOversized`); in the walk a box past the limit is no part
-of a datum, so what holds one is built and only the declaration that passes the limit is reported. A literal factory's
-arguments are all counted, one that its literal leaves out too, since the layout lays each out before it drops what no word
-reaches. `ir.datumOf` stops the compile on a datum larger than the walk counted.
+decides what is too big. The constants stage refuses a constant whose size it knows, and the verify the others, which a
+literal factory's body or a field's default takes part in, with the raw values and the defaults
+(`check.refuseOversized`). A value past the limit keeps the form that it would have below it, a box of the data, so that
+its size decides nothing of what owns a read of it. The walk marks what takes it from the constant or the field's default
+that declares it (`ast.Walked.asPart`), so that only that declaration is reported, and a lint that lowers past the failure
+builds a read of it where it is (`ir.constantDatum`). A literal factory's argument is counted where it is laid out, at the
+call: one that its literal leaves out too, since the layout lays each out before it drops what no word reaches, but not
+the box of one that the literal only copies into a box that holds it in place (`ast.Arguments`).
+`ir.datumOf` stops the compile on a datum larger than the walk counted.
 
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.

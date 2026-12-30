@@ -1457,14 +1457,16 @@ function storeConstData(mutates w table.CacheWriter, v ConstData)
 	storeDataSize(w, v: v.size)
 	w.word64(v.width as Word64)
 	w.word64(v.boxWords as Word64)
+	w.flag(v.reported)
 end 'storeConstData'
 
 extension ConstData
 	static function cacheLoad(mutates r table.CacheReader) returns ConstData
-		let theSize = DataSize.cacheLoad(r)
+		let theSize = loadDataSize(r)
 		let theWidth = r.word64() as Count
 		let theBoxWords = r.word64() as Count
-		return ConstData{size: theSize, width: theWidth, boxWords: theBoxWords}
+		let theReported = r.flag()
+		return ConstData{size: theSize, width: theWidth, boxWords: theBoxWords, reported: theReported}
 	end 'cacheLoad'
 end 'ConstData'
 
@@ -1593,17 +1595,26 @@ function loadCountSource(mutates r table.CacheReader) returns CountSource
 end 'loadCountSource'
 
 function storeDataSize(mutates w table.CacheWriter, v DataSize)
-	w.word64(v.bytes as Word64)
-	w.flag(v.uncounted)
+	match v 'v'
+		counted(p0) then storeDataSizeCounted(w, p0: p0)
+		uncounted then w.word8(1 as Word64)
+	end 'v'
 end 'storeDataSize'
 
-extension DataSize
-	static function cacheLoad(mutates r table.CacheReader) returns DataSize
+function storeDataSizeCounted(mutates w table.CacheWriter, p0 Count)
+	w.word8(0 as Word64)
+	w.word64(p0 as Word64)
+end 'storeDataSizeCounted'
+
+function loadDataSize(mutates r table.CacheReader) returns DataSize
+	let tag = r.word8()
+	if tag == 0 'counted'
 		let theBytes = r.word64() as Count
-		let theUncounted = r.flag()
-		return DataSize{bytes: theBytes, uncounted: theUncounted}
-	end 'cacheLoad'
-end 'DataSize'
+		return DataSize.counted(theBytes)
+	end 'counted'
+	if tag == 1 then return DataSize.uncounted
+	panic("cache: a stored DataSize has no case {tag}")
+end 'loadDataSize'
 
 function storeDeclRef(mutates w table.CacheWriter, v DeclRef)
 	w.word64(v.module as Word64)

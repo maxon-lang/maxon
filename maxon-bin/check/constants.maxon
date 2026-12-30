@@ -664,8 +664,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let bound = functionOfValue(c, p: p, ms: ms, e: cd.value)
 		if bound != ast.noFunc then value.bindFunction(p, ms: ms, f: bound)
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
-		// A constant past the limit has no value, so that no constant that names it is refused for its bytes too.
-		if refusesPastLimit(c, p: p, ms: ms, form: value.form, size: value.data.size, subject: "constant '{cd.name}'", node: cd.id, errs: errs) then return
+		refusePastLimit(c, p: p, ms: ms, form: value.form, data: value.data, subject: "constant '{cd.name}'", node: cd.id, errs: errs)
 		let integer = ast.isIntType(ms.types, reads: p.types, t: t)
 		let number = integer or ast.isFloatType(ms.types, reads: p.types, t: t)
 		var asked = ast.ConstantRuns.new()
@@ -674,6 +673,9 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		if value.form == ast.ConstForm.built and not value.runsWhereRead and not value.known then value.inPlaceSize = asked.inPlaceSize()
 		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
 		if value.instanceOf == ast.noType then value.parts = constantParts(c, p: p, ms: ms, e: cd.value, errs: errs)
+		// One level is kept of a constant past the limit, so that a chain of tuples that each read the one before twice does
+		// not copy its parts without end.
+		if value.data.size.pastLimit() then value.parts = topParts(value.parts)
 		ast.setDeclConst(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), value: value)
 	end 'typed'
 end 'checkConst'
@@ -825,7 +827,7 @@ function refuseOversizedConstant(mutates c Checker, p ast.Project, ms ast.Module
 	// The constants stage sizes every other form.
 	if (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return).heldForm() != ast.ConstForm.assumed then return
 	let walked = ast.walkedConstant(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), ref: ref)
-	_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: "constant '{cd.name}'", node: cd.id, errs: errs)
+	refusePastLimit(c, p: p, ms: ms, form: walked.form, data: walked.data, subject: "constant '{cd.name}'", node: cd.id, errs: errs)
 end 'refuseOversizedConstant'
 
 function refuseOversizedDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
@@ -836,7 +838,7 @@ function refuseOversizedDefaults(mutates c Checker, p ast.Project, ms ast.Module
 		if value == 0 then continue 'fields'
 		let walked = ast.walkedExpr(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), module: c.modID, e: value)
 		let subject = "the default of field '{nameOfType(p, ms: ms, t: t)}.{ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).name}'"
-		_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: subject, node: value, errs: errs)
+		refusePastLimit(c, p: p, ms: ms, form: walked.form, data: walked.data, subject: subject, node: value, errs: errs)
 	end 'fields'
 end 'refuseOversizedDefaults'
 
@@ -855,16 +857,16 @@ function refuseOversizedRaws(mutates c Checker, p ast.Project, ms ast.ModuleStat
 		let case = ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).clone()
 		let subject = "the raw value of '{nameOfType(p, ms: ms, t: t)}.{case.name}'"
 		let walked = values.get(i)
-		_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: subject, node: case.rawExpr, errs: errs)
+		refusePastLimit(c, p: p, ms: ms, form: walked.form, data: walked.data, subject: subject, node: case.rawExpr, errs: errs)
 	end 'values'
 end 'refuseOversizedRaws'
 
-// refusesPastLimit refuses subject, at node, where its value is a box of the data past the limit, and tells whether it did.
-function refusesPastLimit(mutates c Checker, p ast.Project, ms ast.ModuleState, form ast.ConstForm, size ast.DataSize, subject String, node ast.NodeID, mutates errs diag.ErrorList) returns bool
-	if form != ast.ConstForm.box or not size.pastLimit() then return false
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errConstantTooLarge, msg: ast.pastLimitMessage(subject, size: size), errs: errs)
-	return true
-end 'refusesPastLimit'
+// refusePastLimit refuses subject, at node, where its value is a box of the data past the limit for bytes that no other
+// declaration is refused for. The value stays a box, so that its size decides nothing of what owns a read of it.
+function refusePastLimit(mutates c Checker, p ast.Project, ms ast.ModuleState, form ast.ConstForm, data ast.ConstData, subject String, node ast.NodeID, mutates errs diag.ErrorList)
+	if form != ast.ConstForm.box or not data.size.pastLimit() or data.reported then return
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errConstantTooLarge, msg: ast.pastLimitMessage(subject, size: data.size), errs: errs)
+end 'refusePastLimit'
 
 // isLiteralFactoryCall is whether the callee of a call in the value of a constant is a literal factory of a record
 // (`Meta.create(4, isMemory: true)`): the call is known before the program runs, as the literal it returns is, so a constant

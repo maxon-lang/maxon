@@ -54,6 +54,34 @@ let switchLeadPercent = 30 as Count
 
 let switchEqualAfterLeapPercent = 70 as Count
 
+// A progression that runs from anywhere starts at less than switchStartBound, and one of a signed type at most
+// switchBelowBound below that.
+let switchStartBound = 10 as Count
+
+let switchBelowBound = 100 as Count
+
+// A leap is from switchTopLeapPercent of the top of the word and else from its bottom, at a distance below
+// switchShortBound of it, to a small constant of the other sign or of none, and either of the two comes first.
+let switchTopLeapPercent = 50 as Count
+
+let switchShortBound = 2 as Count
+
+let switchSmallLeast = 3 as Count
+
+let switchSmallExtra = 40 as Count
+
+let switchFarFirstPercent = 50 as Count
+
+let switchLeadLeast = 1 as Count
+
+let switchLeadExtra = 3 as Count
+
+let switchTailBound = 100 as Count
+
+let switchMovedLeast = 1 as Count
+
+let switchMovedExtra = 3 as Count
+
 // switchOutside is how far a walk goes past the first and the last case.
 let switchOutside = 3 as SwitchWord
 
@@ -147,6 +175,15 @@ typealias SwitchForms = Array with SwitchForm
 
 typealias SwitchTypes = Array with SwitchType
 
+// SwitchShape is where the progression of an odd switch lies.
+enum SwitchShape
+	anywhere
+	toHighest
+	fromLowest
+end 'SwitchShape'
+
+typealias SwitchShapes = Array with SwitchShape
+
 // SwitchPlan is one switch: its cases in ascending order, which are ordinals where the subject is an enum, the constant of
 // each, and whether the arm of the case before takes each too. An enum has no default.
 type SwitchPlan
@@ -235,8 +272,8 @@ end 'switchFromLowest'
 
 function switchAnywhere(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
 	let step = switchStep(rng, kind: kind, count: count)
-	var first = switchWordOf(rng.pick(10))
-	if kind.limits().lowest < 0 then first = switchMinus(first, b: switchWordOf(rng.pick(100)))
+	var first = switchWordOf(rng.pick(switchStartBound))
+	if kind.limits().lowest < 0 then first = switchMinus(first, b: switchWordOf(rng.pick(switchBelowBound)))
 	return switchTurned(rng, words: switchClimb(first, step: step, count: count))
 end 'switchAnywhere'
 
@@ -252,33 +289,33 @@ end 'switchRepeating'
 // switchLeaping is two constants whose difference leaves the word, at times after a progression, and then either the second
 // of them again or small ones.
 function switchLeaping(mutates rng Rand, count Count) returns SwitchWords
-	let top = rng.chance(50)
-	let short = switchWordOf(rng.pick(2))
+	let top = rng.chance(switchTopLeapPercent)
+	let short = switchWordOf(rng.pick(switchShortBound))
 	let far = switchMinus(switchWordHighest, b: short) if top else switchPlus(switchWordLowest, b: short)
-	var small = switchWordOf(rng.atLeast(3, extra: 40))
+	var small = switchWordOf(rng.atLeast(switchSmallLeast, extra: switchSmallExtra))
 	if top then small = switchMinus(0, b: small)
-	let farFirst = rng.chance(50)
-	let lead = rng.atLeast(1, extra: 3) if rng.chance(switchLeadPercent) else 0 as Count
-	var out = switchClimb(switchWordOf(rng.pick(10)), step: 1, count: lead)
+	let farFirst = rng.chance(switchFarFirstPercent)
+	let lead = rng.atLeast(switchLeadLeast, extra: switchLeadExtra) if rng.chance(switchLeadPercent) else 0 as Count
+	var out = switchClimb(switchWordOf(rng.pick(switchStartBound)), step: 1, count: lead)
 	out.push(far if farFirst else small)
 	let second = small if farFirst else far
 	out.push(second)
 	let equal = rng.chance(switchEqualAfterLeapPercent)
 	while out.count() < count 'tail'
-		out.push(second if equal else switchWordOf(rng.pick(100)))
+		out.push(second if equal else switchWordOf(rng.pick(switchTailBound)))
 	end 'tail'
 	return out
 end 'switchLeaping'
 
 // switchOdd is a progression with one constant moved by less than four, toward zero where there is room.
 function switchOdd(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
-	let shape = rng.pick(3)
+	let shape = chosen(rng, from: [SwitchShape.anywhere, SwitchShape.toHighest, SwitchShape.fromLowest] as SwitchShapes)
 	var words = switchAnywhere(rng, kind: kind, count: count)
-	if shape == 1 then words = switchToHighest(rng, kind: kind, count: count)
-	if shape == 2 then words = switchFromLowest(rng, kind: kind, count: count)
+	if shape == SwitchShape.toHighest then words = switchToHighest(rng, kind: kind, count: count)
+	if shape == SwitchShape.fromLowest then words = switchFromLowest(rng, kind: kind, count: count)
 	let at = rng.pick(words.count())
 	let old = table.itemAt(words, at: at)
-	let by = switchWordOf(rng.atLeast(1, extra: 3))
+	let by = switchWordOf(rng.atLeast(switchMovedLeast, extra: switchMovedExtra))
 	var moved = old
 	if old >= 0 'positive'
 		moved = switchMinus(old, b: by) if old >= by else switchPlus(old, b: by)

@@ -724,24 +724,24 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let sizes = layOut(links, arch: platform.arch)
 	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
 	var waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
-	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
+	let tableAt = table.alignUp(sizes.data, alignment: linkDataAlignment)
 	let imports = LinkImports.of(platform.system, called: calledNames(links, units: units), unprofiled: unprofiled, namesImportWords: namedByLiveCode(links, id: importWords), callsBack: hasCallbackSlots(links, symbols: symbols, defined: defined))
 	let late = LateFunctionTable.of(imports.late, wanted: lateWanted)
 	let mapEnd = try tableAt + map.bytes() otherwise panic("link: data past memory")
-	let lateAt = target.alignUp(mapEnd, alignment: linkDataAlignment) if lateWanted else mapEnd
+	let lateAt = table.alignUp(mapEnd, alignment: linkDataAlignment) if lateWanted else mapEnd
 	let dataSize = try lateAt + late.bytes.count() otherwise panic("link: data past memory")
-	let waitsAt = target.alignUp(sizes.constant, alignment: linkDataAlignment)
+	let waitsAt = table.alignUp(sizes.constant, alignment: linkDataAlignment)
 	let factsWanted = namedByLiveCode(links, id: traceFacts)
-	let factsAt = target.alignUp(try waitsAt + waits.bytes() otherwise panic("link: data past memory"), alignment: linkDataAlignment)
+	let factsAt = table.alignUp(try waitsAt + waits.bytes() otherwise panic("link: data past memory"), alignment: linkDataAlignment)
 	var constSize = factsAt
 	if factsWanted then constSize = try factsAt + traceFactsBytes otherwise panic("link: data past memory")
 	var foreigners = ForeignFunctionTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: foreignFunctions))
-	let foreignAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	let foreignAt = table.alignUp(constSize, alignment: linkDataAlignment)
 	if foreigners.wanted then constSize = try foreignAt + foreigners.bytes() otherwise panic("link: data past memory")
 	let roleWanted = namedByLiveCode(links, id: foreignRoleStubs)
-	let roleAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	let roleAt = table.alignUp(constSize, alignment: linkDataAlignment)
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
-	let partsAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	let partsAt = table.alignUp(constSize, alignment: linkDataAlignment)
 	let frames = imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts)
 	var partRooms = SectionRooms.create(0)
 	var partUnwinds = Option.none as Option with PartUnwinds
@@ -1354,13 +1354,13 @@ function layOut(mutates links LinkUnitList, arch ast.TargetArch) returns LinkSiz
 	var dataSize = 0 as Count
 	for i in 0 upto links.count() 'units'
 		place(links.get(i), boundary: boundary)
-		if links.get(i).hasCode then codeSize = target.alignUp(codeSize, alignment: boundary)
+		if links.get(i).hasCode then codeSize = table.alignUp(codeSize, alignment: boundary)
 		links.get(i).codeBase = codeSize
 		codeSize = try codeSize + links.get(i).codeSize otherwise panic("link: code past memory")
-		if links.get(i).hasData then dataSize = target.alignUp(dataSize, alignment: linkDataAlignment)
+		if links.get(i).hasData then dataSize = table.alignUp(dataSize, alignment: linkDataAlignment)
 		links.get(i).dataBase = dataSize
 		dataSize = try dataSize + links.get(i).dataSize otherwise panic("link: data past memory")
-		if links.get(i).hasConst then constSize = target.alignUp(constSize, alignment: vectorAlignment)
+		if links.get(i).hasConst then constSize = table.alignUp(constSize, alignment: vectorAlignment)
 		links.get(i).constBase = constSize
 		constSize = try constSize + links.get(i).constSize otherwise panic("link: data past memory")
 	end 'units'
@@ -1379,7 +1379,7 @@ function place(mutates l LinkUnit, boundary Count)
 			let head = after(l.keptStart(s), at: l.bodyStart(s))
 			let length = after(l.bodyStart(s), at: l.sectionAt(table.successor(s)).code)
 			l.hasCode = true
-			var body = target.alignUp(addCounts(l.codeSize, b: head), alignment: alignment)
+			var body = table.alignUp(addCounts(l.codeSize, b: head), alignment: alignment)
 			if l.sectionAt(s).byLines then body = addCounts(body, b: fitLine(body, bytes: length))
 			try l.codeAt.set(s, value: after(head, at: body)) otherwise panic("LinkUnit.codeAt: an index past the end")
 			l.codeSize = addCounts(body, b: length)
@@ -1400,7 +1400,7 @@ end 'place'
 
 // placePiece puts the piece p, of length bytes, on alignment past size bytes of its kind of data, and is their size after it.
 function placePiece(mutates dataAt project.CountList, p Count, size Count, alignment Count, length Count) returns Count
-	let at = target.alignUp(size, alignment: alignment)
+	let at = table.alignUp(size, alignment: alignment)
 	try dataAt.set(p, value: at) otherwise panic("LinkUnit.dataAt: an index past the end")
 	return try at + length otherwise panic("link: data past memory")
 end 'placePiece'
@@ -2121,7 +2121,7 @@ type TextPool
 		for text in texts 'texts'
 			total = try total + text.byteLength() otherwise panic("link: data past memory")
 		end 'texts'
-		return target.alignUp(total, alignment: wordBytes)
+		return table.alignUp(total, alignment: wordBytes)
 	end 'tableBytes'
 
 	// write puts the count of the rows of the table at an offset of data, and the bytes of the texts after its head bytes.

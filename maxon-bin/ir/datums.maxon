@@ -209,14 +209,15 @@ function rawSymbol(p ast.Project, ms ast.ModuleState, origin ast.TypeID, index C
 end 'rawSymbol'
 
 // constantDatum is the datum of the constant a name stands for, or none when its form (ast.constantForm) is no box: a word is
-// a constant of the code or a literal, which the executable holds already, and any other value is built where it is read.
-function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo, mutates targetReads ast.TargetReads) returns Option with Datum
+// a constant of the code or a literal, which the executable holds already, and any other value is built where it is read. So
+// is a box past the limit where the lowering is pastFailure, a lint's of bodies beside the error that refused it.
+function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo, pastFailure bool, mutates targetReads ast.TargetReads) returns Option with Datum
 	let walked = ast.constantForm(p, ms: ms, ref: name.decl)
-	if walked.form != ast.ConstForm.box then return Option.none
+	if walked.form != ast.ConstForm.box or (pastFailure and walked.data.size.pastLimit()) then return Option.none
 	return Option.some(datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name), counted: walked.data.size, targetReads: targetReads))
 end 'constantDatum'
 
-// rawDatums are the datums of the raw values of the cases of an enum or a union whose raw values are in the data (ast.rawInData),
+// rawDatums are the datums of the raw values of the cases of an enum or a union whose raw values are in the data (ast.rawPlace),
 // in the order of the cases.
 function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID, mutates targetReads ast.TargetReads) returns DatumList
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
@@ -237,12 +238,12 @@ export function datumBoxBytes(d Datum, box DatumBox) returns Count
 	return match box.shape 'shape'
 		words gives wordOffset(words)
 		array gives try arrayHeaderBytes + wordOffset(words) + box.roomBytes otherwise panic("ir: a constant past memory")
-		bytes gives try arrayHeaderBytes + ast.wholeWords(try box.count * byteBytes + box.roomBytes otherwise panic("ir: a constant past memory")) otherwise panic("ir: a constant past memory")
+		bytes gives try arrayHeaderBytes + table.alignUp(try box.count * byteBytes + box.roomBytes otherwise panic("ir: a constant past memory"), alignment: wordBytes) otherwise panic("ir: a constant past memory")
 	end 'shape'
 end 'datumBoxBytes'
 
 // datumBytes is how many bytes of the data the datum takes: its boxes, then its texts.
-function datumBytes(d Datum) returns Count
+export function datumBytes(d Datum) returns Count
 	var total = 0 as Count
 	for box in d.boxes 'boxes'
 		total = try total + datumBoxBytes(d, box: box) otherwise panic("ir: a constant past memory")

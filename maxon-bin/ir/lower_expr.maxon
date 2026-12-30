@@ -815,7 +815,7 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return entry(l, p: p, site: siteOf(l, p: p, node: e), symbol: Rt.rtAsyncHandle, kind: IrKind.kindScalar, args: argsOf1(promise))
 	end 'promiseHandle'
 	if name.kind == ast.NameKind.nameConst 'const'
-		match consumes constantDatum(p, ms: ms, name: name, targetReads: l.targetReads()) 'datum'
+		match consumes constantDatum(p, ms: ms, name: name, pastFailure: heldSet(l.instances).soundOnly, targetReads: l.targetReads()) 'datum'
 			some(d) then return datumReg(l, d: d)
 			none then break
 		end 'datum'
@@ -2194,7 +2194,7 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
 	let d = loadField(l, p: p, ms: ms, obj: record, owner: recordTy, index: field, t: ft, moves: false)
-	if not ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: origin) 'built'
+	if not readsRawDatums(l, p: p, ms: ms, origin: origin) 'built'
 		// A value held in place is the address of words the record holds, which leave with it.
 		let value = match fieldHeld(l, p: p, ms: ms, owner: recordTy, index: field, t: ft) 'copied'
 			heldInline(words) gives placedCopy(l, words: words, v: d)
@@ -2232,6 +2232,16 @@ function lowerCaseList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return list
 end 'lowerCaseList'
 
+// readsRawDatums is whether a read of a raw value of origin takes a datum (ast.rawPlace). Raw values past the limit are built
+// where a lint lowers past the error that refused them, and lay out, which stops the compile, anywhere else.
+function readsRawDatums(l Lowerer, p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
+	return match ast.rawPlace(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: origin) 'place'
+		inData gives true
+		builtWhereRead gives false
+		pastLimit gives not heldSet(l.instances).soundOnly
+	end 'place'
+end 'readsRawDatums'
+
 // rawValueOf is the raw value of the case of the enum or union type t that index says: the index itself for integers that the
 // cases did not write, and otherwise the raw value of each case, chosen by a switch. named is the case where the read names it
 // (ast.namedRawCase).
@@ -2239,7 +2249,7 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.value 'value'
-		if ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: origin) 'datums'
+		if readsRawDatums(l, p: p, ms: ms, origin: origin) 'datums'
 			let datums = rawDatums(p, ms: ms, origin: origin, targetReads: l.targetReads())
 			return datumSelect(l, index: index, ds: datums)
 		end 'datums'

@@ -25,73 +25,82 @@ end 'ConstForm'
 // laid out there whole and never changes, so a bigger one is a table that a function can build.
 let mostConstantBytes = 16777216 as Count
 
-// DataSize is a number of bytes of the executable's data, or more than a Count holds.
-export type DataSize
-	var bytes as Count
-	var uncounted as bool
-
-	export static function of(bytes Count) returns DataSize
-		return DataSize{bytes: bytes, uncounted: false}
-	end 'of'
-
-	export static function none() returns DataSize
-		return DataSize.of(0)
-	end 'none'
-
-	static function beyondCount() returns DataSize
-		return DataSize{bytes: 0, uncounted: true}
-	end 'beyondCount'
+// DataSize is a number of bytes of the executable's data, or one past what a Count holds.
+export union DataSize
+	counted(bytes Count)
+	uncounted
 
 	function plus(other DataSize) returns DataSize
-		if uncounted or other.uncounted then return DataSize.beyondCount()
-		return DataSize.of(try bytes + other.bytes otherwise return DataSize.beyondCount())
+		return match self 'size'
+			counted(bytes) gives other.and(bytes)
+			uncounted gives DataSize.uncounted
+		end 'size'
 	end 'plus'
+
+	// and is the size with bytes more.
+	function and(bytes Count) returns DataSize
+		return match self 'size'
+			counted(held) gives sizeOf(try held + bytes otherwise return DataSize.uncounted)
+			uncounted gives DataSize.uncounted
+		end 'size'
+	end 'and'
 
 	// times is the size of count copies, which of no copy is none however large one is.
 	function times(count Count) returns DataSize
-		if count == 0 then return DataSize.none()
-		if uncounted then return DataSize.beyondCount()
-		return DataSize.of(try bytes * count otherwise return DataSize.beyondCount())
+		if count == 0 then return DataSize.counted(0)
+		return match self 'size'
+			counted(bytes) gives sizeOf(try bytes * count otherwise return DataSize.uncounted)
+			uncounted gives DataSize.uncounted
+		end 'size'
 	end 'times'
 
 	// less is the size with up to taken bytes of it left out.
 	function less(taken Count) returns DataSize
-		if uncounted then return DataSize.beyondCount()
-		return DataSize.of(try bytes - taken otherwise 0)
+		return match self 'size'
+			counted(bytes) gives DataSize.counted(try bytes - taken otherwise 0)
+			uncounted gives DataSize.uncounted
+		end 'size'
 	end 'less'
 
-	// paddedToWords is the size rounded up to whole words, as the data pads a buffer of bytes and a text.
+	// paddedToWords is the size rounded up to whole words, as the data pads a buffer of bytes.
 	function paddedToWords() returns DataSize
-		if uncounted then return DataSize.beyondCount()
-		return self.plus(DataSize.of(try wholeWords(bytes) - bytes otherwise panic("ast: a size rounded down")))
+		return match self 'size'
+			counted(bytes) gives sizeOf(table.alignUp(bytes, alignment: wordBytes)) if bytes <= u64MaxCount - wordBytes else DataSize.uncounted
+			uncounted gives DataSize.uncounted
+		end 'size'
 	end 'paddedToWords'
 
 	export function pastLimit() returns bool
-		return uncounted or bytes > mostConstantBytes
+		return match self 'size'
+			counted(bytes) gives bytes > mostConstantBytes
+			uncounted gives true
+		end 'size'
 	end 'pastLimit'
 
 	// covers is whether bytes of data are no more than the size.
 	export function covers(laid Count) returns bool
-		return uncounted or laid <= bytes
+		return match self 'size'
+			counted(bytes) gives laid <= bytes
+			uncounted gives true
+		end 'size'
 	end 'covers'
 
 	export function toString() returns String
-		if uncounted then return "more than {u64MaxCount}"
-		return "{bytes}"
+		return match self 'size'
+			counted(bytes) gives "{bytes}"
+			uncounted gives "more than {u64MaxCount}"
+		end 'size'
 	end 'toString'
 end 'DataSize'
+
+function sizeOf(bytes Count) returns DataSize
+	return DataSize.counted(bytes)
+end 'sizeOf'
 
 // pastLimitMessage is what refuses subject, whose value would lay out size.
 export function pastLimitMessage(subject String, size DataSize) returns String
 	return "{subject} would lay out {size.toString()} bytes in the executable's data, past the limit of {mostConstantBytes}: build it in a function that returns it"
 end 'pastLimitMessage'
-
-// wholeWords is bytes rounded up to whole words, as the data pads a buffer of bytes and a text.
-export function wholeWords(bytes Count) returns Count
-	let over = bytes mod wordBytes
-	if over == 0 then return bytes
-	return try bytes + (wordBytes - over) otherwise bytes
-end 'wholeWords'
 
 // textRoom is how many bytes the bytes of a text take in the data: whole words, so a word-at-a-time read of them stays in
 // their piece, and at least one byte for the empty text, whose address, never 0, is what tells it from an empty place and
@@ -99,59 +108,64 @@ end 'wholeWords'
 export function textRoom(text String) returns Count
 	var bytes = text.byteLength() as Count
 	if bytes == 0 then bytes = 1
-	return wholeWords(bytes)
+	return table.alignUp(bytes, alignment: wordBytes)
 end 'textRoom'
 
 // ConstData is what a value that is not built adds to the executable's data: size is the bytes of the boxes and the texts it
 // lays out, width the words that its holder keeps it in, and boxWords, of a record's box, the words of the box, which a field
-// held in place takes among its owner's instead.
+// held in place takes among its owner's instead. reported says that it takes into its data a constant or a field's default
+// past the limit, which is refused where it is declared, so that what takes it is not refused for the same bytes.
 export type ConstData
 	export var size as DataSize
 	export var width as Count
 	export var boxWords as Count
+	export var reported as bool
 
-	export static function make(consumes size DataSize, width Count, boxWords Count) returns ConstData
-		return ConstData{size: size, width: width, boxWords: boxWords}
+	export static function make(consumes size DataSize, width Count, boxWords Count, reported bool) returns ConstData
+		return ConstData{size: size, width: width, boxWords: boxWords, reported: reported}
 	end 'make'
 end 'ConstData'
 
-// Walked is what the walk of a value finds: its form, and its data where it is not built.
+// Walked is what the walk of a value finds: its form, and its data where it is not built. argument is, of a parameter of the
+// literal factory being read, its place among the parameters.
 export type Walked
 	export var form as ConstForm
 	export var data as ConstData
+	var argument as Option with Count
 
-	static function make(form ConstForm, consumes size DataSize, width Count, boxWords Count) returns Walked
-		return Walked{form: form, data: ConstData.make(size, width: width, boxWords: boxWords)}
+	static function make(form ConstForm, consumes size DataSize, width Count, boxWords Count, reported bool) returns Walked
+		return Walked{form: form, data: ConstData.make(size, width: width, boxWords: boxWords, reported: reported), argument: Option.none}
 	end 'make'
 
 	static function built() returns Walked
-		return Walked.make(ConstForm.built, size: DataSize.none(), width: 1, boxWords: 0)
+		return Walked.make(ConstForm.built, size: DataSize.counted(0), width: 1, boxWords: 0, reported: false)
 	end 'built'
 
 	// word is a value of width words that lays nothing out beside them.
 	static function word(width Count) returns Walked
-		return Walked.make(ConstForm.word, size: DataSize.none(), width: width, boxWords: 0)
+		return Walked.make(ConstForm.word, size: DataSize.counted(0), width: width, boxWords: 0, reported: false)
 	end 'word'
 
 	// assumed is a part that the check cannot see yet.
 	static function assumed() returns Walked
-		return Walked.make(ConstForm.assumed, size: DataSize.none(), width: 1, boxWords: 0)
+		return Walked.make(ConstForm.assumed, size: DataSize.counted(0), width: 1, boxWords: 0, reported: false)
 	end 'assumed'
 
 	// box is a value held in one word, the address of a box of the data.
-	static function box(form ConstForm, consumes size DataSize) returns Walked
-		return Walked.make(form, size: size, width: 1, boxWords: 0)
+	static function box(form ConstForm, consumes size DataSize, reported bool) returns Walked
+		return Walked.make(form, size: size, width: 1, boxWords: 0, reported: reported)
 	end 'box'
 
-	// asPart is the value as another takes it into its own data: built where it is a box past the limit, which is refused
-	// where it is declared and so is in no datum.
+	// asPart is the value as another takes it from the constant or the field's default that declares it, which is refused
+	// there where it is a box past the limit.
 	function asPart() returns Walked
-		if form == ConstForm.box and data.size.pastLimit() then return Walked.built()
-		return self.copy()
+		var part = self.copy()
+		if form == ConstForm.box and data.size.pastLimit() then part.data.reported = true
+		return part
 	end 'asPart'
 
 	function copy() returns Walked
-		return Walked.make(form, size: data.size.clone(), width: data.width, boxWords: data.boxWords)
+		return Walked{form: form, data: ConstData.make(data.size.clone(), width: data.width, boxWords: data.boxWords, reported: data.reported), argument: argument.clone()}
 	end 'copy'
 end 'Walked'
 
@@ -161,23 +175,59 @@ typealias WalkedKeys = Array with Count
 
 typealias WalkedByKey = table.IntMap with Walked
 
+typealias UseCounts = Array with Count
+
+function countUse(mutates counts UseCounts, at Count)
+	let before = try counts.get(at) otherwise panic("ast: a parameter with no count of uses")
+	try counts.set(at, value: try before + 1 otherwise panic("ast: a factory past memory")) otherwise panic("ast: a parameter with no count of uses")
+end 'countUse'
+
+// Arguments are the parameters of the literal factory being read, what each argument is, how often the walk has met each
+// parameter, and how often of those as a field held in place, which takes the words of the argument's box and not the box.
+type Arguments
+	var params as LocalIDList
+	var values as WalkedList
+	var met as UseCounts
+	var inlined as UseCounts
+
+	static function make(consumes params LocalIDList, consumes values WalkedList) returns Arguments
+		let count = values.count()
+		return Arguments{params: params, values: values, met: UseCounts.create(count, zeroed: true), inlined: UseCounts.create(count, zeroed: true)}
+	end 'make'
+
+	static function none() returns Arguments
+		return Arguments.make(LocalIDList.create(0), values: WalkedList.create(0))
+	end 'none'
+
+	// copiedIn is the bytes of the boxes of the arguments that every use copies into a box that holds them in place, so
+	// that no word reaches them and the data drops them.
+	function copiedIn() returns Count
+		var bytes = 0 as Count
+		for (i, copies) in inlined.enumerated() 'arguments'
+			if copies == 0 or copies != (try met.get(i) otherwise panic("ast: an argument met no count of times")) then continue 'arguments'
+			let words = (try values.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")).data.boxWords
+			bytes = try bytes + words * wordBytes otherwise panic("ast: a record past memory")
+		end 'arguments'
+		return bytes
+	end 'copiedIn'
+end 'Arguments'
+
 // FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and what other
 // constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
-// typing and body, with the parameters of the literal factory being read bound to what its arguments are; endless is
+// typing and body, with bound the parameters of the literal factory being read; endless is
 // whether it met an assumed constant again. open and walked are the values it is inside and what it found of each, a constant's
 // or a field's default's by its module and node, so that a chain that reads the one before twice is walked once a link; and
 // reads are those of its answers that a target decides.
 export type FormWalk
 	var whole as bool
-	var params as LocalIDList
-	var args as WalkedList
+	var bound as Arguments
 	var open as WalkedKeys
 	var endless as bool
 	var walked as WalkedByKey
 	export var reads as TargetReads
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, params: LocalIDList.create(0), args: WalkedList.create(0), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none()}
+		return FormWalk{whole: whole, bound: Arguments.none(), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none()}
 	end 'make'
 
 	// afterCheck is a walk for once the modules it reaches are checked, which reads them whole.
@@ -199,7 +249,7 @@ end 'checkedForm'
 // walked again whole. Since the walk is the same, a form the checker did not assume is the one lowering finds.
 export function constantForm(p Project, ms ModuleState, ref DeclRef) returns Walked
 	var w = FormWalk.make(true)
-	return walkedConstant(w, p: p, ms: ms, typing: p.typingAt(modIndex(ref.module)), tree: p.moduleAt(modIndex(ref.module)).tree, ref: ref).asPart()
+	return walkedConstant(w, p: p, ms: ms, typing: p.typingAt(modIndex(ref.module)), tree: p.moduleAt(modIndex(ref.module)).tree, ref: ref)
 end 'constantForm'
 
 // isMadeWhereRead is whether the constant ref is built by each read of it, so that no read lends a place that lasts. It is
@@ -210,7 +260,7 @@ end 'constantForm'
 // refused.
 export function isMadeWhereRead(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns bool
 	var w = FormWalk.make(true)
-	return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref).asPart().form == ConstForm.built and not w.endless
+	return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref).form == ConstForm.built and not w.endless
 end 'isMadeWhereRead'
 
 // walkedConstant is what the walk w finds where it meets the constant ref, of the module of typing and tree, the size of
@@ -243,18 +293,29 @@ export function walkedExpr(mutates w FormWalk, p Project, ms ModuleState, typing
 	return found
 end 'walkedExpr'
 
-// rawInData is whether the raw values of the cases of an enum or a union are datums of the executable, each a box: else
-// every case's is built where it is read, so a read has one owner whichever case it is. It is asked from the module of typing
-// and tree, as isMadeWhereRead is.
-export function rawInData(p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID) returns bool
-	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return false
+// RawPlace is where the raw values of the cases of an enum or a union are: each a box of the executable's data, every
+// case's built where it is read, so that a read has one owner whichever case it is, or each a box, of which one is past the
+// limit, which the check refuses.
+export enum RawPlace
+	inData
+	builtWhereRead
+	pastLimit
+end 'RawPlace'
+
+// rawPlace is where the raw values of the cases of the enum or union origin are, asked from the module of typing and tree,
+// as isMadeWhereRead is. What owns a read of one turns on whether they are boxes, past the limit or not.
+export function rawPlace(p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID) returns RawPlace
+	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return RawPlace.builtWhereRead
 	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	var w = FormWalk.make(true)
+	var place = RawPlace.inData
 	for case in typeEntry(ms.types, reads: p.types, t: origin).cases 'each'
-		if formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr).asPart().form != ConstForm.box then return false
+		let walked = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr)
+		if walked.form != ConstForm.box then return RawPlace.builtWhereRead
+		if walked.data.size.pastLimit() then place = RawPlace.pastLimit
 	end 'each'
-	return true
-end 'rawInData'
+	return place
+end 'rawPlace'
 
 // StoredRead is how code takes the value that it reads of a constant or a case, or a default that it leaves out.
 export union StoredRead
@@ -293,7 +354,7 @@ end 'storedRead'
 function isBuilt(p Project, ms ModuleState, typing Typing, code StoredCode) returns bool
 	enterExpr(p, module: code.module, node: code.node)
 	var w = FormWalk.make(true)
-	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node).asPart().form 'form'
+	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node).form 'form'
 		built gives true
 		word or
 		box gives false
@@ -301,13 +362,13 @@ function isBuilt(p Project, ms ModuleState, typing Typing, code StoredCode) retu
 	end 'form'
 end 'isBuilt'
 
-// readsBuiltRaw is whether site reads the raw value of a case of a type whose raw values are not in the data (rawInData), so
+// readsBuiltRaw is whether site reads the raw value of a case of a type whose raw values are not in the data (rawPlace), so
 // that the value, whatever its form, is lowered where it is read.
 export function readsBuiltRaw(p Project, ms ModuleState, typing Typing, tree Tree, site NodeID) returns bool
 	var slot as Count
 	if not typing.members.find(site as Count, slot: slot) or not readsRawValues(typing.members.valueAt(slot).kind) then return false
 	let origin = typeEntry(ms.types, reads: p.types, t: typing.members.valueAt(slot).ownerTy).effectiveOrigin()
-	return not rawInData(p, ms: ms, typing: typing, tree: tree, origin: origin)
+	return rawPlace(p, ms: ms, typing: typing, tree: tree, origin: origin) != RawPlace.inData
 end 'readsBuiltRaw'
 
 // readsDatum is whether e, of the module of typing and tree, reads a constant that is a datum of the executable: a constant
@@ -316,7 +377,9 @@ export function readsDatum(p Project, ms ModuleState, typing Typing, tree Tree, 
 	let read = through(tree, e: e)
 	if isNameRead(tree, typing: typing, e: read) 'name'
 		let name = typing.names.expect(read as Count, what: "name")
-		return name.kind == NameKind.nameConst and name.refit == 0 and constantForm(p, ms: ms, ref: name.decl).form == ConstForm.box
+		if name.kind != NameKind.nameConst or name.refit != 0 then return false
+		let walked = constantForm(p, ms: ms, ref: name.decl)
+		return walked.form == ConstForm.box and not walked.data.size.pastLimit()
 	end 'name'
 	if tree.kindOf(read) != NodeKind.memberExpr then return false
 	let member = typing.members.expect(read as Count, what: "member")
@@ -326,7 +389,7 @@ export function readsDatum(p Project, ms ModuleState, typing Typing, tree Tree, 
 	end 'raw' else if member.kind != MemberKind.memberCaseRaw 'other'
 		return false
 	end 'other'
-	return rawInData(p, ms: ms, typing: typing, tree: tree, origin: typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
+	return rawPlace(p, ms: ms, typing: typing, tree: tree, origin: typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin()) == RawPlace.inData
 end 'readsDatum'
 
 // isImmortal is whether the value of e, of the module of typing and tree, lives in the executable, which is never dropped: a
@@ -435,7 +498,7 @@ end 'isArrayCreate'
 // is built.
 function storedForm(p Project, ms ModuleState, ref DeclRef) returns Walked
 	let value = try lentDeclConst(p, ms: ms, ref: ref) otherwise return Walked.built()
-	return Walked.make(value.heldForm(), size: value.data.size.clone(), width: value.data.width, boxWords: value.data.boxWords)
+	return Walked.make(value.heldForm(), size: value.data.size.clone(), width: value.data.width, boxWords: value.data.boxWords, reported: value.data.reported)
 end 'storedForm'
 
 // boxWith is the form of a box whose parts so far have the form, with one more of the form part: built where any part is,
@@ -477,7 +540,7 @@ function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tr
 	if k == NodeKind.byteStrLit 'bytes'
 		if not arrayInData(ms.types, reads: p.types, ty: ty) then return Walked.built()
 		let text = strPartsText(tree, partsRef: byteStrLitPartsRef(tree, id: e))
-		return Walked.box(ConstForm.box, size: arraySize(p, ms: ms, ty: ty, capacity: text.byteLength() as Count, targetReads: w.reads))
+		return Walked.box(ConstForm.box, size: arraySize(p, ms: ms, ty: ty, capacity: text.byteLength() as Count, targetReads: w.reads), reported: false)
 	end 'bytes'
 	if k == NodeKind.charLit or k == NodeKind.selfExpr or k == NodeKind.binaryExpr or k == NodeKind.unaryExpr or k == NodeKind.asyncExpr or k == NodeKind.awaitExpr or k == NodeKind.spawnExpr or k == NodeKind.condExpr or k == NodeKind.rangeExpr or k == NodeKind.tryExpr or k == NodeKind.panicExpr or k == NodeKind.matchExpr or k == NodeKind.closureExpr or k == NodeKind.typeQueryExpr 'perUse'
 		// Computed where it is read: these run code or compute a number that the type of the expression does not hold.
@@ -490,18 +553,18 @@ end 'formOf'
 function textForm(tree Tree, e NodeID) returns Walked
 	let parts = strLitPartsRef(tree, id: e)
 	if not tree.strIsPlain(parts) then return Walked.built()
-	return Walked.make(ConstForm.word, size: DataSize.of(textRoom(strPartsText(tree, partsRef: parts))), width: stringWords, boxWords: 0)
+	return Walked.make(ConstForm.word, size: DataSize.counted(textRoom(strPartsText(tree, partsRef: parts))), width: stringWords, boxWords: 0, reported: false)
 end 'textForm'
 
 // arraySize is the box of an array of the type ty, its header and a buffer of capacity elements.
 function arraySize(p Project, ms ModuleState, ty TypeID, capacity Count, mutates targetReads TargetReads) returns DataSize
 	let stride = arrayStride(ms.types, reads: p.types, b: p.builtins, ty: ty, targetReads: targetReads)
-	return DataSize.of(arrayHeaderBytes).plus(DataSize.of(stride).times(capacity).paddedToWords())
+	return DataSize.counted(stride).times(capacity).paddedToWords().and(arrayHeaderBytes)
 end 'arraySize'
 
 // recordSize is the box of a record, a tuple or a union of the words of values given.
 function recordSize(words Count, tagged bool) returns DataSize
-	return DataSize.of(wordBytes).times(boxWords(words, tagged: tagged))
+	return DataSize.counted(wordBytes).times(boxWords(words, tagged: tagged))
 end 'recordSize'
 
 // nameForm is what a name in a value is: another constant, or the argument a parameter of the literal factory being read is
@@ -510,12 +573,18 @@ end 'recordSize'
 function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
 	if not typing.names.has(e as Count) then return Walked.built()
 	let name = typing.names.expect(e as Count, what: "name")
-	if name.kind == NameKind.nameConst then return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: name.decl).asPart() if w.whole else storedForm(p, ms: ms, ref: name.decl)
+	if name.kind == NameKind.nameConst 'constant'
+		let named = walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: name.decl) if w.whole else storedForm(p, ms: ms, ref: name.decl)
+		return named.asPart()
+	end 'constant'
 	if name.kind == NameKind.nameLocal 'param'
-		for i in 0 upto w.params.count() 'each'
-			if w.params.get(i) != name.local then continue 'each'
-			let arg = try w.args.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
-			return Walked.make(arg.form, size: DataSize.none(), width: arg.data.width, boxWords: arg.data.boxWords)
+		for i in 0 upto w.bound.params.count() 'each'
+			if w.bound.params.get(i) != name.local then continue 'each'
+			let arg = try w.bound.values.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
+			var met = Walked.make(arg.form, size: DataSize.counted(0), width: arg.data.width, boxWords: arg.data.boxWords, reported: arg.data.reported)
+			met.argument = Option.some(i)
+			countUse(w.bound.met, at: i)
+			return met
 		end 'each'
 	end 'param'
 	return Walked.built()
@@ -529,7 +598,7 @@ function memberForm(p Project, ms ModuleState, typing Typing, e NodeID, ty TypeI
 	if kind == MemberKind.memberEnumCase then return Walked.word(1)
 	if kind != MemberKind.memberUnionCase then return Walked.built()
 	if inNoBox(p, ms: ms, t: ty) then return Walked.word(emptyCaseWidth(p, ms: ms, t: ty))
-	return Walked.box(ConstForm.box, size: recordSize(0, tagged: true))
+	return Walked.box(ConstForm.box, size: recordSize(0, tagged: true), reported: false)
 end 'memberForm'
 
 // emptyCaseWidth is how many words the case without a payload of the union t, held in no box, takes.
@@ -543,23 +612,34 @@ function inNoBox(p Project, ms ModuleState, t TypeID) returns bool
 	return typeKind(ms.types, reads: p.types, t: t) == TypeKind.unionTy and not heldAsBox(ms.types, reads: p.types, t: t)
 end 'inNoBox'
 
-// partsForm is what the values that one box holds are together: its form a box's with each of them, their data summed, and
-// for its width the words that all of them take; built where one is, with parts holding each.
-function partsForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, values NodeIDList, sets parts WalkedList) returns Walked
-	parts = WalkedList.create(0)
-	var form = ConstForm.box
-	var size = DataSize.none()
-	var words = 0 as Count
+// walkedEach is what the walk finds of each of values, up to the first that is built.
+function walkedEach(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, values NodeIDList) returns WalkedList
+	var parts = WalkedList.create(0)
 	for value in values 'each'
 		let part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+		let form = part.form
+		parts.push(part)
+		if form == ConstForm.built then break 'each'
+	end 'each'
+	return parts
+end 'walkedEach'
+
+// together is what parts, the values that one box holds, are together: its form a box's with each of them, their data summed,
+// and for its width the words that all of them take.
+function together(parts WalkedList) returns Walked
+	var form = ConstForm.box
+	var size = DataSize.counted(0)
+	var words = 0 as Count
+	var reported = false
+	for part in parts 'each'
 		form = boxWith(form, part: part.form)
 		if form == ConstForm.built then return Walked.built()
 		size = size.plus(part.data.size)
 		words = try words + part.data.width otherwise panic("ast: a box past memory")
-		parts.push(part)
+		reported = reported or part.data.reported
 	end 'each'
-	return Walked.make(form, size: size, width: words, boxWords: 0)
-end 'partsForm'
+	return Walked.make(form, size: size, width: words, boxWords: 0, reported: reported)
+end 'together'
 
 // callForm is what a call in a value is: a copy is its receiver, a case of a union with a payload a box of its values or, of
 // a union held in no box, its payload, `create` of an array a box where what it is given is known, and a literal factory the
@@ -574,10 +654,9 @@ function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 			if info.ordered.count() == 0 then return Walked.word(emptyCaseWidth(p, ms: ms, t: ty))
 			return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))
 		end 'payload'
-		var payloads as WalkedList
-		let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered, parts: payloads)
+		let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered))
 		if parts.form == ConstForm.built then return parts
-		return Walked.box(parts.form, size: parts.data.size.plus(recordSize(parts.data.width, tagged: true)))
+		return Walked.box(parts.form, size: parts.data.size.plus(recordSize(parts.data.width, tagged: true)), reported: parts.data.reported)
 	end 'ctor'
 	if info.kind != CallKind.callStatic or info.fn == noFunc then return Walked.built()
 	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
@@ -608,10 +687,9 @@ function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing
 	if op == Intrinsic.intrFixedArrayFilled then value = first
 	if op == Intrinsic.intrArrayFilled then value = try info.ordered.get(1) otherwise 0 as NodeID
 	if value != 0 then values.push(value)
-	var walked as WalkedList
-	let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: values, parts: walked)
+	let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: values))
 	if parts.form == ConstForm.built then return parts
-	return Walked.box(parts.form, size: arraySize(p, ms: ms, ty: ty, capacity: count, targetReads: w.reads).plus(parts.data.size.times(count)))
+	return Walked.box(parts.form, size: arraySize(p, ms: ms, ty: ty, capacity: count, targetReads: w.reads).plus(parts.data.size.times(count)), reported: parts.data.reported)
 end 'createForm'
 
 // knownCount is the number that e, a count whose form is a word, is, or none where the walk knows no number of it.
@@ -673,15 +751,16 @@ end 'countOf'
 
 // factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
 // an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body, which the
-// checker types after the constants, is assumed. Every argument is laid out at the call.
+// checker types after the constants, is assumed. Every argument is laid out at the call and counted there, one that the
+// literal leaves out too, but for the box that the literal copies into another and reaches no other way.
 function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns Walked
 	for i in 0 upto info.ordered.count() 'each'
 		let arg = info.ordered.get(i)
 		if arg == 0 then return Walked.built()
 		if i < info.paramSpecs.count() and isFloatType(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty) and isIntType(ms.types, reads: p.types, t: nodeType(typing, node: arg)) then return Walked.built()
 	end 'each'
-	var args as WalkedList
-	let given = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered, parts: args)
+	let args = walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered)
+	let given = together(args)
 	if given.form == ConstForm.built then return given
 	if not w.whole then return Walked.assumed()
 	let fn = info.fn
@@ -697,13 +776,11 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	for i in 0 upto args.count() 'bind'
 		params.push(paramLocal(p, ms: ms, f: fn, index: i))
 	end 'bind'
-	let savedParams = exchange(w.params, value: params)
-	let savedArgs = exchange(w.args, value: args)
+	let outer = exchange(w.bound, value: Arguments.make(params, values: args))
 	let made = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: value)
-	w.params = savedParams
-	w.args = savedArgs
+	let read = exchange(w.bound, value: outer)
 	if made.form == ConstForm.built then return made
-	return Walked.make(made.form, size: given.data.size.plus(made.data.size), width: made.data.width, boxWords: made.data.boxWords)
+	return Walked.make(made.form, size: given.data.size.plus(made.data.size).less(read.copiedIn()), width: made.data.width, boxWords: made.data.boxWords, reported: given.data.reported or made.data.reported)
 end 'factoryForm'
 
 // literalForm is what a record or tuple literal is: a box of its fields, of which one left to its default is read from the
@@ -714,11 +791,12 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	let lit = typing.structLits.expect(e as Count, what: "record literal")
 	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray 'array'
 		if not arrayInData(ms.types, reads: p.types, ty: lit.ty) then return Walked.built()
-		return Walked.box(ConstForm.box, size: DataSize.of(arrayHeaderBytes))
+		return Walked.box(ConstForm.box, size: DataSize.counted(arrayHeaderBytes), reported: false)
 	end 'array'
 	var form = ConstForm.box
-	var size = DataSize.none()
+	var size = DataSize.counted(0)
 	var words = 0 as Count
+	var reported = false
 	for i in 0 upto lit.ordered.count() 'each'
 		let value = lit.ordered.get(i)
 		var part = Walked.assumed()
@@ -734,12 +812,17 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		var added = part.data.size.clone()
 		if inlinedRecord(ms.types, reads: p.types, owner: lit.ty, index: i).isSome() 'inline'
 			taken = part.data.boxWords
-			added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
+			match part.argument 'held'
+				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copiedIn).
+				some(at) then countUse(w.bound.inlined, at: at)
+				none then added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
+			end 'held'
 		end 'inline'
 		size = size.plus(added)
 		words = try words + taken otherwise panic("ast: a record past memory")
+		reported = reported or part.data.reported
 	end 'each'
-	return Walked.make(form, size: size.plus(recordSize(words, tagged: false)), width: 1, boxWords: boxWords(words, tagged: false))
+	return Walked.make(form, size: size.plus(recordSize(words, tagged: false)), width: 1, boxWords: boxWords(words, tagged: false), reported: reported)
 end 'literalForm'
 
 // arrayForm is what an array literal e of the type ty is: a box where the data lays out the array and each element is known.
@@ -750,8 +833,7 @@ function arrayForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing,
 	for i in 0 upto tree.listLen(elemsRef) 'each'
 		elements.push(tree.listAt(elemsRef, index: i) as NodeID)
 	end 'each'
-	var walked as WalkedList
-	let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: elements, parts: walked)
+	let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: elements))
 	if parts.form == ConstForm.built then return parts
-	return Walked.box(parts.form, size: parts.data.size.plus(arraySize(p, ms: ms, ty: ty, capacity: elements.count(), targetReads: w.reads)))
+	return Walked.box(parts.form, size: parts.data.size.plus(arraySize(p, ms: ms, ty: ty, capacity: elements.count(), targetReads: w.reads)), reported: parts.data.reported)
 end 'arrayForm'

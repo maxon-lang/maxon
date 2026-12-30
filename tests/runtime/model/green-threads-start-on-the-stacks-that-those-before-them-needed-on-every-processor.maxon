@@ -40,10 +40,13 @@ function main() returns ExitCode
 	for _ in 0 upto 2 'rounds'
 		// The deep ones may all start before enough of them have grown, so there are more until one has started on a large stack. With
 		// MAXON_MOVE_STACKS each green thread starts on the first size.
-		while true 'deep'
+		var started = false
+		for _ in 0 upto testDeepRounds(made) 'deep'
 			let large = testRun(list, count: testShare(procs, each: testDeepOnes), plain: testShare(procs, each: testPlainOnes), code: __Raw.codeAddress("testDeep"), shared: shared)
-			if large != 0 or stackMoves(schedulerOfThread()) != 0 then break 'deep'
+			started = large != 0 or stackMoves(schedulerOfThread()) != 0
+			if started then break 'deep'
 		end 'deep'
+		if not started then panic("no deep green thread started on a large stack")
 		let shallow = testShare(procs, each: testShallowOnes)
 		let large = testRun(list, count: shallow, plain: shallow, code: __Raw.codeAddress("testShallow"), shared: shared)
 		if large > testLargeStarts() then panic("the processors go on starting shallow green threads on large stacks")
@@ -57,6 +60,15 @@ end 'main'
 function testShare(procs Count, each Count) returns Count
 	return try procs * each otherwise panic("too many processors")
 end 'testShare'
+
+// testDeepRounds is the most rounds of deep green threads until one starts on a large stack. In a round that starts none
+// so, startStack counts no start (countStart), so no count comes down, and the plain deep ones grow past the first size, at
+// least testPlainOnes of them on one processor, which takes its count from startCountMiddle past startCountTop: a processor
+// doubles in each such round, and after as many rounds as there are processors the next starts large. Twice that leaves room
+// for deep ones that a preemption moves, before they dive, to a processor that has doubled, whose growth counts nothing.
+function testDeepRounds(made Count) returns Count
+	return testShare(__Raw.wrappingAdd(made, right: 1), each: 2)
+end 'testDeepRounds'
 
 // testLargeStarts is the most shallow green threads of a round that start on a large stack, whatever the schedule. No deep one is left, and
 // no dive needs more than twice the first size. So a processor comes to that size or is on it with a count of startCountMiddle at most, and

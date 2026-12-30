@@ -6951,13 +6951,13 @@ error E3227: specs/top-level-let/error.a-constant-of-zeroed-elements-past-the-li
 ```
 
 <!-- test: error.a-constant-of-reserved-room-past-the-limit -->
-A count of 3000000 words is past the limit.
+The room that `zeroed: false` reserves for 2097150 words is eight bytes past the limit.
 ```maxon
 typealias Whole = int(0 to i64.max)
 
 typealias Wholes = Array with Whole
 
-let held = Wholes.create(3000000, zeroed: true)
+let held = Wholes.create(2097150, zeroed: false)
 
 function main() returns ExitCode
 	print("{held.count()}\n")
@@ -6965,7 +6965,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3227: specs/top-level-let/error.a-constant-of-reserved-room-past-the-limit.maxon:6:5: constant 'held' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+error E3227: specs/top-level-let/error.a-constant-of-reserved-room-past-the-limit.maxon:6:5: constant 'held' would lay out 16777224 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
 ```
 
 <!-- test: error.a-fixed-array-constant-of-a-stated-count-past-the-limit -->
@@ -7280,6 +7280,151 @@ end 'main'
 ```
 ```maxoncstderr
 error E3227: specs/top-level-let/error.a-constant-one-byte-past-the-limit.maxon:2:5: constant 'held' would lay out 16777224 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-default-lent-from-a-factory-made-constant-past-the-limit -->
+A constant past the limit is still the box that it is, so what reads it is judged as at any size: the refusal is the only error.
+```maxon
+typealias Whole = int(0 to i64.max)
+typealias Wholes = Array with Whole
+typealias Grid = Array with Wholes
+
+type Rec
+	export var xs as Grid
+
+	static function make() returns Self
+		return Self{xs: [part, part, part]}
+	end 'make'
+end 'Rec'
+
+let part = Wholes.create(1000000, zeroed: true)
+
+let held = Rec.make()
+
+function pick(b Rec = held) returns borrowed Rec
+	return b
+end 'pick'
+
+function om() returns borrowed Rec
+	return pick()
+end 'om'
+
+function main() returns ExitCode
+	print("{om().xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-default-lent-from-a-factory-made-constant-past-the-limit.maxon:16:5: constant 'held' would lay out 24000128 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-default-lent-from-a-constant-of-a-refused-part -->
+A constant that takes a refused constant into its own data is not refused again, and owns what it owned.
+```maxon
+typealias Whole = int(0 to i64.max)
+typealias Wholes = Array with Whole
+typealias Grid = Array with Wholes
+
+type Rec
+	export var xs as Grid
+
+	static function make() returns Self
+		return Self{xs: [part, part, part]}
+	end 'make'
+end 'Rec'
+
+let part = Wholes.create(3000000, zeroed: true)
+
+let held = Rec.make()
+
+function pick(b Rec = held) returns borrowed Rec
+	return b
+end 'pick'
+
+function om() returns borrowed Rec
+	return pick()
+end 'om'
+
+function main() returns ExitCode
+	print("{om().xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-default-lent-from-a-constant-of-a-refused-part.maxon:14:5: constant 'part' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-default-lent-from-a-constant-holding-a-refused-field-default -->
+A constant that takes a refused field's default into its own data is not refused again, and owns what it owned.
+```maxon
+typealias Whole = int(0 to i64.max)
+typealias Wholes = Array with Whole
+typealias Grid = Array with Wholes
+
+type Def
+	export var xs = Wholes.create(3000000, zeroed: true)
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Def'
+
+let dh = Def.make()
+
+function pick(b Def = dh) returns borrowed Def
+	return b
+end 'pick'
+
+function om() returns borrowed Def
+	return pick()
+end 'om'
+
+function main() returns ExitCode
+	print("{om().xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-default-lent-from-a-constant-holding-a-refused-field-default.maxon:7:25: the default of field 'Def.xs' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-default-lent-from-a-raw-value-past-the-limit -->
+A raw value past the limit is still in the data, so a default that reads it is judged as at any size.
+```maxon
+typealias Whole = int(0 to i64.max)
+typealias Wholes = Array with Whole
+typealias Grid = Array with Wholes
+
+type Rec
+	export var xs as Grid
+
+	static function make(consumes xs Grid) returns Self
+		return Self{xs: xs}
+	end 'make'
+end 'Rec'
+
+let part = Wholes.create(1000000, zeroed: true)
+
+enum T
+	small = Rec.make([part])
+	big = Rec.make([part, part, part])
+end 'T'
+
+function pick(b Rec = T.small.rawValue) returns borrowed Rec
+	return b
+end 'pick'
+
+function om() returns borrowed Rec
+	return pick()
+end 'om'
+
+function main() returns ExitCode
+	print("{om().xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-default-lent-from-a-raw-value-past-the-limit.maxon:18:12: the raw value of 'T.big' would lay out 24000128 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
 ```
 
 <!-- test: a-constant-of-exactly-the-limit -->
