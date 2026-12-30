@@ -2488,8 +2488,8 @@ without the library. Such a module must compile with the seed, which builds C1 f
 
 Each module's tests are its own, in its `.maxtest` files (see "Tests"). The generators are a Maxon program of their own, `tools/gen/`, the gate is another, `tools/gate/`, and the converter is a Maxon program of its own, `tools/convert/` (see
 "Use"); so is `tools/fuzzshards/`, which the nightly fuzz workflow runs (see "Continuous integration") and
-the gate builds in the same way (step `nightly fuzz runner`); so is `tools/reach/`, the measure of what `maxon fuzz` reaches of the compiler
-("What `maxon fuzz` reaches of the compiler"), whose tests the gate runs (step `reach's tests`); so is `tools/sitesync/`, which writes the site's generated pages, built by the
+the gate builds in the same way (step `nightly fuzz runner`); so is `tools/reach/`, the measure of what `maxon-dev fuzz` reaches of the compiler
+("What `maxon-dev fuzz` reaches of the compiler"), whose tests the gate runs (step `reach's tests`); so is `tools/sitesync/`, which writes the site's generated pages, built by the
 seed (step `site pages`, `gate site`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
 which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator and of the library's archives (`tools/probes/README.md`), which the gate builds in the same way, to compile the programs of `tools/stress/` (step `stress programs`) and to try the archives (steps `archive probe` and `fuzz archives`); and so is `tools/scripts/instructions/`, which counts a
 program's instructions ("Counting a program's instructions"), which the gate builds in the same way (step `instruction counter`);
@@ -5847,11 +5847,11 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   belongs to); the exit code is 0 for a completed run, 1 for a partial one or a refusal and 2 for a command line
   refused, and the program's own exit code is data in the report.
 
-### What `maxon fuzz` reaches of the compiler
+### What `maxon-dev fuzz` reaches of the compiler
 
-`tools/reach/` measures which functions and branch arms of the compiler the programs of `maxon fuzz` never reach.
+`tools/reach/` measures which functions and branch arms of the compiler the programs of `maxon-dev fuzz` never reach.
 
-- **The counting compiler** is `maxon-bin` built with `--coverage` under `temp/`, where it finds the library.
+- **The counting compiler** is `maxon-dev` built with `--coverage` under `temp/`, where it finds the library.
 - **The lanes** are those of the table of fuzz lanes (`tools/gen/fuzzlanes` writes them into `tools/reach/lanes_gen.maxon`):
   each with the night's flags, else the gate's, the standard lane with `--native`. A lane whose host is another is left out and
   named. A lane with seeds runs blocks of them, from a fixed first seed, until two blocks one after another add fewer than five
@@ -5897,7 +5897,7 @@ bin/reach check temp/reach/out/reach.json
 
 `measure` writes `reach.json` and `reach.txt` into `temp/reach/out` (`--out=`), and a summary into the file that
 `GITHUB_STEP_SUMMARY` names; `--lanes=`, `--first-seed=`, `--blocks=` and `--counting=<exe>`, a counting compiler already
-built (with `--coverage --hash-env`), narrow a run. The counted runs have their own seeds, which `--first-seed=` and
+built (with `--program=dev --coverage --hash-env`), narrow a run. The counted runs have their own seeds, which `--first-seed=` and
 `--blocks=` leave as they are. `check` holds the record to the ledger `tools/reach/opt.tsv`, a row for each function of `opt` that no seed
 reaches, or that has unreached arms, with a verdict (`shape:`, `unreachable:` or `reason:`). It exits 1 where a function of
 `opt` that decides is reached by no seed and has no row, or where a row of a whole function names one that many seeds reach or
