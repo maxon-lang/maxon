@@ -10,17 +10,18 @@ type ArmCounts
 	var unreachedOfOtherTargets as Count
 	var arms as Count
 	var seeds as Count
+	var unjudged as Count
 	var libraryToo as Count
 	var model as Count
 	var libraryAlone as Count
 	var nothing as Count
-	// apartDeed and apartTarget are of the arms that no lane reaches: those that only refuse, panic or print, and of the
-	// others those of another target.
+	// apartDeed are those of the arms that no lane reaches that only refuse, panic or print.
 	var apartDeed as Count
-	var apartTarget as Count
+	// ofOtherTargets are the arms of other targets' files, whatever reaches them: no other figure of arms holds one.
+	var ofOtherTargets as Count
 
 	static function none() returns Self
-		return Self{functions: 0, unreachedFunctions: 0, unreachedOfOtherTargets: 0, arms: 0, seeds: 0, libraryToo: 0, model: 0, libraryAlone: 0, nothing: 0, apartDeed: 0, apartTarget: 0}
+		return Self{functions: 0, unreachedFunctions: 0, unreachedOfOtherTargets: 0, arms: 0, seeds: 0, unjudged: 0, libraryToo: 0, model: 0, libraryAlone: 0, nothing: 0, apartDeed: 0, ofOtherTargets: 0}
 	end 'none'
 
 	function takes(mutates self, found FunctionFinding)
@@ -29,21 +30,21 @@ type ArmCounts
 			unreachedFunctions = plus(unreachedFunctions, b: 1)
 			if found.otherTarget then unreachedOfOtherTargets = plus(unreachedOfOtherTargets, b: 1)
 		end 'unreached'
+		if found.otherTarget 'elsewhere'
+			ofOtherTargets = plus(ofOtherTargets, b: found.arms.count() as Count)
+			return
+		end 'elsewhere'
 		for arm in found.arms 'arms'
 			arms = plus(arms, b: 1)
 			match arm.standing 'standing'
 				seeds then seeds = plus(seeds, b: 1)
+				unjudged then unjudged = plus(unjudged, b: 1)
 				libraryToo then libraryToo = plus(libraryToo, b: 1)
 				model then model = plus(model, b: 1)
 				libraryAlone then libraryAlone = plus(libraryAlone, b: 1)
 				nothing then nothing = plus(nothing, b: 1)
 			end 'standing'
-			if not arm.standing.isUncovered() then continue 'arms'
-			if arm.deed != Deed.decides 'deed'
-				apartDeed = plus(apartDeed, b: 1)
-			end 'deed' else if found.otherTarget 'target'
-				apartTarget = plus(apartTarget, b: 1)
-			end 'target'
+			if arm.standing.isUncovered() and arm.deed != Deed.decides then apartDeed = plus(apartDeed, b: 1)
 		end 'arms'
 	end 'takes'
 
@@ -52,7 +53,7 @@ type ArmCounts
 	end 'unreachedArms'
 
 	function sentence() returns String
-		return "reached by programs: at least {seeds}; by the library too: {libraryToo}; by nothing: {nothing}; by the machine model alone: {model}; by the library alone: {libraryAlone}"
+		return "reached by programs: at least {seeds}; only by programs that nothing judges: {unjudged}; by the library too: {libraryToo}; by nothing: {nothing}; by the machine model alone: {model}; by the library alone: {libraryAlone}; apart, of other targets: {ofOtherTargets}"
 	end 'sentence'
 end 'ArmCounts'
 
@@ -106,6 +107,25 @@ function laneLines(measured Measured) returns StringArray
 	return lines
 end 'laneLines'
 
+function countedLines(measured Measured) returns StringArray
+	var lines = StringArray.create(0)
+	if measured.counted.isEmpty() then return lines
+	var stretches = StringArray.create(0)
+	for stretch in measured.stretches 'stretches'
+		stretches.push("{stretch.count} from {stretch.first}")
+	end 'stretches'
+	lines.push("counted runs, seeds {stretches.joined(separator: ", ")}: the arms that the library's own compiles reach and a lane's programs add to")
+	for lane in measured.counted 'counted'
+		lines.push("  {lane.name}: {lane.flags.joined(separator: " ")}; {lane.armsText()}")
+	end 'counted'
+	return lines
+end 'countedLines'
+
+// ruleOf says which rule gave the figures of the package, counted being whether the measure has counted runs.
+function ruleOf(package String, counted bool) returns String
+	return "by counts and by presence" if counted and countedPackages.contains(package) else "by presence"
+end 'ruleOf'
+
 function armLine(found FunctionFinding, arm ArmFinding) returns String
 	return "    {found.path}:{arm.line} {arm.kind.rawValue} | {arm.text}"
 end 'armLine'
@@ -123,8 +143,8 @@ type PackageList
 
 	// takes lists a function, or the arms of one that a lane reaches. What is another target's is counted alone.
 	function takes(mutates self, found FunctionFinding)
+		if found.otherTarget then return
 		if found.standing.isUncovered() 'whole'
-			if found.otherTarget then return
 			let line = "  {found.key()}  {found.path}"
 			if found.standing == Standing.libraryAlone 'library'
 				libraryAlone.push(line)
@@ -148,7 +168,7 @@ type PackageList
 				alone.push(armLine(found, arm: arm))
 			end 'library' else if arm.deed != Deed.decides 'apart'
 				stands.push(armLine(found, arm: arm))
-			end 'apart' else if not found.otherTarget 'never'
+			end 'apart' else 'never'
 				decided.push(armLine(found, arm: arm))
 			end 'never'
 		end 'arms'
@@ -187,30 +207,31 @@ function packageLines(functions FunctionFindings, package String) returns String
 	return lines
 end 'packageLines'
 
-function countLines(functions FunctionFindings) returns StringArray
+function countLines(functions FunctionFindings, counted bool) returns StringArray
 	var lines = ["arms of the build: {totalCounts(functions).sentence()}"]
 	for package in packagesOf(functions) 'packages'
 		let counts = countsOf(functions, package: package)
 		if listedPackages.contains(package) 'listed'
 			lines.push("")
-			lines.push("{package}: functions never reached: {counts.unreachedFunctions} of {counts.functions}, {counts.unreachedOfOtherTargets} of them of other targets")
+			lines.push("{package}, {ruleOf(package, counted: counted)}: functions never reached: {counts.unreachedFunctions} of {counts.functions}, {counts.unreachedOfOtherTargets} of them of other targets")
 			lines.push("  arms of {counts.arms}: {counts.sentence()}")
-			lines.push("  of the {counts.unreachedArms()} arms never reached, {counts.apartDeed} only refuse, panic or print and {counts.apartTarget} are of other targets")
+			lines.push("  of the {counts.unreachedArms()} arms never reached, {counts.apartDeed} only refuse, panic or print")
 		end 'listed' else 'brief'
-			lines.push("{package}: functions never reached: {counts.unreachedFunctions} of {counts.functions}; arms never reached: {counts.unreachedArms()} of {counts.arms}")
+			lines.push("{package}, {ruleOf(package, counted: counted)}: functions never reached: {counts.unreachedFunctions} of {counts.functions}; arms never reached: {counts.unreachedArms()} of {counts.arms}")
 		end 'brief'
 	end 'packages'
 	return lines
 end 'countLines'
 
 function reportText(measured Measured) returns String
-	var lines = ["what maxon fuzz reaches of the compiler, on {measured.host}", "An arm that the library's own compile reaches cannot be told from one that a seed reaches.", ""]
+	var lines = ["what maxon fuzz reaches of the compiler, on {measured.host}", "By presence, an arm that the library's own compile reaches cannot be told from one that a seed reaches. By counts, one that", "a counted program adds to is a seed's, and one that none adds to stays not told. A lane that judges no run (the lanes' table", "says which) sees no wrong answer of what it compiles: in {judgedPackages.joined(separator: ", ")}, what only such lanes are told to reach is apart.", ""]
 	lines.append(laneLines(measured))
+	lines.append(countedLines(measured))
 	for stale in measured.stale 'stale'
 		lines.push("stale: {stale}")
 	end 'stale'
 	lines.push("")
-	lines.append(countLines(measured.functions))
+	lines.append(countLines(measured.functions, counted: not measured.counted.isEmpty()))
 	for package in listedPackages 'packages'
 		lines.append(packageLines(measured.functions, package: package))
 	end 'packages'
@@ -218,10 +239,10 @@ function reportText(measured Measured) returns String
 end 'reportText'
 
 function summaryText(measured Measured) returns String
-	var lines = ["## What maxon fuzz reaches of the compiler, on {measured.host}", "", "| package | functions never reached | arms | by programs, at least | by the library too | by nothing | machine model alone | library alone |", "|---|---|---|---|---|---|---|---|"]
+	var lines = ["## What maxon fuzz reaches of the compiler, on {measured.host}", "", "| package | rule | functions never reached | arms | by programs, at least | only by programs that nothing judges | by the library too | by nothing | machine model alone | library alone | arms of other targets |", "|---|---|---|---|---|---|---|---|---|---|---|"]
 	for package in packagesOf(measured.functions) 'packages'
 		let counts = countsOf(measured.functions, package: package)
-		lines.push("| {package} | {counts.unreachedFunctions} of {counts.functions} | {counts.arms} | {counts.seeds} | {counts.libraryToo} | {counts.nothing} | {counts.model} | {counts.libraryAlone} |")
+		lines.push("| {package} | {ruleOf(package, counted: not measured.counted.isEmpty())} | {counts.unreachedFunctions} of {counts.functions} | {counts.arms} | {counts.seeds} | {counts.unjudged} | {counts.libraryToo} | {counts.nothing} | {counts.model} | {counts.libraryAlone} | {counts.ofOtherTargets} |")
 	end 'packages'
 	lines.push("")
 	for lane in measured.lanes 'lanes'
@@ -232,5 +253,8 @@ function summaryText(measured Measured) returns String
 		if not lane.failed.isEmpty() then lines.push("- {lane.name}: {lane.failed.count()} runs failed")
 		if lane.withoutCounts > 0 then lines.push("- {lane.name}: {lane.withoutCounts} processes left no counts")
 	end 'lanes'
+	for lane in measured.counted 'counted'
+		lines.push("- {lane.name}, counted: its programs add to arms that the library reaches too: {lane.armsText()}")
+	end 'counted'
 	return "{lines.joined(separator: "\n")}\n"
 end 'summaryText'

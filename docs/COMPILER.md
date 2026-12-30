@@ -5814,12 +5814,34 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   runtime alone, for every target, and builds a program whose `main` is empty. The reference holds no seed. A point is then
   reached by nothing; by programs (a lane reaches it and the reference does not); by the library too (both do, so it is not told
   whether a seed does); by the library alone (no lane does, which counts as not reached by the fuzzer); or by the machine model
-  alone (only the runtime's tests of the scheduler's lanes do). The limit of the measure: an arm that the library's own compile
-  reaches cannot be told from one that a seed reaches.
+  alone (only the runtime's tests of the scheduler's lanes do). The limit of this rule, the presence rule: an arm that the
+  library's own compile reaches cannot be told from one that a seed reaches.
+- **In `opt`, `ir` and `check`, counts tell some of what presence cannot.** A worker of `fuzz` prepares the runtime and the
+  library once and compiles the programs of its seeds on that build, so what a run of seeds counts at a point beyond a worker
+  of the same lane that ran none is what its programs added. `measure` runs such counted workers for the lanes that judge their
+  runs and whose programs compile on that build (`standard`, `proofs`, `waits`, `ownership`, `modules`, `splits` and
+  `concurrent`, each without the flags that build executables), over fixed stretches of seeds (`tools/reach/counted.maxon`).
+  A point that a counted program adds to is reached by programs. One that none adds to stands as the presence rule places it,
+  so `by the library too` stays not told: a native lane's programs each compile the library again, and they cannot be
+  counted. `backend` and the other packages keep the presence rule, and the report names each package's rule. A hash table's
+  probes are counted and the threads of a compile share its work as they are scheduled, so the counting compiler is built with
+  `--hash-env`, and a counted run pins the hash seed and tier and has one processor. `measure` fails, and gives no figure,
+  where two workers that ran no seed count apart, or where a stretch's run judged another number of seeds, compiled the
+  runtime or the library anew (the comparison of a check does, so the stretches hold no seed that `fuzz` draws for one) or
+  counted less than the worker that ran none.
+- **What nothing judges is apart.** The column `judges-runs` of the lanes' table says whether a lane runs its programs and
+  judges what they do. `brands` checks its programs and `mutants` compiles them, and neither runs one, so a wrong answer of the
+  code made for them is seen by nothing. In `opt`, `ir` and `backend`, what only such lanes are told to reach is in a column of
+  its own, and "reached by programs" is what a lane that judges its runs is told to reach. Neither lane is counted: that
+  one reaches an arm the library reaches says nothing of whether a judged program does.
 - **What each lane adds**: the report says, for each lane, how many arms of `opt` it reaches that the reference does not, and
-  how many of those no other lane reaches.
+  how many of those no other lane reaches; for each counted lane, how many arms of each counted package that the reference
+  reaches its programs add to.
 - **What the report sets apart**: an arm or a function whose first statement only refuses, panics or prints (one table,
-  `tools/reach/source.maxon`), and in `backend` the files of targets that this host does not make.
+  `tools/reach/source.maxon`), and in `backend` the files of targets that this host does not make. The arms of those files
+  are in a column of their own, whatever reaches them: they are in no other figure of the arms, so that a row's figures of
+  where its arms stand add up to its arms, and none is listed. Their functions are in "functions never reached" with the
+  others.
 
 ```bash
 maxon build tools/reach --output=bin/reach
@@ -5829,7 +5851,8 @@ bin/reach check temp/reach/out/reach.json
 
 `measure` writes `reach.json` and `reach.txt` into `temp/reach/out` (`--out=`), and a summary into the file that
 `GITHUB_STEP_SUMMARY` names; `--lanes=`, `--first-seed=`, `--blocks=` and `--counting=<exe>`, a counting compiler already
-built, narrow a run. `check` holds the record to the ledger `tools/reach/opt.tsv`, a row for each function of `opt` that no seed
+built (with `--coverage --hash-env`), narrow a run. The counted runs have their own seeds, which `--first-seed=` and
+`--blocks=` leave as they are. `check` holds the record to the ledger `tools/reach/opt.tsv`, a row for each function of `opt` that no seed
 reaches, or that has unreached arms, with a verdict (`shape:`, `unreachable:` or `reason:`). It exits 1 where a function of
 `opt` that decides is reached by no seed and has no row, or where a row of a whole function names one that many seeds reach or
 one that is gone; unreached arms that differ from the ledger are listed and fail nothing.

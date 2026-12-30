@@ -1,6 +1,22 @@
 // The rule of where a point stands. The counting compiler compiles the library and the runtime alone, and a point that those
-// compiles reach cannot be told, by its count, from one that a seed reaches: it is reached by programs only where a lane
-// reaches it and the compiles alone do not.
+// compiles reach cannot be told, by its presence, from one that a seed reaches: it is reached by programs where a lane reaches it
+// and the compiles alone do not, or where the programs of a counted run add to its count (counted.maxon). A lane that judges no
+// run sees no wrong answer of what it compiles, so what only such lanes are told to reach stands apart in judgedPackages.
+
+// judgedPackages are the packages that make the code a program runs, where a run alone shows a wrong answer.
+let judgedPackages = [measuredPackage, "ir", "backend"]
+
+// ByLanes is which lanes of programs reach a point, the weakest first.
+enum ByLanes
+	none
+	unjudged
+	judged
+
+	// in is what it counts for in a package: a lane of any kind judges what a package outside judgedPackages makes of a program.
+	function within(package String) returns ByLanes
+		return ByLanes.judged if self == ByLanes.unjudged and not judgedPackages.contains(package) else self
+	end 'within'
+end 'ByLanes'
 
 // Standing is where a point or a function stands, the weakest first.
 enum Standing
@@ -10,8 +26,11 @@ enum Standing
 	libraryAlone = "library alone"
 	// model is what only the runtime's tests under the machine model reach.
 	model = "the machine model alone"
-	// libraryToo is what a lane reaches and the library's own compiles do too, so that it is not told whether a seed does.
+	// libraryToo is what a lane reaches and the library's own compiles do too, and no counted program adds to, so that it is not
+	// told whether a seed does.
 	libraryToo = "library too"
+	// unjudged is what only lanes that judge no run are told to reach.
+	unjudged = "programs that nothing judges"
 	seeds = "programs"
 
 	// isUncovered is whether no run of fuzz reaches it, as far as the measure can say.
@@ -21,15 +40,18 @@ enum Standing
 			libraryAlone gives true
 			model or
 			libraryToo or
+			unjudged or
 			seeds gives false
 		end 'standing'
 	end 'isUncovered'
 end 'Standing'
 
-// standingOf places a point by which reach it: reference, the library's own compiles; programs, a lane that makes programs;
-// tests, a lane of the runtime's tests.
-function standingOf(reference bool, programs bool, tests bool) returns Standing
-	if programs then return Standing.libraryToo if reference else Standing.seeds
+// standingOf places a point by which reach it: reference, the library's own compiles; present, the lanes of programs that
+// reach it at all; tests, a lane of the runtime's tests; counted, whether counted programs add to its count.
+function standingOf(reference bool, present ByLanes, tests bool, counted bool) returns Standing
+	if counted or (present == ByLanes.judged and not reference) then return Standing.seeds
+	if present == ByLanes.unjudged and not reference then return Standing.unjudged
+	if present != ByLanes.none then return Standing.libraryToo
 	if reference then return Standing.libraryAlone
 	return Standing.model if tests else Standing.nothing
 end 'standingOf'
@@ -45,11 +67,7 @@ type PointSet
 	end 'of'
 
 	static function empty(size Count) returns Self
-		var marks = PointMarks.create(size)
-		for _ in 0 upto size 'points'
-			marks.push(false)
-		end 'points'
-		return Self{marks: marks}
+		return Self{marks: PointMarks.create(size)}
 	end 'empty'
 
 	function holds(at Count) returns bool

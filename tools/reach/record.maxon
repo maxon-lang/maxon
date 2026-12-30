@@ -72,16 +72,42 @@ end 'LaneRecord'
 
 typealias LaneRecords = Array with LaneRecord
 
+// CountedRecord is the counted runs of a lane. arms holds, for each counted package in turn, the arms that the library's own
+// compiles reach and the lane's programs add to.
+type CountedRecord
+	var name as String
+	var flags as StringArray
+	var arms as CountList
+
+	static function make(consumes name String, consumes flags StringArray, consumes arms CountList) returns Self
+		return Self{name: name, flags: flags, arms: arms}
+	end 'make'
+
+	// armsText says the arms of each counted package.
+	function armsText() returns String
+		var parts = StringArray.create(0)
+		for (i, package) in countedPackages.enumerated() 'packages'
+			parts.push("{package} {try arms.get(i) otherwise panic("reach: a counted package with no arms")}")
+		end 'packages'
+		return parts.joined(separator: ", ")
+	end 'armsText'
+end 'CountedRecord'
+
+typealias CountedRecords = Array with CountedRecord
+
 type Measured
 	var host as String
 	var firstSeed as Count
 	var lanes as LaneRecords
+	var counted as CountedRecords
+	// stretches are the seeds of each counted lane.
+	var stretches as SeedStretches
 	var functions as FunctionFindings
 	// stale are the rows of the tool's tables that name nothing in the build.
 	var stale as StringArray
 
-	static function make(consumes host String, firstSeed Count, consumes lanes LaneRecords, consumes functions FunctionFindings, consumes stale StringArray) returns Self
-		return Self{host: host, firstSeed: firstSeed, lanes: lanes, functions: functions, stale: stale}
+	static function make(consumes host String, firstSeed Count, consumes lanes LaneRecords, consumes counted CountedRecords, consumes stretches SeedStretches, consumes functions FunctionFindings, consumes stale StringArray) returns Self
+		return Self{host: host, firstSeed: firstSeed, lanes: lanes, counted: counted, stretches: stretches, functions: functions, stale: stale}
 	end 'make'
 end 'Measured'
 
@@ -120,16 +146,32 @@ function laneJson(lane LaneRecord) returns String
 	return "\{\"name\":{quotedText(lane.name)},\"flags\":{quotedTexts(lane.flags)},{state},\"failed\":{quotedTexts(lane.failed)},\"aborted\":{lane.aborted},\"withoutCounts\":{lane.withoutCounts},\"arms\":{lane.arms},\"alone\":{lane.alone}\}"
 end 'laneJson'
 
+function countedJson(lane CountedRecord) returns String
+	var arms = StringArray.create(0)
+	for (i, package) in countedPackages.enumerated() 'packages'
+		arms.push("{quotedText(package)}:{try lane.arms.get(i) otherwise panic("reach: a counted package with no arms")}")
+	end 'packages'
+	return "\{\"name\":{quotedText(lane.name)},\"flags\":{quotedTexts(lane.flags)},\"arms\":\{{arms.joined(separator: ",")}\}\}"
+end 'countedJson'
+
 function recordJson(measured Measured) returns String
 	var lanes = StringArray.create(0)
 	for lane in measured.lanes 'lanes'
 		lanes.push(laneJson(lane))
 	end 'lanes'
+	var counted = StringArray.create(0)
+	for lane in measured.counted 'counted'
+		counted.push(countedJson(lane))
+	end 'counted'
+	var stretches = StringArray.create(0)
+	for stretch in measured.stretches 'stretches'
+		stretches.push("[{stretch.first},{stretch.count}]")
+	end 'stretches'
 	var functions = StringArray.create(0)
 	for found in measured.functions 'functions'
 		functions.push(functionJson(found))
 	end 'functions'
-	return "\{\"schema\":{recordSchema},\"host\":{quotedText(measured.host)},\"firstSeed\":{measured.firstSeed},\"stale\":{quotedTexts(measured.stale)},\n\"lanes\":[{lanes.joined(separator: ",\n")}],\n\"functions\":[\n{functions.joined(separator: ",\n")}]\}\n"
+	return "\{\"schema\":{recordSchema},\"host\":{quotedText(measured.host)},\"firstSeed\":{measured.firstSeed},\"stale\":{quotedTexts(measured.stale)},\n\"lanes\":[{lanes.joined(separator: ",\n")}],\n\"countedSeeds\":[{stretches.joined(separator: ",")}],\n\"counted\":[{counted.joined(separator: ",\n")}],\n\"functions\":[\n{functions.joined(separator: ",\n")}]\}\n"
 end 'recordJson'
 
 function recordFault(what String) returns ReachFault

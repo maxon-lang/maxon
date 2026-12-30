@@ -1,5 +1,5 @@
-// A measure over a fake host, which runs no compiler: the runs it asks for, the join over lanes, lanes of another host, and
-// processes that left no counts.
+// A measure over a fake host, which runs no compiler: the runs it asks for, the join over lanes, lanes of another host,
+// processes that left no counts, and the counted runs.
 
 typealias FileTexts = Map with FilePath, String
 
@@ -11,16 +11,25 @@ type FakeHost implements ReachHost
 	// reports holds the report of a directory of counts, by its path below the output directory, `/` between its names.
 	var reports as ReportTexts
 	var ran as StringArray
+	// pinned holds, of each run of a worker, what its environment pins.
+	var pinned as StringArray
 	// failing holds words whose run exits 1.
 	var failing as StringArray
 	var said as StringArray
 
 	static function make(consumes files FileTexts, consumes reports ReportTexts) returns Self
-		return Self{files: files, reports: reports, ran: StringArray.create(0), failing: StringArray.create(0), said: StringArray.create(0)}
+		return Self{files: files, reports: reports, ran: StringArray.create(0), pinned: StringArray.create(0), failing: StringArray.create(0), said: StringArray.create(0)}
 	end 'make'
 
 	function run(mutates self, job ReachJob) returns RunEnd
 		ran.push(job.line())
+		if job.line().contains("--worker=") 'worker'
+			var pins = StringArray.create(0)
+			for name in ["MAXON_HASH_SEED", "MAXON_HASH_TIER", "MAXON_MAX_PROCS"] 'names'
+				pins.push("{name}={try job.environment.get(name) otherwise "unset"}")
+			end 'names'
+			pinned.push(pins.joined(separator: " "))
+		end 'worker'
 		if job.arguments.count() > 0 and job.arguments.get(0) == "coverage" 'report'
 			for argument in job.arguments 'arguments'
 				let data = FilePath.init((try argument.cutPrefix("--data=") otherwise continue 'arguments').clone())
@@ -80,23 +89,50 @@ let peName = "maxon-bin/backend/pe.maxon"
 
 let peSource = "function writePe()\n\treturn\nend 'writePe'\n"
 
-// pointJson is a point that ran where reached holds its index, and otherwise did not.
-function pointJson(index Count, kind String, line Count, col Count, reached CountList) returns String
-	let count = "18446744073709551615" if reached.contains(index) else "0"
+let driverName = "maxon-bin/driver/fuzz.maxon"
+
+let driverSource = "function writtenAndRecorded()\n\treturn\nend 'writtenAndRecorded'\n\nfunction compare()\n\treturn\nend 'compare'\n\nfunction prepareRuntime()\n\treturn\nend 'prepareRuntime'\n\nfunction runtimeFor()\n\treturn\nend 'runtimeFor'\n"
+
+// pointJson is a point that ran as often as counts says at its index.
+function pointJson(index Count, kind String, line Count, col Count, counts CountList) returns String
+	let count = try counts.get(index) otherwise panic("a point with no count")
 	return "\{\"kind\":\"{kind}\",\"line\":{line},\"col\":{col},\"count\":{count}\}"
 end 'pointJson'
 
-// reportOfPoints is the report of the fixture's build where the points at the indexes of reached ran: 0 to 5 are those of
-// expand (its if, its then, the panic, its else, the assignment, the return), 6 unused's and 7 writePe's.
-function reportOfPoints(reached CountList, withoutCounts Count = 0) returns String
-	let expand = [pointJson(0, kind: "statement", line: 2, col: 2, reached: reached), pointJson(1, kind: "then", line: 2, col: 2, reached: reached), pointJson(2, kind: "statement", line: 3, col: 3, reached: reached), pointJson(3, kind: "else", line: 4, col: 13, reached: reached), pointJson(4, kind: "statement", line: 5, col: 3, reached: reached), pointJson(5, kind: "statement", line: 7, col: 2, reached: reached)]
-	let unused = pointJson(6, kind: "statement", line: 11, col: 2, reached: reached)
-	let writePe = pointJson(7, kind: "statement", line: 2, col: 2, reached: reached)
+// How many points the fixture's build has.
+let fixturePoints = 12 as Count
+
+// countedReport is the report of the fixture's build with a count for each point: 0 to 5 are those of expand (its if, its then,
+// the panic, its else, the assignment, the return), 6 unused's, 7 writePe's, 8 the judged seeds', 9 the compared checks', 10
+// the runtimes compiled and 11 the runtimes taken from another build.
+function countedReport(counts CountList, withoutCounts Count = 0) returns String
+	let expand = [pointJson(0, kind: "statement", line: 2, col: 2, counts: counts), pointJson(1, kind: "then", line: 2, col: 2, counts: counts), pointJson(2, kind: "statement", line: 3, col: 3, counts: counts), pointJson(3, kind: "else", line: 4, col: 13, counts: counts), pointJson(4, kind: "statement", line: 5, col: 3, counts: counts), pointJson(5, kind: "statement", line: 7, col: 2, counts: counts)]
+	let unused = pointJson(6, kind: "statement", line: 11, col: 2, counts: counts)
+	let writePe = pointJson(7, kind: "statement", line: 2, col: 2, counts: counts)
+	let judged = pointJson(8, kind: "statement", line: 2, col: 2, counts: counts)
+	let compared = pointJson(9, kind: "statement", line: 6, col: 2, counts: counts)
+	let prepared = pointJson(10, kind: "statement", line: 10, col: 2, counts: counts)
+	let served = pointJson(11, kind: "statement", line: 14, col: 2, counts: counts)
 	let processes = "\"processes\":\{\"started\":1,\"completed\":1,\"aborted\":0,\"withoutCounts\":{withoutCounts}\}"
 	let opt = "\{\"path\":{quotedText(repoPath(expandName).path)},\"module\":\"opt\",\"functions\":[\{\"name\":\"expand\",\"points\":[{expand.joined(separator: ",")}]\},\{\"name\":\"unused\",\"points\":[{unused}]\}]\}"
 	let backend = "\{\"path\":{quotedText(repoPath(peName).path)},\"module\":\"backend\",\"functions\":[\{\"name\":\"writePe\",\"points\":[{writePe}]\}]\}"
-	return "\{{processes},\"files\":[{opt},{backend}]\}"
+	let driver = "\{\"path\":{quotedText(repoPath(driverName).path)},\"module\":\"driver\",\"functions\":[\{\"name\":\"writtenAndRecorded\",\"points\":[{judged}]\},\{\"name\":\"InterpreterChecks.compare\",\"points\":[{compared}]\},\{\"name\":\"prepareRuntime\",\"points\":[{prepared}]\},\{\"name\":\"SharedRuntime.runtimeFor\",\"points\":[{served}]\}]\}"
+	return "\{{processes},\"files\":[{opt},{backend},{driver}]\}"
+end 'countedReport'
+
+// reportOfPoints is the report where the points at the indexes of reached ran, as often as a count can say.
+function reportOfPoints(reached CountList, withoutCounts Count = 0) returns String
+	var counts = CountList.create(0)
+	for at in 0 upto fixturePoints 'points'
+		counts.push(u64.max as Count if reached.contains(at) else 0)
+	end 'points'
+	return countedReport(counts, withoutCounts: withoutCounts)
 end 'reportOfPoints'
+
+// judgedCounts are the counts of a worker that judged so many seeds and reached nothing else of the fixture.
+function judgedCounts(judged Count) returns CountList
+	return [0, 0, 0, 0, 0, 0, 0, 0, judged, 0, 0, 0]
+end 'judgedCounts'
 
 // hostWith is a host whose reference reaches the return of expand, whose two blocks of standard reach its if, else,
 // assignment and return, whose waits reaches unused, and whose scheduler reaches writePe.
@@ -104,6 +140,7 @@ function hostWith() returns FakeHost
 	var files = FileTexts.create()
 	files.upsert(repoPath(expandName), value: expandSource.clone())
 	files.upsert(repoPath(peName), value: peSource.clone())
+	files.upsert(repoPath(driverName), value: driverSource.clone())
 	var reports = ReportTexts.create()
 	reports.upsert("reference", value: reportOfPoints([5]))
 	reports.upsert("standard/0", value: reportOfPoints([0, 3, 4, 5]))
@@ -115,9 +152,9 @@ end 'hostWith'
 
 function testLanes() returns ReachLanes
 	var lanes = ReachLanes.create(0)
-	lanes.push(ReachLane.make("standard", flags: ["--native"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks))
-	lanes.push(ReachLane.make("waits", flags: ["--waits"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.seedlessOnce(10)))
-	lanes.push(ReachLane.make("scheduler", flags: ["--scheduler"], hosts: LaneHosts.only("x64-linux"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(10)))
+	lanes.push(ReachLane.make("standard", flags: ["--native"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks, judgesRuns: true))
+	lanes.push(ReachLane.make("waits", flags: ["--waits"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.seedlessOnce(10), judgesRuns: true))
+	lanes.push(ReachLane.make("scheduler", flags: ["--scheduler"], hosts: LaneHosts.only("x64-linux"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(10), judgesRuns: true))
 	return lanes
 end 'testLanes'
 
@@ -126,13 +163,51 @@ function requestFor(host String, consumes counting Counting, consumes lanes Lane
 end 'requestFor'
 
 function measuredOn(host String, mutates fake FakeHost) returns Measured
-	return try measure(requestFor(host, counting: Counting.given(repoPath("counting")), lanes: LaneChoice.all, blocks: mostBlocks), lanes: testLanes(), host: fake) otherwise (error) 'failed'
+	return try measure(requestFor(host, counting: Counting.given(repoPath("counting")), lanes: LaneChoice.all, blocks: mostBlocks), lanes: testLanes(), plan: noCounted(), host: fake) otherwise (error) 'failed'
 		panic("{error.message()}")
 	end 'failed'
 end 'measuredOn'
 
+function noCounted() returns CountedPlan
+	return CountedPlan.make(StringArray.create(0), stretches: SeedStretches.create(0))
+end 'noCounted'
+
+function countedStandard() returns CountedPlan
+	return CountedPlan.make(["standard"], stretches: [SeedStretch.make(10, count: 3)])
+end 'countedStandard'
+
+// The counts of a worker of standard that runs no seed: it reaches the else and the return of expand. A run of the three seeds
+// of countedStandard adds to the else.
+let unseededCounts = [0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0] as CountList
+
+let seededCounts = [0, 0, 0, 2, 0, 1, 0, 0, 3, 0, 1, 0] as CountList
+
+// countedHost is hostWith whose library's own compiles reach the else of expand too, and whose counted runs count the
+// references and the run as given.
+function countedHost(consumes first CountList, consumes second CountList, consumes run CountList) returns FakeHost
+	var fake = hostWith()
+	fake.reports.upsert("reference", value: reportOfPoints([3, 5]))
+	fake.reports.upsert("counted/standard/reference-0", value: countedReport(first))
+	fake.reports.upsert("counted/standard/reference-1", value: countedReport(second))
+	fake.reports.upsert("counted/standard/0", value: countedReport(run))
+	return fake
+end 'countedHost'
+
+function countedOn(mutates fake FakeHost) returns Measured
+	return try measure(requestFor("arm64-macos", counting: Counting.given(repoPath("counting")), lanes: LaneChoice.all, blocks: mostBlocks), lanes: testLanes(), plan: countedStandard(), host: fake) otherwise (error) 'failed'
+		panic("{error.message()}")
+	end 'failed'
+end 'countedOn'
+
+function countedRefusal(mutates fake FakeHost) returns String
+	let measured = try measure(requestFor("arm64-macos", counting: Counting.given(repoPath("counting")), lanes: LaneChoice.all, blocks: mostBlocks), lanes: testLanes(), plan: countedStandard(), host: fake) otherwise (error) 'failed'
+		return error.message()
+	end 'failed'
+	panic("a measure of {measured.functions.count()} functions, where a test expects a refusal")
+end 'countedRefusal'
+
 function refusalOf(mutates fake FakeHost, consumes counting Counting, consumes lanes LaneChoice) returns String
-	let measured = try measure(requestFor("arm64-macos", counting: counting, lanes: lanes, blocks: mostBlocks), lanes: testLanes(), host: fake) otherwise (error) 'failed'
+	let measured = try measure(requestFor("arm64-macos", counting: counting, lanes: lanes, blocks: mostBlocks), lanes: testLanes(), plan: noCounted(), host: fake) otherwise (error) 'failed'
 		return error.message()
 	end 'failed'
 	panic("a measure of {measured.functions.count()} functions, where a test expects a refusal")
@@ -160,6 +235,11 @@ function runsWith(ran StringArray, word String) returns StringArray
 	end 'runs'
 	return found
 end 'runsWith'
+
+// requireRuns holds the runs whose line holds word to those of expected, in their order.
+function requireRuns(ran StringArray, word String, expected StringArray) throws TestFailure
+	try Expect.equal(runsWith(ran, word: word).joined(separator: "\n"), expected: expected.joined(separator: "\n"))
+end 'requireRuns'
 
 test 'the lanes are joined, and each point stands by what reaches it'
 	var fake = hostWith()
@@ -221,11 +301,11 @@ test 'the report lists by package what no run reaches, and the record reads back
 	fake.reports.upsert("waits/0", value: reportOfPoints([5]))
 	let measured = measuredOn("arm64-macos", fake: fake)
 	let text = reportText(measured)
-	try Expect.contains(text, needle: "arms of the build: reached by programs: at least 1; by the library too: 0; by nothing: 1; by the machine model alone: 0; by the library alone: 0")
-	try Expect.contains(text, needle: "opt: functions never reached: 1 of 2, 0 of them of other targets")
+	try Expect.contains(text, needle: "arms of the build: reached by programs: at least 1; only by programs that nothing judges: 0; by the library too: 0; by nothing: 1; by the machine model alone: 0; by the library alone: 0")
+	try Expect.contains(text, needle: "opt, by presence: functions never reached: 1 of 2, 0 of them of other targets")
 	try Expect.contains(text, needle: "opt: functions never reached\n  opt:unused  maxon-bin/opt/expand.maxon\n")
 	try Expect.contains(text, needle: "refuse, panic or print\n  opt:expand\n    maxon-bin/opt/expand.maxon:2 then | if x == 0 'zero'")
-	try Expect.contains(text, needle: "backend: functions never reached: 1 of 1, 1 of them of other targets")
+	try Expect.contains(text, needle: "backend, by presence: functions never reached: 1 of 1, 1 of them of other targets")
 	try Expect.contains(text, needle: "backend: functions never reached\n  none\n")
 	let read = try recordFunctions(recordJson(measured)) otherwise (error) 'unread'
 		panic("{error.message()}")
@@ -264,7 +344,7 @@ end 'a report of another build than the reference\'s gives no measure'
 test 'the counting compiler is built where no other is given, and a build that fails ends the measure'
 	var fake = hostWith()
 	fake.failing.push("--coverage")
-	try Expect.contains(refusalOf(fake, counting: Counting.built, lanes: LaneChoice.all), needle: "{repoPath("maxon").path} build maxon-bin --coverage --output={repoPath("temp/reach/counting/maxon").path}")
+	try Expect.contains(refusalOf(fake, counting: Counting.built, lanes: LaneChoice.all), needle: "{repoPath("maxon").path} build maxon-bin --coverage --hash-env --output={repoPath("temp/reach/counting/maxon").path}")
 	try Expect.equal(fake.ran.count(), expected: 1)
 end 'the counting compiler is built where no other is given, and a build that fails ends the measure'
 
@@ -284,3 +364,96 @@ test 'the lanes of the table are chosen by name, in its order'
 	end 'lanes'
 	try Expect.equal(names.joined(separator: " "), expected: "standard waits")
 end 'the lanes of the table are chosen by name, in its order'
+
+test 'what a counted run\'s programs add to a count tells the seed\'s reach where the library reaches too'
+	var fake = countedHost(unseededCounts.clone(), second: unseededCounts.clone(), run: seededCounts.clone())
+	let measured = countedOn(fake)
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; blocks 2; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
+	let counting = repoPath("counting").path.clone()
+	let unseeded = "{counting} fuzz --seed=1 --count=2 --run-time=1,1000000,0 --worker="
+	let runs = fakeOut().join("counted").join("standard")
+	try requireRuns(fake.ran, word: "--worker=", expected: ["{unseeded}{runs.join("reference-0").join("record").path}", "{unseeded}{runs.join("reference-1").join("record").path}", "{counting} fuzz --seed=10 --count=3 --worker={runs.join("0").join("record").path}"])
+	let pins = "MAXON_HASH_SEED=6d61786f6e726561 MAXON_HASH_TIER=software MAXON_MAX_PROCS=1"
+	try Expect.equal(fake.pinned.joined(separator: "\n"), expected: "{pins}\n{pins}\n{pins}")
+	try Expect.contains(reportText(measured), needle: "  standard: ; opt 1, ir 0, check 0")
+	try Expect.contains(reportText(measured), needle: "opt, by counts and by presence: functions never reached")
+	try Expect.contains(reportText(measured), needle: "backend, by presence: functions never reached")
+	try Expect.contains(recordJson(measured), needle: "\"countedSeeds\":[[10,3]]")
+	try Expect.contains(summaryText(measured), needle: "| opt | by counts and by presence | 0 of 2 | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |")
+end 'what a counted run\'s programs add to a count tells the seed\'s reach where the library reaches too'
+
+// armsOf is a function of the module with an arm of each standing given, none of which only refuses, panics or prints.
+function armsOf(module String, name String, standing Standing, otherTarget bool, arms StandingList) returns FunctionFinding
+	var found = ArmFindings.create(0)
+	for arm in arms 'arms'
+		found.push(ArmFinding.make(PointKind.thenArm, line: 2, col: 2, standing: arm, deed: Deed.decides, text: "if x 'x'"))
+	end 'arms'
+	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/{module}/{name}.maxon", standing: standing, deed: Deed.decides, blocks: 0, otherTarget: otherTarget, arms: found)
+end 'armsOf'
+
+typealias StandingList = Array with Standing
+
+test 'the columns of a row add up to its arms, and the arms of another target are in a column of their own'
+	var fake = hostWith()
+	var measured = measuredOn("arm64-macos", fake: fake)
+	let everyStanding = [Standing.seeds, Standing.unjudged, Standing.libraryToo, Standing.nothing, Standing.model, Standing.libraryAlone] as StandingList
+	measured.functions.push(armsOf("opt", name: "each", standing: Standing.seeds, otherTarget: false, arms: everyStanding.clone()))
+	measured.functions.push(armsOf("backend", name: "foreign", standing: Standing.seeds, otherTarget: true, arms: everyStanding.clone()))
+	measured.functions.push(armsOf("backend", name: "shared", standing: Standing.seeds, otherTarget: false, arms: [Standing.seeds, Standing.nothing]))
+	for package in packagesOf(measured.functions) 'packages'
+		let counts = countsOf(measured.functions, package: package)
+		var columns = plus(counts.seeds, b: counts.unjudged)
+		columns = plus(columns, b: counts.libraryToo)
+		columns = plus(columns, b: counts.nothing)
+		columns = plus(columns, b: counts.model)
+		columns = plus(columns, b: counts.libraryAlone)
+		try Expect.equal(columns, expected: counts.arms)
+	end 'packages'
+	let summary = summaryText(measured)
+	try Expect.contains(summary, needle: "| opt | by presence | 0 of 3 | 8 | 2 | 1 | 1 | 2 | 1 | 1 | 0 |")
+	try Expect.contains(summary, needle: "| backend | by presence | 1 of 3 | 2 | 1 | 0 | 0 | 1 | 0 | 0 | 6 |")
+	let text = reportText(measured)
+	try Expect.contains(text, needle: "  arms of 2: reached by programs: at least 1; only by programs that nothing judges: 0; by the library too: 0; by nothing: 1; by the machine model alone: 0; by the library alone: 0; apart, of other targets: 6\n  of the 1 arms never reached, 0 only refuse, panic or print\n")
+	try Expect.isFalse(text.contains("backend:foreign"))
+end 'the columns of a row add up to its arms, and the arms of another target are in a column of their own'
+
+test 'a counted plan names lanes that the table holds and that judge their runs'
+	let lanes = reachLanes()
+	for name in countedPlan().lanes 'counted'
+		var judges = false
+		for lane in lanes 'table'
+			if lane.name == name then judges = lane.judgesRuns
+		end 'table'
+		try Expect.equal("{name} {judges}", expected: "{name} true")
+	end 'counted'
+end 'a counted plan names lanes that the table holds and that judge their runs'
+
+test 'what the library reaches and no counted program adds to stays not told'
+	var same = unseededCounts.clone()
+	try same.set(8, value: 3) otherwise panic("no point")
+	var fake = countedHost(unseededCounts.clone(), second: unseededCounts.clone(), run: same)
+	let measured = countedOn(fake)
+	try Expect.contains(summaryOf(functionOf(measured, key: "opt:expand")), needle: "else library too decides")
+end 'what the library reaches and no counted program adds to stays not told'
+
+// countsWith are the counts with value at the index at.
+function countsWith(counts CountList, at Count, value Count) returns CountList
+	var changed = counts.clone()
+	try changed.set(at, value: value) otherwise panic("no point")
+	return changed
+end 'countsWith'
+
+// requireRefused holds the measure whose second reference and run count as given to a refusal that says needle.
+function requireRefused(consumes second CountList, consumes run CountList, needle String) throws TestFailure
+	var fake = countedHost(unseededCounts.clone(), second: second, run: run)
+	try Expect.contains(countedRefusal(fake), needle: needle)
+end 'requireRefused'
+
+test 'counted runs are refused where two workers that run no seed count apart, or a run compiled the library anew, judged other seeds than its stretch holds or counted less than a worker that ran none'
+	requireRefused(countsWith(unseededCounts, at: 3, value: 4), run: seededCounts.clone(), needle: "count apart at 1 points")
+	requireRefused(unseededCounts.clone(), run: countsWith(seededCounts, at: 9, value: 1), needle: "3 seeds from 10 called driver:InterpreterChecks.compare")
+	requireRefused(unseededCounts.clone(), run: countsWith(seededCounts, at: 10, value: 2), needle: "called driver:prepareRuntime")
+	requireRefused(unseededCounts.clone(), run: countsWith(seededCounts, at: 11, value: 1), needle: "called driver:SharedRuntime.runtimeFor")
+	requireRefused(unseededCounts.clone(), run: countsWith(seededCounts, at: 8, value: 2), needle: "judged 2 of the 3 seeds from 10")
+	requireRefused(unseededCounts.clone(), run: countsWith(seededCounts, at: 5, value: 0), needle: "counted less than a worker that ran none at 1 points")
+end 'counted runs are refused where two workers that run no seed count apart, or a run compiled the library anew, judged other seeds than its stretch holds or counted less than a worker that ran none'

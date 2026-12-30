@@ -1,0 +1,189 @@
+// The counted runs, which tell a seed's reach from the library's in opt, ir and check. A worker of fuzz prepares the library
+// once and compiles the programs of its seeds on that build, so what a run of seeds counts at a point beyond what a worker that
+// ran no seed counts there is what the programs added. The rule holds only where a preparation counts alike each time, which
+// two such workers show, and where no seed has the runtime or the library compiled anew.
+
+// countedPackages are the packages whose reach a count tells. The back end's programs compile to code on a build of the library
+// in one lane alone, so it stays with presence.
+let countedPackages = [measuredPackage, "ir", "check"]
+
+// The lanes whose programs compile on their worker's build of the library, and that judge their runs. services compiles each
+// program from nothing, and joins, stacks and foreign build executables, each of which compiles the library again. A lane that
+// judges no run is left out: that it reaches an arm the library reaches says nothing of whether a judged program does, which a
+// native lane compiles where it cannot be counted.
+let countedLaneNames = ["standard", "proofs", "waits", "ownership", "modules", "splits", "concurrent"]
+
+// The flags of a lane that have it build executables: a counted run goes without them.
+let executableFlags = ["--native", "--sanitize"]
+
+let executableFlagPrefix = "--move-stacks="
+
+// SeedStretch is a run of seeds, count of them from first.
+type SeedStretch
+	var first as Count
+	var count as Count
+
+	static function make(first Count, count Count) returns Self
+		return Self{first: first, count: count}
+	end 'make'
+end 'SeedStretch'
+
+typealias SeedStretches = Array with SeedStretch
+
+// CountedPlan is which lanes have counted runs, and the seeds of each.
+type CountedPlan
+	var lanes as StringArray
+	var stretches as SeedStretches
+
+	static function make(consumes lanes StringArray, consumes stretches SeedStretches) returns Self
+		return Self{lanes: lanes, stretches: stretches}
+	end 'make'
+end 'CountedPlan'
+
+// countedPlan is the plan of a measure. Each stretch holds no seed that fuzz draws to have its checks compared
+// (comparesAlone), which every counted run shows again.
+function countedPlan() returns CountedPlan
+	return CountedPlan.make(countedLaneNames.clone(), stretches: [SeedStretch.make(91113, count: 76), SeedStretch.make(56092, count: 71), SeedStretch.make(69814, count: 64)])
+end 'countedPlan'
+
+// The pins of a counted run, without which two processes count apart: the probes of a hash table are counted, so they are
+// pinned to one seed, and the threads of a compile share its work as they are scheduled, so it has one processor.
+let countedHashSeed = "6d61786f6e726561"
+
+let countedHashTier = "software"
+
+let countedProcessors = "1"
+
+// What a fuzz run gives its own workers: the file by which a record is one that a run made, and a clock with no time left.
+let workerRecordMark = "supervised"
+
+let spentClockArgument = "--run-time=1,1000000,0"
+
+// The directories of the counted runs below the output directory, and of a run's worker below the run's.
+let countedDirectory = "counted"
+
+let recordDirectory = "record"
+
+// The functions of the driver by whose first counts a counted run is known to have judged its seeds, and to have compiled
+// neither the runtime nor the library anew: a comparison of checks, a runtime compiled, a runtime taken from a build that holds
+// no library of the program's.
+let driverModule = "driver"
+
+let seedJudged = "writtenAndRecorded"
+
+let compiledAnew = ["InterpreterChecks.compare", "prepareRuntime", "SharedRuntime.runtimeFor"]
+
+function countedFlags(lane ReachLane) returns StringArray
+	var flags = StringArray.create(0)
+	for flag in lane.flags 'flags'
+		if not executableFlags.contains(flag) and not flag.startsWith(executableFlagPrefix) then flags.push(flag.clone())
+	end 'flags'
+	return flags
+end 'countedFlags'
+
+// timesCalled is the first count of the driver's function of the name, the times that it was called.
+function timesCalled(reading Reading, name String) returns Count throws ReachFault
+	for entry in reading.shape.functions 'functions'
+		if entry.module == driverModule and entry.name == name and entry.count > 0 then return reading.countAt(entry.first)
+	end 'functions'
+	throw ReachFault.failed("the counting compiler has no function {driverModule}:{name}, by which a counted run is checked")
+end 'timesCalled'
+
+// countedPoints are the points of the counted packages that the build holds.
+function countedPoints(shape BuildShape) returns CountList
+	var points = CountList.create(0)
+	for entry in shape.functions 'functions'
+		if not countedPackages.contains(packageOf(entry.module)) then continue 'functions'
+		for at in entry.first upto entry.past() 'points'
+			if not shape.point(at).eliminated then points.push(at)
+		end 'points'
+	end 'functions'
+	return points
+end 'countedPoints'
+
+// countedRun runs one worker of the lane, which name names, and is what it counted.
+function countedRun(lane ReachLane, name String, consumes arguments StringArray, request MeasureRequest, exe FilePath, shape BuildShape, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	let directory = request.out.join(countedDirectory).join(lane.name).join(name)
+	let record = directory.join(recordDirectory)
+	try host.makeFresh(directory)
+	try host.makeFresh(record)
+	try host.writeText(record.join(workerRecordMark), text: "")
+	var words = countedFlags(lane)
+	words.append(arguments)
+	words.push("--worker={record.path}")
+	var environment = countingEnvironment(directory.join(dataDirectory))
+	environment.upsert("MAXON_HASH_SEED", value: countedHashSeed.clone())
+	environment.upsert("MAXON_HASH_TIER", value: countedHashTier.clone())
+	environment.upsert("MAXON_MAX_PROCS", value: countedProcessors.clone())
+	let run = try countingRun(words, environment: environment, directory: directory, label: "counted lane {lane.name}", exe: exe, host: host)
+	if not run.ended.succeeded() then throw ReachFault.failed("{run.job.line()} failed ({run.ended.text()}); its output is in {run.job.log.path} and {run.job.errors.path}")
+	let reading = try matchingReport(request, exe: exe, directory: directory, shape: shape, host: host)
+	if reading.aborted > 0 or reading.withoutCounts > 0 then throw ReachFault.failed("{run.job.line()} left counts that are not whole")
+	return reading
+end 'countedRun'
+
+// preparationOf is what a worker of the lane counts that runs no seed, which two workers have to count alike.
+function preparationOf(lane ReachLane, request MeasureRequest, exe FilePath, shape BuildShape, points CountList, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	// Two seeds: a worker with more than one program to judge prepares what the programs of a stretch share.
+	let unseeded = ["--seed=1", "--count=2", spentClockArgument.clone()]
+	let first = try countedRun(lane, name: "reference-0", arguments: unseeded.clone(), request: request, exe: exe, shape: shape, host: host)
+	let second = try countedRun(lane, name: "reference-1", arguments: unseeded.clone(), request: request, exe: exe, shape: shape, host: host)
+	var differing = 0 as Count
+	for at in points 'points'
+		if first.countAt(at) != second.countAt(at) then differing = plus(differing, b: 1)
+	end 'points'
+	if differing > 0 then throw ReachFault.failed("two workers of the {lane.name} lane that ran no seed count apart at {differing} points, so that no count tells a seed's reach (a counting compiler is built with --coverage --hash-env)")
+	let judged = try timesCalled(first, name: seedJudged)
+	if judged != 0 then throw ReachFault.failed("a worker of the {lane.name} lane with no time for seeds judged one")
+	return first
+end 'preparationOf'
+
+// countedReach adds to reached the points that the programs of one stretch of the lane add to its preparation.
+function countedReach(lane ReachLane, at Count, stretch SeedStretch, preparation Reading, request MeasureRequest, exe FilePath, points CountList, mutates reached PointSet, mutates host H) uses H throws ReachFault where H implements ReachHost
+	let seeds = "{stretch.count} seeds from {stretch.first}"
+	let run = try countedRun(lane, name: "{at}", arguments: ["--seed={stretch.first}", "--count={stretch.count}"], request: request, exe: exe, shape: preparation.shape, host: host)
+	let judged = try timesCalled(run, name: seedJudged)
+	if judged != stretch.count then throw ReachFault.failed("the {lane.name} lane judged {judged} of the {seeds}")
+	for name in compiledAnew 'anew'
+		let called = try timesCalled(run, name: name)
+		let calledUnseeded = try timesCalled(preparation, name: name)
+		if called != calledUnseeded then throw ReachFault.failed("the {lane.name} lane's {seeds} called {driverModule}:{name}, which compiles the library anew: no count of them tells a seed's reach (countedPlan)")
+	end 'anew'
+	var fewer = 0 as Count
+	for point in points 'points'
+		let before = preparation.countAt(point)
+		let after = run.countAt(point)
+		if after < before then fewer = plus(fewer, b: 1)
+		if after > before then reached.add(point)
+	end 'points'
+	if fewer > 0 then throw ReachFault.failed("the {lane.name} lane's {seeds} counted less than a worker that ran none at {fewer} points")
+end 'countedReach'
+
+// settledArms are the arms of each counted package that the library's own compiles reach and reached holds.
+function settledArms(shape BuildShape, reference PointSet, reached PointSet) returns CountList
+	var arms = CountList.create(0)
+	for package in countedPackages 'packages'
+		var settled = 0 as Count
+		for entry in shape.functions 'functions'
+			if packageOf(entry.module) != package then continue 'functions'
+			for at in entry.first upto entry.past() 'points'
+				if shape.point(at).isArm() and reference.holds(at) and reached.holds(at) then settled = plus(settled, b: 1)
+			end 'points'
+		end 'functions'
+		arms.push(settled)
+	end 'packages'
+	return arms
+end 'settledArms'
+
+// countedLane is the counted runs of a lane: its preparation, then each stretch. tally takes what they reach.
+function countedLane(lane ReachLane, plan CountedPlan, request MeasureRequest, exe FilePath, mutates tally Tally, mutates host H) uses H returns CountedRecord throws ReachFault where H implements ReachHost
+	if not lane.judgesRuns then throw ReachFault.failed("the {lane.name} lane judges no run, so that no count of it tells what a judged program reaches (countedPlan)")
+	let points = countedPoints(tally.reference.shape)
+	let preparation = try preparationOf(lane, request: request, exe: exe, shape: tally.reference.shape, points: points, host: host)
+	var reached = PointSet.empty(tally.reference.shape.points.count())
+	for (i, stretch) in plan.stretches.enumerated() 'stretches'
+		try countedReach(lane, at: i as Count, stretch: stretch, preparation: preparation, request: request, exe: exe, points: points, reached: reached, host: host)
+	end 'stretches'
+	tally.counted.unite(reached)
+	return CountedRecord.make(lane.name.clone(), flags: countedFlags(lane), arms: settledArms(tally.reference.shape, reference: tally.reference.reached, reached: reached))
+end 'countedLane'

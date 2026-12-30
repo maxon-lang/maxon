@@ -106,7 +106,8 @@ function countingCompiler(request MeasureRequest, mutates host H) uses H returns
 	try host.makeFresh(directory)
 	let exe = directory.join(executableName())
 	host.say("building the counting compiler {exe.path}")
-	try requiredRun(ReachJob.make(request.compiler.path.clone(), arguments: ["build", compilerTree.clone(), "--coverage", "--output={exe.path}"], environment: EnvMap.create(), log: directory.join("build.log"), errors: directory.join("build.err"), deadlineMs: buildDeadlineMs), host: host)
+	// A counted run pins the hash seed, which a program takes only where it was built to.
+	try requiredRun(ReachJob.make(request.compiler.path.clone(), arguments: ["build", compilerTree.clone(), "--coverage", "--hash-env", "--output={exe.path}"], environment: EnvMap.create(), log: directory.join("build.log"), errors: directory.join("build.err"), deadlineMs: buildDeadlineMs), host: host)
 	return exe
 end 'countingCompiler'
 
@@ -145,11 +146,36 @@ end 'referenceReading'
 
 typealias BlockCounts = Array with Count
 
+// LaneSets are the points that lanes of programs reach, those of the lanes that judge their runs apart from the others'.
+type LaneSets
+	var judged as PointSet
+	var unjudged as PointSet
+
+	static function empty(size Count) returns Self
+		return Self{judged: PointSet.empty(size), unjudged: PointSet.empty(size)}
+	end 'empty'
+
+	function takes(mutates self, reached PointSet, judges bool)
+		if judges 'judged'
+			judged.unite(reached)
+		end 'judged' else 'unjudged'
+			unjudged.unite(reached)
+		end 'unjudged'
+	end 'takes'
+
+	function byLanes(at Count) returns ByLanes
+		if judged.holds(at) then return ByLanes.judged
+		return ByLanes.unjudged if unjudged.holds(at) else ByLanes.none
+	end 'byLanes'
+end 'LaneSets'
+
 // Tally is what the lanes have reached so far, beside what the library's own compiles did.
 type Tally
 	var reference as Reading
-	var programs as PointSet
+	var programs as LaneSets
 	var tests as PointSet
+	// counted is what the programs of the counted runs add to their preparations.
+	var counted as PointSet
 	// blocks is, for each function, how many blocks of the lanes of programs reached a point that the reference does not.
 	var blocks as BlockCounts
 
@@ -159,18 +185,18 @@ type Tally
 		for _ in reference.shape.functions 'functions'
 			blocks.push(0)
 		end 'functions'
-		return Self{reference: reference, programs: PointSet.empty(size), tests: PointSet.empty(size), blocks: blocks}
+		return Self{reference: reference, programs: LaneSets.empty(size), tests: PointSet.empty(size), counted: PointSet.empty(size), blocks: blocks}
 	end 'start'
 
-	function takes(mutates self, makes LaneMakes, block PointSet)
+	function takes(mutates self, makes LaneMakes, block PointSet, judges bool)
 		match makes 'makes'
-			programs then self.takesPrograms(block)
+			programs then self.takesPrograms(block, judges: judges)
 			tests then tests.unite(block)
 		end 'makes'
 	end 'takes'
 
-	function takesPrograms(mutates self, block PointSet)
-		programs.unite(block)
+	function takesPrograms(mutates self, block PointSet, judges bool)
+		programs.takes(block, judges: judges)
 		for (i, entry) in reference.shape.functions.enumerated() 'functions'
 			for at in entry.first upto entry.past() 'points'
 				if not block.holds(at) or reference.reached.holds(at) then continue 'points'
@@ -182,28 +208,58 @@ type Tally
 	end 'takesPrograms'
 end 'Tally'
 
-// laneRun runs the lane once, and is what it reached.
-function laneRun(lane ReachLane, run Count, consumes seeds StringArray, request MeasureRequest, exe FilePath, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
-	let laneDirectory = request.out.join(lane.name)
-	let directory = laneDirectory.join("{run}")
-	try host.makeFresh(directory)
-	try host.makeFresh(directory.join(dataDirectory))
-	var arguments = ["fuzz"]
-	arguments.append(lane.flags.clone())
-	arguments.append(seeds)
-	arguments.push("--keep={laneDirectory.join("keep").path}")
-	let job = ReachJob.make(exe.path.clone(), arguments: arguments, environment: countingEnvironment(directory.join(dataDirectory)), log: directory.join("run.log"), errors: directory.join("run.err"), deadlineMs: laneDeadlineMs)
-	host.say("lane {lane.name}: {job.line()}")
+// timedRun runs a job of a lane, and says how it ended and after how long.
+function timedRun(job ReachJob, label String, mutates host H) uses H returns RunEnd where H implements ReachHost
+	host.say("{label}: {job.line()}")
 	let started = host.nowMs()
 	let ended = host.run(job)
 	let now = host.nowMs()
-	host.say("lane {lane.name}: {ended.text()} after {(now - started if now > started else 0) / 1000} s")
-	if not ended.succeeded() then record.failed.push("{job.line()}: {ended.text()}; its output is in {job.log.path}")
+	host.say("{label}: {ended.text()} after {(now - started if now > started else 0) / 1000} s")
+	return ended
+end 'timedRun'
+
+// matchingReport is the report of the counts below directory, which has to be of the build of shape.
+function matchingReport(request MeasureRequest, exe FilePath, directory FilePath, shape BuildShape, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
 	let reading = try reportOf(request, exe: exe, directory: directory, host: host)
-	if not reading.shape.matches(tally.reference.shape) then throw ReachFault.failed("the report of {directory.join(dataDirectory).path} lists another build than the reference's")
+	if not reading.shape.matches(shape) then throw ReachFault.failed("the report of {directory.join(dataDirectory).path} lists another build than the reference's")
+	return reading
+end 'matchingReport'
+
+// CountingRun is a run of fuzz on the counting compiler: its job and how it ended.
+type CountingRun
+	var job as ReachJob
+	var ended as RunEnd
+
+	static function make(consumes job ReachJob, consumes ended RunEnd) returns Self
+		return Self{job: job, ended: ended}
+	end 'make'
+end 'CountingRun'
+
+// countingRun runs fuzz with arguments on the counting compiler, its output in directory, which is there, and its counts below
+// it, for matchingReport.
+function countingRun(consumes arguments StringArray, consumes environment EnvMap, directory FilePath, label String, exe FilePath, mutates host H) uses H returns CountingRun throws ReachFault where H implements ReachHost
+	try host.makeFresh(directory.join(dataDirectory))
+	var words = ["fuzz"]
+	words.append(arguments)
+	let job = ReachJob.make(exe.path.clone(), arguments: words, environment: environment, log: directory.join("run.log"), errors: directory.join("run.err"), deadlineMs: laneDeadlineMs)
+	let ended = timedRun(job, label: label, host: host)
+	return CountingRun.make(job, ended: ended)
+end 'countingRun'
+
+// laneRun runs the lane once, and is what it reached.
+function laneRun(lane ReachLane, number Count, consumes seeds StringArray, request MeasureRequest, exe FilePath, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
+	let laneDirectory = request.out.join(lane.name)
+	let directory = laneDirectory.join("{number}")
+	try host.makeFresh(directory)
+	var arguments = lane.flags.clone()
+	arguments.append(seeds)
+	arguments.push("--keep={laneDirectory.join("keep").path}")
+	let run = try countingRun(arguments, environment: countingEnvironment(directory.join(dataDirectory)), directory: directory, label: "lane {lane.name}", exe: exe, host: host)
+	if not run.ended.succeeded() then record.failed.push("{run.job.line()}: {run.ended.text()}; its output is in {run.job.log.path}")
+	let reading = try matchingReport(request, exe: exe, directory: directory, shape: tally.reference.shape, host: host)
 	record.aborted = plus(record.aborted, b: reading.aborted)
 	record.withoutCounts = plus(record.withoutCounts, b: reading.withoutCounts)
-	tally.takes(lane.makes, block: reading.reached)
+	tally.takes(lane.makes, block: reading.reached, judges: lane.judgesRuns)
 	return reading.reached.clone()
 end 'laneRun'
 
@@ -213,7 +269,7 @@ function blockRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates
 	var ran = 0 as Count
 	while ran < request.blocks 'blocks'
 		let first = try request.firstSeed + ran * seedsPerBlock otherwise throw ReachFault.failed("the seeds pass a word: give a lower --first-seed")
-		let reached = try laneRun(lane, run: ran, seeds: ["--seed={first}", "--count={seedsPerBlock}"], request: request, exe: exe, record: record, tally: tally, host: host)
+		let reached = try laneRun(lane, number: ran, seeds: ["--seed={first}", "--count={seedsPerBlock}"], request: request, exe: exe, record: record, tally: tally, host: host)
 		let added = armsAdded(tally.reference.shape, block: reached, reference: tally.reference.reached, earlier: seen)
 		seen.unite(reached)
 		ran = ran + 1
@@ -233,7 +289,7 @@ function sampledRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutat
 		seedlessOnce(count) then seeds = ["--count={count}"]
 	end 'sampling'
 	if not seeds.isEmpty() 'once'
-		reached.unite(try laneRun(lane, run: 0, seeds: seeds, request: request, exe: exe, record: record, tally: tally, host: host))
+		reached.unite(try laneRun(lane, number: 0, seeds: seeds, request: request, exe: exe, record: record, tally: tally, host: host))
 		ran = 1
 	end 'once'
 	record.state = LaneState.ran(ran)
@@ -292,10 +348,11 @@ function findingsOf(request MeasureRequest, tally Tally, mutates host H) uses H 
 		var deed = deedOfName(entry.name, rules: rules)
 		var arms = ArmFindings.create(0)
 		var hasCode = false
+		let package = packageOf(entry.module)
 		for at in entry.first upto entry.past() 'points'
 			let point = tally.reference.shape.point(at)
 			if point.eliminated then continue 'points'
-			let placed = standingOf(tally.reference.reached.holds(at), programs: tally.programs.holds(at), tests: tally.tests.holds(at))
+			let placed = standingOf(tally.reference.reached.holds(at), present: tally.programs.byLanes(at).within(package), tests: tally.tests.holds(at), counted: tally.counted.holds(at))
 			if not hasCode and deed == Deed.decides and not point.isArm() then deed = try source.deed(point.kind, line: point.line, col: point.col, rules: rules)
 			if not hasCode or placed.ordinal > standing.ordinal then standing = placed
 			hasCode = true
@@ -341,7 +398,7 @@ function staleRows(shape BuildShape) returns StringArray
 	return stale
 end 'staleRows'
 
-function measure(request MeasureRequest, consumes lanes ReachLanes, mutates host H) uses H returns Measured throws ReachFault where H implements ReachHost
+function measure(request MeasureRequest, consumes lanes ReachLanes, plan CountedPlan, mutates host H) uses H returns Measured throws ReachFault where H implements ReachHost
 	// The choice of lanes is refused before the build, which takes minutes.
 	let chosen = try chosenLanes(lanes, choice: request.lanes)
 	let exe = try countingCompiler(request, host: host)
@@ -354,6 +411,10 @@ function measure(request MeasureRequest, consumes lanes ReachLanes, mutates host
 		reaches.push(reached.clone())
 	end 'lanes'
 	countLaneArms(records, reaches: reaches, reference: tally.reference)
+	var counted = CountedRecords.create(0)
+	for lane in chosen 'counted'
+		if plan.lanes.contains(lane.name) then counted.push(try countedLane(lane, plan: plan, request: request, exe: exe, tally: tally, host: host))
+	end 'counted'
 	let findings = try findingsOf(request, tally: tally, host: host)
-	return Measured.make(request.host.clone(), firstSeed: request.firstSeed, lanes: records, functions: findings, stale: staleRows(tally.reference.shape))
+	return Measured.make(request.host.clone(), firstSeed: request.firstSeed, lanes: records, counted: counted, stretches: plan.stretches.clone(), functions: findings, stale: staleRows(tally.reference.shape))
 end 'measure'
