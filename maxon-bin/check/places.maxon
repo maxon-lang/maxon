@@ -186,14 +186,25 @@ type PlaceSpan
 	end 'make'
 end 'PlaceSpan'
 
+// RelationSource is what a relation is known from. A full state gives up a derived one first, then a bound one (makeRoom).
+enum RelationSource
+	// derived is one that two others gave, through a place that both name.
+	derived
+	// bound is one that a binding or an assignment gave its place.
+	bound
+	// stated is one that a test, a loop, a table or a type gave.
+	stated
+end 'RelationSource'
+
 // Relation says that hi - lo >= gap: what 'hi >= lo' or 'hi > lo' proves, which a subtraction of the two reads.
 type Relation
 	export var hi as Place
 	export var lo as Place
 	export var gap as ast.I128
+	export var source as RelationSource
 
-	static function make(consumes hi Place, consumes lo Place, consumes gap ast.I128) returns Relation
-		return Relation{hi: hi, lo: lo, gap: gap}
+	static function make(consumes hi Place, consumes lo Place, consumes gap ast.I128, source RelationSource) returns Relation
+		return Relation{hi: hi, lo: lo, gap: gap, source: source}
 	end 'make'
 end 'Relation'
 
@@ -337,39 +348,54 @@ type RangeState
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
 	end 'refineField'
 
-	// relate records that hi - lo >= gap. A state that holds maxRelations already forgets the new one, which knowing less
-	// allows.
-	function relate(mutates self, hi Place, lo Place, gap ast.I128)
+	// relate records that hi - lo >= gap. In a state that holds maxRelations already it takes the room of a lesser one (makeRoom),
+	// so that the bindings before a guard do not cost the access behind it, or is forgotten, which knowing less allows.
+	function relate(mutates self, hi Place, lo Place, gap ast.I128, source RelationSource = RelationSource.stated)
 		for i in 0 upto relations.count() 'each'
 			if relations.get(i).hi.same(hi) and relations.get(i).lo.same(lo) 'found'
 				let wider = ast.maxI128(relations.get(i).gap, b: gap)
 				relations.get(i).gap = wider
+				if relations.get(i).source == RelationSource.derived then relations.get(i).source = source
 				return
 			end 'found'
 		end 'each'
-		if relations.count() < maxRelations 'room'
-			relations.push(Relation.make(hi.clone(), lo: lo.clone(), gap: gap.clone()))
-		end 'room'
+		if relations.count() >= maxRelations and not self.makeRoom(source) then return
+		relations.push(Relation.make(hi.clone(), lo: lo.clone(), gap: gap.clone(), source: source))
 	end 'relate'
+
+	// makeRoom takes out the oldest derived relation, or else the oldest bound one, for a relation from source, and says whether it did.
+	// It takes none out for a derived one, which equate and bridge add while they walk the relations by index.
+	function makeRoom(mutates self, source RelationSource) returns bool
+		if source == RelationSource.derived then return false
+		let oldest = try self.firstFrom(RelationSource.derived) otherwise try self.firstFrom(RelationSource.bound) otherwise return false
+		_ = try relations.remove(oldest) otherwise panic("ranges: no relation at its own index")
+		return true
+	end 'makeRoom'
+
+	function firstFrom(source RelationSource) returns Count throws ast.Miss
+		for i in 0 upto relations.count() 'each'
+			if relations.get(i).source == source then return i
+		end 'each'
+		throw ast.Miss.notFound
+	end 'firstFrom'
 
 	// equate records that v is w + by, as a binding or an assignment of 'w + by' leaves it, which nothing else known names
 	// yet: v is as far from every place w is related to as w is, moved by by, so 'hi = mid' keeps a relation of hi itself
 	// that a join with a path where hi did not change can find.
 	function equate(mutates self, v Place, w Place, by ast.I128)
-		let n = relations.count()
-		self.relate(v, lo: w, gap: by)
-		self.relate(w, lo: v, gap: by.neg())
-		for i in 0 upto n 'copies'
+		for i in 0 upto relations.count() 'copies'
 			if (try relations.get(i) otherwise panic("relations: index out of range")).lo.same(w) and not v.changes((try relations.get(i) otherwise panic("relations: index out of range")).hi) 'above'
 				let hi = (try relations.get(i) otherwise panic("relations: index out of range")).hi.clone()
 				let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.sub(by)
-				self.relate(hi, lo: v, gap: gap)
+				self.relate(hi, lo: v, gap: gap, source: RelationSource.derived)
 			end 'above' else if (try relations.get(i) otherwise panic("relations: index out of range")).hi.same(w) and not v.changes((try relations.get(i) otherwise panic("relations: index out of range")).lo) 'below'
 				let lo = (try relations.get(i) otherwise panic("relations: index out of range")).lo.clone()
 				let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.add(by)
-				self.relate(v, lo: lo, gap: gap)
+				self.relate(v, lo: lo, gap: gap, source: RelationSource.derived)
 			end 'below'
 		end 'copies'
+		self.relate(v, lo: w, gap: by, source: RelationSource.bound)
+		self.relate(w, lo: v, gap: by.neg(), source: RelationSource.bound)
 	end 'equate'
 
 	// gap is how far hi is known to lie above lo, if anything is known of it.
@@ -417,8 +443,8 @@ type RangeState
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
 	// high - m >= 1, each only where m is not the place of the other side, which the write changed.
 	function relateMidpoint(mutates self, m Place, low Place, high Place)
-		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero())
-		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one())
+		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero(), source: RelationSource.bound)
+		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one(), source: RelationSource.bound)
 	end 'relateMidpoint'
 
 	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
@@ -474,7 +500,7 @@ type RangeState
 						let hi = (try relations.get(i) otherwise panic("relations: index out of range")).hi.clone()
 						let lo = (try relations.get(j) otherwise panic("relations: index out of range")).lo.clone()
 						let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.add((try relations.get(j) otherwise panic("relations: index out of range")).gap)
-						self.relate(hi, lo: lo, gap: gap)
+						self.relate(hi, lo: lo, gap: gap, source: RelationSource.derived)
 					end 'bridged'
 				end 'below'
 			end 'through'
@@ -849,7 +875,7 @@ function betterGap(found bool, best ast.I128, gap ast.I128) returns ast.I128
 end 'betterGap'
 
 // maxRelations is how many relations a state holds at most, which bounds the chains least follows.
-let maxRelations = 32 as Count
+let maxRelations = 64 as Count
 
 // shiftedSpan is the values of s moved by by.
 function shiftedSpan(s Span, by ast.I128) returns Span
@@ -1195,7 +1221,7 @@ end 'joinField'
 
 // joinRelation gives the joined state out the relation i of a, with the gap both a and the other state know of it.
 function joinRelation(mutates list RangeStateList, out Count, a Count, i Count, other ast.I128)
-	let both = Relation.make((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).hi.clone(), lo: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).lo.clone(), gap: ast.minI128((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).gap, b: other))
+	let both = Relation.make((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).hi.clone(), lo: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).lo.clone(), gap: ast.minI128((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).gap, b: other), source: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).source)
 	(try list.get(out) otherwise panic("list: index out of range")).relations.push(both)
 end 'joinRelation'
 

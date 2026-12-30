@@ -342,9 +342,10 @@ end 'StoreProof'
 // it knows every one is (rule 2 of the owners): a value that holds none, a read out of the same owner, a key below the table's
 // count, a run that ends at or below it, and literals, union cases, a copy of a read and a static factory that returns a literal
 // whose parts are so, and a let bound to such a value, whose parts are judged where they are lets themselves (StoreProof.followed).
-// Anything else that holds a key, a var of a record among them, is unproven. place is the type of the part that e is stored in: a
-// number, and what is written of numbers alone, has no type that says it is a key, and is one where the part holds keys. Each
-// part is judged against the table as the parts before it left it.
+// A conditional or a try is so where each value it may give is. Anything else that holds a key, a var of a record among them, is
+// unproven, and so is a match: what an arm binds may be gone where the store judges it. place is the type of the part that e is
+// stored in: a number, and what is written of numbers alone, has no type that says it is a key, and is one where the part holds
+// keys. Each part is judged against the table as the parts before it left it.
 function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, place ast.TypeID, proof StoreProof) returns ast.NodeID
 	if e == 0 then return e
 	let began = partSince(r, e: e, since: proof.since)
@@ -368,19 +369,20 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	end 'table'
 	if content == proof.key 'key'
 		if current and storedKeyProven(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
-		return e
-	end 'key'
-	if isKeyRun(p, ms: ms, t: t) 'run'
+	end 'key' else if isKeyRun(p, ms: ms, t: t) 'run'
 		if current and storedRunProven(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
-		return e
 	end 'run'
 	let tree = ms.tree()
 	let k = tree.kindOf(e)
-	if k == ast.NodeKind.condExpr 'cond'
-		let first = unprovenStored(r, p: p, ms: ms, e: ast.condExprThen(tree, id: e), place: t, proof: proof)
-		if first != 0 then return first
-		return unprovenStored(r, p: p, ms: ms, e: ast.condExprElse(tree, id: e), place: t, proof: proof)
-	end 'cond'
+	if k == ast.NodeKind.condExpr or k == ast.NodeKind.tryExpr 'arms'
+		for value in armValues(r, ms: ms, e: e) 'values'
+			if not ast.comes(tree, e: value) then continue 'values'
+			let bad = unprovenStored(r, p: p, ms: ms, e: value, place: t, proof: proof)
+			if bad != 0 then return bad
+		end 'values'
+		return 0 as ast.NodeID
+	end 'arms'
+	if content == proof.key or isKeyRun(p, ms: ms, t: t) then return e
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
 		let ordered = (try r.typing.structLits.get(e as Count) otherwise panic("ranges: a record literal with no record of its fields")).ordered.clone()
 		for (i, value) in ordered.enumerated() 'fields'
@@ -409,6 +411,18 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	if bound != 0 then return unprovenStored(r, p: p, ms: ms, e: bound, place: t, proof: proof.throughLet())
 	return e
 end 'unprovenStored'
+
+// armValues are the values that the conditional or the try e gives one of. The fallback of a try that covers nothing that can fail
+// is none, as in the program that 'fix' leaves.
+function armValues(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
+	let t = ms.tree()
+	if t.kindOf(e) != ast.NodeKind.tryExpr then return ast.branchValues(t, e: e)
+	var values = ast.NodeIDList.create(0)
+	values.push(ast.tryExprE(t, id: e))
+	let fallback = ast.tryFallback(t, e: e)
+	if fallback != 0 and handlerMayRun(r, site: e) then values.push(fallback)
+	return values
+end 'armValues'
 
 // uncast is the expression e with the casts around it, and what gives it seen as another type, taken off.
 function uncast(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID

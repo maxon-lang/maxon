@@ -116,6 +116,13 @@ release's version as its heading when the release is cut.
   `bits(64)` is at most 32767. So a `try` around what that rules out, as `try (word shr 49) as Top otherwise 0` with a `Top` of
   `int(0 to 32767)`, is `E3944`.
   Fix: remove the `try` and its handler, or run `maxon fix`.
+- What a `try` or an `if let` binds, assigns or gives to a call keeps what is known of it, where 0.7.0 knew only its range: how it
+  lies to a count or to another variable, and the table whose key it is. A value after `otherwise` keeps what both have. So
+  behind `let last = try xs.count() - 1 otherwise return 0` a `try` around `xs.get(last)` is `E3944`, as is one around arithmetic
+  (`try n - 1` where an earlier `try n - 1` or `try n - 2` did not fail), around a cast of what such a sum proves in range, around
+  a `get` by the name of an `if let` or by an assigned `at = try at - 8 otherwise at`, and around a `get`, a `set` or a call at an
+  argument that is a `try` itself (`try xs.get(try xs.count() - 1 otherwise return 0) otherwise 0`).
+  Fix: remove the `try` and its handler, or run `maxon fix`.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.

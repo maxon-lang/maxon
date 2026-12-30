@@ -131,13 +131,13 @@ end 'main'
 (it is read again at the end), so both need a reuse copy — emit the `imul` in place and `x`
 is destroyed. `y * y` is the same op with its input DYING, so its dest coalesces; the value
 must be recorded as dying exactly ONCE even though it appears twice in the op.
-`p = 0`: `x = 9`, `y = 7`; `sq = 81`, `df = 0`, `t = 49`. So
+`p = q = 0`: `x = 9`, `y = 7`; `sq = 81`, `df = 0`, `t = 49`. So
 `81·100 + 0·10 + 9 + 49 = 8100 + 0 + 9 + 49 = 8158`. (A clobbered `x` would make the tail
 `81` instead of `9`, giving 8230.)
 ```maxon
-function sameTwice(p Integer) returns Integer
+function sameTwice(p Integer, q Integer) returns Integer
 	let x = try p + 9 otherwise panic("out of range")
-	let y = try p + 7 otherwise panic("out of range")
+	let y = try q + 7 otherwise panic("out of range")
 	let sq = try x * x otherwise panic("out of range")
 	let df = try x - x otherwise panic("out of range")
 	let t = try y * y otherwise panic("out of range")
@@ -145,7 +145,7 @@ function sameTwice(p Integer) returns Integer
 end 'sameTwice'
 
 function main() returns ExitCode
-	let r = sameTwice(0)
+	let r = sameTwice(0, q: 0)
 	if r == 8158 'ok'
 		return 0
 	end 'ok'
@@ -197,10 +197,10 @@ allocator that the later ones can coalesce too. A single missed copy turns `a` i
 and every subsequent difference is then wrong.
 The operands are derived from a parameter so none folds to an immediate: a constant right
 operand lowers to a `lea` and never reaches the two-address path at all.
-`p = 0`: `a = 100`, `b..f = 1..5`; `r1..r5 = 99, 98, 97, 96, 95`, summing to 485; `+ a` = 585.
+`p = top = 0`: `a = 100`, `b..f = 1..5`; `r1..r5 = 99, 98, 97, 96, 95`, summing to 485; `+ a` = 585.
 ```maxon
-function chain(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
+function chain(p Integer, top Integer) returns Integer
+	let a = try top + 100 otherwise panic("out of range")
 	let b = try p + 1 otherwise panic("out of range")
 	let c = try p + 2 otherwise panic("out of range")
 	let d = try p + 3 otherwise panic("out of range")
@@ -215,7 +215,7 @@ function chain(p Integer) returns Integer
 end 'chain'
 
 function main() returns ExitCode
-	let s = chain(0)
+	let s = chain(0, top: 0)
 	if s == 585 'ok'
 		return 0
 	end 'ok'
@@ -280,10 +280,10 @@ after the loop, with NOTHING added to the loop body. The splitter must both SEE 
 (the peak-finder's `reuseInputOutlivesOp` correction) and pick a victim the loop does not use.
 Miss the first and the colorer panics with no free register; miss the second and spill code
 lands in the loop body — still correct, and visible only in the emitted code.
-`p = 0`: `a = 20`, `b = 5`; the loop runs `i = 0, 1, 2` giving `b = 15, 5, 15`; `k1..k11 = 1..11`
+`p = start = 0`: `a = 20`, `b = 5`; the loop runs `i = 0, 1, 2` giving `b = 15, 5, 15`; `k1..k11 = 1..11`
 sum to 66. So `15 + 66 = 81`.
 ```maxon
-function loopReuse(p Integer) returns Integer
+function loopReuse(p Integer, start Integer) returns Integer
 	let k1 = try p + 1 otherwise panic("out of range")
 	let k2 = try p + 2 otherwise panic("out of range")
 	let k3 = try p + 3 otherwise panic("out of range")
@@ -296,7 +296,7 @@ function loopReuse(p Integer) returns Integer
 	let k10 = try p + 10 otherwise panic("out of range")
 	let k11 = try p + 11 otherwise panic("out of range")
 	let a = try p + 20 otherwise panic("out of range")
-	var b = try p + 5 otherwise panic("out of range")
+	var b = try start + 5 otherwise panic("out of range")
 	var i = 0 as Integer
 	while i < 3 'loop'
 		b = try a - b otherwise panic("out of range")
@@ -306,7 +306,7 @@ function loopReuse(p Integer) returns Integer
 end 'loopReuse'
 
 function main() returns ExitCode
-	let r = loopReuse(0)
+	let r = loopReuse(0, start: 0)
 	if r == 81 'ok'
 		return 0
 	end 'ok'
@@ -345,16 +345,16 @@ there. The emitted code (`--emit-ir`) shows the payoff directly: `subRegReg rbx,
 coalesce, no copy, and `d` sits in `rbx` across the call with no spill anywhere in the function.
 The scarce-class rule is not merely saving a `mov` here; it is keeping the reuse path's true
 register demand equal to the demand the pressure model counted.
-`p = 0`: `a = 100`, `b = 50`, `d = 50`; `k1..k12 = 1..12` sum to 78; `s = sink(78) = 78`. So
+`p = left = right = 0`: `a = 100`, `b = 50`, `d = 50`; `k1..k12 = 1..12` sum to 78; `s = sink(78) = 78`. So
 `50 + 78 = 128`.
 ```maxon
 function sink(x Integer) returns Integer
 	return x
 end 'sink'
 
-function tight(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
-	let b = try p + 50 otherwise panic("out of range")
+function tight(p Integer, left Integer, right Integer) returns Integer
+	let a = try left + 100 otherwise panic("out of range")
+	let b = try right + 50 otherwise panic("out of range")
 	let k1 = try p + 1 otherwise panic("out of range")
 	let k2 = try p + 2 otherwise panic("out of range")
 	let k3 = try p + 3 otherwise panic("out of range")
@@ -374,7 +374,7 @@ function tight(p Integer) returns Integer
 end 'tight'
 
 function main() returns ExitCode
-	let r = tight(0)
+	let r = tight(0, left: 0, right: 0)
 	if r == 128 'ok'
 		return 0
 	end 'ok'

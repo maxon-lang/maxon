@@ -3,12 +3,15 @@ enum ArmedShape
 	bound = "a let of the key that an arm binds"
 	assigned = "an assignment of the key that an arm binds"
 	either = "a let of a key that each of two arms gives"
+	handled = "a let of a key from before the match, where a try around it fails"
 	walked = "a let of the run that an arm binds"
 	held = "a key in the record that an arm binds"
 
 	// isWritten is whether a case is written of the shape and the place. A key in a record that an arm binds is known only where the
-	// match lends the owner's own part, which lets nothing change the owner in an arm: only a refused case changes it there.
+	// match lends the owner's own part, which lets nothing change the owner in an arm: only a refused case changes it there. A key from
+	// before the match is one more beside a call that fails in the arm that is run.
 	function isWritten(place ArmedPlace, replaces bool) returns bool
+		if self == ArmedShape.handled then return place == ArmedPlace.within
 		if self != ArmedShape.held then return true
 		return match place 'place'
 			before or
@@ -35,7 +38,7 @@ function armedCase(mutates g OrderedGen, shape ArmedShape, replaces bool, place 
 	let still = shape == ArmedShape.held and calm
 	let copies = not still and (place == ArmedPlace.within or place == ArmedPlace.leaves or (shape != ArmedShape.held and g.rng.chance(halfTheTime)))
 	// The arm that takes the key from elsewhere in the owner is the one run.
-	let other = shape == ArmedShape.either and place != ArmedPlace.within and g.rng.chance(halfTheTime)
+	let other = shape == ArmedShape.handled or (shape == ArmedShape.either and place != ArmedPlace.within and g.rng.chance(halfTheTime))
 	let changes = "{g.helper}Changes"
 	let owner = "{g.helper}Owner"
 	let part = "{g.helper}Part"
@@ -47,7 +50,8 @@ function armedCase(mutates g OrderedGen, shape ArmedShape, replaces bool, place 
 	let filled = match shape 'filled'
 		bound or
 		assigned or
-		either gives "{part}.under(k)"
+		either or
+		handled gives "{part}.under(k)"
 		walked gives "{part}.kids(o.nodes.keys())"
 		held gives "{part}.held({hop}.make(k))"
 	end 'filled'
@@ -65,6 +69,7 @@ function armedCase(mutates g OrderedGen, shape ArmedShape, replaces bool, place 
 		bound then body.append(matchGiving("{kwLet} key", subject: subject, binds: "under(key)", gives: "key", top: left, unread: ["kids", "held"], call: call, place: place))
 		assigned then body.append(joined(["{kwVar} key = o.nodes.push(5)"], after: matchGiving("key", subject: subject, binds: "under(key)", gives: "key", top: left, unread: ["kids", "held"], call: call, place: place)))
 		either then body.append(matchGiving("{kwLet} key", subject: subject, binds: "under(key)", gives: "key", top: tried("o.keys.get(0)", fallback: left), unread: ["kids", "held"], call: call, place: place))
+		handled then body.append(handledKey(g, owner: owner, subject: subject, call: call))
 		walked then body.append(matchGiving("{kwLet} run", subject: subject, binds: "kids(run)", gives: "run.clone()", top: left, unread: ["under", "held"], call: call, place: place))
 		held then body.append(armedRead(subject, call: call, calls: place == ArmedPlace.within and not still))
 	end 'shape'
@@ -72,7 +77,8 @@ function armedCase(mutates g OrderedGen, shape ArmedShape, replaces bool, place 
 	match shape 'read'
 		bound or
 		assigned or
-		either then body.push(sum)
+		either or
+		handled then body.push(sum)
 		walked then body.append(labelled("{kwFor} key {kwIn} run", label: "run", body: [sum]))
 		held then break
 	end 'read'
@@ -96,6 +102,16 @@ function matchGiving(target String, subject String, binds String, gives String, 
 	end 'unread'
 	return labelled("{target} = {kwMatch} {subject}", label: "part", body: arms)
 end 'matchGiving'
+
+// handledKey gives a let the key that the match on subject gives, or on a failure one that a push gave before it. The arm that is
+// run makes the call and then fails, where on a success it would give a key of the table that the call left.
+function handledKey(mutates g OrderedGen, owner String, subject String, call String) returns StringList
+	let fails = "{g.helper}Fails"
+	g.helpers.push(method("{kwFunction} {fails}({kwMutates} o {owner}) {kwReturns} Tag {kwThrows} Boom", name: fails, body: ["_ = {call}", "{kwThrow} Boom.bang"]))
+	let none = panicking("no key")
+	let arms = ["under(key) {kwGives} key", "top {kwGives} o.nodes.push(8) {kwIf} {fails}(o) > 0 {kwElse} o.nodes.push(7)", "kids {kwGives} {none}", "held {kwGives} {none}"]
+	return joined(["{kwLet} root = o.nodes.push(9)"], after: spliced("{kwLet} key = {kwTry} ", lines: labelled("{kwMatch} {subject}", label: "part", body: arms), after: " {kwOtherwise} root"))
+end 'handledKey'
 
 // armedRead reads the table by the key in the record that an arm binds, after the call where it calls.
 function armedRead(subject String, call String, calls bool) returns StringList

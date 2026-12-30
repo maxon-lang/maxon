@@ -327,11 +327,11 @@ range AT the peak — storing it at its DEF and reloading it before its post-pea
 rewriting only the post-peak use — so `a1` is dead across the peak (freeing its register there)
 and the pre-peak use keeps the original value. (Reloading before the FIRST use instead would
 leave the reloaded value spanning the peak, so pressure would never drop and the splitter could
-not converge — the bug this guards.) With `p = 0`: `a1 = 1`, `w = 1`, `peak = (1+2+…+15) + 1 =
+not converge — the bug this guards.) With `p = seed = 0`: `a1 = 1`, `w = 1`, `peak = (1+2+…+15) + 1 =
 121`, `z = 1 + 121 = 122`.
 ```maxon
-function usedBeforeAndAfter(p Integer) returns Integer
-	let a1 = try p + 1 otherwise panic("out of range")
+function usedBeforeAndAfter(p Integer, seed Integer) returns Integer
+	let a1 = try seed + 1 otherwise panic("out of range")
 	let w = try a1 + p otherwise panic("out of range")
 	let b1 = try p + 1 otherwise panic("out of range")
 	let b2 = try p + 2 otherwise panic("out of range")
@@ -354,7 +354,7 @@ function usedBeforeAndAfter(p Integer) returns Integer
 end 'usedBeforeAndAfter'
 
 function main() returns ExitCode
-	return try usedBeforeAndAfter(0) as ExitCode otherwise panic("out of range")
+	return try usedBeforeAndAfter(0, seed: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -402,11 +402,11 @@ the pool) AND the reuse input `a` OUTLIVES it — so the colorer materializes a 
 it, one extra register the peak-finder must count. The peak-finder adds the same reuse-copy
 transient the liveness pass folds into `maxPressure`, so it and the driver guard agree: the op is
 found as the peak and one value crossing it is spilled. Without the transient in the peak-finder
-the function would enter the splitter loop yet find no raw peak, and panic. `p = 0`: `a = 100`,
+the function would enter the splitter loop yet find no raw peak, and panic. `p = seed = 0`: `a = 100`,
 `rhs = 50`, `d = 50`, and `(2+3+…+13) + d + a = 90 + 50 + 100 = 240`.
 ```maxon
-function reuseTransientOverflow(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
+function reuseTransientOverflow(p Integer, seed Integer) returns Integer
+	let a = try seed + 100 otherwise panic("out of range")
 	let b1 = try p + 2 otherwise panic("out of range")
 	let b2 = try p + 3 otherwise panic("out of range")
 	let b3 = try p + 4 otherwise panic("out of range")
@@ -426,7 +426,7 @@ function reuseTransientOverflow(p Integer) returns Integer
 end 'reuseTransientOverflow'
 
 function main() returns ExitCode
-	return try reuseTransientOverflow(0) as ExitCode otherwise panic("out of range")
+	return try reuseTransientOverflow(0, seed: 0) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
@@ -440,13 +440,13 @@ typealias Integer = int(i64.min to i64.max)
 of which alone exceeds the pool — and is read BETWEEN them (`u1 = a + s1`) and AFTER the
 second (`u2 = a + s2`). So `a` must be split out around *both* peaks: stored, reloaded for
 `u1`, and (the reload) split again around the second peak, reloaded for `u2`. `s1 = s2 =
-sum(1..13) = 91`, `u1 = u2 = 191`, so `f(0) = 382`. `main` returns `0` iff `f` computes it —
+sum(1..13) = 91`, `u1 = u2 = 191`, so `f(0, seed: 0, second: 0) = 382`. `main` returns `0` iff `f` computes it —
 a wrong value (a multi-peak miscompile would compute ≈ 226 here) returns `99`
 instead. (The self-check avoids the exit-code's mod-256 wrap: `382 & 0xFF` is `126`, which
 would masquerade as a plausible direct exit code.)
 ```maxon
-function f(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
+function f(p Integer, seed Integer, second Integer) returns Integer
+	let a = try seed + 100 otherwise panic("out of range")
 	let b1 = try p + 1 otherwise panic("out of range")
 	let b2 = try p + 2 otherwise panic("out of range")
 	let b3 = try p + 3 otherwise panic("out of range")
@@ -462,26 +462,26 @@ function f(p Integer) returns Integer
 	let b13 = try p + 13 otherwise panic("out of range")
 	let s1 = try b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 otherwise panic("out of range")
 	let u1 = try a + s1 otherwise panic("out of range")
-	let c1 = try p + 1 otherwise panic("out of range")
-	let c2 = try p + 2 otherwise panic("out of range")
-	let c3 = try p + 3 otherwise panic("out of range")
-	let c4 = try p + 4 otherwise panic("out of range")
-	let c5 = try p + 5 otherwise panic("out of range")
-	let c6 = try p + 6 otherwise panic("out of range")
-	let c7 = try p + 7 otherwise panic("out of range")
-	let c8 = try p + 8 otherwise panic("out of range")
-	let c9 = try p + 9 otherwise panic("out of range")
-	let c10 = try p + 10 otherwise panic("out of range")
-	let c11 = try p + 11 otherwise panic("out of range")
-	let c12 = try p + 12 otherwise panic("out of range")
-	let c13 = try p + 13 otherwise panic("out of range")
+	let c1 = try second + 1 otherwise panic("out of range")
+	let c2 = try second + 2 otherwise panic("out of range")
+	let c3 = try second + 3 otherwise panic("out of range")
+	let c4 = try second + 4 otherwise panic("out of range")
+	let c5 = try second + 5 otherwise panic("out of range")
+	let c6 = try second + 6 otherwise panic("out of range")
+	let c7 = try second + 7 otherwise panic("out of range")
+	let c8 = try second + 8 otherwise panic("out of range")
+	let c9 = try second + 9 otherwise panic("out of range")
+	let c10 = try second + 10 otherwise panic("out of range")
+	let c11 = try second + 11 otherwise panic("out of range")
+	let c12 = try second + 12 otherwise panic("out of range")
+	let c13 = try second + 13 otherwise panic("out of range")
 	let s2 = try c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 otherwise panic("out of range")
 	let u2 = try a + s2 otherwise panic("out of range")
 	return try u1 + u2 otherwise panic("out of range")
 end 'f'
 
 function main() returns ExitCode
-	let r = f(0)
+	let r = f(0, seed: 0, second: 0)
 	if r == 382 'ok'
 		return 0
 	end 'ok'
@@ -497,10 +497,10 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: multi-peak-three -->
 `a` (= 100) is live across THREE disjoint peaks (`b`, `c`, `d` sums) and read after each
 (`u1`, `u2`, `u3`), so its reload lineage is split three times — once per peak. `s1 = s2 =
-s3 = 91`, `u1 = u2 = u3 = 191`, `f(0) = 573`; `main` returns `0` iff correct.
+s3 = 91`, `u1 = u2 = u3 = 191`, `f(0, seed: 0, second: 0, third: 0) = 573`; `main` returns `0` iff correct.
 ```maxon
-function f(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
+function f(p Integer, seed Integer, second Integer, third Integer) returns Integer
+	let a = try seed + 100 otherwise panic("out of range")
 	let b1 = try p + 1 otherwise panic("out of range")
 	let b2 = try p + 2 otherwise panic("out of range")
 	let b3 = try p + 3 otherwise panic("out of range")
@@ -516,41 +516,41 @@ function f(p Integer) returns Integer
 	let b13 = try p + 13 otherwise panic("out of range")
 	let s1 = try b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 otherwise panic("out of range")
 	let u1 = try a + s1 otherwise panic("out of range")
-	let c1 = try p + 1 otherwise panic("out of range")
-	let c2 = try p + 2 otherwise panic("out of range")
-	let c3 = try p + 3 otherwise panic("out of range")
-	let c4 = try p + 4 otherwise panic("out of range")
-	let c5 = try p + 5 otherwise panic("out of range")
-	let c6 = try p + 6 otherwise panic("out of range")
-	let c7 = try p + 7 otherwise panic("out of range")
-	let c8 = try p + 8 otherwise panic("out of range")
-	let c9 = try p + 9 otherwise panic("out of range")
-	let c10 = try p + 10 otherwise panic("out of range")
-	let c11 = try p + 11 otherwise panic("out of range")
-	let c12 = try p + 12 otherwise panic("out of range")
-	let c13 = try p + 13 otherwise panic("out of range")
+	let c1 = try second + 1 otherwise panic("out of range")
+	let c2 = try second + 2 otherwise panic("out of range")
+	let c3 = try second + 3 otherwise panic("out of range")
+	let c4 = try second + 4 otherwise panic("out of range")
+	let c5 = try second + 5 otherwise panic("out of range")
+	let c6 = try second + 6 otherwise panic("out of range")
+	let c7 = try second + 7 otherwise panic("out of range")
+	let c8 = try second + 8 otherwise panic("out of range")
+	let c9 = try second + 9 otherwise panic("out of range")
+	let c10 = try second + 10 otherwise panic("out of range")
+	let c11 = try second + 11 otherwise panic("out of range")
+	let c12 = try second + 12 otherwise panic("out of range")
+	let c13 = try second + 13 otherwise panic("out of range")
 	let s2 = try c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 otherwise panic("out of range")
 	let u2 = try a + s2 otherwise panic("out of range")
-	let d1 = try p + 1 otherwise panic("out of range")
-	let d2 = try p + 2 otherwise panic("out of range")
-	let d3 = try p + 3 otherwise panic("out of range")
-	let d4 = try p + 4 otherwise panic("out of range")
-	let d5 = try p + 5 otherwise panic("out of range")
-	let d6 = try p + 6 otherwise panic("out of range")
-	let d7 = try p + 7 otherwise panic("out of range")
-	let d8 = try p + 8 otherwise panic("out of range")
-	let d9 = try p + 9 otherwise panic("out of range")
-	let d10 = try p + 10 otherwise panic("out of range")
-	let d11 = try p + 11 otherwise panic("out of range")
-	let d12 = try p + 12 otherwise panic("out of range")
-	let d13 = try p + 13 otherwise panic("out of range")
+	let d1 = try third + 1 otherwise panic("out of range")
+	let d2 = try third + 2 otherwise panic("out of range")
+	let d3 = try third + 3 otherwise panic("out of range")
+	let d4 = try third + 4 otherwise panic("out of range")
+	let d5 = try third + 5 otherwise panic("out of range")
+	let d6 = try third + 6 otherwise panic("out of range")
+	let d7 = try third + 7 otherwise panic("out of range")
+	let d8 = try third + 8 otherwise panic("out of range")
+	let d9 = try third + 9 otherwise panic("out of range")
+	let d10 = try third + 10 otherwise panic("out of range")
+	let d11 = try third + 11 otherwise panic("out of range")
+	let d12 = try third + 12 otherwise panic("out of range")
+	let d13 = try third + 13 otherwise panic("out of range")
 	let s3 = try d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10 + d11 + d12 + d13 otherwise panic("out of range")
 	let u3 = try a + s3 otherwise panic("out of range")
 	return try u1 + u2 + u3 otherwise panic("out of range")
 end 'f'
 
 function main() returns ExitCode
-	let r = f(0)
+	let r = f(0, seed: 0, second: 0, third: 0)
 	if r == 573 'ok'
 		return 0
 	end 'ok'
@@ -567,11 +567,11 @@ typealias Integer = int(i64.min to i64.max)
 TWO independent values `a` (= 100) and `e` (= 50) are BOTH live across BOTH peaks and read
 between and after each — so the splitter maintains two separate reload lineages at once,
 each split around both peaks. `u1 = a + s1 = 191`, `w1 = e + s1 = 141`, `u2 = 191`, `w2 =
-141`, `f(0) = 664`; `main` returns `0` iff correct.
+141`, `f(0, firstSeed: 0, secondSeed: 0, second: 0) = 664`; `main` returns `0` iff correct.
 ```maxon
-function f(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
-	let e = try p + 50 otherwise panic("out of range")
+function f(p Integer, firstSeed Integer, secondSeed Integer, second Integer) returns Integer
+	let a = try firstSeed + 100 otherwise panic("out of range")
+	let e = try secondSeed + 50 otherwise panic("out of range")
 	let b1 = try p + 1 otherwise panic("out of range")
 	let b2 = try p + 2 otherwise panic("out of range")
 	let b3 = try p + 3 otherwise panic("out of range")
@@ -588,19 +588,19 @@ function f(p Integer) returns Integer
 	let s1 = try b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 otherwise panic("out of range")
 	let u1 = try a + s1 otherwise panic("out of range")
 	let w1 = try e + s1 otherwise panic("out of range")
-	let c1 = try p + 1 otherwise panic("out of range")
-	let c2 = try p + 2 otherwise panic("out of range")
-	let c3 = try p + 3 otherwise panic("out of range")
-	let c4 = try p + 4 otherwise panic("out of range")
-	let c5 = try p + 5 otherwise panic("out of range")
-	let c6 = try p + 6 otherwise panic("out of range")
-	let c7 = try p + 7 otherwise panic("out of range")
-	let c8 = try p + 8 otherwise panic("out of range")
-	let c9 = try p + 9 otherwise panic("out of range")
-	let c10 = try p + 10 otherwise panic("out of range")
-	let c11 = try p + 11 otherwise panic("out of range")
-	let c12 = try p + 12 otherwise panic("out of range")
-	let c13 = try p + 13 otherwise panic("out of range")
+	let c1 = try second + 1 otherwise panic("out of range")
+	let c2 = try second + 2 otherwise panic("out of range")
+	let c3 = try second + 3 otherwise panic("out of range")
+	let c4 = try second + 4 otherwise panic("out of range")
+	let c5 = try second + 5 otherwise panic("out of range")
+	let c6 = try second + 6 otherwise panic("out of range")
+	let c7 = try second + 7 otherwise panic("out of range")
+	let c8 = try second + 8 otherwise panic("out of range")
+	let c9 = try second + 9 otherwise panic("out of range")
+	let c10 = try second + 10 otherwise panic("out of range")
+	let c11 = try second + 11 otherwise panic("out of range")
+	let c12 = try second + 12 otherwise panic("out of range")
+	let c13 = try second + 13 otherwise panic("out of range")
 	let s2 = try c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12 + c13 otherwise panic("out of range")
 	let u2 = try a + s2 otherwise panic("out of range")
 	let w2 = try e + s2 otherwise panic("out of range")
@@ -608,7 +608,7 @@ function f(p Integer) returns Integer
 end 'f'
 
 function main() returns ExitCode
-	let r = f(0)
+	let r = f(0, firstSeed: 0, secondSeed: 0, second: 0)
 	if r == 664 'ok'
 		return 0
 	end 'ok'
@@ -626,28 +626,28 @@ typealias Integer = int(i64.min to i64.max)
 whose reduced pool of five callee-saved registers is the binding constraint. `a` is read
 after the peak (`u1 = a + s1`) and after the call (`u2 = a + d… + r`), so its reload must
 survive — or be split again — across the call. `s1 = sum(1..14) = 105`, `u1 = 205`; `u2 =
-100 + sum(1..6) + sink(0) = 121`; `f(0) = 326`; `main` returns `0` iff correct.
+100 + sum(1..6) + sink(0) = 121`; `f(0, seed: 0, initial: 0) = 326`; `main` returns `0` iff correct.
 ```maxon
 function sink(x Integer) returns Integer
 	return x
 end 'sink'
 
-function f(p Integer) returns Integer
-	let a = try p + 100 otherwise panic("out of range")
-	let b1 = try p + 1 otherwise panic("out of range")
-	let b2 = try p + 2 otherwise panic("out of range")
-	let b3 = try p + 3 otherwise panic("out of range")
-	let b4 = try p + 4 otherwise panic("out of range")
-	let b5 = try p + 5 otherwise panic("out of range")
-	let b6 = try p + 6 otherwise panic("out of range")
-	let b7 = try p + 7 otherwise panic("out of range")
-	let b8 = try p + 8 otherwise panic("out of range")
-	let b9 = try p + 9 otherwise panic("out of range")
-	let b10 = try p + 10 otherwise panic("out of range")
-	let b11 = try p + 11 otherwise panic("out of range")
-	let b12 = try p + 12 otherwise panic("out of range")
-	let b13 = try p + 13 otherwise panic("out of range")
-	let b14 = try p + 14 otherwise panic("out of range")
+function f(p Integer, seed Integer, initial Integer) returns Integer
+	let a = try seed + 100 otherwise panic("out of range")
+	let b1 = try initial + 1 otherwise panic("out of range")
+	let b2 = try initial + 2 otherwise panic("out of range")
+	let b3 = try initial + 3 otherwise panic("out of range")
+	let b4 = try initial + 4 otherwise panic("out of range")
+	let b5 = try initial + 5 otherwise panic("out of range")
+	let b6 = try initial + 6 otherwise panic("out of range")
+	let b7 = try initial + 7 otherwise panic("out of range")
+	let b8 = try initial + 8 otherwise panic("out of range")
+	let b9 = try initial + 9 otherwise panic("out of range")
+	let b10 = try initial + 10 otherwise panic("out of range")
+	let b11 = try initial + 11 otherwise panic("out of range")
+	let b12 = try initial + 12 otherwise panic("out of range")
+	let b13 = try initial + 13 otherwise panic("out of range")
+	let b14 = try initial + 14 otherwise panic("out of range")
 	let s1 = try b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 + b14 otherwise panic("out of range")
 	let u1 = try a + s1 otherwise panic("out of range")
 	let d1 = try p + 1 otherwise panic("out of range")
@@ -662,7 +662,7 @@ function f(p Integer) returns Integer
 end 'f'
 
 function main() returns ExitCode
-	let r = f(0)
+	let r = f(0, seed: 0, initial: 0)
 	if r == 326 'ok'
 		return 0
 	end 'ok'
@@ -1302,7 +1302,7 @@ pending-register forbid it is forbidden none of them and can take `argReg[0]` �
 after it has been placed.
 
 `sink4` weighs its four arguments by powers of ten so ANY clobber or permutation shows in the
-answer rather than cancelling: `sink4(1, 2, 3, 7) = 1237`, `s = sum(1..28) = 406`, `f(0) = 1643`.
+answer rather than cancelling: `sink4(1, 2, 3, 7) = 1237`, `s = sum(1..28) = 406`, `f(0, seed: 0, sumBase: 0) = 1643`.
 
 ⚠ THE WIDTH IS LOAD-BEARING, for the reason `two-pressure-humps-exhaust-a-positional-gap` gives:
 `a` must be evicted, so the straight-line peak has to exceed the pool of the WIDEST target — 24
@@ -1312,36 +1312,36 @@ function sink4(a Integer, b Integer, c Integer, d Integer) returns Integer
 	return try a * 1000 + b * 100 + c * 10 + d otherwise panic("out of range")
 end 'sink4'
 
-function f(p Integer) returns Integer
-	let a = try p + 7 otherwise panic("out of range")
-	let b1 = try p + 1 otherwise panic("out of range")
-	let b2 = try p + 2 otherwise panic("out of range")
-	let b3 = try p + 3 otherwise panic("out of range")
-	let b4 = try p + 4 otherwise panic("out of range")
-	let b5 = try p + 5 otherwise panic("out of range")
-	let b6 = try p + 6 otherwise panic("out of range")
-	let b7 = try p + 7 otherwise panic("out of range")
-	let b8 = try p + 8 otherwise panic("out of range")
-	let b9 = try p + 9 otherwise panic("out of range")
-	let b10 = try p + 10 otherwise panic("out of range")
-	let b11 = try p + 11 otherwise panic("out of range")
-	let b12 = try p + 12 otherwise panic("out of range")
-	let b13 = try p + 13 otherwise panic("out of range")
-	let b14 = try p + 14 otherwise panic("out of range")
-	let b15 = try p + 15 otherwise panic("out of range")
-	let b16 = try p + 16 otherwise panic("out of range")
-	let b17 = try p + 17 otherwise panic("out of range")
-	let b18 = try p + 18 otherwise panic("out of range")
-	let b19 = try p + 19 otherwise panic("out of range")
-	let b20 = try p + 20 otherwise panic("out of range")
-	let b21 = try p + 21 otherwise panic("out of range")
-	let b22 = try p + 22 otherwise panic("out of range")
-	let b23 = try p + 23 otherwise panic("out of range")
-	let b24 = try p + 24 otherwise panic("out of range")
-	let b25 = try p + 25 otherwise panic("out of range")
-	let b26 = try p + 26 otherwise panic("out of range")
-	let b27 = try p + 27 otherwise panic("out of range")
-	let b28 = try p + 28 otherwise panic("out of range")
+function f(p Integer, seed Integer, sumBase Integer) returns Integer
+	let a = try seed + 7 otherwise panic("out of range")
+	let b1 = try sumBase + 1 otherwise panic("out of range")
+	let b2 = try sumBase + 2 otherwise panic("out of range")
+	let b3 = try sumBase + 3 otherwise panic("out of range")
+	let b4 = try sumBase + 4 otherwise panic("out of range")
+	let b5 = try sumBase + 5 otherwise panic("out of range")
+	let b6 = try sumBase + 6 otherwise panic("out of range")
+	let b7 = try sumBase + 7 otherwise panic("out of range")
+	let b8 = try sumBase + 8 otherwise panic("out of range")
+	let b9 = try sumBase + 9 otherwise panic("out of range")
+	let b10 = try sumBase + 10 otherwise panic("out of range")
+	let b11 = try sumBase + 11 otherwise panic("out of range")
+	let b12 = try sumBase + 12 otherwise panic("out of range")
+	let b13 = try sumBase + 13 otherwise panic("out of range")
+	let b14 = try sumBase + 14 otherwise panic("out of range")
+	let b15 = try sumBase + 15 otherwise panic("out of range")
+	let b16 = try sumBase + 16 otherwise panic("out of range")
+	let b17 = try sumBase + 17 otherwise panic("out of range")
+	let b18 = try sumBase + 18 otherwise panic("out of range")
+	let b19 = try sumBase + 19 otherwise panic("out of range")
+	let b20 = try sumBase + 20 otherwise panic("out of range")
+	let b21 = try sumBase + 21 otherwise panic("out of range")
+	let b22 = try sumBase + 22 otherwise panic("out of range")
+	let b23 = try sumBase + 23 otherwise panic("out of range")
+	let b24 = try sumBase + 24 otherwise panic("out of range")
+	let b25 = try sumBase + 25 otherwise panic("out of range")
+	let b26 = try sumBase + 26 otherwise panic("out of range")
+	let b27 = try sumBase + 27 otherwise panic("out of range")
+	let b28 = try sumBase + 28 otherwise panic("out of range")
 	let s = try b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 + b10 + b11 + b12 + b13 + b14 + b15 + b16 + b17 + b18 + b19 + b20 + b21 + b22 + b23 + b24 + b25 + b26 + b27 + b28 otherwise panic("out of range")
 	let c0 = try p + 1 otherwise panic("out of range")
 	let c1 = try p + 2 otherwise panic("out of range")
@@ -1351,7 +1351,7 @@ function f(p Integer) returns Integer
 end 'f'
 
 function main() returns ExitCode
-	let r = f(0)
+	let r = f(0, seed: 0, sumBase: 0)
 	if r == 1643 'ok'
 		return 0
 	end 'ok'

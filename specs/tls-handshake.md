@@ -925,8 +925,8 @@ function main() returns ExitCode
 	try client.receive(fromHex("17030300de3a6b8f90414a97d6959c3487680de5134a2b240e6cffac116e95d41d6af8f6b580dcf3d11d63c758db289a015940252f55713e061dc13e078891a38efbcf5753ad8ef170ad3c7353d16d9da773b9ca7f2b9fa1b6c0d4a3d03f75e09c30ba1e62972ac46f75f7b981be63439b2999ce13064615139891d5e4c5b406f16e3fc181a77ca475840025db2f0a77f81b5ab05b94c01346755f69232c86519d86cbeeac87aac347d143f9605d64f650db4d023e70e952ca49fe5137121c74bc2697687e248746d6df353005f3bce18696129c8153556b3b6c6779b37bf15985684f")) otherwise return 5
 	var forged = fromHex("17030300432e937e11ef4ac740e538ad36005fc4a46932fc3225d05f82aa1b36e30efaf97d90e6dffc602dcb501a59a8fcc49c4bf2e5f0a21c0047c2abf332540dd032e167c2955d")
 	let last = try forged.count() - 1 otherwise panic("out of range")
-	let flipped = (try forged.get(last) otherwise return 6) xor 1
-	try forged.set(last, value: flipped) otherwise return 7
+	let flipped = forged.get(last) xor 1
+	forged.set(last, value: flipped)
 	try client.receive(forged) otherwise (failure) 'refused'
 		print("failure {failure}\n")
 		let records = client.session().takeRecords()

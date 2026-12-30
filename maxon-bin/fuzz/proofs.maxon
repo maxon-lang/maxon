@@ -510,8 +510,9 @@ type ProofGen
 
 	// innermost is the array and the place of the fact stated last, which the probes and the first use read under.
 	function innermost() returns ProofTarget
-		let top = try focusArrays.count() - 1 otherwise panic("fuzz: a use of a fact that was never stated")
-		let array = try focusArrays.get(top) otherwise panic("focusArrays: index out of range")
+		if focusArrays.isEmpty() then panic("fuzz: a use of a fact that was never stated")
+		let top = focusArrays.count() - 1
+		let array = focusArrays.get(top)
 		let place = (try focusPlaces.get(top) otherwise panic("focusPlaces: index out of range")).clone()
 		return ProofTarget.make(array, index: place)
 	end 'innermost'
@@ -1417,12 +1418,14 @@ type ProofGen
 	end 'scenario'
 
 	// updatesFunction writes a function whose one condition holds two to four updates by constants, some checked and some whose
-	// result goes nowhere. Each failure gives its own number, or a value that the updates before it made.
+	// result goes nowhere, to a variable that nothing reads: the check of a '_ =' that an earlier one makes needless is no fix's to
+	// remove. Each failure gives its own number, or a value that the updates before it made.
 	function updatesFunction(mutates self)
 		self.line("{kwFunction} updates(n Count) {kwReturns} Count")
 		self.indentMore()
 		self.line("{kwVar} a = n")
 		self.line("{kwVar} b = n")
+		self.line("{kwVar} unread = n")
 		self.line("{kwIf} n > 3 'far'")
 		self.indentMore()
 		let count = self.pickFrom(2, n: 3)
@@ -1434,7 +1437,7 @@ type ProofGen
 			if form == 0 'unchecked'
 				self.line("{place} = {place} xor {amount}")
 			end 'unchecked' else if form == 1 'unused'
-				self.line("_ = {proofHandled("n + {amount}", fallback: "{kwReturn} {given}")}")
+				self.line("unread = {proofHandled("n + {amount}", fallback: "{kwReturn} {given}")}")
 			end 'unused' else 'checked'
 				self.line("{place} = {proofHandled("{place} + {amount}", fallback: "{kwReturn} {given}")}")
 			end 'checked'

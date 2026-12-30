@@ -5840,7 +5840,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.awaitany.maxon:43:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.awaitany.maxon:44:23: 'held.remove(at as Count)' needs at as Count < held.count(), which is not known here: guard it with 'if at as Count < held.count()', or check it with 'try held.remove(at as Count) otherwise …'
+error E3057: specs/char-literal-to-int/error.awaitany.maxon:44:23: 'held.remove(at as Count)' needs at as Count < held.count(), which is not known here, and a guard that computes it again proves nothing of it: bind what is computed with a 'let' first and guard that, or check it with 'try held.remove(at as Count) otherwise …'
 ```
 
 <!-- test: error.awaitplus -->

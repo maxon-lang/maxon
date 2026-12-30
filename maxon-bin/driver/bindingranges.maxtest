@@ -1,0 +1,205 @@
+// A value keeps what the range analysis knows of it through every form that binds it. Each form of a try, an 'if let' or a match is
+// held here to the same facts, each as a function that must compile beside its neighbours that must not: where the state the value
+// or its fallback was made in is gone, and where one path gives a value that lacks the fact.
+
+// BoundFact is a fact of a value that a try gives, and the expressions that make it or lose it.
+type BoundFact
+	export let name as String
+	// tried has the fact where it does not fail. staleTried reads its value and then changes what the fact is about, and
+	// movesTried changes that first, so its own value has the fact and what the fallback read before has not.
+	export let tried as String
+	export let staleTried as String
+	export let movesTried as String
+	// kept has the fact, outside has not, and staleKept is kept after a change of what the fact is about.
+	export let kept as String
+	export let outside as String
+	export let staleKept as String
+	// changes changes what the fact is about, and outlived is whether a value bound before keeps the fact all the same.
+	export let changes as String
+	export let outlived as bool
+	// holds is the type of the value.
+	export let holds as String
+	let usedBy as String
+
+	static function make(name String, tried String, staleTried String, movesTried String, kept String, outside String, changes String, outlived bool, holds String, usedBy String) returns Self
+		return Self{name: name.clone(), tried: tried.clone(), staleTried: staleTried.clone(), movesTried: movesTried.clone(), kept: kept.clone(), outside: outside.clone(), staleKept: "({kept} if {changes} else {kept})", changes: changes.clone(), outlived: outlived, holds: holds.clone(), usedBy: usedBy.clone()}
+	end 'make'
+
+	// used is a use that needs the fact of value.
+	export function used(value String) returns String
+		return "{usedBy}({value})"
+	end 'used'
+
+	// paths are what a try may cover and fall back to, and whether the fact is lost on one of the two.
+	export function paths() returns BoundPaths
+		return [(tried.clone(), kept.clone(), "on both paths", false), (tried.clone(), outside.clone(), "not of the fallback", true), (staleTried.clone(), kept.clone(), "changed once the value is read", true), (movesTried.clone(), kept.clone(), "changed before the failure", true), (tried.clone(), staleKept.clone(), "changed by the fallback", true)]
+	end 'paths'
+end 'BoundFact'
+
+typealias BoundPaths = Array with ((String, String, String, bool))
+
+typealias BoundFacts = Array with BoundFact
+
+function boundFacts() returns BoundFacts
+	return [BoundFact.make("span", tried: "n - 100", staleTried: "(n if raised(n) else n) - 100", movesTried: "(n if raised(s) else n) - 100", kept: "s", outside: "n", changes: "raised(s)", outlived: true, holds: "Count", usedBy: "nine"), BoundFact.make("relation", tried: "xs.count() - 5", staleTried: "xs.count() - (5 if emptied(xs) else 5)", movesTried: "(xs.count() - 5 if emptied(xs) else xs.count() - 5)", kept: "i", outside: "n", changes: "emptied(xs)", outlived: false, holds: "Count", usedBy: "xs.get"), keyFact()]
+end 'boundFacts'
+
+function keyFact() returns BoundFact
+	return BoundFact.make("key", tried: "g.rows.check(n as Key)", staleTried: "(root if renewed(g) else g.rows.check(n as Key))", movesTried: "(g.rows.check(n as Key) if renewed(g) else g.rows.check(n as Key))", kept: "root", outside: "(n as Key)", changes: "renewed(g)", outlived: false, holds: "Key", usedBy: "g.rows.get")
+end 'keyFact'
+
+let bindingProgram = "typealias Num = int(0 to 1000)\ntypealias Digit = int(0 to 9)\ntypealias Nums = Array with Num\ntypealias Key = int(0 to i64.max) implements TableKey\ntypealias Rows = Table with (Key, Num)\n\nunion Link\n\tempty\n\tatKey(key Key)\n\tatDigit(digit Digit)\nend 'Link'\n\nunion Branch\n\tleaf(link Link)\nend 'Branch'\n\ntype Graph\n\texport var link as Link\n\texport var branch as Branch\n\texport var rows as Rows\n\n\tstatic function new() returns Graph\n\t\treturn Graph\{link: Link.empty, branch: Branch.leaf(Link.empty), rows: Rows.create()\}\n\tend 'new'\nend 'Graph'\n\ntype HeldCount\n\texport var at as Count\n\n\tstatic function make(at Count) returns HeldCount\n\t\treturn HeldCount\{at: at\}\n\tend 'make'\nend 'HeldCount'\n\ntype HeldKey\n\texport var at as Key\n\n\tstatic function make(at Key) returns HeldKey\n\t\treturn HeldKey\{at: at\}\n\tend 'make'\nend 'HeldKey'\n\nenum Lost implements Error\n\tlost\nend 'Lost'\n\nfunction nine(k Count) returns Count requires k <= 9\n\treturn k\nend 'nine'\n\nfunction low(k Digit) returns Count requires k <= 9\n\treturn k as Count\nend 'low'\n\nfunction raised(mutates n Count) returns bool\n\tn = 1000\n\treturn true\nend 'raised'\n\nfunction emptied(mutates xs Nums) returns bool\n\txs.clear()\n\treturn true\nend 'emptied'\n\nfunction renewed(mutates g Graph) returns bool\n\tg = Graph.new()\n\treturn true\nend 'renewed'\n\nfunction raisedAsked(mutates n Count) returns bool throws Lost\n\tn = 1000\n\treturn try asked(n)\nend 'raisedAsked'\n\nfunction asked(n Count) returns bool throws Lost\n\tif n == 7 then throw Lost.lost\n\treturn n > 3\nend 'asked'\n\n"
+
+// BoundCases is a program of one function for each case, with the name of each and whether it must be refused.
+type BoundCases
+	var text as String
+	var names as StringArray
+	var refused as Array with bool
+	var firstLines as project.CountList
+
+	static function none() returns Self
+		return Self{text: bindingProgram.clone(), names: StringArray.create(0), refused: Array.create(0), firstLines: project.CountList.create(0)}
+	end 'none'
+
+	function add(mutates self, name String, body String, refusal bool)
+		let at = names.count()
+		firstLines.push(lineCount(text))
+		names.push(name.clone())
+		refused.push(refusal)
+		let setup = "\tif n > 105 or s > 9 or at >= xs.count() then return 0\n\tvar i = at\n\tvar root = g.rows.push(1)\n"
+		let reads = "\tprint(\"\{i\} \{root as Count\}\\n\")\n"
+		text = "{text}function case{at}(mutates n Count, mutates s Count, at Count, mutates xs Nums, mutates g Graph) returns Count\n{setup}{reads}\t{deeper(body)}\nend 'case{at}'\n\n"
+	end 'add'
+
+	// judge panics, naming them, where a case is not judged as it must be, or a refusal is not that of a fact.
+	function judge()
+		var found = Array.filled(names.count(), value: false)
+		for e in loweredInTest("bindings.maxon", text: "{text}{mainText}") 'errors'
+			if e.code != diag.errRequiresUnproven and e.code != diag.errUncheckedFailure then panic("bindings: {e.format()}\n{text}")
+			var at = 0 as Count
+			while at + 1 < firstLines.count() and firstLines.get(at + 1) <= e.line 'after'
+				at = at + 1
+			end 'after'
+			try found.set(at, value: true) otherwise panic("bindings: an error past the functions: {e.format()}")
+		end 'errors'
+		var wrong = ""
+		for (i, name) in names.enumerated() 'cases'
+			if (try found.get(i) otherwise false) == (try refused.get(i) otherwise false) then continue 'cases'
+			wrong = "{wrong}\n\t{name} is {"accepted" if (try refused.get(i) otherwise false) else "refused"}"
+		end 'cases'
+		if wrong != "" then panic("bindings: of {names.count()} cases:{wrong}")
+	end 'judge'
+end 'BoundCases'
+
+// triesWithFallback are, by name, the statements that give k what tried gives, or fallback where it fails, and then run after.
+function triesWithFallback(fact BoundFact, tried String, fallback String, after String) returns StringPairs
+	let value = "try {tried} otherwise {fallback}"
+	return [("let", "let k = {value}\n{after}"), ("a var given later", "var k as {fact.holds}\nk = {value}\n{after}"), ("=", "var k = {fact.kept}\nk = {value}\n{after}"), ("= to a field", "var h = Held{fact.holds}.make({fact.kept})\nh.at = {value}\nlet k = h.at\n{after}"), ("nested", "let k = try ({fact.kept} if asked(n) else ({value})) otherwise {fact.kept}\n{after}"), ("nested fallback", "let k = try ({fact.kept} if asked(n) else {fact.kept}) otherwise ({value})\n{after}"), ("of an arm", "let k = match n 'arm'\n\t0 gives {fact.kept}\n\tdefault gives {value}\nend 'arm'\n{after}"), ("of a conditional", "let k = {fact.kept} if n == 0 else ({value})\n{after}")]
+end 'triesWithFallback'
+
+// triesThatLeave are, by name, the statements that run after with k, which tried gave.
+function triesThatLeave(tried String, after String) returns StringPairs
+	let inside = deeper(after)
+	return [("return", "let k = try {tried} otherwise return 0\n{after}"), ("panic", "let k = try {tried} otherwise panic(\"none\")\n{after}"), ("block", "let k = try {tried} otherwise 'left'\n\ts = 0\n\treturn 0\nend 'left'\n{after}"), ("break", "for _ in 0 upto 2 'each'\n\tlet k = try {tried} otherwise break 'each'\n\t{inside}\nend 'each'\nreturn 0"), ("continue", "for _ in 0 upto 2 'each'\n\tlet k = try {tried} otherwise continue 'each'\n\t{inside}\nend 'each'\nreturn 0"), ("if let", "if let k = try {tried} 'some'\n\t{inside}\nend 'some'\nreturn 0")]
+end 'triesThatLeave'
+
+typealias StringPairs = Array with ((String, String))
+
+function addForms(mutates cases BoundCases, forms StringPairs, what String, refusal bool)
+	for (form, body) in forms 'forms'
+		cases.add("{what}, {form}", body: body, refusal: refusal)
+	end 'forms'
+end 'addForms'
+
+test 'every form of a try that binds a value keeps its span, its relation to a count and its table, where both paths have it still'
+	var cases = BoundCases.none()
+	for fact in boundFacts() 'facts'
+		let used = "return {fact.used("k")}"
+		for (tried, fallback, what, refusal) in fact.paths() 'paths'
+			addForms(cases, forms: triesWithFallback(fact, tried: tried, fallback: fallback, after: used), what: "{fact.name}, {what}", refusal: refusal)
+		end 'paths'
+		addForms(cases, forms: triesThatLeave(fact.tried, after: used), what: "{fact.name}, on success", refusal: false)
+		addForms(cases, forms: triesThatLeave(fact.movesTried, after: used), what: "{fact.name}, changed before the value", refusal: false)
+		addForms(cases, forms: triesThatLeave(fact.staleTried, after: used), what: "{fact.name}, changed once the value is read", refusal: true)
+		let late = "return {fact.used("k")} if {fact.changes} else {fact.used("k")}"
+		addForms(cases, forms: triesWithFallback(fact, tried: fact.tried, fallback: fact.kept, after: late), what: "{fact.name}, changed before the use", refusal: not fact.outlived)
+		addForms(cases, forms: triesThatLeave(fact.tried, after: late), what: "{fact.name}, changed before the use", refusal: not fact.outlived)
+	end 'facts'
+	cases.judge()
+end 'every form of a try that binds a value keeps its span, its relation to a count and its table, where both paths have it still'
+
+test 'a try written as an argument, and the else of an if let, know what the state of each path does'
+	var cases = BoundCases.none()
+	for fact in boundFacts() 'facts'
+		for (tried, fallback, what, refusal) in fact.paths() 'argument'
+			cases.add("{fact.name}, {what}, argument", body: "return {fact.used("try {tried} otherwise {fallback}")}", refusal: refusal)
+		end 'argument'
+		cases.add("{fact.name}, on success, argument", body: "return {fact.used("try {fact.tried} otherwise return 0")}", refusal: false)
+		for moves in [false, true] 'else'
+			let tried = fact.movesTried.clone() if moves else fact.tried.clone()
+			cases.add("{fact.name}, {"changed before the failure" if moves else "unchanged"}, else", body: "if let k = try {tried} 'some'\n\treturn {fact.used("k")}\nend 'some' else 'none'\n\treturn {fact.used(fact.kept)}\nend 'none'", refusal: moves)
+		end 'else'
+	end 'facts'
+	cases.judge()
+end 'a try written as an argument, and the else of an if let, know what the state of each path does'
+
+test 'a try that assigns a place its own value is made of reads the place as it was, on each path'
+	var cases = BoundCases.none()
+	cases.add("span, lowered", body: "s = try s - 1 otherwise s\nreturn nine(s)", refusal: false)
+	cases.add("span, raised", body: "s = try s + 10 otherwise s\nreturn nine(s)", refusal: true)
+	cases.add("span, lowered from another", body: "s = try n - 100 otherwise s\nreturn nine(s)", refusal: false)
+	cases.add("span, a difference that an earlier one proves", body: "let below = try n - 1 otherwise return 0\nreturn below xor (n - 1)", refusal: false)
+	cases.add("span, a difference of another value", body: "let below = try n - 1 otherwise return 0\nn = at\nreturn below xor (n - 1)", refusal: true)
+	cases.add("span, of a fallback past a call that fails", body: "s = try (3 if asked(n) else 4) otherwise s\nreturn nine(s)", refusal: false)
+	cases.add("span, of a fallback past a call that raises it and fails", body: "s = try (3 if raisedAsked(s) else 4) otherwise s\nreturn nine(s)", refusal: true)
+	cases.add("relation, lowered", body: "i = try i - 1 otherwise i\nreturn xs.get(i)", refusal: false)
+	cases.add("relation, raised", body: "i = try i + 1 otherwise i\nreturn xs.get(i)", refusal: true)
+	cases.add("relation, raised in the fallback", body: "i = try i - 1 otherwise i + 1\nreturn xs.get(i)", refusal: true)
+	cases.add("relation, wiped by the value", body: "i = try i - (1 if raised(i) else 1) otherwise i\nreturn xs.get(i)", refusal: true)
+	cases.add("key, checked", body: "root = try g.rows.check(n as Key) otherwise root\nreturn g.rows.get(root)", refusal: false)
+	cases.add("key, checked by an if var", body: "if var k = try g.rows.check(n as Key) 'some'\n\treturn g.rows.get(k)\nend 'some'\nreturn 0", refusal: false)
+	cases.add("key, not of the fallback", body: "root = try g.rows.check(n as Key) otherwise (n as Key)\nreturn g.rows.get(root)", refusal: true)
+	cases.judge()
+end 'a try that assigns a place its own value is made of reads the place as it was, on each path'
+
+test 'a try stored in the owner of a table proves the key of each value that it may give'
+	var cases = BoundCases.none()
+	let fact = keyFact()
+	for (tried, fallback, what, refusal) in fact.paths() 'stores'
+		cases.add("{what}, a case", body: "g.link = try Link.atKey({tried}) otherwise Link.atKey({fallback})\nreturn 0", refusal: refusal)
+		cases.add("{what}, a payload", body: "g.link = Link.atKey(try {tried} otherwise {fallback})\nreturn 0", refusal: refusal)
+		cases.add("{what}, a let", body: "let k = try {tried} otherwise {fallback}\ng.link = Link.atKey(k)\nreturn 0", refusal: refusal)
+	end 'stores'
+	cases.add("on success, a case", body: "g.link = try Link.atKey({fact.tried}) otherwise return 0\nreturn 0", refusal: false)
+	cases.judge()
+end 'a try stored in the owner of a table proves the key of each value that it may give'
+
+test 'a payload that an arm binds keeps its range and its table in each form of arm'
+	var cases = BoundCases.none()
+	for (case, other, start, use, copies, refusal) in [("atDigit", "atKey", "3", "low(k)", false, false), ("atKey", "atDigit", "root", "g.rows.get(k)", false, false), ("atKey", "atDigit", "root", "g.rows.get(k)", true, false), ("atKey", "atDigit", "root", "(g.rows.get(k) if renewed(g) else 0)", true, true), ("atKey", "atDigit", "root", "others.get(k)", false, true)] 'uses' // A payload is lent, so what is renewed under it is read through a copy.
+		let copy = ".clone()" if copies else ""
+		let before = "var others = Rows.create()\n_ = others.push(1)\n" if use.startsWith("others") else ""
+		let what = "{use}{" of a copy" if copies else ""}"
+		cases.add("{what}, then", body: "{before}match g.link{copy} 'link'\n\tempty then return 0\n\t{other}(_) then return 0\n\t{case}(k) then return {use}\nend 'link'", refusal: refusal)
+		cases.add("{what}, gives", body: "{before}return match g.link{copy} 'link'\n\tempty gives 0\n\t{other}(_) gives 0\n\t{case}(k) gives {use}\nend 'link'", refusal: refusal)
+		cases.add("{what}, a let of the match", body: "{before}let k = match g.link{copy} 'link'\n\tempty gives {start}\n\t{other}(_) gives {start}\n\t{case}(row) gives row\nend 'link'\nreturn {use}", refusal: refusal)
+		cases.add("{what}, a try over the match", body: "{before}let k = try match g.link{copy} 'link'\n\tempty throws Lost.lost\n\t{other}(_) gives {start}\n\t{case}(row) gives row\nend 'link' otherwise {start}\nreturn {use}", refusal: refusal)
+		cases.add("{what}, a payload's payload", body: "{before}return match g.branch 'branch'\n\tleaf(link) gives match link{copy} 'link'\n\t\tempty gives 0\n\t\t{other}(_) gives 0\n\t\t{case}(k) gives {use}\n\tend 'link'\nend 'branch'", refusal: refusal)
+	end 'uses'
+	cases.judge()
+end 'a payload that an arm binds keeps its range and its table in each form of arm'
+
+test 'a guard proves its access however many bindings stand before it, and no key is asked for where no path goes'
+	var cases = BoundCases.none()
+	for form in ["try n - # otherwise return 0", "n + #"] 'forms'
+		var body = ""
+		var names = ""
+		for k in 1 to 40 'bindings'
+			body = "{body}let b{k} = {form.replace("#", with: "{k}")}\n"
+			names = "{names}\{b{k}\}"
+		end 'bindings'
+		cases.add("a guard past 40 of '{form}'", body: "{body}print(\"{names}\")\nif s < xs.count() then return xs.get(s)\nreturn 0", refusal: false)
+	end 'forms'
+	cases.add("a key where no path goes", body: "if n > 200 then return g.rows.get(n as Key)\nreturn 0", refusal: false)
+	cases.judge()
+end 'a guard proves its access however many bindings stand before it, and no key is asked for where no path goes'

@@ -5,13 +5,12 @@ union Unchecked
 	index(method String, count Count)
 	// access is a get or a set of the collection receiver at the index argument, or another call whose precondition on
 	// the collection's count the analysis did not prove: width is how many elements it covers from the index on, count how
-	// the collection's count is written, count() or byteLength(), and guardable whether the analysis follows that count, so
-	// that a guard on it can prove the call.
-	access(receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, count String, guardable bool)
+	// the collection's count is written, count() or byteLength(), and guard whether a guard can prove the call.
+	access(receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, count String, guard AccessGuard)
 	// run is a call that needs the run of the collection receiver from the argument start up to the argument endIndex
 	// inside the collection's count, which the analysis did not prove: ordered is whether it proved start at most endIndex,
 	// and within whether it proved endIndex at most the count.
-	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String, guardable bool)
+	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String, guard AccessGuard)
 	operation(op String, fails Byte, node ast.NodeID, ty ast.TypeID)
 	truncation
 	cast(ty ast.TypeID)
@@ -38,6 +37,16 @@ union Unchecked
 		end 'why'
 	end 'isReturned'
 end 'Unchecked'
+
+// AccessGuard is whether an 'if' that writes what an access needs, the count and its arguments as the access has them, proves it.
+enum AccessGuard
+	proves
+	// countUnfollowed is an access of a collection whose count the analysis does not follow.
+	countUnfollowed
+	// computesArgument is an access with an argument that is no place moved by a constant, of which a comparison tells the state
+	// nothing: the guard and the access each compute their own.
+	computesArgument
+end 'AccessGuard'
 
 // rangeCondition evaluates a condition, and gives where the places it changes begin in written.
 function rangeCondition(mutates r Ranges, p ast.Project, ms ast.ModuleState, c ast.NodeID) returns Count
@@ -452,9 +461,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		r.st = deadState
 		return anySpan()
 	end 'panic'
-	if k == ast.NodeKind.matchExpr 'match'
-		return rangeBranches(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: t)
-	end 'match'
+	if isBranching(k) then return rangeBranches(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: t)
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e, awaited: 0 as ast.NodeID)
 	if k == ast.NodeKind.fromExpr 'from'
@@ -466,8 +473,6 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		_ = rangeEval(r, p: p, ms: ms, e: ast.rangeExprHigh(ms.tree(), id: e))
 		return anySpan()
 	end 'range'
-	if k == ast.NodeKind.condExpr then return rangeCondExpr(r, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.tryExpr then return rangeTryExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.binaryExpr then return rangeBinaryExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.unaryExpr then return rangeUnaryExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.asyncExpr 'async'
@@ -674,12 +679,10 @@ function argumentValuePlace(r Ranges, e ast.NodeID) returns Place
 end 'argumentValuePlace'
 
 // relatesItsValue is whether the code of the expression e, which is no place moved by a constant, may relate its value to a
-// place: a conditional expression or a match, by its arms, or a key that a push or a check of a table gives.
+// place: a conditional expression, a match or a try, by its arms, or a key that a push or a check of a table gives.
 function relatesItsValue(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	if givenByArms(p, ms: ms, bare: unwrapNeedless(r, ms: ms, e: e), t: typeOf(r, e: e)) then return true
-	if not r.tables then return false
-	let call = ast.through(ms.tree(), e: e)
-	return isCallOf(r, ms: ms, e: call, op: ast.Intrinsic.intrTablePush) or isCallOf(r, ms: ms, e: call, op: ast.Intrinsic.intrTableCheck)
+	if givenByArms(p, ms: ms, e: e, t: typeOf(r, e: e)) then return true
+	return r.tables and (isCallOf(r, ms: ms, e: e, op: ast.Intrinsic.intrTablePush) or isCallOf(r, ms: ms, e: e, op: ast.Intrinsic.intrTableCheck))
 end 'relatesItsValue'
 
 // rangeCallFailure holds the call e, written or made with no call syntax, to a try around it where what it runs throws.
@@ -884,16 +887,17 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: twin).intrinsic
 	end 'inside'
 	let checkedIntrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic
+	// An access with no checked form has no try to be held to where no path reaches it, as a call's precondition has none.
 	if twin == checked and requirement == ast.Precondition.requiresRange 'run'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenRunText(ms.tree(), call: e, receiver: receiver, start: args.first.node, endAt: args.second.node))
+		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenRunText(ms.tree(), call: e, receiver: receiver, args: args, compares: comparesArguments(r, p: p, ms: ms, args: args)))
 		return checkedIntrinsic
 	end 'run'
 	if twin == checked and ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.sideTableOrigin 'side'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenSideText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
+		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenSideText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
 		return checkedIntrinsic
 	end 'side'
 	if twin == checked 'keyed'
-		if not r.probing then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenKeyText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
+		if rangeJudges(r) then rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: unprovenKeyText(ms.tree(), call: e, receiver: receiver, key: args.first.node))
 		return checkedIntrinsic
 	end 'keyed'
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))
@@ -910,16 +914,33 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	end 'stated'
 	if starts then return checkedIntrinsic
 	let err = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy
-	let guardable = proof.followsCount
+	let guard = accessGuard(r, p: p, ms: ms, proof: proof, args: args)
 	if requirement == ast.Precondition.requiresRange 'run'
 		let ordered = not proof.lowest.isNeg() and not proof.between.isNeg()
-		let why = Unchecked.run(receiver, start: args.first.node, endIndex: args.second.node, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t), guardable: guardable)
+		let why = Unchecked.run(receiver, start: args.first.node, endIndex: args.second.node, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t), guard: guard)
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: why)
 		return checkedIntrinsic
 	end 'run'
-	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: args.first.node, requirement: requirement, width: width, count: countText(p, ms: ms, t: t), guardable: guardable))
+	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: args.first.node, requirement: requirement, width: width, count: countText(p, ms: ms, t: t), guard: guard))
 	return checkedIntrinsic
 end 'rangeAccess'
+
+function accessGuard(r Ranges, p ast.Project, ms ast.ModuleState, proof Proof, args AccessArguments) returns AccessGuard
+	if not proof.followsCount then return AccessGuard.countUnfollowed
+	return AccessGuard.proves if comparesArguments(r, p: p, ms: ms, args: args) else AccessGuard.computesArgument
+end 'accessGuard'
+
+// comparesArguments is whether a comparison that writes the arguments again tells the state of each.
+function comparesArguments(r Ranges, p ast.Project, ms ast.ModuleState, args AccessArguments) returns bool
+	return comparesOperand(r, p: p, ms: ms, at: args.first) and comparesOperand(r, p: p, ms: ms, at: args.second)
+end 'comparesArguments'
+
+// comparesOperand is whether the operand at is a constant, or a place that a comparison reads as the access did, moved by one.
+function comparesOperand(r Ranges, p ast.Project, ms ast.ModuleState, at Operand) returns bool
+	if at.node == 0 or isRangeConstant(r, p: p, ms: ms, e: at.node) then return true
+	let offset = try rangeOffsetOf(r, p: p, ms: ms, e: at.node, since: at.began) otherwise return false
+	return offset.exact and not offset.at.isArgument(r.slots)
+end 'comparesOperand'
 
 // rangeCallProof is what the state proves (rangeProof) of the access that the call info makes on collection, its receiver or the
 // value its receiver is a view of.
@@ -1278,52 +1299,40 @@ function contentWithin(p ast.Project, ms ast.ModuleState, t ast.TypeID, records 
 	return content
 end 'contentWithin'
 
-function rangeCondExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	return rangeCondValue(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: typeOf(r, e: e))
-end 'rangeCondExpr'
-
-// ValueTarget is the place that the value of a conditional expression or a match goes to, where it goes to one.
+// ValueTarget is the place that the value of a conditional expression, a match or a try goes to, where it goes to one.
 union ValueTarget
 	unassigned
 	assigned(place Place)
-
-	function isAssigned() returns bool
-		return match self 'target'
-			assigned(_) gives true
-			unassigned gives false
-		end 'target'
-	end 'isAssigned'
 end 'ValueTarget'
 
-// rangeBranches walks the expression e, a conditional one or a match (isBranching), whose value, of the type t, goes to target, and
-// gives its span.
+// rangeBranches walks the expression e, a conditional one, a match or a try (isBranching), whose value, of the type t, goes to
+// target, and gives its span.
 function rangeBranches(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
-	if ms.tree().kindOf(e) == ast.NodeKind.condExpr then return rangeCondValue(r, p: p, ms: ms, e: e, target: target, t: t)
 	if r.stopped then return anySpan()
-	var unfit = ast.U32List.create(0)
-	let given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, t: t, converts: ast.noType, unfit: unfit)
+	let k = ms.tree().kindOf(e)
+	var given as Span
+	if k == ast.NodeKind.condExpr 'cond'
+		given = rangeCondValue(r, p: p, ms: ms, e: e, target: target, t: t)
+	end 'cond' else if k == ast.NodeKind.tryExpr 'try'
+		given = rangeTryValue(r, p: p, ms: ms, e: e, target: target, t: t)
+	end 'try' else if k == ast.NodeKind.matchExpr 'match'
+		var unfit = ast.U32List.create(0)
+		given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, t: t, converts: ast.noType, unfit: unfit)
+	end 'match' else 'other'
+		panic("ranges: the node {e} of kind {k.name} has no arms")
+	end 'other'
 	return typedSpan(p, ms: ms, t: typeOf(r, e: e)) if given.same(anySpan()) else given
 end 'rangeBranches'
 
-// rangeArm walks an arm of a conditional expression or a match and gives its span; where the expression's value goes to a place,
-// the arm is assigned to it too, an arm that branches again through its own arms. since is how many places had been written when
-// the expression began.
+// rangeArm walks an arm of a conditional expression, a match or a try and gives its span; where the expression's value goes to a
+// place, the arm is assigned to it too, an arm that branches again through its own arms. since is how many places had been written
+// when the expression began.
 function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target ValueTarget, t ast.TypeID, since Count) returns Span
 	rangeNoteStart(r, e: arm, since: since)
-	if not target.isAssigned() then return rangeEval(r, p: p, ms: ms, e: arm)
-	let bare = unwrapNeedless(r, ms: ms, e: arm)
-	if isBranching(ms, e: bare) 'arms'
-		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: arm)
-		let given = rangeBranches(r, p: p, ms: ms, e: bare, target: target, t: t)
-		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
-	end 'arms'
-	let began = r.written.count()
-	let v = rangeEval(r, p: p, ms: ms, e: arm)
-	match target 'place'
-		assigned(place) then rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: arm), v: v, t: t, since: began)
-		unassigned then break
+	return match target 'place'
+		assigned(place) gives rangeAssignValue(r, p: p, ms: ms, place: place, value: arm, t: t)
+		unassigned gives rangeEval(r, p: p, ms: ms, e: arm)
 	end 'place'
-	return v
 end 'rangeArm'
 
 // rangeCondValue walks 'x if c else y' and gives its span. Where the value goes to a place, each arm is assigned to it where the
@@ -1343,20 +1352,22 @@ function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	return thenSpan.unionWith(els)
 end 'rangeCondValue'
 
-// rangeTryExpr covers the failures of its expression: a try with 'otherwise' catches them, and one without passes them to
-// the caller.
-function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+// rangeTryValue walks a try expression and gives its span. It covers the failures of its expression: a try with 'otherwise'
+// catches them, and one without passes them to the caller. Where the value goes to a place, the expression is assigned to it where
+// it ends, past every failure, so that the fallback, which starts from the states at the failures, finds the place as it was before.
+function rangeTryValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
 	let entered = rangeEnterTryExpr(r, p: p, ms: ms, e: e)
-	let v = rangeEval(r, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e))
-	return rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: v)
-end 'rangeTryExpr'
+	let v = rangeArm(r, p: p, ms: ms, arm: ast.tryExprE(ms.tree(), id: e), target: target, t: t, since: entered.began)
+	return rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: v, target: target, t: t)
+end 'rangeTryValue'
 
 function rangeEnterTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns RangeTry
 	return rangeEnterTry(r, p: p, ms: ms, site: e, handles: ast.tryFailure(ms.tree(), e: e).handles(), binder: e)
 end 'rangeEnterTryExpr'
 
-// rangeEndTryExpr ends the try expression entered, whose expression has been walked and has the span v, and gives its span.
-function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry, v Span) returns Span
+// rangeEndTryExpr ends the try expression entered, whose expression has been walked, given to target and has the span v, and gives
+// the span of the try. A value that it falls back to, of the type t, goes to target too.
+function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry, v Span, target ValueTarget, t ast.TypeID) returns Span
 	let failure = ast.tryFailure(ms.tree(), e: entered.site)
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
 	if not entered.added then return v.clone()
@@ -1368,7 +1379,7 @@ function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, en
 	r.st = h.entry
 	var other = anySpan()
 	match failure 'failure'
-		value(fallback) then other = rangeEval(r, p: p, ms: ms, e: fallback)
+		value(fallback) then other = rangeArm(r, p: p, ms: ms, arm: fallback, target: target, t: t, since: entered.began)
 		panics(call) then other = rangeEval(r, p: p, ms: ms, e: call)
 		handler(block) then rangeBlock(r, p: p, ms: ms, body: ast.handlerBlockBodyRef(ms.tree(), id: block))
 		returns(ret) then rangeReturnStmt(r, p: p, ms: ms, s: ret)
@@ -1857,8 +1868,8 @@ function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why 
 		call(name) gives diag.throwingCallRequiresTry(name)
 		truncation gives "the result of 'trunc' may not fit FullRangeInt. Handle overflow with 'try trunc(x) otherwise …' or give the argument a narrower float alias such as 'typealias Ratio = float(0.0 to 1.0)'"
 		index(method, count) gives "{diag.throwingCallRequiresTry(method)} — its index is not proven inside the fixed array's {count} elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to {ast.I128.fromCount(count).sub(ast.I128.one()).toString()})`"
-		access(receiver, index, requirement, width, count, guardable) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guardable: guardable)
-		run(receiver, start, endIndex, ordered, within, count, guardable) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guardable: guardable)
+		access(receiver, index, requirement, width, count, guard) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guard: guard)
+		run(receiver, start, endIndex, ordered, within, count, guard) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guard: guard)
 		operation(op, fails, node, ty) gives "{failureText(p, ms: ms, op: op, fails: fails, ty: ty, targetReads: r.reads)}{operandFix(ms.tree(), fails: fails, e: node)}"
 		cast(ty) gives castText(p, ms: ms, ty: ty, targetReads: r.reads)
 		recovered(iface, ty) gives recoveredText(clashTypes(p, ms: ms, a: iface, b: ty))
@@ -1873,7 +1884,7 @@ end 'recoveredText'
 
 // accessText is the error for an access at call whose precondition on the count of the collection receiver is not proven
 // where no try covers it: what it needs, and the two ways to give it.
-function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, measure String, guardable bool) returns String
+function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, measure String, guard AccessGuard) returns String
 	let written = exprText(t, e: call)
 	let held = receiverText(t, call: call, receiver: receiver)
 	let count = "{held}.{measure}"
@@ -1884,7 +1895,7 @@ function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.
 		requiresRoom gives "{comparedText(t, e: index)} + {width} <= {count}"
 		requiresRange gives panic("ranges: a run's error is runText's")
 	end 'requirement'
-	return needsText(written, needs: needs, held: held, guardable: guardable)
+	return needsText(written, needs: needs, held: held, guard: guard)
 end 'accessText'
 
 // comparedText is the text of the expression e as an operand of a comparison or a sum: a conditional expression or a try,
@@ -1896,18 +1907,19 @@ function comparedText(t ast.Tree, e ast.NodeID) returns String
 end 'comparedText'
 
 // needsText is the error for the access written whose precondition needs, on the count of the collection held, is not known
-// where no try covers it. A guard is offered only where guardable says the analysis follows that count: a guard on a count
-// it does not follow proves nothing, and offering one would send the author round a rewrite that never compiles.
-function needsText(written String, needs String, held String, guardable bool) returns String
-	if not guardable 'unfollowed'
-		return "'{written}' needs {needs}, which no guard can prove: the range analysis follows the count of a local and of its fields, not of '{held}'; check it with 'try {written} otherwise …', or bind '{held}' to a local and guard that"
-	end 'unfollowed'
-	return "'{written}' needs {needs}, which is not known here: guard it with 'if {needs}', or check it with 'try {written} otherwise …'"
+// where no try covers it. A guard is offered only where it proves the access: another would send the author round a rewrite that
+// never compiles.
+function needsText(written String, needs String, held String, guard AccessGuard) returns String
+	return match guard 'guard'
+		proves gives "'{written}' needs {needs}, which is not known here: guard it with 'if {needs}', or check it with 'try {written} otherwise …'"
+		countUnfollowed gives "'{written}' needs {needs}, which no guard can prove: the range analysis follows the count of a local and of its fields, not of '{held}'; check it with 'try {written} otherwise …', or bind '{held}' to a local and guard that"
+		computesArgument gives "'{written}' needs {needs}, which is not known here, and a guard that computes it again proves nothing of it: bind what is computed with a 'let' first and guard that, or check it with 'try {written} otherwise …'"
+	end 'guard'
 end 'needsText'
 
 // runText is the error for a call at call that needs the run from start up to endIndex inside the collection receiver's
 // count where no try covers it: the facts of the two that are not proven.
-function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, measure String, guardable bool) returns String
+function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, measure String, guard AccessGuard) returns String
 	let held = receiverText(t, call: call, receiver: receiver)
 	let count = "{held}.{measure}"
 	let order = "{comparedText(t, e: start)} <= {comparedText(t, e: endIndex)}"
@@ -1915,7 +1927,7 @@ function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.Nod
 	var needs = "{order} and {inside}"
 	if ordered then needs = inside
 	if within and not ordered then needs = order
-	return needsText(exprText(t, e: call), needs: needs, held: held, guardable: guardable)
+	return needsText(exprText(t, e: call), needs: needs, held: held, guard: guard)
 end 'runText'
 
 // receiverText is the text of the receiver of a method call: what stands before the dot of the callee, which is where the

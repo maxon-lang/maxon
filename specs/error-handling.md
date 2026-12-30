@@ -1051,7 +1051,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:28:21: 'values.get(at as Count)' needs at as Count < values.count(), which is not known here: guard it with 'if at as Count < values.count()', or check it with 'try values.get(at as Count) otherwise …'
+error E3057: <fragment>:28:21: 'values.get(at as Count)' needs at as Count < values.count(), which is not known here, and a guard that computes it again proves nothing of it: bind what is computed with a 'let' first and guard that, or check it with 'try values.get(at as Count) otherwise …'
 ```
 
 <!-- test: a-bare-cast-after-an-invariant-that-only-a-skipped-handler-would-break-is-proven -->

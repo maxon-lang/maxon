@@ -270,10 +270,10 @@ lifts several of them out around the loop — while the loop itself carries a 2-
 detection meet: a spilled value whose edge arg is repointed to a fresh reload id must
 still produce the same permutation, and the spill code must land OUTSIDE the loop (Rule 2)
 rather than in the body next to the `xchg`.
-`p = 0`: three swaps leave `a = 2`, `b = 1`; `k1..k12` sum to 78. So
+With `p = pair = 0`, three swaps leave `a = 2`, `b = 1`; `k1..k12` sum to 78. So
 `a*100 + b*10 + 78 = 200 + 10 + 78 = 288`.
 ```maxon
-function permutePressure(p Integer) returns Integer
+function permutePressure(p Integer, pair Integer) returns Integer
 	let k1 = try p + 1 otherwise panic("out of range")
 	let k2 = try p + 2 otherwise panic("out of range")
 	let k3 = try p + 3 otherwise panic("out of range")
@@ -286,8 +286,8 @@ function permutePressure(p Integer) returns Integer
 	let k10 = try p + 10 otherwise panic("out of range")
 	let k11 = try p + 11 otherwise panic("out of range")
 	let k12 = try p + 12 otherwise panic("out of range")
-	var a = try p + 1 otherwise panic("out of range")
-	var b = try p + 2 otherwise panic("out of range")
+	var a = try pair + 1 otherwise panic("out of range")
+	var b = try pair + 2 otherwise panic("out of range")
 	var i = 0 as Integer
 	while i < 3 'loop'
 		let t = a
@@ -299,7 +299,7 @@ function permutePressure(p Integer) returns Integer
 end 'permutePressure'
 
 function main() returns ExitCode
-	let r = permutePressure(0)
+	let r = permutePressure(0, pair: 0)
 	if r == 288 'ok'
 		return 0
 	end 'ok'

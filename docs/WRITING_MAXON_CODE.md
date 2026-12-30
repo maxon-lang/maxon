@@ -245,8 +245,9 @@ A `main` that returns another type is E3002, one with parameters E3225, one that
 ### 8. Collection access needs `try...otherwise` unless the index is proven
 
 `get`, `set`, `pop`, `remove`, `first` and `last` of an `Array` throw `ArrayError`. Where the compiler proves the index
-inside the collection (`i < xs.count()` from an `if` or a loop bound, `0` after a `push`, a `for` over the array), the call cannot fail, needs no `try`, and a `try` there is
-**E3944**. Where it cannot prove it, the call needs a `try` (E3057), which names the guard that would prove it.
+inside the collection (`i < xs.count()` from an `if` or a loop bound, `last` after `let last = try xs.count() - 1 otherwise return`,
+`0` after a `push`, a `for` over the array), the call cannot fail, needs no `try`, and a `try` there is **E3944**. Where it cannot
+prove it, the call needs a `try` (E3057), which names the guard that would prove it, or says to bind a computed index with a `let` first.
 
 ```maxon
 typealias Score = int(0 to 100)

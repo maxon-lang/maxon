@@ -1945,8 +1945,8 @@ function main() returns ExitCode
 	print("connected={server.session().isConnected()} flight={server.session().takeRecords().count()}\n")
 	var forged = fromHex("170303003604a1e28c1e2e830344ecca885cdc4f0a06b6df2ad793d8ce296e8fe4c4b982c5b36b7f1ba4066a6b56012e9d627a2275d780ba0a4172")
 	let last = try forged.count() - 1 otherwise panic("out of range")
-	let flipped = (try forged.get(last) otherwise return 6) xor 1
-	try forged.set(last, value: flipped) otherwise return 7
+	let flipped = forged.get(last) xor 1
+	forged.set(last, value: flipped)
 	try server.receive(forged) otherwise (failure) 'refused'
 		print("failure {failure}\n")
 		let records = server.session().takeRecords()

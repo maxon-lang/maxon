@@ -451,7 +451,14 @@ end 'forms'
   forgets it. A side of a comparison may be a place moved by a constant (`i + 1 < xs.count()` gives `count(xs) - i >= 2`
   and narrows `i`), a binding or an assignment of one relates the local to it (`let n = xs.count()` makes `n` equal to the
   count until either changes, `j = i + 1` puts `j` one above `i`), and `i = i + 1` moves what is known of `i` by one instead
-  of forgetting it; none of this holds of a `bits(64)` pattern, whose sums wrap. A question of how far apart two places are
+  of forgetting it; none of this holds of a `bits(64)` pattern, whose sums wrap. Every form that binds a value keeps what is
+  known of it: a `let`, an assignment, the name of an `if let`, a payload that an arm binds, and an argument or an index
+  written in place. A `try` with a value after its `otherwise` gives what is known both of what it covers and of that value,
+  as the arms of a conditional or a `match` do, each as the state it was computed in knew it, which for the fallback is the
+  state at the failure; one whose handler leaves gives what is known of what it covers (`check.rangeBranches`). So after
+  `let last = try xs.count() - 1 otherwise return`, `xs.get(last)` is proven, and after `k = try k - 1 otherwise k` a `k`
+  below a count is still below it; `try xs.count() - 1 otherwise 0` proves nothing of an array that may be empty. This holds
+  of an integer, a run of a table's keys, a table and a side table. A question of how far apart two places are
   follows chains of up to three relations (two places between), adding their gaps, and an operand of an arithmetic or an
   index is cut by its relations to places whose spans are known: an index below a count is below 2^62, so `i + 1` cannot
   overflow, and `n - 1` cannot go below 0 where `n` lies above an index. An index may be a place moved by a constant
@@ -461,12 +468,15 @@ end 'forms'
   constants, so `slice(i, endIndex: i + 4)` and `slice(a, endIndex: b)` after `if a <= b` are ordered. A `for i in a upto b` whose bound `b` is a count or a local, or one moved by a
   constant, that the loop's body only raises or leaves alone (a `var` it does not assign, an array it pushes to) gives its
   body `b - i >= 1`, and a start `a` that the body only lowers or leaves alone gives `i - a >= 0`; what is known where the
-  loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). A state keeps at most 32 relations. Every rule is checked by brute force against what the operations do to
+  loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). A state keeps at most 64 relations; a full one gives up those that follow
+  from two others first and then the oldest that a binding gave, so no guard is lost to the bindings before it. Every rule is checked by brute force against what the operations do to
   values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no
   `try` covers it is `E3057`, which says what it needs (`'xs.get(i)' needs i < xs.count()`) and names the guard and the
   `try` that would give it (`'xs.pop()' needs xs.count() > 0`); a slice names the facts of its run that are not known
   (`a <= b`, `b <= xs.count()`). Of a collection whose count the analysis does not follow (a module's constant, a call's
-  result), it names no guard, which could prove nothing, but the `try` and a local to bind the collection to and guard. A `try` that covers nothing that can fail, as one that covers only proven accesses, is `E3944` (see
+  result), it names no guard, which could prove nothing, but the `try` and a local to bind the collection to and guard. Nor does
+  it of an index that is no place moved by a constant (`n * 2`, a call, a conditional), of which a comparison says nothing: it
+  has the index bound with a `let` first, and that guarded. A `try` that covers nothing that can fail, as one that covers only proven accesses, is `E3944` (see
   "Checked arithmetic").
   A `for x in xs` (and a `parallel` one) over an array, a fixed array or a view reads each element by its proven form, as
   `for i in 0 upto xs.count()` with `xs.get(i)` does: its index is below the count it tests at each trip, of a collection
@@ -2373,8 +2383,8 @@ removes an element or shrinks a table, so a key it gave stays one of its keys wh
 ends them.
 
 `get` and `set` have no checked form and no `try`: a key that the range analysis does not know is one of the table's is
-`E3057`, which names `check` as the fix. It knows a key is the table's where the table's `push` gave it, after a `try t.check(k)`
-that leaves on a failure, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
+`E3057`, which names `check` as the fix. It knows a key is the table's where the table's `push` gave it, or a
+`try t.check(k)` whose handler leaves or falls back to a key of the table, or an `if let` of `t.check(k)`, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
 precondition `requires k < t.count()` that the function states with no clause of its own and every call proves (`E3976`).
 A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
@@ -2446,8 +2456,9 @@ proves it at each store into an owner and knows it at each read out of one:
   `match` that binds a union's payload, is below the count of the nearest owner's table of its key where the analysis follows the
   owner as a place, so a get by it has no test. What an arm binds is a part of what the `match` is on: the key itself, a run of keys,
   or a record, an array or a union that holds keys (`tied(hop) then use(g.rows.get(hop.to))`). Each arm runs from the subject, so
-  nothing that an arm does is a change for another. A `match` or a conditional expression that gives a key or a run gives one of the
-  table's where each arm that gives a value does, so a `match` is enough to read a stored key:
+  nothing that an arm does is a change for another. A `match`, a conditional expression or a `try` that gives a key or a run gives
+  one of the table's where each arm that gives a value does, the value after an `otherwise` being one, so a `match` is enough to
+  read a stored key:
 
       let k = match g.up 'up'
           under(row) gives row
@@ -2456,8 +2467,10 @@ proves it at each store into an owner and knows it at each read out of one:
       use(g.rows.get(k))
 
   An arm that leaves, by `panic`, `throws` or an `otherwise` that returns, breaks or continues, says nothing of the key. What
-  replaces the table in an arm that gives, or after the `match`, ends what is known. A `match` of keys assigned straight to a part
-  of the owner is refused; bind it to a `let` first.
+  replaces the table in an arm that gives, or after the `match`, ends what is known, and so does what replaces it before the
+  failure that an `otherwise` takes. A store proves each value of a conditional or a `try` that it is given
+  (`o.up = try o.rows.check(k) otherwise root`); a `match` of keys assigned straight to a part of the owner is refused, since what
+  its arms bind is gone at the store: bind it to a `let` first.
   A copy holds nothing of the owner, which may change while the copy lives: a key or a
   run read out of one is known only where nothing computed after the copy may replace the table, as an argument of the call made on
   the copy may (`g.ks.clone().get(emptied(g))`), while an argument that only adds to the table leaves it known; a key read

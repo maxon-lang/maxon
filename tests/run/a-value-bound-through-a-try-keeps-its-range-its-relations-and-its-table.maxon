@@ -1,0 +1,140 @@
+// A value that a try or an 'if let' binds, assigns or gives to a call keeps what is known of what the try covers, joined with what
+// is known of the value it falls back to: no get here is under a try of its own.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Marks = SideTable with (RowKey, Num)
+
+enum Lost implements Error
+	lost
+end 'Lost'
+
+union Link
+	top
+	under(row RowKey)
+end 'Link'
+
+type Graph
+	export var link as Link
+	export var rows as Rows
+
+	static function make(n Num) returns Graph
+		var g = Graph{link: Link.top, rows: Rows.create()}
+		for i in 0 upto n 'rows'
+			_ = g.rows.push((i * 10) mod 1000)
+		end 'rows'
+		return g
+	end 'make'
+end 'Graph'
+
+function digit(n Count) returns Count requires n <= 9
+	return n
+end 'digit'
+
+function gate(n Num) returns bool throws Lost
+	if n > 5 then throw Lost.lost
+	return n > 2
+end 'gate'
+
+function fifthLast(xs Nums, start Count) returns Num
+	if start >= xs.count() then return 0
+	let at = try xs.count() - 5 otherwise start
+	return xs.get(at)
+end 'fifthLast'
+
+function walkedBack(xs Nums) returns Num
+	var sum = 0 as Num
+	var at = try xs.count() - 1 otherwise return 0
+	while at < xs.count() 'back'
+		sum = (sum + xs.get(at)) mod 1000
+		at = try at - 3 otherwise break 'back'
+	end 'back'
+	return sum
+end 'walkedBack'
+
+function lowered(xs Nums, start Count) returns Num
+	var at = start
+	if at >= xs.count() then return 0
+	at = try at - 2 otherwise at
+	return xs.get(at)
+end 'lowered'
+
+function row(g Graph, n Num, root RowKey) returns Num
+	let k = try (root if gate(n) else (try g.rows.check(n as RowKey) otherwise root)) otherwise root
+	return g.rows.get(k)
+end 'row'
+
+function linked(g Graph, root RowKey) returns Num
+	let k = try match g.link 'link'
+		top throws Lost.lost
+		under(row) gives row
+	end 'link' otherwise root
+	return g.rows.get(k)
+end 'linked'
+
+function checked(g Graph, n Num, root RowKey) returns Num
+	if let k = try g.rows.check(n as RowKey) 'one'
+		return g.rows.get(k)
+	end 'one' else 'none'
+		return g.rows.get(root)
+	end 'none'
+end 'checked'
+
+function stored(mutates g Graph, n Num, root RowKey) returns Num
+	g.link = try Link.under(g.rows.check(n as RowKey)) otherwise Link.under(root)
+	return linked(g, root: root)
+end 'stored'
+
+function marked(rows Rows, n Num) returns Num
+	var marks = try rows.side(1 as Num) if gate(n) else rows.side(2 as Num) otherwise rows.side(3 as Num)
+	var sum = 0 as Num
+	for k in rows.keys() 'keys'
+		marks.set(k, value: (marks.get(k) + 1) mod 1000)
+		sum = (sum + marks.get(k)) mod 1000
+	end 'keys'
+	return sum
+end 'marked'
+
+function keyed(rows Rows, n Num) returns Num
+	let run = try rows.keys(from: rows.check(n as RowKey)) otherwise rows.keys()
+	var sum = 0 as Num
+	for k in run 'run'
+		sum = (sum + rows.get(k)) mod 1000
+	end 'run'
+	return sum
+end 'keyed'
+
+function main() returns ExitCode
+	var xs = Nums.create(0)
+	for i in 0 upto 9 'fill'
+		print("{fifthLast(xs, start: 1)} {walkedBack(xs)} {lowered(xs, start: (i as Count) / 2)} {digit(try (i as Count) - 4 otherwise 9)}\n")
+		xs.push((i * 11) mod 1000)
+	end 'fill'
+	var g = Graph.make(4)
+	let root = g.rows.push(7)
+	for n in [0 as Num, 1, 3, 4, 5, 9] 'rows'
+		print("{row(g, n: n, root: root)} {checked(g, n: n, root: root)} {marked(g.rows, n: n)} {keyed(g.rows, n: n)} {linked(g, root: root)} {stored(g, n: n, root: root)}\n")
+	end 'rows'
+	return 0
+end 'main'
+
+//> 0 0 0 9
+//> 0 0 0 9
+//> 11 11 11 9
+//> 11 22 11 9
+//> 11 33 0 0
+//> 0 55 0 1
+//> 11 77 11 2
+//> 22 99 11 3
+//> 33 132 22 4
+//> 0 0 15 67 7 0
+//> 10 10 15 67 0 10
+//> 7 30 10 37 10 30
+//> 7 7 10 7 30 7
+//> 7 7 10 67 7 7
+//> 7 7 20 67 7 7

@@ -153,39 +153,37 @@ call), while argument setup still writes `RCX`, `RDX`, `RAX`, `R9`, `RSI`, `RDI`
 Same digits as above, and the tail re-encodes the same six values, so
 `846325 + 846325 = 1692650`.
 
-⚠ The three divisors are cast into `Positive`. `p + 12` is a PARAMETER expression, not a
-constant, so an unguarded divide is E3057 — and this case's whole subject is Hall's condition
-over the six `idiv` RESULTS, which only exists if the divides are the bare instruction. A range
-excluding 0 keeps them bare. Each cast costs one `cmp`/branch against the lower bound — an
-`int(1 to i64.max)` needs no upper check, and the bound folds into a `cmpImm`, so the COMPARE holds no
-register — plus the one `lea rN, [rM + 0]` that mints the retagged value (`emitRetaggedCastValue`, whose
-header says why an in-place re-tag is not an option). The six quotients still cross the call in the five
-callee-saved registers with no spill, which is the claim above and is what the emitted code shows.
+⚠ Each operand is a PARAMETER expression, not a constant, so nothing folds: every addition keeps its
+overflow branch and every divide its check of the divisor, against 0 and against -1. The parameters are
+several because one sum that did not overflow proves a smaller one of the same parameter, which would
+then need no `try` (E3944) and no branch. All of this ends before `digits6`: a check holds no register
+past its branch. The six quotients still cross into the tail with no spill, which is what the emitted
+code shows.
 ```maxon
 
 function digits6(p1 Integer, p2 Integer, p3 Integer, p4 Integer, p5 Integer, p6 Integer) returns Integer
 	return try p1 * 100000 + p2 * 10000 + p3 * 1000 + p4 * 100 + p5 * 10 + p6 otherwise panic("out of range")
 end 'digits6'
 
-function divsAcross(p Integer) returns Integer
+function divsAcross(p Integer, q Integer, r Integer, s Integer, t Integer) returns Integer
 	let n1 = try p + 100 otherwise panic("out of range")
-	let n2 = try p + 45 otherwise panic("out of range")
-	let n3 = try p + 23 otherwise panic("out of range")
-	let d1 = try p + 12 otherwise panic("out of range")
-	let d2 = try p + 7 otherwise panic("out of range")
-	let d3 = try p + 9 otherwise panic("out of range")
+	let n2 = try q + 45 otherwise panic("out of range")
+	let n3 = try r + 23 otherwise panic("out of range")
+	let d1 = try s + 12 otherwise panic("out of range")
+	let d2 = try t + 7 otherwise panic("out of range")
+	let d3 = try t + 9 otherwise panic("out of range")
 	let q1 = try (n1 / d1) otherwise panic("d1 is never zero")
 	let q2 = try (n1 mod d1) otherwise panic("d1 is never zero")
 	let q3 = try (n2 / d2) otherwise panic("d2 is never zero")
 	let q4 = try (n2 mod d2) otherwise panic("d2 is never zero")
 	let q5 = try (n3 / d3) otherwise panic("d3 is never zero")
 	let q6 = try (n3 mod d3) otherwise panic("d3 is never zero")
-	let r = digits6(q1, p2: q2, p3: q3, p4: q4, p5: q5, p6: q6)
-	return try r + q1 * 100000 + q2 * 10000 + q3 * 1000 + q4 * 100 + q5 * 10 + q6 otherwise panic("out of range")
+	let digits = digits6(q1, p2: q2, p3: q3, p4: q4, p5: q5, p6: q6)
+	return try digits + q1 * 100000 + q2 * 10000 + q3 * 1000 + q4 * 100 + q5 * 10 + q6 otherwise panic("out of range")
 end 'divsAcross'
 
 function main() returns ExitCode
-	let v = divsAcross(0)
+	let v = divsAcross(0, q: 0, r: 0, s: 0, t: 0)
 	if v == 1692650 'ok'
 		return 0
 	end 'ok'

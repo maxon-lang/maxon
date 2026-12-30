@@ -32,11 +32,13 @@ type RangeTry
 	export var added as bool
 	// reached is whether the try can run: one in code the analysis proves unreachable covers nothing the walk judged.
 	export var reached as bool
+	// began is how many places had been written when the try began.
+	export var began as Count
 	export var failures as Count
 	export var proofs as Count
 
-	static function make(site ast.NodeID, added bool, reached bool, failures Count, proofs Count) returns RangeTry
-		return RangeTry{site: site, added: added, reached: reached, failures: failures, proofs: proofs}
+	static function make(site ast.NodeID, added bool, reached bool, began Count, failures Count, proofs Count) returns RangeTry
+		return RangeTry{site: site, added: added, reached: reached, began: began, failures: failures, proofs: proofs}
 	end 'make'
 end 'RangeTry'
 
@@ -1051,33 +1053,31 @@ function rangeAssignPlace(mutates r Ranges, p ast.Project, ms ast.ModuleState, p
 	_ = rangeAssignValue(r, p: p, ms: ms, place: place, value: value, t: typeOf(r, e: target))
 end 'rangeAssignPlace'
 
-// rangeAssignValue walks the expression value and gives it to a place of the type t. A conditional expression or a match is given
-// to the place by each of its arms (givenByArms), as the branches of an 'if' that assign it are: 'let window = at if at + 8 <=
+// rangeAssignValue walks the expression value and gives it to a place of the type t. A conditional expression, a match or a try is
+// given to the place by each of its arms (givenByArms), as the branches of an 'if' that assign it are: 'let window = at if at + 8 <=
 // size else size - 8' leaves the window as far below the size as each arm does. It gives the value's span.
 function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID) returns Span
-	let bare = unwrapNeedless(r, ms: ms, e: value)
-	if givenByArms(p, ms: ms, bare: bare, t: t) 'arms'
-		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: value)
-		let given = rangeBranches(r, p: p, ms: ms, e: bare, target: ValueTarget.assigned(place.clone()), t: t)
-		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
-	end 'arms'
+	if givenByArms(p, ms: ms, e: value, t: t) then return rangeBranches(r, p: p, ms: ms, e: value, target: ValueTarget.assigned(place.clone()), t: t)
 	let since = r.written.count()
 	let v = rangeEval(r, p: p, ms: ms, e: value)
+	// A walk that an error stopped has noted nothing of the value that rangeAssignTo reads.
+	if r.stopped then return v
 	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t, since: since)
 	return v
 end 'rangeAssignValue'
 
-// givenByArms is whether the expression bare, a value of the type t, is given to a place by each of its arms: an integer or a run
-// of keys, which the analysis compares with other places.
-function givenByArms(p ast.Project, ms ast.ModuleState, bare ast.NodeID, t ast.TypeID) returns bool
-	if not isBranching(ms, e: bare) then return false
-	return isKeyRun(p, ms: ms, t: t) or (ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t))
+// givenByArms is whether the expression e, a value of the type t, is given to a place by each of its arms: a value of which
+// rangeAssignTo says more than its span, an integer, a run of keys, a table or a side table.
+function givenByArms(p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
+	if not isBranching(ms.tree().kindOf(e)) then return false
+	if ast.isIntType(ms.types, reads: p.types, t: t) then return not ast.isBitPattern(ms.types, reads: p.types, t: t)
+	return isKeyRun(p, ms: ms, t: t) or ast.isGrowOnlyTable(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: t))
 end 'givenByArms'
 
-// isBranching is whether the expression e has arms that give its value, which rangeBranches walks.
-function isBranching(ms ast.ModuleState, e ast.NodeID) returns bool
-	let k = ms.tree().kindOf(e)
-	return k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr
+// isBranching is whether an expression of the kind k has arms that give its value, which rangeBranches walks: those of a try are
+// what it covers and the value it falls back to.
+function isBranching(k ast.NodeKind) returns bool
+	return k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr or k == ast.NodeKind.tryExpr
 end 'isBranching'
 
 // rangeAssignTo gives a place of the type t the value of the expression value, which has the span v. Where the value is a
@@ -1117,7 +1117,7 @@ function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, pla
 		rangeAssignOffset(r, p: p, ms: ms, place: place, o: Offset.make(placeCount(pushed), node: value, by: ast.I128.one().neg(), exact: true), v: v, t: t)
 		return true
 	end 'pushed'
-	let table = try tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck) otherwise try storedKeyTable(r, p: p, ms: ms, e: value, since: since) otherwise return false
+	let table = try tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTableCheck) otherwise try storedKeyTable(r, p: p, ms: ms, e: value, since: since) otherwise return false
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) or place.changes(table) then return true
 	let st = r.st
@@ -1215,16 +1215,16 @@ end 'rangeFork'
 function rangeIfTryStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let call = ast.ifTryStmtCall(ms.tree(), id: s)
 	let entered = rangeEnterTry(r, p: p, ms: ms, site: s, handles: true, binder: call)
-	let v = rangeEval(r, p: p, ms: ms, e: call)
+	if ast.ifTryStmtBinds(ms.tree(), id: s) 'bind'
+		let local = try nodeLocalOf(r, node: s) otherwise panic("ranges: the conditional try at node {s} declares no local")
+		_ = rangeAssignValue(r, p: p, ms: ms, place: Place.local(slotOf(r, local: local)), value: call, t: r.typing.localType(local))
+	end 'bind' else 'discard'
+		_ = rangeEval(r, p: p, ms: ms, e: call)
+	end 'discard'
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
 	if not entered.added then return
 	let h = rangeLeaveTry(r)
 	_ = rangeKeep(r)
-	if ast.ifTryStmtBinds(ms.tree(), id: s) 'bind'
-		let local = try nodeLocalOf(r, node: s) otherwise panic("ranges: the conditional try at node {s} declares no local")
-		let ty = r.typing.localAt(local as Count).ty
-		rangeWrite(r, p: p, ms: ms, place: Place.local(slotOf(r, local: local)), s: v, t: ty)
-	end 'bind'
 	rangeBlock(r, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s))
 	let succeeded = r.st
 	r.st = h.entry
@@ -1480,7 +1480,7 @@ function rangeEnterTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 		failures = r.handlers.get(top).failures
 		proofs = r.handlers.get(top).proofs
 	end 'counted'
-	return RangeTry.make(site, added: added, reached: not isDead(r, s: r.st), failures: failures, proofs: proofs)
+	return RangeTry.make(site, added: added, reached: not isDead(r, s: r.st), began: r.written.count(), failures: failures, proofs: proofs)
 end 'rangeEnterTry'
 
 // rangeCheckTry says whether the try that is ending covers anything that can fail, which one function decides for every form
@@ -1525,7 +1525,7 @@ function rangeEndNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, c
 	var given = v.clone()
 	while left.count() > 0 'up'
 		let entered = left.pop()
-		given = rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: given)
+		given = rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: given, target: ValueTarget.unassigned, t: ast.noType)
 	end 'up'
 	return given
 end 'rangeEndNeedless'

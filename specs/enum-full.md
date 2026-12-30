@@ -2904,7 +2904,7 @@ error E3057: specs/enum-full/error.accumulate.maxon:48:9: the value may not fit 
 ```
 
 <!-- test: error.array-index-arg -->
-A program of the review of constant fits, `review-char2/b/array-index-arg.maxon`, is refused: 'xs.get(wideOf(1))' needs wideOf(1) < xs.count(), which is not known here: guard it with 'if wideOf(1) < xs.count()', or check it with 'try xs.get(wideOf(1)) otherwise …'.
+A program of the review of constant fits, `review-char2/b/array-index-arg.maxon`, is refused: 'xs.get(wideOf(1))' needs wideOf(1) < xs.count(), which is not known here, and a guard that computes it again proves nothing of it: bind what is computed with a 'let' first and guard that, or check it with 'try xs.get(wideOf(1)) otherwise …'.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2954,7 +2954,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.array-index-arg.maxon:45:16: 'xs.get(wideOf(1))' needs wideOf(1) < xs.count(), which is not known here: guard it with 'if wideOf(1) < xs.count()', or check it with 'try xs.get(wideOf(1)) otherwise …'
+error E3057: specs/enum-full/error.array-index-arg.maxon:45:16: 'xs.get(wideOf(1))' needs wideOf(1) < xs.count(), which is not known here, and a guard that computes it again proves nothing of it: bind what is computed with a 'let' first and guard that, or check it with 'try xs.get(wideOf(1)) otherwise …'
 ```
 
 <!-- test: error.async-read -->
