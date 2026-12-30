@@ -2,6 +2,8 @@
 // that stops making progress): the send fails there, which the connection, not the handler, records, and it closes the
 // connection, its answer cut short. The handler returns and the server serves on. The deadline is short here, and the answer
 // far larger than what the sockets hold, so the client reads what was sent before the deadline and then the close.
+// with: waiters
+// with: latches
 //> cut short: true
 //> then: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nsmall
 //> stopped
@@ -35,12 +37,16 @@ end 'isFixdate'
 // The answer to /big: 2^BigDoublings bytes.
 let BigDoublings = 25
 
+let BigBytes = 1 shl BigDoublings
+
 // The content type of the answers: maxon's text/plain, with no charset.
 let PlainText = HttpFieldValue from "text/plain"
 
 type Big implements HttpHandler
-	static function create() returns Self
-		return Self{}
+	let sent as Latch.handle
+
+	static function create(sent Latch.handle) returns Self
+		return Self{sent: sent.clone()}
 	end 'create'
 
 	function admit(head RequestHead) returns HttpAdmission
@@ -55,7 +61,9 @@ type Big implements HttpHandler
 		for i in 0 upto BigDoublings 'double'
 			body = "{body}{body}"
 		end 'double'
-		return exchange.respondWith(StatusCode.ok, body: body, contentType: PlainText)
+		let answered = exchange.respondWith(StatusCode.ok, body: body, contentType: PlainText)
+		try self.sent.arrived() otherwise panic("the latch must live through the send")
+		return answered
 	end 'handle'
 end 'Big'
 
@@ -75,14 +83,17 @@ function main() returns ExitCode
 	let port = server.port()
 	var config = ServerConfig.create()
 	config.writeDeadlineMs = 100
-	let serving = server.serve(freeze(Big.create()), config: config)
+	let sent = spawn Latch.create()
+	let serving = server.serve(freeze(Big.create(sent.handle)), config: config)
 	var slow = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
-	try slow.setReadDeadline(5000) otherwise ignore
-	_ = try slow.send("GET /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise 0
-	sleep(600)
+	_ = try slow.send("GET /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise panic("sending the big request")
+	awaitArrivals(sent.handle, n: 1)
+	try slow.setReadDeadline(5000) otherwise panic("setting the read deadline")
 	let got = readCount(slow)
 	try slow.close() otherwise ignore
-	print("cut short: {got > 0 and got < 33554432}\n")
+	let cutShort = got > 0 and got < BigBytes
+	if not cutShort then print("read {got} bytes\n")
+	print("cut short: {cutShort}\n")
 	var quick = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
 	try quick.setReadDeadline(5000) otherwise ignore
 	_ = try quick.send("GET /small HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise 0
@@ -95,6 +106,7 @@ function main() returns ExitCode
 	try quick.close() otherwise ignore
 	print("then: {shown(String.from(all))}\n")
 	serving.stop(1000)
+	sent.stop()
 	print("stopped\n")
 	return 0
 end 'main'

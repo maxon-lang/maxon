@@ -1,8 +1,6 @@
-// Tasks that send a slow service one message after another go by turns: one whose share is spent waits behind those that wait. With no such
-// rule the service handles a turn's worth of one task's messages in a row while the others wait for their turn at the service or, let go in
-// good time, for a processor, which the one that runs keeps until it has filled the queue. Each message lasts longer than a share is worth, by
-// the clock that the service's speed is read from, so the share is one message on any machine, and what is held is the order of the messages.
-// Every task waits at its first send before the service goes on, and the last messages, which may go beside too few tasks, are not held.
+// A task that has spent its share waits behind its peers. The senders share a strand so one can keep sending until the service
+// slows it. A sender let go but still waiting for a processor is off the ring, so the service waits for each batch to rejoin it
+// before starting another message. Otherwise one sender can take many turns while the others have yet to run.
 // with: runtime/calls
 // with: runtime/cancelledloops
 // with: runtime/handservices
@@ -16,100 +14,121 @@ let sendsEach = 64 as Count
 // How many messages have their order held.
 let heldTo = 384 as Count
 
-// leastTurns is how often another task's message comes next among them, at the least. By rows of half a turn, the shortest where a task sends
-// for as long as it finds room, it is 12; by the parts of the room that eight tasks have, 77.
+// A task that could fill half a turn on its own would need only a dozen rows.
 let leastTurns = 30 as Count
 
-// The words that the messages share: the sender of the last, how many were handled, and how often the sender was another than the last's.
+// At the first release every sender waits. The measured share is one, which roomLeaves raises to each sender's part of the room.
+let firstShare = fullShare / senders + 1
+
 let lastOffset = 0 as Count
 
 let handledOffset = wordBytes
 
 let turnsOffset = 2 * wordBytes
 
-let sharedBytes = 3 * wordBytes
+let sendersOffset = 3 * wordBytes
 
-typealias GreenThreads = Array with Count
+let sharedBytes = sendersOffset + senders * wordBytes
+
+let serviceArgument = 0 as Count
+
+let sharedArgument = 1 as Count
+
+let doneArgument = 2 as Count
+
+function senderOffset(index Count) returns Count
+	return try sendersOffset + index * wordBytes otherwise panic("a sender outside the test")
+end 'senderOffset'
+
+function senderAt(shared Count, index Count) returns Count
+	return __Raw.loadWord(shared, offset: senderOffset(index))
+end 'senderAt'
 
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let svc = newHandService()
 	let hold = heldBy(svc)
-	for _ in 0 upto slowingLine 'fill'
-		handPlace(svc, code: __Raw.codeAddress("lasts"))
-	end 'fill'
 	let shared = alloc(sharedBytes)
+	for _ in 0 upto slowingLine 'fill'
+		handPlace(svc, code: __Raw.codeAddress("lasts"), word: shared)
+	end 'fill'
 	for offset in [lastOffset, handledOffset, turnsOffset] 'words'
 		__Raw.storeWord(shared, offset: offset, value: 0)
 	end 'words'
-	var greens = GreenThreads.create(0)
-	for _ in 0 upto senders 'start'
-		let g = greenSpawn(__Raw.codeAddress("sends"))
-		greenSetArgument(g, index: 0, value: svc)
-		greenSetArgument(g, index: 1, value: shared)
-		greenReady(g)
-		awaitSlowed(g)
-		greens.push(g)
+	for i in 0 upto senders 'start'
+		let g = asyncNew(__Raw.codeAddress("sends"))
+		greenSetArgument(g, index: serviceArgument, value: svc)
+		greenSetArgument(g, index: sharedArgument, value: shared)
+		greenSetArgument(g, index: doneArgument, value: unset)
+		__Raw.storeWord(shared, offset: senderOffset(i), value: g)
+		asyncStart(g)
 	end 'start'
+	Scheduler.yield()
+	watchUntil(__Raw.codeAddress("allWaiting"), argument: shared)
 	hold.ends()
-	for g in greens 'await'
-		_ = greenAwait(g)
+	for i in 0 upto senders 'await'
+		asyncWait(senderAt(shared, index: i))
 	end 'await'
+	// The last message may still read the senders' records after every send has returned.
 	endsByLast(svc)
+	for i in 0 upto senders 'take'
+		_ = asyncTake(senderAt(shared, index: i))
+	end 'take'
+	let handled = __Raw.loadWord(shared, offset: handledOffset)
 	let turns = __Raw.loadWord(shared, offset: turnsOffset)
 	free(shared)
 	hold.forget()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	if handled != senders * sendsEach then panic("the service handled {handled} messages")
 	if turns < leastTurns then panic("{heldTo} messages went in {turns} rows of one task's each")
 	print("the tasks sent by turns\n")
 	return 0
 end 'main'
 
-// Each message's word is the address of its sender's own, which holds the address of the shared ones.
 function sends(g Count) returns Count
-	let own = alloc(wordBytes)
-	__Raw.storeWord(own, offset: 0, value: greenArgument(g, index: 1))
 	for _ in 0 upto sendsEach 'each'
-		_ = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("step"), word: own)
+		if not handSend(greenArgument(g, index: serviceArgument), code: __Raw.codeAddress("step"), word: g) then panic("a send that nothing cancels was refused")
 	end 'each'
-	// The last message frees it.
-	_ = handSend(greenArgument(g, index: 0), code: __Raw.codeAddress("last"), word: own)
+	opens(__Raw.wrappingAdd(g, right: greenArgumentOffset(doneArgument)))
 	return 0
 end 'sends'
 
-// spins keeps a message busy for longer than a share is worth.
-function spins()
+function allWaiting(shared Count) returns Count
+	for i in 0 upto senders 'senders'
+		let g = senderAt(shared, index: i)
+		if __Raw.loadAcquire(g, offset: greenArgumentOffset(doneArgument)) == set then continue 'senders'
+		if not waitsOn(greenArgument(g, index: serviceArgument), g: g) or not parkedFor(g, reason: sendWaitReason) then return unset
+	end 'senders'
+	return set
+end 'allWaiting'
+
+// Waiting keeps the queue from draining. Spending a share's time keeps the measured share at one even when nobody was released.
+function slowMessage(shared Count)
+	watchUntil(__Raw.codeAddress("allWaiting"), argument: shared)
 	let until = __Raw.wrappingAdd(monotonicNanos(), right: shareNanos)
 	while monotonicNanos() < until 'busy'
 		__Raw.spinPause()
 	end 'busy'
-end 'spins'
+end 'slowMessage'
 
-// lasts is one of the messages that the service holds as the tasks come.
 function lasts(record Count) returns Count
 	handStarts(record)
-	spins()
+	slowMessage(handWord(record))
 	handEnds(record)
 	return 0
 end 'lasts'
 
 function step(record Count) returns Count
 	handStarts(record)
-	spins()
 	let sender = handWord(record)
-	let shared = __Raw.loadWord(sender, offset: 0)
+	let shared = greenArgument(sender, index: sharedArgument)
+	slowMessage(shared)
 	let handled = addWord(shared, offset: handledOffset, change: 1)
 	let other = __Raw.atomicExchange(shared, offset: lastOffset, value: sender) != sender
 	if other and handled <= heldTo then _ = addWord(shared, offset: turnsOffset, change: 1)
+	if handled == firstShare + 1 and __Raw.loadWord(shared, offset: turnsOffset) == 1 then panic("one sender exceeded its first share of {firstShare}")
 	handEnds(record)
 	return 0
 end 'step'
-
-function last(record Count) returns Count
-	handStarts(record)
-	free(handWord(record))
-	handEnds(record)
-	return 0
-end 'last'
 
 // unsupported-targets: wasm32-wasi
