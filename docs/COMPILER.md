@@ -1444,7 +1444,7 @@ pass (`maxon-bin/interp/ssa.maxtest`, `fold.maxtest`) run their IR on the interp
 `interp`'s; the declare's and the bodies' tests (`maxon-bin/driver/declare.maxtest`, `bodies.maxtest`) and the chain of 200000
 terms (`maxon-bin/driver/codegen.maxtest`) compile source through the front end, so they are the driver's, as are its timings.
 Helpers that the tests of several modules use have one home, the lowest module that may name all they need
-(`maxon-bin/table/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
+(`maxon-bin/table/testing.maxon`, `maxon-bin/project/testing.maxon`, `maxon-bin/ir/testing.maxon`, `maxon-bin/backend/testing.maxon`), since a module's tests may name only
 what the module may; they are exported source of that module, which the linker leaves out of every executable that does not
 call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
 and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the

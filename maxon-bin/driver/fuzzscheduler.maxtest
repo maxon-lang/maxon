@@ -26,10 +26,29 @@ function stagedHarnesses(name String, other String, source String) returns Strin
 	return stage
 end 'stagedHarnesses'
 
-function removeStage(stage String)
-	let left = Directory.removeTree(FilePath.init(stage))
-	if not left.isEmpty() then panic("fuzz scheduler: the stage {stage} cannot be removed")
-end 'removeStage'
+// laneProcess is compiler, a copy of the stage's, started there as a worker of the lane is (CompilerWorkers), so that its exit ends what it
+// started.
+function laneProcess(compiler String, stage String, arguments StringArray) returns StreamingSubprocess
+	return try StreamingSubprocess.spawnTraceable(Executable.path(FilePath.init(compiler)), arguments: arguments, workingDirectory: WorkingDirectory.at(FilePath.init(stage)), environment: Environment.inherit, traced: false, endsTreeAtExit: true) otherwise (refusal) 'unstarted'
+		panic("fuzz scheduler: {compiler} does not start: {refusal.displayReason()}")
+	end 'unstarted'
+end 'laneProcess'
+
+// releaseEnded gives back child, which has ended, and fails where a process that it started ran on. One that endWhole ended has none.
+function releaseEnded(mutates child StreamingSubprocess)
+	var left = ast.StringList.create(0)
+	_ = pushTreeEnd(left, treeEnd: try child.exitTreeEnd() otherwise panic("fuzz scheduler: a process of the lane was released before its end was read"))
+	child.release()
+	if not left.isEmpty() then panic("fuzz scheduler: a process of the lane left running: {left.joined(separator: ", ")}")
+end 'releaseEnded'
+
+// endWhole ends child and every process that it started.
+function endWhole(child StreamingSubprocess)
+	match child.endTree() 'end'
+		ended then return
+		left(found) then panic("fuzz scheduler: a process of the lane runs on after its end: {found.displayReason()}")
+	end 'end'
+end 'endWhole'
 
 // StagedLane is the lane over the first seeds of a stage whose harnesses are `red` and one more, running.
 type StagedLane
@@ -42,7 +61,7 @@ type StagedLane
 		let stage = stagedHarnesses("lane-{seeds}", other: other, source: source)
 		let compiler = stagedCompiler(stage, name: "maxon")
 		let arguments = [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.fuzzSeedFlag}1", "{commandline.fuzzCountFlag}{seeds}"]
-		var child = try StreamingSubprocess.spawnWithCwd(Executable.path(try FilePath.from(compiler) otherwise panic("fuzz scheduler: {compiler} is no path")), arguments: arguments, workingDirectory: WorkingDirectory.at(FilePath.init(stage))) otherwise panic("fuzz scheduler: the lane does not start")
+		var child = laneProcess(compiler, stage: stage, arguments: arguments)
 		let stdout = try child.takeStdout() otherwise panic("fuzz scheduler: the lane's output cannot be taken")
 		let stderr = try child.takeStderr() otherwise panic("fuzz scheduler: the lane's errors cannot be taken")
 		return StagedLane{stage: stage, child: child, stdout: stdout, stderr: stderr}
@@ -52,8 +71,8 @@ end 'StagedLane'
 // endOf is how the lane that is child ended, whose stage it removes.
 function endOf(mutates child StreamingSubprocess, stage String) returns TerminationStatus
 	let status = try child.wait(WaitDeadline.within(laneRunMs)) otherwise panic("fuzz scheduler: the lane does not end")
-	child.release()
-	removeStage(stage)
+	releaseEnded(child)
+	project.removeTestTree(FilePath.init(stage))
 	return status
 end 'endOf'
 
@@ -107,7 +126,7 @@ test 'a lane names a failing seed while its batch runs, so one that is ended the
 		line(said) gives said
 		ended gives panic("fuzz scheduler: the lane ended with no notice: {readWhole(lane.stdout)}")
 	end 'line'
-	_ = lane.child.endTree()
+	endWhole(lane.child)
 	let stdout = readWhole(lane.stdout)
 	_ = endOf(lane.child, stage: lane.stage)
 	Expect.isTrue(first.startsWith(noticeStart) and first.contains(" of red has not passed; replay: "), message: first)
@@ -287,7 +306,7 @@ type EndedBuilds implements LaneWorkers
 
 	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
 		let record = LaneRecord.at(options.record)
-		var child = try StreamingSubprocess.spawnWithCwd(Executable.path(FilePath.init(compiler)), arguments: workerArguments(options, first: options.first, count: options.count), workingDirectory: WorkingDirectory.at(FilePath.init(stage))) otherwise panic("fuzz scheduler: a worker does not start")
+		var child = laneProcess(compiler, stage: stage, arguments: workerArguments(options, first: options.first, count: options.count))
 		let output = async readWhole(try child.takeStdout() otherwise panic("fuzz scheduler: a worker's output cannot be taken"))
 		let errors = async readWhole(try child.takeStderr() otherwise panic("fuzz scheduler: a worker's errors cannot be taken"))
 		var ends = aloneToo or not hears
@@ -295,7 +314,7 @@ type EndedBuilds implements LaneWorkers
 		var status as TerminationStatus
 		while true 'runs'
 			if ends and buildsGreen(record) 'planted'
-				_ = child.endTree()
+				endWhole(child)
 				ends = false
 				planted = plantedPanic.clone()
 			end 'planted'
@@ -307,7 +326,7 @@ type EndedBuilds implements LaneWorkers
 		end 'runs'
 		let said = await errors
 		let wrote = await output
-		child.release()
+		releaseEnded(child)
 		let before = try project.readTextFile(told) otherwise ""
 		if not writeStagedFile(told, text: "{before}{wrote}worker\n") then panic("fuzz scheduler: {told} cannot be written")
 		return LaneEnd.make(status, said: "{said}{planted}\n")
@@ -339,7 +358,7 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		// What the lane's end says of a harness as a whole, which no seed names, is recorded as it is printed.
 		Expect.contains(faults, needle: "\ngreen{unjudgedMark}the harness was not searched: ")
 		let told = try project.readTextFile(workers.told) otherwise panic("fuzzscheduler: {workers.told} cannot be read")
-		removeStage(stage)
+		project.removeTestTree(FilePath.init(stage))
 		Expect.equal(code, expected: diagnosticsExitCode, message: told)
 		// The lane, the build alone, and the lane over the other seeds.
 		Expect.equal(told.split("worker\n").count(), expected: 4, message: told)
@@ -353,6 +372,27 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		Expect.contains(told, needle: "\nred: {failed} runs, {failed} failures, ", message: told)
 	end 'plants'
 end 'a harness whose build ends the process of the lane fails by its name, no seed of it runs, and the other harnesses are searched'
+
+test 'a stage is removed once the system lets go of the image of the compiler that ran there'
+	let scratch = try TestScratch.insideProject() otherwise panic("fuzz scheduler: the test runs under no maxon test")
+	let stage = FilePath.joinedSpelling(scratch.path, name: "stage-held")
+	let compiler = stagedCompiler(stage, name: "maxon")
+	// A pass over the stage meets one of these after the directory of the compiler, on either side of it that a listing begins.
+	let around = [FilePath.joinedSpelling(stage, name: "a"), FilePath.joinedSpelling(stage, name: "z")]
+	for file in around 'around'
+		if not writeStagedFile(file, text: "") then panic("fuzz scheduler: {file} cannot be written")
+	end 'around'
+	var holder = laneProcess(compiler, stage: stage, arguments: [commandline.mcpCommandName.clone()])
+	let removal = async project.removeTestTree(FilePath.init(stage), waitForBusy: WaitDeadline.within(laneRunMs))
+	while around.containsWhere(function(file String) gives File.exists(FilePath.init(file))) 'unmet'
+		sleep(buildPollMs)
+	end 'unmet'
+	endWhole(holder)
+	_ = try holder.wait(WaitDeadline.within(laneRunMs)) otherwise panic("fuzz scheduler: the holder of the image does not end")
+	holder.release()
+	await removal
+	Expect.isTrue(not Directory.exists(FilePath.init(stage)))
+end 'a stage is removed once the system lets go of the image of the compiler that ran there'
 
 // OwnWorkerLane stands for a worker of the lane by being one, in the supervisor's own process.
 type OwnWorkerLane implements LaneWorkers
