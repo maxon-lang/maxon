@@ -3,18 +3,24 @@
 
 // slotted makes slots of the holders of a trial where the pass does, and gives the function in SSA form, or throws where they stay.
 function slotted(consumes trial ir.PartsTrial, isBox bool) returns ir.IrFunction throws Miss
-	var made = trial
-	made.calls(made.fn.decl, args: made.reads.clone())
-	made.fn.returnsConstant(ir.block(0), value: 0)
-	var f = made.fn.b.clone().finish()
-	var split = SplitDebug.new()
 	var ssa = Ssa.new()
-	var areas = FrameAreas.new()
-	let promoted = boxesPromoted(f, p: made.p, split: split, ssa: ssa) if isBox else areas.promote(f, split: split, ssa: ssa)
-	if not promoted then throw Miss.notFound
+	var f = try promoted(trial, isBox: isBox, ssa: ssa) otherwise throw Miss.notFound
 	ssa.construct(f)
 	return f
 end 'slotted'
+
+// promoted is slotted before the slots are made registers.
+function promoted(consumes trial ir.PartsTrial, isBox bool, mutates ssa Ssa) returns ir.IrFunction throws Miss
+	var ended = trial
+	ended.calls(ended.fn.decl, args: ended.reads.clone())
+	ended.fn.returnsConstant(ir.block(0), value: 0)
+	var f = ended.fn.b.clone().finish()
+	var split = SplitDebug.new()
+	var areas = FrameAreas.new()
+	let made = boxesPromoted(f, p: ended.p, split: split, ssa: ssa) if isBox else areas.promote(f, split: split, ssa: ssa)
+	if not made then throw Miss.notFound
+	return f
+end 'promoted'
 
 // answers are the numbers that the reads of the trial are left giving, and "dropped" for each value that f drops then, or ir.staysHeld where one
 // is a read of memory still.
@@ -55,6 +61,37 @@ end 'answered'
 test 'parts of 1, 2 and 4 bytes next to each other are each a slot, which reads back what was stored'
 	expectCases(ir.adjacentParts())
 end 'parts of 1, 2 and 4 bytes next to each other are each a slot, which reads back what was stored'
+
+// slotsSaid is the kind of each slot of f, with how one of fewer bytes than a word is read, in the text of the IR.
+function slotsSaid(f ir.IrFunction) returns String
+	var said = ast.StringList.create(0)
+	for s in 0 upto f.slots.count() 'slots'
+		let bits = f.slotBitsAt(s)
+		said.push(ir.kindName(f.slotAt(s)) if bits == ir.wholeSlot else "{ir.kindName(f.slotAt(s))} as {ir.extensionText(bits)}")
+	end 'slots'
+	return said.joined(separator: ", ")
+end 'slotsSaid'
+
+// expectSlots holds the box and the frame area of the first of cases that says label to the slots that the pass makes of its parts.
+function expectSlots(cases ir.PartCaseList, label String, want String)
+	for case in cases 'cases'
+		if case.label != label then continue 'cases'
+		for isBox in [true, false] 'holders'
+			var ssa = Ssa.new()
+			let f = try promoted(case.trial(isBox), isBox: isBox, ssa: ssa) otherwise panic("{label}: the parts have no slots")
+			table.assertEqStr(slotsSaid(f), expected: want, label: label)
+		end 'holders'
+		return
+	end 'cases'
+	panic("no case is of {label}")
+end 'expectSlots'
+
+test 'the slot of a part has the bytes and the sign of the part, and one of a reference or a String has a register'
+	expectSlots(ir.adjacentParts(), label: "a byte, four and a byte", want: "scalar as u8, scalar as u32, scalar as u8")
+	expectSlots(ir.adjacentParts(), label: "halfwords and a bool", want: "scalar as i16, scalar as i16, scalar as u8, scalar as u16")
+	expectSlots(ir.partsBesideReferences(), label: "a reference between two numbers", want: "scalar as u8, managed, scalar as i16")
+	expectSlots(ir.partsBesideReferences(), label: "a String between two bytes", want: "scalar as u8, string, scalar as u8")
+end 'the slot of a part has the bytes and the sign of the part, and one of a reference or a String has a register'
 
 test 'a narrow field beside a reference leaves the reference a slot of its own, which the drop of the box drops'
 	expectCases(ir.partsBesideReferences())

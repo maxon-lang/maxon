@@ -489,6 +489,27 @@ test 'a string and an import name are written as Go quotes them'
 	expectIrOf("quoted", p: p, f: b.f, want: want)
 end 'a string and an import name are written as Go quotes them'
 
+test 'a slot of fewer bytes than a word says how it is read, and an area of no whole number of words its bytes, the build cache too'
+	var p = irProject()
+	let main = interpFunction(p, name: "main", convs: convs0())
+	var b = FnBuilder.new(main, name: "main", paramCount: 0)
+	_ = b.slot(IrKind.kindScalar)
+	let half = b.slot(IrKind.kindScalar, bits: slotBitsOf(scalarAccess(2, signed: true)))
+	_ = b.slot(IrKind.kindScalar, bits: slotBitsOf(scalarAccess(1, signed: false)))
+	let box = b.f.newFrameBoxes(frameBoxesOf(12))
+	for bytes in [24 as Count, 12] 'areas'
+		let area = b.reg()
+		b.emit(newFrameArea(area, bytes: bytes, box: box))
+	end 'areas'
+	b.emit(newFrameWipe(3, box: box))
+	let read = b.reg()
+	b.emit(newLoadSlot(read, slot: half))
+	b.finish(newRet(read))
+	let want = ast.StringList from ["function main params 0 slots [s0 scalar, s1 scalar as i16, s2 scalar as u8] frame boxes 1", "b0:", "  %0 = framearea 3 in frame box 0", "  %1 = framearea 12 bytes in frame box 0", "  framewipe 3 bytes in frame box 0", "  %2 = load s1", "  ret %2", ""]
+	expectIrOf("narrow", p: p, f: b.f, want: want)
+	expectIrOf("narrow, from the cache", p: p, f: throughCache(b.f), want: want)
+end 'a slot of fewer bytes than a word says how it is read, and an area of no whole number of words its bytes, the build cache too'
+
 // binFault is why evalBin gives no value on the operands.
 function binFault(op BinOp, a Word, b Word, unsigned bool, checked bool) returns Outcome
 	let value = try evalBin(op, a: a, b: b, unsigned: unsigned, checked: checked) otherwise (fault) 'faulted'

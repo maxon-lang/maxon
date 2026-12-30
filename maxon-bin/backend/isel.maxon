@@ -188,18 +188,21 @@ export type Selector
 	var placement as CodePlacement
 	// zeroing is where the function being selected empties its owning slots (slotzero.maxon).
 	var zeroing as SlotZeroing
+	// slotPlaces is where the slots of the function being selected lie among the fixed slots.
+	var slotPlaces as FrameSlots
 	// sanitized is whether the build is given --sanitize: every box its code allocates is allocated through rt.allocTyped, which
 	// records the box's kind and type, in the runtime's tier too, which the checks leave out (ast.sanitizesModule), since a count
 	// door finds a box's count by the kind its record names.
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), slotPlaces: FrameSlots.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
 	// routines of its types, which are asked for in the order the code does.
 	function prepare(mutates self, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction)
+		slotPlaces.find(f)
 		canThrow = throwsError(p, ms: ms, f: f)
 		sanitized = p.switches.sanitizes
 		stringPlaces.clear()
@@ -842,7 +845,7 @@ export type Selector
 
 	// storeInSlot stores a word offset bytes into a slot of the IR.
 	function storeInSlot(mutates self, slot Count, offset Count, src MReg)
-		let disp = try (self.slotOffset(slot) + imm32Of(offset)) as Imm32 otherwise panic("backend: a slot past 2 GiB")
+		let disp = try (slotOffset(self, slot: slot) + imm32Of(offset)) as Imm32 otherwise panic("backend: a slot past 2 GiB")
 		self.store(self.frameBase(), disp: disp, src: src)
 	end 'storeInSlot'
 
@@ -1538,14 +1541,14 @@ end 'shiftedBy'
 // emitSlotAddr gives the address of a slot of the frame.
 function emitSlotAddr(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let result = sel.resultOf(ins.dst)
-	let disp = sel.slotOffset(ir.slotAddrSlot(ins))
+	let disp = slotOffset(sel, slot: ir.slotAddrSlot(ins))
 	sel.frameAddressInto(result, disp: disp)
 end 'emitSlotAddr'
 
 // emitFrameBox makes an interface value whose box is one of the function's frame boxes.
 function emitFrameBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let box = vregOf(ins.dst)
-	let disp = sel.frameBoxAt(fn, box: ir.frameBoxBox(ins))
+	let disp = sel.frameBoxAt(ir.frameBoxBox(ins))
 	sel.frameAddressInto(box, disp: disp)
 	sel.fillBox(fn, box: box, stores: ifaceStores(ir.frameBoxTable(fn, x: ins).symbol), values: [ir.frameBoxValue(ins)] as ir.RegList)
 end 'emitFrameBox'
@@ -1559,7 +1562,7 @@ function emitFrameCopy(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		words.push(sel.load(from, disp: imm32Of(ir.wordOffset(i))))
 	end 'loads'
 	let box = vregOf(ins.dst)
-	sel.frameAddressInto(box, disp: sel.frameBoxAt(fn, box: ir.frameCopyBox(ins)))
+	sel.frameAddressInto(box, disp: sel.frameBoxAt(ir.frameCopyBox(ins)))
 	for (i, word) in words.enumerated() 'stores'
 		sel.store(box, disp: imm32Of(ir.wordOffset(i as Count)), src: word)
 	end 'stores'
@@ -1567,22 +1570,33 @@ end 'emitFrameCopy'
 
 // emitFrameArea gives the address of a frame area, which lies upward from where frameAreaAt puts it.
 function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let disp = sel.frameAreaAt(fn, box: ir.frameAreaBox(ins), words: ir.frameAreaWords(ins))
+	let disp = sel.frameAreaAt(ir.frameAreaBox(ins), bytes: ir.frameAreaBytes(ins))
 	sel.frameAddressInto(vregOf(ins.dst), disp: disp)
 end 'emitFrameArea'
 
-// emitFrameWipe writes zeros over a frame area, a word at a time.
+// emitFrameWipe writes zeros over the bytes of a frame area, a word at a time and then what is left, and over none past them.
 function emitFrameWipe(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let start = sel.frameAreaAt(fn, box: ir.frameWipeBox(ins), words: ir.frameWipeWords(ins))
+	let bytes = ir.frameWipeBytes(ins)
+	let start = sel.frameAreaAt(ir.frameWipeBox(ins), bytes: bytes)
 	let base = sel.frameBase()
-	for w in 0 upto ir.frameWipeWords(ins) 'words'
-		sel.storeImm(base, disp: frameWordDisp(start, word: w), value: 0)
-	end 'words'
+	var zero = noMReg
+	var at = 0 as Count
+	while at < bytes 'pieces'
+		let piece = storePieceBytes(bytes - at)
+		let disp = frameByteDisp(start, at: at)
+		at = addCounts(at, b: piece)
+		if piece == wordBytes 'word'
+			sel.storeImm(base, disp: disp, value: 0)
+			continue 'pieces'
+		end 'word'
+		if zero == noMReg then zero = sel.constant(0)
+		sel.storeNarrow(zero, address: NarrowAddress.offset(base, disp: disp as FullRangeInt), width: ir.rawWidthOfBytes(piece))
+	end 'pieces'
 end 'emitFrameWipe'
 
 function emitDropSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let base = sel.frameBase()
-	let disp = sel.slotOffset(ir.dropSlotSlot(ins))
+	let disp = slotOffset(sel, slot: ir.dropSlotSlot(ins))
 	sel.dropPlace(fn, base: base, disp: disp, ty: ir.dropSlotTy(fn, x: ins))
 end 'emitDropSlot'
 
@@ -2222,7 +2236,7 @@ end 'emitClosure'
 function emitFrameClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let index = ir.frameClosureBody(fn, x: ins)
 	let box = vregOf(ins.dst)
-	sel.frameAddressInto(box, disp: sel.frameAreaAt(fn, box: ir.frameClosureBox(ins), words: ir.closureBoxWords(fn, body: index)))
+	sel.frameAddressInto(box, disp: sel.frameAreaAt(ir.frameClosureBox(ins), bytes: ir.closureBoxBytes(fn, body: index)))
 	let stores = framedClosureStores(fn, symbol: sel.fnSymbol, index: index, lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
 	sel.fillBox(fn, box: box, stores: stores, values: boxValues(fn, ins: ins))
 end 'emitFrameClosure'
@@ -2508,7 +2522,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		arm64 then sel.planWords(f)
 		wasm32 then panic("backend: wasm32 has no selectFunction")
 	end 'arch'
-	sel.mir.fixedSlots = try slotsWords(f) + f.frameBoxes * ir.ifaceBoxWords otherwise panic("backend: a frame past memory")
+	sel.mir.fixedSlots = slotsOver(frameBoxStart(sel.slotPlaces, box: f.frameBoxes))
 	for b in 0 upto f.blocks.count() 'blocks'
 		sel.mir.origin = f.blockAt(b).origin
 		_ = sel.mir.addBlock()

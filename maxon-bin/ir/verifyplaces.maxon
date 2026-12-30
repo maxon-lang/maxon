@@ -2,6 +2,7 @@
 // does; the place it names is one of the function's or raw memory; and a typed place is read, written and addressed as the layout of its
 // type keeps it, in bytes, extension and offset. What a body is given in a box is read as the layout that is kept with the body has it, and
 // whoever makes the box gives it as many values, each of the size that the layout says.
+// A slot of the frame that takes fewer bytes than a word is one of a number, and what goes through a slot's address stays in its bytes.
 
 // placeFaults adds to problems what f, the function name, breaks of them. captured is where the closure that f's code reads captures of
 // holds them.
@@ -67,6 +68,45 @@ function holdValues(f IrFunction, box ast.GivenBox, first Count, count Count) th
 		if not fits then throw PlaceFault.broken("gives the {kindName(kind)} %{r} for value {i} of its body's box, which has {part.bytes} bytes for it")
 	end 'parts'
 end 'holdValues'
+
+// slotFaults adds to problems what f, the function name, breaks of the rules of its slots.
+function slotFaults(name String, f IrFunction, mutates problems ast.StringList)
+	if f.slotBits.count() > 0 and f.slotBits.count() != f.slots.count() 'counts'
+		problems.push("{name}: {f.slotBits.count()} slots say how they are read, of {f.slots.count()}")
+		return
+	end 'counts'
+	for (s, bits) in f.slotBits.enumerated() 'slots'
+		if bits != wholeSlot and (f.slotAt(s as Count) != IrKind.kindScalar or slotBitsOf(bits) != bits) then problems.push("{name}: slot {s}, a {kindName(f.slotAt(s as Count))}, is read as {extensionText(bits)}")
+	end 'slots'
+	var slotOfReg = Array.filled(f.regs.count(), value: noBinding) as Array with Count
+	for x in f.instrs 'addresses'
+		if x.op == Opcode.opSlotAddr then table.setItemAt(slotOfReg, at: regIndex(x.dst), value: slotAddrSlot(x))
+	end 'addresses'
+	for (k, x) in f.instrs.enumerated() 'accesses'
+		if instrNamesSlot(x) and f.slotBitsAt(instrSlot(x)) != wholeSlot and x.op != Opcode.opLoadSlot and x.op != Opcode.opStoreSlot and x.op != Opcode.opSlotAddr 'whole'
+			problems.push("{name}: {opcodeName(x.op)}, instruction {k}, takes the whole of slot {instrSlot(x)}, which is read as {extensionText(f.slotBitsAt(instrSlot(x)))}")
+		end 'whole'
+		let address = try accessAddress(x) otherwise continue 'accesses'
+		let slot = table.itemAt(slotOfReg, at: regIndex(address))
+		if slot == noBinding then continue 'accesses'
+		let offset = try accessOffset(x) otherwise 0 as Count
+		let past = try offset + placedBytes(x.placed()) otherwise panic("ir: an access past memory")
+		if past > f.slotBytesAt(slot) then problems.push("{name}: {opcodeName(x.op)}, instruction {k}, reaches {past} bytes of slot {slot}, which has {f.slotBytesAt(slot)}")
+	end 'accesses'
+end 'slotFaults'
+
+// accessAddress is the register that the access x reaches its place from.
+function accessAddress(x Instr) returns Reg throws Miss
+	if x.op == Opcode.opLoadField then return loadFieldObj(x)
+	if x.op == Opcode.opStoreField then return storeFieldObj(x)
+	if x.op == Opcode.opLoadAt then return loadAtAddr(x)
+	if x.op == Opcode.opStoreAt then return storeAtAddr(x)
+	if x.op == Opcode.opLoadByteAt then return loadByteAtAddr(x)
+	if x.op == Opcode.opStoreByteAt then return storeByteAtAddr(x)
+	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
+	if x.op == Opcode.opOwnAt then return ownAtBase(x)
+	throw Miss.notFound
+end 'accessAddress'
 
 // PlaceFault is what an access breaks, in the words after its instruction.
 union PlaceFault implements Error

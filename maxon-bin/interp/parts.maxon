@@ -108,6 +108,8 @@ function noteAccess(mutates places PlaceMaps, x ir.Instr)
 		if takesElementBytes(ir.callRuntimeSymbol(x)) then places.narrow = true
 		return
 	end 'entry'
+	// Where an area ends, a part of it may too.
+	if x.op == ir.Opcode.opFrameArea then places.noteMoved(ir.frameAreaBytes(x), bytes: ir.wordBytes)
 	if x.op == ir.Opcode.opElemLoad 'element'
 		places.noteMoved(0, bytes: ir.accessBytes(ir.elementMoved(ir.elemLoadShift(x), signed: ir.elemLoadSigned(x))))
 		return
@@ -229,6 +231,7 @@ function movesWhole(mutates vm Vm, f ir.IrFunction, r ir.Reg, c Count, placed ir
 	let n = vm.regNAt(at) if writes else vm.h.cellWords.nAt(c)
 	let ref = vm.regRAt(at) if writes else vm.h.cellWords.rAt(c)
 	if holder == 0 or (kind != kindBox and kind != kindClosure) 'alone'
+		if isSlot(vm, c: c) then try requireSlotMoved(vm, c: c, moved: moved, what: what)
 		if kind == kindArray and holder != 0 then try requireElementMoved(vm, c: c, moved: moved, raw: raw, what: what)
 		if pieced and (holder != 0 or not raw) then throw violation(vm, kind: mistypedPlace, message: "{what} writes the bytes of parts of a box to {cellText(vm, c: c)}")
 		if scalar then try requireHeldIn(vm, n: n, r: ref, moved: moved, what: what)
@@ -294,6 +297,24 @@ function requireHeldIn(mutates vm Vm, n ir.Word, r ir.Word, moved ir.AccessCode,
 	if r != 0 or extended(n, moved: moved) == n then return
 	throw violation(vm, kind: mistypedPlace, message: "{what} moves {n} as {movedText(moved)}, which do not hold it")
 end 'requireHeldIn'
+
+// isSlot is whether the cell c is a slot of a frame, and slotBitsOf how that slot is read and written, or ir.wholeSlot.
+function isSlot(vm Vm, c Count) returns bool
+	return vm.h.cellHolderAt(c) == 0 and vm.h.cellFrameAt(c) != 0
+end 'isSlot'
+
+function slotBitsOf(vm Vm, c Count) returns ir.AccessCode
+	return vm.prog.slotBitsAt(slotFunction(vm, c: c), slot: vm.h.cellIndexAt(c))
+end 'slotBitsOf'
+
+// requireSlotMoved goes on when an access of the bytes moved through the address of the slot c is one of the whole slot, by its sign:
+// native code leaves what a narrower write does not reach, and what a wider one reaches is another value's.
+function requireSlotMoved(mutates vm Vm, c Count, moved ir.AccessCode, what String) throws Halt
+	let bits = slotBitsOf(vm, c: c)
+	if bits == moved or (bits == ir.wholeSlot and ir.accessBytes(moved) >= ir.wordBytes) then return
+	let taken = "a register whole" if bits == ir.wholeSlot else movedText(bits)
+	throw violation(vm, kind: mistypedPlace, message: "{what} moves {movedText(moved)} at {cellText(vm, c: c)}, which takes {taken}")
+end 'requireSlotMoved'
 
 // requireElementMoved goes on when an access of the bytes moved is one of the element c of an array, by the array's type or by the
 // bytes that a runtime entry was given for its elements. raw is whether it is of a word that no type says anything of.
@@ -603,6 +624,10 @@ end 'requirePartsAs'
 // requireByteMoved goes on when an access of one byte of the place c is of all that lies there: of a part of one byte, or of a wider one
 // of a type that a call is lent one byte at a time.
 function requireByteMoved(mutates vm Vm, c Count, moved ir.AccessCode, what String) throws Halt
+	if isSlot(vm, c: c) and slotBitsOf(vm, c: c) != ir.wholeSlot 'slot'
+		try requireSlotMoved(vm, c: c, moved: moved, what: what)
+		return
+	end 'slot'
 	if vm.h.narrow and isOneByte(vm, c: c, moved: moved) then return
 	try requireByteSized(vm, c: c, what: what)
 end 'requireByteMoved'

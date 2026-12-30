@@ -22,20 +22,20 @@ function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'fieldHeld'
 
 // inPlaceWords is how many words a value of the type t, an instance's, takes where it is held in place, which is how lowering
-// copies one and makes its room in the frame.
+// copies one.
 export function inPlaceWords(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns Count
 	return ast.emittedStride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace) / wordBytes
 end 'inPlaceWords'
 
 // placedArea is a new frame area for a value of the type t, an instance's, held in place.
 function placedArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
-	return newArea(l, words: inPlaceWords(p, tt: ms.types, t: t))
+	return newArea(l, bytes: ast.emittedStride(p, tt: ms.types, t: t, holding: ast.HoldingKind.inPlace))
 end 'placedArea'
 
-// newArea is a frame area of words words of its own, in a register of the kind kind.
-function newArea(mutates l Lowerer, words Count, kind IrKind = IrKind.kindScalar) returns Reg
+// newArea is a frame area of bytes bytes of its own, in a register of the kind kind.
+function newArea(mutates l Lowerer, bytes Count, kind IrKind = IrKind.kindScalar) returns Reg
 	let area = newReg(l, kind: kind)
-	let instr = l.b.frameArea(area, words: words)
+	let instr = l.b.frameArea(area, bytes: bytes)
 	emit(l, i: instr)
 	return area
 end 'newArea'
@@ -118,7 +118,7 @@ end 'pushResultArea'
 
 // placedCopy is a copy of the words words at v in a frame area of its own.
 function placedCopy(mutates l Lowerer, words Count, v Reg) returns Reg
-	let area = newArea(l, words: words)
+	let area = newArea(l, bytes: wordOffset(words))
 	copyWords(l, dst: area, src: v, words: words)
 	return area
 end 'placedCopy'
@@ -253,9 +253,10 @@ end 'placeLocal'
 // localArea is the frame area of the local slot slot, which holds a value held in place of words words: the same words at
 // every store to the slot, so that the slot holds their address.
 function localArea(mutates l Lowerer, slot Count, words Count) returns Reg
-	let box = slotBoxes(l, slot: slot, count: frameAreaBoxes(words))
+	let bytes = wordOffset(words)
+	let box = slotBoxes(l, slot: slot, count: frameBoxesOf(bytes))
 	let area = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFrameArea(area, words: words, box: box))
+	emit(l, i: newFrameArea(area, bytes: bytes, box: box))
 	return area
 end 'localArea'
 
@@ -294,8 +295,8 @@ end 'lentWords'
 // returns in its place; an owned one's words are the address of a record.
 function callArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, t ast.TypeID, kind IrKind) returns Reg
 	if ast.lentTupleElements(ms.types, reads: p.types, result: result, t: t) > 0 then return lentTupleArea(l, shape: tupleShape(p, ms: ms, t: t), kind: kind)
-	if result == ast.ResultConv.resultBorrowed then return newArea(l, words: lentWords(p, tt: ms.types, result: result, t: t), kind: kind)
-	return newArea(l, words: resultWords(p, tt: ms.types, result: result, t: t))
+	if result == ast.ResultConv.resultBorrowed then return newArea(l, bytes: wordOffset(lentWords(p, tt: ms.types, result: result, t: t)), kind: kind)
+	return newArea(l, bytes: wordOffset(resultWords(p, tt: ms.types, result: result, t: t)))
 end 'callArea'
 
 // resultAreaWord is the parameter word of the function fid that holds the address of the area its caller passes for the result,

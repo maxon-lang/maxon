@@ -66,15 +66,6 @@ extension Selector
 		end 'arch'
 	end 'frameBase'
 
-	// slotOffset is where a slot of the IR lies from frameBase.
-	function slotOffset(slot Count) returns Imm32
-		return match arch 'arch'
-			x64 gives slotDisp(slot)
-			arm64 gives arm64SlotDisp(slot)
-			wasm32 gives panic("backend: wasm32 has no slotOffset")
-		end 'arch'
-	end 'slotOffset'
-
 	// shiftRightInto sets dst to src shifted right by count, zeros coming in.
 	function shiftRightInto(mutates self, dst MReg, src MReg, count Count)
 		match arch 'arch'
@@ -279,7 +270,7 @@ function emitStrBytes(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.branchIfInline(word, block: held)
 	sel.jumpWith(done, value: vregOf(text))
 	sel.mir.writeBlock(held)
-	let disp = sel.frameBoxAt(fn, box: ir.strBytesBox(ins))
+	let disp = sel.frameBoxAt(ir.strBytesBox(ins))
 	sel.store(sel.frameBase(), disp: disp, src: vregOf(text))
 	let rest = sel.newTemp()
 	sel.bitFieldInto(rest, src: word, lsb: stringLengthShift, width: ir.inlineRestBits)
@@ -375,15 +366,15 @@ function stringNicheSecond() returns ir.Word
 end 'stringNicheSecond'
 
 function emitStringLoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.loadString(ins.dst, base: sel.frameBase(), disp: sel.slotOffset(ir.loadSlotSlot(ins)))
+	sel.loadString(ins.dst, base: sel.frameBase(), disp: slotOffset(sel, slot: ir.loadSlotSlot(ins)))
 end 'emitStringLoadSlot'
 
 function emitStringStoreSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.storeString(sel.frameBase(), disp: sel.slotOffset(ir.storeSlotSlot(ins)), r: ir.storeSlotSrc(ins))
+	sel.storeString(sel.frameBase(), disp: slotOffset(sel, slot: ir.storeSlotSlot(ins)), r: ir.storeSlotSrc(ins))
 end 'emitStringStoreSlot'
 
 function emitStringMoveSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let disp = sel.slotOffset(ir.moveSlotSlot(ins))
+	let disp = slotOffset(sel, slot: ir.moveSlotSlot(ins))
 	sel.loadString(ins.dst, base: sel.frameBase(), disp: disp)
 	sel.emptyString(sel.frameBase(), disp: disp)
 end 'emitStringMoveSlot'
@@ -544,22 +535,22 @@ extension Selector
 		self.referring(X64Form.loadRegRip, a: high, refers: Referent.make(MRef.data, aux: imm32Of(try offset + wordBytes otherwise panic("backend: a constant past memory"))))
 	end 'loadDataWords'
 
-	// frameBoxAt is where a frame box of f lies from frameBase.
-	function frameBoxAt(f ir.IrFunction, box Count) returns Imm32
+	// frameBoxAt is where a frame box lies from frameBase.
+	function frameBoxAt(box Count) returns Imm32
 		return match arch 'arch'
-			x64 gives frameBoxDisp(f, box: box)
-			arm64 gives arm64FrameBoxDisp(f, box: box)
+			x64 gives frameBoxDisp(slotPlaces, box: box)
+			arm64 gives arm64FrameBoxDisp(slotPlaces, box: box)
 			wasm32 gives panic("backend: wasm32 has no frameBoxAt")
 		end 'arch'
 	end 'frameBoxAt'
 
-	// frameAreaAt is where a frame area of words words from the frame box box starts from frameBase: x64's boxes lie
+	// frameAreaAt is where a frame area of bytes bytes from the frame box box starts from frameBase: x64's boxes lie
 	// downward from the frame pointer, so its area starts at its last box, and arm64's lie upward, so its area starts at
 	// its first.
-	function frameAreaAt(f ir.IrFunction, box Count, words Count) returns Imm32
+	function frameAreaAt(box Count, bytes Count) returns Imm32
 		return match arch 'arch'
-			x64 gives frameAreaDisp(f, box: box, words: words)
-			arm64 gives arm64FrameBoxDisp(f, box: box)
+			x64 gives frameAreaDisp(slotPlaces, box: box, bytes: bytes)
+			arm64 gives arm64FrameBoxDisp(slotPlaces, box: box)
 			wasm32 gives panic("backend: wasm32 has no frameAreaAt")
 		end 'arch'
 	end 'frameAreaAt'

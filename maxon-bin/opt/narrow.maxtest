@@ -64,11 +64,11 @@ end 'finishedIn'
 
 // slotAnswers is what a slot of 9 gives, read through its address as read says and then by its name, once value was stored through the
 // address as written says, or stays where the pass leaves it in the frame.
-function slotAnswers(written ir.Placed, value ir.Word, read ir.Placed) returns String
+function slotAnswers(written ir.Placed, value ir.Word, read ir.Placed, bits ir.AccessCode = ir.wholeSlot) returns String
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
-	let slot = fn.b.f.newSlot(ir.IrKind.kindScalar)
+	let slot = fn.b.f.newSlot(ir.IrKind.kindScalar, bits: bits)
 	let first = fn.konst(entry, value: 9)
 	emitIn(fn, x: ir.newStoreSlot(slot, src: first, borrow: false))
 	let address = slotAddressIn(fn, slot: slot)
@@ -95,6 +95,9 @@ test 'a slot whose narrow value is written and read through its address is a reg
 	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: false)), expected: ir.staysHeld, label: "a signed halfword read as an unsigned one")
 	table.assertEqStr(slotAnswers(typedAs(1, signed: false), value: 200, read: rawAs(8)), expected: ir.staysHeld, label: "a byte read with the word around it")
 	table.assertEqStr(slotAnswers(rawAs(1), value: 300, read: typedAs(1, signed: false)), expected: ir.staysHeld, label: "the low byte of a register that holds more")
+	let half = ir.slotBitsOf(ir.scalarAccess(2, signed: true))
+	table.assertEqStr(slotAnswers(typedAs(2, signed: true), value: -5, read: typedAs(2, signed: true), bits: half), expected: "-5 -5", label: "a slot of a signed halfword, accessed as one")
+	table.assertEqStr(slotAnswers(typedAs(2, signed: false), value: 65531, read: typedAs(2, signed: false), bits: half), expected: ir.staysHeld, label: "a slot of a signed halfword, accessed as an unsigned one")
 end 'a slot whose narrow value is written and read through its address is a register, where each access moves the same bits'
 
 // readsLeft is how many reads the merge of common subexpressions leaves of two of one address.
@@ -228,9 +231,9 @@ test 'a read of the first bytes of an element is no read of the element'
 	if readsWhole(typedAs(4, signed: false)) then panic("four bytes are read as eight")
 end 'a read of the first bytes of an element is no read of the element'
 
-// framedWords is the words of the frame area of an array made with room for four elements of made bytes, and filled with as many of
+// framedBytes is the bytes of the frame area of an array made with room for four elements of made bytes, and filled with as many of
 // filled, or stays where it stays on the heap.
-function framedWords(made ir.Word, filled ir.Word) returns String
+function framedBytes(made ir.Word, filled ir.Word) returns String
 	var p = ir.irProject()
 	let ty = ir.partTypeNamed(p, name: "ref")
 	var fn = narrowFn(p)
@@ -250,19 +253,19 @@ function framedWords(made ir.Word, filled ir.Word) returns String
 	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
 	if not frames.promote(f, p: p, tt: ast.TypeSlot.none(), types: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, own: Leaves.empty(), named: named, looks: looks) then return ir.staysHeld.clone()
 	for x in f.instrs 'areas'
-		if x.op == ir.Opcode.opFrameArea then return "{ir.frameAreaWords(x)}"
+		if x.op == ir.Opcode.opFrameArea then return "{ir.frameAreaBytes(x)}"
 	end 'areas'
 	panic("an array is made a frame area that nothing names")
-end 'framedWords'
+end 'framedBytes'
 
 test 'an array of narrow elements in the frame has the room that they take, and its fill is of elements of its own'
-	// Three words of the box, and then four elements of one, two, four or eight bytes.
-	table.assertEqStr(framedWords(1, filled: 1), expected: "4", label: "elements of a byte")
-	table.assertEqStr(framedWords(2, filled: 2), expected: "4", label: "elements of two bytes")
-	table.assertEqStr(framedWords(4, filled: 4), expected: "5", label: "elements of four bytes")
-	table.assertEqStr(framedWords(8, filled: 8), expected: "7", label: "elements of a word")
-	table.assertEqStr(framedWords(2, filled: 8), expected: ir.staysHeld, label: "words filled into the room of halfwords")
-	table.assertEqStr(framedWords(16, filled: 8), expected: ir.staysHeld, label: "elements of two words")
+	// The 24 bytes of the box, and then four elements of one, two, four or eight bytes, up to a whole word.
+	table.assertEqStr(framedBytes(1, filled: 1), expected: "32", label: "elements of a byte")
+	table.assertEqStr(framedBytes(2, filled: 2), expected: "32", label: "elements of two bytes")
+	table.assertEqStr(framedBytes(4, filled: 4), expected: "40", label: "elements of four bytes")
+	table.assertEqStr(framedBytes(8, filled: 8), expected: "56", label: "elements of a word")
+	table.assertEqStr(framedBytes(2, filled: 8), expected: ir.staysHeld, label: "words filled into the room of halfwords")
+	table.assertEqStr(framedBytes(16, filled: 8), expected: ir.staysHeld, label: "elements of two words")
 end 'an array of narrow elements in the frame has the room that they take, and its fill is of elements of its own'
 
 // takenFindings is what the ownership verifier finds of a function that takes a value out of the field at field of a box, stores in the

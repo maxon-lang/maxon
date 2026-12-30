@@ -187,6 +187,23 @@ export function movedBits(access AccessCode) returns AccessCode
 	return access and (accessBytesBits or accessSignBit)
 end 'movedBits'
 
+// wholeSlot is how a slot of the frame is read and written that takes the whole of a register of its kind (IrFunction.slotBits).
+export let wholeSlot = 0 as AccessCode
+
+// slotBitsOf is how a slot of the frame that an access reaches whole is read and written: movedBits where it takes fewer bytes than a
+// word, and else wholeSlot.
+export function slotBitsOf(access AccessCode) returns AccessCode
+	let bytes = accessBytes(access)
+	return wholeSlot if bytes == wideBytes or bytes >= wordBytes else movedBits(access)
+end 'slotBitsOf'
+
+// variableBits is how a slot of the kind kind is read and written that a variable of the type t, an instance's, lies in. Only a number, a
+// bool or an enum takes fewer bytes than a word.
+function variableBits(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind IrKind) returns AccessCode
+	if kind != IrKind.kindScalar then return wholeSlot
+	return slotBitsOf(accessOf(p, tt: ms.types, t: t, holding: heldAs(p, ms: ms, t: t), within: ast.noType))
+end 'variableBits'
+
 // bitsMoved is movedBits of an access of a place, and placedBytes how many bytes it moves, or wideBytes.
 export function bitsMoved(at Placed) returns AccessCode
 	return movedBits(accessIn(at))
@@ -242,10 +259,18 @@ end 'movesWord'
 // accessText is how the printer writes a narrow access: i or u for the extension of a word, else what it is, and its bits.
 function accessText(at Placed) returns String
 	let access = accessIn(at)
-	let bits = try accessBytes(access) * bitsOfByte otherwise panic("ir: an access past memory")
-	if accessHolds(access) != Representation.word then return "{accessHolds(access).name}{bits}"
-	return "i{bits}" if accessSigned(access) else "u{bits}"
+	if accessHolds(access) != Representation.word then return "{accessHolds(access).name}{bitsOfAccess(access)}"
+	return extensionText(access)
 end 'accessText'
+
+// extensionText is accessText of what an access moves, whatever it is.
+export function extensionText(access AccessCode) returns String
+	return "i{bitsOfAccess(access)}" if accessSigned(access) else "u{bitsOfAccess(access)}"
+end 'extensionText'
+
+function bitsOfAccess(access AccessCode) returns Count
+	return try accessBytes(access) * bitsOfByte otherwise panic("ir: an access past memory")
+end 'bitsOfAccess'
 
 // accessOf is how a value of the type t that is held as holding is read and written. within is the type whose part it is,
 // which binds what t names of its type parameters (ast.unionForm).

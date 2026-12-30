@@ -93,26 +93,15 @@ function shiftsInWord(c ir.Word) returns bool
 	return c >= 0 and c < shiftBitCount
 end 'shiftsInWord'
 
-// frameWordDisp is the displacement of word number word of a frame area that starts at the displacement start, upward.
-function frameWordDisp(start Imm32, word Count) returns Imm32
-	let offset = try (word * wordBytes) as FullRangeInt otherwise panic("backend: a frame area past memory")
-	return try ((start as FullRangeInt) + offset) as Imm32 otherwise panic("backend: a frame area past 2 GiB")
-end 'frameWordDisp'
+// frameByteDisp is the displacement of what lies at bytes past the start of a frame area that starts at the displacement start, upward.
+function frameByteDisp(start Imm32, at Count) returns Imm32
+	return try ((start as FullRangeInt) + fullOf(at)) as Imm32 otherwise panic("backend: a frame area past 2 GiB")
+end 'frameByteDisp'
 
-// slotWords is how many words of the frame a slot of the IR takes: a String's two, the most a value takes, whatever the
-// slot holds.
-let slotWords = 2
-
-// slotsWords is how many words of the frame the IR's slots take, the first of the fixed slots.
-function slotsWords(f ir.IrFunction) returns Count
-	return f.slots.count() * slotWords
-end 'slotsWords'
-
-// slotDisp is where a slot of the IR's frame sits below the frame pointer: the slots are the first of the fixed slots,
-// each slotWords words from its lowest, which a String's first word is at and a word is.
-export function slotDisp(slot Count) returns Imm32
-	let lowest = try slot * slotWords + slotWords - 1 otherwise panic("backend: a slot past 2 GiB")
-	return spillSlotOffset(try lowest as SpillSlot otherwise panic("backend: a slot past 2 GiB"))
+// slotDisp is where a slot of the IR's frame, laid out as places says, sits below the frame pointer: the slots are the first of the fixed
+// slots, downward, and each starts at its lowest byte, where a String's first word is.
+export function slotDisp(places FrameSlots, slot Count) returns Imm32
+	return negatedImm32(places.stopOf(slot))
 end 'slotDisp'
 
 // isStringReg is whether the IR register r of f holds a String, which selection gives two virtual registers.
@@ -269,11 +258,11 @@ function arm64Field32(value FullRangeInt) returns Imm32
 	return try value as Imm32 otherwise panic("backend: an offset past 32 bits")
 end 'arm64Field32'
 
-// arm64SlotDisp is where a slot of the IR's frame sits above the frame pointer, after the frame record: the slots are the
-// first of the fixed slots, slotWords words each, and the spill slots follow them.
-function arm64SlotDisp(slot Count) returns Imm32
-	return arm64WordDisp(try slot * slotWords otherwise panic("backend: a slot past 2 GiB"))
-end 'arm64SlotDisp'
+// arm64FixedDisp is where what lies at bytes into the fixed slots sits above the frame pointer, after the frame record: the IR's slots are
+// the first of them, the frame boxes the next, and the spill slots follow them.
+function arm64FixedDisp(at Count) returns Imm32
+	return imm32Of(addCounts(arm64FrameRecordBytes, b: at))
+end 'arm64FixedDisp'
 
 // arm64WordDisp is where a word of the fixed or spill slots sits above the frame pointer, after the frame record.
 function arm64WordDisp(word Count) returns Imm32

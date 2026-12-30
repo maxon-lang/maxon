@@ -79,6 +79,35 @@ test 'an access of a place as its layout keeps it is accepted'
 	byte.accepted(p, label: "a byte", x: newLoadByteAt(flag, addr: byte.address, place: lent))
 end 'an access of a place as its layout keeps it is accepted'
 
+// slotTrial is a trial with a slot that is read as bits says, whose address is its address.
+function slotTrial(mutates p ast.Project, bits AccessCode) returns PlaceTrial
+	var trial = PlaceTrial.of(p)
+	let slot = trial.fn.b.f.newSlot(IrKind.kindScalar, bits: bits)
+	let address = trial.fn.b.f.newReg(IrKind.kindScalar)
+	trial.fn.b.emit(block(0), i: newSlotAddr(address, slot: slot))
+	trial.address = address
+	return trial
+end 'slotTrial'
+
+test 'a slot of fewer bytes than a word is read, written and lent, and nothing goes past its bytes'
+	var p = irProject()
+	let byte = slotBitsOf(scalarAccess(1, signed: false))
+	var named = slotTrial(p, bits: byte)
+	named.accepted(p, label: "a load of the slot", x: newLoadSlot(named.into, slot: 0))
+	var through = slotTrial(p, bits: byte)
+	through.accepted(p, label: "a byte read through the address", x: newLoadByteAt(through.into, addr: through.address, place: rawByte()))
+	var wide = slotTrial(p, bits: byte)
+	wide.refused(p, label: "a word stored through the address", x: newStoreAt(wide.address, src: wide.address, place: rawAccess()), fragment: "reaches 8 bytes of slot 0, which has 1")
+	var past = slotTrial(p, bits: wholeSlot)
+	past.refused(p, label: "the word after a slot of a word", x: newLoadField(past.into, obj: past.address, offset: 8, place: rawAccess()), fragment: "reaches 16 bytes of slot 0, which has 8")
+	var dropped = slotTrial(p, bits: slotBitsOf(scalarAccess(2, signed: true)))
+	let word = dropped.fn.b.typed(p.builtins.countTy)
+	dropped.refused(p, label: "a drop of the slot", x: newDropSlot(0, ty: word), fragment: "takes the whole of slot 0, which is read as i16")
+	var owning = PlaceTrial.of(p)
+	_ = owning.fn.b.f.newSlot(IrKind.kindManaged, bits: slotBitsOf(scalarAccess(4, signed: false)))
+	owning.refused(p, label: "half of a reference", x: newConst(owning.into, value: 0), fragment: "slot 0, a managed, is read as u32")
+end 'a slot of fewer bytes than a word is read, written and lent, and nothing goes past its bytes'
+
 test 'an access that says nothing, or other bytes than its operation moves, is refused'
 	var p = irProject()
 	var silent = PlaceTrial.of(p)

@@ -202,10 +202,11 @@ end 'partedWords'
 
 // holdWords gives each parameter whose word the function being lowered gives back a slot, which paramReg gives the address of, and
 // puts there what came in.
-function holdWords(mutates l Lowerer)
+function holdWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState)
 	l.firstWordSlot = l.b.f.slots.count()
 	for i in 0 upto l.words.count() 'words'
-		let slot = l.b.f.newSlot(IrKind.kindScalar)
+		let t = wordType(p, ms: ms, f: l.fn, word: l.words.placeAt(i))
+		let slot = l.b.f.newSlot(IrKind.kindScalar, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar))
 		let given = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newLoadParam(given, param: l.words.placeAt(i)))
 		emit(l, i: newStoreSlot(slot, src: given, borrow: false))
@@ -276,7 +277,7 @@ end 'takeElements'
 // is a register.
 function placeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, area Reg, tuple ast.TypeID, elements RegList)
 	if area == noReg or elements.count() == 0 then return
-	let made = l.b.frameArea(area, words: elements.count())
+	let made = l.b.frameArea(area, bytes: wordOffset(elements.count()))
 	emit(l, i: made)
 	for i in 0 upto elements.count() 'stores'
 		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
@@ -299,9 +300,14 @@ end 'wordArgs'
 
 // calledWordPlace is the place of the caller's that the word at i of the call of callee being emitted (l.callWords) comes from and goes back to.
 function calledWordPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, i Count) returns Placed
-	let param = try paramWordParam(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: l.callWords.placeAt(i)) otherwise panic("ir: a word that comes back is no parameter's")
-	return variablePlace(l, p: p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(param))
+	return variablePlace(l, p: p, ms: ms, t: wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i)))
 end 'calledWordPlace'
+
+// wordType is the type of the parameter of the function f whose word at place word comes back.
+function wordType(p ast.Project, ms ast.ModuleState, f ast.FuncID, word Count) returns ast.TypeID
+	let param = try paramWordParam(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f, word: word) otherwise panic("ir: a word that comes back is no parameter's")
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypeAt(param)
+end 'wordType'
 
 // HeldWord says who holds a word of a call while the call has it: the word, by its place among those that come back, and the entry of the
 // debug info of a variable, of the held word of another place, or of a stub's own name for it.

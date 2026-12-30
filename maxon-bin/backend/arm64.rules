@@ -5,7 +5,7 @@
 // Every form is three-address and one 32-bit word. A register operand named sp is register 31, which is the stack
 // pointer where the form's operand names the stack and the zero register everywhere else: a store of sp's value where
 // the operand names no stack stores 0. x29 is the frame pointer, which points at the frame record, with the slots above
-// it (arm64SlotDisp). An immediate that a form's field does not hold is put in a register first, by a helper of
+// it (slotOffset). An immediate that a form's field does not hold is put in a register first, by a helper of
 // isel_arm64.maxon (emitArm64...), which also selects the calls and the operations whose code branches.
 //
 // After a subs or a cmp, arm64's carry is set where no borrow was, so the unsigned conditions of a comparison are x64's
@@ -34,19 +34,21 @@
 (framePointer) => (MovRegReg r x29)
 (codeAddress) => (Adrp t [sel.calleeRef(ir.codeAddressCallee(fn, x: ins))]) (AddPageOff r t [sel.calleeRef(ir.codeAddressCallee(fn, x: ins))])
 
-// The frame: slots are words above the frame record; emitArm64LoadParam reads parameters, by the convention.
+// The frame: slots are above the frame record, one of fewer bytes than a word read and written in its own; emitArm64LoadParam reads parameters, by the convention.
 (loadSlot) && isStringReg(fn, r: ins.dst) => (emitStringLoadSlot)
 (storeSlot [_] v) && isStringReg(fn, r: v) => (emitStringStoreSlot)
 (moveSlot) && isStringReg(fn, r: ins.dst) => (emitStringMoveSlot)
-(loadSlot [n]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64SlotDisp(n) as FullRangeInt) => (LdrDOff r x29 [arm64SlotDisp(n)])
-(loadSlot [n]) && arm64Ldr64OffHolds(arm64SlotDisp(n) as FullRangeInt) => (Ldr64Off r x29 [arm64SlotDisp(n)])
+(loadSlot [n]) && fn.slotBitsAt(n) != ir.wholeSlot => (emitNarrowLoadSlot)
+(storeSlot [n]) && fn.slotBitsAt(n) != ir.wholeSlot => (emitNarrowStoreSlot)
+(loadSlot [n]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (LdrDOff r x29 [slotOffset(sel, slot: n)])
+(loadSlot [n]) && arm64Ldr64OffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (Ldr64Off r x29 [slotOffset(sel, slot: n)])
 (loadSlot) => (emitArm64LoadSlot)
-(storeSlot [n] v) && sel.inXmm(v) and arm64StrDOffHolds(arm64SlotDisp(n) as FullRangeInt) => (StrDOff v x29 [arm64SlotDisp(n)])
-(storeSlot [n] v) && arm64Str64OffHolds(arm64SlotDisp(n) as FullRangeInt) => (Str64Off v x29 [arm64SlotDisp(n)])
+(storeSlot [n] v) && sel.inXmm(v) and arm64StrDOffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (StrDOff v x29 [slotOffset(sel, slot: n)])
+(storeSlot [n] v) && arm64Str64OffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (Str64Off v x29 [slotOffset(sel, slot: n)])
 (storeSlot) => (emitArm64StoreSlot)
-(slotAddr [n]) && arm64HoldsImm12(arm64SlotDisp(n) as FullRangeInt) => (AddRegImm r x29 [arm64SlotDisp(n)])
+(slotAddr [n]) && arm64HoldsImm12(slotOffset(sel, slot: n) as FullRangeInt) => (AddRegImm r x29 [slotOffset(sel, slot: n)])
 (slotAddr) => (emitSlotAddr)
-(moveSlot [n]) && arm64Ldr64OffHolds(arm64SlotDisp(n) as FullRangeInt) => (Ldr64Off r x29 [arm64SlotDisp(n)]) (Str64Off sp x29 [arm64SlotDisp(n)])
+(moveSlot [n]) && arm64Ldr64OffHolds(slotOffset(sel, slot: n) as FullRangeInt) => (Ldr64Off r x29 [slotOffset(sel, slot: n)]) (Str64Off sp x29 [slotOffset(sel, slot: n)])
 (moveSlot) => (emitArm64MoveSlot)
 (loadParam) => (emitArm64LoadParam)
 (giveWord) => (emitGiveWord)

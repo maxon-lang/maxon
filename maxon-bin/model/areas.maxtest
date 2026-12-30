@@ -35,7 +35,23 @@ type OneFunction
 	function takesArea(mutates self) returns bool
 		return m.takesDueArea(functionAlong(lowered, path: [0, 0]))
 	end 'takesArea'
+
+	// slotAddress is the address of the first slot.
+	function slotAddress(mutates self) returns Count
+		return m.slotAddress(functionAlong(lowered, path: [0, 0]), slot: 0)
+	end 'slotAddress'
+
+	function code() returns borrowed ir.IrFunction
+		return functionAlong(lowered, path: [0, 0])
+	end 'code'
 end 'OneFunction'
+
+// slotDispIn is where the first slot of f lies from its frame pointer.
+function slotDispIn(f ir.IrFunction) returns backend.Imm32
+	var places = backend.FrameSlots.new()
+	places.find(f)
+	return backend.slotDisp(places, slot: 0)
+end 'slotDispIn'
 
 // builderOf is a function of no parameter to build.
 function builderOf(mutates p ast.Project, name String) returns ir.FnBuilder
@@ -54,7 +70,7 @@ function reacherTakingAt(consumes place backend.AreaTakePlace) returns OneFuncti
 end 'reacherTakingAt'
 
 function reachingSlot(p ast.Project, consumes f ir.IrFunction, consumes place backend.AreaTakePlace) returns OneFunction
-	let slot = backend.FrameObject.make(backend.slotDisp(0), bytes: bytesPerWord as backend.ObjectBytes)
+	let slot = backend.FrameObject.make(slotDispIn(f), bytes: bytesPerWord as backend.ObjectBytes)
 	let take = backend.AreaTake.make(place, objects: [backend.AreaObject.make(slot, offset: reacherOffset)])
 	return OneFunction.of(p, f: f, stackBytes: frameRecordBytes, areaBytes: reacherAreaBytes, take: take)
 end 'reachingSlot'
@@ -66,17 +82,18 @@ let reachesUntakenOption = "reaches-an-object-of-an-area-not-taken"
 test 'an object of the area is reached in it once it is taken, and an access before that is a panic that names the function'
 	var run = reacherTakingAt(backend.AreaTakePlace.prologue)
 	run.enter()
-	Expect.isTrue(run.m.liesInArea(backend.slotDisp(0)))
+	Expect.isTrue(run.m.liesInArea(slotDispIn(run.code())))
 	if table.startedWith(reachesUntakenOption) 'child'
-		_ = run.m.slotAddress(0)
+		_ = run.slotAddress()
 		return
 	end 'child'
 	let record = run.m.stackWord()
 	let top = run.m.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))
 	Expect.isTrue(run.takesArea())
-	Expect.equal(run.m.slotAddress(0), expected: top + reacherOffset)
+	let address = run.slotAddress()
+	Expect.equal(address, expected: top + reacherOffset)
 	Expect.equal(run.m.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset)), expected: top + reacherAreaBytes)
-	table.expectPanicOfSecondRun(reachesUntakenOption, expected: "{reacherName} reaches its object at {backend.slotDisp(0)}, which lies in its area, where it has taken none")
+	table.expectPanicOfSecondRun(reachesUntakenOption, expected: "{reacherName} reaches its object at {slotDispIn(run.code())}, which lies in its area, where it has taken none")
 end 'an object of the area is reached in it once it is taken, and an access before that is a panic that names the function'
 
 test 'an address made before the native take gets the area base with its offsets but its differences do not'

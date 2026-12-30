@@ -40,9 +40,7 @@ function givenArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if not l.given.isOf(c.node) then return noReg
 	let held = table.itemAt(l.given.args, at: index)
 	if not l.given.bytes.contains(index) then return held
-	let t = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty)
-	let place = wholePlace(l, p: p, ms: ms, t: t, holding: ast.HoldingKind.packed)
-	return lentBytePlace(l, at: held, place: place)
+	return lentBytePlace(l, p: p, ms: ms, at: held, t: c.info(p).paramSpecAt(index).ty)
 end 'givenArgument'
 
 // Crossing is how what an async call gives its call crosses into the start body, in the body's parameter at param.
@@ -587,7 +585,7 @@ function laneWords(mutates l Lowerer, v Reg, kind IrKind) returns RegList
 	var lanes = RegList.create(0)
 	var area = noReg
 	if kind == IrKind.kindVector256 'stored'
-		area = newArea(l, words: vectorWords(kind))
+		area = newArea(l, bytes: kindBytes(kind))
 		emit(l, i: newVecStore(area, src: v))
 	end 'stored'
 	for lane in 0 upto vectorWords(kind) 'lanes'
@@ -699,7 +697,7 @@ end 'keptValue'
 
 // crossedBox is an interface value whose box, in the frame of the body, has the words that the parameters from first hold.
 function crossedBox(mutates l Lowerer, first Count) returns Reg
-	let box = newArea(l, words: ifaceBoxWords, kind: IrKind.kindManaged)
+	let box = newArea(l, bytes: ast.ifaceBoxBytes, kind: IrKind.kindManaged)
 	fillCrossed(l, area: box, first: first, words: ifaceBoxWords, borrow: true)
 	return box
 end 'crossedBox'
@@ -746,7 +744,8 @@ end 'crossed'
 function keepCrossed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Count
 	let kind = table.itemAt(l.given.kinds, at: param)
 	if owning(kind) then return slotIndex(adoptOwned(l, p: p, ms: ms, index: param, t: ty))
-	let slot = l.b.f.newSlot(kind)
+	let applied = applyType(l, p: p, ms: ms, t: ty)
+	let slot = l.b.f.newSlot(kind, bits: variableBits(p, ms: ms, t: applied, kind: kind))
 	let v = crossed(l, param: param)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
@@ -761,7 +760,7 @@ function crossedVector(mutates l Lowerer, first Count, kind IrKind) returns Reg
 		emit(l, i: newVecFromWords(v, low: low, high: high))
 		return v
 	end 'words'
-	let area = newArea(l, words: vectorWords(kind))
+	let area = newArea(l, bytes: kindBytes(kind))
 	fillCrossed(l, area: area, first: first, words: vectorWords(kind), borrow: false)
 	emit(l, i: newVecLoad(v, addr: area))
 	return v

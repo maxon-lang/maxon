@@ -191,6 +191,8 @@ typealias Infos = Array with Info
 type Program
 	var symbols as ast.StringList
 	var fnSlots as project.CountList
+	// fnSlotBits is, by function, how each of its slots is read and written that takes fewer bytes than a word (ir.IrFunction.slotBits).
+	var fnSlotBits as Array with ir.AccessCodes
 	var fnRegs as project.CountList
 	var fnFrameBoxes as project.CountList
 	// fnAccesses are the accesses of a function's parameter words (ir.paramAccesses).
@@ -266,15 +268,16 @@ type Program
 	var mainFn as Count
 
 	static function new(purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnParamOwned: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnSelfCapture: project.CountList.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnRunsUnrun: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnDestructs: ast.TypeIDList.create(0), fnFailedBlocks: Array.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(purpose), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), fnReceived: Array.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
-		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnSlotBits: Array.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnParamOwned: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnSelfCapture: project.CountList.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnRunsUnrun: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnDestructs: ast.TypeIDList.create(0), fnFailedBlocks: Array.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(purpose), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), fnReceived: Array.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
+		p.add("", slots: 0, slotBits: ir.AccessCodes.create(0), regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
 
 	// add makes the next function, which has the index that the count of the ones before it, and 1, names.
-	function add(mutates self, consumes symbol String, slots Count, regs Count, frameBoxes Count, consumes accesses ir.ParamAccessList)
+	function add(mutates self, consumes symbol String, slots Count, consumes slotBits ir.AccessCodes, regs Count, frameBoxes Count, consumes accesses ir.ParamAccessList)
 		symbols.push(symbol)
 		fnSlots.push(slots)
+		fnSlotBits.push(slotBits)
 		fnRegs.push(regs)
 		fnFrameBoxes.push(frameBoxes)
 		fnAccesses.push(accesses)
@@ -409,6 +412,12 @@ type Program
 	function fnSlotAt(at Count) returns borrowed Count
 		return try fnSlots.get(at) otherwise panic("Program.fnSlots: an index past the end")
 	end 'fnSlotAt'
+
+	// slotBitsAt is how the slot of the function at is read and written, or ir.wholeSlot.
+	function slotBitsAt(at Count, slot Count) returns ir.AccessCode
+		let bits = try fnSlotBits.get(at) otherwise panic("Program.fnSlotBits: an index past the end")
+		return ir.wholeSlot if bits.count() == 0 else table.itemAt(bits, at: slot)
+	end 'slotBitsAt'
 
 	function fnTakesClosureAt(at Count) returns borrowed bool
 		return try fnTakesClosure.get(at) otherwise panic("Program.fnTakesClosure: an index past the end")

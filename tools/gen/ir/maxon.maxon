@@ -106,6 +106,7 @@ function maxonType(x Operand) returns String
 		int or
 		body or
 		datum or
+		room or
 		frameBox gives "Count"
 		word gives "Word"
 		symbol gives "Rt"
@@ -159,6 +160,7 @@ function maxonRead(o Op, x Operand) returns String
 		slot or
 		body or
 		datum or
+		room or
 		frameBox gives toCount(fld, what: what)
 		symbol gives "rtOf({toCount(fld, what: what)})"
 		enum gives "{output.lowerFirst(x.required(OperandCell.enumName))}Of({fld})"
@@ -387,6 +389,7 @@ function maxonParams(x Operand) returns StringArray
 		errorReg or
 		body or
 		datum or
+		room or
 		frameBox or
 		place gives ["{n} {maxonType(x)}"]
 		flag gives ["{n} bool = false" if x.isProof() else "{n} {maxonType(x)}"]
@@ -415,6 +418,7 @@ function maxonSets(o Op, x Operand) returns String
 		int or
 		body or
 		datum or
+		room or
 		frameBox gives fieldSet(x.required(OperandCell.field), value: toField(x.required(OperandCell.field), expr: n, what: what))
 		symbol gives "\tr.{x.required(OperandCell.field)} = {toWord("rtCode({n})", what: what)}\n"
 		enum gives fieldSet(x.required(OperandCell.field), value: "{output.lowerFirst(x.required(OperandCell.enumName))}Code({n})")
@@ -841,6 +845,7 @@ function maxonText(o Op, x Operand, get String) returns String
 		word or
 		datum or
 		frameBox gives "\{{get}\}"
+		room gives "\{roomText({get})\}"
 		symbol gives "\{rtText({get})\}"
 		enum gives "\{{output.lowerFirst(x.required(OperandCell.enumName))}Text({get})\}"
 		block or
@@ -941,6 +946,7 @@ function relocated(o Op, x Operand, v String) returns String
 		moreRegs or
 		moreEdgeArgs or
 		int or
+		room or
 		word or
 		symbol or
 		enum or
@@ -1009,6 +1015,7 @@ function placedOperand(o Op, x Operand, v String) returns String
 		block or
 		fail or
 		int or
+		room or
 		word or
 		symbol or
 		enum or
@@ -1130,28 +1137,28 @@ function emitMaxonOperandSets(mutates w String, t Table, kind Kind, fn String, p
 	w = "{w}\tpanic(\"ir: an instruction that names no {named} is given one\")\nend '{fn}'\n\n"
 end 'emitMaxonOperandSets'
 
-// boxWords is how many words the frame boxes of an operand hold: what an int operand says, or the box of a closure of the captures
-// of a list.
-function boxWords(o Op, x Operand) returns String
-	let held = boxWordsOf(o, x: x)
-	if held.kind == Kind.int then return "{maxonGetter(o, x: held)}(x)"
+// boxRoom is how many bytes from its first frame box an operand names: what a room operand says, or those of the box of a closure of
+// the captures of a list.
+function boxRoom(o Op, x Operand) returns String
+	let held = boxRoomOf(o, x: x)
+	if held.kind == Kind.room then return "{maxonGetter(o, x: held)}(x)"
 	let body = try o.operands.findFirstWhere(function(y Operand) gives y.kind == Kind.body) otherwise panic("ir: {o.name} makes a box of the captures of no body")
-	return "closureBoxWords(f, body: {maxonGetter(o, x: try o.operands.get(body) otherwise panic("ir: an operand past its operation"))}(f, x: x))"
-end 'boxWords'
+	return "closureBoxBytes(f, body: {maxonGetter(o, x: try o.operands.get(body) otherwise panic("ir: an operand past its operation"))}(f, x: x))"
+end 'boxRoom'
 
-// emitMaxonFrameBoxes writes what a pass that lays out the frame boxes again asks of each operation: the boxes it names,
-// one or as many as the words of the operand its count names fill, and their first box replaced.
+// emitMaxonFrameBoxes writes what a pass that lays out the frame boxes asks of each operation: the bytes of them that it names, those of
+// one or as many as the operand says that its count names, and their first box replaced.
 function emitMaxonFrameBoxes(mutates w String, t Table)
-	w = "{w}// instrFrameBoxes is the frame boxes an instruction of f names, as the first and how many there are from it on.\nfunction instrFrameBoxes(f IrFunction, x Instr) returns (Count, Count) throws Miss\n"
+	w = "{w}// instrFrameRoom is what an instruction of f names of the frame boxes: the first of them, and how many bytes from it on.\nfunction instrFrameRoom(f IrFunction, x Instr) returns (Count, Count) throws Miss\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		for x in o.operands 'operands'
 			if x.kind != Kind.frameBox then continue 'operands'
-			let count = "frameAreaBoxes({boxWords(o, x: x)})" if x.count.isWritten() else "1"
-			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn ({maxonGetter(o, x: x)}(x), {count})\n\tend '{maxonCase(o)}'\n"
+			let bytes = boxRoom(o, x: x) if x.count.isWritten() else "ast.ifaceBoxBytes"
+			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn ({maxonGetter(o, x: x)}(x), {bytes})\n\tend '{maxonCase(o)}'\n"
 		end 'operands'
 	end 'ops'
-	w = "{w}\tthrow Miss.notFound\nend 'instrFrameBoxes'\n\n"
-	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.\nfunction setInstrFrameBox(mutates x Instr, first Count)\n"
+	w = "{w}\tthrow Miss.notFound\nend 'instrFrameRoom'\n\n"
+	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameRoom) name them from the box first instead.\nfunction setInstrFrameBox(mutates x Instr, first Count)\n"
 	emitMaxonOperandSets(w, t: t, kind: Kind.frameBox, fn: "setInstrFrameBox", param: "first", named: "frame box")
 end 'emitMaxonFrameBoxes'

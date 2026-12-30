@@ -29,17 +29,20 @@
 (framePointer) => (MovRegReg r rbp)
 (codeAddress) => (LeaRegRip r [sel.calleeRef(ir.codeAddressCallee(fn, x: ins))])
 
-// The frame: slots are words at the frame pointer; emitLoadParam reads parameters, by the convention. A word that an xmm
-// register holds is read and written by movsd, here and in memory.
+// The frame: slots are at the frame pointer; emitLoadParam reads parameters, by the convention. A slot of fewer bytes than a word is
+// read and written in its own (emitNarrowLoadSlot), and any other as a word, which movsd reads and writes for an xmm register, here and
+// in memory.
 (loadSlot) && isStringReg(fn, r: ins.dst) => (emitStringLoadSlot)
 (storeSlot [_] v) && isStringReg(fn, r: v) => (emitStringStoreSlot)
 (moveSlot) && isStringReg(fn, r: ins.dst) => (emitStringMoveSlot)
-(loadSlot [n]) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r rbp [slotDisp(n)])
-(loadSlot [n]) => (LoadRegBaseDisp r rbp [slotDisp(n)])
-(storeSlot [n] v) && sel.inXmm(v) => (MovsdBaseDispReg rbp [slotDisp(n)] v)
-(storeSlot [n] v) => (StoreBaseDispReg rbp [slotDisp(n)] v)
-(slotAddr [n]) => (LeaRegBaseDisp r rbp [slotDisp(n)])
-(moveSlot [n]) => (LoadRegBaseDisp r rbp [slotDisp(n)]) (StoreBaseDispImm32 rbp [slotDisp(n)] [0])
+(loadSlot [n]) && fn.slotBitsAt(n) != ir.wholeSlot => (emitNarrowLoadSlot)
+(storeSlot [n]) && fn.slotBitsAt(n) != ir.wholeSlot => (emitNarrowStoreSlot)
+(loadSlot [n]) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r rbp [slotOffset(sel, slot: n)])
+(loadSlot [n]) => (LoadRegBaseDisp r rbp [slotOffset(sel, slot: n)])
+(storeSlot [n] v) && sel.inXmm(v) => (MovsdBaseDispReg rbp [slotOffset(sel, slot: n)] v)
+(storeSlot [n] v) => (StoreBaseDispReg rbp [slotOffset(sel, slot: n)] v)
+(slotAddr [n]) => (LeaRegBaseDisp r rbp [slotOffset(sel, slot: n)])
+(moveSlot [n]) => (LoadRegBaseDisp r rbp [slotOffset(sel, slot: n)]) (StoreBaseDispImm32 rbp [slotOffset(sel, slot: n)] [0])
 (loadParam) => (emitLoadParam)
 (giveWord) => (emitGiveWord)
 (takeWord) => (emitTakeWord)

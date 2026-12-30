@@ -2525,23 +2525,23 @@ export function newFrameCopy(dst Reg, src Reg, box Count) returns Instr
 	return r
 end 'newFrameCopy'
 
-// FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many
-// boxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each
+// FrameArea gives the address of Bytes bytes of the function's frame, from its frame box Box on through as many
+// boxes as they fill, whose bytes past those are no part of the area: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each
 // element. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
-export function newFrameArea(dst Reg, words Count, box Count) returns Instr
+export function newFrameArea(dst Reg, bytes Count, box Count) returns Instr
 	var r = Instr.make(Opcode.opFrameArea)
 	r.dst = dst
-	r.c = try words as Index otherwise panic("ir: frameArea words is out of range")
+	r.c = try bytes as Index otherwise panic("ir: frameArea bytes is out of range")
 	r.imm = try box as Word otherwise panic("ir: frameArea box is out of range")
 	return r
 end 'newFrameArea'
 
-// FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same
-// words and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a
+// FrameWipe writes zeros over the Bytes bytes of the frame area that starts at frame box Box, as a FrameArea of the same
+// bytes and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a
 // write that nothing reads afterwards, which no pass may take for a dead store.
-function newFrameWipe(words Count, box Count) returns Instr
+export function newFrameWipe(bytes Count, box Count) returns Instr
 	var r = Instr.make(Opcode.opFrameWipe)
-	r.c = try words as Index otherwise panic("ir: frameWipe words is out of range")
+	r.c = try bytes as Index otherwise panic("ir: frameWipe bytes is out of range")
 	r.imm = try box as Word otherwise panic("ir: frameWipe box is out of range")
 	return r
 end 'newFrameWipe'
@@ -4304,20 +4304,20 @@ export function frameCopyBox(x Instr) returns Count
 	return try x.imm as Count otherwise panic("ir: frameCopy box is out of range")
 end 'frameCopyBox'
 
-export function frameAreaWords(x Instr) returns Count
-	if x.op != Opcode.opFrameArea then wrongInstr("frameAreaWords", found: x.op)
-	return try x.c as Count otherwise panic("ir: frameArea words is out of range")
-end 'frameAreaWords'
+export function frameAreaBytes(x Instr) returns Count
+	if x.op != Opcode.opFrameArea then wrongInstr("frameAreaBytes", found: x.op)
+	return try x.c as Count otherwise panic("ir: frameArea bytes is out of range")
+end 'frameAreaBytes'
 
 export function frameAreaBox(x Instr) returns Count
 	if x.op != Opcode.opFrameArea then wrongInstr("frameAreaBox", found: x.op)
 	return try x.imm as Count otherwise panic("ir: frameArea box is out of range")
 end 'frameAreaBox'
 
-export function frameWipeWords(x Instr) returns Count
-	if x.op != Opcode.opFrameWipe then wrongInstr("frameWipeWords", found: x.op)
-	return try x.c as Count otherwise panic("ir: frameWipe words is out of range")
-end 'frameWipeWords'
+export function frameWipeBytes(x Instr) returns Count
+	if x.op != Opcode.opFrameWipe then wrongInstr("frameWipeBytes", found: x.op)
+	return try x.c as Count otherwise panic("ir: frameWipe bytes is out of range")
+end 'frameWipeBytes'
 
 export function frameWipeBox(x Instr) returns Count
 	if x.op != Opcode.opFrameWipe then wrongInstr("frameWipeBox", found: x.op)
@@ -6888,20 +6888,20 @@ export function instrSlot(x Instr) returns Count
 	panic("ir: an instruction that names no slot is asked for one")
 end 'instrSlot'
 
-// instrFrameBoxes is the frame boxes an instruction of f names, as the first and how many there are from it on.
-export function instrFrameBoxes(f IrFunction, x Instr) returns (Count, Count) throws Miss
-	if x.op == Opcode.opStrBytes then return (strBytesBox(x), 1)
-	if x.op == Opcode.opFrameBox then return (frameBoxBox(x), 1)
-	if x.op == Opcode.opFrameCopy then return (frameCopyBox(x), 1)
-	if x.op == Opcode.opFrameArea then return (frameAreaBox(x), frameAreaBoxes(frameAreaWords(x)))
-	if x.op == Opcode.opFrameWipe then return (frameWipeBox(x), frameAreaBoxes(frameWipeWords(x)))
+// instrFrameRoom is what an instruction of f names of the frame boxes: the first of them, and how many bytes from it on.
+export function instrFrameRoom(f IrFunction, x Instr) returns (Count, Count) throws Miss
+	if x.op == Opcode.opStrBytes then return (strBytesBox(x), ast.ifaceBoxBytes)
+	if x.op == Opcode.opFrameBox then return (frameBoxBox(x), ast.ifaceBoxBytes)
+	if x.op == Opcode.opFrameCopy then return (frameCopyBox(x), ast.ifaceBoxBytes)
+	if x.op == Opcode.opFrameArea then return (frameAreaBox(x), frameAreaBytes(x))
+	if x.op == Opcode.opFrameWipe then return (frameWipeBox(x), frameWipeBytes(x))
 	if x.op == Opcode.opFrameClosure 'opFrameClosure'
-		return (frameClosureBox(x), frameAreaBoxes(closureBoxWords(f, body: frameClosureBody(f, x: x))))
+		return (frameClosureBox(x), closureBoxBytes(f, body: frameClosureBody(f, x: x)))
 	end 'opFrameClosure'
 	throw Miss.notFound
-end 'instrFrameBoxes'
+end 'instrFrameRoom'
 
-// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.
+// setInstrFrameBox makes an instruction that names frame boxes (instrFrameRoom) name them from the box first instead.
 export function setInstrFrameBox(mutates x Instr, first Count)
 	if x.op == Opcode.opStrBytes 'opStrBytes'
 		x.imm = try first as Word otherwise panic("ir: strBytes box is out of range")
@@ -9866,9 +9866,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		return "{resultText(x.dst)}framecopy %{frameCopySrc(x)} in frame box {frameCopyBox(x)}"
 	end 'opFrameCopy'
 	if x.op == Opcode.opFrameArea 'opFrameArea'
-		return "{resultText(x.dst)}framearea {frameAreaWords(x)} in frame box {frameAreaBox(x)}"
+		return "{resultText(x.dst)}framearea {roomText(frameAreaBytes(x))} in frame box {frameAreaBox(x)}"
 	end 'opFrameArea'
-	if x.op == Opcode.opFrameWipe then return "framewipe {frameWipeWords(x)} in frame box {frameWipeBox(x)}"
+	if x.op == Opcode.opFrameWipe then return "framewipe {roomText(frameWipeBytes(x))} in frame box {frameWipeBox(x)}"
 	if x.op == Opcode.opFrameClosure 'opFrameClosure'
 		return "{resultText(x.dst)}frameclosure {f.bodyName(frameClosureBody(f, x: x))} [{f.regsText(frameClosureCapturesStart(x), count: frameClosureCapturesCount(x))}] in frame box {frameClosureBox(x)}"
 	end 'opFrameClosure'

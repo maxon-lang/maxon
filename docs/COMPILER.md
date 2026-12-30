@@ -5281,7 +5281,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the types and their fields, the locals (40-byte records with `MxdbgLocalPieceOffset`: a register by its number in the target's register file, a slot by its
   displacement from the frame pointer or, in the stack's area, from the function's room there, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, this compiler's), by the offset of its two constant words, a constant address by its offset in the constant
-  data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
+  data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the byte offset of one part of a split aggregate, a 64-bit word or a value of fewer bytes—including a
   split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot; `lent`, over a call, for a variable whose value the function called has, as the word of that number among those it gives back, which two bits of the flags of that function's own parameter name (`mxdbgGivenWordOf`)), the held
   elements (32-byte records in the order of the code, none across a function's end: the code each covers, the register or the
   slot that holds the address of the array's buffer, or that it is optimized out, the byte offset of one 8-byte word of an
@@ -7074,12 +7074,28 @@ way: a slot whose address is taken, a field whose copy is made a move, the eleme
 and an owning slot reached through its address. No pass makes one store of two, nor a wider one of a narrow one, so what is next to a
 part that a call was lent, or that another turn of a parallel loop writes, is never written with it.
 
+**A slot of the frame** has the bytes and the extension of its value's type, which every load and store that names it shares, so
+`load` and `store` need say nothing: `IrFunction.slotBits` holds them for each slot, and is empty while each is a word or more
+(the printer writes `s0 scalar as i16`). Lowering takes them of the type of the variable that lies in the slot (`ir.variableBits`), and
+the optimizer of the access that a part of a box or an area had. A narrow store through the address of such a slot leaves the bytes
+past it, so a load of it reads its bytes and extends them each time. `FrameSlots` (`maxon-bin/backend/frameslots.maxon`) lays the slots
+out, on every target: one that is whole takes two words, whatever it holds, and a narrow one its own bytes at the next multiple of
+them, next to the one before, as Go lays out a frame's variables, so what a callee is lent has nothing of its own beside it. What the
+register allocator spills is a register, and takes a word.
+
+**The room of a frame area** (`framearea`, `framewipe`) is a number of bytes, which the printer writes in words where they are whole. An
+area takes as many frame boxes as they fill, and what they leave of the last one is no part of it: `framewipe` writes no byte there, and
+no access of the function's own goes there (`FrameHomes.holdFrame`). An area starts at a multiple of a word, in the frame and in the
+area beside the stack, so each part of it lies as aligned as its layout has it in a box.
+
 The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
 moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that
 is not the layout's. A register of a number may move fewer bytes than its word where the place has a type, whose layout says how many.
 A capture and a value of an environment are held to the layout that is kept with the body, which one that was given another's fails. Whoever
 makes a body's box (`ir.boxFaults`) gives it as many values as its layout has, each with the bytes of its part and a number alone in fewer than a word, and
 that layout has its values one after another, each narrow one at a multiple of its bytes, inside the box.
+`ir.slotFaults` refuses a narrow slot of a kind that owns a value or is a vector, one that an operation other than a
+load, a store or an `addr` names, and an access through a slot's address that goes past the slot's bytes.
 
 ### Constants in the data section
 
@@ -8632,7 +8648,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   that made it, an interface value that of its table, a closure what its body captures, and an array the elements of the first
   typed place that held it, or of its `copy`. The byte map of each such type (`ir.boxMap`) is computed once, as the program is
   prepared, in the layout that the run is given (`ast.LayoutPurpose`). An address carries no type: the place it names has it, through its
-  holder, so it survives a call, a slot, a closure and a coroutine. (`maxon-bin/ir` gives an `alloc` the type at the instance's
+  holder, so it survives a call, a slot, a closure and a coroutine. A slot of fewer bytes than a word (`IrFunction.slotBits`) is reached
+  through its address only by an access of its own bytes and extension, and a write of it is of a number that they hold. (`maxon-bin/ir` gives an `alloc` the type at the instance's
   arguments, never the type parameter that the body names.) Every read, write and drop of a place is held to its row at one
   door each (`requireReads`, `requireWrites`, `requireOwning`): the register is of the kind that the place holds, a scalar lies in the
   bounds of the place's type (a niche is one word more; an element of an array may be 0 too, a slot that was emptied; a read is not held to them, so a zeroed or moved-out place is legal), one
@@ -11156,7 +11173,7 @@ is. The encoder writes the table right after the jump, on a doubleword of the fu
 distance from the table's start to the entry's block, a 32-bit field of `FixupKind.tableOffset` that holds the negated start
 until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
 relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
-first the `fixedSlots` that selection gives the IR's slots and frame boxes, and then the spill slots allocation adds (a word for a general register's value, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
+first the `fixedSlots` that selection gives the IR's slots and frame boxes, a whole number of words ("Accesses and places" says how the slots lie), and then the spill slots allocation adds (a word for a general register's value, whatever type the IR gave it, since the register is what is kept, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
 block has a loop depth and a likelihood (`cold` for a failing check, and for the call of the read door of `--sanitize`; `seldom` for
 the slow arm of a push written in place, which runs only where the buffer is full, and for the call of `rt.array.own`) for the passes that will read them. A virtual register's class
 (`RegClass`: `gpr` or `xmm`) is in `classes`, from `firstVirtual` (64) on;
@@ -11528,8 +11545,8 @@ to the worker's stack (`tests/support/runtime/frames.maxon`). The routines writt
 `RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
 
 **The homes of a frame's objects.** What keeps those rules is `settleHomes` (`homes.maxon`), which runs between the removal of dead code
-and allocation, over the machine code that selection wrote. The objects of a frame are its slots, a String's of two words, and its
-frame boxes, those that one instruction names together as one (`frameObjectsOf`). It runs for a function that has a slot or a frame box
+and allocation, over the machine code that selection wrote. The objects of a frame are its slots, each of the bytes of its value, and its
+frame boxes, those that one instruction names together as one, of the bytes that are named of them (`frameObjectsOf`). It runs for a function that has a slot or a frame box
 and makes an address of its frame other than to reach memory from it, and for one that asks what its callees take of the stack; any
 other has nothing to move and no area to make, and an address of its frame that it lets go is refused by the check after allocation.
 Each object has one home, for all its uses:
@@ -11661,7 +11678,7 @@ the moves are `vmovups`, which has no alignment rule, so the frame is as it was)
 holds any 256-bit vector (`holdsWide`) are of whole ymm registers (`vmovaps ymm`, and three `vxorps ymm` for a cycle that no free register breaks: `exchangeForm` of the width), since a ymm move also moves the
 low half of an xmm value and so no copy needs to know which of its registers holds which. And `E5900`, no vector across a call, which is the predicate over both vector kinds: no convention keeps more than
 the low 128 bits of a vector register and the `vzeroupper` before a call clears the rest. The take of an area ("The area of a stack") is a call that the IR does not have, and its slow path keeps 128 bits of each
-vector register: `wideCrossesArea` refuses a 256-bit vector that is live over one, in the machine code that the take is written in, before its registers are allocated. The IR's own slots (`slotWords`, two words) never hold a vector, since SSA construction turns every slot that
+vector register: `wideCrossesArea` refuses a 256-bit vector that is live over one, in the machine code that the take is written in, before its registers are allocated. The IR's own slots never hold a vector, since SSA construction turns every slot that
 nothing takes the address of into a register, and an address of a vector is never taken. The callee-saved xmm registers are saved by the prologue as 128 bits, as before: a 256-bit value lives in no register across a call.
 
 *arm64.* The type and the built-ins are the checker's and target-neutral, as the arm64-only instructions' are for x64; arm64 has no such register, and a function that holds a

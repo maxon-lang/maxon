@@ -134,9 +134,9 @@ type Laid
 		return at
 	end 'address'
 
-	function area(mutates self, words Count) returns ir.Reg
+	function area(mutates self, bytes Count) returns ir.Reg
 		let d = b.reg(ir.IrKind.kindManaged)
-		let made = b.b.frameArea(d, words: words)
+		let made = b.b.frameArea(d, bytes: bytes)
 		b.emit(made)
 		return d
 	end 'area'
@@ -186,10 +186,7 @@ function optimizedFunctions(mutates own ast.Project, main ir.IrFunction, others 
 	var ms = ast.lendProject(own)
 	var optimizer = opt.Optimizer.new(true, arch: ast.TargetArch.x64)
 	opt.optimizeModule(optimizer, fns: fns, p: own, ms: ms)
-	var leaves = opt.Leaves.of(ast.funcSlotOf(main.decl))
-	var verdicts = opt.InlineVerdicts.of(false)
-	let named = opt.NamedModules.make(opt.LoweredLists.create(0), leaves: opt.LeavesList.create(0), places: ast.ModulePlaces.new())
-	opt.inlineModule(optimizer, fns: fns, own: leaves, preemptible: opt.Preemptible.every(), named: named, verdicts: verdicts, p: own, ms: ms)
+	opt.inlineAlone(optimizer, fns: fns, slot: ast.funcSlotOf(main.decl), p: own, ms: ms)
 	ast.giveBack(own, ms: ms)
 	return fns
 end 'optimizedFunctions'
@@ -346,7 +343,7 @@ test 'a copy of raw words moves the parts it covers, to a box of the type and th
 	let to = t.blankTrio()
 	t.copyRaw(from, to: to, spans: [8, 4])
 	t.writeTrio(to)
-	let area = t.area(2)
+	let area = t.area(16)
 	t.copyRaw(to, to: area, spans: [4, 8])
 	t.store(to, offset: 0, n: 9, bytes: 1)
 	t.write(area, offset: 0, bytes: 1)
@@ -380,7 +377,7 @@ end 'a copy keeps the signs of the parts it moves, and a clear leaves zeros'
 test 'an area of no type takes the parts that are written over it'
 	var t = Laid.start()
 	let from = t.trio()
-	let area = t.area(2)
+	let area = t.area(16)
 	t.store(area, offset: 0, n: 5, bytes: 8)
 	t.write(area, offset: 0, bytes: 8)
 	t.copyRaw(from, to: area, spans: [8, 4])
@@ -395,7 +392,7 @@ test 'the copy of a value has the parts of its type, whatever it is copied from'
 	var t = Laid.start()
 	let from = t.trio()
 	let same = t.copiedTrio(from)
-	let area = t.area(2)
+	let area = t.area(16)
 	t.copyRaw(same, to: area, spans: [8, 4])
 	t.writeTrio(same)
 	t.b.drop(same)
@@ -405,7 +402,7 @@ end 'the copy of a value has the parts of its type, whatever it is copied from'
 
 // areaCopied is the copy as a Trio of an area of no type with a u8 at each of the offsets at.
 function areaCopied(mutates t Laid, at project.CountList) returns ir.Reg
-	let area = t.area(2)
+	let area = t.area(16)
 	for offset in at 'parts'
 		t.store(area, offset: offset, n: ir.wordOfBits(offset), bytes: 1)
 	end 'parts'
@@ -596,7 +593,7 @@ test 'an element that is a case index and a payload keeps each in its bytes, and
 	let at = small.b.reg(ir.IrKind.kindScalar)
 	small.b.emit(ir.newElemAddr(at, arr: bytes, index: zero, shift: 1))
 	small.fill(at, parts: [(0, 1, false, 0), (1, 1, false, u8Most)])
-	let area = small.area(1)
+	let area = small.area(8)
 	let whole = readElement(small, a: bytes, index: 0, shift: 1)
 	small.put(area, offset: 0, v: whole, place: ir.rawScalar(2))
 	small.write(area, offset: 1, bytes: 1)
@@ -749,20 +746,20 @@ end 'the bytes of parts are no number, and no typed access takes them'
 
 test 'an area of no type is read by the bytes it was written with'
 	var t = Laid.start()
-	let area = t.area(1)
+	let area = t.area(8)
 	t.store(area, offset: 0, n: 1, bytes: 1)
 	t.store(area, offset: 1, n: 2, bytes: 1)
 	t.write(area, offset: 0, bytes: 2)
 	t.expectRefused("a field read reads 2 unsigned bytes at byte 0 of record", holds: "where it has a value written there in 1 unsigned byte")
 	var gone = Laid.start()
-	let over = gone.area(1)
+	let over = gone.area(8)
 	gone.store(over, offset: 0, n: 300, bytes: 2)
 	gone.store(over, offset: 1, n: 2, bytes: 1)
 	gone.write(over, offset: 1, bytes: 1)
 	gone.write(over, offset: 0, bytes: 2)
 	gone.expectRefused("a field read reads 2 unsigned bytes at byte 0 of record", holds: "where it has no value")
 	var lost = Laid.start()
-	let held = lost.area(1)
+	let held = lost.area(8)
 	lost.store(held, offset: 0, n: 300, bytes: 1)
 	lost.expectRefused("a field write moves 300 as 1 unsigned byte", holds: "which do not hold it")
 end 'an area of no type is read by the bytes it was written with'
@@ -785,11 +782,17 @@ test 'an element is moved in the bytes of its array'
 	past.expectRefused("an insert puts 70000 in an element of 2 bytes", holds: "")
 end 'an element is moved in the bytes of its array'
 
-// partWriter is a function that writes 1 at the address of a u8 that it is lent to change.
-function partWriter(mutates t Laid) returns ir.IrFunction
-	let decl = signature(t.p, ty: t.u8, conv: ast.Convention.convMutates, lends: false)
+// placeTaker is a function in the making that is lent a place of the type ty to change, and the address of that place.
+function placeTaker(mutates t Laid, ty ast.TypeID) returns (Fn, ir.Reg)
+	let decl = signature(t.p, ty: ty, conv: ast.Convention.convMutates, lends: false)
 	var w = Fn.of(t.p, decl: decl)
 	let at = w.param(0, kind: ir.IrKind.kindScalar)
+	return (w, at)
+end 'placeTaker'
+
+// partWriter is a function that writes 1 at the address of a u8 that it is lent to change.
+function partWriter(mutates t Laid) returns ir.IrFunction
+	var (w, at) = placeTaker(t, ty: t.u8)
 	let one = w.konst(1)
 	w.emit(ir.newStoreByteAt(at, src: one, place: ir.scalarPlaced(1)))
 	return w.idle()
@@ -1021,3 +1024,70 @@ test 'a copy of a String that becomes a move out of its field leaves the narrow 
 	given.body.writeTo(ir.standardOutputStream as ir.Word, text: copy)
 	given.expect("a copy that is a move", box: box, parts: [(0, 1, false, 200), (24, 2, true, -7)], op: ir.Opcode.opTakeAt, count: 1, wanted: "ab200 -7 ")
 end 'a copy of a String that becomes a move out of its field leaves the narrow parts beside the field'
+
+// slotTrial is a program whose main has a slot of the bytes and the sign given, which holds 9, and its address.
+function slotTrial(bytes Count, signed bool) returns (Laid, Count, ir.Reg)
+	var t = Laid.start()
+	let slot = t.b.b.f.newSlot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.scalarAccess(bytes, signed: signed)))
+	let nine = t.b.konst(9)
+	t.b.store(slot, v: nine)
+	let at = t.b.addr(slot)
+	return (t, slot, at)
+end 'slotTrial'
+
+// slotWriter is a function that writes -5 as an i16 at the address that it is lent to change.
+function slotWriter(mutates t Laid) returns ir.IrFunction
+	var (w, at) = placeTaker(t, ty: t.i16)
+	let given = w.konst(-5)
+	w.emit(ir.newStoreAt(at, src: given, place: ir.scalarPlaced(2, signed: true)))
+	return w.idle()
+end 'slotWriter'
+
+test 'a slot of an i16 that a callee writes through its address gives what was written, with the callee called and copied in'
+	var (t, slot, at) = slotTrial(2, signed: true)
+	let writer = slotWriter(t)
+	t.b.call(writer.decl, args: ir.regs1(at))
+	let read = t.b.load(slot)
+	writeWhole(t.b, v: read)
+	let main = t.b.idle()
+	let others = others1(writer)
+	expectOutput("called", out: runLaid(t.p, main: main, others: others), wanted: "-5 ")
+	var own = t.p.clone()
+	let copied = optimizedFunctions(own, main: main, others: others)
+	for x in table.itemAt(copied, at: 0).instrs 'calls'
+		if x.op == ir.Opcode.opCall then panic("the writer is not copied into main")
+	end 'calls'
+	let out = try runOptimized(t.p, main: main, others: others) otherwise panic("only native code runs the copy")
+	expectOutput("copied in", out: out, wanted: "-5 ")
+end 'a slot of an i16 that a callee writes through its address gives what was written, with the callee called and copied in'
+
+test 'an access of a slot of an i16 of other bytes, of another extension or past it is refused, and a number that it does not hold'
+	for (bytes, signed, does) in [(2 as Count, false, "2 unsigned bytes"), (1, true, "1 signed byte"), (4, true, "4 signed bytes"), (8, false, "8 bytes")] 'accesses'
+		var (t, _, at) = slotTrial(2, signed: true)
+		let read = t.b.reg(ir.IrKind.kindScalar)
+		t.b.emit(ir.newLoadAt(read, addr: at, filled: false, place: ir.scalarPlaced(bytes, signed: signed)))
+		t.expectRefused("a read through an address moves {does} at slot s0 of main", holds: "which takes 2 signed bytes")
+	end 'accesses'
+	var (byte, _, first) = slotTrial(2, signed: true)
+	let low = byte.b.reg(ir.IrKind.kindScalar)
+	byte.b.emit(ir.newLoadByteAt(low, addr: first, place: ir.scalarPlaced(1)))
+	byte.expectRefused("a read of a byte through an address moves 1 unsigned byte at slot s0 of main", holds: "which takes 2 signed bytes")
+	var (past, _, start) = slotTrial(2, signed: true)
+	past.write(start, offset: 2, bytes: 2, signed: true)
+	past.expectRefused("a field read reaches byte 2 of slot s0 of main", holds: "which takes 2 signed bytes")
+	var (whole, _, word) = slotTrial(8, signed: false)
+	let half = whole.b.konst(1)
+	whole.b.emit(ir.newStoreAt(word, src: half, place: ir.scalarPlaced(2)))
+	whole.expectRefused("a write through an address moves 2 unsigned bytes at slot s0 of main", holds: "which takes a register whole")
+	var (over, slot, _) = slotTrial(2, signed: true)
+	let most = over.b.konst(i16Most + 1)
+	over.b.store(slot, v: most)
+	over.expectRefused("a write of the slot moves 32768 as 2 signed bytes", holds: "which do not hold it")
+end 'an access of a slot of an i16 of other bytes, of another extension or past it is refused, and a number that it does not hold'
+
+test 'an area of twelve bytes has no part past them'
+	var t = Laid.start()
+	let area = t.area(12)
+	t.store(area, offset: 8, n: 1, bytes: 8)
+	t.expectRefused("a field write writes 8 bytes at byte 12", holds: "12 bytes")
+end 'an area of twelve bytes has no part past them'

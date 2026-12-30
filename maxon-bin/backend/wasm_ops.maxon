@@ -224,17 +224,17 @@ end 'wasmLoadNarrow'
 // wasmStorePlaced stores src, as wasmLoadPlaced loads: of a narrow access, its low bytes.
 function wasmStorePlaced(mutates e WasmFn, f ir.IrFunction, x ir.Instr, src ir.Reg, address Count, disp FullRangeInt)
 	if ir.isNarrow(x.placed()) 'narrow'
-		wasmStoreNarrow(e, x: x, src: e.localOf(src), address: address, disp: disp)
+		wasmStoreNarrow(e, src: e.localOf(src), address: address, disp: disp, width: widthOf(x))
 		return
 	end 'narrow'
 	wasmStoreValue(e, f: f, src: src, address: address, disp: disp)
 end 'wasmStorePlaced'
 
-// wasmStoreNarrow stores the low bytes of the local src that the narrow access x moves.
-function wasmStoreNarrow(mutates e WasmFn, x ir.Instr, src Count, address Count, disp FullRangeInt)
+// wasmStoreNarrow stores the low bytes of the local src that a store of the width moves.
+function wasmStoreNarrow(mutates e WasmFn, src Count, address Count, disp FullRangeInt, width ir.RawWidth)
 	let at = e.pushAddressOf(address, disp: disp)
 	e.body.localGet(src)
-	e.body.memory(wasmStoreOf(widthOf(x)), offset: at)
+	e.body.memory(wasmStoreOf(width), offset: at)
 end 'wasmStoreNarrow'
 
 // wasmLoadElement loads dst from the element of 1 shl shift bytes at the address in a local.
@@ -257,7 +257,7 @@ end 'wasmZeroValue'
 
 // wasmAddressOfSlot puts the address of a slot of the frame in the local.
 function wasmAddressOfSlot(mutates e WasmFn, slot Count, into Count)
-	e.frameAddress(try slot * e.slotBytes otherwise panic("backend: a slot past memory"))
+	e.frameAddress(e.slotPlaces.startOf(slot))
 	e.body.localSet(into)
 end 'wasmAddressOfSlot'
 
@@ -722,12 +722,22 @@ function wasmStr(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Ins
 end 'wasmStr'
 
 function wasmLoadSlot(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	wasmAddressOfSlot(e, slot: ir.loadSlotSlot(x), into: e.tempC)
+	let slot = ir.loadSlotSlot(x)
+	wasmAddressOfSlot(e, slot: slot, into: e.tempC)
+	if f.slotBitsAt(slot) != ir.wholeSlot 'narrow'
+		wasmLoadNarrow(e, dst: x.dst, address: e.tempC, disp: 0, access: wasmLoadOf(slotWidth(f, slot: slot), signed: ir.accessSigned(f.slotBitsAt(slot))))
+		return
+	end 'narrow'
 	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
 end 'wasmLoadSlot'
 
 function wasmStoreSlot(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
-	wasmAddressOfSlot(e, slot: ir.storeSlotSlot(x), into: e.tempC)
+	let slot = ir.storeSlotSlot(x)
+	wasmAddressOfSlot(e, slot: slot, into: e.tempC)
+	if f.slotBitsAt(slot) != ir.wholeSlot 'narrow'
+		wasmStoreNarrow(e, src: e.localOf(ir.storeSlotSrc(x)), address: e.tempC, disp: 0, width: slotWidth(f, slot: slot))
+		return
+	end 'narrow'
 	wasmStoreValue(e, f: f, src: ir.storeSlotSrc(x), address: e.tempC, disp: 0)
 end 'wasmStoreSlot'
 
@@ -749,7 +759,7 @@ function wasmMoveAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	if ir.isNarrow(x.placed()) 'narrow'
 		e.word(0)
 		e.body.localSet(e.tempA)
-		wasmStoreNarrow(e, x: x, src: e.tempA, address: e.tempC, disp: 0)
+		wasmStoreNarrow(e, src: e.tempA, address: e.tempC, disp: 0, width: widthOf(x))
 		return
 	end 'narrow'
 	wasmZeroValue(e, f: f, kind: f.kindAt(x.dst), address: e.tempC)
@@ -1719,7 +1729,7 @@ function wasmFrameWipe(mutates e WasmFn, x ir.Instr)
 	e.body.i32Const(fullOf(wasmBoxOffset(e, box: ir.frameWipeBox(x))))
 	e.body.i32Add()
 	e.body.i32Const(0)
-	e.body.i32Const(fullOf(try ir.frameWipeWords(x) * wordBytes otherwise panic("backend: a frame area past memory")))
+	e.body.i32Const(fullOf(ir.frameWipeBytes(x)))
 	e.body.memoryFill()
 end 'wasmFrameWipe'
 

@@ -492,6 +492,39 @@ test 'a split struct reads register, constant, string, nested in-place and dead 
 	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(FrameRegisters.held(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
 end 'a split struct reads register, constant, string, nested in-place and dead fields'
 
+// narrowSidecar describes main with a byte, a signed halfword and a number of four bytes, each in a slot of as many bytes, next to one
+// another below the frame pointer, and a record of a byte, four bytes and a byte whose parts are in the slot of the byte, in that of the
+// four bytes and in a register.
+function narrowSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	for (name, size, flags) in [("Small", 1 as mxdbg.MxdbgIndex, 0 as mxdbg.MxdbgIndex), ("Half", 2, mxdbg.MxdbgTypeFlagSigned), ("Wide", 4, 0)] 'types'
+		w.addType(name, kind: mxdbg.MxdbgTypeKindIntRanged, size: size, align: size, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
+	end 'types'
+	addStructType(w, name: "Ragged", size: 12, inPlace: false)
+	w.addField("first", offset: 0, typeId: 1)
+	w.addField("wide", offset: 4, typeId: 3)
+	w.addField("last", offset: 8, typeId: 1)
+	for (name, disp, typeId, piece) in [("small", -1 as mxdbg.MxdbgRecordFigure, 1 as mxdbg.MxdbgIndex, mxdbg.MxdbgWholeLocal), ("half", -4, 2, mxdbg.MxdbgWholeLocal), ("wide", -8, 3, mxdbg.MxdbgWholeLocal), ("rec", -1, 4, 0), ("rec", -8, 4, 4)] 'slots'
+		w.addLocal(name, locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: disp, typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: piece)
+	end 'slots'
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 4, flags: 0, pieceOffset: 8)
+	return readSidecar(w)
+end 'narrowSidecar'
+
+// The word below the frame pointer holds, from its low end, 4000000000 in four bytes, -5 in two, a byte of nothing's and 200 in one.
+test 'a value of fewer bytes than a word is read from its own, whatever lies beside it'
+	let host = WordMemory.of(splitFramePointer - 8, words: [0xC8A5FFFBEE6B2800, 0xFFFFFFFFFFFFFFFF])
+	let reading = readingOf(FrameRegisters.held(splitRegisters(201)))
+	var tree = ValueTree.new()
+	for (name, want) in [("small", "200"), ("half", "-5"), ("wide", "4000000000")] 'locals'
+		_ = renderSplitLocal(tree, reader: narrowSidecar(), host: host, reading: reading, name: name, display: want)
+	end 'locals'
+	let rec = renderParent(tree, reader: narrowSidecar(), host: host, reading: reading, name: "rec", display: structDisplay, children: 3)
+	expectStruct(tree, node: rec, fields: ["200", "4000000000", "201"])
+	expectSplitPaths(host, reader: narrowSidecar(), reading: reading, paths: ["half", "rec.wide"], wanted: ["-5|", "4000000000|"])
+	if splitVerdict(host, reader: narrowSidecar(), reading: reading, spelled: "small == 200") != ConditionVerdict.holds then panic("a condition on a byte beside other values does not hold")
+end 'a value of fewer bytes than a word is read from its own, whatever lies beside it'
+
 test 'a local is optimized out where a record says so, and is not live where none holds'
 	var w = mainSidecarWriter()
 	for (kind, start) in [(mxdbg.MxdbgLocKind.optimizedOut, 4), (mxdbg.MxdbgLocKind.constant, 8)] 'records'

@@ -82,6 +82,8 @@ function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	let src = ir.storeSlotSrc(x)
 	if not isManaged(f, r: src) 'scalar'
+		let bits = f.slotBitsAt(ir.storeSlotSlot(x))
+		if bits != ir.wholeSlot then try requireHeldIn(vm, n: vm.num(src), r: vm.regRAt(vm.regAt(src)), moved: bits, what: "a write of the slot")
 		copyFromReg(vm, c: c, src: src)
 		return
 	end 'scalar'
@@ -118,6 +120,10 @@ function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns C
 		// box's from that field on.
 		let c = try target(vm, addr: obj, what: what)
 		let holder = vm.h.cellHolderAt(c)
+		if isSlot(vm, c: c) and (offset == 0 or slotBitsOf(vm, c: c) != ir.wholeSlot) 'slot'
+			if offset == 0 then return c
+			throw violation(vm, kind: mistypedPlace, message: "{what} reaches byte {offset} of {cellText(vm, c: c)}, which takes {movedText(slotBitsOf(vm, c: c))}")
+		end 'slot'
 		if holder == 0 or vm.h.oKindAt(holder) != kindBox 'outside'
 			panic("interp: {what} reaches through an address that is no field of a box, at offset {offset}")
 		end 'outside'
@@ -170,7 +176,7 @@ end 'execFieldAddr'
 // into a frame area or a frame box is as old as that reference.
 function addressVersion(vm Vm, c Count, through ir.Word) returns Count
 	let holder = vm.h.cellHolderAt(c)
-	return versionOf(through) if vm.h.oStampsAt(holder) != 0 else vm.h.oVersionAt(holder)
+	return versionOf(through) if holder == 0 or vm.h.oStampsAt(holder) != 0 else vm.h.oVersionAt(holder)
 end 'addressVersion'
 
 // addressIsValid is whether the cell an address names is still there: the structure that holds it must be alive and unchanged
@@ -832,7 +838,7 @@ end 'execFrameCopy'
 // it, so a function may lend it, and it ends with its frame as a frame box does. Each run gives a reference of a new version,
 // which tells a reference made before the area was filled again from one made after (numberRead).
 function execFrameArea(mutates vm Vm, x ir.Instr)
-	let o = frameRecord(vm, at: ir.frameAreaBox(x), bytes: ir.wordOffset(ir.frameAreaWords(x)), area: true)
+	let o = frameRecord(vm, at: ir.frameAreaBox(x), bytes: ir.frameAreaBytes(x), area: true)
 	let version = vm.h.nextVersion()
 	vm.nameRecord(x.dst, o: o, version: version)
 end 'execFrameArea'

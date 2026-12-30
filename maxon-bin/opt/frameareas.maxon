@@ -17,7 +17,7 @@ let noArea = 0 as Count
 type FrameAreas
 	// The areas found, by their first box and their words; whether each is kept in the frame.
 	var areaBox as Array with Count
-	var areaWords as Array with Count
+	var areaBytes as Array with Count
 	var kept as Array with bool
 	// By register: the area, plus 1, whose address it is, or noArea.
 	var areaOfReg as Array with Count
@@ -29,7 +29,7 @@ type FrameAreas
 	var reads as ir.RegList
 
 	static function new() returns FrameAreas
-		return FrameAreas{areaBox: Array.create(0), areaWords: Array.create(0), kept: Array.create(0), areaOfReg: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), reads: ir.RegList.create(0)}
+		return FrameAreas{areaBox: Array.create(0), areaBytes: Array.create(0), kept: Array.create(0), areaOfReg: Array.create(0), boxArea: Array.create(0), boxForeign: Array.create(0), parts: Parts.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	// promote makes slots of the parts of each frame area of f that nothing but their reads and writes names, and gives
@@ -74,7 +74,7 @@ type FrameAreas
 	// findAreas records the frame areas of f and the boxes each takes, and gives whether f has any.
 	function findAreas(mutates self, f ir.IrFunction) returns bool
 		areaBox.clear()
-		areaWords.clear()
+		areaBytes.clear()
 		kept.clear()
 		areaOfReg.clear()
 		boxArea.clear()
@@ -94,7 +94,7 @@ type FrameAreas
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opFrameArea 'area'
-				let area = self.areaOf(ir.frameAreaBox(x), words: ir.frameAreaWords(x))
+				let area = self.areaOf(ir.frameAreaBox(x), bytes: ir.frameAreaBytes(x))
 				try areaOfReg.set(ir.regIndex(x.dst), value: table.successor(area)) otherwise panic("areaOfReg: index out of range")
 			end 'area' else 'other'
 				let (first, count) = try ir.instrFrameBoxes(f, x: x) otherwise continue 'instrs'
@@ -106,7 +106,7 @@ type FrameAreas
 		parts.begin(areaBox.count())
 		for a in 0 upto areaBox.count() 'claims'
 			let first = areaBox.get(a)
-			for b in first upto areaSum(first, b: ir.frameAreaBoxes(try areaWords.get(a) otherwise panic("areaWords: index out of range"))) 'boxes'
+			for b in first upto areaSum(first, b: ir.frameBoxesOf(try areaBytes.get(a) otherwise panic("areaBytes: index out of range"))) 'boxes'
 				if (try boxForeign.get(b) otherwise panic("boxForeign: index out of range")) 'foreign'
 					try kept.set(a, value: true) otherwise panic("kept: index out of range")
 				end 'foreign' else if (try boxArea.get(b) otherwise panic("boxArea: index out of range")) == noArea 'free'
@@ -120,13 +120,13 @@ type FrameAreas
 		return true
 	end 'findAreas'
 
-	// areaOf is the area of words words from frame box box, recorded when it is the first FrameArea that names it.
-	function areaOf(mutates self, box Count, words Count) returns Count
+	// areaOf is the area of bytes bytes from frame box box, recorded when it is the first FrameArea that names it.
+	function areaOf(mutates self, box Count, bytes Count) returns Count
 		for a in 0 upto areaBox.count() 'known'
-			if areaBox.get(a) == box and (try areaWords.get(a) otherwise panic("areaWords: index out of range")) == words then return a
+			if areaBox.get(a) == box and (try areaBytes.get(a) otherwise panic("areaBytes: index out of range")) == bytes then return a
 		end 'known'
 		areaBox.push(box)
-		areaWords.push(words)
+		areaBytes.push(bytes)
 		kept.push(false)
 		return areaBox.count() - 1
 	end 'areaOf'
@@ -157,7 +157,7 @@ type FrameAreas
 		let area = table.itemAt(areaOfReg, at: ir.regIndex(obj))
 		if area != noArea and not table.itemAt(kept, at: area - 1) 'area'
 			let a = area - 1
-			let inside = areaSum(offset, b: ir.placedBytes(x.placed())) <= ir.wordOffset(table.itemAt(areaWords, at: a))
+			let inside = areaSum(offset, b: ir.placedBytes(x.placed())) <= table.itemAt(areaBytes, at: a)
 			if not inside or not parts.addAccess(a, f: f, x: x) then table.setItemAt(kept, at: a, value: true)
 		end 'area'
 		let given = fieldSource(x)

@@ -190,3 +190,64 @@ test 'an access of fewer bytes than a word writes no other byte, and a read of t
 		Expect.equal(run.m.signed(try reads.get(r) otherwise panic("a read past the reads")), expected: want as ir.Word, message: "read {r}")
 	end 'reads'
 end 'an access of fewer bytes than a word writes no other byte, and a read of them has the sign that it says'
+
+// halfwordWriter is a function that writes -5 as an i16 at the address that it is lent to change.
+function halfwordWriter(mutates p ast.Project) returns ir.IrFunction
+	let decl = ir.interpFunction(p, name: "writer", convs: ir.ConvList from [ast.Convention.convMutates])
+	var b = ir.FnBuilder.new(decl, name: "writer", paramCount: 1)
+	let at = b.loadedParam(0)
+	let given = b.constant(-5)
+	b.emit(ir.newStoreAt(at, src: given, place: ir.scalarPlaced(2, signed: true)))
+	b.finish(ir.newRet(given))
+	return b.f
+end 'halfwordWriter'
+
+// slotLender is a function that gives what a slot of an i16 that held 9 holds, taken 1000 times, with what the bytes of 165 before and after
+// it hold, once -5 was written at its address: by itself, or by a callee that the optimizer copies in.
+function slotLender(copied bool) returns OneFunction
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var b = builderOf(p, name: "lender")
+	let byte = ir.slotBitsOf(ir.scalarAccess(1, signed: false))
+	let before = b.slot(ir.IrKind.kindScalar, bits: byte)
+	let half = b.slot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.scalarAccess(2, signed: true)))
+	let after = b.slot(ir.IrKind.kindScalar, bits: byte)
+	for (slot, value) in [(before, 165 as ir.Word), (half, 9), (after, 165)] 'stores'
+		let r = b.constant(value)
+		b.emit(ir.newStoreSlot(slot, src: r, borrow: false))
+	end 'stores'
+	let address = b.reg()
+	b.emit(ir.newSlotAddr(address, slot: half))
+	let writer = halfwordWriter(p)
+	if copied 'called'
+		_ = b.call(writer.decl, args: ir.regs1(address), errReg: ir.noReg)
+	end 'called' else 'here'
+		let given = b.constant(-5)
+		b.emit(ir.newStoreAt(address, src: given, place: ir.scalarPlaced(2, signed: true)))
+	end 'here'
+	var sum = b.constant(0)
+	for (slot, times) in [(half, 1000 as ir.Word), (before, 1), (after, 1)] 'reads'
+		let read = b.reg()
+		b.emit(ir.newLoadSlot(read, slot: slot))
+		let by = b.constant(times)
+		let part = b.bin(ir.BinOp.binMul, left: read, right: by, unsigned: false, fail: ir.noBlock)
+		sum = b.add(sum, right: part)
+	end 'reads'
+	b.finish(ir.newRet(sum))
+	var fns = ir.IrFunctionList from [b.f, writer]
+	let root = p.rootModule
+	if copied then fns = opt.inlinedAlone(p, fns: fns, slot: ast.moduleSlot(root), arch: ast.TargetArch.x64, verifies: false)
+	let take = backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
+	var run = OneFunction.of(p, f: (try fns.get(0) otherwise panic("moves: no lender is left")).clone(), stackBytes: ir.wrapAdd(frameRecordBytes, b: moverRoom), areaBytes: 0, take: take)
+	run.enter()
+	return run
+end 'slotLender'
+
+test 'a slot of an i16 that is written through its address gives what was written, and the bytes beside it stay'
+	for copied in [false, true] 'ways'
+		var run = slotLender(copied)
+		let block = run.code().blockAt(0).clone()
+		steps(run, count: block.endAt - block.first)
+		if run.m.ended() then panic("copied in: {copied}: {run.m.takeEnding().text()}")
+		Expect.equal(run.m.signed(ir.retValue(block.term)), expected: -5000 + 165 + 165, message: "copied in: {copied}")
+	end 'ways'
+end 'a slot of an i16 that is written through its address gives what was written, and the bytes beside it stay'

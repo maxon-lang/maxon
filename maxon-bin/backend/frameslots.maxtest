@@ -1,0 +1,345 @@
+// The slots and the areas of a frame that hold fewer bytes than words, which no build emits. The programs run on the host: each lends a
+// narrow slot, or an area whose size is no number of words, and looks at what lies beside it. Then the places of each target, and the code
+// that reaches them, are held to ones worked out by hand.
+
+function narrowSlot(mutates b ir.FnBuilder, kind NarrowKind) returns Count
+	return b.slot(ir.IrKind.kindScalar, bits: ir.slotBitsOf(ir.scalarAccess(kind.bytes, signed: kind.signed)))
+end 'narrowSlot'
+
+function kindNamed(name String) returns NarrowKind
+	for kind in narrowKinds() 'kinds'
+		if kind.name == name then return kind.clone()
+	end 'kinds'
+	panic("no kind is named {name}")
+end 'kindNamed'
+
+function storeIn(mutates b ir.FnBuilder, slot Count, value ir.Word)
+	let r = b.constant(value)
+	b.emit(ir.newStoreSlot(slot, src: r, borrow: false))
+end 'storeIn'
+
+function readOf(mutates b ir.FnBuilder, slot Count) returns ir.Reg
+	let r = b.reg()
+	b.emit(ir.newLoadSlot(r, slot: slot))
+	return r
+end 'readOf'
+
+function placeOfSlot(mutates b ir.FnBuilder, slot Count) returns ir.Reg
+	let r = b.reg()
+	b.emit(ir.newSlotAddr(r, slot: slot))
+	return r
+end 'placeOfSlot'
+
+// SlotLend is which of the three slots beside one another have an address that leaves the function: only a slot whose address leaves lies in
+// the area beside the stack.
+enum SlotLend
+	middle
+	all
+	none
+end 'SlotLend'
+
+// poke stores its last parameter at its second, as a callee that is lent a place of the kind does, and gives what it reads there. Its other
+// two are addresses that it has and does not write to.
+function poke(decl ast.FuncID, kind NarrowKind) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "poke", paramCount: 4)
+	_ = b.loadedParam(0)
+	let place = b.loadedParam(1)
+	_ = b.loadedParam(2)
+	let value = b.loadedParam(3)
+	b.emit(ir.newStoreAt(place, src: value, place: kind.placed()))
+	let read = b.reg()
+	b.emit(ir.newLoadAt(read, addr: place, filled: false, place: kind.placed()))
+	b.finish(ir.newRet(read))
+	return b.f
+end 'poke'
+
+// canary is what the byte slots before and after a lent one hold.
+let canary = 165 as ir.Word
+
+// SlotTrial is a program that lends slots, counting what it finds wrong in the exit code past allRight.
+type SlotTrial
+	var p as ast.Project
+	var fns as ir.IrFunctionList
+	var b as ir.FnBuilder
+	var wrong as ir.Reg
+
+	static function make() returns SlotTrial
+		var p = ir.irProject()
+		let main = addFunction(p, name: "main", errTy: ast.noType)
+		var b = ir.FnBuilder.new(main, name: "main", paramCount: 0)
+		let wrong = b.constant(allRight)
+		return SlotTrial{p: p, fns: ir.IrFunctionList.create(0), b: b, wrong: wrong}
+	end 'make'
+
+	function holds(mutates self, r ir.Reg, value ir.Word)
+		let expected = b.constant(value)
+		let differs = b.cmp(ir.CmpOp.cmpNe, left: r, right: expected, unsigned: false)
+		wrong = b.add(wrong, right: differs)
+	end 'holds'
+
+	// lends stores before in a slot of the kind between two of a byte, has value stored there through its address, and holds the three slots
+	// to what they are to hold then.
+	function lends(mutates self, kind NarrowKind, lend SlotLend, before ir.Word, value ir.Word)
+		let low = narrowSlot(b, kind: kindNamed("u8"))
+		let slot = narrowSlot(b, kind: kind)
+		let high = narrowSlot(b, kind: kindNamed("u8"))
+		storeIn(b, slot: low, value: canary)
+		storeIn(b, slot: high, value: canary)
+		storeIn(b, slot: slot, value: before)
+		let first = readOf(b, slot: slot)
+		self.holds(first, value: before)
+		let place = placeOfSlot(b, slot: slot)
+		let given = b.constant(value)
+		if lend == SlotLend.none 'here'
+			b.emit(ir.newStoreAt(place, src: given, place: kind.placed()))
+		end 'here' else 'called'
+			let id = addFunction(p, name: "poke{fns.count()}", errTy: ast.noType)
+			fns.push(poke(id, kind: kind))
+			let lowPlace = placeOfSlot(b, slot: low) if lend == SlotLend.all else b.constant(0)
+			let highPlace = placeOfSlot(b, slot: high) if lend == SlotLend.all else b.constant(0)
+			let read = b.call(id, args: [lowPlace, place, highPlace, given], errReg: ir.noReg)
+			self.holds(read, value: value)
+		end 'called'
+		let after = readOf(b, slot: slot)
+		self.holds(after, value: value)
+		let lowNow = readOf(b, slot: low)
+		self.holds(lowNow, value: canary)
+		let highNow = readOf(b, slot: high)
+		self.holds(highNow, value: canary)
+	end 'lends'
+
+	function run(mutates self, name String)
+		runTrial(p, fns: fns, b: b, wrong: wrong, name: name)
+	end 'run'
+end 'SlotTrial'
+
+// A store through the address leaves all but the bytes of the kind as they were, so a read after it gives the value only where it extends
+// those bytes itself.
+test 'a narrow slot written through its address is read back with its sign, and the slots beside it stay'
+	for lend in SlotLend.allCases 'lends'
+		var trial = SlotTrial.make()
+		for kind in narrowKinds() 'kinds'
+			trial.lends(kind, lend: lend, before: kind.least, value: kind.greatest)
+			trial.lends(kind, lend: lend, before: kind.greatest, value: kind.least)
+			if kind.signed then trial.lends(kind, lend: lend, before: 1, value: -1)
+		end 'kinds'
+		trial.run("maxon_slot_{lend.name}.exe")
+	end 'lends'
+end 'a narrow slot written through its address is read back with its sign, and the slots beside it stay'
+
+// ragged is a record of a u8, a u32 and a u8, whose parts the layout's owner proposes at 0, 4 and 8, and its bytes.
+function ragged(mutates p ast.Project) returns ir.NarrowParts
+	var types = ast.TypeIDList.create(0)
+	for (i, name) in ["u8", "u32", "u8"].enumerated() 'fields'
+		let kind = kindNamed(name)
+		types.push(ir.rangeType(p, name: "Ragged{i}", low: ast.I128.fromInt(kind.least as FullRangeInt), high: ast.I128.fromInt(kind.greatest as FullRangeInt)))
+	end 'fields'
+	let owner = ir.plainRecord(p, name: "Ragged", fields: types)
+	return ir.narrowFields(p, owner: owner)
+end 'ragged'
+
+let raggedBytes = 12 as Count
+
+let raggedValues = [200 as ir.Word, 4000000000, 201]
+
+// writeRagged writes the parts at area.
+function writeRagged(mutates b ir.FnBuilder, area ir.Reg, parts ir.NarrowParts)
+	for (i, part) in parts.enumerated() 'parts'
+		let value = b.constant(try raggedValues.get(i) otherwise panic("a part given no value"))
+		b.emit(ir.newStoreField(area, offset: part.offset, src: value, borrow: false, place: ir.placedAt(ir.rawPlace, access: part.access)))
+	end 'parts'
+end 'writeRagged'
+
+// fillRagged writes the parts at its first parameter.
+function fillRagged(decl ast.FuncID, parts ir.NarrowParts) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "fill", paramCount: 1)
+	let area = b.loadedParam(0)
+	writeRagged(b, area: area, parts: parts)
+	b.finish(ir.newRet(area))
+	return b.f
+end 'fillRagged'
+
+function areaIn(mutates b ir.FnBuilder, bytes Count, box Count) returns ir.Reg
+	let r = b.reg()
+	b.emit(ir.newFrameArea(r, bytes: bytes, box: box))
+	return r
+end 'areaIn'
+
+// paint has every byte of a frame box be one of untouched's.
+function paint(mutates b ir.FnBuilder, area ir.Reg)
+	let pattern = b.constant(ir.wordOfBits(untouched))
+	for word in 0 upto 3 'words'
+		b.storeWord(area, offset: word * ir.wordBytes, src: pattern)
+	end 'words'
+end 'paint'
+
+test 'an area of twelve bytes beside a reference keeps its parts over the call that fills them, and what lies past it stays'
+	for lent in [true, false] 'lends'
+		var trial = SlotTrial.make()
+		let parts = ragged(trial.p)
+		table.assertEqStr("{table.itemAt(parts, at: 0).offset} {table.itemAt(parts, at: 1).offset} {table.itemAt(parts, at: 2).offset}", expected: "0 4 8", label: "the parts of the record")
+		let id = addFunction(trial.p, name: "fill", errTy: ast.noType)
+		trial.fns.push(fillRagged(id, parts: parts))
+		let reference = trial.b.slot(ir.IrKind.kindManaged)
+		let flag = narrowSlot(trial.b, kind: kindNamed("bool"))
+		let held = trial.b.alloc(8)
+		let seven = trial.b.constant(7)
+		trial.b.storeWord(held, offset: 0, src: seven)
+		trial.b.emit(ir.newStoreSlot(reference, src: held, borrow: true))
+		storeIn(trial.b, slot: flag, value: 1)
+		let box = trial.b.f.newFrameBoxes(ir.frameBoxesOf(raggedBytes))
+		let whole = areaIn(trial.b, bytes: ast.ifaceBoxBytes, box: box)
+		paint(trial.b, area: whole)
+		let area = areaIn(trial.b, bytes: raggedBytes, box: box)
+		if lent 'called'
+			_ = trial.b.call(id, args: ir.regs1(area), errReg: ir.noReg)
+		end 'called' else 'here'
+			writeRagged(trial.b, area: area, parts: parts)
+		end 'here'
+		let again = areaIn(trial.b, bytes: raggedBytes, box: box)
+		for (i, part) in parts.enumerated() 'reads'
+			let read = trial.b.reg()
+			trial.b.emit(ir.newLoadField(read, obj: again, offset: part.offset, place: ir.placedAt(ir.rawPlace, access: part.access)))
+			trial.holds(read, value: try raggedValues.get(i) otherwise panic("a part given no value"))
+		end 'reads'
+		let last = trial.b.loadWord(whole, offset: 16)
+		trial.holds(last, value: ir.wordOfBits(untouched))
+		let back = trial.b.regOf(ir.IrKind.kindManaged)
+		trial.b.emit(ir.newLoadSlot(back, slot: reference))
+		let word = trial.b.loadWord(back, offset: 0)
+		trial.holds(word, value: 7)
+		let flagNow = readOf(trial.b, slot: flag)
+		trial.holds(flagNow, value: 1)
+		trial.run("maxon_ragged_area.exe")
+	end 'lends'
+end 'an area of twelve bytes beside a reference keeps its parts over the call that fills them, and what lies past it stays'
+
+// wiped is what the word at the offset at of a painted box holds once its first bytes bytes are 0.
+function wiped(at Count, bytes Count) returns ir.Word
+	var word = untouched
+	for i in 0 upto ir.wordBytes 'bytes'
+		if target.sum(at, b: i) < bytes then word = word and not byteInWord(0xFF, place: i)
+	end 'bytes'
+	return ir.wordOfBits(word)
+end 'wiped'
+
+test 'a wipe writes zeros over the bytes of its area and over none past them'
+	var trial = SlotTrial.make()
+	for bytes in [1 as Count, 3, 4, 7, 8, 12, 15, 23, 24] 'sizes'
+		let box = trial.b.f.newFrameBoxes(1)
+		let whole = areaIn(trial.b, bytes: ast.ifaceBoxBytes, box: box)
+		paint(trial.b, area: whole)
+		trial.b.emit(ir.newFrameWipe(bytes, box: box))
+		for word in 0 upto 3 'words'
+			let held = trial.b.loadWord(whole, offset: word * ir.wordBytes)
+			trial.holds(held, value: wiped(word * ir.wordBytes, bytes: bytes))
+		end 'words'
+	end 'sizes'
+	trial.run("maxon_wipe.exe")
+end 'a wipe writes zeros over the bytes of its area and over none past them'
+
+// raggedFrame is a function with a u8, a reference and an i16 for slots, in that order, an area of 12 bytes and one of 27, which is two boxes.
+function raggedFrame(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "frame", paramCount: 0)
+	_ = narrowSlot(b, kind: kindNamed("u8"))
+	_ = b.slot(ir.IrKind.kindManaged)
+	_ = narrowSlot(b, kind: kindNamed("i16"))
+	for bytes in [12 as Count, 27] 'areas'
+		let box = b.f.newFrameBoxes(ir.frameBoxesOf(bytes))
+		_ = areaIn(b, bytes: bytes, box: box)
+	end 'areas'
+	let zero = b.constant(0)
+	b.finish(ir.newRet(zero))
+	return b.f
+end 'raggedFrame'
+
+test 'the slots of a frame lie one after another, a narrow one at a multiple of its bytes and any other in sixteen'
+	var p = ir.irProject()
+	var b = ir.FnBuilder.new(addFunction(p, name: "slots", errTy: ast.noType), name: "slots", paramCount: 0)
+	for name in ["u8", "word", "i16", "u8", "u32", "bool", "text", "u8", "u8"] 'slots'
+		if name == "word" 'word'
+			_ = b.slot(ir.IrKind.kindScalar)
+		end 'word' else if name == "text" 'text'
+			_ = b.slot(ir.IrKind.kindString)
+		end 'text' else 'narrow'
+			_ = narrowSlot(b, kind: kindNamed(name))
+		end 'narrow'
+	end 'slots'
+	var places = FrameSlots.new()
+	places.find(b.f)
+	var text = ""
+	for s in 0 upto b.f.slots.count() 'places'
+		text = "{text}{places.startOf(s)}-{places.stopOf(s)} "
+	end 'places'
+	table.assertEqStr("{text}of {places.bytes}", expected: "0-1 16-32 32-34 34-35 36-40 40-41 48-64 64-65 65-66 of 80", label: "slots of every width")
+	var words = ir.FnBuilder.new(addFunction(p, name: "words", errTy: ast.noType), name: "words", paramCount: 0)
+	_ = words.slot(ir.IrKind.kindScalar)
+	_ = words.slot(ir.IrKind.kindManaged)
+	places.find(words.f)
+	table.assertEqStr("{places.startOf(0)}-{places.stopOf(0)} {places.startOf(1)}-{places.stopOf(1)} of {places.bytes}", expected: "0-16 16-32 of 32", label: "slots of words")
+end 'the slots of a frame lie one after another, a narrow one at a multiple of its bytes and any other in sixteen'
+
+// objectsText is the objects of the frame of raggedFrame on an architecture, each with its bytes at its place, and the place of the first
+// frame box past them.
+function objectsText(arch ast.TargetArch) returns String
+	let system = ast.Target.make(arch, system: ast.TargetSystem.linux)
+	var p = ir.irProject(target: system.clone())
+	let f = raggedFrame(addFunction(p, name: "frame", errTy: ast.noType))
+	var sel = Selector.new(true, target: system)
+	sel.slotPlaces.find(f)
+	var text = ""
+	for object in frameObjectsOf(sel, f: f) 'objects'
+		text = "{text}{object.bytes} at {object.disp}, "
+	end 'objects'
+	return "{text}{slotsOver(frameBoxStart(sel.slotPlaces, box: f.frameBoxes))} words"
+end 'objectsText'
+
+// The slots take 48 bytes: the u8 the first, the reference 16 to 32 and the i16 32 to 34. The boxes of 24 bytes come after them, one for the
+// area of 12 and two for that of 27, so the frame has 120. x64 counts all of it down from the frame pointer and arm64 up from 16 above it.
+test 'the objects of a frame are the bytes that its slots and areas have, at the places that each target gives them'
+	table.assertEqStr(objectsText(ast.TargetArch.x64), expected: "27 at -120, 12 at -72, 2 at -34, 8 at -32, 1 at -1, 15 words", label: "x64")
+	table.assertEqStr(objectsText(ast.TargetArch.arm64), expected: "1 at 16, 8 at 32, 2 at 48, 12 at 64, 27 at 88, 15 words", label: "arm64")
+end 'the objects of a frame are the bytes that its slots and areas have, at the places that each target gives them'
+
+// slotCode is the code of a function that stores its parameter in the second of two slots of the kind and gives what a read of it gives,
+// on the target of p.
+function slotCode(mutates p ast.Project, kind NarrowKind) returns String
+	var b = ir.FnBuilder.new(addFunction(p, name: "slot", errTy: ast.noType), name: "slot", paramCount: 1)
+	_ = narrowSlot(b, kind: kind)
+	let slot = narrowSlot(b, kind: kind)
+	let value = b.loadedParam(0)
+	b.emit(ir.newStoreSlot(slot, src: value, borrow: false))
+	let read = readOf(b, slot: slot)
+	b.finish(ir.newRet(read))
+	return Hex.encode(unitOf(p, f: b.f).asm.code)
+end 'slotCode'
+
+function expectNarrowSlotCode(targets Array with ast.Target, codes StringArray)
+	for target in targets 'targets'
+		for (i, name) in ["u8", "i8", "u16", "i16", "u32", "i32"].enumerated() 'kinds'
+			var p = ir.irProject(target: target.clone())
+			let code = slotCode(p, kind: kindNamed(name))
+			for piece in (try codes.get(i) otherwise panic("a kind with no code")).split(" ") 'pieces'
+				if not code.contains(piece) then panic("{target.name()}: the code of a slot of {name} is {code}, without {piece}")
+			end 'pieces'
+		end 'kinds'
+	end 'targets'
+end 'expectNarrowSlotCode'
+
+// mov of cl, cx or ecx to [rbp - n], and movzx (0f b6, 0f b7), movsx (0f be, 0f bf), mov of 32 bits (8b) or movsxd (63) of r8 from there: the
+// second slot of a byte ends 2 below the frame pointer, that of two bytes 4 and that of four 8.
+test 'x64 reads and writes a narrow slot in its bytes, with their sign'
+	expectNarrowSlotCode([ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)], codes: ["884dfe 0fb645fe", "884dfe 0fbe45fe", "66894dfc 0fb745fc", "66894dfc 0fbf45fc", "894df8 8b45f8", "894df8 6345f8"])
+end 'x64 reads and writes a narrow slot in its bytes, with their sign'
+
+// strb, strh and str of w at x29 + 17, 18 and 20, and ldrb, ldrsb, ldrh, ldrsh, ldr of w and ldrsw of x from there: the field of the offset
+// counts the bytes that the access moves.
+test 'arm64 reads and writes a narrow slot in its bytes, with their sign'
+	expectNarrowSlotCode([ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)], codes: ["470039 474039", "470039 478039", "270079 274079", "270079 278079", "1700b9 1740b9", "1700b9 1780b9"])
+end 'arm64 reads and writes a narrow slot in its bytes, with their sign'
+
+// i64.const of the slot's place (1, 2 and 4) added to the frame, and i64.store8 (3c), store16 (3d) and store32 (3e), then i64.load8_u (31),
+// load8_s (30), load16_u (33), load16_s (32), load32_u (35) and load32_s (34), each with the alignment of its bytes.
+test 'wasm32 reads and writes a narrow slot in its bytes, with their sign'
+	expectNarrowSlotCode([ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)], codes: ["42017c 3c0000 310000", "42017c 3c0000 300000", "42027c 3d0100 330100", "42027c 3d0100 320100", "42047c 3e0200 350200", "42047c 3e0200 340200"])
+end 'wasm32 reads and writes a narrow slot in its bytes, with their sign'

@@ -52,7 +52,8 @@ union ProgramWord
 	unread(reason String)
 end 'ProgramWord'
 
-// SplitBox holds the live words of a split aggregate local, keyed by their byte offset from the aggregate's start.
+// SplitBox holds the live parts of a split aggregate local, each as the word that a register holds of it, keyed by their byte offset from
+// the aggregate's start.
 type SplitBox
 	var offsets as project.CountList
 	var words as Array with ProgramWord
@@ -241,10 +242,7 @@ end 'overlap'
 
 // recordedWord is the little-endian word at an address (recordedBytes).
 function recordedWord(host M, reader mxdbg.MxdbgReader, held HeldElements, address Count) uses M returns ProgramWord where M implements ProgramMemory
-	return match consumes recordedBytes(host, reader: reader, held: held, address: address, count: wordBytes) 'read'
-		read(bytes) gives ProgramWord.known(word(bytes, at: 0, width: wordBytes))
-		unread(reason) gives ProgramWord.unread(reason.clone())
-	end 'read'
+	return bytesWord(recordedBytes(host, reader: reader, held: held, address: address, count: wordBytes))
 end 'recordedWord'
 
 // KeptRegister is what a register holds for a frame that no OS thread stands in (FrameWalk.registerOf).
@@ -708,18 +706,45 @@ function firstWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source S
 	return match source 'source'
 		words(first, second) gives ProgramWord.known(first)
 		memory(address) gives recordedWord(host, reader: reader, held: held, address: address)
-		byte(address) gives byteWord(recordedBytes(host, reader: reader, held: held, address: address, count: ast.packedElementBytes))
+		byte(address) gives bytesWord(recordedBytes(host, reader: reader, held: held, address: address, count: ast.packedElementBytes))
 		split(box, offset) gives box.wordAt(offset)
 		unavailable(reason) gives ProgramWord.unread(reason.clone())
 	end 'source'
 end 'firstWord'
 
-function byteWord(consumes read RecordedBytes) returns ProgramWord
+// scalarWord is firstWord of a value of a type whose size may be fewer bytes than a word, those of its own: what lies past them is another
+// value's. A register holds such a value whole, so its word gives the same.
+function scalarWord(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source) uses M returns ProgramWord where M implements ProgramMemory
+	let size = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
+	if not takesFewerBytes(reader, typeId: typeId) then return firstWord(host, reader: reader, held: held, source: source)
+	let read = match source 'source'
+		memory(address) gives bytesWord(recordedBytes(host, reader: reader, held: held, address: address, count: size))
+		words or
+		byte or
+		split or
+		unavailable gives firstWord(host, reader: reader, held: held, source: source)
+	end 'source'
+	let signed = (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagSigned) != 0
 	return match consumes read 'read'
-		read(b) gives ProgramWord.known((try b.get(0) otherwise panic("debugger: a byte read is no byte")) as Count)
+		known(raw) gives ProgramWord.known(narrowed(raw, bytes: size, signed: signed))
 		unread(reason) gives ProgramWord.unread(reason)
 	end 'read'
-end 'byteWord'
+end 'scalarWord'
+
+// takesFewerBytes is whether a value of a type is a number, a bool, an enum or a union's word that memory keeps in fewer bytes than a
+// word.
+function takesFewerBytes(reader mxdbg.MxdbgReader, typeId Count) returns bool
+	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
+	let size = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
+	return (isGivenKind(kindWord) or kindWord == mxdbg.MxdbgTypeKindUnionWord) and size > 0 and size < wordBytes
+end 'takesFewerBytes'
+
+function bytesWord(consumes read RecordedBytes) returns ProgramWord
+	return match consumes read 'read'
+		read(bytes) gives ProgramWord.known(word(bytes, at: 0, width: bytes.count()))
+		unread(reason) gives ProgramWord.unread(reason)
+	end 'read'
+end 'bytesWord'
 
 // isGivenKind is whether a value of the kind of type is a word that a call can take back in a register (ir.WordPlan).
 function isGivenKind(kindWord mxdbg.MxdbgIndex) returns bool
@@ -752,7 +777,7 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 	end 'inPlace'
 	if isGivenKind(kindWord) and mayBeLost(held, source: source) then return missing(tree, name: name, typeName: typeName, kind: kind, reason: notLiveHereReason)
 	var raw as Count
-	match firstWord(host, reader: reader, held: held, source: source) 'read'
+	match scalarWord(host, reader: reader, held: held, typeId: typeId, source: source) 'read'
 		known(w) then raw = w
 		unread(reason) then return missing(tree, name: name, typeName: typeName, kind: kind, reason: reason.clone())
 	end 'read'
@@ -1452,7 +1477,7 @@ function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, type
 	if kind == mxdbg.MxdbgTypeKindUnionString then return stringCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind != mxdbg.MxdbgTypeKindUnionWord then panic("debugger: a step into a case of a type that is no union")
-	return match firstWord(host, reader: reader, held: held, source: source) 'word'
+	return match scalarWord(host, reader: reader, held: held, typeId: typeId, source: source) 'word'
 		known(raw) gives (PathPlace.placed(Place.value(Source.words(raw, second: 0))) if isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) else PathPlace.nowhere)
 		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
 	end 'word'

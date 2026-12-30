@@ -1,0 +1,73 @@
+// Where the slots of a function lie among the bytes that they take of its frame. A slot that is read and written whole takes the same
+// whatever it holds, the most that a value takes. One of fewer bytes than a word (ir.IrFunction.slotBits) takes its own, at the next
+// multiple of them, as Go lays out the variables of a frame: its address may be lent, and what a callee writes there is no more than that.
+
+// wholeSlotBytes is what a slot takes that is read and written whole: a String's two words.
+let wholeSlotBytes = ir.stringValueBytes
+
+export type FrameSlots
+	// starts and stops are, by slot, its first byte and the one past its last, empty where every slot is whole.
+	var starts as project.CountList
+	var stops as project.CountList
+	var wholeBytes as Count
+	// bytes is what the slots take in all, a whole number of whole slots.
+	var bytes as Count
+
+	export static function new() returns FrameSlots
+		return FrameSlots{starts: project.CountList.create(0), stops: project.CountList.create(0), wholeBytes: wholeSlotBytes, bytes: 0}
+	end 'new'
+
+	// find lays out the slots of f, for each whole one whole bytes.
+	export function find(mutates self, f ir.IrFunction, whole Count = wholeSlotBytes)
+		wholeBytes = whole
+		starts.clear()
+		stops.clear()
+		if f.slotBits.count() == 0 'whole'
+			bytes = self.startOf(f.slots.count())
+			return
+		end 'whole'
+		var next = 0 as Count
+		for s in 0 upto f.slots.count() 'slots'
+			let room = whole if f.slotBitsAt(s) == ir.wholeSlot else f.slotBytesAt(s)
+			let start = table.alignUp(next, alignment: room)
+			next = addCounts(start, b: room)
+			starts.push(start)
+			stops.push(next)
+		end 'slots'
+		bytes = table.alignUp(next, alignment: whole)
+	end 'find'
+
+	function startOf(slot Count) returns Count
+		if starts.count() > 0 then return table.itemAt(starts, at: slot)
+		return try slot * wholeBytes otherwise panic("backend: a slot past memory")
+	end 'startOf'
+
+	function stopOf(slot Count) returns Count
+		if stops.count() > 0 then return table.itemAt(stops, at: slot)
+		return self.startOf(table.successor(slot))
+	end 'stopOf'
+end 'FrameSlots'
+
+// slotOffset is where a slot of the IR that sel selects lies from the register that the frame is addressed from.
+function slotOffset(sel Selector, slot Count) returns Imm32
+	return match sel.arch 'arch'
+		x64 gives slotDisp(sel.slotPlaces, slot: slot)
+		arm64 gives arm64FixedDisp(sel.slotPlaces.startOf(slot))
+		wasm32 gives panic("backend: wasm32 has no slotOffset")
+	end 'arch'
+end 'slotOffset'
+
+// slotsOver is how many slots as spilling gives them, a register each, that many bytes of the frame lie over.
+function slotsOver(bytes Count) returns Count
+	return table.alignUp(bytes, alignment: spillSlotBytes) / spillSlotBytes
+end 'slotsOver'
+
+// storePieceBytes is how many of left bytes, which start at a multiple of a word, one store writes that writes no byte past them: a word,
+// or the most of 4, 2 and 1 that they have.
+export function storePieceBytes(left Count) returns Count
+	if left >= ir.rawWidthBytes(ir.RawWidth.width64) then return ir.rawWidthBytes(ir.RawWidth.width64)
+	if left >= ir.rawWidthBytes(ir.RawWidth.width32) then return ir.rawWidthBytes(ir.RawWidth.width32)
+	if left >= ir.rawWidthBytes(ir.RawWidth.width16) then return ir.rawWidthBytes(ir.RawWidth.width16)
+	if left == 0 then panic("backend: a store of no bytes")
+	return ir.rawWidthBytes(ir.RawWidth.width8)
+end 'storePieceBytes'

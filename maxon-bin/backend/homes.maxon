@@ -574,9 +574,10 @@ type FrameHomes implements InstrRewriter
 		for i in 0 upto facts.objects.count() 'objects'
 			let object = facts.objects.get(i).clone()
 			if facts.inArea(i) 'area'
-				table.setItemAt(offsets, at: i, value: next)
-				fn.areaObjects.push(AreaObject.make(object, offset: next))
-				next = addCounts(next, b: object.bytes as Count)
+				let start = table.alignUp(next, alignment: object.alignment())
+				table.setItemAt(offsets, at: i, value: start)
+				fn.areaObjects.push(AreaObject.make(object, offset: start))
+				next = addCounts(start, b: object.room as Count)
 			end 'area' else 'frame'
 				words = max(words, frameWordsTo(fn.arch, object: object))
 			end 'frame'
@@ -660,8 +661,8 @@ type FrameHomes implements InstrRewriter
 		return nextFixed < fixed.count() and fixed.get(nextFixed).at == k
 	end 'isFixedAt'
 
-	// rewritesEmptying writes a store for each word that a string instruction empties, in the place of its three instructions, where
-	// one of the objects lies in the area: the frame's words are not all the function's then.
+	// rewritesEmptying writes the stores of the objects that a string instruction empties, in the place of its three instructions, where
+	// one of them lies in the area: the frame's words are not all the function's then.
 	function rewritesEmptying(mutates self, mutates fn MirFunction, k Count) returns bool
 		if nextEmptied >= emptied.count() then return false
 		let words = emptied.get(nextEmptied).clone()
@@ -675,13 +676,17 @@ type FrameHomes implements InstrRewriter
 		nextEmptied = table.successor(nextEmptied)
 		for object in facts.objects.clone() 'objects'
 			if object.disp < words.disp or endOf(object.disp, bytes: object.bytes) > words.stop then continue 'objects'
-			for w in 0 upto object.bytes as Count / wordBytes 'words'
-				let disp = try ((object.disp as FullRangeInt) + (w * wordBytes as FullRangeInt)) as FrameOffset otherwise panic("backend: a word past the frame")
+			let bytes = object.bytes as Count
+			var written = 0 as Count
+			while written < bytes 'pieces'
+				let piece = storePieceBytes(bytes - written)
+				let disp = try ((object.disp as FullRangeInt) + fullOf(written)) as FrameOffset otherwise panic("backend: a word past the frame")
 				let lies = self.isAreaAt(disp)
 				let from = self.areaBase(fn) if lies else facts.stack.fp
 				let at = areaDisp(self.areaOffset(try facts.placeAt(disp) otherwise panic("backend: '{fn.symbol}': the word emptied at {disp} is of no object of the area"))) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
-				fn.emit(newX64Target(X64Form.storeBaseDispReg, a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
-			end 'words'
+				fn.emit(newX64Target(x64StoreOfWidth(ir.rawWidthOfBytes(piece)), a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
+				written = addCounts(written, b: piece)
+			end 'pieces'
 		end 'objects'
 		return true
 	end 'rewritesEmptying'
@@ -890,20 +895,23 @@ function framedAreas(fn MirFunction) returns FrameObjects
 	return framed
 end 'framedAreas'
 
-// frameObjectsOf are the objects that selection gave a place in the frame of f, by where they start: each slot, a String's of two
-// words, and the frame boxes, those that one instruction names together as one.
+// frameObjectsOf are the objects that selection gave a place in the frame of f, by where they start: each slot, of the bytes of its
+// value, and the frame boxes, those that one instruction names together as one, of the bytes that are named of them.
 function frameObjectsOf(sel Selector, f ir.IrFunction) returns FrameObjects
 	var objects = FrameObjects.create(0)
 	for i in 0 upto f.slots.count() 'slots'
-		objects.push(FrameObject.make(sel.slotOffset(i), bytes: 2 * wordBytes if f.slots.get(i) == ir.IrKind.kindString else wordBytes))
+		objects.push(FrameObject.make(slotOffset(sel, slot: i), bytes: objectBytes(f.slotBytesAt(i))))
 	end 'slots'
 	let joined = boxesWithNext(f)
+	let spare = boxBytesSpare(f, arch: sel.arch)
 	var first = 0 as Count
 	for i in 0 upto f.frameBoxes 'boxes'
 		if (try joined.get(i) otherwise panic("backend: a frame box past the frame's")) then continue 'boxes'
-		let words = try (i + 1 - first) * ir.ifaceBoxWords otherwise panic("backend: a frame past memory")
-		let bytes = try (words * wordBytes) as ObjectBytes otherwise panic("backend: a frame past memory")
-		objects.push(FrameObject.make(sel.frameAreaAt(f, box: first, words: words), bytes: bytes))
+		let room = try (i + 1 - first) * ast.ifaceBoxBytes otherwise panic("backend: a frame past memory")
+		// The boxes of a run lie the other way round in x64's frame, whose first one ends it.
+		let top = first if sel.arch == ast.TargetArch.x64 else i
+		let bytes = try room - table.itemAt(spare, at: top) otherwise panic("backend: a frame box with more bytes past an area than it has")
+		objects.push(FrameObject.padded(sel.frameAreaAt(first, bytes: room), bytes: objectBytes(bytes), room: objectBytes(room)))
 		first = table.successor(i)
 	end 'boxes'
 	// x64's frame lies downward from the frame pointer, in the order of the slots and the boxes, and arm64's upward.
@@ -914,6 +922,31 @@ function frameObjectsOf(sel Selector, f ir.IrFunction) returns FrameObjects
 	end 'downward'
 	return upward
 end 'frameObjectsOf'
+
+function objectBytes(bytes Count) returns ObjectBytes
+	return try bytes as ObjectBytes otherwise panic("backend: a frame past memory")
+end 'objectBytes'
+
+// boxBytesSpare is, by frame box of f, how many of its last bytes no instruction that names the box names: only the box that ends an area
+// has any.
+function boxBytesSpare(f ir.IrFunction, arch ast.TargetArch) returns project.CountList
+	var spare = project.CountList.filled(f.frameBoxes, value: ast.ifaceBoxBytes)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let (first, bytes) = try ir.instrFrameRoom(f, x: f.instrAt(k)) otherwise continue 'instrs'
+			let past = addCounts(first, b: ir.frameBoxesOf(bytes))
+			let top = first if arch == ast.TargetArch.x64 else table.predecessor(past)
+			let left = try table.alignUp(bytes, alignment: ast.ifaceBoxBytes) - bytes otherwise panic("backend: a frame past memory")
+			for box in first upto past 'boxes'
+				table.setItemAt(spare, at: box, value: min(table.itemAt(spare, at: box), left if box == top else 0 as Count))
+			end 'boxes'
+		end 'instrs'
+	end 'blocks'
+	for box in 0 upto spare.count() 'unnamed'
+		if spare.get(box) == ast.ifaceBoxBytes then spare.set(box, value: 0)
+	end 'unnamed'
+	return spare
+end 'boxBytesSpare'
 
 // boxesWithNext is, by frame box of f, whether an instruction names it together with the next one.
 function boxesWithNext(f ir.IrFunction) returns BoolList
@@ -933,10 +966,10 @@ end 'boxesWithNext'
 function frameWordsTo(arch ast.TargetArch, object FrameObject) returns Count
 	let bytes = match arch 'arch'
 		x64 gives 0 - (object.disp as FullRangeInt)
-		arm64 gives try endOf(object.disp, bytes: object.bytes) - (arm64FrameRecordBytes as FullRangeInt) otherwise panic("backend: an object outside the frame")
+		arm64 gives try endOf(object.disp, bytes: object.room) - (arm64FrameRecordBytes as FullRangeInt) otherwise panic("backend: an object outside the frame")
 		wasm32 gives panic("backend: wasm32 has no frame")
 	end 'arch'
-	return try (bytes / spillSlotBytes) as Count otherwise panic("backend: an object outside the frame")
+	return slotsOver(try bytes as Count otherwise panic("backend: an object outside the frame"))
 end 'frameWordsTo'
 
 // emitDisplaced sets dst to src plus value, a displacement of a frame, and leaves the flags as they are.

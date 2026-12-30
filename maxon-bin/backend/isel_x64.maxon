@@ -159,9 +159,8 @@ extension Selector
 		self.target(X64Form.xorRegReg, a: zero, b: zero, c: zero, aux: 0, imm: 0)
 		let fp = x64PhysReg(rbp)
 		if managed > zeroInlineSlots 'string'
-			let slots = f.slots.count()
-			self.target(X64Form.leaRegBaseDisp, a: x64PhysReg(rdi), b: fp, c: noMReg, aux: slotDisp(table.predecessor(slots)), imm: 0)
-			self.constantInto(x64PhysReg(rcx), value: try slotsWords(f) as FullRangeInt otherwise panic("backend: more slots than memory"))
+			self.target(X64Form.leaRegBaseDisp, a: x64PhysReg(rdi), b: fp, c: noMReg, aux: negatedImm32(slotPlaces.bytes), imm: 0)
+			self.constantInto(x64PhysReg(rcx), value: fullOf(slotsOver(slotPlaces.bytes)))
 			self.target(X64Form.repStosq, a: noMReg, b: noMReg, c: noMReg, aux: 0, imm: 0)
 			// The string empties every slot, so no block need empty one again.
 			zeroing.placeAllInPrologue()
@@ -488,11 +487,11 @@ function emitBounds(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.branchTo(MCond.aboveEqual, block: blockOf(ir.boundsFail(ins)))
 end 'emitBounds'
 
-// frameAreaDisp is where a frame area of words words from the frame box box starts below the frame pointer: at the lowest
-// word of its last box.
-export function frameAreaDisp(fn ir.IrFunction, box Count, words Count) returns Imm32
-	let last = try box + ir.frameAreaBoxes(words) - 1 otherwise panic("backend: a frame area past memory")
-	return frameBoxDisp(fn, box: last)
+// frameAreaDisp is where a frame area of bytes bytes from the frame box box starts below the frame pointer: at the lowest
+// byte of its last box.
+export function frameAreaDisp(places FrameSlots, box Count, bytes Count) returns Imm32
+	let last = try box + ir.frameBoxesOf(bytes) - 1 otherwise panic("backend: a frame area past memory")
+	return frameBoxDisp(places, box: last)
 end 'frameAreaDisp'
 
 // paramDisp is where an argument on the stack sits above the frame pointer, by its place among those there: they are
@@ -521,11 +520,15 @@ function loadParamWord(mutates sel Selector, w Count, into MReg, float bool)
 	sel.target(load, a: into, b: x64PhysReg(rbp), c: noMReg, aux: paramDisp(sel.paramPlaceAt(w)), imm: 0)
 end 'loadParamWord'
 
-// frameBoxDisp is where a frame box starts, after the IR's slots: its words lie upward from there, as a box's do.
-export function frameBoxDisp(f ir.IrFunction, box Count) returns Imm32
-	let last = try slotsWords(f) + box * ir.ifaceBoxWords + ir.ifaceBoxWords - 1 otherwise panic("backend: a frame box past memory")
-	return spillSlotOffset(try last as SpillSlot otherwise panic("backend: a frame box past 2 GiB"))
+// frameBoxDisp is where a frame box starts, after the IR's slots: its bytes lie upward from there, as a box's do.
+export function frameBoxDisp(places FrameSlots, box Count) returns Imm32
+	return negatedImm32(frameBoxStart(places, box: table.successor(box)))
 end 'frameBoxDisp'
+
+// frameBoxStart is how many bytes the IR's slots and the frame boxes before box take.
+function frameBoxStart(places FrameSlots, box Count) returns Count
+	return try places.bytes + box * ast.ifaceBoxBytes otherwise panic("backend: a frame box past memory")
+end 'frameBoxStart'
 
 // emitVecSha selects the SHA extensions' instructions, which read and write their first vector: sha256rnds2 reads its third
 // in xmm0, the first vector register. arm64's instructions have no x64 form.

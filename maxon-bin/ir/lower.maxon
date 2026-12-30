@@ -36,7 +36,7 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
-	if l.words.count() > 0 then holdWords(l)
+	if l.words.count() > 0 then holdWords(l, p: p, ms: ms)
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 end 'begin'
 
@@ -48,7 +48,7 @@ function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	l.b.f.takesArea = l.words.elementCount() == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
 	if l.words.elementCount() == 0 then return
 	if l.resultWords != l.words.elementCount() then panic("lower: a tuple in registers whose elements are not its words")
-	l.elementBox = l.b.f.newFrameBoxes(frameAreaBoxes(l.resultWords))
+	l.elementBox = l.b.f.newFrameBoxes(frameBoxesOf(wordOffset(l.resultWords)))
 	l.b.f.passesTupleWords = true
 end 'givesResult'
 
@@ -109,19 +109,20 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 				panic("lower: local slots of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} are not dense")
 			end 'dense'
 			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
-			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
+			let t = applyType(l, p: p, ms: ms, t: loc.ty)
+			let kind = kindOfType(p, ms: ms, t: t)
+			try l.b.f.slots.set(slotOf(l, e: loc), value: kind) otherwise panic("IrFunction.slots: an index past the end")
+			l.b.f.setSlotBits(slotOf(l, e: loc), bits: variableBits(p, ms: ms, t: t, kind: kind))
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
 			// tuple, view or interface value, whose words may lie in an area that a call site writes again: it keeps a copy
 			// (keepLent). A variable lent a place to change holds what lies there, which a write through it must reach.
 			if loc.projected 'borrows'
-				let t = applyType(l, p: p, ms: ms, t: loc.ty)
 				if not bindsToChange(l, p: p, loc: loc) 'kept'
 					let slot = slotOf(l, e: loc)
 					if ast.givenByWords(ms.types, reads: p.types, t: t) then placeLocal(l, slot: slot, words: viewWords)
 					placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
 				end 'kept'
 			end 'borrows' else 'owns'
-				let t = applyType(l, p: p, ms: ms, t: loc.ty)
 				match heldAs(p, ms: ms, t: t) 'holding'
 					address then placeLocal(l, slot: slotOf(l, e: loc), words: inPlaceWords(p, tt: ms.types, t: t))
 					word or
@@ -1396,7 +1397,9 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	// The cursor's kind is that of any variable of its type: one held in place is a scalar that holds the address of its
 	// words, and a slot declared managed would be taken for an object's owner or borrow.
 	let kind = IrKind.kindScalar if atPlace else kindOf(l, p: p, ms: ms, t: cursorTy)
-	let cursor = l.b.f.newSlot(kind)
+	let applied = applyType(l, p: p, ms: ms, t: cursorTy)
+	let bits = wholeSlot if atPlace else variableBits(p, ms: ms, t: applied, kind: kind)
+	let cursor = l.b.f.newSlot(kind, bits: bits)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()

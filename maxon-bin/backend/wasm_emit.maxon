@@ -43,8 +43,7 @@ end 'maskOf'
 
 // wasmWordDisp is the displacement of word w of a value whose first word is at disp.
 function wasmWordDisp(disp FullRangeInt, word Count) returns FullRangeInt
-	let bytes = try word * wordBytes otherwise panic("backend: a word past memory")
-	return try disp + fullOf(bytes) otherwise panic("backend: a displacement past the word")
+	return try disp + fullOf(ir.wordOffset(word)) otherwise panic("backend: a displacement past the word")
 end 'wasmWordDisp'
 
 // wasiImportIndex is the function index of a function of the WASI interfaces, which every module declares first, in the order of the
@@ -80,8 +79,8 @@ type WasmFn
 	var pcLocal as Count
 	var fpLocal as Count
 	var frameBytes as Count
-	// slotBytes is how much of the frame each slot takes.
-	var slotBytes as Count
+	// slotPlaces is where the slots lie, the first of the frame.
+	var slotPlaces as FrameSlots
 	var boxesAt as Count
 	var tempA as Count
 	var tempB as Count
@@ -91,7 +90,7 @@ type WasmFn
 	var block as Count
 
 	static function make(throwing bool) returns WasmFn
-		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, given: ir.WordPlan.new(), regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
+		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, given: ir.WordPlan.new(), regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotPlaces: FrameSlots.new(), boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
 	end 'make'
 
 	// newLocal is a new local of a type, past those it has.
@@ -273,14 +272,14 @@ function wasmStoreOf(width ir.RawWidth) returns WasmMemOp
 	end 'width'
 end 'wasmStoreOf'
 
-// wasmSlotBytesOf is how much of f's frame each of its slots takes: the most words that a value of one of them takes, and the two
-// of a String at least, which a drop of a slot by its type takes whatever the slot's kind is.
+// wasmSlotBytesOf is how much of f's frame each of its slots takes that is read and written whole: the most that a value of one of them
+// takes, and a String's at least, which a drop of a slot by its type takes whatever the slot's kind is.
 function wasmSlotBytesOf(f ir.IrFunction) returns Count
-	var words = wasmKindWords(ir.IrKind.kindString)
+	var bytes = wholeSlotBytes
 	for i in 0 upto f.slots.count() 'slots'
-		words = maxOf(words, b: wasmKindWords(f.slots.get(i)))
+		bytes = maxOf(bytes, b: f.slotBytesAt(i))
 	end 'slots'
-	return try words * wordBytes otherwise panic("backend: a slot past memory")
+	return bytes
 end 'wasmSlotBytesOf'
 
 // WasmModule is what the functions of a module share while they are written: the tables of interface values and the constants the
@@ -452,8 +451,8 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	e.tempB = tempB
 	e.tempC = tempC
 	e.tempFloat = tempFloat
-	e.slotBytes = wasmSlotBytesOf(f)
-	e.boxesAt = try f.slots.count() * e.slotBytes otherwise panic("backend: a frame past memory")
+	e.slotPlaces.find(f, whole: wasmSlotBytesOf(f))
+	e.boxesAt = e.slotPlaces.bytes
 	e.frameBytes = try e.boxesAt + f.frameBoxes * ifaceBoxBytes otherwise panic("backend: a frame past memory")
 	if e.frameBytes > 0 'framed'
 		let fp = e.newLocal(WasmValType.i32)

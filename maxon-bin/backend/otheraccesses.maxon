@@ -211,6 +211,29 @@ function fieldAddress(obj ir.Reg, offset Count) returns NarrowAddress
 	return NarrowAddress.offset(vregOf(obj), disp: fullOf(offset))
 end 'fieldAddress'
 
+// slotAddress is the address of a slot of the IR's frame.
+function slotAddress(sel Selector, slot Count) returns NarrowAddress
+	return NarrowAddress.offset(sel.frameBase(), disp: slotOffset(sel, slot: slot) as FullRangeInt)
+end 'slotAddress'
+
+// emitNarrowLoadSlot reads a slot of fewer bytes than a word: what a callee wrote through its address may be all that is new of it, so the
+// extension is made at each read.
+function emitNarrowLoadSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let slot = ir.loadSlotSlot(ins)
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: slotAddress(sel, slot: slot), width: slotWidth(fn, slot: slot), signed: ir.accessSigned(fn.slotBitsAt(slot)))
+end 'emitNarrowLoadSlot'
+
+function emitNarrowStoreSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let slot = ir.storeSlotSlot(ins)
+	sel.storeNarrow(vregOf(ir.storeSlotSrc(ins)), address: slotAddress(sel, slot: slot), width: slotWidth(fn, slot: slot))
+end 'emitNarrowStoreSlot'
+
+// slotWidth is how many bits a slot of fewer bytes than a word is read and written in.
+function slotWidth(f ir.IrFunction, slot Count) returns ir.RawWidth
+	return ir.rawWidthOfBytes(f.slotBytesAt(slot))
+end 'slotWidth'
+
 function emitOtherLoadField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if not ir.isNarrow(ins.placed()) 'string'
 		emitStringLoadField(sel, fn: fn, ins: ins)

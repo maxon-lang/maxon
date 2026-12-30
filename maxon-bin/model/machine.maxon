@@ -155,6 +155,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var processAt as ProcessIndex
 	var program as frozen with ProgramIndex
 	var linked as backend.Linked
+	// slotPlaces is where the slots of the function asked about last lie (placesOf).
+	var slotPlaces as backend.FrameSlots
 	var thread as ModelThread
 	var current as ThreadIndex
 	var switchPoints as Count
@@ -196,7 +198,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: MarkReached.unreached, schedule: ScheduleFold.new(), ending: Ending.unended, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, slotPlaces: backend.FrameSlots.new(), thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: MarkReached.unreached, schedule: ScheduleFold.new(), ending: Ending.unended, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem
@@ -875,15 +877,35 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		if f.kindAt(r) == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(address, b: stringWordOffset), value: 0)
 	end 'emptyValue'
 
-	function slotAddress(slot Count) returns Count
-		return self.objectAddress(backend.slotDisp(slot))
+	function slotAddress(mutates self, f ir.IrFunction, slot Count) returns Count
+		let disp = self.slotDispOf(f, slot: slot)
+		return self.objectAddress(disp)
 	end 'slotAddress'
+
+	// slotDispOf and areaDispOf are where a slot of f, and a frame area of bytes bytes, lie from its frame pointer.
+	function slotDispOf(mutates self, f ir.IrFunction, slot Count) returns backend.Imm32
+		slotPlaces.find(f)
+		return backend.slotDisp(slotPlaces, slot: slot)
+	end 'slotDispOf'
+
+	function areaDispOf(mutates self, f ir.IrFunction, box Count, bytes Count) returns backend.Imm32
+		slotPlaces.find(f)
+		return backend.frameAreaDisp(slotPlaces, box: box, bytes: bytes)
+	end 'areaDispOf'
+
+	// boxAddress is the address of a frame box of f.
+	function boxAddress(mutates self, f ir.IrFunction, box Count) returns Count
+		let disp = self.areaDispOf(f, box: box, bytes: ifaceBoxBytes)
+		return self.objectAddress(disp)
+	end 'boxAddress'
 
 	// emptySlots empties the owning slots of the running function f that lie in its area, or those that do not.
 	function emptySlots(mutates self, f ir.IrFunction, inArea bool)
 		for (slot, kind) in f.slots.enumerated() 'slots'
-			if not ir.owning(kind) or self.liesInArea(backend.slotDisp(slot as Count)) != inArea then continue 'slots'
-			let address = self.slotAddress(slot as Count)
+			if not ir.owning(kind) then continue 'slots'
+			let disp = self.slotDispOf(f, slot: slot as Count)
+			if self.liesInArea(disp) != inArea then continue 'slots'
+			let address = self.objectAddress(disp)
 			self.storeWord(address, value: 0)
 			if kind == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(address, b: stringWordOffset), value: 0)
 		end 'slots'
@@ -1259,15 +1281,20 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitDatum'
 
 	function visitLoadSlot(mutates self, f ir.IrFunction, x ir.Instr)
-		self.loadValue(f, r: x.dst, address: self.slotAddress(ir.loadSlotSlot(x)))
+		let slot = ir.loadSlotSlot(x)
+		let address = self.slotAddress(f, slot: slot)
+		self.loadMoved(f, r: x.dst, address: address, moved: f.slotBitsAt(slot))
 	end 'visitLoadSlot'
 
 	function visitStoreSlot(mutates self, f ir.IrFunction, x ir.Instr)
-		self.storeValue(f, r: ir.storeSlotSrc(x), address: self.slotAddress(ir.storeSlotSlot(x)))
+		let slot = ir.storeSlotSlot(x)
+		let address = self.slotAddress(f, slot: slot)
+		self.storePlaced(f, r: ir.storeSlotSrc(x), address: address, placed: ir.placedAt(ir.rawPlace, access: f.slotBitsAt(slot)))
 	end 'visitStoreSlot'
 
 	function visitSlotAddr(mutates self, f ir.IrFunction, x ir.Instr)
-		self.makeObjectAddress(x.dst, disp: backend.slotDisp(ir.slotAddrSlot(x)))
+		let disp = self.slotDispOf(f, slot: ir.slotAddrSlot(x))
+		self.makeObjectAddress(x.dst, disp: disp)
 	end 'visitSlotAddr'
 
 	function visitLoadParam(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1875,7 +1902,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.frames.atInstr = at
 			return
 		end 'again'
-		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
+		let box = self.boxAddress(f, box: ir.strBytesBox(x))
 		self.storeWord(box, value: self.word(src))
 		self.storeWord(ir.wrapAdd(box, b: stringWordOffset), value: ir.inlineStringRest(word))
 		self.setWord(x.dst, value: box)
@@ -1984,7 +2011,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitFrameClosure(mutates self, f ir.IrFunction, x ir.Instr)
 		let index = ir.frameClosureBody(f, x: x)
-		let box = self.objectAddress(backend.frameAreaDisp(f, box: ir.frameClosureBox(x), words: ir.closureBoxWords(f, body: index)))
+		let disp = self.areaDispOf(f, box: ir.frameClosureBox(x), bytes: ir.closureBoxBytes(f, body: index))
+		let box = self.objectAddress(disp)
 		let stores = backend.framedClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: index, lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
 		self.fillBox(f, box: box, stores: stores, values: backend.boxValues(f, ins: x))
 		self.setWord(x.dst, value: box)
@@ -2016,14 +2044,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitBox'
 
 	function visitFrameBox(mutates self, f ir.IrFunction, x ir.Instr)
-		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
+		let box = self.boxAddress(f, box: ir.frameBoxBox(x))
 		self.fillBox(f, box: box, stores: backend.ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList)
 		self.setWord(x.dst, value: box)
 	end 'visitFrameBox'
 
 	function visitFrameCopy(mutates self, f ir.IrFunction, x ir.Instr)
 		let from = self.word(ir.frameCopySrc(x))
-		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.frameCopyBox(x)))
+		let box = self.boxAddress(f, box: ir.frameCopyBox(x))
 		for w in 0 upto ir.ifaceBoxWords 'words'
 			self.storeWord(wordsPast(box, words: w), value: self.loadWord(wordsPast(from, words: w)))
 		end 'words'
@@ -2031,14 +2059,20 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitFrameCopy'
 
 	function visitFrameArea(mutates self, f ir.IrFunction, x ir.Instr)
-		self.makeObjectAddress(x.dst, disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x)))
+		let disp = self.areaDispOf(f, box: ir.frameAreaBox(x), bytes: ir.frameAreaBytes(x))
+		self.makeObjectAddress(x.dst, disp: disp)
 	end 'visitFrameArea'
 
 	function visitFrameWipe(mutates self, f ir.IrFunction, x ir.Instr)
-		let start = self.objectAddress(backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
-		for w in 0 upto ir.frameWipeWords(x) 'words'
-			self.storeWord(wordsPast(start, words: w), value: 0)
-		end 'words'
+		let bytes = ir.frameWipeBytes(x)
+		let disp = self.areaDispOf(f, box: ir.frameWipeBox(x), bytes: bytes)
+		let start = self.objectAddress(disp)
+		var at = 0 as Count
+		while at < bytes 'pieces'
+			let piece = backend.storePieceBytes(bytes - at)
+			self.store(ir.wrapAdd(start, b: at), value: 0, width: ir.rawWidthOfBytes(piece))
+			at = ir.wrapAdd(at, b: piece)
+		end 'pieces'
 	end 'visitFrameWipe'
 
 	function visitCallWitness(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2084,7 +2118,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'dropPlace'
 
 	function visitDropSlot(mutates self, f ir.IrFunction, x ir.Instr)
-		self.dropPlace(f, address: self.slotAddress(ir.dropSlotSlot(x)), ty: ir.dropSlotTy(f, x: x))
+		let address = self.slotAddress(f, slot: ir.dropSlotSlot(x))
+		self.dropPlace(f, address: address, ty: ir.dropSlotTy(f, x: x))
 	end 'visitDropSlot'
 
 	function visitDropAt(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2092,7 +2127,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitDropAt'
 
 	function visitMoveSlot(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = self.slotAddress(ir.moveSlotSlot(x))
+		let address = self.slotAddress(f, slot: ir.moveSlotSlot(x))
 		self.loadValue(f, r: x.dst, address: address)
 		self.emptyValue(f, r: x.dst, address: address)
 	end 'visitMoveSlot'
@@ -2133,7 +2168,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// owned keeps the array that the entry of an own gave, in the register and in the slot or the place that the own names.
 	function owned(mutates self, f ir.IrFunction, ins ir.Instr)
 		self.takeResult(f, dst: ins.dst, float: false, err: ir.noReg)
-		if ins.op == ir.Opcode.opOwnSlot then self.storeValue(f, r: ins.dst, address: self.slotAddress(ir.ownSlotSlot(ins)))
+		if ins.op == ir.Opcode.opOwnSlot 'slot'
+			let address = self.slotAddress(f, slot: ir.ownSlotSlot(ins))
+			self.storeValue(f, r: ins.dst, address: address)
+		end 'slot'
 		if ins.op == ir.Opcode.opOwnAt then self.storeValue(f, r: ins.dst, address: ir.wrapAdd(self.word(ir.ownAtBase(ins)), b: ir.ownAtOffset(ins)))
 	end 'owned'
 

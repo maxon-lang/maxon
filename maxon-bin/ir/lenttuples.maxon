@@ -79,23 +79,23 @@ end 'TupleLeaf'
 
 typealias TupleLeaves = Array with TupleLeaf
 
-// TupleShape is how a tuple that is lent lies in an area: the words of the tuple's box and what each holds.
+// TupleShape is how a tuple that is lent lies in an area: the bytes of the tuple's box, its words and what each holds.
 type TupleShape
-	var size as Count
+	var bytes as Count
 	var words as TupleWords
 
-	static function make(size Count, consumes words TupleWords) returns Self
-		return Self{size: size, words: words}
+	static function make(bytes Count, consumes words TupleWords) returns Self
+		return Self{bytes: bytes, words: words}
 	end 'make'
 
 	// boxes is how many frame boxes an area of the shape, its inner areas and its inner boxes take.
 	function boxes() returns Count
-		var total = frameAreaBoxes(size)
+		var total = frameBoxesOf(bytes)
 		for word in words 'words'
 			match word.content 'content'
 				plainWord then continue 'words'
 				viewArea then panic("ir: a tuple that holds a view as a word")
-				interfaceBox then total = try total + frameAreaBoxes(ifaceBoxWords) otherwise panic("ir: a frame area past memory")
+				interfaceBox then total = try total + frameBoxesOf(ast.ifaceBoxBytes) otherwise panic("ir: a frame area past memory")
 				tupleArea(inner) then total = try total + inner.boxes() otherwise panic("ir: a frame area past memory")
 			end 'content'
 		end 'words'
@@ -166,14 +166,14 @@ function tupleShape(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) ret
 			words.push(TupleWord.make(offset, kind: kindOfType(p, ms: ms, t: element), content: content, place: named))
 		end 'word'
 	end 'elements'
-	return TupleShape.make(contents.bytes / wordBytes, words: words)
+	return TupleShape.make(contents.bytes, words: words)
 end 'tupleShape'
 
 // shapeArea is the frame area at the frame box box of a tuple of the shape shape, in a register of the kind kind, which holds
 // the address of each of its inner areas and boxes. It names an area again for each store to it, so that however deep the
 // shape is, no two addresses are held at once.
 function shapeArea(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
-	var next = try box + frameAreaBoxes(shape.size) otherwise panic("ir: a frame area past memory")
+	var next = try box + frameBoxesOf(shape.bytes) otherwise panic("ir: a frame area past memory")
 	for word in shape.words 'words'
 		match word.content 'content'
 			plainWord then continue 'words'
@@ -190,7 +190,7 @@ end 'shapeArea'
 function holdBox(mutates l Lowerer, shape TupleShape, kind IrKind, box Count, word TupleWord, next Count) returns Count
 	let held = boxAddress(l, box: next)
 	holdAddress(l, shape: shape, kind: kind, box: box, word: word, held: held)
-	return try next + frameAreaBoxes(ifaceBoxWords) otherwise panic("ir: a frame area past memory")
+	return try next + frameBoxesOf(ast.ifaceBoxBytes) otherwise panic("ir: a frame area past memory")
 end 'holdBox'
 
 // holdInner gives the word word of the area of the shape shape at the frame box box the address of its inner area, of the
@@ -210,7 +210,7 @@ end 'holdAddress'
 
 function areaAt(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
 	let area = newReg(l, kind: kind)
-	emit(l, i: newFrameArea(area, words: shape.size, box: box))
+	emit(l, i: newFrameArea(area, bytes: shape.bytes, box: box))
 	return area
 end 'areaAt'
 
@@ -282,7 +282,7 @@ end 'copyBox'
 // boxAddress names the address of the frame box box, which holds an interface value.
 function boxAddress(mutates l Lowerer, box Count) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newFrameArea(d, words: ifaceBoxWords, box: box))
+	emit(l, i: newFrameArea(d, bytes: ast.ifaceBoxBytes, box: box))
 	return d
 end 'boxAddress'
 
