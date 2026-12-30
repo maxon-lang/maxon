@@ -4864,7 +4864,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   nothing of it reaches the code, the data or the headers, so no pass makes a block, a register or a slot, or decides
   anything, by what the debug list holds. `corpus --compare-debug-info` holds that over the corpus: it builds each program
   with debug info and without, on a standard library shared by the builds of each kind where they are many, and compares the
-  two executables byte for byte, all but the tests of the runtime. A `--no-debug-info` build keeps no position anywhere: the columns
+  two executables byte for byte, all but the tests of the runtime, and `fuzz --native` holds the programs of some seeds to it
+  too. Under `--sanitize` the two differ: the report of a failed check names its place where the build has debug info, so each
+  check's place is in the executable and the code passes it. A `--no-debug-info` build keeps no position anywhere: the columns
   below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
   cold build of `maxon-bin` takes about 4.2 s, against about 4.9 s and a sidecar of 31 MB where the sidecar is written (best of nine in three interleaved rounds). A build that writes it uses the build cache, whose units then carry their rows, frames, locals and types ("Build cache"), under keys of its own: a warm build of `maxon-bin` takes about 1.1 s, against about 0.75 s with `--no-debug-info`, and its sidecar is the cold build's byte for byte.
 - **The build ID, in every native build.** The link hashes the code and writes the ID into the program (`g.traceFacts`,
@@ -9017,7 +9019,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   single-file program and several as a project directory (`generatedSource`). With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
   native compile of a run, the runtime's included, verifies the IR (`--verify-ir`), since a program may run right while its
-  IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. With
+  IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. The
+  lanes `standard`, `--proofs` and `--ownership` build these executables with debug info, so that what a pass does for the
+  debugger runs too, and, of one seed in eight (`debugTwinSeedsIn`), build each without debug info as well: the two must be
+  the same byte for byte (`maxon-bin/driver/debugtwin.maxon`), and a difference fails the seed with the size of each and,
+  from the maps of their code, the first function that differs. A sanitized run builds no such twin (see "Debug info"). With
   `--sanitize`, which requires `--native`, the executables are built on the runtime of `--sanitize` (the corpus's, `runtimeSwitched`), and a
   run that ends in a report of the sanitizer (`sanitizerReportOf`) is a failure judged before the comparison of its output,
   since it says the interpreter ran clean a program that the executable's own checks refuse.

@@ -439,6 +439,27 @@ enum FuzzLane
 		end 'lane'
 	end 'stagesInLibrary'
 
+	// debugInfo is the part that debug info has in the lane's builds of native code. The modules lane holds the debug info of a
+	// warm build to a clean one's, and the stacks lane reads the names of a trace, which its sidecar holds.
+	function debugInfo() returns LaneDebugInfo
+		return match self 'lane'
+			standard or
+			proofs or
+			ownership gives LaneDebugInfo.twinned
+			modules or
+			stacks gives LaneDebugInfo.written
+			services or
+			concurrent or
+			waits or
+			splits or
+			brands or
+			joins or
+			mutants or
+			foreign or
+			scheduler gives LaneDebugInfo.omitted
+		end 'lane'
+	end 'debugInfo'
+
 	// fixesNeedlessTries is whether a program refused for a try that the analysis proves needless runs without those tries.
 	function fixesNeedlessTries() returns bool
 		return match self 'lane'
@@ -695,9 +716,11 @@ type FuzzOptions
 	var base as Options
 	// interpreter is how the programs are checked for the interpreter, which a worker readies before its first seed.
 	var interpreter as InterpreterChecks
+	// debugTwin is what the executables of the seed in hand are held to, which a worker says before it judges the seed.
+	var debugTwin as DebugTwin
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, record: "", firstPart: SeedStart.whole, pins: HashPins.forRun()}
+		return FuzzOptions{interpreter: InterpreterChecks.unprepared(), debugTwin: DebugTwin.unbuilt, base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, awaitedEvery: 1, branchedEvery: 1, keep: "", dump: false, native: false, sanitizes: false, stackMoves: 0, lane: FuzzLane.standard, image: ModelChoice.byDefault, everyTarget: false, reducing: false, runTime: "", probe: Probe.unprobed, runtimeCalls: ast.StringList.create(0), listsRaces: false, harness: HarnessChoice.drawnPerSeed, record: "", firstPart: SeedStart.whole, pins: HashPins.forRun()}
 	end 'new'
 
 	function schedulerImage() returns CorpusImage
@@ -1144,17 +1167,22 @@ end 'NativeCache'
 // executable. A program that schedules behaviours runs several times, and a run that ends in a trap may have printed more or
 // less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
 // of the other.
-function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins, mutates tally FuzzTally, cache NativeCache = NativeCache.unkept, moves Count = 0) returns NativeCheck throws ast.OutputRefusal
+function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins, twin DebugTwin, mutates tally FuzzTally, cache NativeCache = NativeCache.unkept, moves Count = 0) returns NativeCheck throws ast.OutputRefusal
 	var options = keptForMoves(nativeOptions(shared, lane: lane), moves: moves)
 	match cache 'cache'
 		keptAt(dir) then takeCache(options, dir: dir.clone(), compiler: compilerIdentity())
 		unkept then break
 	end 'cache'
+	options.emitMap = twin.isBuilt()
 	let built = try builtTemporarily(shared, program: program, options: options)
 	if let errors = try built.build.errors() 'unbuilt'
 		built.remove()
 		return NativeCheck.differs("the program did not compile: {errors}", ran: false)
 	end 'unbuilt'
+	try twin.hold(program, lane: lane, moves: moves, exe: built.exe) otherwise (difference) 'apart'
+		built.remove()
+		return NativeCheck.differs(difference.message(), ran: false)
+	end 'apart'
 	let check = nativeRuns(built.exe, outcome: outcome, pins: pins, moves: moves, tally: tally)
 	built.remove()
 	return check
@@ -1538,12 +1566,10 @@ end 'fixedProgram'
 
 // nativeBase is the options that every compile to native code of a run starts from. It verifies the IR (--verify-ir), since
 // a program may run right while its IR breaks a rule that a pass of the optimizer trusts, which no run of it shows.
-// The modules lane holds the debug info of a warm build to a clean one's, and the stacks lane reads the names of a trace,
-// which its sidecar holds.
 function nativeBase(options FuzzOptions) returns Options
 	var base = options.base.blank()
 	base.verifyIr = true
-	base.debugInfo = options.lane == FuzzLane.modules or options.lane == FuzzLane.stacks
+	base.debugInfo = options.lane.debugInfo() != LaneDebugInfo.omitted
 	return base
 end 'nativeBase'
 
@@ -1552,10 +1578,25 @@ end 'nativeBase'
 // sanitized build, as the corpus's.
 function nativeRuntime(options FuzzOptions, mutates errs diag.ErrorList) returns SharedRuntime
 	if not options.native and not options.lane.runsNatively() then return SharedRuntime.none(options.base.scratches)
-	var corpus = CorpusOptions.new(nativeBase(options))
+	return generatedRuntime(options, base: nativeBase(options), errs: errs)
+end 'nativeRuntime'
+
+// generatedRuntime is a runtime that executables of generated programs link with, prepared with the options base.
+function generatedRuntime(options FuzzOptions, consumes base Options, mutates errs diag.ErrorList) returns SharedRuntime
+	var corpus = CorpusOptions.new(base)
 	corpus.verifiesIr = corpus.base.verifyIr
 	return runtimeSwitched(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: options.sanitizes, errs: errs)
-end 'nativeRuntime'
+end 'generatedRuntime'
+
+// debugTwinsOf is what the run's debug twins are built on: a runtime without debug info for a run with --native of a lane that
+// has twins, and nothing for any other. A sanitized run has none, since its report names the place of a check where the build has
+// debug info, so each check's place is in the executable and the code that passes it differs.
+function debugTwinsOf(options FuzzOptions, mutates errs diag.ErrorList) returns DebugTwin
+	if not options.native or options.sanitizes or options.lane.debugInfo() != LaneDebugInfo.twinned then return DebugTwin.unbuilt
+	var base = nativeBase(options)
+	base.debugInfo = false
+	return DebugTwin.builtOn(generatedRuntime(options, base: base, errs: errs))
+end 'debugTwinsOf'
 
 // modulesRuntime is nativeRuntime for the builds that only the modules lane makes: of executables that count their coverage, with covers,
 // and with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare).
@@ -1703,6 +1744,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 	var errs = diag.ErrorList.create(0)
 	let shared = nativeRuntime(options, errs: errs)
 	if errs.count() > 0 then return report(errs)
+	let twins = debugTwinsOf(options, errs: errs)
 	let covered = modulesRuntime(options, covers: true, keepsTyping: false, errs: errs)
 	let whole = modulesRuntime(options, covers: false, keepsTyping: true, errs: errs)
 	if errs.count() > 0 then return report(errs)
@@ -1726,6 +1768,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 		let written = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: handed, sources: sources)
 		var one = FuzzTally.ofSeed(tally.failures)
 		options.interpreter.startSeed(seed, count: options.count)
+		options.debugTwin = twins.ofSeed(seed)
 		let firstPart = options.firstPart.clone() if seed == options.first else SeedStart.whole
 		match options.lane 'lane'
 			waits then judgeWaits(options, seed: seed, library: library, tally: one)
@@ -1803,7 +1846,7 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 		tally.countClean(outcome)
 		if options.lane == FuzzLane.proofs then tally.countAccesses(fuzz.proofAccessTally(judged.program.onlyText()))
 		if options.native 'native'
-			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally, moves: options.movesOf(seed))
+			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
 			if check.mismatch != "" 'mismatch'
 				fail(tally, options: options, seed: seed, message: "the executable and the interpreter differ: {check.mismatch}")
 			end 'mismatch' else if check.ran 'ran'
@@ -1823,7 +1866,7 @@ function judgeBeside(options FuzzOptions, seed Count, consumes program fuzz.Gene
 		return
 	end 'refused'
 	if not options.native then return
-	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally, moves: options.movesOf(seed))
+	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
 	if check.mismatch != "" then fail(tally, options: options, seed: seed, message: "{clean.written()}: the executable and the interpreter differ: {check.mismatch}")
 end 'judgeBeside'
 

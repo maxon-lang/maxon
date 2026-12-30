@@ -2153,9 +2153,10 @@ function stageCompile(compile CaseCompile, runtimes RunRuntimes, job CorpusJob, 
 end 'stageCompile'
 
 // BuildKind is what a second build of a program is made with that the first is not: debug info, or a library of its own in place of
-// the run's shared one.
+// the run's shared one, or, the other way round, what the first has and it has not.
 enum BuildKind
 	withDebugInfo
+	withoutDebugInfo
 	alone
 end 'BuildKind'
 
@@ -2360,6 +2361,7 @@ type OtherBuild
 	function held(first String, said BuildText, again BuildText) throws BuildDifference
 		match kind 'kind'
 			withDebugInfo then try self.changeOfDebugInfo(first, again: again)
+			withoutDebugInfo then try self.changeOfPlainBuild(first, again: again)
 			alone then try self.changeOfAlone(first, said: said, again: again)
 		end 'kind'
 	end 'held'
@@ -2367,8 +2369,15 @@ type OtherBuild
 	function changeOfDebugInfo(first String, again BuildText) throws BuildDifference
 		if again.diagnostics != "" then throw BuildDifference.differs("built with debug info, the program is refused:\n{again.diagnostics}")
 		if executableBytes(first).equals(executableBytes(exe)) then return
-		throw BuildDifference.differs("debug info changes the executable: the builds with it and without it differ")
+		throw debugInfoDifference(exe, plain: first)
 	end 'changeOfDebugInfo'
+
+	// changeOfPlainBuild is changeOfDebugInfo where the first build is the one with debug info.
+	function changeOfPlainBuild(first String, again BuildText) throws BuildDifference
+		if again.diagnostics != "" then throw BuildDifference.differs("built without debug info, the program is refused:\n{again.diagnostics}")
+		if executableBytes(first).equals(executableBytes(exe)) then return
+		throw debugInfoDifference(first, plain: exe)
+	end 'changeOfPlainBuild'
 
 	// changeOfAlone holds the texts to each other before the files: of a program whose refusal differs, one build made none.
 	function changeOfAlone(first String, said BuildText, again BuildText) throws BuildDifference

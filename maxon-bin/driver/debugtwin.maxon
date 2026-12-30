@@ -1,0 +1,141 @@
+// Debug info changes no code (docs/COMPILER.md, "Debug info"), and a pass that lets it decide something shows in no run of a
+// program. So a lane of the fuzzer that builds its executables with debug info builds those of some seeds without it too, the
+// seed's debug twin, and holds the two to each other byte for byte.
+
+// debugTwinSeedsIn is how many seeds there are for each one whose executables are built without debug info too. A twin costs
+// about a build of each of its seed's programs.
+let debugTwinSeedsIn = 8 as DivisorCount
+
+// mapAddressPrefix is what the digits of an address or a size of a map of code symbols are read behind.
+let mapAddressPrefix = "0x"
+
+// A line of a map of code symbols is an address, a size and a symbol, the first two in hexadecimal digits of one width.
+let mapNumberDigits = 8 as Count
+
+let mapSizeStart = mapNumberDigits + 1
+
+let mapSymbolStart = mapSizeStart + mapNumberDigits + 1
+
+// LaneDebugInfo is the part that debug info has in the builds of native code of a lane of the fuzzer.
+enum LaneDebugInfo
+	omitted
+	written
+	// twinned is written, and the executables of the seeds that have debug twins are built without it too (DebugTwin).
+	twinned
+end 'LaneDebugInfo'
+
+// DebugTwin is what an executable built with debug info is held to: nothing, or the same program built on plain, a runtime without
+// it.
+union DebugTwin
+	unbuilt
+	builtOn(plain SharedRuntime)
+
+	// ofSeed is what the executables of a seed are held to in a run whose twins are built on this.
+	function ofSeed(seed Count) returns DebugTwin
+		return match self 'twin'
+			unbuilt gives DebugTwin.unbuilt
+			builtOn(plain) gives DebugTwin.builtOn(plain.clone()) if isOneSeedIn(seed, of: debugTwinSeedsIn) else DebugTwin.unbuilt
+		end 'twin'
+	end 'ofSeed'
+
+	// isBuilt is whether there is a twin to hold an executable to, whose two builds both write the map of their code.
+	function isBuilt() returns bool
+		return match self 'twin'
+			unbuilt gives false
+			builtOn(_) gives true
+		end 'twin'
+	end 'isBuilt'
+
+	// hold throws how the executable at exe, which was built of program with debug info and the moves of its stacks that moves
+	// asks for, differs from its twin.
+	function hold(program fuzz.GeneratedProgram, lane FuzzLane, moves Count, exe String) throws BuildDifference
+		match self 'twin'
+			unbuilt then return
+			builtOn(plain) then try holdToPlainBuild(plain, program: program, lane: lane, moves: moves, exe: exe)
+		end 'twin'
+	end 'hold'
+end 'DebugTwin'
+
+function holdToPlainBuild(plain SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, moves Count, exe String) throws BuildDifference
+	var options = keptForMoves(nativeOptions(plain, lane: lane), moves: moves)
+	options.emitMap = true
+	let other = OtherBuild.beside(BuildKind.withoutDebugInfo, exe: exe, scratches: plain.scratches)
+	var errs = diag.ErrorList.create(0)
+	_ = buildGenerated(plain, program: program, output: other.exe, options: options, errs: errs)
+	try other.change(exe, said: BuildText.ofErrors(diag.ErrorList.create(0)), again: BuildText.ofErrors(errs))
+end 'holdToPlainBuild'
+
+// debugInfoDifference is what the executable at described, built with debug info, and the one at plain, built without, differ in:
+// their sizes and, where each build wrote the map of its code, the first function that differs.
+function debugInfoDifference(described String, plain String) returns BuildDifference
+	let describedImage = executableBytes(described)
+	let plainImage = executableBytes(plain)
+	let apart = functionApart(described, describedImage: describedImage, plain: plain, plainImage: plainImage)
+	return BuildDifference.differs("debug info changes the executable: {describedImage.count()} bytes with it and {plainImage.count()} without{apart}")
+end 'debugInfoDifference'
+
+// MappedFunction is a line of the map of a build's code: a symbol, its address and how many bytes reach to the next.
+type MappedFunction
+	var symbol as String
+	var address as Count
+	var bytes as Count
+
+	static function make(consumes symbol String, address Count, bytes Count) returns MappedFunction
+		return MappedFunction{symbol: symbol, address: address, bytes: bytes}
+	end 'make'
+end 'MappedFunction'
+
+typealias MappedFunctions = Array with MappedFunction
+
+// codeMapOf is the map of the code of the executable at exe, throwing Miss where its build wrote none.
+function codeMapOf(exe String) returns MappedFunctions throws Miss
+	let path = match ast.Delivery.of(exe, debugInfo: false, mapsSymbols: true).symbolMap 'map'
+		beside(beside) gives beside.clone()
+		omitted panic("fuzz: a delivery that maps its symbols places no map")
+	end 'map'
+	if not project.isOnDisk(path) then throw Miss.notFound
+	let text = String.from(executableBytes(path))
+	var functions = MappedFunctions.create(0)
+	for line in text.lines() 'lines'
+		let bytes = line.byteLength()
+		if bytes <= mapSymbolStart then continue 'lines'
+		functions.push(MappedFunction.make(line.sliceBytes(mapSymbolStart, endPos: bytes).clone(), address: mapNumber(line.sliceBytes(0, endPos: mapNumberDigits)), bytes: mapNumber(line.sliceBytes(mapSizeStart, endPos: mapSizeStart + mapNumberDigits))))
+	end 'lines'
+	return functions
+end 'codeMapOf'
+
+function mapNumber(digits String) returns Count
+	return try debugger.parseNumber("{mapAddressPrefix}{digits}") otherwise panic("fuzz: a map of code symbols holds '{digits}' where a hexadecimal number stands")
+end 'mapNumber'
+
+// functionApart names the first function that the maps of the two builds give another size, or else the first whose code differs:
+// a size comes first, since a function that is longer moves what follows it, which changes the bytes of each call across it. It
+// names nothing where a build wrote no map.
+function functionApart(described String, describedImage ByteArray, plain String, plainImage ByteArray) returns String
+	let describedMap = try codeMapOf(described) otherwise return ""
+	let plainMap = try codeMapOf(plain) otherwise return ""
+	for (i, mapped) in describedMap.enumerated() 'sizes'
+		let other = try plainMap.get(i as Count) otherwise return "; the first function that differs is {mapped.symbol}, which is in the build with it alone"
+		if mapped.symbol != other.symbol then return "; the first function that differs is {mapped.symbol}, where the build without it has {other.symbol}"
+		if mapped.bytes != other.bytes then return "; the first function that differs is {mapped.symbol}: {mapped.bytes} bytes with it and {other.bytes} without"
+	end 'sizes'
+	if plainMap.count() > describedMap.count() 'extra'
+		return "; the first function that differs is {plainMap.get(describedMap.count()).symbol}, which is in the build without it alone"
+	end 'extra'
+	for (i, mapped) in describedMap.enumerated() 'code'
+		let other = try plainMap.get(i as Count) otherwise panic("fuzz: a map of code symbols lost a line")
+		if not codeAt(describedImage, mapped: mapped).equals(codeAt(plainImage, mapped: other)) then return "; the first function that differs is {mapped.symbol}, of {mapped.bytes} bytes in both"
+	end 'code'
+	return "; the code of every function is the same, and the difference is outside the code"
+end 'functionApart'
+
+// codeAt is the bytes of a mapped function in the file of the executable image.
+function codeAt(image ByteArray, mapped MappedFunction) returns ByteArray
+	let places = try debugger.imagePlacesOf(image) otherwise panic("fuzz: an executable that was just built has headers that place no code")
+	let first = try places.fileOffsetOf(mapped.address, count: mapped.bytes) otherwise panic("fuzz: the map of an executable places {mapped.symbol} outside its file")
+	var code = ByteArray.create(0)
+	for i in first upto offsetBy(first, by: mapped.bytes) 'bytes'
+		code.push(try image.get(i) otherwise panic("fuzz: an executable ends inside {mapped.symbol}"))
+	end 'bytes'
+	return code
+end 'codeAt'
