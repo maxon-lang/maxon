@@ -156,7 +156,9 @@ are computed in a 64-bit word that their operands decide:
 - `and`, `or` and `xor` take the alias of an operand that holds the other, and where the alias of a quantity does not
   hold the other operand, which names no alias, `or` and `xor` give the exact interval of the result's bits, as maxon's do
   (`b xor -1` of an `int(0 to 100)` is negative); a shift the type of its left
-  operand where that is an alias or a pattern; a shift of an anonymous range is, as `+` is outside a typed context, the exact
+  operand where that is an alias or a pattern; a shift of a constant of no alias is computed in the word that holds the
+  constant, the unsigned one for a constant past `i64.max`, so `high shr n` of `let high = 1 shl 63` fills with zeros and cannot
+  fail; a shift of an anonymous range is, as `+` is outside a typed context, the exact
   interval of the shifted values, cut to the word, so `((rounds + 1) shl 2) as Count` of an `int(10 to 14)` needs no check. The
   range analysis bounds a `shr` by its smallest count whatever the type of its left operand, so `(word shr 49) as Top` of a
   `bits(64)` and an `int(0 to 32767)` needs none either. An `and` with a non-negative operand is between 0 and that operand, whatever the other, so it keeps the
