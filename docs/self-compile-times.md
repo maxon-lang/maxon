@@ -2302,6 +2302,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 12:24:56 | b0beffb0 | Generate COFF fixtures, report Windows file holders and count self builds in Maxon | 591779 | 10082 | 10102 | 9960 | 28575104 | 2174.0 | 2292.6 | eric-pc x64-windows | Lint +1.7% since a133401c, Instructions +0.90% since b8fb05af | 5565 | 124930 | 6.0 | 1.4 | 0.5 | 32015 | — | 280560890874 (index 95.037804, 7525614d) |
 | 2026-12-30 12:30:21 | 97d3f97a | tools/reach joins its paths as paths, so that Windows has one separator in each | 591779 | 10179 | 9908 | 9963 | 28575104 | 2177.9 | 2293.5 | eric-pc x64-windows | Instructions +0.86% since b8fb05af | 5505 | 124930 | 4.9 | 1.8 | 0.4 | 31515 | — | 280591914348 (index 95.001051, 7525614d) |
 | 2026-12-30 12:38:35 | 28c60c87 | A returned tuple of up to four words comes back in registers (#1179) | 592522 | 10734 | 10339 | 10199 | 28591168 | 2173.2 | 2293.1 | eric-pc x64-windows | Lint +1.1%, Instructions +0.81% since b8fb05af | 5537 | 124930 | 5.1 | 0.5 | 1.1 | 31874 | — | 280915163716 (index 94.952437, 7525614d) |
+| 2026-12-30 12:41:58 | aa493673 | An expression proves nothing of a place that it changes after reading it | 592604 | 10595 | 10191 | 9957 | 28610496 | 2174.6 | 2293.8 | eric-pc x64-windows | Instructions +0.98% since b8fb05af | 5565 | 124930 | 2.5 | 2.5 | 0.1 | 31577 | — | 281588050420 (index 95.113343, 7525614d) |
 
 ## Accepted rises
 
@@ -3772,6 +3773,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 12:24:56 | b0beffb0 | eric-pc x64-windows | 6 | 46526086 | 11317.8 | 15453 | 1208.0 | 1.998 | 2.24 | 1.83 | — | 27570252 | 2.000 |
 | 2026-12-30 12:30:21 | 97d3f97a | eric-pc x64-windows | 6 | 46526086 | 11317.8 | 15562 | 1199.5 | 1.998 | 2.18 | 1.81 | — | 27570252 | 2.000 |
 | 2026-12-30 12:38:35 | 28c60c87 | eric-pc x64-windows | 6 | 46601721 | 11323.2 | 15500 | 1203.4 | 1.998 | 2.19 | 1.82 | — | 27626428 | 2.000 |
+| 2026-12-30 12:41:58 | aa493673 | eric-pc x64-windows | 6 | 46680927 | 11332.9 | 15640 | 1196.5 | 1.998 | 2.18 | 1.82 | — | 27658116 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
