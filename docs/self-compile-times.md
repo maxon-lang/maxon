@@ -2336,6 +2336,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 16:55:42 | 5a26dad4 | The tests of `lint --fix` and a needless `try` block whose names clash pin the repair | 601014 | 10809 | 10890 | 10767 | 29189312 | 2236.4 | 2349.8 | eric-pc x64-windows | Lint +6.2%, Instructions +0.89% since 8e481f52 | — | 125461 | 7.6 | — | 0.4 | 33854 | — | 287247551617 (index 95.416889, 4b8f42d0) |
 | 2026-12-30 17:10:42 | e78f43ad | A hinted method compiles, keeps what C gave and returns what its hint says | 601638 | 10815 | 10728 | 10474 | 29222848 | 2232.6 | 2351.3 | eric-pc x64-windows | Lint +3.6% since 5a26dad4, Instructions +0.78% since 8e481f52 | — | 125461 | 9.4 | — | 1.8 | 33027 | — | 287668350869 (index 95.319326, 4b8f42d0) |
 | 2026-12-30 17:27:13 | f14f4f76 | A default that leaves an empty array of Replies behind is read by its stub again | 601640 | 10558 | 10902 | 10561 | 29222848 | 2245.2 | 2359.9 | eric-pc x64-windows | Lint +4.0% since 5a26dad4, Instructions +0.72% since 8e481f52 | — | 125461 | 5.1 | — | 0.2 | 33162 | — | 287022580700 (index 95.260670, 4b8f42d0) |
+| 2026-12-30 17:33:04 | ac4daa85 | A store by a low row of the cache table refuses a bit it would drop unsaid | 601641 | 11240 | 11059 | 11226 | 29222208 | 2233.6 | 2349.3 | eric-pc x64-windows | busy machine | 5758 | 125461 | 4.7 | 2.3 | 1.3 | 33707 | — | 287158298489 (index 95.306424, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3841,6 +3842,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 16:55:42 | 5a26dad4 | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 32093 | 4145.7 | 2.001 | 3.45 | 2.62 | — | 28458972 | 2.004 |
 | 2026-12-30 17:10:42 | e78f43ad | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 30875 | 4615.0 | 2.001 | 3.29 | 2.57 | — | 28454792 | 2.004 |
 | 2026-12-30 17:27:13 | f14f4f76 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 28578 | 4708.3 | 2.001 | 3.06 | 2.41 | — | 28457217 | 2.004 |
+| 2026-12-30 17:33:04 | ac4daa85 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 30953 | 4641.8 | 2.001 | 3.14 | 2.52 | — | 28457217 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
