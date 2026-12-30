@@ -928,6 +928,48 @@ function refinedUnit(mutates p ast.Project, consumes f ir.IrFunction, arch ast.T
 	return unitOf(p, f: refined.clone())
 end 'refinedUnit'
 
+// The offset distinguishes the acquire from the plain load on x64, where both are moves.
+function acquireBeforeLoad(code ByteArray, arch ast.TargetArch) returns bool
+	for at in 1 upto code.count() 'splits'
+		if arch == ast.TargetArch.arm64 and at mod arm64InstrBytes != 0 then continue 'splits'
+		let before = code.slice(0, endIndex: at).toArray()
+		let after = code.slice(at, endIndex: code.count()).toArray()
+		let ordered = match arch 'arch'
+			x64 gives x64HoldsForm(before, form: X64Form.loadRegBaseDisp, aux: wordBytes, imm: 0) and x64HoldsForm(after, form: X64Form.loadRegBaseDisp, aux: 0, imm: 0)
+			arm64 gives arm64InstructionsOf(before, mask: arm64OrderedMask, bits: arm64LdarBits) == 1 and arm64InstructionsOf(after, mask: arm64OrderedMask, bits: arm64LdrX) == 1
+			wasm32 gives panic("wasm32 has no native loads")
+		end 'arch'
+		if ordered then return true
+	end 'splits'
+	return false
+end 'acquireBeforeLoad'
+
+function readAfterAcquire(id ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(id, name: "reader", paramCount: 2)
+	let base = loadedParam(b, param: 0)
+	let other = loadedParam(b, param: 1)
+	let address = sharedAddress(b, base: base, offset: wordBytes)
+	let ignored = b.reg()
+	b.emit(ir.newLoadAcquire(ignored, addr: address))
+	let word = b.reg()
+	b.emit(ir.newLoadRaw(word, addr: other, width: ir.RawWidth.width64))
+	b.finish(ir.newRet(word))
+	return b.f
+end 'readAfterAcquire'
+
+test 'a discarded acquire precedes the next plain load on every native target'
+	var missing = ""
+	for machine in nativeTargets 'targets'
+		var p = ir.irProject(target: machine.clone())
+		let id = addFunction(p, name: "reader", errTy: ast.noType)
+		let code = bodyCode(refinedUnit(p, f: readAfterAcquire(id), arch: machine.arch))
+		if not acquireBeforeLoad(code, arch: machine.arch) 'missing'
+			missing = "{missing}\n{machine.name()}: {Hex.encode(code)}"
+		end 'missing'
+	end 'targets'
+	if not missing.isEmpty() then panic("missing acquire before the plain load:{missing}")
+end 'a discarded acquire precedes the next plain load on every native target'
+
 // expectSharedGrowth requires the two accesses of each kind at an offset to be grown bytes of code longer than at none on
 // target, where `more` is what that growth is said to be.
 function expectSharedGrowth(target ast.Target, grown Count, more String)

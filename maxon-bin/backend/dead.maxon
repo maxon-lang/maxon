@@ -1,13 +1,14 @@
 // Dead code removal over the machine IR that selection wrote, before allocation. A rule that fuses an operation into
 // the one that reads it (a constant into an immediate, a comparison into a branch) leaves the operation's own code,
 // which was selected at its place first: the instructions whose only effect is a register nothing reads, or flags that
-// nothing reads before they are written again, are left out here. What an instruction of the IR is there for beside its value
-// (ir.goesUnread) selection has noted in the function by then (MirFunction.asksForCallees), so its load goes and the note stays.
+// nothing reads before they are written again, are left out here. An acquire orders later accesses even when its value
+// has no reader, so selection gives its result a use that no sweep removes.
 
 // DeadCode removes the dead instructions of each function; its lists are reused from one function to the next.
 type DeadCode
 	// readCount counts the reads of each virtual register, from firstVirtual.
 	var readCount as project.CountList
+	var acquires as MRegList
 	// defAt is the instruction that defines each virtual register, or noDefinition for a block's parameter.
 	var defAt as project.CountList
 	var dead as BoolList
@@ -27,7 +28,7 @@ type DeadCode
 	var alias as MRegList
 
 	static function new() returns DeadCode
-		return DeadCode{readCount: project.CountList.create(0), defAt: project.CountList.create(0), dead: BoolList.create(0), sweepAt: 0, again: false, flagsLiveIn: BoolList.create(0), flagsPass: BoolList.create(0), order: project.CountList.create(0), listed: BoolList.create(0), outSpans: ir.SpanList.create(0), alias: MRegList.create(0)}
+		return DeadCode{readCount: project.CountList.create(0), acquires: MRegList.create(0), defAt: project.CountList.create(0), dead: BoolList.create(0), sweepAt: 0, again: false, flagsLiveIn: BoolList.create(0), flagsPass: BoolList.create(0), order: project.CountList.create(0), listed: BoolList.create(0), outSpans: ir.SpanList.create(0), alias: MRegList.create(0)}
 	end 'new'
 
 	// remove leaves out the dead instructions of fn, until none is left, and writes its blocks in the order of its layout.
@@ -98,6 +99,10 @@ type DeadCode
 
 	function countUses(mutates self, fn MirFunction)
 		table.resetCounts(readCount, n: fn.vregCount())
+		while not acquires.isEmpty() 'ordered'
+			let result = acquires.pop()
+			self.countRead(result, adds: true)
+		end 'ordered'
 		table.resetCounts(defAt, n: fn.vregCount())
 		for v in 0 upto fn.vregCount() 'none'
 			try defAt.set(v, value: noDefinition) otherwise panic("defAt: index out of range")
