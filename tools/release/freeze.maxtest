@@ -1,5 +1,4 @@
-// `release freeze-seed`: what it refuses, and the seed it writes for each release target, packed for real by the host's own
-// tools, the gate and the compiler stood in.
+// The gate and compiler are stand-ins. The archives hold real files.
 
 let freezeDate = "2026-03-09"
 
@@ -69,7 +68,7 @@ function freezeExpectArchive(repository TestRepository, target ReleaseTarget, ta
 	try Expect.equal(standInTree(into).joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: archive)
 	try Expect.equal(standInRead(into.path, name: "{stem}/{compiler}"), expected: "built compiler", message: archive)
 	try Expect.equal(standInRead(into.path, name: "{stem}/runtime/runtime.maxon"), expected: "runtime source\n", message: archive)
-	if target.archiveSuffix == tarGzSuffix then try Expect.isTrue(standInExecutableInTar(repository.path(), archive: archive, member: "{stem}/{compiler}", directory: seedDistDirectory), message: archive)
+	try Expect.isTrue(standInExecutableInArchive(repository.path(), archive: archive, member: "{stem}/{compiler}", directory: seedDistDirectory), message: archive)
 	_ = Directory.removeTree(into)
 end 'freezeExpectArchive'
 
@@ -154,40 +153,41 @@ test 'a freeze with no built compiler is refused'
 	repository.remove()
 end 'a freeze with no built compiler is refused'
 
+function expectUntaggedFreeze(repository TestRepository, mutates processes StandInProcesses, refusal String) throws TestFailure
+	let ran = freezeRan(repository, args: ["--date={freezeDate}"], processes: processes)
+	try Expect.equal(ran.refusal(), expected: refusal)
+	try Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+end 'expectUntaggedFreeze'
+
 test 'a build that fails, or writes no compiler, ends the freeze with no tag, and its log holds what it said'
 	let repository = freezeRepository()
 	let targets = freezeTargets(repository)
 	let first = try targets.first() otherwise panic("no release target")
 	let log = "temp/seed/build-{first.name}.log"
+	let refusal = "1 release: cross-build failed for {first.name} — see {log}\n"
+	// The tag of an earlier freeze, whose files are gone, publishes nothing.
 	standInWrite(repository.path(), path: seedTagFile, text: "seed-2026-01-01-000000000000\n")
 	var failing = freezeProcesses(repository)
 	failing.buildStatus = 1
-	let failed = freezeRan(repository, args: ["--date={freezeDate}"], processes: failing)
-	Expect.equal(failed.refusal(), expected: "1 release: cross-build failed for {first.name} — see {log}\n")
+	try expectUntaggedFreeze(repository, processes: failing, refusal: refusal)
 	Expect.equal(standInRead(repository.path(), name: log), expected: "the program's own words\n")
-	// The tag of an earlier freeze, whose files are gone, publishes nothing.
-	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
 	var silent = freezeProcesses(repository)
 	silent.buildWrites = StringArray.create(0)
-	let empty = freezeRan(repository, args: ["--date={freezeDate}"], processes: silent)
-	Expect.equal(empty.refusal(), expected: "1 release: cross-build failed for {first.name} — see {log}\n")
-	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+	try expectUntaggedFreeze(repository, processes: silent, refusal: refusal)
 	repository.remove()
 end 'a build that fails, or writes no compiler, ends the freeze with no tag, and its log holds what it said'
 
-test 'a packer that succeeds and writes no archive ends the freeze'
+test 'an archive that cannot be written ends the freeze without a tag'
 	let repository = freezeRepository()
 	var processes = freezeProcesses(repository)
-	// The programs that write a zip, by the host's own name for them; the first release target ships one.
-	processes.silent = ["bsdtar", "zip", "tar.exe"]
-	let ran = freezeRan(repository, args: ["--date={freezeDate}"], processes: processes)
 	let targets = freezeTargets(repository)
 	let first = try targets.first() otherwise panic("no release target")
 	Expect.equal(first.archiveSuffix, expected: zipSuffix)
-	Expect.equal(ran.refusal(), expected: "1 release: packaging {first.name} wrote no {seedDistDirectory}/{first.archiveName(freezeTag(repository))}\n")
-	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+	let archive = "{seedDistDirectory}/{first.archiveName(freezeTag(repository))}"
+	processes.buildWrites.push("{archive}/blocking-file")
+	try expectUntaggedFreeze(repository, processes: processes, refusal: "1 release: cannot remove {standInPath(repository.path(), name: archive).path}\n")
 	repository.remove()
-end 'a packer that succeeds and writes no archive ends the freeze'
+end 'an archive that cannot be written ends the freeze without a tag'
 
 test 'a freeze takes a date of the shape YYYY-MM-DD and no other word'
 	for word in ["--date=2026-3-9", "--date=2026-03-09x", "--date=yesterday", "--date=", "--dry-run", "v1.0.0"] 'words'

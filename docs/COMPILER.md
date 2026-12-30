@@ -313,7 +313,11 @@ meets it.
 
 The jobs of a release are a second program, `tools/release`, a verb for each job (`docs/RELEASING.md`), which `release.yml` and the
 workflows that follow a release build the same way (`source: tools/release`, giving `bin/release`). The gate builds it with the seed
-and tests it (`release tool's tests`), and `gate program tools/release` builds it into `bin/` for a person. The same tests run the installers and the fetch of the seed as their users do, against a release host of their own on the loopback: `install.sh` on Linux and macOS, `install.ps1` under Windows PowerShell and PowerShell 7 on Windows, and the fetch with `zip` and `unzip` shadowed by commands that fail, since a cold seed fetch may need no tool a host can lack. They need `curl`, `bash` and the host's shells.
+and tests it (`release tool's tests`), and `gate program tools/release` builds it into `bin/` for a person. The release program uses
+the seed's `Archive` to unpack the tar from `git archive` and to pack, list and unpack `.tar.gz` and `.zip`. Only the Wasmtime
+`.tar.xz` downloads use the host's `tar` (`docs/RELEASING.md`, "Platform-specific facts that have bitten").
+
+The same tests run the installers and the fetch of the seed as their users do, against a release host of their own on the loopback: `install.sh` on Linux and macOS, `install.ps1` under Windows PowerShell and PowerShell 7 on Windows, and the fetch with `zip` and `unzip` shadowed by commands that fail, since a cold seed fetch may need no tool a host can lack. They need `curl`, `bash` and the host's shells.
 
 **The table decides every lane.** Which target a lane runs, on which runner, in which jobs of the gate and with which flags is its row of
 `tools/scripts/targets/targets.tsv` (the columns and the roles are in `docs/RELEASING.md`, "Targets are rows of `targets.tsv`"), and no workflow spells a target or a runner except

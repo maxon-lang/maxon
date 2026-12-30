@@ -15,15 +15,25 @@ test 'a SHA256SUMS that gives the archive two different digests is refused'
 	seeded.remove()
 end 'a SHA256SUMS that gives the archive two different digests is refused'
 
-// A fetch of seed tag B refuses, naming the needle, an archive that the release packer would refuse to make: the host's tar
-// packs the directories, which hold the files.
+// The release packer would refuse these layouts before the fetch could see them.
 function expectPackedRefused(files StringArray, directories StringArray, needle String) throws TestFailure
 	let seeded = SeededCheckout.make(fetchRequest)
 	let release = seeded.mirror.join(seedTagB)
 	for file in files 'files'
 		writeTestFile(release.join(file.clone()), text: "seed-b\n", mode: FilePermission.executable)
 	end 'files'
-	packWithTar(release, directories: directories, target: scriptTarget(), tag: seedTagB)
+	let target = scriptTarget()
+	let archive = stagedArchiveName(seedTagB, target: target)
+	let path = release.join(archive.clone())
+	try File.delete(path) otherwise panic("cannot replace {archive}")
+	let format = try packingFormat(target.archiveSuffix, archive: archive) otherwise panic("unknown format for {archive}")
+	var writer = try Archive.create(path, format: format) otherwise panic("cannot create {archive}")
+	for directory in directories 'directories'
+		let name = try ArchivePath.from(directory) otherwise panic("invalid archive directory {directory}")
+		writer.addTree(release.join(directory.clone()), at: name)
+	end 'directories'
+	try writer.finish() otherwise panic("cannot finish {archive}")
+	writeSums(release, name: archive)
 	try seeded.expectRefused(fileBase(seeded.mirror), words: [seedTagB.clone(), "--if-stale"], needle: needle)
 	seeded.remove()
 end 'expectPackedRefused'

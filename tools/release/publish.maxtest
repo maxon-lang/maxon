@@ -6,27 +6,12 @@ let publishCreateStart = "gh release create v0.7.0 --repo maxon-lang/maxon --ver
 
 let publishAssets = "dist/maxon-0.7.0-arm64-linux.tar.gz dist/maxon-0.7.0-arm64-macos.tar.gz dist/maxon-0.7.0-x64-linux.tar.gz dist/maxon-0.7.0-x64-windows.zip dist/SHA256SUMS"
 
-// Packs for real the archive of this host's target, which holds a file under the compiler's name.
 function publishPackHost(root String, version String, compiler bool)
-	let host = liveHost()
-	let stem = "maxon-{version}-{host.target}"
-	let name = "maxon{host.executableSuffix()}" if compiler else "other"
+	let target = scriptTarget()
+	let stem = target.archiveStem(version)
+	let name = "{compilerName}{target.executableSuffix}" if compiler else "other"
 	standInWrite(root, path: "dist/{stem}/{name}", text: "a compiler")
-	var processes = StandInProcesses.make()
-	var terminal = RecordedTerminal.make()
-	let suffix = "zip" if host.isWindows() else "tar.gz"
-	// A tarball without a compiler is refused as it is packed, so such a one is packed by tar alone.
-	if compiler or host.isWindows() 'packed'
-		try makeArchive("dist", stem: stem, suffix: suffix, host: host, root: root, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
-			panic("cannot pack: {refusal.message()} {terminal.errors}")
-		end 'refused'
-	end 'packed' else 'other'
-		let request = ProcessRequest.of("tar", arguments: ["-czf", "{stem}.{suffix}", stem.clone()], directory: standInPath(root, name: "dist").path)
-		_ = try requiredRun(request, processes: processes, terminal: terminal) otherwise (refusal) 'untarred'
-			panic("cannot pack: {refusal.message()} {terminal.errors}")
-		end 'untarred'
-	end 'other'
-	_ = Directory.removeTree(standInPath(root, name: "dist/{stem}"))
+	packStaged(standInPath(root, name: distDirectory), stem: stem, suffix: target.archiveSuffix, compiler: name)
 end 'publishPackHost'
 
 // A root whose dist/ holds every release target's archive of the version, this host's a real one.

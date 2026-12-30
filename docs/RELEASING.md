@@ -310,22 +310,21 @@ The installers take the new target from the release itself, whose `SHA256SUMS` l
   output filename into the ad-hoc code-signature identifier. Measured: two otherwise byte-identical
   self-compiles differ in exactly one byte when written as `stage2` and `stage3`, so a post-build
   rename leaves a signature naming a file that no longer exists.
-- ⛔ **The executable bit has to be put into the archive where the filesystem cannot carry one.** `tar`
-  records the mode it finds on disk, and Windows has no POSIX mode to find — `chmod +x` in Git Bash
-  changes nothing a native `tar` can see. Symptom when this lapses: `bash: ./maxon: Permission denied`
-  on Linux and macOS, from an archive that looks perfectly normal.
-  ⚠ `--mode` is GNU tar's and **macOS ships bsdtar, which refuses it**, so the packer (`release package`'s, which
-  `release freeze-seed` shares) PROBES for the flag rather than inferring it from the platform, and falls back to a
-  plain tar where `chmod +x` is real. It then reads the mode back out of the listing and fails the package if it is
-  not executable — this bit has shipped wrong twice and neither build nor upload noticed.
-- ⛔ **On Windows every archive is unpacked, and every `.zip` written, by Windows' own bsdtar**,
-  `System32\tar.exe`, named by its full path, by the release program and by the scripts, which only unpack. Git for
-  Windows need not ship `unzip` or `xz` (the CI image's ships neither) and never ships `zip`, and the
-  `tar` its bash finds first is GNU tar, which reads no zip. PowerShell's `Compress-Archive` is no
-  substitute: it writes backslashes as path separators, which extract as files with literal
-  backslashes in their names everywhere but Windows. Elsewhere a bsdtar does the same where the host
-  has one (macOS's `tar`), and a host without one needs `zip` (to write) and `unzip` (to read) only for a `.zip`.
-  The tests of `tools/release`, which CI runs on every host, hold the release program and the scripts' unpacking to it.
+- **The executable mode travels in the archive.** `release package` and `release freeze-seed` use
+  the library's `Archive` for both `.tar.gz` and `.zip`. They read the sources from `git archive HEAD`
+  and the execute bits of all tracked inputs from `git ls-tree`, since Git's `tar.umask` can strip
+  those bits and Windows loses them on disk. A link in the
+  Git archive stops packaging and the error names it. The compiler, files Git marks executable and
+  directories get mode `0755`. Other files get `0644`. The packer reads the finished archive's listing
+  and refuses it if the compiler is missing or lacks owner execute permission.
+  The top directory comes first, then the compiler, then the remaining tree in depth-first order,
+  sorting each directory by name. Names use `/` and every entry gets 1980-01-01 00:00:00 UTC.
+  With the same names, modes and contents the packer writes the same bytes on every host.
+- **Only the Wasmtime `.tar.xz` downloads need host `tar` in the release program.** These are the pins
+  for x64 Linux, arm64 Linux and arm64 macOS. On Windows the program uses `System32\tar.exe` for
+  them because Git for Windows may lack `xz`. The program uses `Archive` to unpack `.tar.gz` and
+  `.zip` files, with a limit of 2 GiB and 100,000 entries per archive. The installers and the initial
+  seed fetch run before a compiler is available and use the host's tools.
 - ⚠ **`maxon.mxdbg` is not a release asset.** A cross-build writes one beside its output, so `release package`
   builds outside the stage and copies the compiler alone into it.
 

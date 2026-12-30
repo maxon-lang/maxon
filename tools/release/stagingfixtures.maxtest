@@ -1,8 +1,4 @@
-// What the tests of packaging and publishing stand on: a door that runs the host's packing programs for real and stands in for
-// every other, and a repository that holds what an archive is made of. No test can start the gate or gh.
-
-// The programs that a test runs for real.
-let standInPackingPrograms = ["git", "tar", "tar.exe", "gzip", "gzip.exe", "bsdtar", "zip", "unzip"]
+// Only Git runs for real. No test can start the gate or gh.
 
 let standInCompilers = ["maxon", "maxon.exe"]
 
@@ -21,7 +17,7 @@ typealias StandInFiles = Array with StandInFile
 
 type StandInProcesses implements ProcessDoor
 	var live as LiveProcesses
-	// Every program but the packing ones and the compiler.
+	// Every program but Git and the compiler.
 	var scripted as ScriptedProcesses
 	// What a compiler answers to `version` and to `build`, and the files that a build writes in its directory.
 	var versionSaid as String
@@ -32,19 +28,11 @@ type StandInProcesses implements ProcessDoor
 	// What the compiler's `upgrade --dry-run` says, `{root}` standing for the directory above its own.
 	var upgradeSaid as String
 	var upgradeStatus as ChildExitStatus
-	// Packing programs that the host does not have.
-	var missing as StringArray
-	// Packing programs that succeed and write nothing.
-	var silent as StringArray
-	// Whether the host's tar takes no --mode, as a bsdtar does not.
-	var tarWithoutMode as bool
-	// What the host's tar answers to --version, none where it answers for itself.
-	var tarSaid as SuppliedText
 	var files as StandInFiles
 	var requests as ProcessRequests
 
 	static function make() returns Self
-		return Self{live: LiveProcesses.make(), scripted: ScriptedProcesses.make(), versionSaid: "maxon 9.9.9 (abc1234 2026-01-01) (any-host)\n", buildStatus: 0, buildWrites: StringArray.create(0), buildLost: SuppliedText.omitted, upgradeSaid: "", upgradeStatus: 0, missing: StringArray.create(0), silent: StringArray.create(0), tarWithoutMode: false, tarSaid: SuppliedText.omitted, files: StandInFiles.create(0), requests: ProcessRequests.create(0)}
+		return Self{live: LiveProcesses.make(), scripted: ScriptedProcesses.make(), versionSaid: "maxon 9.9.9 (abc1234 2026-01-01) (any-host)\n", buildStatus: 0, buildWrites: StringArray.create(0), buildLost: SuppliedText.omitted, upgradeSaid: "", upgradeStatus: 0, files: StandInFiles.create(0), requests: ProcessRequests.create(0)}
 	end 'make'
 
 	function writes(mutates self, command String, path String, text String)
@@ -54,7 +42,7 @@ type StandInProcesses implements ProcessDoor
 	function run(mutates self, request ProcessRequest) returns ProcessOutcome
 		self.requests.push(request.clone())
 		let name = standInProgramName(request.program)
-		if standInPackingPrograms.contains(name) then return self.packing(request, name: name)
+		if name == "git" then return self.live.run(request)
 		let first = try request.arguments.get(0) otherwise ""
 		if standInCompilers.contains(name) then return self.compiler(request, verb: first)
 		for file in self.files 'files'
@@ -62,17 +50,6 @@ type StandInProcesses implements ProcessDoor
 		end 'files'
 		return self.scripted.run(request)
 	end 'run'
-
-	function packing(mutates self, request ProcessRequest, name String) returns ProcessOutcome
-		if self.missing.contains(name) then return ProcessOutcome.notFound(name.clone())
-		if self.silent.contains(name) then return standInAnswer("", status: 0)
-		if self.tarWithoutMode and request.arguments.contains("--mode=0755") then return ProcessOutcome.ran(ProcessResult.make(1, stdout: "", stderr: "tar: Option --mode=0755 is not supported\n"))
-		if name != "tar" or not request.arguments.contains("--version") then return self.live.run(request)
-		match self.tarSaid 'tarSaid'
-			given(version) then return standInAnswer(version, status: 0)
-			omitted then return self.live.run(request)
-		end 'tarSaid'
-	end 'packing'
 
 	function compiler(mutates self, request ProcessRequest, verb String) returns ProcessOutcome
 		if verb == "version" then return standInAnswer(self.versionSaid, status: 0)
@@ -193,7 +170,6 @@ function standInCollect(directory FilePath, from String, mutates into StringArra
 	end 'entries'
 end 'standInCollect'
 
-// Unpacks the archive of the repository's directory with the host's own tools and gives where.
 function standInUnpacked(root String, archive String, directory String = "dist") returns FilePath
 	let into = testDirectory("unpacked")
 	var processes = StandInProcesses.make()
@@ -204,22 +180,14 @@ function standInUnpacked(root String, archive String, directory String = "dist")
 	return into
 end 'standInUnpacked'
 
-// Whether the tarball's listing gives the entry an executable mode.
-function standInExecutableInTar(root String, archive String, member String, directory String = "dist") returns bool
-	var processes = StandInProcesses.make()
-	var terminal = RecordedTerminal.make()
-	let packed = standInPath(root, name: directory).path.clone()
-	let tar = try tarTool(liveHost(), root: root, processes: processes) otherwise (refusal) 'untooled'
-		panic("no tar: {refusal.message()}")
-	end 'untooled'
-	let listing = try requiredRun(tar.request(tar.program, arguments: ["-tvzf", archive.clone()], directory: packed, host: liveHost()), processes: processes, terminal: terminal) otherwise (refusal) 'unlisted'
-		panic("cannot list {archive}: {refusal.message()} {terminal.errors}")
-	end 'unlisted'
-	for line in listing.stdout.lines() 'lines'
-		if line.trimEnd().endsWith(" {member}") then return line.startsWith("-rwx")
-	end 'lines'
+function standInExecutableInArchive(root String, archive String, member String, directory String = "dist") returns bool
+	let path = standInPath(root, name: "{directory}/{archive}")
+	let entries = try Archive.list(path) otherwise panic("cannot list {archive}")
+	for entry in entries 'entries'
+		if entry.path.text == member then return isArchiveExecutable(entry)
+	end 'entries'
 	panic("{archive} holds no {member}")
-end 'standInExecutableInTar'
+end 'standInExecutableInArchive'
 
 // A release target that this host does not run, shipped as a tarball.
 function standInCrossTarball() returns String

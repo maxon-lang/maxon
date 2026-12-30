@@ -4,6 +4,10 @@
 // The longest one run of a script takes, its retries included, so that one that hangs fails its case.
 let scriptDeadlineMs = 60000 as WaitDeadlineMs
 
+let hostPathVariable = "PATH"
+
+let windowsPathSeparator = ";"
+
 let seedTagA = "seed-2026-01-01-aaaaaaaaaaaa"
 
 let seedTagB = "seed-2026-01-02-bbbbbbbbbbbb"
@@ -62,12 +66,9 @@ function stagedArchiveName(tag String, target ReleaseTarget) returns String
 	return target.archiveName(archiveVersion(tag))
 end 'stagedArchiveName'
 
-// Packs `stem`, a directory of `into`, into the archive of the target's kind there, and removes it.
-function packStaged(into FilePath, stem String, target ReleaseTarget)
-	var processes = LiveProcesses.make()
-	var terminal = RecordedTerminal.make()
-	try makeArchive(".", stem: stem, suffix: target.archiveSuffix, host: liveHost(), root: into.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
-		panic("{refusal.message()} {terminal.errors}")
+function packStaged(into FilePath, stem String, suffix String, compiler String)
+	try makeArchive(".", stem: stem, suffix: suffix, compiler: compiler, executables: StringArray.create(0), root: into.path) otherwise (refusal) 'refused'
+		panic("{refusal.message()}")
 	end 'refused'
 	_ = Directory.removeTree(into.join(stem))
 end 'packStaged'
@@ -81,22 +82,6 @@ end 'writeSums'
 // The hex digits of a SHA-256 digest.
 let sha256HexLength = 64
 
-// Packs the directories of `release` with the host's tar into the archive of the tag's release for the target, which the release
-// packer would refuse to make, and writes its SHA256SUMS.
-function packWithTar(release FilePath, directories StringArray, target ReleaseTarget, tag String)
-	#if os(Windows)
-		let windows = try Process.environmentVariable(windowsRootVariable) otherwise panic("this process has no {windowsRootVariable}")
-		let program = FilePath.joinedSpelling(windows, name: windowsSystemTar)
-	#else
-		let program = "tar"
-	#endif
-	let archive = stagedArchiveName(tag, target: target)
-	var arguments = ["-a", "-cf", archive.clone()]
-	arguments.append(directories.clone())
-	try scriptRan(ProcessRequest.of(program, arguments: arguments, directory: release.path)).expectSuccess() otherwise panic("tar made no {archive}")
-	writeSums(release, name: archive)
-end 'packWithTar'
-
 // Stages in `into` the archive of the tag's release for the target and its SHA256SUMS. The compiler is a script that says the
 // payload, or a copy of `binary`, and each of the directories holds one file that says the payload.
 function stageRelease(into FilePath, tag String, target ReleaseTarget, payload String, directories StringArray, binary SuppliedText = SuppliedText.omitted)
@@ -109,7 +94,7 @@ function stageRelease(into FilePath, tag String, target ReleaseTarget, payload S
 	for directory in directories 'directories'
 		writeTestFile(into.join(stem).join(directory.clone()).join("files.txt"), text: "{payload}\n")
 	end 'directories'
-	packStaged(into, stem: stem, target: target)
+	packStaged(into, stem: stem, suffix: target.archiveSuffix, compiler: compiler.filename())
 	writeSums(into, name: stagedArchiveName(tag, target: target))
 end 'stageRelease'
 
@@ -302,10 +287,13 @@ end 'scriptRan'
 function bashProgram() returns String
 	#if os(Windows)
 		var processes = LiveProcesses.make()
-		let tools = try gitToolDirectory(".", processes: processes) otherwise panic("Git for Windows' tools were not found")
-		let usr = try (try FilePath.from(tools) otherwise panic("no path")).parent() otherwise panic("no directory above")
-		let installation = try usr.parent() otherwise panic("no installation above")
-		return installation.join("bin").join("bash.exe").path.clone()
+		let answer = try gitOutput(".", arguments: ["--exec-path"], processes: processes) otherwise panic("cannot locate Git for Windows")
+		var directory = try FilePath.from(answer.trim()) otherwise panic("invalid git --exec-path")
+		while true 'above'
+			let bash = directory.join("bin/bash.exe")
+			if File.exists(bash) then return bash.path.clone()
+			directory = try directory.parent() otherwise panic("no Git Bash above {answer}")
+		end 'above'
 	#else
 		return "bash"
 	#endif

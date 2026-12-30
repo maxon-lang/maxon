@@ -29,6 +29,8 @@ let archivedFiles = ["LICENSE-MIT", "LICENSE-APACHE", "README.md"]
 
 let headArchiveName = ".head.tar"
 
+let gitExecutablePrefix = "100755 blob "
+
 let installGuideName = "INSTALL.md"
 
 let suiteDeadlineMs = 21600000 as WaitDeadlineMs
@@ -161,7 +163,7 @@ function packageNative(root String, target ReleaseTarget, skipTests bool, host R
 	try makeDirectory(try atRoot(root, name: distDirectory))
 	if not skipTests then try runSuites(root, target: target, host: host, processes: processes, terminal: terminal)
 	terminal.say("release: packaging {target.name} (version {version})")
-	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: compiler, host: host, processes: processes, terminal: terminal)
+	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: compiler, processes: processes, terminal: terminal)
 	try removeFile(try atRoot(root, name: "{archivePath(distDirectory, target: target, version: version)}{untestedSuffix}"))
 end 'packageNative'
 
@@ -224,7 +226,7 @@ function packageCross(root String, target ReleaseTarget, host ReleaseHost, mutat
 	let version = definedVersion(arguments)
 	terminal.say("release: packaging {target.name} (version {version})")
 	try crossBuild(root, arguments: arguments, output: output.compiler, report: BuildReport.spoken, target: target, host: host, processes: processes, terminal: terminal)
-	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: output.compiler, host: host, processes: processes, terminal: terminal)
+	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: output.compiler, processes: processes, terminal: terminal)
 	try removeDirectory(try atRoot(root, name: output.directory))
 	try writeFile(try atRoot(root, name: "{archivePath(distDirectory, target: target, version: version)}{untestedSuffix}"), text: "")
 	terminal.complain("release: ⚠ {target.name} was CROSS-BUILT and its suite was not run here")
@@ -297,14 +299,15 @@ end 'archivePath'
 
 // stageArchive lays out what the archive holds under `directory`, a path from the repository's root, packs it there and
 // removes the layout.
-function stageArchive(root String, directory String, kind ArchiveKind, target ReleaseTarget, version String, compiler String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+function stageArchive(root String, directory String, kind ArchiveKind, target ReleaseTarget, version String, compiler String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	let stem = target.archiveStem(version)
 	let stageName = "{directory}/{stem}"
 	let stage = try atRoot(root, name: stageName)
 	try removeDirectory(stage)
 	try makeDirectory(stage)
 	// A compiler keeps the name it was built under: a Mach-O signature names its file.
-	try copyFile(try atRoot(root, name: compiler), to: stage.join("{compilerName}{target.executableSuffix}"), mode: FilePermission.executable)
+	let binary = "{compilerName}{target.executableSuffix}"
+	try copyFile(try atRoot(root, name: compiler), to: stage.join(binary), mode: FilePermission.executable)
 	var sources = libraryDirectories.clone()
 	match kind 'sources'
 		released then sources.push(examplesDirectory.clone())
@@ -312,20 +315,23 @@ function stageArchive(root String, directory String, kind ArchiveKind, target Re
 	end 'sources'
 	try stageSources(root, stageName: stageName, sources: sources, processes: processes, terminal: terminal)
 	match kind 'documents'
-		released then try stageDocuments(root, stage: stage, target: target, version: version, terminal: terminal)
+		released then try stageDocuments(root, stage: stage, target: target, version: version, sources: sources, terminal: terminal)
 		seed then break
 	end 'documents'
-	try makeArchive(directory, stem: stem, suffix: target.archiveSuffix, host: host, root: root, processes: processes, terminal: terminal)
+	let executables = try executablePaths(root, sources: sources, processes: processes, terminal: terminal)
+	try makeArchive(directory, stem: stem, suffix: target.archiveSuffix, compiler: binary, executables: executables, root: root)
 	try removeDirectory(stage)
 	let archive = archivePath(directory, target: target, version: version)
 	if not isNonEmptyFile(try atRoot(root, name: archive)) then throw Refusal.because("release: packaging {target.name} wrote no {archive}")
 	terminal.say("release: wrote {archive}")
 end 'stageArchive'
 
-function stageDocuments(root String, stage FilePath, target ReleaseTarget, version String, mutates terminal T) uses T throws Refusal where T implements Terminal
+function stageDocuments(root String, stage FilePath, target ReleaseTarget, version String, mutates sources StringArray, mutates terminal T) uses T throws Refusal where T implements Terminal
 	let docs = stage.join(docsDirectory)
 	try makeDirectory(docs)
 	try stageDocs(root, into: docs, terminal: terminal)
+	sources.push(docsDirectory.clone())
+	sources.append(archivedFiles.clone())
 	for name in archivedFiles 'files'
 		try copyFile(try atRoot(root, name: name.clone()), to: stage.join(name.clone()), mode: FilePermission.normal)
 	end 'files'
@@ -338,9 +344,35 @@ function stageSources(root String, stageName String, sources StringArray, mutate
 	words.append(sources.clone())
 	_ = try packingRun(ProcessRequest.of("git", arguments: words, directory: root), processes: processes, terminal: terminal)
 	let stage = try atRoot(root, name: stageName)
-	_ = try packingRun(ProcessRequest.of("tar", arguments: ["-xf", headArchiveName.clone()], directory: stage.path), processes: processes, terminal: terminal)
-	try removeFile(stage.join(headArchiveName))
+	let archive = stage.join(headArchiveName)
+	for entry in try listArchive(archive) 'entries'
+		match entry.kind 'kind'
+			file or
+			directory then break
+			symbolicLink or
+			hardLink then throw Refusal.because("release: cannot package a link from HEAD: {entry.path.text}")
+			special then throw Refusal.because("release: cannot package a special file from HEAD: {entry.path.text}")
+		end 'kind'
+	end 'entries'
+	try extractArchive(archive, into: stage)
+	try removeFile(archive)
 end 'stageSources'
+
+// Git's tar.umask can strip execute bits before extraction, and Windows loses them on disk.
+function executablePaths(root String, sources StringArray, mutates processes P, mutates terminal T) uses P, T returns StringArray throws Refusal where P implements ProcessDoor, T implements Terminal
+	var words = ["ls-tree", "-r", "-z", "HEAD", "--"]
+	words.append(sources.clone())
+	let tree = try packingRun(ProcessRequest.of("git", arguments: words, directory: root), processes: processes, terminal: terminal)
+	var executables = StringArray.create(0)
+	for entry in tree.stdout.split("\0") 'entries'
+		if not entry.startsWith(gitExecutablePrefix) then continue 'entries'
+		let fields = entry.split("\t")
+		let header = try fields.first() otherwise panic("an executable entry starts with a mode")
+		let name = try entry.cutPrefix("{header}\t") otherwise throw Refusal.because("release: git ls-tree gave no path for {header}")
+		executables.push(name.clone())
+	end 'entries'
+	return executables
+end 'executablePaths'
 
 function packageVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
 	return runPackage(args, root: runRoot, host: liveHost(), processes: doors.processes, terminal: doors.terminal)

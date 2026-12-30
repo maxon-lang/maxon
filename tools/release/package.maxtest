@@ -1,4 +1,4 @@
-// `release package`: each refusal, and archives packed for real by the host's own tools, the gate and the compiler stood in.
+// The gate and the compiler have stand-ins so packaging never starts a suite.
 
 function packageRan(repository TestRepository, args StringArray, host ReleaseHost, mutates processes StandInProcesses) returns VerbResult
 	var terminal = RecordedTerminal.make()
@@ -35,8 +35,10 @@ function packageHolds(repository TestRepository, version String, target String, 
 	try Expect.equal(standInTree(unpacked).joined(separator: "\n"), expected: packageEntries(stem, executable: executable))
 	try Expect.equal(standInRead(unpacked.path, name: "{stem}/{executable}"), expected: compiler)
 	try Expect.equal(standInRead(unpacked.path, name: "{stem}/examples/multifile/math/vector.maxon").trim(), expected: "nested example")
-	// A Windows target's archive is a zip, which carries no mode that runs it.
-	if not target.endsWith("-windows") then try Expect.isTrue(standInExecutableInTar(repository.path(), archive: archive, member: "{stem}/{executable}"))
+	try Expect.isTrue(standInExecutableInArchive(repository.path(), archive: archive, member: "{stem}/{executable}"))
+	for name in ["examples/basic.maxon", "README.md", "docs/more/notes.md"] 'executable'
+		try Expect.isTrue(standInExecutableInArchive(repository.path(), archive: archive, member: "{stem}/{name}"), message: name)
+	end 'executable'
 	_ = Directory.removeTree(unpacked)
 end 'packageHolds'
 
@@ -141,8 +143,16 @@ test 'a Windows host starts the gate by PowerShell and keeps both of its streams
 	repository.remove()
 end 'a Windows host starts the gate by PowerShell and keeps both of its streams in the log'
 
-test 'a native target is packaged from the built compiler after its suites, with HEAD\'s sources and examples'
+function executableExampleRepository() returns TestRepository
 	let repository = stagingRepository()
+	_ = repository.git(["update-index", "--chmod=+x", "examples/basic.maxon", "docs/more/notes.md", "README.md"])
+	_ = repository.git(["commit", "--quiet", "-m", "an executable example and documents"])
+	return repository
+end 'executableExampleRepository'
+
+test 'a native target is packaged from the built compiler after its suites, with HEAD\'s sources and examples'
+	let repository = executableExampleRepository()
+	_ = repository.git(["config", "tar.umask", "0111"])
 	let host = liveHost()
 	let target = host.target.clone()
 	let archive = packageArchiveName("9.9.9", target: target)
@@ -169,7 +179,7 @@ test 'a native target is packaged from the built compiler after its suites, with
 end 'a native target is packaged from the built compiler after its suites, with HEAD\'s sources and examples'
 
 test 'a cross-built archive is named by the version that the build is told, marked untested and holds no sidecar'
-	let repository = stagingRepository()
+	let repository = executableExampleRepository()
 	let target = standInCrossTarball()
 	let archive = packageArchiveName("7.7.7", target: target)
 	var processes = packageCrossProcesses(target)
@@ -242,23 +252,58 @@ test 'a tree whose HEAD holds no examples packages nothing'
 	repository.remove()
 end 'a tree whose HEAD holds no examples packages nothing'
 
-test 'a step of staging HEAD that fails in silence is named with its exit status'
-	let pack = "git archive --format=tar --output=staged/.head.tar HEAD -- runtime stdlib examples"
-	let unpack = "tar -xf .head.tar"
-	for failing in [pack.clone(), unpack.clone()] 'steps'
+let stageCommand = "git archive --format=tar --output=staged/.head.tar HEAD -- runtime stdlib examples"
+
+test 'staging HEAD starts only git and reads committed sources and modes'
+	let repository = executableExampleRepository()
+	repository.write("examples/basic.maxon", text: "uncommitted example")
+	repository.write("staged/maxon", text: "compiler")
+	var processes = StandInProcesses.make()
+	var terminal = RecordedTerminal.make()
+	let sources = ["runtime", "stdlib", "examples"]
+	try stageSources(repository.path(), stageName: "staged", sources: sources, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		panic("refused: {refusal.message()}")
+	end 'refused'
+	let executables = try executablePaths(repository.path(), sources: sources, processes: processes, terminal: terminal) otherwise (refusal) 'modes'
+		panic("refused: {refusal.message()}")
+	end 'modes'
+	Expect.equal(executables.joined(separator: " "), expected: "examples/basic.maxon")
+	Expect.equal(standInRead(repository.path(), name: "staged/examples/basic.maxon").trim(), expected: "example")
+	Expect.equal(standInRead(repository.path(), name: "staged/maxon"), expected: "compiler")
+	Expect.isFalse(standInExists(repository.path(), name: "staged/.head.tar"))
+	repository.remove()
+	Expect.equal(processes.commands(), expected: "{stageCommand}\ngit ls-tree -r -z HEAD -- runtime stdlib examples")
+end 'staging HEAD starts only git and reads committed sources and modes'
+
+test 'staging HEAD refuses a link by name before extracting any source'
+	let repository = stagingRepository()
+	repository.write("target", text: "runtime.maxon")
+	let hash = repository.git(["hash-object", "-w", "target"]).trim().clone()
+	_ = repository.git(["update-index", "--add", "--cacheinfo", "120000,{hash},runtime/link"])
+	_ = repository.git(["commit", "--quiet", "-m", "a linked source"])
+	Expect.equal(packageRefused(repository, args: ["--skip-tests"]), expected: "1 release: cannot package a link from HEAD: runtime/link\n")
+	Expect.isFalse(standInExists(repository.path(), name: "dist/maxon-9.9.9-{linuxTarget}/examples/basic.maxon"))
+	repository.remove()
+end 'staging HEAD refuses a link by name before extracting any source'
+
+test 'staging HEAD names a silent git failure or an unreadable archive'
+	let repository = stagingRepository()
+	repository.write("staged/.head.tar", text: "cut off")
+	for status in [12 as ChildExitStatus, 0 as ChildExitStatus] 'steps'
 		var processes = ScriptedProcesses.make()
 		var terminal = RecordedTerminal.make()
-		if failing == unpack then processes.on(pack.clone())
-		processes.on(failing.clone(), status: 12)
-		var refused = ""
-		try stageSources(".", stageName: "staged", sources: ["runtime", "stdlib", "examples"], processes: processes, terminal: terminal) otherwise (refusal) 'refused'
-			refused = refusal.message()
+		processes.on(stageCommand.clone(), status: status)
+		try stageSources(repository.path(), stageName: "staged", sources: ["runtime", "stdlib", "examples"], processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+			if status == 0 then Expect.contains(refusal.message(), needle: ".head.tar")
+			if status != 0 then Expect.equal(refusal.message(), expected: "release: {stageCommand} failed with exit status 12")
+			Expect.equal(terminal.errors, expected: "")
+			try processes.script.expectAllGiven()
+			continue 'steps'
 		end 'refused'
-		Expect.equal(refused, expected: "release: {failing} failed with exit status 12")
-		Expect.equal(terminal.errors, expected: "")
-		try processes.script.expectAllGiven()
+		panic("staging accepted a failed git archive or unreadable tar")
 	end 'steps'
-end 'a step of staging HEAD that fails in silence is named with its exit status'
+	repository.remove()
+end 'staging HEAD names a silent git failure or an unreadable archive'
 
 // The text of an INSTALL.md as published releases carry it, by the SHA-256 of each variant for version 1.2.3.
 function packageGuideDigest(name String, executableSuffix String) returns String
