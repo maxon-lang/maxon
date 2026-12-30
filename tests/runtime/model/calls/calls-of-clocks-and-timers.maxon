@@ -7,6 +7,7 @@
 //> clock_gettime: the calendar reads a time past 2023: 0, true
 //> clock_gettime: the clock since the boot is at least the monotonic one: 0, true
 //> clock_gettime: a thread's processor time grows as it computes, and by less than it sleeps: 0, true
+//> clock_gettime: the process's processor time is at least that of its threads together, and grows: 0, true
 //> clock_gettime: a time for an address that is not mapped: EFAULT
 //> nanosleep: a sleep of 10 ms: 0, for at least that long: true
 //> nanosleep: a sleep of no time: 0
@@ -128,8 +129,28 @@ function clocks()
 	_ = __Raw.syscall2(linuxSysNanosleep, arg1: time, arg2: 0)
 	let slept = __Raw.wrappingSub(readClock(linuxClockThreadCpu), right: computed)
 	print("clock_gettime: a thread's processor time grows as it computes, and by less than it sleeps: {answerName(processor)}, {computed > before and slept < __Raw.wrappingSub(readClock(linuxClockMonotonic), right: sleeper)}\n")
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: waitHandledOffset, value: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("computesAndTells"), argument: record)
+	let other = awaitWait(record)
+	free(record)
+	let threads = __Raw.wrappingAdd(other, right: readClock(linuxClockThreadCpu))
+	let process = clockTime(linuxClockProcessCpu, time: time)
+	let whole = timespecNanos(time)
+	compute(quietNanos)
+	print("clock_gettime: the process's processor time is at least that of its threads together, and grows: {answerName(process)}, {other > 0 and whole >= threads and readClock(linuxClockProcessCpu) > whole}\n")
 	print("clock_gettime: a time for an address that is not mapped: {answerName(clockTime(linuxClockMonotonic, time: faultingAddress))}\n")
 end 'clocks'
+
+// computesAndTells gives the processor time that its thread has used once it has computed.
+function computesAndTells(context Count) returns Count
+	beginWait(context)
+	compute(quietNanos)
+	endWait(context, result: readClock(linuxClockThreadCpu))
+	return 0
+end 'computesAndTells'
 
 function compute(nanos Count)
 	let finish = __Raw.wrappingAdd(monotonicNanos(), right: nanos)

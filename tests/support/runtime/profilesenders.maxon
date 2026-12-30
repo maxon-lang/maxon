@@ -75,7 +75,8 @@
 		let senders = testThreadArgument(context)
 		let scheduler = schedulerOf(context)
 		let target = __Raw.loadWord(senders, offset: sendersTargetOffset)
-		let turnNanos = modelTurnNanos if onMachineModel() else sendersTurnNanos
+		let onModel = onMachineModel()
+		let turnNanos = modelTurnNanos if onModel else sendersTurnNanos
 		var turn = 0 as Count
 		// The last hold that this sender counted itself in.
 		var counted = 0 as Count
@@ -89,8 +90,8 @@
 				osyield()
 				continue 'rounds'
 			end 'held'
-			// All the senders go by the clock, so that they are still at the same time.
-			let now = monotonicNanos() / turnNanos
+			// All the senders go by one clock, so that they are still at the same time.
+			let now = sendersClock(onModel) / turnNanos
 			let sends = now != turn and ringHalfEmpty(__Raw.cpuProfileAddress())
 			turn = now
 			var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) if sends else noThread
@@ -104,6 +105,16 @@
 		countTold(senders, offset: sendersDoneOffset)
 		endTestThread(context)
 	end 'sendsToEveryThread'
+
+	// sendersClock is the clock that the senders count their turns by. On the machine model it is the time that the process's threads have run: a
+	// search has its other clocks jump, a time in which no thread runs, so a turn of theirs may be over before the handler of its signal is, and
+	// the sampled threads would never go on.
+	function sendersClock(onModel bool) returns Count
+		#if os(Linux)
+			if onModel then return clockNanosOf(linuxClockProcessCpu)
+		#endif
+		return monotonicNanos()
+	end 'sendersClock'
 
 	function ringHalfEmpty(profile Count) returns bool
 		return __Raw.wrappingSub(ringWritten(profile), right: __Raw.loadAcquire(profile, offset: cpuProfileTakenOffset)) < profileRingBytes / 2
