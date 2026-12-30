@@ -1,9 +1,10 @@
 // Hold is what a cell has of the value its second word names: it owns it, it lends it, or a TakeAt took it, after which
-// nothing may read the cell before the write that fills it again.
+// nothing may read the cell before the write that fills it again. An unwritten cell is one of a new box that no write has reached.
 enum Hold
 	owns
 	lends
 	taken
+	unwritten
 end 'Hold'
 
 typealias Holds = Array with Hold
@@ -23,11 +24,11 @@ export type Words
 		return numbers.count()
 	end 'count'
 
-	// push adds a cell that holds nothing and lends nothing.
-	export function push(mutates self)
+	// push adds a cell that lends nothing, and holds 0 where written says so.
+	export function push(mutates self, written bool)
 		numbers.push(0)
 		refs.push(0)
-		holds.push(Hold.owns)
+		holds.push(Hold.owns if written else Hold.unwritten)
 	end 'push'
 
 	export function nAt(at Count) returns borrowed ir.Word
@@ -38,13 +39,21 @@ export type Words
 		return try refs.get(at) otherwise panic("Heap.cellR: an index past the end")
 	end 'rAt'
 
+	function holdAt(at Count) returns Hold
+		return try holds.get(at) otherwise panic("Heap.cellHolds: an index past the end")
+	end 'holdAt'
+
 	export function lentAt(at Count) returns bool
-		return (try holds.get(at) otherwise panic("Heap.cellHolds: an index past the end")) == Hold.lends
+		return self.holdAt(at) == Hold.lends
 	end 'lentAt'
 
 	export function takenAt(at Count) returns bool
-		return (try holds.get(at) otherwise panic("Heap.cellHolds: an index past the end")) == Hold.taken
+		return self.holdAt(at) == Hold.taken
 	end 'takenAt'
+
+	export function unwrittenAt(at Count) returns bool
+		return self.holdAt(at) == Hold.unwritten
+	end 'unwrittenAt'
 
 	export function set(mutates self, at Count, n ir.Word, r ir.Word, lent bool)
 		try numbers.set(at, value: n) otherwise panic("Heap.cellN: an index past the end")
@@ -57,4 +66,10 @@ export type Words
 		self.set(at, n: 0, r: 0, lent: false)
 		try holds.set(at, value: Hold.taken) otherwise panic("Heap.cellHolds: an index past the end")
 	end 'take'
+
+	// leaveUnwritten leaves a cell as one of a new box that no write has reached.
+	export function leaveUnwritten(mutates self, at Count)
+		self.set(at, n: 0, r: 0, lent: false)
+		try holds.set(at, value: Hold.unwritten) otherwise panic("Heap.cellHolds: an index past the end")
+	end 'leaveUnwritten'
 end 'Words'

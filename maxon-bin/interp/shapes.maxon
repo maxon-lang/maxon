@@ -1,0 +1,115 @@
+// The shape of a box says at which of its bytes each of its cells begins: a cell to each part of what the box's type holds, and
+// one to each word of it, so that a part in under a word has a cell of its own and a copy of the box word by word finds each
+// word. A box that no type names has a cell at each step of the program's finest shape (PlaceMaps.finest).
+//
+// An even shape, below firstListed, is the power of 2 of the bytes from each cell to the next. Any other is a row of Shapes.
+
+// wordShape is the shape of a box of whole words, a cell to each.
+let wordShape = 3 as Count
+
+let firstListed = 4 as Count
+
+type Shapes
+	// By listed shape, from firstListed on: its bytes, and where its rows of the two lists after them begin. before is, by each
+	// offset up to the bytes, how many cells begin before it, and starts where each cell begins.
+	var bytes as project.CountList
+	var firstBefore as project.CountList
+	var firstStart as project.CountList
+	var before as project.CountList
+	var starts as project.CountList
+
+	static function new() returns Shapes
+		return Shapes{bytes: project.CountList.create(0), firstBefore: project.CountList.create(0), firstStart: project.CountList.create(0), before: project.CountList.create(0), starts: project.CountList.create(0)}
+	end 'new'
+
+	// startingAt is the shape of a box of the bytes given whose cells begin at the offsets of cells, which ascend from 0.
+	function startingAt(mutates self, cells project.CountList, given Count) returns Count
+		var step = wordShape
+		while step > 0 and not evenly(cells, shape: step, given: given) 'finer'
+			step = step - 1
+		end 'finer'
+		if evenly(cells, shape: step, given: given) then return step
+		for row in 0 upto bytes.count() 'known'
+			if self.isListed(row, cells: cells, given: given) then return self.listed(row)
+		end 'known'
+		let row = bytes.count()
+		bytes.push(given)
+		firstBefore.push(before.count())
+		firstStart.push(starts.count())
+		var begun = 0 as Count
+		for offset in 0 to given 'offsets'
+			before.push(begun)
+			if begun < cells.count() and cells.get(begun) == offset then begun = table.successor(begun)
+		end 'offsets'
+		starts.append(cells.clone())
+		return self.listed(row)
+	end 'startingAt'
+
+	function listed(row Count) returns Count
+		return try firstListed + row otherwise panic("interp: a shape past memory")
+	end 'listed'
+
+	function isListed(row Count, cells project.CountList, given Count) returns bool
+		if table.itemAt(bytes, at: row) != given or self.cellsIn(self.listed(row), given: given) != cells.count() then return false
+		for (i, start) in cells.enumerated() 'cells'
+			if self.startOf(self.listed(row), cell: i as Count) != start then return false
+		end 'cells'
+		return true
+	end 'isListed'
+
+	// cellAt is the cell of a box of the shape that begins at the byte offset.
+	function cellAt(shape Count, offset Count) returns Count throws Miss
+		if shape < firstListed 'even'
+			let cell = offset shr shape
+			if evenStart(shape, cell: cell) != offset then throw Miss.notFound
+			return cell
+		end 'even'
+		let row = shape - firstListed
+		if offset >= table.itemAt(bytes, at: row) then throw Miss.notFound
+		let first = try table.itemAt(firstBefore, at: row) + offset otherwise panic("interp: a byte past memory")
+		let cell = table.itemAt(before, at: first)
+		if table.itemAt(before, at: table.successor(first)) == cell then throw Miss.notFound
+		return cell
+	end 'cellAt'
+
+	// beginsAt is whether a cell of a box of the shape begins at the byte offset.
+	function beginsAt(shape Count, offset Count) returns bool
+		return self.cellsIn(shape, given: table.successor(offset)) != self.cellsIn(shape, given: offset)
+	end 'beginsAt'
+
+	// startOf is where the cell of a box of the shape begins.
+	function startOf(shape Count, cell Count) returns Count
+		if shape < firstListed then return evenStart(shape, cell: cell)
+		return table.itemAt(starts, at: try table.itemAt(firstStart, at: shape - firstListed) + cell otherwise panic("interp: a cell past memory"))
+	end 'startOf'
+
+	// cellsIn is how many cells begin in the bytes given of a box of the shape.
+	function cellsIn(shape Count, given Count) returns Count
+		if shape < firstListed then return evenCells(shape, given: given)
+		let row = shape - firstListed
+		let most = table.itemAt(bytes, at: row)
+		return table.itemAt(before, at: try table.itemAt(firstBefore, at: row) + (given if given < most else most) otherwise panic("interp: a byte past memory"))
+	end 'cellsIn'
+end 'Shapes'
+
+function evenCells(shape Count, given Count) returns Count
+	return table.alignUp(given, alignment: evenBytes(shape)) shr shape
+end 'evenCells'
+
+// evenBytes is the bytes from each cell of an even shape to the next, and evenStart where its cell begins.
+function evenBytes(shape Count) returns Count
+	return ((1 as Word64) shl (shape as Word64)) as Count
+end 'evenBytes'
+
+function evenStart(shape Count, cell Count) returns Count
+	return ((cell as Word64) shl (shape as Word64)) as Count
+end 'evenStart'
+
+// evenly is whether the offsets of cells are those of an even shape in the bytes given.
+function evenly(cells project.CountList, shape Count, given Count) returns bool
+	if cells.count() != evenCells(shape, given: given) then return false
+	for (i, start) in cells.enumerated() 'cells'
+		if start != evenStart(shape, cell: i as Count) then return false
+	end 'cells'
+	return true
+end 'evenly'

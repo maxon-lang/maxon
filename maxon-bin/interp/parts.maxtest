@@ -1,0 +1,661 @@
+// Programs of hand-made IR whose boxes have the narrow layout (ast.LayoutPurpose.proposed), with offsets, bytes and answers written by
+// hand: a part in under a word is read as it was written, a write of it leaves its neighbours, and an access that is not the part's is
+// refused.
+
+let u8Most = 255 as ir.Word
+
+let u32Most = 4294967295 as ir.Word
+
+let i16Least = -32768 as ir.Word
+
+let i16Most = 32767 as ir.Word
+
+// A scalar part of a box: where it begins, its bytes, whether it is signed, and what it holds.
+typealias ScalarParts = Array with ((Count, Count, bool, ir.Word))
+
+// Laid is a program in the making whose types have the narrow layout, with the kinds of parts that its records are made of.
+type Laid
+	var p as ast.Project
+	var b as Fn
+	var others as ir.IrFunctionList
+	var u8 as ast.TypeID
+	var i8 as ast.TypeID
+	var i16 as ast.TypeID
+	var u32 as ast.TypeID
+	var flag as ast.TypeID
+	var count as ast.TypeID
+	var text as ast.TypeID
+
+	static function start() returns Laid
+		var p = ir.irProject()
+		let u8 = whole(p, name: "U8", low: 0, high: u8Most)
+		let i8 = whole(p, name: "I8", low: -128, high: 127)
+		let i16 = whole(p, name: "I16", low: i16Least, high: i16Most)
+		let u32 = whole(p, name: "U32", low: 0, high: u32Most)
+		let flag = p.builtins.boolTy
+		let count = p.builtins.countTy
+		let text = p.builtins.stringTy
+		var b = Fn.main(p)
+		return Laid{p: p, b: b, others: ir.IrFunctionList.create(0), u8: u8, i8: i8, i16: i16, u32: u32, flag: flag, count: count, text: text}
+	end 'start'
+
+	static function whole(mutates p ast.Project, name String, low ir.Word, high ir.Word) returns ast.TypeID
+		return ir.rangeType(p, name: name.clone(), low: ast.I128.fromInt(low as FullRangeInt), high: ast.I128.fromInt(high as FullRangeInt))
+	end 'whole'
+
+	function record(mutates self, consumes name String, fields ast.TypeIDList) returns ast.TypeID
+		return ir.plainRecord(p, name: name, fields: fields)
+	end 'record'
+
+	// box is a new box of bytes bytes of the type ty.
+	function box(mutates self, ty ast.TypeID, bytes Count) returns ir.Reg
+		let d = b.reg(ir.IrKind.kindManaged)
+		let made = b.b.alloc(d, bytes: bytes, ty: ty, drop: 0)
+		b.emit(made)
+		return d
+	end 'box'
+
+	// trio is a box of a u8, a u32 and a u8, at 0, 4 and 8 of 12 bytes, which hold 255, 4294967295 and 7.
+	function trio(mutates self) returns ir.Reg
+		let made = self.blankTrio()
+		self.store(made, offset: 0, n: u8Most, bytes: 1)
+		self.store(made, offset: 4, n: u32Most, bytes: 4)
+		self.store(made, offset: 8, n: 7, bytes: 1)
+		return made
+	end 'trio'
+
+	function blankTrio(mutates self) returns ir.Reg
+		let ty = self.trioType()
+		return self.box(ty, bytes: 12)
+	end 'blankTrio'
+
+	function trioType(mutates self) returns ast.TypeID
+		return self.record("Trio", fields: ast.TypeIDList from [u8, u32, u8])
+	end 'trioType'
+
+	// copiedTrio is the copy of src as a trio.
+	function copiedTrio(mutates self, src ir.Reg) returns ir.Reg
+		let made = b.reg(ir.IrKind.kindManaged)
+		let ty = self.trioType()
+		let copied = b.b.copy(made, src: src, ty: ty)
+		b.emit(copied)
+		return made
+	end 'copiedTrio'
+
+	function store(mutates self, obj ir.Reg, offset Count, n ir.Word, bytes Count, signed bool = false)
+		let v = b.konst(n)
+		self.put(obj, offset: offset, v: v, place: ir.scalarPlaced(bytes, signed: signed))
+	end 'store'
+
+	function put(mutates self, obj ir.Reg, offset Count, v ir.Reg, place ir.Placed)
+		b.emit(ir.newStoreField(obj, offset: offset, src: v, borrow: false, place: place))
+	end 'put'
+
+	function take(mutates self, obj ir.Reg, offset Count, place ir.Placed, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+		let v = b.reg(kind)
+		b.emit(ir.newLoadField(v, obj: obj, offset: offset, place: place))
+		return v
+	end 'take'
+
+	function write(mutates self, obj ir.Reg, offset Count, bytes Count, signed bool = false)
+		let v = self.take(obj, offset: offset, place: ir.scalarPlaced(bytes, signed: signed))
+		writeWhole(b, v: v)
+	end 'write'
+
+	// fill gives each of parts of obj what it holds, and writes them all once each is given.
+	function fill(mutates self, obj ir.Reg, parts ScalarParts)
+		for (offset, bytes, signed, n) in parts 'given'
+			self.store(obj, offset: offset, n: n, bytes: bytes, signed: signed)
+		end 'given'
+		for (offset, bytes, signed, _) in parts 'read'
+			self.write(obj, offset: offset, bytes: bytes, signed: signed)
+		end 'read'
+	end 'fill'
+
+	function writeTrio(mutates self, obj ir.Reg)
+		self.write(obj, offset: 0, bytes: 1)
+		self.write(obj, offset: 4, bytes: 4)
+		self.write(obj, offset: 8, bytes: 1)
+	end 'writeTrio'
+
+	// copyRaw copies the spans of bytes given of from to to, one after another, as raw memory.
+	function copyRaw(mutates self, from ir.Reg, to ir.Reg, spans project.CountList)
+		var at = 0 as Count
+		for bytes in spans 'spans'
+			let moved = self.take(from, offset: at, place: ir.rawScalar(bytes))
+			self.put(to, offset: at, v: moved, place: ir.rawScalar(bytes))
+			at = byteAfter(at, bytes: bytes)
+		end 'spans'
+	end 'copyRaw'
+
+	function address(mutates self, obj ir.Reg, offset Count) returns ir.Reg
+		let at = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newFieldAddr(at, obj: obj, offset: offset, place: ir.rawArea()))
+		return at
+	end 'address'
+
+	function area(mutates self, words Count) returns ir.Reg
+		let d = b.reg(ir.IrKind.kindManaged)
+		let made = b.b.frameArea(d, words: words)
+		b.emit(made)
+		return d
+	end 'area'
+
+	function out(mutates self) returns Outcome
+		return runLaid(p, main: b.idle(), others: others)
+	end 'out'
+
+	// expect ends main, which frees obj, and requires its answers and no violation.
+	function expect(mutates self, label String, obj ir.Reg, wanted String)
+		b.drop(obj)
+		expectOutput(label, out: self.out(), wanted: wanted)
+	end 'expect'
+
+	// expectRefused ends main and requires a mistyped place whose report has the fragments does and holds.
+	function expectRefused(mutates self, does String, holds String, kind String = "mistyped place")
+		expectViolation(does, out: self.out(), kind: kind, fragments: ast.StringList from [does.clone(), holds.clone()])
+	end 'expectRefused'
+end 'Laid'
+
+// writeWhole writes the word in v in decimal, with its sign, and a space after it.
+function writeWhole(mutates b Fn, v ir.Reg)
+	let signed = b.konst(0)
+	let text = b.runtime(ir.Rt.rtItoa, kind: ir.IrKind.kindManaged, args: ir.regs2(v, b: signed))
+	b.writeTo(ir.standardOutputStream as ir.Word, text: text)
+	b.drop(text)
+	b.write(" ")
+end 'writeWhole'
+
+// runLaid runs main with the other functions given as a program that was lowered for the narrow layout.
+function runLaid(p ast.Project, main ir.IrFunction, others ir.IrFunctionList) returns Outcome
+	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, purpose: ast.LayoutPurpose.proposed)
+end 'runLaid'
+
+test 'a part in under a word is read as it was written, and a write of it leaves its neighbours'
+	var t = Laid.start()
+	let box = t.trio()
+	t.writeTrio(box)
+	t.store(box, offset: 4, n: 1, bytes: 4)
+	t.writeTrio(box)
+	t.store(box, offset: 0, n: 2, bytes: 1)
+	t.store(box, offset: 8, n: 0, bytes: 1)
+	t.writeTrio(box)
+	t.expect("u8, u32, u8", obj: box, wanted: "255 4294967295 7 255 1 7 2 1 0 ")
+end 'a part in under a word is read as it was written, and a write of it leaves its neighbours'
+
+test 'a signed part comes back with its sign, and an unsigned one beside it without'
+	var t = Laid.start()
+	let ty = t.record("Pair", fields: ast.TypeIDList from [t.i8, t.u8])
+	let box = t.box(ty, bytes: 2)
+	t.fill(box, parts: [(0, 1, true, -128), (1, 1, false, u8Most)])
+	t.fill(box, parts: [(0, 1, true, -1)])
+	t.write(box, offset: 1, bytes: 1)
+	t.expect("i8, u8", obj: box, wanted: "-128 255 -1 255 ")
+end 'a signed part comes back with its sign, and an unsigned one beside it without'
+
+test 'halfwords and a bool among them keep their own bytes'
+	var t = Laid.start()
+	let ty = t.record("Halves", fields: ast.TypeIDList from [t.i16, t.i16, t.flag, t.i16])
+	let box = t.box(ty, bytes: 8)
+	t.fill(box, parts: [(0, 2, true, i16Least), (2, 2, true, i16Most), (4, 1, false, 1), (6, 2, true, -1)])
+	t.expect("i16, i16, bool, i16", obj: box, wanted: "-32768 32767 1 -1 ")
+end 'halfwords and a bool among them keep their own bytes'
+
+test 'a narrow part beside a String and a reference leaves both what they are'
+	var t = Laid.start()
+	let words = ir.arrayType(t.p, element: t.count)
+	let ty = t.record("Named", fields: ast.TypeIDList from [t.u8, t.text, t.i16, words])
+	let box = t.box(ty, bytes: 40)
+	let text = t.b.reg(ir.IrKind.kindString)
+	let made = t.b.b.str(text, text: "ab")
+	t.b.emit(made)
+	let array = t.b.arrayOfWord(5)
+	t.put(box, offset: 8, v: text, place: ir.rawAccess(ir.IrKind.kindString))
+	t.put(box, offset: 32, v: array, place: ir.rawAccess(ir.IrKind.kindManaged))
+	t.fill(box, parts: [(0, 1, false, 200), (24, 2, true, -300)])
+	let held = t.take(box, offset: 8, place: ir.rawAccess(ir.IrKind.kindString), kind: ir.IrKind.kindString)
+	t.b.writeTo(ir.standardOutputStream as ir.Word, text: held)
+	let elements = t.take(box, offset: 32, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	writeArrayLength(t.b, a: elements)
+	t.expect("u8, String, i16, array", obj: box, wanted: "200 -300 ab1 ")
+end 'a narrow part beside a String and a reference leaves both what they are'
+
+test 'a tuple keeps its narrow elements apart'
+	var t = Laid.start()
+	var shared = ast.lendProject(t.p)
+	let ty = ast.tupleType(shared.types, reads: t.p.types, elems: ast.TypeIDList from [t.i8, t.u32, t.i16])
+	ast.giveBack(t.p, ms: shared)
+	let box = t.box(ty, bytes: 12)
+	t.fill(box, parts: [(0, 1, true, -5), (4, 4, false, 70000), (8, 2, true, -2)])
+	t.expect("a tuple", obj: box, wanted: "-5 70000 -2 ")
+end 'a tuple keeps its narrow elements apart'
+
+// shape is a union of a case of a String and a u8, at 8 and 24 past the case index, and one of an i16 and a u32, at 8 and 12.
+function shape(mutates t Laid) returns ast.TypeID
+	let named = ir.caseOf("named", payload: ast.TypeIDList from [t.text, t.u8])
+	let sized = ir.caseOf("sized", payload: ast.TypeIDList from [t.i16, t.u32])
+	return ir.unionOf(t.p, name: "Shape", cases: ast.CaseInfoList from [named, sized], noncopyable: false)
+end 'shape'
+
+test 'a payload of a tagged union lies as its case says'
+	var t = Laid.start()
+	let ty = shape(t)
+	let box = t.box(ty, bytes: 16)
+	t.fill(box, parts: [(0, 8, false, 1), (8, 2, true, -9), (12, 4, false, 80000)])
+	t.expect("a case of an i16 and a u32", obj: box, wanted: "1 -9 80000 ")
+	var other = Laid.start()
+	let wrong = shape(other)
+	let named = other.box(wrong, bytes: 32)
+	other.store(named, offset: 0, n: 0, bytes: 8)
+	other.write(named, offset: 12, bytes: 4)
+	other.expectRefused("reads 4 unsigned bytes at byte 12 of record", holds: "where case 0 of Shape has a String in 16 bytes from byte 8 on")
+end 'a payload of a tagged union lies as its case says'
+
+test 'a closure holds each capture in the bytes of its type'
+	var t = Laid.start()
+	var body = closureFn(t.p)
+	let own = body.param(0, kind: ir.IrKind.kindManaged)
+	for (offset, signed) in [(24, false), (26, true)] 'captures'
+		let v = body.reg(ir.IrKind.kindScalar)
+		body.emit(ir.newLoadField(v, obj: own, offset: offset as Count, place: ir.scalarPlaced(2 if signed else 1, signed: signed)))
+		writeWhole(body, v: v)
+	end 'captures'
+	var made = capturing(body, captured: t.u8)
+	made.captureTypes.push(t.i16)
+	made.captureOwned.push(false)
+	let at = t.b.b.body(made)
+	let closure = t.b.reg(ir.IrKind.kindManaged)
+	let first = t.b.konst(250)
+	let second = t.b.konst(-250)
+	let instr = t.b.b.closureInstr(closure, body: at, captures: ir.regs2(first, b: second))
+	t.b.emit(instr)
+	let argument = t.b.konst(0)
+	let calling = t.b.b.callValueInstr(ir.noReg, target: closure, args: ir.regs1(argument), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	t.b.emit(calling)
+	t.expect("captures", obj: closure, wanted: "250 -250 ")
+end 'a closure holds each capture in the bytes of its type'
+
+test 'a copy of raw words moves the parts it covers, to a box of the type and through an area of none'
+	var t = Laid.start()
+	let from = t.trio()
+	let to = t.blankTrio()
+	t.copyRaw(from, to: to, spans: [8, 4])
+	t.writeTrio(to)
+	let area = t.area(2)
+	t.copyRaw(to, to: area, spans: [4, 8])
+	t.store(to, offset: 0, n: 9, bytes: 1)
+	t.write(area, offset: 0, bytes: 1)
+	t.write(area, offset: 8, bytes: 1)
+	t.copyRaw(area, to: to, spans: [8, 2])
+	t.writeTrio(to)
+	t.b.drop(from)
+	t.expect("raw words", obj: to, wanted: "255 4294967295 7 255 7 255 4294967295 7 ")
+end 'a copy of raw words moves the parts it covers, to a box of the type and through an area of none'
+
+test 'a copy keeps the signs of the parts it moves, and a clear leaves zeros'
+	var t = Laid.start()
+	let ty = t.record("Signs", fields: ast.TypeIDList from [t.i8, t.i16, t.u32])
+	let from = t.box(ty, bytes: 8)
+	let to = t.box(ty, bytes: 8)
+	t.store(from, offset: 0, n: -7, bytes: 1, signed: true)
+	t.store(from, offset: 2, n: -700, bytes: 2, signed: true)
+	t.store(from, offset: 4, n: u32Most, bytes: 4)
+	t.copyRaw(from, to: to, spans: [8])
+	let zero = t.b.konst(0)
+	t.put(from, offset: 0, v: zero, place: ir.rawAccess())
+	for obj in [to, from] 'boxes'
+		t.write(obj, offset: 0, bytes: 1, signed: true)
+		t.write(obj, offset: 2, bytes: 2, signed: true)
+		t.write(obj, offset: 4, bytes: 4)
+	end 'boxes'
+	t.b.drop(from)
+	t.expect("signs", obj: to, wanted: "-7 -700 4294967295 0 0 0 ")
+end 'a copy keeps the signs of the parts it moves, and a clear leaves zeros'
+
+test 'an area of no type takes the parts that are written over it'
+	var t = Laid.start()
+	let from = t.trio()
+	let area = t.area(2)
+	t.store(area, offset: 0, n: 5, bytes: 8)
+	t.write(area, offset: 0, bytes: 8)
+	t.copyRaw(from, to: area, spans: [8, 4])
+	t.writeTrio(area)
+	t.store(area, offset: 0, n: 6, bytes: 8)
+	t.write(area, offset: 0, bytes: 8)
+	t.write(area, offset: 8, bytes: 1)
+	t.expect("an area", obj: from, wanted: "5 255 4294967295 7 6 7 ")
+end 'an area of no type takes the parts that are written over it'
+
+test 'the copy of a value has the parts of its type, whatever it is copied from'
+	var t = Laid.start()
+	let from = t.trio()
+	let same = t.copiedTrio(from)
+	let area = t.area(2)
+	t.copyRaw(same, to: area, spans: [8, 4])
+	t.writeTrio(same)
+	t.b.drop(same)
+	t.write(area, offset: 4, bytes: 4)
+	t.expect("a copy", obj: from, wanted: "255 4294967295 7 4294967295 ")
+end 'the copy of a value has the parts of its type, whatever it is copied from'
+
+// areaCopied is the copy as a Trio of an area of no type with a u8 at each of the offsets at.
+function areaCopied(mutates t Laid, at project.CountList) returns ir.Reg
+	let area = t.area(2)
+	for offset in at 'parts'
+		t.store(area, offset: offset, n: ir.wordOfBits(offset), bytes: 1)
+	end 'parts'
+	return t.copiedTrio(area)
+end 'areaCopied'
+
+test 'a copy of an area of no type takes the parts of the type, and no other'
+	var t = Laid.start()
+	let made = areaCopied(t, at: [0, 8])
+	t.write(made, offset: 0, bytes: 1)
+	t.write(made, offset: 8, bytes: 1)
+	t.expect("a copied area", obj: made, wanted: "0 8 ")
+	var other = Laid.start()
+	_ = areaCopied(other, at: [0, 2])
+	other.expectRefused("a copy gives 1 unsigned byte at byte 2 of record", holds: "where Trio has no value")
+	var past = Laid.start()
+	_ = areaCopied(past, at: [0, 12])
+	past.expectRefused("a copy gives 1 unsigned byte at byte 12 of record", holds: "where Trio has no value")
+end 'a copy of an area of no type takes the parts of the type, and no other'
+
+// element is the address that an entry of records gives of the element of bytes bytes at index of a.
+function laidElement(mutates t Laid, a ir.Reg, index ir.Word, bytes ir.Word) returns ir.Reg
+	return foundAt(t.b, a: a, index: index, bytes: bytes)
+end 'laidElement'
+
+// constant is a register of the constant of one box of values, in the shape given.
+function constant(mutates t Laid, shape ir.DatumShape, values ir.DatumWordList) returns ir.Reg
+	var d = ir.Datum.make("const parts")
+	d.boxes.push(ir.DatumBox.make(shape, first: 0, count: values.count()))
+	d.words.append(values.clone())
+	let made = t.b.reg(ir.IrKind.kindManaged)
+	let instr = t.b.b.datum(made, d: d)
+	t.b.emit(instr)
+	return made
+end 'constant'
+
+test 'a constant holds each part in its bytes and by its sign, and the elements of an array in theirs'
+	var t = Laid.start()
+	let values = ir.DatumWordList from [ir.DatumWord.number(-3, bytes: 1, signed: true), ir.DatumWord.number(5, bytes: 1, signed: true), ir.DatumWord.number(0, bytes: 2, signed: false), ir.DatumWord.number(70000, bytes: 4, signed: false), ir.DatumWord.number(0, bytes: 2, signed: true), ir.DatumWord.number(0, bytes: 2, signed: false)]
+	let box = constant(t, shape: ir.DatumShape.words, values: values)
+	for (offset, bytes, signed) in [(0, 1, true), (1, 1, true), (4, 4, false), (8, 2, true)] 'parts'
+		t.write(box, offset: offset as Count, bytes: bytes as Count, signed: signed)
+	end 'parts'
+	expectOutput("the parts of a constant", out: t.out(), wanted: "-3 5 70000 0 ")
+	var elements = Laid.start()
+	let two = ir.DatumWordList from [ir.DatumWord.number(-300, bytes: 2, signed: true), ir.DatumWord.number(300, bytes: 2, signed: true)]
+	let array = constant(elements, shape: ir.DatumShape.array, values: two)
+	let at = laidElement(elements, a: array, index: 1, bytes: 2)
+	let v = elements.b.reg(ir.IrKind.kindScalar)
+	elements.b.emit(ir.newLoadAt(v, addr: at, filled: false, place: ir.scalarPlaced(2, signed: true)))
+	writeWhole(elements.b, v: v)
+	expectOutput("an element of a constant", out: elements.out(), wanted: "300 ")
+	var other = Laid.start()
+	let again = constant(other, shape: ir.DatumShape.words, values: values)
+	other.write(again, offset: 0, bytes: 1)
+	other.expectRefused("a field read reads 1 unsigned byte at byte 0 of record", holds: "in 1 signed byte")
+end 'a constant holds each part in its bytes and by its sign, and the elements of an array in theirs'
+
+test 'elements in under a word keep the bytes that their entries say'
+	var t = Laid.start()
+	let halves = ir.arrayType(t.p, element: t.i16)
+	let ty = t.record("Holder", fields: ast.TypeIDList from [halves])
+	let box = t.box(ty, bytes: 8)
+	let a = t.b.newArray()
+	sized(t.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 2, second: -3, bytes: 2)
+	sized(t.b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 1, second: i16Least, bytes: 2)
+	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	let held = t.take(box, offset: 0, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	for index in 0 upto 3 'elements'
+		let at = laidElement(t, a: held, index: index as ir.Word, bytes: 2)
+		let v = t.b.reg(ir.IrKind.kindScalar)
+		t.b.emit(ir.newLoadAt(v, addr: at, filled: false, place: ir.scalarPlaced(2, signed: true)))
+		writeWhole(t.b, v: v)
+	end 'elements'
+	t.expect("i16 elements", obj: box, wanted: "-3 -32768 -3 ")
+end 'elements in under a word keep the bytes that their entries say'
+
+test 'records of no whole words in an array keep their parts, and a swap of two moves them'
+	var t = Laid.start()
+	let ty = t.record("Small", fields: ast.TypeIDList from [t.u8, t.i16])
+	let list = ir.arrayType(t.p, element: ty)
+	let holder = t.record("Holder", fields: ast.TypeIDList from [list])
+	let box = t.box(holder, bytes: 8)
+	let a = t.b.newArray()
+	fillRun(t.b, symbol: ir.Rt.rtRecsFillSized, a: a, count: 2, word: 4)
+	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
+	let first = laidElement(t, a: a, index: 0, bytes: 4)
+	let second = laidElement(t, a: a, index: 1, bytes: 4)
+	t.store(first, offset: 0, n: 100, bytes: 1)
+	t.store(first, offset: 2, n: -100, bytes: 2, signed: true)
+	t.store(second, offset: 0, n: 200, bytes: 1)
+	let one = t.take(first, offset: 0, place: ir.rawScalar(4))
+	let two = t.take(second, offset: 0, place: ir.rawScalar(4))
+	t.put(first, offset: 0, v: two, place: ir.rawScalar(4))
+	t.put(second, offset: 0, v: one, place: ir.rawScalar(4))
+	for element in [first, second] 'elements'
+		t.write(element, offset: 0, bytes: 1)
+		t.write(element, offset: 2, bytes: 2, signed: true)
+	end 'elements'
+	t.expect("records of 4 bytes", obj: box, wanted: "200 0 100 -100 ")
+end 'records of no whole words in an array keep their parts, and a swap of two moves them'
+
+// expectUnread requires that a read of a trio at the byte offset is refused.
+function expectUnread(offset Count, place ir.Placed, does String, holds String)
+	var t = Laid.start()
+	let trio = t.trio()
+	_ = t.take(trio, offset: offset, place: place)
+	t.expectRefused(does, holds: holds)
+end 'expectUnread'
+
+test 'a place is refused an access of other bytes or of another extension than its own'
+	expectUnread(0, place: ir.scalarPlaced(2), does: "a field read reads 2 unsigned bytes at byte 0 of record", holds: "where Trio has an integer from 0 to 255 in 1 unsigned byte")
+	var word = Laid.start()
+	let ty = word.record("Word", fields: ast.TypeIDList from [word.count])
+	let box = word.box(ty, bytes: 8)
+	word.store(box, offset: 0, n: 3, bytes: 8)
+	word.write(box, offset: 0, bytes: 2)
+	word.expectRefused("reads 2 unsigned bytes at byte 0 of record", holds: "where Word has an integer from 0 to 18446744073709551615 in 8 bytes")
+	var sign = Laid.start()
+	let other = sign.trio()
+	sign.store(other, offset: 0, n: 1, bytes: 1, signed: true)
+	sign.expectRefused("a field write writes 1 signed byte at byte 0", holds: "in 1 unsigned byte")
+	var whole = Laid.start()
+	let last = whole.trio()
+	whole.store(last, offset: 0, n: 1, bytes: 8)
+	whole.expectRefused("a field write writes 8 bytes at byte 0", holds: "where Trio has an integer from 0 to 255 in 1 unsigned byte")
+end 'a place is refused an access of other bytes or of another extension than its own'
+
+test 'an access where no part begins is refused, whatever it covers'
+	expectUnread(6, place: ir.scalarPlaced(2), does: "a field read reaches at byte 6 of record", holds: "where Trio has an integer from 0 to 4294967295 in 4 unsigned bytes from byte 4 on")
+	expectUnread(2, place: ir.scalarPlaced(2), does: "a field read reaches at byte 2 of record", holds: "where Trio has no value")
+	expectUnread(8, place: ir.rawAccess(), does: "a field read reads 8 bytes at byte 12 of record", holds: "where Trio has 12 bytes")
+	expectUnread(4, place: ir.rawScalar(2), does: "a field read reads 2 unsigned bytes at byte 4 of record", holds: "an integer from 0 to 4294967295 in 4 unsigned bytes")
+	var spans = Laid.start()
+	let ty = spans.record("Bytes", fields: ast.TypeIDList from [spans.u8, spans.u8])
+	let pair = spans.box(ty, bytes: 2)
+	spans.store(pair, offset: 0, n: 1, bytes: 1)
+	spans.store(pair, offset: 1, n: 2, bytes: 1)
+	spans.write(pair, offset: 0, bytes: 2)
+	spans.expectRefused("a field read reads 2 unsigned bytes at byte 0 of record", holds: "where Bytes has an integer from 0 to 255 in 1 unsigned byte")
+end 'an access where no part begins is refused, whatever it covers'
+
+test 'a part is read and written as the kind of value it holds, in its bounds'
+	var kind = Laid.start()
+	let trio = kind.trio()
+	_ = kind.take(trio, offset: 0, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	kind.expectRefused("reads 8 bytes at byte 0 of record", holds: "an integer from 0 to 255 in 1 unsigned byte")
+	var bounds = Laid.start()
+	let ty = bounds.record("Flag", fields: ast.TypeIDList from [bounds.flag])
+	let flag = bounds.box(ty, bytes: 1)
+	bounds.store(flag, offset: 0, n: 2, bytes: 1)
+	bounds.expectRefused("the field store writes 2 at byte 0 of record", holds: "where Flag has a bool from 0 to 1")
+end 'a part is read and written as the kind of value it holds, in its bounds'
+
+test 'a part that nothing has written is no value, and a copy leaves it none'
+	var t = Laid.start()
+	let blank = t.blankTrio()
+	t.store(blank, offset: 0, n: 1, bytes: 1)
+	t.write(blank, offset: 4, bytes: 4)
+	t.expectRefused("a field read reaches a part of record", holds: "at byte 4, which nothing has written", kind: "use of a moved value")
+	var copied = Laid.start()
+	let from = copied.blankTrio()
+	let to = copied.trio()
+	copied.store(from, offset: 0, n: 1, bytes: 1)
+	copied.copyRaw(from, to: to, spans: [8, 4])
+	copied.write(to, offset: 0, bytes: 1)
+	copied.write(to, offset: 8, bytes: 1)
+	copied.expectRefused("a field read reaches a part of record", holds: "at byte 8, which nothing has written", kind: "use of a moved value")
+end 'a part that nothing has written is no value, and a copy leaves it none'
+
+test 'a raw copy is no way around the type of what it moves'
+	var sign = Laid.start()
+	let trio = sign.trio()
+	let ty = sign.record("Signed", fields: ast.TypeIDList from [sign.i8, sign.u32, sign.u8])
+	let signed = sign.box(ty, bytes: 12)
+	sign.copyRaw(trio, to: signed, spans: [8, 4])
+	sign.expectRefused("a field write writes a part of 1 unsigned byte at byte 0 of record", holds: "where Signed has an integer from -128 to 127 in 1 signed byte")
+	var bounds = Laid.start()
+	let from = bounds.trio()
+	let small = Laid.whole(bounds.p, name: "Small", low: 0, high: 100)
+	let narrow = bounds.record("Narrow", fields: ast.TypeIDList from [small, bounds.u32, bounds.u8])
+	let to = bounds.box(narrow, bytes: 12)
+	bounds.copyRaw(from, to: to, spans: [8, 4])
+	bounds.expectRefused("a field write writes 255 at byte 0 of record", holds: "where Narrow has an integer from 0 to 100")
+	var parts = Laid.start()
+	let source = parts.trio()
+	let halves = parts.record("Halves", fields: ast.TypeIDList from [parts.u8, parts.i16, parts.i16, parts.u8])
+	let other = parts.box(halves, bytes: 8)
+	parts.copyRaw(source, to: other, spans: [8])
+	parts.expectRefused("a field write writes bytes of no value at byte 2 of record", holds: "where Halves has an integer from -32768 to 32767 in 2 signed bytes")
+end 'a raw copy is no way around the type of what it moves'
+
+test 'the bytes of parts are no number, and no typed access takes them'
+	var typed = Laid.start()
+	let trio = typed.trio()
+	let raw = typed.take(trio, offset: 0, place: ir.rawAccess())
+	let ty = typed.record("Word", fields: ast.TypeIDList from [typed.count])
+	let word = typed.box(ty, bytes: 8)
+	typed.put(word, offset: 0, v: raw, place: ir.scalarPlaced(8))
+	typed.expectRefused("a field write writes the bytes of parts of a box as 8 bytes at byte 0", holds: "where Word has an integer from 0 to")
+	var sum = Laid.start()
+	let from = sum.trio()
+	let moved = sum.take(from, offset: 0, place: ir.rawAccess())
+	_ = sum.b.binary(ir.BinOp.binAdd, left: moved, right: moved, fail: ir.noBlock)
+	sum.expectRefused("an operation takes the bytes of parts of a box for a number", holds: "")
+	var number = Laid.start()
+	let to = number.trio()
+	let nine = number.b.konst(9)
+	number.put(to, offset: 0, v: nine, place: ir.rawAccess())
+	number.expectRefused("a field write writes a part of 8 bytes at byte 0 of record", holds: "where Trio has an integer from 0 to 255 in 1 unsigned byte")
+end 'the bytes of parts are no number, and no typed access takes them'
+
+test 'an area of no type is read by the bytes it was written with'
+	var t = Laid.start()
+	let area = t.area(1)
+	t.store(area, offset: 0, n: 1, bytes: 1)
+	t.store(area, offset: 1, n: 2, bytes: 1)
+	t.write(area, offset: 0, bytes: 2)
+	t.expectRefused("a field read reads 2 unsigned bytes at byte 0 of record", holds: "where it has a value written there in 1 unsigned byte")
+	var gone = Laid.start()
+	let over = gone.area(1)
+	gone.store(over, offset: 0, n: 300, bytes: 2)
+	gone.store(over, offset: 1, n: 2, bytes: 1)
+	gone.write(over, offset: 1, bytes: 1)
+	gone.write(over, offset: 0, bytes: 2)
+	gone.expectRefused("a field read reads 2 unsigned bytes at byte 0 of record", holds: "where it has no value")
+	var lost = Laid.start()
+	let held = lost.area(1)
+	lost.store(held, offset: 0, n: 300, bytes: 1)
+	lost.expectRefused("a field write moves 300 as 1 unsigned byte", holds: "which do not hold it")
+end 'an area of no type is read by the bytes it was written with'
+
+test 'an element is moved in the bytes of its array'
+	var read = Laid.start()
+	let a = read.b.newArray()
+	sized(read.b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 1, second: 7, bytes: 2)
+	let at = laidElement(read, a: a, index: 0, bytes: 2)
+	_ = read.b.loadAt(at, kind: ir.IrKind.kindScalar)
+	read.expectRefused("a read through an address moves 8 bytes at an element of array", holds: "whose elements take 2")
+	var insert = Laid.start()
+	let b = insert.b.newArray()
+	sized(insert.b, symbol: ir.Rt.rtArrayFillSized, a: b, first: 1, second: 7, bytes: 2)
+	sized(insert.b, symbol: ir.Rt.rtArrayInsertSized, a: b, first: 0, second: 7, bytes: 4)
+	insert.expectRefused("an insert is of elements of 4 bytes", holds: "take 2")
+	var past = Laid.start()
+	let c = past.b.newArray()
+	sized(past.b, symbol: ir.Rt.rtArrayInsertSized, a: c, first: 0, second: 70000, bytes: 2)
+	past.expectRefused("an insert puts 70000 in an element of 2 bytes", holds: "")
+end 'an element is moved in the bytes of its array'
+
+// partWriter is a function that writes 1 at the address of a u8 that it is lent to change.
+function partWriter(mutates t Laid) returns ir.IrFunction
+	let decl = signature(t.p, ty: t.u8, conv: ast.Convention.convMutates, lends: false)
+	var w = Fn.of(t.p, decl: decl)
+	let at = w.param(0, kind: ir.IrKind.kindScalar)
+	let one = w.konst(1)
+	w.emit(ir.newStoreByteAt(at, src: one, place: ir.scalarPlaced(1)))
+	return w.idle()
+end 'partWriter'
+
+// expectNeighbours runs a coroutine that writes the u8 at 0 of a trio while main writes the one at offset, which races where it is the same.
+function expectNeighbours(offset Count, races bool)
+	var t = Laid.start()
+	let writer = partWriter(t)
+	let trio = t.trio()
+	let at = t.address(trio, offset: 0)
+	let promise = startAsync(t.b, target: writer.decl, args: ir.regs1(at))
+	t.store(trio, offset: offset, n: 2, bytes: 1)
+	awaitPromise(t.b, promise: promise)
+	t.writeTrio(trio)
+	t.b.drop(trio)
+	let main = t.b.idle()
+	let out = runChecked(t.p, modules: modulesOf(main, others: others1(writer)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, purpose: ast.LayoutPurpose.proposed)
+	if races 'race'
+		expectOracle("one part", out: out, oracle: Oracle.dataRace, fragment: "a part of record")
+	end 'race' else 'none'
+		expectRaceFree("two parts", out: out)
+		if out.stdout != "1 4294967295 2 " then panic("two parts of a word: {out.stdout}")
+	end 'none'
+end 'expectNeighbours'
+
+test 'two threads may write two parts of one word, and not one of them'
+	expectNeighbours(8, races: false)
+	expectNeighbours(0, races: true)
+end 'two threads may write two parts of one word, and not one of them'
+
+test 'two parts of one word are lent to be changed at once, and one part is not twice'
+	for (second, meets) in [(8, false), (0, true)] 'offsets'
+		var t = Laid.start()
+		var entry = ir.interpEntry(t.p, name: "callee", convs: ir.convs0())
+		for name in ["a", "b"] 'params'
+			entry.addParam(ast.ParamSpec.make(name.clone(), ty: t.u8, conv: ast.Convention.convMutates))
+			entry.paramTypes.push(t.u8)
+		end 'params'
+		let callee = ast.makeFunc(t.p, module: 0 as diag.ModuleID, f: entry)
+		var body = Fn.of(t.p, decl: callee)
+		t.others.push(body.idle())
+		let trio = t.trio()
+		let one = t.address(trio, offset: 0)
+		let two = t.address(trio, offset: second as Count)
+		t.b.call(callee, args: ir.regs2(one, b: two))
+		if meets 'meets'
+			t.expectRefused("arguments 0 and 1 of the call to callee reach one place", holds: "", kind: "exclusivity")
+		end 'meets' else 'apart'
+			t.expect("two parts", obj: trio, wanted: "")
+		end 'apart'
+	end 'offsets'
+end 'two parts of one word are lent to be changed at once, and one part is not twice'
+
+test 'a part of a constant or of a let field takes no write'
+	var t = Laid.start()
+	let trio = t.trio()
+	let frozen = t.b.frozenOf(trio)
+	let held = t.b.frozenGet(frozen)
+	t.write(held, offset: 0, bytes: 1)
+	t.store(held, offset: 0, n: 1, bytes: 1)
+	t.expectRefused("is part of a frozen value, which nothing may change", holds: "", kind: "change to a frozen value")
+end 'a part of a constant or of a let field takes no write'

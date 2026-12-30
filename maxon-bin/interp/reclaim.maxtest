@@ -10,6 +10,11 @@ let dirtyWord = 7 as ir.Word
 
 let boxWords = 3 as Count
 
+// boxOfWords is a box of words words, a cell to each.
+function boxOfWords(mutates h Heap, words Count) returns Count
+	return h.newBox(ir.wordOffset(words), shape: wordShape, site: reclaimSite)
+end 'boxOfWords'
+
 // Made is one object of each kind whose contents the heap holds.
 type Made
 	var box as Count
@@ -21,9 +26,9 @@ type Made
 	var svc as Count
 
 	static function on(mutates h Heap) returns Made
-		let box = h.newBox(boxWords, site: reclaimSite)
-		h.stampWords(box)
-		let closure = h.newClosure(1, captures: 1, owned: [true] as BoolList, site: reclaimSite)
+		let box = boxOfWords(h, words: boxWords)
+		h.stampCells(box)
+		let closure = h.newClosure(1, bytes: ast.currentCaptureOffset(1), shape: wordShape, owned: [true] as BoolList, site: reclaimSite)
 		let text = h.newString("text", site: reclaimSite)
 		let bytes = h.newBytesCopy("ab".toByteArray(), site: reclaimSite)
 		let array = h.newArray(reclaimSite)
@@ -50,10 +55,11 @@ function dirtied(mutates h Heap, m Made)
 		try h.oLender.set(o, value: dirtyValue) otherwise panic("oLender")
 		try h.oLentVersion.set(o, value: dirtyValue) otherwise panic("oLentVersion")
 		h.setType(o, m: dirtyValue)
+		if o == m.array then table.setItemAt(h.oShape, at: o, value: dirtyValue)
 		h.holdCapacity(o, count: dirtyValue)
 		h.markEnded(o, site: dirtyValue)
 	end 'objects'
-	for c in [h.field(m.box, i: 0), h.field(m.closure, i: 0), h.field(m.frozen, i: 0), h.field(m.svc, i: 0)] 'cells'
+	for c in [h.cellIn(m.box, i: 0), h.cellIn(m.closure, i: 0), h.cellIn(m.frozen, i: 0), h.cellIn(m.svc, i: 0)] 'cells'
 		dirtiedCell(h, c: c)
 	end 'cells'
 	h.stamps.noteStore(h.oStampsAt(m.box), version: dirtyValue)
@@ -93,7 +99,7 @@ end 'requireNewRow'
 
 function requireNewCell(h Heap, c Count, holder Count)
 	if h.cellHolderAt(c) != holder or h.cellFrameAt(c) != 0 or h.cellIndexAt(c) != 0 then panic("cell {c}: a column is not a new cell's")
-	if h.cellWords.rAt(c) != 0 or h.cellWords.lentAt(c) or h.cellWords.takenAt(c) then panic("cell {c} holds something")
+	if h.cellWords.rAt(c) != 0 or h.cellWords.lentAt(c) or h.cellWords.takenAt(c) or h.cellWords.unwrittenAt(c) then panic("cell {c} holds something")
 end 'requireNewCell'
 
 test 'a reclaimed row, its cells and its contents are taken again as new ones'
@@ -119,17 +125,17 @@ test 'a reclaimed row, its cells and its contents are taken again as new ones'
 		requireNewRow(h, o: o, before: before)
 	end 'again'
 	for i in 0 upto boxWords 'words'
-		requireNewCell(h, c: h.field(second.box, i: i), holder: second.box)
+		requireNewCell(h, c: h.cellIn(second.box, i: i), holder: second.box)
 		let at = h.oStampsAt(second.box) + i
 		if h.stamps.writtenAt(at) != 0 or h.stamps.sinceAt(at) != 0 or h.stamps.siteAt(at) != 0 then panic("a stamp is set")
 	end 'words'
-	requireNewCell(h, c: h.field(second.closure, i: 0), holder: second.closure)
-	requireNewCell(h, c: h.field(second.frozen, i: 0), holder: second.frozen)
-	requireNewCell(h, c: h.field(second.svc, i: 0), holder: second.svc)
+	requireNewCell(h, c: h.cellIn(second.closure, i: 0), holder: second.closure)
+	requireNewCell(h, c: h.cellIn(second.frozen, i: 0), holder: second.frozen)
+	requireNewCell(h, c: h.cellIn(second.svc, i: 0), holder: second.svc)
 	requireNewCell(h, c: byteCell, holder: second.bytes)
 	requireNewCell(h, c: element, holder: second.array)
 	requireNewCell(h, c: spare, holder: second.array)
-	if h.oStampsAt(second.closure) != 0 or h.oCapacityAt(second.array) != 0 or h.oCapacityAt(second.bytes) != 2 then panic("a column is not a new object's")
+	if h.oStampsAt(second.closure) != 0 or h.oShapeAt(second.array) != 0 or h.oCapacityAt(second.array) != 0 or h.oCapacityAt(second.bytes) != 2 then panic("a column is not a new object's")
 	if h.textAt(h.oDataAt(second.text)) != "text" or h.byteCountAt(h.oDataAt(second.bytes)) != 2 then panic("the contents are not the new ones")
 	if h.byteCellAt(h.oDataAt(second.bytes)).count() != 0 or h.elementCountAt(h.oDataAt(second.array)) != 0 then panic("the contents are not empty")
 	for o in [second.closure, second.frozen, second.svc] 'shared'
@@ -140,16 +146,16 @@ end 'a reclaimed row, its cells and its contents are taken again as new ones'
 
 test 'a run of cells is taken only by a box of its length'
 	var h = Heap.new()
-	let three = h.newBox(boxWords, site: reclaimSite)
-	let one = h.newBox(1, site: reclaimSite)
+	let three = boxOfWords(h, words: boxWords)
+	let one = boxOfWords(h, words: 1)
 	let ofThree = h.oDataAt(three)
 	let ofOne = h.oDataAt(one)
 	h.reclaim(three)
 	h.reclaim(one)
 	let cellRows = h.cellWords.count()
-	let two = h.newBox(2, site: reclaimSite)
+	let two = boxOfWords(h, words: 2)
 	if h.oDataAt(two) != cellRows then panic("a box of two words took the cells {h.oDataAt(two)} of another length")
-	let again = h.newBox(boxWords, site: reclaimSite)
+	let again = boxOfWords(h, words: boxWords)
 	if h.oDataAt(again) != ofThree then panic("the run of three is not taken again")
 	if h.newCell(two) != ofOne then panic("the single cell is not taken again")
 	if h.cellWords.count() != cellRows + 2 then panic("cells were made where free ones fit")
@@ -157,10 +163,10 @@ end 'a run of cells is taken only by a box of its length'
 
 test 'the live objects are listed in the order they were made, whatever their rows'
 	var h = Heap.new()
-	let first = h.newBox(1, site: reclaimSite)
-	let second = h.newBox(1, site: reclaimSite)
+	let first = boxOfWords(h, words: 1)
+	let second = boxOfWords(h, words: 1)
 	h.reclaim(first)
-	let third = h.newBox(1, site: reclaimSite)
+	let third = boxOfWords(h, words: 1)
 	if third != first or h.numberAt(third) != 3 then panic("the third object is in row {third} with the number {h.numberAt(third)}")
 	if h.liveInOrder() != [second, third] as project.CountList then panic("the live objects are not in the order they were made")
 end 'the live objects are listed in the order they were made, whatever their rows'
@@ -168,8 +174,8 @@ end 'the live objects are listed in the order they were made, whatever their row
 test 'a poisoning heap takes nothing again, and leaves no column of a row or a cell it was given in range'
 	var h = Heap.new()
 	h.startPoisoning()
-	let box = h.newBox(boxWords, site: reclaimSite)
-	h.stampWords(box)
+	let box = boxOfWords(h, words: boxWords)
+	h.stampCells(box)
 	let text = h.newString("text", site: reclaimSite)
 	let data = h.oDataAt(box)
 	h.reclaim(box)
@@ -178,13 +184,13 @@ test 'a poisoning heap takes nothing again, and leaves no column of a row or a c
 		if h.refOf(data + i) != noRow or h.cellHolderAt(data + i) != noRow or h.cellFrameAt(data + i) != noRow then panic("a column of a cell is in range")
 	end 'words'
 	for o in [box, text] 'rows'
-		for column in [h.oKindAt(o), h.oDataAt(o), h.oOwnerAt(o), h.oLenderAt(o), h.oStampsAt(o), h.oSizeAt(o), h.oTypeAt(o), h.oVersionAt(o), h.oAllocAt(o)] 'columns'
+		for column in [h.oKindAt(o), h.oDataAt(o), h.oOwnerAt(o), h.oLenderAt(o), h.oStampsAt(o), h.oSizeAt(o), h.oTypeAt(o), h.oShapeAt(o), h.oVersionAt(o), h.oAllocAt(o)] 'columns'
 			if column != noRow then panic("a column of a row is in range")
 		end 'columns'
 	end 'rows'
 	let lengths = columnLengths(h)
-	let next = h.newBox(boxWords, site: reclaimSite)
-	h.stampWords(next)
+	let next = boxOfWords(h, words: boxWords)
+	h.stampCells(next)
 	let nextText = h.newString("next", site: reclaimSite)
 	if next <= text or nextText <= text or h.oDataAt(next) <= data then panic("a poisoned place was taken again after {lengths}")
 end 'a poisoning heap takes nothing again, and leaves no column of a row or a cell it was given in range'
@@ -225,7 +231,7 @@ function appendedArray(mutates b Fn, source ir.Reg) returns ir.Reg
 	let a = b.newArray()
 	let start = b.konst(0)
 	let count = b.konst(1)
-	let size = b.konst(wordBytes as ir.Word)
+	let size = b.konst(ir.wordBytes as ir.Word)
 	_ = b.runtime(ir.Rt.rtArrayAppendSpan, kind: ir.IrKind.kindScalar, args: ir.RegList from [a, source, start, count, size])
 	return a
 end 'appendedArray'
@@ -606,3 +612,21 @@ test 'the leaks of a run are listed as they are with no sweep'
 	end 'numbers'
 	table.assertEqStr(reportsOf(reused), expected: expected, label: "the leaks among rows that were taken again")
 end 'the leaks of a run are listed as they are with no sweep'
+
+// unwrittenBox is a new box, whose cells no write has reached.
+function unwrittenBox(mutates h Heap) returns Count
+	let box = h.newBox(ir.wordOffset(boxWords), shape: wordShape, site: reclaimSite, written: false)
+	if not h.cellWords.unwrittenAt(h.cellIn(box, i: 0)) then panic("a new cell of box {box} is written")
+	return box
+end 'unwrittenBox'
+
+test 'an unwritten cell is taken again as a new one of a written box'
+	var h = Heap.new()
+	let first = unwrittenBox(h)
+	h.reclaim(first)
+	let second = boxOfWords(h, words: boxWords)
+	if second != first or h.cellWords.unwrittenAt(h.cellIn(second, i: 0)) then panic("a cell of zeros reads as unwritten")
+	h.reclaim(second)
+	let third = unwrittenBox(h)
+	if third != first then panic("the box {third} did not take the row of {first}")
+end 'an unwritten cell is taken again as a new one of a written box'

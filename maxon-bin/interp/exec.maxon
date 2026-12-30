@@ -11,6 +11,7 @@ function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, through 
 	let number = try numberRead(vm, c: c, through: through, what: what)
 	try requireReads(vm, f: f, dst: dst, c: c, what: what)
 	try requirePlaceHeld(vm, c: c, what: "a read")
+	if vm.h.narrow then try requireWritten(vm, c: c, what: what)
 	let r = vm.h.cellWords.rAt(c)
 	let lent = vm.h.cellWords.lentAt(c)
 	var word = number
@@ -110,33 +111,34 @@ function execTakeWord(mutates vm Vm, x ir.Instr)
 	vm.setWords(x.dst, n: n, w: w)
 end 'execTakeWord'
 
-// fieldOf is the word of a box that an offset names.
+// fieldOf is the cell of a box that begins at the byte an offset names.
 function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns Count throws Halt
 	if vm.address(obj) != 0 'inside'
 		// The address of a field whose words are its record's own, the words of a record held in place: its cells are the
 		// box's from that field on.
 		let c = try target(vm, addr: obj, what: what)
 		let holder = vm.h.cellHolderAt(c)
-		if holder == 0 or vm.h.oKindAt(holder) != kindBox or (offset mod wordBytes) != 0 'outside'
+		if holder == 0 or vm.h.oKindAt(holder) != kindBox 'outside'
 			panic("interp: {what} reaches through an address that is no field of a box, at offset {offset}")
 		end 'outside'
-		let index = try c - vm.h.oDataAt(holder) + offset / wordBytes otherwise panic("interp: {what} reaches before its box")
-		if index >= vm.h.oSizeAt(holder) 'past'
-			panic("interp: {what} reaches outside {objectText(vm, o: holder)} at offset {offset}")
-		end 'past'
-		return vm.h.field(holder, i: index)
+		if offset == 0 then return c
+		return try cellAtByte(vm, o: holder, offset: byteAfter(offsetOf(vm, c: c), bytes: offset), what: what)
 	end 'inside'
 	let o = try live(vm, o: vm.ref(obj), what: what)
 	let kind = vm.h.oKindAt(o)
-	if (kind != kindBox and kind != kindClosure) or (offset mod wordBytes) != 0 or (offset / wordBytes) >= vm.h.oSizeAt(o) 'outside'
-		panic("interp: {what} reaches outside {objectText(vm, o: o)} at offset {offset}")
-	end 'outside'
-	return vm.h.field(o, i: offset / wordBytes)
+	if kind != kindBox and kind != kindClosure then panic("interp: {what} reaches a part of {objectText(vm, o: o)} at offset {offset}")
+	return try cellAtByte(vm, o: o, offset: offset, what: what)
 end 'fieldOf'
+
+// cellAtByte is the cell of the box or closure o that begins at the byte offset, which must be one of its parts or words.
+function cellAtByte(mutates vm Vm, o Count, offset Count, what String) returns Count throws Halt
+	return try vm.h.cellFrom(o, offset: offset) otherwise throw misplaced(vm, o: o, offset: offset, what: what, does: "reaches")
+end 'cellAtByte'
 
 function execLoadField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a field read"
 	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: what)
+	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.dst, c: c, placed: x.placed(), through: vm.num(ir.loadFieldObj(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
 	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadFieldObj(x)), what: what)
 end 'execLoadField'
@@ -146,6 +148,7 @@ function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	let through = vm.num(ir.storeFieldObj(x))
 	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: "a field write")
+	if vm.h.narrow and (try writesPieces(vm, f: f, c: c, src: ir.storeFieldSrc(x), placed: x.placed(), through: through, what: "a field write")) then return
 	try changed(vm, c: c, o: 0)
 	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeFieldSrc(x)))
 	if ir.storeFieldBorrow(x) and isManaged(f, r: ir.storeFieldSrc(x)) 'lends'
@@ -213,6 +216,7 @@ function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a read through an address"
 	let c = try target(vm, addr: ir.loadAtAddr(x), what: what)
 	try requireWord(vm, c: c, what: what)
+	if vm.h.narrow and (try readsPieces(vm, f: f, dst: x.dst, c: c, placed: x.placed(), through: vm.num(ir.loadAtAddr(x)), what: what)) then return
 	raceCell(vm, c: c, write: false)
 	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: ir.accessName(ir.AccessKind.elementReadThroughAddress))
 	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadAtAddr(x)), what: what)
@@ -225,6 +229,7 @@ function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	let through = vm.num(ir.storeAtAddr(x))
 	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: what)
+	if vm.h.narrow and (try writesPieces(vm, f: f, c: c, src: ir.storeAtSrc(x), placed: x.placed(), through: through, what: what)) then return
 	try changed(vm, c: c, o: 0)
 	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeAtSrc(x)))
 	try store(vm, f: f, c: c, src: ir.storeAtSrc(x), what: "the store")
@@ -243,7 +248,7 @@ function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'buffer'
 	raceCell(vm, c: c, write: false)
-	try requireByteSized(vm, c: c, what: what)
+	try requireByteMoved(vm, c: c, moved: ir.bitsMoved(x.placed()), what: what)
 	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadByteAtAddr(x)), what: what)
 end 'execLoadByteAt'
 
@@ -263,8 +268,13 @@ function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'buffer'
 	raceCell(vm, c: c, write: true)
-	try requireByteSized(vm, c: c, what: what)
-	_ = try storedByte(vm, b: 0, n: n, what: what)
+	let moved = ir.bitsMoved(x.placed())
+	try requireByteMoved(vm, c: c, moved: moved, what: what)
+	if ir.accessSigned(moved) 'signed'
+		try requireHeldIn(vm, n: n, r: 0, moved: moved, what: what)
+	end 'signed' else 'unsigned'
+		_ = try storedByte(vm, b: 0, n: n, what: what)
+	end 'unsigned'
 	try changed(vm, c: c, o: 0)
 	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeByteAtSrc(x)))
 	try store(vm, f: f, c: c, src: ir.storeByteAtSrc(x), what: "the store")
@@ -288,6 +298,10 @@ end 'execLoadGlobal'
 // that an operation without a check fits, and a guard before it rules out a divisor of 0, so finding one is
 // a compiler bug, as is a count of 64 or more of a shift the analysis proved below it.
 function execBin(mutates vm Vm, x ir.Instr) throws Halt
+	if vm.h.narrow 'numbers'
+		try requireNumber(vm, r: x.a, what: "an operation")
+		try requireNumber(vm, r: x.b, what: "an operation")
+	end 'numbers'
 	if ir.binProven(x) and ir.isPastWord(vm.num(x.b)) 'wrongProof'
 		throw violation(vm, kind: provenShift, message: "{ir.provenShiftSubject}{ir.bitsOfWord(vm.num(x.b))}{ir.provenShiftViolationTail}")
 	end 'wrongProof'
@@ -301,7 +315,11 @@ function execBin(mutates vm Vm, x ir.Instr) throws Halt
 	vm.setNum(x.dst, n: result)
 end 'execBin'
 
-function execCmp(mutates vm Vm, x ir.Instr)
+function execCmp(mutates vm Vm, x ir.Instr) throws Halt
+	if vm.h.narrow 'numbers'
+		try requireNumber(vm, r: x.a, what: "a comparison")
+		try requireNumber(vm, r: x.b, what: "a comparison")
+	end 'numbers'
 	var a = vm.num(x.a)
 	var b = vm.num(x.b)
 	let referenceA = comparedReference(vm, r: x.a)
@@ -342,10 +360,10 @@ function execGuard(mutates vm Vm, x ir.Instr)
 end 'execGuard'
 
 function execAlloc(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	var words = (ir.allocBytes(x) / wordBytes) as Count
-	if words == 0 then words = 1
-	let o = newBox(vm, words: words)
-	try giveBoxMap(vm, o: o, m: vm.prog.places.boxMapOf(ir.allocTy(f, x: x)), what: "an allocation")
+	let m = vm.prog.places.boxMapOf(ir.allocTy(f, x: x))
+	let bytes = ir.allocBytes(x) if ir.allocBytes(x) > 0 else ir.wordBytes
+	let o = newRoom(vm, bytes: bytes, shape: vm.prog.places.shapeAt(m))
+	try giveBoxMap(vm, o: o, m: m, what: "an allocation")
 	if ir.allocHasDrop(x) then vm.nativeBoxes.insert(o, value: try ir.allocDrop(x) otherwise panic("interp: an allocation that has a drop names none"))
 	vm.setRef(x.dst, o: o)
 end 'execAlloc'
@@ -439,6 +457,7 @@ end 'execMoveSlot'
 
 function execMoveAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
+	if vm.h.narrow then _ = try movesWhole(vm, f: f, r: x.dst, c: c, placed: x.placed(), writes: false, what: "a move through an address")
 	try moveOut(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
 end 'execMoveAt'
 
@@ -532,14 +551,14 @@ end 'mayMeet'
 function argumentRegions(vm Vm, i Count) returns Count
 	let o = argumentClosure(vm, i: i)
 	if o == 0 then return 1
-	return try 1 + (vm.h.oSizeAt(o) - closureHeaderWords) / captureWords otherwise panic("interp: a closure smaller than its header")
+	return table.successor(vm.h.sharedAt(vm.h.oDataAt(o)).owned.count())
 end 'argumentRegions'
 
 // regionCell is the cell of the region at an index that argument word i reaches, the cell of an address, or 0. The cell
 // decides only what the word reaches; whether the callee may change it is the word's access.
 function regionCell(vm Vm, i Count, region Count) returns Count
 	if region == 0 then return addressedCell(vm.argRAt(i))
-	let capture = vm.h.field(argumentClosure(vm, i: i), i: captureWord(region - 1))
+	let capture = captureCell(vm, closure: argumentClosure(vm, i: i), index: table.predecessor(region))
 	return addressedCell(vm.h.cellWords.rAt(capture))
 end 'regionCell'
 
@@ -624,7 +643,7 @@ function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.h.oKindAt(o) != kindClosure 'notClosure'
 		panic("interp: a call through {objectText(vm, o: o)}, which is not a function value")
 	end 'notClosure'
-	let callee = try vm.h.cellWords.nAt(vm.h.field(o, i: closureFnWord)) as Count otherwise panic("interp: a closure that calls no function")
+	let callee = try vm.h.cellWords.nAt(vm.h.cellIn(o, i: closureFnCell)) as Count otherwise panic("interp: a closure that calls no function")
 	var first = 1 as Count
 	if vm.prog.fnTakesClosureAt(callee) then first = 0
 	clearArguments(vm)
@@ -666,11 +685,12 @@ function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, co
 	let body = madeBodyOf(vm, f: f, x: x)
 	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
 	let site = vm.site()
-	let o = vm.h.newClosure(body, captures: count, owned: owned.clone(), site: site)
-	vm.h.setType(o, m: vm.prog.fnCaptureMapAt(body))
+	let m = vm.prog.fnCaptureMapAt(body)
+	let o = vm.h.newClosure(body, bytes: vm.prog.places.sizeAt(m), shape: vm.prog.places.shapeAt(m), owned: owned.clone(), site: site)
+	vm.h.setType(o, m: m)
 	for i in 0 upto count 'captures'
 		let r = f.argAt(try start + i otherwise panic("interp: a capture past the pool"))
-		let c = vm.h.field(o, i: captureWord(i))
+		let c = captureCell(vm, closure: o, index: i)
 		try requireCrossing(vm, fn: body, word: vm.prog.captureRole(body, index: i), r: vm.regRAt(vm.regAt(r)))
 		if (try owned.get(i) otherwise panic("owned: index out of range")) 'owned'
 			try store(vm, f: f, c: c, src: r, what: "the capture of a closure")
@@ -683,6 +703,12 @@ function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, co
 	end 'captures'
 	vm.setRef(x.dst, o: o)
 end 'makeClosure'
+
+// captureCell is the cell of the capture at index of the closure given.
+function captureCell(vm Vm, closure Count, index Count) returns Count
+	let fn = try vm.h.cellWords.nAt(vm.h.cellIn(closure, i: closureFnCell)) as Count otherwise panic("interp: a closure that calls no function")
+	return vm.h.partCell(closure, offset: vm.prog.captureOffset(fn, index: index))
+end 'captureCell'
 
 // execFuncValue gives the one value of a function named as a value (staticClosure).
 function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -703,18 +729,17 @@ function madeBodyOf(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
 	return try vm.prog.fnChildrenAt(vm.curFn).get(ir.madeBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
 end 'madeBodyOf'
 
-// The box of an interface value is a record of the table, which the interpreter names by its index among the
-// program's tables, and the value.
-let boxTableWord = (ir.ifaceTableOffset / wordBytes) as Count
-
-let boxValueWord = (ast.ifaceValueOffset / wordBytes) as Count
+// boxedValue is the cell of the value that the box o of an interface value holds.
+function boxedValue(vm Vm, o Count) returns Count
+	return vm.h.partCell(o, offset: ast.ifaceValueOffset)
+end 'boxedValue'
 
 // setBoxTable makes the box o of an interface value name the table t, by its index among the program's tables, and trap a
 // copy where the table does.
 function setBoxTable(mutates vm Vm, o Count, index Count)
-	let c = vm.h.field(o, i: boxTableWord)
+	let c = vm.h.partCell(o, offset: ir.ifaceTableOffset)
 	raceCell(vm, c: c, write: true)
-	vm.h.cellWords.set(c, n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
+	vm.h.putPart(c, n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0)
 	vm.h.setType(o, m: try vm.prog.tableMaps.get(index) otherwise panic("Program.tableMaps: an index past the end"))
 	let copies = try vm.prog.tableCopies.get(index) otherwise panic("Program.tableCopies: an index past the end")
 	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
@@ -727,19 +752,19 @@ end 'indexOfTable'
 
 // execBox makes an interface value on the heap, which owns the value: it must be in flight, or a scalar.
 function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let o = newBox(vm, words: ast.ifaceBoxBytes / wordBytes)
+	let o = newBox(vm, bytes: ast.ifaceBoxBytes, shape: wordShape)
 	setBoxTable(vm, o: o, index: indexOfTable(vm, t: ir.boxTable(f, x: x)))
-	try store(vm, f: f, c: vm.h.field(o, i: boxValueWord), src: ir.boxValue(x), what: "the box of an interface value")
+	try store(vm, f: f, c: boxedValue(vm, o: o), src: ir.boxValue(x), what: "the box of an interface value")
 	vm.setRef(x.dst, o: o)
 end 'execBox'
 
-// frameRecord is the record of the frame box at index at of the frame that runs, of words words, which are stamped: made the
+// frameRecord is the record of the frame box at index at of the frame that runs, of bytes bytes, whose cells are stamped: made the
 // first time the frame reaches it, a frame area where area says so, and the same one each time after.
-function frameRecord(mutates vm Vm, at Count, words Count, area bool) returns Count
+function frameRecord(mutates vm Vm, at Count, bytes Count, area bool) returns Count
 	let known = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
 	if known != 0 then return known
-	let made = newBox(vm, words: words)
-	vm.h.stampWords(made)
+	let made = newRoom(vm, bytes: bytes, shape: vm.prog.places.finest) if area else newBox(vm, bytes: bytes, shape: wordShape)
+	vm.h.stampCells(made)
 	if area then try vm.h.oFrameArea.set(made, value: true) otherwise panic("Heap.oFrameArea: an index past the end")
 	try vm.fr.boxAt(vm.top).set(at, value: made) otherwise panic("boxAt: index out of range")
 	return made
@@ -749,10 +774,10 @@ end 'frameRecord'
 // index whose value word holds the object stored, or 0, and the new version of the reference its words are stamped through.
 // The caller writes the value word.
 function renewFrameBox(mutates vm Vm, box Count, index Count, stored Count) returns (Count, Count)
-	let o = frameRecord(vm, at: box, words: ast.ifaceBoxBytes / wordBytes, area: false)
+	let o = frameRecord(vm, at: box, bytes: ast.ifaceBoxBytes, area: false)
 	let version = vm.h.nextVersion()
-	stampWrite(vm, c: vm.h.field(o, i: boxTableWord), through: versionWord(version), stored: 0)
-	stampWrite(vm, c: vm.h.field(o, i: boxValueWord), through: versionWord(version), stored: stored)
+	stampWrite(vm, c: vm.h.partCell(o, offset: ir.ifaceTableOffset), through: versionWord(version), stored: 0)
+	stampWrite(vm, c: boxedValue(vm, o: o), through: versionWord(version), stored: stored)
 	setBoxTable(vm, o: o, index: index)
 	return (o, version)
 end 'renewFrameBox'
@@ -766,7 +791,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if isManaged(f, r: src) then _ = try live(vm, o: vm.ref(src), what: "a value that an interface value borrows")
 	let index = indexOfTable(vm, t: ir.frameBoxTable(f, x: x))
 	let (o, version) = renewFrameBox(vm, box: ir.frameBoxBox(x), index: index, stored: vm.ref(src))
-	let c = vm.h.field(o, i: boxValueWord)
+	let c = boxedValue(vm, o: o)
 	try requireWrites(vm, f: f, src: src, c: c, owns: false, what: "a value that an interface value borrows")
 	raceCell(vm, c: c, write: true)
 	copyFromReg(vm, c: c, src: src)
@@ -792,11 +817,11 @@ function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let from = try live(vm, o: vm.ref(src), what: what)
 	let through = vm.num(src)
 	let table = try tableOf(vm, o: from, through: through, what: what)
-	let held = vm.h.field(from, i: boxValueWord)
+	let held = boxedValue(vm, o: from)
 	let (n, r) = try heldWords(vm, dst: x.dst, c: held, through: through, moves: false, what: what)
 	// The source may be the box that is filled, so it is read before either word is stamped.
 	let (o, version) = renewFrameBox(vm, box: ir.frameCopyBox(x), index: table, stored: vm.h.refOf(held))
-	let c = vm.h.field(o, i: boxValueWord)
+	let c = boxedValue(vm, o: o)
 	raceCell(vm, c: c, write: true)
 	vm.h.cellWords.set(c, n: n, r: r, lent: true)
 	vm.nameRecord(x.dst, o: o, version: version)
@@ -807,7 +832,7 @@ end 'execFrameCopy'
 // it, so a function may lend it, and it ends with its frame as a frame box does. Each run gives a reference of a new version,
 // which tells a reference made before the area was filled again from one made after (numberRead).
 function execFrameArea(mutates vm Vm, x ir.Instr)
-	let o = frameRecord(vm, at: ir.frameAreaBox(x), words: ir.frameAreaWords(x), area: true)
+	let o = frameRecord(vm, at: ir.frameAreaBox(x), bytes: ir.wordOffset(ir.frameAreaWords(x)), area: true)
 	let version = vm.h.nextVersion()
 	vm.nameRecord(x.dst, o: o, version: version)
 end 'execFrameArea'
@@ -823,7 +848,7 @@ end 'endFrameBoxes'
 // tableOf is the index among the program's tables of the table that the interface value o names, read through the reference
 // of the number word through.
 function tableOf(mutates vm Vm, o Count, through ir.Word, what String) returns Count throws Halt
-	let c = vm.h.field(o, i: boxTableWord)
+	let c = vm.h.partCell(o, offset: ir.ifaceTableOffset)
 	raceCell(vm, c: c, write: false)
 	let number = try numberRead(vm, c: c, through: through, what: what)
 	return try number as Count otherwise panic("interp: an interface value with no table")
@@ -840,14 +865,14 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	var through = vm.num(f.argAt(start))
 	let index = try tableOf(vm, o: o, through: through, what: what)
 	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
-	var c = vm.h.field(o, i: boxValueWord)
+	var c = boxedValue(vm, o: o)
 	let conv = ir.callWitnessRecv(x)
 	// A box that owns a frozen value (ir.witnessTable) lends the method its contents, read as rt.frozen.get reads them, and
 	// every requirement of its interface reads its receiver (check.frozenHoldable).
 	while vm.h.refOf(c) != 0 and vm.h.oKindAt(vm.h.refOf(c)) == kindFrozen 'frozen'
 		if conv == ir.ReceiverConv.receiverMoved then panic("interp: a call through an interface value moves the contents of the frozen value it holds")
 		let held = try shared(vm, o: vm.h.refOf(c), kind: kindFrozen, what: "a call through an interface value that holds a frozen value")
-		c = vm.h.field(held, i: 0)
+		c = vm.h.cellIn(held, i: 0)
 		through = frozenContents()
 	end 'frozen'
 	requireReceiverStated(vm, f: f, x: x, callee: callee, moved: conv == ir.ReceiverConv.receiverMoved, object: vm.h.refOf(c) != 0)

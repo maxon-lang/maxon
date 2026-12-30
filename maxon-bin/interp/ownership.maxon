@@ -15,6 +15,7 @@ function objectText(vm Vm, o Count) returns String
 	let made = siteText(vm, site: vm.h.oAllocAt(o))
 	let number = vm.h.numberAt(o)
 	if kind == kindString then return "string#{number} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
+	if kind == kindPieces then return "the bytes of parts of a box"
 	let was = vm.h.oSizeAt(o) if kind == kindStale else kind
 	return "{ir.boxKindName(was)}#{number} (made in {made})"
 end 'objectText'
@@ -285,11 +286,17 @@ function live(mutates vm Vm, o Count, what String) returns Count throws Halt
 	return o
 end 'live'
 
-// newBox makes a record of words, owned by no one yet.
-function newBox(mutates vm Vm, words Count) returns Count
+// newBox makes a record of the bytes given, whose cells begin where shape says, owned by no one yet. written is whether it is zeros
+// that may be read.
+function newBox(mutates vm Vm, bytes Count, shape Count, written bool = true) returns Count
 	let site = vm.site()
-	return vm.h.newBox(words, site: site)
+	return vm.h.newBox(bytes, shape: shape, site: site, written: written)
 end 'newBox'
+
+// newRoom is newBox of a box that the code fills part by part before it reads it.
+function newRoom(mutates vm Vm, bytes Count, shape Count) returns Count
+	return newBox(vm, bytes: bytes, shape: shape, written: not vm.h.narrow)
+end 'newRoom'
 
 function newString(mutates vm Vm, consumes text String) returns Count
 	let site = vm.site()
@@ -366,7 +373,7 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 	var objects = project.CountList.create(0)
 	for i in 0 upto d.boxes.count() 'make'
 		let o = match d.boxes.get(i).shape 'shape'
-			words gives newBox(vm, words: ir.datumWordsOf(d.words, first: d.boxes.get(i).first, count: d.boxes.get(i).count))
+			words gives newBox(vm, bytes: ir.datumPartsBytes(d.words, first: d.boxes.get(i).first, count: d.boxes.get(i).count), shape: vm.prog.places.finest)
 			array gives newArrayRoom(vm, count: d.boxes.get(i).capacity)
 			bytes gives newBytesRoom(vm, count: d.boxes.get(i).capacity)
 		end 'shape'
@@ -385,14 +392,19 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 			end 'byte'
 			var c = 0 as Count
 			if box.shape == ir.DatumShape.words 'field'
-				c = try vm.h.oDataAt(o) + at otherwise panic("interp: a constant past memory")
-				at = try at + ir.datumWordWidth(word) otherwise panic("interp: a constant past memory")
+				let offset = at
+				at = byteAfter(at, bytes: word.bytes)
+				// The box starts as zeros.
+				if mayBePadding(word) then continue 'words'
+				c = vm.h.partCell(o, offset: offset)
 			end 'field' else 'element'
 				c = vm.h.newCell(o)
 				vm.h.changingElementsAt(vm.h.oDataAt(o)).push(c)
+				if vm.h.narrow then table.setItemAt(vm.h.oShape, at: o, value: word.bytes)
 			end 'element'
 			let ref = constantWordRef(vm, d: d, word: word, objects: objects)
 			vm.h.cellWords.set(c, n: constantWordNum(word), r: ref, lent: false)
+			if box.shape == ir.DatumShape.words then vm.h.noteMoved(c, moved: ir.movedAs(word.bytes, signed: word.signed))
 		end 'words'
 	end 'fill'
 	if d.shared then vm.h.sharedBoxes.push(try objects.get(d.root) otherwise panic("objects: index out of range"))
@@ -436,7 +448,7 @@ function staticClosure(mutates vm Vm, fn Count) returns Count
 	if let knownSlot = try vm.h.staticClosures.find(fn) 'held'
 		return vm.h.staticClosures.valueAt(knownSlot)
 	end 'held'
-	let o = vm.h.newClosure(fn, captures: 0, owned: BoolList.create(0), site: 0)
+	let o = vm.h.newClosure(fn, bytes: ast.closureCapturesOffset, shape: wordShape, owned: BoolList.create(0), site: 0)
 	try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
 	vm.h.staticClosures.insert(fn, value: o)
 	return o
@@ -571,6 +583,14 @@ function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String)
 	copyFromReg(vm, c: c, src: src)
 end 'store'
 
+// requireWritten goes on when a write has reached the place c, or it was made as zeros. Only a narrow heap tells the parts of a new box
+// that no write has reached from zeros (newRoom).
+function requireWritten(mutates vm Vm, c Count, what String) throws Halt
+	if vm.h.cellWords.unwrittenAt(c) 'unwritten'
+		throw violation(vm, kind: movedUse, message: "{what} reaches {cellText(vm, c: c)} at byte {offsetOf(vm, c: c)}, which nothing has written")
+	end 'unwritten'
+end 'requireWritten'
+
 // requirePlaceHeld goes on when the value of the place c was not taken by a TakeAt that no write has followed: native code
 // leaves the word that the value's new owner may have freed there.
 function requirePlaceHeld(mutates vm Vm, c Count, what String) throws Halt
@@ -677,18 +697,18 @@ function free(mutates vm Vm, o Count) throws Halt
 			let code = vm.nativeBoxes.valueAt(marked)
 			try releaseNative(vm, o: o, code: code)
 		end 'native'
-		for i in 0 upto vm.h.oSizeAt(o) 'fields'
-			try freeCell(vm, c: vm.h.field(o, i: i))
-		end 'fields'
+		for i in 0 upto vm.h.cellCountOf(o) 'parts'
+			try freeCell(vm, c: vm.h.cellIn(o, i: i))
+		end 'parts'
 		return
 	end 'box'
 	if kind == kindFrozen 'frozen'
-		let contents = vm.h.field(o, i: 0)
+		let contents = vm.h.cellIn(o, i: 0)
 		try freeCell(vm, c: contents)
 		return
 	end 'frozen'
 	if kind == kindService 'service'
-		let first = vm.h.field(o, i: 0)
+		let first = vm.h.cellIn(o, i: 0)
 		let ending = vm.h.sharedAt(data).ending
 		if ending == 0 'plain'
 			try freeCell(vm, c: first)
@@ -734,7 +754,7 @@ end 'free'
 function freeCaptures(mutates vm Vm, o Count) throws Halt
 	let data = vm.h.oDataAt(o)
 	for i in 0 upto vm.h.sharedAt(data).owned.count() 'captures'
-		let c = vm.h.field(o, i: captureWord(i))
+		let c = captureCell(vm, closure: o, index: i)
 		if vm.h.sharedAt(data).ownedAt(i) 'owned'
 			try freeCell(vm, c: c)
 		end 'owned' else 'held'

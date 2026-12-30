@@ -851,6 +851,25 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'words'
 	end 'storeValue'
 
+	// loadPlaced and storePlaced are loadValue and storeValue of an access of a place, which may move fewer bytes than the register has: a
+	// read of those extends them as the access says, and a write leaves what lies after them.
+	function loadPlaced(mutates self, f ir.IrFunction, r ir.Reg, address Count, placed ir.Placed)
+		if not ir.isNarrow(placed) 'whole'
+			self.loadValue(f, r: r, address: address)
+			return
+		end 'whole'
+		let read = self.load(address, width: ir.rawWidthOfBytes(ir.placedBytes(placed)))
+		self.setWord(r, value: ir.extendedAs(read as Word64, access: ir.bitsMoved(placed)) as Count)
+	end 'loadPlaced'
+
+	function storePlaced(mutates self, f ir.IrFunction, r ir.Reg, address Count, placed ir.Placed)
+		if not ir.isNarrow(placed) 'whole'
+			self.storeValue(f, r: r, address: address)
+			return
+		end 'whole'
+		self.store(address, value: self.word(r), width: ir.rawWidthOfBytes(ir.placedBytes(placed)))
+	end 'storePlaced'
+
 	function emptyValue(mutates self, f ir.IrFunction, r ir.Reg, address Count)
 		self.storeWord(address, value: 0)
 		if f.kindAt(r) == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(address, b: stringWordOffset), value: 0)
@@ -1307,11 +1326,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitLazyRelease'
 
 	function visitLoadField(mutates self, f ir.IrFunction, x ir.Instr)
-		self.loadValue(f, r: x.dst, address: ir.wrapAdd(self.word(ir.loadFieldObj(x)), b: ir.loadFieldOffset(x)))
+		self.loadPlaced(f, r: x.dst, address: ir.wrapAdd(self.word(ir.loadFieldObj(x)), b: ir.loadFieldOffset(x)), placed: x.placed())
 	end 'visitLoadField'
 
 	function visitStoreField(mutates self, f ir.IrFunction, x ir.Instr)
-		self.storeValue(f, r: ir.storeFieldSrc(x), address: ir.wrapAdd(self.word(ir.storeFieldObj(x)), b: ir.storeFieldOffset(x)))
+		self.storePlaced(f, r: ir.storeFieldSrc(x), address: ir.wrapAdd(self.word(ir.storeFieldObj(x)), b: ir.storeFieldOffset(x)), placed: x.placed())
 	end 'visitStoreField'
 
 	function visitFieldAddr(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1319,20 +1338,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitFieldAddr'
 
 	function visitLoadAt(mutates self, f ir.IrFunction, x ir.Instr)
-		self.loadValue(f, r: x.dst, address: self.word(ir.loadAtAddr(x)))
+		self.loadPlaced(f, r: x.dst, address: self.word(ir.loadAtAddr(x)), placed: x.placed())
 	end 'visitLoadAt'
 
 	function visitStoreAt(mutates self, f ir.IrFunction, x ir.Instr)
-		self.storeValue(f, r: ir.storeAtSrc(x), address: self.word(ir.storeAtAddr(x)))
+		self.storePlaced(f, r: ir.storeAtSrc(x), address: self.word(ir.storeAtAddr(x)), placed: x.placed())
 	end 'visitStoreAt'
 
 	function visitLoadByteAt(mutates self, f ir.IrFunction, x ir.Instr)
-		let value = self.load(self.word(ir.loadByteAtAddr(x)), width: ir.RawWidth.width8)
-		self.setWord(x.dst, value: value)
+		self.loadPlaced(f, r: x.dst, address: self.word(ir.loadByteAtAddr(x)), placed: x.placed())
 	end 'visitLoadByteAt'
 
 	function visitStoreByteAt(mutates self, f ir.IrFunction, x ir.Instr)
-		self.store(self.word(ir.storeByteAtAddr(x)), value: self.word(ir.storeByteAtSrc(x)), width: ir.RawWidth.width8)
+		self.storePlaced(f, r: ir.storeByteAtSrc(x), address: self.word(ir.storeByteAtAddr(x)), placed: x.placed())
 	end 'visitStoreByteAt'
 
 	function visitLoadGlobal(mutates self, f ir.IrFunction, x ir.Instr)

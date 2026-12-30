@@ -1,16 +1,16 @@
 // A box of the heap whose type the IR gives, an Alloc's, a Copy's, an interface value's by its table, a closure's by what its
-// body captures, knows what each of its words holds (ir.WordMap), and an array what its elements do once a place of its type has
-// held it. An access of a place is held to that here: a register of another kind than the place's, a word past the place, a byte
-// access of a wider place and a scalar outside the place's bounds are each a mistyped place. Nothing is held of a place whose
-// holder has no type (a slot, a frame area, a constant, a box that the runtime's entries make), and no address carries a type: the
-// place it names has it. A word that crosses into a function or a closure, or that a function lends, is held to the declaration
+// body captures, knows what its bytes hold (ir.ByteMap), and an array what its elements do once a place of its type has
+// held it. An access of a place is held to that here: a register of another kind than the place's, a byte that begins no place, other
+// bytes than the place takes (parts.maxon) and a scalar outside the place's bounds are each a mistyped place. The type says nothing of a
+// place whose holder has none (a slot, a frame area, a constant, a box that the runtime's entries make), and no address carries a type:
+// the place it names has it. A word that crosses into a function or a closure, or that a function lends, is held to the declaration
 // (Role).
 
 // untyped is the map of a holder of no type, and the row of a place of one.
 let untyped = 0 as Count
 
 // The rows of the places that are no value's. secondWordRow is a String's second word, which the interpreter keeps in the cell of
-// the first, pastRow a word that the type of its box does not have, and elementBoxRow an element of an array of records held in
+// the first, pastRow a cell at which no place of the type of its box begins, and elementBoxRow an element of an array of records held in
 // place, whose cell owns a box of the element's words here, that lowering reads as their address.
 let secondWordRow = 1 as Count
 
@@ -18,19 +18,30 @@ let pastRow = 2 as Count
 
 let elementBoxRow = 3 as Count
 
-// PlaceMaps are the word maps of the types of a program's boxes, in columns: rows are the places, elements, by row, the map of the
-// elements of the array that a place holds, and words the rows of every map's words, one map after another. A map is by its
-// number: where its words start (first), how many it has (sizes), what it is of (names), the maps of the cases of a union held in a
-// box, which follow the union's own, whose only word is the case index (cases), whether its places may hold the address of a value
-// that is somewhere else (lends), as a closure's and an interface value's do, whether it is the words of an element held in
-// place (inPlace), whether it is an element that an array holds as one pointer to a box (boxed),
+// PlaceMaps are the byte maps of the types of a program's boxes, in columns: rows are the places, elements, by row, the map of the
+// elements of the array that a place holds, and cells the rows of every map's cells, one map after another. A map is by its
+// number: its bytes (sizes), the shape that says where in them each of its cells begins (shapeOf, shapes), where its cells start (first)
+// and how many it has (counts), what it is of (names), the maps of the cases of a union held in a
+// box, which follow the union's own, whose only place is the case index, and have its shape (cases), whether its places may hold the
+// address of a value that is somewhere else (lends), as a closure's and an interface value's do, whether it is the words of an element
+// held in place (inPlace), whether it is an element that an array holds as one pointer to a box (boxed),
 // and, of a box of a type with a destructor, the origin of that type (destructed), noType otherwise.
 type PlaceMaps
+	// purpose is which layout of the types the program was lowered for.
+	var purpose as ast.LayoutPurpose
 	var rows as ir.PlaceList
 	var elements as project.CountList
-	var words as project.CountList
+	var cells as project.CountList
 	var first as project.CountList
+	var counts as project.CountList
 	var sizes as project.CountList
+	var shapeOf as project.CountList
+	// shapes are the heap's once the run has one (Vm.new).
+	var shapes as Shapes
+	// finest is the even shape that has a cell wherever a place of a map or an access of the program begins, and narrow whether
+	// any of them moves fewer bytes than a word, but for a byte that a call is lent.
+	var finest as Count
+	var narrow as bool
 	var cases as project.CountList
 	var names as ast.StringList
 	var lends as BoolList
@@ -45,11 +56,13 @@ type PlaceMaps
 	// wordMap is the map of an element that is a plain word, which the library sees the boxes of an array as
 	// (__Builtins.boxesAsWords), or untyped where the program has no such element.
 	var wordMap as Count
+	// constants has the symbol of each constant whose values noteDatum has seen.
+	var constants as table.StringMap with Count
 	// faults are what is wrong with the layouts of the program's types, each once.
 	var faults as ast.StringList
 
-	static function new() returns PlaceMaps
-		var maps = PlaceMaps{rows: ir.PlaceList.create(0), elements: project.CountList.create(0), words: project.CountList.create(0), first: project.CountList.create(0), sizes: project.CountList.create(0), cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxed: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), wordMap: untyped, faults: ast.StringList.create(0)}
+	static function new(purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns PlaceMaps
+		var maps = PlaceMaps{purpose: purpose, rows: ir.PlaceList.create(0), elements: project.CountList.create(0), cells: project.CountList.create(0), first: project.CountList.create(0), counts: project.CountList.create(0), sizes: project.CountList.create(0), shapeOf: project.CountList.create(0), shapes: Shapes.new(), finest: wordShape, narrow: false, cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxed: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), wordMap: untyped, constants: table.StringMap.new(), faults: ast.StringList.create(0)}
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeOpaque))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
@@ -63,11 +76,13 @@ type PlaceMaps
 		elements.push(untyped)
 	end 'addRow'
 
-	// open begins a map of the name whose words are pushed after it, and gives its number.
+	// open begins a map of the name whose places are laid after it, and gives its number.
 	function open(mutates self, consumes name String, lending bool) returns Count
 		let m = first.count()
-		first.push(words.count())
+		first.push(cells.count())
+		counts.push(0)
 		sizes.push(0)
+		shapeOf.push(wordShape)
 		cases.push(0)
 		names.push(name)
 		lends.push(lending)
@@ -77,34 +92,60 @@ type PlaceMaps
 		return m
 	end 'open'
 
-	// push adds the words of map to the map that was opened last.
-	function push(mutates self, map ir.WordMap)
-		let start = words.count()
-		for _ in 0 upto map.words 'words'
-			words.push(pastRow)
-		end 'words'
+	// lay gives the map that was opened last the places of map, in cells of the shape. rest is the row of each cell where no place of
+	// map begins.
+	function lay(mutates self, map ir.ByteMap, shape Count, rest Count)
+		let m = table.predecessor(first.count())
+		let start = self.firstAt(m)
+		let count = shapes.cellsIn(shape, given: map.bytes)
+		for _ in 0 upto count 'cells'
+			cells.push(rest)
+		end 'cells'
 		for place in map.places 'places'
 			if place.kind == ir.PlaceKind.placeRecord then continue 'places'
-			let at = try start + place.at otherwise panic("interp: a word past memory")
-			try words.set(at, value: rows.count()) otherwise panic("interp: a place past the words of its map")
-			if place.words > 1 then try words.set(table.successor(at), value: secondWordRow) otherwise panic("interp: a place past the words of its map")
+			self.setRow(start, shape: shape, offset: place.at, row: rows.count())
+			if place.bytes > ir.wordBytes then self.setRow(start, shape: shape, offset: wordAfter(place.at), row: secondWordRow)
 			self.addRow(place.clone())
 		end 'places'
-		self.close()
-	end 'push'
+		table.setItemAt(counts, at: m, value: count)
+		table.setItemAt(sizes, at: m, value: map.bytes)
+		table.setItemAt(shapeOf, at: m, value: shape)
+	end 'lay'
 
-	// pushUntyped adds count words that nothing is known of to the map that was opened last.
-	function pushUntyped(mutates self, count Count)
-		for _ in 0 upto count 'words'
-			words.push(untyped)
-		end 'words'
-		self.close()
-	end 'pushUntyped'
+	// setRow gives the cell at the byte offset, of the map of the shape whose cells begin at start, the row row.
+	function setRow(mutates self, start Count, shape Count, offset Count, row Count)
+		let cell = try shapes.cellAt(shape, offset: offset) otherwise panic("interp: a place where no cell of its box begins")
+		table.setItemAt(cells, at: try start + cell otherwise panic("interp: a cell past memory"), value: row)
+	end 'setRow'
 
-	function close(mutates self)
-		let m = table.predecessor(first.count())
-		try sizes.set(m, value: try words.count() - self.firstAt(m) otherwise panic("interp: a map that ends before it starts")) otherwise panic("PlaceMaps.sizes: an index past the end")
-	end 'close'
+	// shapeFor is the shape of a box of the bytes given that holds the places of any one of maps, and notes how fine they are.
+	function shapeFor(mutates self, maps ir.ByteMapList, given Count) returns Count
+		var begins = BoolList.create(0)
+		for map in maps 'maps'
+			for place in map.places 'places'
+				if place.kind == ir.PlaceKind.placeRecord then continue 'places'
+				self.noteMoved(place.at, bytes: place.bytes)
+				if isWordStart(place.at) then continue 'places'
+				if begins.isEmpty() then begins = BoolList.filled(given, value: false)
+				table.setItemAt(begins, at: place.at, value: true)
+			end 'places'
+		end 'maps'
+		if begins.isEmpty() then return wordShape
+		var starts = project.CountList.create(0)
+		for (offset, begun) in begins.enumerated() 'bytes'
+			if begun or isWordStart(offset as Count) then starts.push(offset as Count)
+		end 'bytes'
+		return shapes.startingAt(starts, given: given)
+	end 'shapeFor'
+
+	// noteMoved notes that a place or an access of the program is of the bytes given at the byte offset of its box.
+	function noteMoved(mutates self, offset Count, bytes Count)
+		if bytes < ir.wordBytes then narrow = true
+		while evenStart(finest, cell: offset shr finest) != offset 'finer'
+			narrow = true
+			finest = table.predecessor(finest)
+		end 'finer'
+	end 'noteMoved'
 
 	// noteFaults keeps the faults of a layout, and is whether it has any: such a type gets no map.
 	function noteFaults(mutates self, found ast.StringList) returns bool
@@ -139,15 +180,15 @@ type PlaceMaps
 	// addElementCopies makes the maps of what the copy of a lent tuple of the map m copies (copyObject): the box of an element whose
 	// words the tuple is lent the address of, and what a tuple among the elements holds.
 	function addElementCopies(mutates self, mutates tt ast.TypeSlot, p ast.Project, m Count)
-		for i in 0 upto self.sizeAt(m) 'words'
+		for i in 0 upto self.countAt(m) 'cells'
 			let ty = self.partType(m, index: i)
-			if ty == ast.noType then continue 'words'
+			if ty == ast.noType then continue 'cells'
 			if ast.heldInPlace(tt, reads: p.types, t: ty) 'place'
 				self.addBox(tt, p: p, t: ty)
 			end 'place' else 'value'
 				self.addCopy(tt, p: p, t: ty)
 			end 'value'
-		end 'words'
+		end 'cells'
 	end 'addElementCopies'
 
 	// addBox makes the map of a box that an Alloc of the type t makes, unless it is known.
@@ -155,7 +196,7 @@ type PlaceMaps
 		if not begins(boxes, tt: tt, p: p, t: t) then return
 		let from = rows.count()
 		let name = ast.typeName(tt, reads: p.types, t: t)
-		match consumes ir.boxMap(p, tt: tt, t: t) 'map'
+		match consumes ir.boxMap(p, tt: tt, t: t, purpose: purpose) 'map'
 			oneMap(map) then self.addMap(t, name: name, map: map)
 			caseMaps(maps) then self.addCases(t, name: name, maps: maps)
 		end 'map'
@@ -166,26 +207,37 @@ type PlaceMaps
 		self.findElements(tt, p: p, from: from)
 	end 'addBox'
 
-	function addMap(mutates self, t ast.TypeID, name String, map ir.WordMap)
+	function addMap(mutates self, t ast.TypeID, name String, consumes map ir.ByteMap)
 		if self.noteFaults(map.faults) then return
 		let m = self.open(name.clone(), lending: false)
 		boxes.insert(t as Count, value: m)
-		self.push(map)
+		self.layAlone(map, rest: pastRow)
 	end 'addMap'
 
-	function addCases(mutates self, t ast.TypeID, name String, maps ir.WordMapList)
+	// layAlone gives the map that was opened last the places of map, in cells that begin where they do.
+	function layAlone(mutates self, consumes map ir.ByteMap, rest Count)
+		let given = map.bytes
+		let maps = ir.ByteMapList from [map]
+		let shape = self.shapeFor(maps, given: given)
+		self.lay(table.itemAt(maps, at: 0), shape: shape, rest: rest)
+	end 'layAlone'
+
+	function addCases(mutates self, t ast.TypeID, name String, maps ir.ByteMapList)
 		var faulty = false
+		var most = 0 as Count
 		for map in maps 'faults'
 			if self.noteFaults(map.faults) then faulty = true
+			if map.bytes > most then most = map.bytes
 		end 'faults'
 		if faulty or maps.count() == 0 then return
 		let m = self.open(name.clone(), lending: false)
 		boxes.insert(t as Count, value: m)
-		self.push(maps.get(0).ofCaseIndex())
+		let shape = self.shapeFor(maps, given: most)
+		self.lay(maps.get(0).ofCaseIndex(), shape: shape, rest: pastRow)
 		try cases.set(m, value: maps.count()) otherwise panic("PlaceMaps.cases: an index past the end")
 		for i in 0 upto maps.count() 'cases'
 			_ = self.open("case {i} of {name}", lending: false)
-			self.push(maps.get(i))
+			self.lay(maps.get(i), shape: shape, rest: pastRow)
 		end 'cases'
 	end 'addCases'
 
@@ -196,13 +248,19 @@ type PlaceMaps
 		end 'held'
 		byElement.insert(t as Count, value: untyped)
 		if not ir.hasLayout(tt, reads: p.types, b: p.builtins, t: t) then return untyped
-		let map = ir.valueMap(p, tt: tt, t: t, holder: ast.Holder.inElement)
+		let map = ir.valueMap(p, tt: tt, t: t, holder: ast.Holder.inElement, purpose: purpose)
 		if self.noteFaults(map.faults) then return untyped
 		let from = rows.count()
+		let placed = map.holdsRecord()
 		let m = self.open(ast.typeName(tt, reads: p.types, t: t), lending: false)
 		byElement.insert(t as Count, value: m)
-		self.push(map)
-		try inPlace.set(m, value: map.holdsRecord()) otherwise panic("PlaceMaps.inPlace: an index past the end")
+		// An element that an array packs into its buffer of bytes is in no cell.
+		if ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inElement) == ast.HoldingKind.packed 'packed'
+			self.lay(map, shape: wordShape, rest: pastRow)
+		end 'packed' else 'cell'
+			self.layAlone(map, rest: pastRow)
+		end 'cell'
+		try inPlace.set(m, value: placed) otherwise panic("PlaceMaps.inPlace: an index past the end")
 		try boxed.set(m, value: ir.elementIsBoxed(tt, reads: p.types, b: p.builtins, t: t)) otherwise panic("PlaceMaps.boxed: an index past the end")
 		if t == p.builtins.word64Ty then wordMap = m
 		self.findElements(tt, p: p, from: from)
@@ -231,22 +289,13 @@ type PlaceMaps
 		return Role.make(place, content: self.copyMapOf(t), inPlace: placed, exact: exact)
 	end 'roleOf'
 
-	// addHolder makes a map of a closure or of the box of an interface value, whose places follow header words that nothing is
-	// known of, each in a part of stride words where stride is not 0: one for each of the types that has a layout.
-	function addHolder(mutates self, mutates tt ast.TypeSlot, p ast.Project, consumes name String, header Count, types ast.TypeIDList, stride Count) returns Count
+	// addHolder makes the map of the name for map, that of a closure or of the box of an interface value, which nothing is known of the
+	// words of but for its places.
+	function addHolder(mutates self, mutates tt ast.TypeSlot, p ast.Project, consumes name String, consumes map ir.ByteMap) returns Count
 		let from = rows.count()
+		_ = self.noteFaults(map.faults)
 		let m = self.open(name, lending: true)
-		self.pushUntyped(header)
-		for t in types 'types'
-			var held = 0 as Count
-			if ir.hasLayout(tt, reads: p.types, b: p.builtins, t: t) 'known'
-				let map = ir.valueMap(p, tt: tt, t: t, holder: ast.Holder.inCapture)
-				_ = self.noteFaults(map.faults)
-				self.push(map)
-				held = map.words
-			end 'known'
-			self.pushUntyped(try stride - held otherwise panic("interp: a value wider than its part of its holder"))
-		end 'types'
+		self.layAlone(map, rest: untyped)
 		self.findElements(tt, p: p, from: from)
 		return m
 	end 'addHolder'
@@ -255,9 +304,20 @@ type PlaceMaps
 		return try first.get(at) otherwise panic("PlaceMaps.first: an index past the end")
 	end 'firstAt'
 
+	// sizeAt is the bytes of a box of the map at, countAt how many cells they have and shapeAt their shape: the finest for a box of no
+	// type.
 	function sizeAt(at Count) returns borrowed Count
 		return try sizes.get(at) otherwise panic("PlaceMaps.sizes: an index past the end")
 	end 'sizeAt'
+
+	function countAt(at Count) returns borrowed Count
+		return try counts.get(at) otherwise panic("PlaceMaps.counts: an index past the end")
+	end 'countAt'
+
+	function shapeAt(at Count) returns Count
+		if at == untyped then return finest
+		return try shapeOf.get(at) otherwise panic("PlaceMaps.shapeOf: an index past the end")
+	end 'shapeAt'
 
 	function caseCount(at Count) returns borrowed Count
 		return try cases.get(at) otherwise panic("PlaceMaps.cases: an index past the end")
@@ -312,14 +372,14 @@ type PlaceMaps
 		return untyped
 	end 'copyMapOf'
 
-	// rowOf is the row of word index of the map m.
+	// rowOf is the row of cell index of the map m.
 	function rowOf(m Count, index Count) returns Count
-		if index >= self.sizeAt(m) then return pastRow
-		let at = try self.firstAt(m) + index otherwise panic("interp: a word past memory")
-		return try words.get(at) otherwise panic("PlaceMaps.words: an index past the end")
+		if index >= self.countAt(m) then return pastRow
+		let at = try self.firstAt(m) + index otherwise panic("interp: a cell past memory")
+		return try cells.get(at) otherwise panic("PlaceMaps.cells: an index past the end")
 	end 'rowOf'
 
-	// partType is the type of the value that word index of a box of the map m holds or names, or ast.noType for a word of none.
+	// partType is the type of the value that cell index of a box of the map m holds or names, or ast.noType for a cell of none.
 	function partType(m Count, index Count) returns ast.TypeID
 		if m == untyped then return ast.noType
 		let row = self.rowOf(m, index: index)
@@ -333,12 +393,17 @@ type PlaceMaps
 		return self.placeAt(row).liesWithin(self.placeAt(want))
 	end 'rowFits'
 
-	// boxFits is whether a box of the map m may be lent as one of the map want, each word as rowFits says.
+	// laidAlike is whether the boxes of two maps have as many bytes and their cells at the same ones.
+	function laidAlike(a Count, b Count) returns bool
+		return self.sizeAt(a) == self.sizeAt(b) and self.shapeAt(a) == self.shapeAt(b)
+	end 'laidAlike'
+
+	// boxFits is whether a box of the map m may be lent as one of the map want, each part as rowFits says.
 	function boxFits(m Count, want Count, exact bool) returns bool
-		if self.caseCount(m) != self.caseCount(want) or self.sizeAt(m) != self.sizeAt(want) then return false
-		for i in 0 upto self.sizeAt(m) 'words'
+		if self.caseCount(m) != self.caseCount(want) or not self.laidAlike(m, b: want) then return false
+		for i in 0 upto self.countAt(m) 'cells'
 			if not self.rowFits(self.rowOf(m, index: i), want: self.rowOf(want, index: i), exact: exact) then return false
-		end 'words'
+		end 'cells'
 		for i in 0 upto self.caseCount(m) 'cases'
 			if not self.boxFits(self.caseMap(m, caseIndex: i), want: self.caseMap(want, caseIndex: i), exact: exact) then return false
 		end 'cases'
@@ -354,13 +419,27 @@ type PlaceMaps
 	// alike is whether the elements that two maps say are held in one way: words of the same kinds with the same bounds. The
 	// arrays that they hold are compared as each is met.
 	function alike(a Count, b Count) returns bool
-		if self.sizeAt(a) != self.sizeAt(b) or self.inPlaceAt(a) != self.inPlaceAt(b) then return false
-		for i in 0 upto self.sizeAt(a) 'words'
+		if not self.laidAlike(a, b: b) or self.inPlaceAt(a) != self.inPlaceAt(b) then return false
+		for i in 0 upto self.countAt(a) 'cells'
 			if not self.placeAt(self.rowOf(a, index: i)).holdsAlike(self.placeAt(self.rowOf(b, index: i))) then return false
-		end 'words'
+		end 'cells'
 		return true
 	end 'alike'
 end 'PlaceMaps'
+
+// isWordStart is whether a word of a box begins at the byte offset.
+function isWordStart(offset Count) returns bool
+	return offset mod ir.wordBytes == 0
+end 'isWordStart'
+
+// byteAfter is the byte offset bytes past offset, and wordAfter the one a word past it.
+function byteAfter(offset Count, bytes Count) returns Count
+	return try offset + bytes otherwise panic("interp: a byte past memory")
+end 'byteAfter'
+
+function wordAfter(offset Count) returns Count
+	return byteAfter(offset, bytes: ir.wordBytes)
+end 'wordAfter'
 
 // begins is whether the map of the type t is still to be made in made, which has it as untyped from here on: a type with no layout has
 // none.
@@ -458,12 +537,17 @@ function addPlaceMaps(mutates prog Program, mutates tt ast.TypeSlot, p ast.Proje
 		if x.op == ir.Opcode.opDrop then addDropped(prog, tt: tt, p: p, t: ir.dropTy(f, x: x))
 		if x.op == ir.Opcode.opDropSlot then addDropped(prog, tt: tt, p: p, t: ir.dropSlotTy(f, x: x))
 		if x.op == ir.Opcode.opDropAt then addDropped(prog, tt: tt, p: p, t: ir.dropAtTy(f, x: x))
+		noteAccess(prog.places, x: x)
 	end 'instrs'
+	for d in f.datums 'constants'
+		noteDatum(prog.places, d: d)
+	end 'constants'
 	addRoles(prog, tt: tt, p: p, f: f, fi: fi)
 	if f.captureTypes.count() > 0 'closure'
-		let name = "the closure of {prog.symbolAt(fi)}"
-		let m = prog.places.addHolder(tt, p: p, name: name, header: closureHeaderWords, types: f.captureTypes, stride: captureWords)
+		let (map, offsets) = ir.captureMap(p, tt: tt, captured: f.captureTypes, purpose: prog.places.purpose)
+		let m = prog.places.addHolder(tt, p: p, name: "the closure of {prog.symbolAt(fi)}", map: map)
 		try prog.fnCaptureMap.set(fi, value: m) otherwise panic("Program.fnCaptureMap: an index past the end")
+		try prog.fnCaptureOffsets.set(fi, value: offsets) otherwise panic("Program.fnCaptureOffsets: an index past the end")
 	end 'closure'
 	for b in 0 upto f.bodies.count() 'bodies'
 		let child = try prog.fnChildrenAt(fi).get(b) otherwise panic("Program.fnChildren: a body past the end")
@@ -479,14 +563,15 @@ function addDropped(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project
 	prog.places.addArrayCopy(tt, p: p, t: t, element: element)
 end 'addDropped'
 
-// giveBoxMap makes the new box o one of the map m, whose words it must have.
+// giveBoxMap makes the new box o one of the map m, whose bytes it must have.
 function giveBoxMap(mutates vm Vm, o Count, m Count, what String) throws Halt
 	if m == untyped then return
 	// The case of a union is known once its index is stored (requireCaseBox).
 	if vm.prog.places.caseCount(m) == 0 and vm.prog.places.sizeAt(m) != vm.h.oSizeAt(o) 'size'
-		throw violation(vm, kind: mistypedPlace, message: "{what} makes {vm.h.oSizeAt(o)} words for {vm.prog.places.nameAt(m)}, which takes {vm.prog.places.sizeAt(m)}")
+		throw violation(vm, kind: mistypedPlace, message: "{what} makes {vm.h.oSizeAt(o)} bytes for {vm.prog.places.nameAt(m)}, which takes {vm.prog.places.sizeAt(m)}")
 	end 'size'
 	vm.h.setType(o, m: m)
+	if vm.h.narrow then try requirePartsAs(vm, o: o, what: what)
 end 'giveBoxMap'
 
 // giveCopyType gives a copy of a value of the type t what it holds, where what it was copied from had no type: a constant, a frame
@@ -576,7 +661,11 @@ function rowAt(vm Vm, c Count) returns Count
 	if kind == kindArray or kind == kindBytes 'element'
 		return elementBoxRow if vm.prog.places.inPlaceAt(m) else vm.prog.places.rowOf(m, index: 0)
 	end 'element'
-	let index = wordIndex(vm, c: c)
+	var index = vm.h.cellIndexIn(holder, c: c)
+	// A box that was made before its type was known has the finest shape.
+	if vm.h.narrow and vm.h.oShapeAt(holder) != vm.prog.places.shapeAt(m) 'finer'
+		index = try vm.h.shapes.cellAt(vm.prog.places.shapeAt(m), offset: vm.h.shapes.startOf(vm.h.oShapeAt(holder), cell: index)) otherwise return pastRow
+	end 'finer'
 	let cases = vm.prog.places.caseCount(m)
 	if cases == 0 or index == 0 then return vm.prog.places.rowOf(m, index: index)
 	// A payload is the one of the case whose index the box holds now.
@@ -585,14 +674,15 @@ function rowAt(vm Vm, c Count) returns Count
 	return vm.prog.places.rowOf(vm.prog.places.caseMap(m, caseIndex: tag), index: index)
 end 'rowAt'
 
-// wordIndex is which of the words of its box or closure the cell c is.
-function wordIndex(vm Vm, c Count) returns Count
-	return try c - vm.h.field(vm.h.cellHolderAt(c), i: 0) otherwise panic("interp: a cell before the first of its holder")
-end 'wordIndex'
+// offsetOf is the byte of its box or closure at which the cell c begins.
+function offsetOf(vm Vm, c Count) returns Count
+	let holder = vm.h.cellHolderAt(c)
+	return vm.h.shapes.startOf(vm.h.oShapeAt(holder), cell: vm.h.cellIndexIn(holder, c: c))
+end 'offsetOf'
 
 // caseIndexOf is the case index that the box of a union holds.
 function caseIndexOf(vm Vm, box Count) returns Count
-	return ir.bitsOfWord(vm.h.cellWords.nAt(vm.h.field(box, i: 0)))
+	return ir.bitsOfWord(vm.h.cellWords.nAt(vm.h.cellIn(box, i: 0)))
 end 'caseIndexOf'
 
 // takes is whether a register of the kind k may read what a place of the kind holds.
@@ -641,11 +731,18 @@ function requireReads(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, what 
 	end 'other'
 	if row == elementBoxRow 'element'
 		let box = vm.h.refOf(c)
-		if box != 0 and vm.h.oTypeAt(box) == untyped then vm.h.setType(box, m: vm.h.oTypeAt(vm.h.cellHolderAt(c)))
+		if box != 0 and vm.h.oTypeAt(box) == untyped then try giveBoxMap(vm, o: box, m: vm.h.oTypeAt(vm.h.cellHolderAt(c)), what: what)
 	end 'element'
 	let elements = vm.prog.places.elementsAt(row)
 	if elements != untyped then try giveLent(vm, o: vm.h.refOf(c), m: elements, what: what)
 end 'requireReads'
+
+// isGiven is whether a write gives a place of the row a word of the kind k: the address of a record's words is read as a scalar, and never
+// written as one.
+function isGiven(vm Vm, row Count, k ir.IrKind) returns bool
+	let kind = vm.prog.places.placeAt(row).kind
+	return takes(kind, k: k) and (k != ir.IrKind.kindScalar or kind != ir.PlaceKind.placeWords)
+end 'isGiven'
 
 // requireWrites goes on when the place c may be given what the register src of f holds, and else is a mistyped place. owns is
 // whether the place takes the value over, as against borrowing it.
@@ -664,13 +761,11 @@ function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, owns
 		throw mistyped(vm, c: c, row: row, what: what, does: "writes an address")
 	end 'address'
 	let scalar = k == ir.IrKind.kindScalar
-	if not takes(vm.prog.places.placeAt(row).kind, k: k) or (scalar and vm.prog.places.placeAt(row).kind == ir.PlaceKind.placeWords) 'other'
+	if not isGiven(vm, row: row, k: k) 'other'
 		throw mistyped(vm, c: c, row: row, what: what, does: "writes a {ir.kindName(k)} word")
 	end 'other'
 	if scalar 'scalar'
-		let n = vm.regNAt(at)
-		if not vm.prog.places.placeAt(row).admits(n) and (n != 0 or not isElement(vm, holder: vm.h.cellHolderAt(c))) then throw mistyped(vm, c: c, row: row, what: what, does: "writes {n}")
-		if vm.prog.places.placeAt(row).kind == ir.PlaceKind.placeCase and vm.prog.places.placeAt(row).ty == ast.noType then try requireCaseBox(vm, c: c, caseIndex: ir.bitsOfWord(n), what: what)
+		try requireAdmits(vm, c: c, row: row, n: vm.regNAt(at), what: what)
 		return
 	end 'scalar'
 	let elements = vm.prog.places.elementsAt(row)
@@ -681,6 +776,12 @@ function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, owns
 		try giveLent(vm, o: vm.ref(src), m: elements, what: what)
 	end 'borrower'
 end 'requireWrites'
+
+// requireAdmits goes on when the scalar place c, of the row row, may hold n, a case index only where its box has the bytes of the case.
+function requireAdmits(mutates vm Vm, c Count, row Count, n ir.Word, what String) throws Halt
+	if not vm.prog.places.placeAt(row).admits(n) and (n != 0 or not isElement(vm, holder: vm.h.cellHolderAt(c))) then throw mistyped(vm, c: c, row: row, what: what, does: "writes {n}")
+	if vm.prog.places.placeAt(row).kind == ir.PlaceKind.placeCase and vm.prog.places.placeAt(row).ty == ast.noType then try requireCaseBox(vm, c: c, caseIndex: ir.bitsOfWord(n), what: what)
+end 'requireAdmits'
 
 // isElement is whether the typed object holder has the words of elements of an array, which are 0 where a slot was emptied (a
 // takeSlot, a clearSlot), whatever the bounds of the element's type.
@@ -693,7 +794,7 @@ end 'isElement'
 function requireSecondWord(mutates vm Vm, c Count, what String) throws Halt
 	let holder = vm.h.cellHolderAt(c)
 	if holder == 0 or vm.h.oKindAt(holder) != kindBox then return
-	if table.successor(wordIndex(vm, c: c)) == vm.h.oSizeAt(holder) 'last'
+	if wordAfter(wordAfter(offsetOf(vm, c: c))) > vm.h.oSizeAt(holder) 'last'
 		throw violation(vm, kind: mistypedPlace, message: "{what} writes a String at the last word of {objectText(vm, o: holder)}")
 	end 'last'
 end 'requireSecondWord'
@@ -704,17 +805,17 @@ function lendsPlaces(vm Vm, c Count) returns bool
 	return vm.prog.places.lendsAt(vm.h.oTypeAt(vm.h.cellHolderAt(c)))
 end 'lendsPlaces'
 
-// requireCaseBox goes on when the box of the union whose case index the cell c is has the words of the case.
+// requireCaseBox goes on when the box of the union whose case index the cell c is has the bytes of the case.
 function requireCaseBox(mutates vm Vm, c Count, caseIndex Count, what String) throws Halt
 	let holder = vm.h.cellHolderAt(c)
 	let m = vm.prog.places.caseMap(vm.h.oTypeAt(holder), caseIndex: caseIndex)
 	if vm.prog.places.sizeAt(m) != vm.h.oSizeAt(holder) 'size'
-		throw violation(vm, kind: mistypedPlace, message: "{what} makes a box of {vm.h.oSizeAt(holder)} words {vm.prog.places.nameAt(m)}, which takes {vm.prog.places.sizeAt(m)}")
+		throw violation(vm, kind: mistypedPlace, message: "{what} makes a box of {vm.h.oSizeAt(holder)} bytes {vm.prog.places.nameAt(m)}, which takes {vm.prog.places.sizeAt(m)}")
 	end 'size'
 end 'requireCaseBox'
 
-// requireAddressed goes on when an address of the cell c is one of a value: never of a String's second word or of a word past the box's
-// type.
+// requireAddressed goes on when an address of the cell c is one of a value: never of a String's second word or of bytes where no value of
+// the box's type begins.
 function requireAddressed(mutates vm Vm, c Count, what String) throws Halt
 	let row = rowAt(vm, c: c)
 	if row == secondWordRow or row == pastRow then throw mistyped(vm, c: c, row: row, what: what, does: "names it")
@@ -753,19 +854,26 @@ end 'storedByte'
 // mistyped is the violation of an access of the place c, of the row row, that does what the place is not for.
 function mistyped(mutates vm Vm, c Count, row Count, what String, does String) returns Halt
 	let holder = vm.h.cellHolderAt(c)
-	var m = vm.h.oTypeAt(holder)
 	var place = "an element"
 	let kind = vm.h.oKindAt(holder)
-	if kind == kindBox or kind == kindClosure 'word'
-		let index = wordIndex(vm, c: c)
-		place = "word {index}"
-		if index > 0 and vm.prog.places.caseCount(m) != 0 then m = vm.prog.places.caseMap(m, caseIndex: caseIndexOf(vm, box: holder))
-	end 'word'
-	var holds = vm.prog.places.placeAt(row).valueText()
-	if row == secondWordRow then holds = "the second word of a String"
-	if row == pastRow then holds = "no word"
-	return violation(vm, kind: mistypedPlace, message: "{what} {does} at {place} of {objectText(vm, o: holder)}, where {vm.prog.places.nameAt(m)} has {holds}")
+	if kind == kindBox or kind == kindClosure then place = "byte {offsetOf(vm, c: c)}"
+	return violation(vm, kind: mistypedPlace, message: "{what} {does} at {place} of {objectText(vm, o: holder)}, where {mapNameAt(vm, c: c)} has {rowText(vm, row: row)}")
 end 'mistyped'
+
+// mapNameAt is what the map of the holder of the cell c is of, the case that a union's box holds past its case index.
+function mapNameAt(vm Vm, c Count) returns String
+	let holder = vm.h.cellHolderAt(c)
+	let m = vm.h.oTypeAt(holder)
+	if vm.prog.places.caseCount(m) == 0 or vm.h.cellIndexIn(holder, c: c) == 0 then return vm.prog.places.nameAt(m).clone()
+	return vm.prog.places.nameAt(vm.prog.places.caseMap(m, caseIndex: caseIndexOf(vm, box: holder))).clone()
+end 'mapNameAt'
+
+// rowText is what a place of the row row holds, for a report.
+function rowText(vm Vm, row Count) returns String
+	if row == secondWordRow then return "the second word of a String"
+	if row == pastRow then return "no value"
+	return vm.prog.places.placeAt(row).valueText()
+end 'rowText'
 
 // requireCrossing goes on when the reference word r may cross as the word word of the roles of the function fn: an argument, the result
 // that it lends or a capture of its closure. A capture or a result that is the address of a place, which no let is, is of a place that
@@ -797,24 +905,25 @@ function wordsAddress(vm Vm, r ir.Word) returns ir.Word
 	return r
 end 'wordsAddress'
 
-// requireWordsAs holds the words of a value held in place, at the address r, to those of the role's type, one by one.
+// requireWordsAs holds the words of a value held in place, at the address r, to those of the role's type, part by part.
 function requireWordsAs(mutates vm Vm, r ir.Word, role Role, exact bool, fn Count, word Count) throws Halt
 	var holder = objectOf(r)
-	var first = 0 as Count
+	var from = 0 as Count
 	let c = addressedCell(r)
 	if c != 0 'inside'
 		holder = vm.h.cellHolderAt(c)
 		if holder == 0 or vm.h.oKindAt(holder) != kindBox then return
-		first = wordIndex(vm, c: c)
+		from = offsetOf(vm, c: c)
 	end 'inside'
 	if holder == 0 or vm.h.oTypeAt(holder) == untyped or vm.h.oTypeAt(holder) == role.content then return
-	for i in 0 upto vm.prog.places.sizeAt(role.content) 'words'
-		let index = try first + i otherwise panic("interp: a word past memory")
-		let inside = index < vm.h.oSizeAt(holder)
-		let at = vm.h.field(holder, i: index if inside else first)
-		let row = rowAt(vm, c: at) if inside else pastRow
-		if not fits(vm, row: row, want: vm.prog.places.rowOf(role.content, index: i), exact: exact) then throw miscrossed(vm, c: at, row: row, want: vm.prog.places.rowOf(role.content, index: i), fn: fn, word: word)
-	end 'words'
+	let first = vm.h.partCell(holder, offset: from)
+	for i in 0 upto vm.prog.places.countAt(role.content) 'parts'
+		let want = vm.prog.places.rowOf(role.content, index: i)
+		let offset = byteAfter(from, bytes: vm.h.shapes.startOf(vm.prog.places.shapeAt(role.content), cell: i))
+		let at = try vm.h.cellFrom(holder, offset: offset) otherwise 0 as Count
+		let row = rowAt(vm, c: at) if at != 0 else pastRow
+		if not fits(vm, row: row, want: want, exact: exact) then throw miscrossed(vm, c: at if at != 0 else first, row: row, want: want, fn: fn, word: word)
+	end 'parts'
 end 'requireWordsAs'
 
 // requirePlaceAs holds the place c to the role: how it holds its value, and what the value that it holds now is.

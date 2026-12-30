@@ -5,7 +5,7 @@
 // different racers, one of them a write, that nothing orders is a failure, which the run makes an internal error
 // naming the place, the two racers and the seed.
 //
-// A whole read is a native read of many elements at once: of an array's elements, a byte array's bytes or a box's words. Every
+// A whole read is a native read of many elements at once: of an array's elements, a byte array's bytes or a box's parts. Every
 // one takes its contents through the door (readBytes, readCells and readBox), which a new entry that reads contents uses too:
 // it records a read of the array's structure and one span of what was read (racespans.maxon), and nothing for each element. A
 // write of an element is held to the spans that cover its index, and marks its racer as a writer of the object, which a whole
@@ -592,9 +592,9 @@ end 'raceForkChunks'
 function raceTakeChunk(mutates vm Vm, t Count, chunk Count, part Count)
 	if not vm.race.on then return
 	vm.race.become(t, id: vm.parallels.racerAt(vm.threadAt(t).job, chunk: chunk))
-	for i in 0 upto vm.h.oSizeAt(part) 'words'
-		raceFresh(vm, c: vm.h.field(part, i: i))
-	end 'words'
+	for i in 0 upto vm.h.cellCountOf(part) 'cells'
+		raceFresh(vm, c: vm.h.cellIn(part, i: i))
+	end 'cells'
 	vm.race.clearObject(part)
 end 'raceTakeChunk'
 
@@ -751,13 +751,13 @@ function raceWritten(mutates vm Vm, c Count, t Count)
 	end 'reader'
 end 'raceWritten'
 
-// indexInHolder is the index of the element, byte or word that the cell c of the object o is. The index of an element of an
+// indexInHolder is the index of the element, byte or part that the cell c of the object o is. The index of an element of an
 // array is kept in its cell, which an insert or a remove leaves stale, so it counts only where the array holds that cell there,
 // and else every cell of the array is given its index again.
 function indexInHolder(mutates vm Vm, o Count, c Count) returns Count throws Miss
 	let kind = vm.h.oKindAt(o)
 	if kind == kindBytes then return vm.h.cellIndexAt(c)
-	if kind == kindBox then return try c - vm.h.oDataAt(o) otherwise panic("interp: a word before its box")
+	if kind == kindBox then return vm.h.cellIndexIn(o, c: c)
 	if kind != kindArray then panic("interp: a whole read of {objectText(vm, o: o)}")
 	let data = vm.h.oDataAt(o)
 	if hintHolds(vm, data: data, c: c) then return vm.h.cellIndexAt(c)
@@ -789,13 +789,13 @@ function readCells(mutates vm Vm, a Count, start Count, count Count) returns pro
 	return copiedCells(vm.h.unwatchedElementsAt(data), start: start, stop: stop)
 end 'readCells'
 
-// readBox records a whole read of all the words of the box o, whose cells its caller then reads.
+// readBox records a whole read of all the parts of the box o, whose cells its caller then reads.
 function readBox(mutates vm Vm, o Count)
-	let words = vm.h.oSizeAt(o)
-	_ = recordWholeRead(vm, o: o, start: 0, count: words, length: words)
+	let count = vm.h.cellCountOf(o)
+	_ = recordWholeRead(vm, o: o, start: 0, count: count, length: count)
 end 'readBox'
 
-// recordWholeRead records a read of count elements, bytes or words from start of the object o, which holds length of them, and
+// recordWholeRead records a read of count elements, bytes or parts from start of the object o, which holds length of them, and
 // gives where the read stops. An array's structure is read however few elements are.
 function recordWholeRead(mutates vm Vm, o Count, start Count, count Count, length Count) returns Count
 	let stop = try start + count otherwise panic("interp: a span past memory")
@@ -820,11 +820,11 @@ function raceEarlierWrites(mutates vm Vm, o Count, start Count, stop Count, t Co
 	end 'elements'
 end 'raceEarlierWrites'
 
-// cellAt is the cell of the element, byte or word at index i of the object o. It throws for a byte that has none, of which no
+// cellAt is the cell of the element, byte or part at index i of the object o. It throws for a byte that has none, of which no
 // write was recorded.
 function cellAt(vm Vm, o Count, i Count) returns Count throws Miss
 	let kind = vm.h.oKindAt(o)
-	if kind == kindBox then return vm.h.field(o, i: i)
+	if kind == kindBox then return vm.h.cellIn(o, i: i)
 	let data = vm.h.oDataAt(o)
 	if kind == kindArray then return try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
 	if kind != kindBytes then panic("interp: a whole read of {objectText(vm, o: o)}")

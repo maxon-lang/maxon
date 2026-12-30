@@ -33,6 +33,11 @@ let kindBytes = ir.byteArrayBoxKind
 // the function it calls (here the function's index) and its drop routine (unused here), then what it captured.
 let kindClosure = ir.functionValueBoxKind
 
+// kindPieces is what a register names that holds the bytes of several parts of a box, or of a part and what lies around it, as a
+// copy of the box word by word moves them (parts.maxon): one immortal object for each way that parts share a word, which oSize
+// holds, and the register's number their bytes.
+let kindPieces = 65 as Count
+
 // kindPromise is the promise of an async call or of a reply, which has no words: its contents are a row of the Vm's
 // promises (oData), which the coroutine or the message fills and an await reads.
 let kindPromise = ir.promiseBoxKind
@@ -41,18 +46,8 @@ let kindPromise = ir.promiseBoxKind
 // (oData), which its answer finishes, and its free finishes with ReplyStopped.serviceStopped where no answer did.
 let kindReply = ir.deferredReplyBoxKind
 
-// closureFnWord is the word of a closure that holds the function it calls.
-let closureFnWord = 1 as Count
-
-// closureHeaderWords are the words of a closure before what it captured, and captureWords the words of each capture.
-let closureHeaderWords = (ast.closureCapturesOffset / wordBytes) as Count
-
-let captureWords = (ast.closureCaptureBytes / wordBytes) as Count
-
-// captureWord is the word of a closure that its capture at an index starts at.
-function captureWord(index Count) returns Count
-	return (ast.currentCaptureOffset(index) / wordBytes) as Count
-end 'captureWord'
+// closureFnCell is which cell of a closure holds the function it calls: the one after its count's.
+let closureFnCell = 1 as Count
 
 // A site is a place in a function, for a report: where a value was made or freed. It is the function's index, the block and
 // the instruction in it packed in a word, and 0 for the start of the program, where no function runs yet.
@@ -307,7 +302,7 @@ interface RowWrite
 	function count(mutates column project.CountList, at Count, value Count)
 	function flag(mutates column BoolList, at Count, value bool)
 	function number(mutates column ir.WordList, at Count, value ir.Word)
-	function words(mutates column cells.Words, at Count)
+	function words(mutates column cells.Words, at Count, written bool)
 end 'RowWrite'
 
 enum NextRow implements RowWrite
@@ -325,8 +320,8 @@ enum NextRow implements RowWrite
 		column.push(value)
 	end 'number'
 
-	function words(mutates column cells.Words, at Count)
-		column.push()
+	function words(mutates column cells.Words, at Count, written bool)
+		column.push(written)
 	end 'words'
 end 'NextRow'
 
@@ -345,8 +340,9 @@ enum TakenRow implements RowWrite
 		table.setItemAt(column, at: at, value: value)
 	end 'number'
 
-	function words(mutates column cells.Words, at Count)
+	function words(mutates column cells.Words, at Count, written bool)
 		column.set(at, n: 0, r: 0, lent: false)
+		if not written then column.leaveUnwritten(at)
 	end 'words'
 end 'TakenRow'
 
@@ -404,7 +400,7 @@ end 'isSharedKind'
 // the slots of a frame that returned, by the next frame of its function (takeSlots, by the frame's epoch), and the places of
 // elements that an array gave up, by its next elements (elementPlace, by its version).
 type Heap
-	// A cell is a place that holds a value: a frame slot, a word of a box, an element of a primitive. A value is two words: a
+	// A cell is a place that holds a value: a frame slot, a part of a box, an element of a primitive. A value is two words: a
 	// scalar is n; a handle of an object is r; and an address, a borrow of a cell that a callee may change, has the cell's
 	// handle negated in r and the version of the structure it was taken in in n. A cell lends the object it names rather than
 	// owning it where its word does: a cursor's word that borrows the buffer it walks, which the cell's owner neither frees
@@ -418,6 +414,8 @@ type Heap
 	// contentsBox is, by contentsKey, the object that the contents are of, or 0 once it is reclaimed.
 	var contentsBox as project.CountList
 	var cellFrame as project.CountList
+	// cellIndex is, of a slot, which of its frame's it is, of an element or a byte its index, and of a cell of a box what the last write
+	// of it moved, where the heap is narrow (parts.maxon).
 	var cellIndex as project.CountList
 	// An object's columns. oData is where its contents are: the first cell of a box, an index into the heap's texts, buffers,
 	// element lists or shared data by its kind.
@@ -437,8 +435,17 @@ type Heap
 	// oTrapsCopy is whether an object is the box of an interface value whose table traps a copy: its interface does not
 	// reach Copyable, as the table of the executable that the back end writes does (backend.emitTable).
 	var oTrapsCopy as BoolList
-	// oType is the word map of what the object holds (PlaceMaps), an array's of its elements, or untyped.
+	// oType is the byte map of what the object holds (PlaceMaps), an array's of its elements, or untyped.
 	var oType as project.CountList
+	// oShape is, for a box or a closure, where in its bytes its cells begin (Shapes), for an array whose elements a runtime entry was
+	// given the bytes of those bytes (noteElementBytes), and 0 for any other object.
+	var oShape as project.CountList
+	var shapes as Shapes
+	// narrow is whether a part of the program's boxes, or an access of one, is of fewer bytes than a word (PlaceMaps.narrow): until
+	// then each access is of whole words, and nothing is asked of which bytes it moves.
+	var narrow as bool
+	// pieces are the objects of kindPieces, by what they hold.
+	var pieces as table.IntMap with Count
 	var oOwner as project.CountList
 	// oVersion is the version of an object's structure, drawn from lastVersion as it is made and at each change of it, so
 	// that no two structures share one.
@@ -450,6 +457,7 @@ type Heap
 	var oLentVersion as project.CountList
 	var lastVersion as Count
 	var oData as project.CountList
+	// oSize is the bytes of a box or a closure, and 1 for the one cell of a frozen value or a service.
 	var oSize as project.CountList
 	// oCapacity is, for an array or a byte array, how many elements the native box's buffer holds (its capacity word): what
 	// rt.array.capacity answers and what a read's room is judged by (spareBytes). Only the constructors of arrays and byte arrays
@@ -499,7 +507,7 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), contentsBox: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oNumber: project.CountList.create(0), made: 0, oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), cellRuns: FreeRuns.new(), stampRuns: FreeRuns.new(), freeObjects: project.CountList.create(0), freeTexts: project.CountList.create(0), freeBuffers: project.CountList.create(0), freeElements: project.CountList.create(0), freeShareds: project.CountList.create(0), poisoning: false, bytesMade: 0, sweepAt: sweepFloor, sweepDue: false, eager: false, mostContents: 0, shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), staticClosures: table.IntMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), contentsBox: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oNumber: project.CountList.create(0), made: 0, oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oShape: project.CountList.create(0), shapes: Shapes.new(), narrow: false, pieces: table.IntMap.new(), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), cellRuns: FreeRuns.new(), stampRuns: FreeRuns.new(), freeObjects: project.CountList.create(0), freeTexts: project.CountList.create(0), freeBuffers: project.CountList.create(0), freeElements: project.CountList.create(0), freeShareds: project.CountList.create(0), poisoning: false, bytesMade: 0, sweepAt: sweepFloor, sweepDue: false, eager: false, mostContents: 0, shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), staticClosures: table.IntMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
 		h.writeRow(NextRow.row, o: 0, kind: 0, number: 0, version: 0, site: 0)
@@ -518,30 +526,31 @@ type Heap
 		return c
 	end 'newCell'
 
-	// newCells is the first of count cells of holder that are one after another.
-	function newCells(mutates self, count Count, holder Count) returns Count
+	// newCells is the first of count cells of holder that are one after another, which hold 0 where written says so, and else nothing
+	// that may be read.
+	function newCells(mutates self, count Count, holder Count, written bool = true) returns Count
 		let first = cellRuns.take(count, next: cellWords.count())
-		self.claimCells(first, count: count, holder: holder)
+		self.claimCells(first, count: count, holder: holder, written: written)
 		return first
 	end 'newCells'
 
 	// claimCells makes the count cells from first on new cells of holder: the next ones where first is the next cell, and
 	// else ones that were given back.
-	function claimCells(mutates self, first Count, count Count, holder Count)
+	function claimCells(mutates self, first Count, count Count, holder Count, written bool = true)
 		self.charge(try count * cellBytes otherwise panic("interp: cells past memory"))
 		if first == cellWords.count() 'next'
-			self.writeCells(NextRow.row, first: first, count: count, holder: holder)
+			self.writeCells(NextRow.row, first: first, count: count, holder: holder, written: written)
 		end 'next' else 'taken'
-			self.writeCells(TakenRow.row, first: first, count: count, holder: holder)
+			self.writeCells(TakenRow.row, first: first, count: count, holder: holder, written: written)
 		end 'taken'
 	end 'claimCells'
 
 	// writeCells makes the count cells from first on new cells of holder.
-	function writeCells(mutates self, row Row, first Count, count Count, holder Count) uses Row where Row implements RowWrite
+	function writeCells(mutates self, row Row, first Count, count Count, holder Count, written bool = true) uses Row where Row implements RowWrite
 		let held = self.holderWord(holder)
 		for i in 0 upto count 'each'
 			let c = try first + i otherwise panic("interp: a cell past memory")
-			row.words(cellWords, at: c)
+			row.words(cellWords, at: c, written: written)
 			row.count(cellHolder, at: c, value: held)
 			row.count(cellFrame, at: c, value: 0)
 			row.count(cellIndex, at: c, value: 0)
@@ -596,10 +605,12 @@ type Heap
 		let box = self.takeObjectRow(kind, number: number, version: version, site: madeAt)
 		self.holdContents(box, row: row)
 		let words = self.oTypeAt(old)
+		let shape = self.oShapeAt(old)
 		let capacity = self.oCapacityAt(old)
 		let owner = self.oOwnerAt(old)
 		let newVersion = self.nextVersion()
 		table.setItemAt(oType, at: box, value: words)
+		table.setItemAt(oShape, at: box, value: shape)
 		table.setItemAt(oCapacity, at: box, value: capacity)
 		table.setItemAt(oOwner, at: box, value: owner)
 		table.setItemAt(oOwner, at: old, value: 0)
@@ -686,6 +697,7 @@ type Heap
 		row.count(oStamps, at: o, value: 0)
 		row.flag(oTrapsCopy, at: o, value: false)
 		row.count(oType, at: o, value: untyped)
+		row.count(oShape, at: o, value: 0)
 		row.count(oOwner, at: o, value: 0)
 		row.count(oVersion, at: o, value: version)
 		row.count(oLender, at: o, value: 0)
@@ -697,26 +709,28 @@ type Heap
 		row.count(oFreedAt, at: o, value: 0)
 	end 'writeRow'
 
-	// newClosure makes a function value that calls the function fn and holds what it captured, which the caller then stores
-	// in its words from closureHeaderWords on.
-	function newClosure(mutates self, fn Count, captures Count, consumes owned BoolList, site Count) returns Count
+	// newClosure makes a function value of the bytes and the shape given that calls the function fn and holds what it captured, which the
+	// caller then stores where its body's captures lie.
+	function newClosure(mutates self, fn Count, bytes Count, shape Count, consumes owned BoolList, site Count) returns Count
 		let o = self.newObject(kindClosure, site: site)
-		let words = captureWord(captures)
-		let first = self.newCells(words, holder: o)
+		let first = self.newCells(shapes.cellsIn(shape, given: bytes), holder: o)
 		let data = self.oDataAt(o)
 		self.sharedAt(data).cell = first
 		self.sharedAt(data).owned = owned
-		table.setItemAt(oSize, at: o, value: words)
-		cellWords.set(try first + closureFnWord otherwise panic("interp: a word past memory"), n: try fn as ir.Word otherwise panic("interp: a function past a word"), r: 0, lent: false)
+		table.setItemAt(oSize, at: o, value: bytes)
+		table.setItemAt(oShape, at: o, value: shape)
+		cellWords.set(self.cellIn(o, i: closureFnCell), n: try fn as ir.Word otherwise panic("interp: a function past a word"), r: 0, lent: false)
 		return o
 	end 'newClosure'
 
-	// newBox makes a record of words, each its own cell.
-	function newBox(mutates self, words Count, site Count) returns Count
+	// newBox makes a record of the bytes given, whose cells begin where shape says, and hold 0 where written says so, and else nothing
+	// that may be read.
+	function newBox(mutates self, bytes Count, shape Count, site Count, written bool = true) returns Count
 		let o = self.newObject(kindBox, site: site)
-		let first = self.newCells(words, holder: o)
+		let first = self.newCells(shapes.cellsIn(shape, given: bytes), holder: o, written: written)
 		table.setItemAt(oData, at: o, value: first)
-		table.setItemAt(oSize, at: o, value: words)
+		table.setItemAt(oSize, at: o, value: bytes)
+		table.setItemAt(oShape, at: o, value: shape)
 		return o
 	end 'newBox'
 
@@ -816,21 +830,21 @@ type Heap
 		if needed > capacity then self.holdCapacity(o, count: grownCapacity(capacity, required: needed))
 	end 'reserveGrown'
 
-	// stampWords gives each word of the box o, a frame area or a frame box, its stamps, which no write has set.
-	function stampWords(mutates self, o Count)
-		let words = self.oSizeAt(o)
+	// stampCells gives each cell of the box o, a frame area or a frame box, its stamps, which no write has set.
+	function stampCells(mutates self, o Count)
+		let count = self.cellCountOf(o)
 		let next = stamps.count()
-		let first = stampRuns.take(words, next: next)
+		let first = stampRuns.take(count, next: next)
 		table.setItemAt(oStamps, at: o, value: first)
-		for i in 0 upto words 'words'
+		for i in 0 upto count 'cells'
 			let at = try first + i otherwise panic("interp: a stamp past memory")
 			if first == next 'next'
 				stamps.writeRow(NextRow.row, at: at)
 			end 'next' else 'taken'
 				stamps.writeRow(TakenRow.row, at: at)
 			end 'taken'
-		end 'words'
-	end 'stampWords'
+		end 'cells'
+	end 'stampCells'
 
 	// stampsOf is where in stamps those of the cell c are, or 0 for a cell of no frame area or frame box.
 	function stampsOf(c Count) returns Count
@@ -838,7 +852,7 @@ type Heap
 		if holder == 0 then return 0
 		let first = self.oStampsAt(holder)
 		if first == 0 then return 0
-		return try first + c - self.oDataAt(holder) otherwise panic("interp: a word before the first of its area")
+		return try first + c - self.oDataAt(holder) otherwise panic("interp: a cell before the first of its area")
 	end 'stampsOf'
 
 	// nextVersion is a version no structure and no reference has had.
@@ -893,16 +907,54 @@ type Heap
 		return isSharedKind(self.oKindAt(o))
 	end 'isShared'
 
-	// field is the cell of a box that an index names: a frozen value and a service have the one, which holds their value, and a
-	// closure's words follow the first.
-	function field(o Count, i Count) returns Count
+	// firstCell is the first cell of a box, a closure, a frozen value or a service. The last two have the one, which holds their value.
+	function firstCell(o Count) returns Count
+		return self.sharedAt(self.oDataAt(o)).cell if self.isShared(o) else self.oDataAt(o)
+	end 'firstCell'
+
+	// cellIn is the cell at index i of those of o, and cellCountOf how many it has.
+	function cellIn(o Count, i Count) returns Count
+		return try self.firstCell(o) + i otherwise panic("interp: a cell past memory")
+	end 'cellIn'
+
+	function cellCountOf(o Count) returns Count
 		let kind = self.oKindAt(o)
-		if kind == kindFrozen or kind == kindService then return self.sharedAt(self.oDataAt(o)).cell
-		if kind == kindClosure 'closure'
-			return try self.sharedAt(self.oDataAt(o)).cell + i otherwise panic("interp: a word past memory")
-		end 'closure'
-		return try self.oDataAt(o) + i otherwise panic("interp: a field past memory")
-	end 'field'
+		if kind == kindFrozen or kind == kindService then return self.oSizeAt(o)
+		return shapes.cellsIn(self.oShapeAt(o), given: self.oSizeAt(o))
+	end 'cellCountOf'
+
+	// cellIndexIn is which of the cells of o the cell c is.
+	function cellIndexIn(o Count, c Count) returns Count
+		return try c - self.firstCell(o) otherwise panic("interp: a cell before the first of its holder")
+	end 'cellIndexIn'
+
+	// cellFrom is the cell of the box or the closure o that begins at the byte offset.
+	function cellFrom(o Count, offset Count) returns Count throws Miss
+		if offset >= self.oSizeAt(o) then throw Miss.notFound
+		return self.cellIn(o, i: try shapes.cellAt(self.oShapeAt(o) if narrow else wordShape, offset: offset))
+	end 'cellFrom'
+
+	// partCell is the cell of the box or the closure o at the byte offset, where the interpreter itself keeps a part of one of its own.
+	function partCell(o Count, offset Count) returns Count
+		return try self.cellFrom(o, offset: offset) otherwise panic("interp: no part of a {ir.boxKindName(self.oKindAt(o))} at byte {offset}")
+	end 'partCell'
+
+	// putPart gives the cell c of a box, which holds nothing, a word of its own, and notes that it holds one.
+	function putPart(mutates self, c Count, n ir.Word, r ir.Word)
+		cellWords.set(c, n: n, r: r, lent: false)
+		self.noteMoved(c, moved: ir.movedAs(ir.wordBytes, signed: false))
+	end 'putPart'
+
+	// movedInto is what the last write of the cell c of a box moved, which only a narrow heap notes.
+	function movedInto(c Count) returns ir.AccessCode
+		if not narrow then return 0 as ir.AccessCode
+		return try self.cellIndexAt(c) as ir.AccessCode otherwise panic("interp: a cell of a box notes no access")
+	end 'movedInto'
+
+	// noteMoved notes what the last write of the cell c of a box moved.
+	function noteMoved(mutates self, c Count, moved ir.AccessCode)
+		if narrow then table.setItemAt(cellIndex, at: c, value: moved as Count)
+	end 'noteMoved'
 
 	function refOf(c Count) returns Count
 		let r = cellWords.rAt(c)
@@ -1142,6 +1194,10 @@ type Heap
 		return try oType.get(at) otherwise panic("Heap.oType: an index past the end")
 	end 'oTypeAt'
 
+	function oShapeAt(at Count) returns borrowed Count
+		return try oShape.get(at) otherwise panic("Heap.oShape: an index past the end")
+	end 'oShapeAt'
+
 	function setType(mutates self, o Count, m Count)
 		try oType.set(o, value: m) otherwise panic("Heap.oType: an index past the end")
 	end 'setType'
@@ -1201,11 +1257,11 @@ type Heap
 		end 'bytes' else if kind == kindArray 'array'
 			held.append(self.unwatchedElementsAt(data).clone())
 			held.append((try spareCells.get(data) otherwise panic("Heap.spareCells: an index past the end")).clone())
-		end 'array' else if kind == kindBox or self.isShared(o) 'words'
-			for i in 0 upto self.oSizeAt(o) 'each'
-				held.push(try self.field(o, i: 0) + i otherwise panic("interp: a word past memory"))
+		end 'array' else if kind == kindBox or self.isShared(o) 'cells'
+			for i in 0 upto self.cellCountOf(o) 'each'
+				held.push(self.cellIn(o, i: i))
 			end 'each'
-		end 'words'
+		end 'cells'
 		return held
 	end 'heldCells'
 
@@ -1215,13 +1271,13 @@ type Heap
 		if self.isReclaimed(o) then panic("interp: the object row {o} is reclaimed twice")
 		let kind = self.oKindAt(o)
 		let data = self.oDataAt(o)
-		let size = self.oSizeAt(o)
 		let stamped = self.oStampsAt(o)
-		if stamped != 0 and not poisoning then stampRuns.give(stamped, length: size)
+		let count = self.cellCountOf(o) if kind == kindBox or isSharedKind(kind) else 0
+		if stamped != 0 and not poisoning then stampRuns.give(stamped, length: count)
 		if kind == kindBox 'box'
-			self.giveCells(data, count: size)
+			self.giveCells(data, count: count)
 		end 'box' else if isSharedKind(kind) 'shared'
-			self.giveCells(self.sharedAt(data).cell, count: size)
+			self.giveCells(self.sharedAt(data).cell, count: count)
 			table.setItemAt(shareds, at: data, value: SharedData.new())
 			if not poisoning then freeShareds.push(data)
 		end 'shared' else if kind == kindString 'string'

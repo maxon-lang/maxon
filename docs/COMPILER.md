@@ -6833,12 +6833,13 @@ argument (`ast.boundType`), and a union over one (`Maybe with T`) by the form th
 The rule that holds a record in place (`ast.heldInPlace`) reads each field's declared type, bound one step, so a record with
 a field declared as a union over its parameters (`Maybe with T`) is held in a box whatever they are bound to.
 
-**The word map** (`maxon-bin/ir/wordmap.maxon`) is that layout read back, word by word: `ir.boxMap` gives the places of a box of a
-type (of each case, for a union held in a box) and `ir.valueMap` those of one value in a holder, each place its words, what it
-holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that is lent it reads it by the
-byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ast.holdingKind` how the member is held
-then, and holds the layout to it: a member that takes other words than its offsets leave it is a fault of the map, so where a map has
-none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
+**The byte map** (`maxon-bin/ir/bytemap.maxon`) is that layout read back, value by value, for the purpose it is asked for: `ir.boxMap`
+gives the places of a box of a type (of each case, for a union held in a box), `ir.valueMap` those of one value in a holder,
+`ir.contentMap` those of an interface value's box and `ir.captureMap` those of a closure's, each place its first byte and its bytes, what a
+read of it does to its sign, what it holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that
+is lent it reads it by the byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ast.holdingKind` how
+the member is held then, and holds the layout to it: a member that lies anywhere but at the first byte of its alignment past the one before
+it, or a type that ends elsewhere than its last member, is a fault of the map, so where a map has none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
 interpreter checks the boxes of a run against it (see "The interpreter").
 
 A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
@@ -7570,7 +7571,7 @@ that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastE
 memory have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy, and
 the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields
 they store and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer,
-and C's address. The word map of a box has these words as opaque, and the debugger does not name them.
+and C's address. The byte map of a box has these words as opaque, and the debugger does not name them.
 
 How a value crosses to C, or why it does not, is said in one place, `maxon-bin/ast/foreigncrossing.maxon`, for a parameter, a
 field, an element and a result alike. The check refuses by it (`E3934`), and `foreignSignature` and the lowering take from it what
@@ -8588,16 +8589,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the older outer reference.
 - **Typed places** (`placetypes.maxon`). An object has the type that the IR gives it: a box that of its `alloc` or of the `copy`
   that made it, an interface value that of its table, a closure what its body captures, and an array the elements of the first
-  typed place that held it, or of its `copy`. The word map of each such type (`ir.boxMap`) is computed once, as the program is
-  prepared. An address carries no type: the place it names has it, through its
+  typed place that held it, or of its `copy`. The byte map of each such type (`ir.boxMap`) is computed once, as the program is
+  prepared, in the layout that the run is given (`ast.LayoutPurpose`). An address carries no type: the place it names has it, through its
   holder, so it survives a call, a slot, a closure and a coroutine. (`maxon-bin/ir` gives an `alloc` the type at the instance's
   arguments, never the type parameter that the body names.) Every read, write and drop of a place is held to its row at one
   door each (`requireReads`, `requireWrites`, `requireOwning`): the register is of the kind that the place holds, a scalar lies in the
   bounds of the place's type (a niche is one word more; an element of an array may be 0 too, a slot that was emptied; a read is not held to them, so a zeroed or moved-out place is legal), one
-  byte is read or written only of a byte-sized type and a write of it stores 0 to 255, a word is never read or written at a byte of a
+  byte is read or written only of a part of one byte or of a byte-sized type and a write of it stores 0 to 255, a word is never read or written at a byte of a
   buffer, and no address names the second word of a String, which the interpreter keeps in the cell of the first. The payload of a
-  union is that of the case whose index the box holds at the access. An `alloc` has the words of its type, and the box of a union
-  those of the case that is stored in it. A layout that gives a member other words than its value takes is reported before the run, and the
+  union is that of the case whose index the box holds at the access. An `alloc` has the bytes of its type, and the box of a union
+  those of the case that is stored in it. A layout that gives a member other bytes than its value takes is reported before the run, and the
   boxes of that type are then held to nothing.
   A word that crosses a boundary is held to what the declaration says of it (`Role`, `requireCrossing`): each argument of a `call`, a
   `callvalue`, a `callwitness` (its receiver too) and an `async`, each capture of a `closure`, and what a function that lends its result
@@ -8617,6 +8618,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   part of a parallel loop), an array that no typed place has held, a scalar that a call passes by value, and a declared type that names a type parameter (a
   closure's in the body of an instance) or an erased argument. The IR says nothing of integers against floats where a value is
   read, so an integer place read as a float is not seen.
+- **Parts under a word** (`shapes.maxon`, `parts.maxon`). A box has a cell for each part that its type holds and one at each word, and its
+  shape says at which byte each begins. A program with a part or an access of fewer bytes than a word, or a call of an entry for elements of
+  given bytes, is run with a stricter judge (`Heap.narrow`); any other has a cell to a word and pays nothing for it. There an access of a
+  place must have its first byte, its bytes and its extension, by the type of the box, or by the last write where the box has none, and any
+  other is a mistyped place whose message says what the access moves and what lies at the byte. The scalar that a write gives must come
+  back from the bytes as it is, and a part that nothing wrote since its `alloc` is read by no typed access. A write gives its own cells and no
+  neighbour's, so ownership, races, seals and versions are those of a part.
+  A copy of a value held in place names no part (`ir.rawPlace`): it moves a word or less at a time, and so the bytes of several parts in one
+  register, which then holds a number of those bits and the pieces they are of (`Pieces`): of each byte, the access of the part that begins there, padding, or
+  that nothing wrote it. Its write gives each part to a place of the same bytes and extension, or, in a box of no type, says what lies there; a
+  piece that meets another part, a padding or half a part is a mistyped place, and so is an instruction that takes the register for a number. A
+  reference and a String's word are copied alone, in a register of their own.
+  The entries of the runtime for elements of given bytes (`rt.array.insertSized` and the others) hold an array to the bytes that the first
+  such entry gave, or that its type has, and the word that each puts in to what those bytes hold.
 - **Let fields.** A `let` field is read-only on the road to a value, not in the value, so it is the reference that carries it
   (`seals.maxon`). A reference that lowering makes by selecting a `let` field (`ir.IrFunction.letFieldAt`; an assignment to one
   selects it the same way) is **sealed**: its number word names the field above the version, and every reference read or taken

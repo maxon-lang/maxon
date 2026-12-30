@@ -80,7 +80,8 @@ function addTables(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project,
 			// A copy of an interface value whose box holds the address of a record makes a box of the record (copyHeldRecord).
 			if ast.heldInPlace(tt, reads: p.types, t: concrete) then prog.places.addBox(tt, p: p, t: concrete)
 			let boxed = "an interface value of {ast.typeName(tt, reads: p.types, t: concrete)}"
-			prog.tableMaps.push(prog.places.addHolder(tt, p: p, name: boxed, header: boxValueWord, types: ast.TypeIDList from [concrete], stride: ast.ifaceBoxBytes / wordBytes - boxValueWord))
+			let map = ir.contentMap(p, tt: tt, t: concrete, purpose: prog.places.purpose)
+			prog.tableMaps.push(prog.places.addHolder(tt, p: p, name: boxed, map: map))
 			var types = ast.TypeSlot.none()
 			prog.tableCopies.push(ast.isCopyable(types, reads: p.types, copyable: p.builtins.copyableTy, t: f.tables.get(i).iface))
 		end 'new' else 'known'
@@ -375,7 +376,7 @@ function liveAtMainEnd(mutates vm Vm)
 	vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
 end 'liveAtMainEnd'
 
-// layoutFaults are what the word maps of the program's types found wrong with their layouts. The run goes on past them, and holds the
+// layoutFaults are what the byte maps of the program's types found wrong with their layouts. The run goes on past them, and holds the
 // boxes of such a type to nothing.
 function layoutFaults(mutates vm Vm)
 	for i in 0 upto vm.prog.places.faults.count() 'faults'
@@ -493,8 +494,8 @@ end 'sweepsEveryInstruction'
 
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
 // makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces.
-export function run(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash, sweeping: sweeping)
+export function run(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash, sweeping: sweeping, purpose: purpose)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -519,9 +520,10 @@ end 'oracleFailuresText'
 // trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
+// purpose is which layout of its types the program was lowered for.
 // The oracles that failed are the outcome's to judge, for a caller whose verdict depends on which failed (the fuzz lanes).
-export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
-	var prog = Program.new()
+export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Outcome
+	var prog = Program.new(purpose)
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
 	let machine = Machine.starting(targetOf(p), rootSeed: seed)

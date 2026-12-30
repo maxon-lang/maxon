@@ -155,3 +155,32 @@ test 'an address into the stack that a function returns ends the run'
 	steps(run, count: 1)
 	expectRefused(run, what: "of the register {ir.regIndex(slotAddress)}, whose word")
 end 'an address into the stack that a function returns ends the run'
+
+// narrowRoom is the number that the mover's slot is given before the parts of it are written, a byte of each value from 1 up.
+let narrowRoom = 0x0807060504030201 as ir.Word
+
+test 'an access of fewer bytes than a word writes no other byte, and a read of them has the sign that it says'
+	var mover = Mover.new()
+	mover.b.emit(ir.newStoreAt(slotAddress, src: testedWord, place: ir.rawAccess()))
+	let least = mover.b.constant(-2)
+	mover.b.emit(ir.newStoreField(slotAddress, offset: 1, src: least, borrow: false, place: ir.scalarPlaced(1)))
+	mover.b.emit(ir.newStoreField(slotAddress, offset: 4, src: least, borrow: false, place: ir.scalarPlaced(2, signed: true)))
+	var reads = ir.RegList.create(0)
+	for (offset, bytes, signed) in [(1, 1, false), (1, 1, true), (4, 2, true), (4, 2, false), (4, 4, false), (0, 8, false)] 'reads'
+		let read = mover.b.reg()
+		mover.b.emit(ir.newLoadField(read, obj: slotAddress, offset: offset as Count, place: ir.scalarPlaced(bytes as Count, signed: signed)))
+		reads.push(read)
+	end 'reads'
+	let whole = mover.b.reg()
+	mover.b.emit(ir.newLoadAt(whole, addr: slotAddress, filled: false, place: ir.scalarPlaced(4)))
+	reads.push(whole)
+	mover.b.finish(ir.newRet(testedWord))
+	var run = mover.entered()
+	run.m.setSigned(testedWord, value: narrowRoom)
+	steps(run, count: 11)
+	Expect.isFalse(run.m.ended())
+	let wanted = [254, -2, -2, 65534, 0x0807fffe, 0x0807fffe0403fe01, 0x0403fe01]
+	for (r, want) in wanted.enumerated() 'reads'
+		Expect.equal(run.m.signed(try reads.get(r) otherwise panic("a read past the reads")), expected: want as ir.Word, message: "read {r}")
+	end 'reads'
+end 'an access of fewer bytes than a word writes no other byte, and a read of them has the sign that it says'

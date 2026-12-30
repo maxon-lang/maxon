@@ -24,8 +24,6 @@ export let defaultStepLimit = 150000000 as Count
 
 let heapHandle = 3 as ir.Word
 
-let wordBytes = 8 as Count
-
 // What ended the run: nothing yet, the program's exit, a violation, or the step limit.
 let fatalNone = 0 as Count
 
@@ -247,11 +245,13 @@ type Program
 	var typeWords as table.IntMap with Count
 	var wordsByLink as table.StringMap with Count
 	var tableCopies as BoolList
-	// places are the word maps of the boxes that the program makes, and tableMaps the map of the box of each table and fnCaptureMap
+	// places are the byte maps of the boxes that the program makes, and tableMaps the map of the box of each table and fnCaptureMap
 	// that of the closure of each function that is a closure's body.
 	var places as PlaceMaps
 	var tableMaps as project.CountList
 	var fnCaptureMap as project.CountList
+	// fnCaptureOffsets is where the closure of such a function holds each capture.
+	var fnCaptureOffsets as Array with ast.LayoutOffsets
 	// roles are the roles of the words that cross into each function, from its fnFirstRole on: its parameter words', that of the
 	// result it lends, and those of its captures.
 	var roles as RoleList
@@ -265,8 +265,8 @@ type Program
 	var infoBuilt as BoolList
 	var mainFn as Count
 
-	static function new() returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnParamOwned: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnSelfCapture: project.CountList.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnRunsUnrun: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnDestructs: ast.TypeIDList.create(0), fnFailedBlocks: Array.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
+	static function new(purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns Program
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnParamOwned: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnSelfCapture: project.CountList.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnRunsUnrun: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnDestructs: ast.TypeIDList.create(0), fnFailedBlocks: Array.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(purpose), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), fnCaptureOffsets: Array.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
 		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
@@ -296,6 +296,7 @@ type Program
 		fnDestructs.push(ast.noType)
 		fnFailedBlocks.push(BoolList.create(0))
 		fnCaptureMap.push(untyped)
+		fnCaptureOffsets.push(ast.LayoutOffsets.create(0))
 		fnFirstRole.push(0)
 		fnFirstSeal.push(0)
 		infos.push(Info.new(0))
@@ -321,6 +322,11 @@ type Program
 	function fnCaptureMapAt(at Count) returns borrowed Count
 		return try fnCaptureMap.get(at) otherwise panic("Program.fnCaptureMap: an index past the end")
 	end 'fnCaptureMapAt'
+
+	// captureOffset is where the closure of the body at holds its capture at index.
+	function captureOffset(at Count, index Count) returns Count
+		return table.itemAt(try fnCaptureOffsets.get(at) otherwise panic("Program.fnCaptureOffsets: an index past the end"), at: index)
+	end 'captureOffset'
 
 	function fnChildrenAt(at Count) returns borrowed project.CountList
 		return try fnChildren.get(at) otherwise panic("Program.fnChildren: an index past the end")
@@ -1266,6 +1272,8 @@ type Vm
 		let environment = MachineEnvironment.starting(windows, temporaryDirectory: machine.files.temporaryText, workingDirectory: machine.files.plainPath(working))
 		let priority = startingPriority(windows)
 		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, pauseAt: limit, argv: argv, keepsFrees: false, frees: ast.StringList.create(0), sweeps: 0, endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), threadPool: RowPool.new(), live: LiveThreads.new(), turns: 0, visits: 0, queueMoves: 0, behaviours: Behaviours.new(), pending: 0, queuings: 0, fronts: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, testFailed: false, setExit: false, setExitValue: 0, clockNanos: 0, idleNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: ServiceTable.new(), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), shareLimit: shareLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: OracleFailures.create(0), heldWaits: project.CountList.create(0), heldBodies: HeldBodies.new(), hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), views: Views.new(), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new(), machine: machine, pid: interpretedProcessId, depth: 0, startNanos: 0, working: working, stopAt: noTimer, halted: Halting.unmet, children: Children.new(windows), spawnFailure: 0, writeOrder: OutputRuns.create(), stdinHeld: false, descriptors: Descriptors.new(), socketWaits: SocketWaits.new(), roots: KeptRoots.unloaded(), environment: environment, priority: priority, heldWaiters: HeldWaiters.create(0), watches: InterruptWatches.new(seed), transfers: Rng.stream(seed, of: DrawStream.transfers), listings: Rng.stream(seed, of: DrawStream.listings), choices: 0, splitLoops: 0, kept: project.CountList.create(0), sealedArguments: SealedArguments.create(0)}
+		vm.h.shapes = exchange(vm.prog.places.shapes, value: Shapes.new())
+		vm.h.narrow = vm.prog.places.narrow
 		// Thread 0 is no thread.
 		vm.threads.push(Thread.new(0, behaviour: 0))
 		return vm

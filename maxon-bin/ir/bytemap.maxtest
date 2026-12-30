@@ -1,0 +1,241 @@
+// placeText is a place as a line of a test's table says it.
+function placeText(place Place) returns String
+	let signed = " signed" if accessSigned(place.moved) else ""
+	let text = "{place.at}+{place.bytes}{signed} {place.valueText()}"
+	if place.inByte then return "{text}, in a byte"
+	return text
+end 'placeText'
+
+function expectMap(label String, map ByteMap, bytes Count, want ast.StringList)
+	if map.faults.count() > 0 then panic("{label}: {map.faults.get(0)}")
+	if map.bytes != bytes then panic("{label}: a map of {map.bytes} bytes, not {bytes}")
+	var got = ""
+	for place in map.places 'places'
+		got = "{got}{placeText(place)}\n"
+	end 'places'
+	var text = ""
+	for line in want 'lines'
+		text = "{text}{line}\n"
+	end 'lines'
+	if got != text then panic("{label}: the places are\n{got}but they should be\n{text}")
+end 'expectMap'
+
+// onlyMap is the one map of a box of the type t in the layout for purpose.
+function onlyMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, purpose ast.LayoutPurpose = ast.LayoutPurpose.current) returns ByteMap
+	return match consumes boxMap(p, tt: tt, t: t, purpose: purpose) 'map'
+		oneMap(map) gives map
+		caseMaps(_) gives panic("a box with a map for each case")
+	end 'map'
+end 'onlyMap'
+
+// expectBox holds the one map of a box of the type t to bytes bytes and the places want.
+function expectBox(label String, p ast.Project, t ast.TypeID, bytes Count, want ast.StringList, purpose ast.LayoutPurpose = ast.LayoutPurpose.current)
+	var tt = ast.TypeSlot.scratch()
+	expectMap(label, map: onlyMap(p, tt: tt, t: t, purpose: purpose), bytes: bytes, want: want)
+end 'expectBox'
+
+// expectElement holds the map of an element of the type t to one place, want.
+function expectElement(label String, p ast.Project, t ast.TypeID, bytes Count, want String, purpose ast.LayoutPurpose = ast.LayoutPurpose.current)
+	var tt = ast.TypeSlot.scratch()
+	let map = valueMap(p, tt: tt, t: t, holder: ast.Holder.inElement, purpose: purpose)
+	expectMap(label, map: map, bytes: bytes, want: ast.StringList from [want.clone()])
+end 'expectElement'
+
+// expectKept holds the map of a value of the type t, as a capture and as a payload keep it, to one place of a word, want.
+function expectKept(label String, p ast.Project, t ast.TypeID, want String)
+	var tt = ast.TypeSlot.scratch()
+	let captured = valueMap(p, tt: tt, t: t, holder: ast.Holder.inCapture, purpose: ast.LayoutPurpose.current)
+	expectMap("{label} captured", map: captured, bytes: 8, want: ast.StringList from [want.clone()])
+	let carried = valueMap(p, tt: tt, t: t, holder: ast.Holder.inPayload, purpose: ast.LayoutPurpose.current)
+	expectMap("{label} carried", map: carried, bytes: 8, want: ast.StringList from [want.clone()])
+end 'expectKept'
+
+function score(mutates p ast.Project) returns ast.TypeID
+	return rangeType(p, name: "Score", low: ast.I128.zero(), high: ast.I128.fromCount(10))
+end 'score'
+
+// expectOption holds the map of an element of a union, of a case that carries payload and one that carries nothing, to one place.
+function expectOption(label String, mutates p ast.Project, payload ast.TypeID, bytes Count, want String, purpose ast.LayoutPurpose = ast.LayoutPurpose.current)
+	let t = unionOf(p, name: "Option", cases: optionCases(payload), noncopyable: false)
+	expectElement(label, p: p, t: t, bytes: bytes, want: want, purpose: purpose)
+end 'expectOption'
+
+test 'a record maps each field to its bytes, and a record held in place to its fields'
+	var p = irProject()
+	let bounded = score(p)
+	let point = plainRecord(p, name: "Point", fields: ast.TypeIDList from [p.builtins.fullRangeFloatTy, bounded])
+	let children = arrayType(p, element: p.builtins.stringTy)
+	let color = enumType(p, name: "Color", count: 3)
+	let unit = plainRecord(p, name: "Unit", fields: ast.TypeIDList.create(0))
+	let t = plainRecord(p, name: "Holder", fields: ast.TypeIDList from [p.builtins.stringTy, point, p.builtins.boolTy, color, children, p.builtins.countTy])
+	var want = ast.StringList.create(0)
+	want.push("0+16 a String")
+	want.push("16+16 a record's words")
+	want.push("16+8 a float")
+	want.push("24+8 an integer from 0 to 10, in a byte")
+	want.push("32+8 a bool from 0 to 1")
+	want.push("40+8 a case index from 0 to 2, in a byte")
+	want.push("48+8 the address of a box")
+	want.push("56+8 an integer from 0 to 18446744073709551615")
+	expectBox("a record", p: p, t: t, bytes: 64, want: want)
+	expectBox("a record of no fields", p: p, t: unit, bytes: 8, want: ast.StringList from ["0+8 a word"])
+end 'a record maps each field to its bytes, and a record held in place to its fields'
+
+test 'a union held in a box has a map for each case, whose first place is the case index'
+	var p = irProject()
+	let bounded = score(p)
+	var cases = ast.CaseInfoList.create(0)
+	cases.push(caseOf("named", payload: ast.TypeIDList from [p.builtins.stringTy, bounded]))
+	cases.push(caseOf("sized", payload: ast.TypeIDList from [p.builtins.fullRangeFloatTy, p.builtins.fullRangeFloatTy]))
+	cases.push(caseOf("empty", payload: ast.TypeIDList.create(0)))
+	let t = unionOf(p, name: "Shape", cases: cases, noncopyable: false)
+	var tt = ast.TypeSlot.scratch()
+	let maps = match consumes boxMap(p, tt: tt, t: t, purpose: ast.LayoutPurpose.current) 'map'
+		oneMap(_) gives panic("a boxed union with one map")
+		caseMaps(maps) gives maps
+	end 'map'
+	if maps.count() != 3 then panic("{maps.count()} maps of 3 cases")
+	let tag = "0+8 a case index from 0 to 2"
+	expectMap("named", map: maps.get(0), bytes: 32, want: ast.StringList from [tag.clone(), "8+16 a String", "24+8 an integer from 0 to 10, in a byte"])
+	expectMap("sized", map: maps.get(1), bytes: 24, want: ast.StringList from [tag.clone(), "8+8 a float", "16+8 a float"])
+	expectMap("empty", map: maps.get(2), bytes: 16, want: ast.StringList from [tag.clone()])
+end 'a union held in a box has a map for each case, whose first place is the case index'
+
+test 'a union held as its payload has a place that admits its niche'
+	var p = irProject()
+	let bounded = score(p)
+	let color = enumType(p, name: "Color", count: 3)
+	let node = allocRootType(p, entry: countRecordEntry(p, name: "Node"))
+	let flag = p.builtins.boolTy
+	let text = p.builtins.stringTy
+	let names = arrayType(p, element: text)
+	expectOption("a number", p: p, payload: bounded, bytes: 8, want: "0+8 an integer from -1 to 10")
+	expectOption("a bool", p: p, payload: flag, bytes: 8, want: "0+8 a bool from 0 to 2")
+	expectOption("an enum", p: p, payload: color, bytes: 8, want: "0+8 a case index from 0 to 3")
+	expectOption("a String", p: p, payload: text, bytes: 16, want: "0+16 a String")
+	expectOption("a record held in place", p: p, payload: node, bytes: 8, want: "0+8 the address of a record's words")
+	expectOption("a box", p: p, payload: names, bytes: 8, want: "0+8 the address of a box")
+end 'a union held as its payload has a place that admits its niche'
+
+test 'an instance has the places of its arguments'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	let cell = instanceOf(p, origin: kinds.cell, args: ast.TypeIDList from [p.builtins.stringTy])
+	expectBox("a cell of a String", p: p, t: cell, bytes: 16, want: ast.StringList from ["0+16 a String"])
+	let map = instanceOf(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy])
+	var tt = ast.TypeSlot.scratch()
+	let found = onlyMap(p, tt: tt, t: map)
+	if found.places.count() != 2 then panic("a map of {found.places.count()} places")
+	let element = ast.typeArgAt(tt, reads: p.types, t: found.places.get(1).ty, index: 0)
+	if element != p.builtins.countTy then panic("the values of a map to Count are of {ast.typeName(tt, reads: p.types, t: element)}")
+	if not hasLayout(tt, reads: p.types, b: p.builtins, t: map) then panic("an instance over types has no layout")
+	if hasLayout(tt, reads: p.types, b: p.builtins, t: kinds.map) then panic("a generic type has a layout")
+	let open = arrayType(p, element: kinds.param)
+	if hasLayout(tt, reads: p.types, b: p.builtins, t: open) then panic("an instance over a type parameter has a layout")
+end 'an instance has the places of its arguments'
+
+test 'a cursor and a view borrow what they walk'
+	var p = irProject()
+	let elements = ast.TypeIDList from [p.builtins.stringTy]
+	let count = "an integer from 0 to 18446744073709551615"
+	let walker = instanceOf(p, origin: p.builtins.managedMemoryCursorOrigin, args: elements)
+	let view = instanceOf(p, origin: p.builtins.arrayViewOrigin, args: elements)
+	expectBox("a buffer's cursor", p: p, t: walker, bytes: 16, want: ast.StringList from ["0+8 the address of an array it borrows", "8+8 {count}"])
+	expectBox("a String's cursor", p: p, t: p.builtins.stringCursorTy, bytes: 32, want: ast.StringList from ["0+16 a String", "16+8 {count}", "24+8 {count}"])
+	expectBox("a view", p: p, t: view, bytes: 24, want: ast.StringList from ["0+8 the address of an array it borrows", "8+8 {count}", "16+8 {count}"])
+	let holder = plainRecord(p, name: "Window", fields: ast.TypeIDList from [view])
+	expectBox("a view held in place", p: p, t: holder, bytes: 24, want: ast.StringList from ["0+24 a record's words", "0+8 the address of an array it borrows", "8+8 {count}", "16+8 {count}"])
+end 'a cursor and a view borrow what they walk'
+
+test 'a capture and a payload keep the address of the words of a value held in place'
+	var p = irProject()
+	let bounded = score(p)
+	let elements = ast.TypeIDList from [p.builtins.stringTy]
+	let view = instanceOf(p, origin: p.builtins.arrayViewOrigin, args: elements)
+	let walker = instanceOf(p, origin: p.builtins.managedMemoryCursorOrigin, args: elements)
+	let window = plainRecord(p, name: "Window", fields: ast.TypeIDList from [view])
+	let point = plainRecord(p, name: "Point", fields: ast.TypeIDList from [bounded])
+	let named = plainRecord(p, name: "Named", fields: ast.TypeIDList from [view, p.builtins.stringTy])
+	let words = "0+8 the address of a record's words"
+	let box = "0+8 the address of a box"
+	expectKept("a view", p: p, t: view, want: words)
+	expectKept("a record of a view", p: p, t: window, want: words)
+	expectKept("a record of numbers", p: p, t: point, want: words)
+	expectKept("a record of a view and a String", p: p, t: named, want: box)
+	expectKept("a buffer's cursor", p: p, t: walker, want: box)
+	expectKept("a String's cursor", p: p, t: p.builtins.stringCursorTy, want: box)
+	expectKept("a number", p: p, t: bounded, want: "0+8 an integer from 0 to 10, in a byte")
+end 'a capture and a payload keep the address of the words of a value held in place'
+
+// faultOf is the message of the fault of a member that does not lie where the one before it leaves it.
+function faultOf(start Count, reach Count, alignment Count) returns String
+	try memberFault(start, reach: reach, alignment: alignment) otherwise (misfit) 'misfit'
+		return misfit.message()
+	end 'misfit'
+	panic("a member that does not lie where the one before it leaves it is no fault")
+end 'faultOf'
+
+// No layout that is sound shows a fault, so the predicate is asked itself.
+test 'a member that lies elsewhere than its layout leaves it is a fault'
+	try memberFault(24, reach: 24, alignment: 8) otherwise panic("a member right after another is a fault")
+	try memberFault(4, reach: 1, alignment: 4) otherwise panic("a member at the next of its alignment is a fault")
+	let overlap = faultOf(16, reach: 24, alignment: 8)
+	if overlap != "lies at byte 16, and what comes before it ends only at byte 24" then panic("{overlap}")
+	let gap = faultOf(8, reach: 1, alignment: 4)
+	if gap != "lies at byte 8, and what comes before it leaves it byte 4" then panic("{gap}")
+end 'a member that lies elsewhere than its layout leaves it is a fault'
+
+function ranged(mutates p ast.Project, name String, low Word, high Count) returns ast.TypeID
+	return rangeType(p, name: name.clone(), low: ast.I128.fromInt(low as FullRangeInt), high: ast.I128.fromCount(high))
+end 'ranged'
+
+// expectNarrow is expectBox of a record of the fields, in the narrow layout.
+function expectNarrow(label String, mutates p ast.Project, fields ast.TypeIDList, bytes Count, want ast.StringList)
+	let t = plainRecord(p, name: "Narrow", fields: fields)
+	expectBox(label, p: p, t: t, bytes: bytes, want: want, purpose: ast.LayoutPurpose.proposed)
+end 'expectNarrow'
+
+test 'the narrow layout gives a scalar the bytes and the extension of its bounds'
+	var p = irProject()
+	let byte = ranged(p, name: "U8", low: 0, high: 255)
+	let word = ranged(p, name: "U32", low: 0, high: 4294967295)
+	let little = ranged(p, name: "I8", low: -128, high: 127)
+	let half = ranged(p, name: "I16", low: -300, high: 300)
+	let flag = p.builtins.boolTy
+	let text = p.builtins.stringTy
+	let bytesOf = "an integer from 0 to 255, in a byte"
+	expectNarrow("u8, u32, u8", p: p, fields: ast.TypeIDList from [byte, word, byte], bytes: 12, want: ast.StringList from ["0+1 {bytesOf}", "4+4 an integer from 0 to 4294967295", "8+1 {bytesOf}"])
+	expectNarrow("i8, u8, i16, bool", p: p, fields: ast.TypeIDList from [little, byte, half, flag], bytes: 6, want: ast.StringList from ["0+1 signed an integer from -128 to 127", "1+1 {bytesOf}", "2+2 signed an integer from -300 to 300", "4+1 a bool from 0 to 1"])
+	expectNarrow("a bool and a String", p: p, fields: ast.TypeIDList from [flag, text, flag], bytes: 32, want: ast.StringList from ["0+1 a bool from 0 to 1", "8+16 a String", "24+1 a bool from 0 to 1"])
+	let inner = plainRecord(p, name: "Inner", fields: ast.TypeIDList from [byte, half])
+	expectNarrow("a record held in place", p: p, fields: ast.TypeIDList from [byte, inner, byte], bytes: 8, want: ast.StringList from ["0+1 {bytesOf}", "2+4 a record's words", "2+1 {bytesOf}", "4+2 signed an integer from -300 to 300", "6+1 {bytesOf}"])
+	let trio = plainRecord(p, name: "Trio", fields: ast.TypeIDList from [byte, word, byte])
+	expectNarrow("a record of 12 bytes held in place", p: p, fields: ast.TypeIDList from [trio, byte], bytes: 16, want: ast.StringList from ["0+12 a record's words", "0+1 {bytesOf}", "4+4 an integer from 0 to 4294967295", "8+1 {bytesOf}", "12+1 {bytesOf}"])
+end 'the narrow layout gives a scalar the bytes and the extension of its bounds'
+
+test 'a union held as its payload keeps its empty case where the narrow bytes leave room'
+	var p = irProject()
+	let proposed = ast.LayoutPurpose.proposed
+	let below = ranged(p, name: "Below", low: 1, high: 9)
+	let least = ranged(p, name: "Least", low: 0, high: 200)
+	let full = ranged(p, name: "Full", low: 0, high: 255)
+	expectOption("a pattern next to the bounds", p: p, payload: below, bytes: 1, want: "0+1 an integer from 0 to 9", purpose: proposed)
+	expectOption("a pattern apart from the bounds", p: p, payload: least, bytes: 1, want: "0+1 an integer from 0 to 200 or 255", purpose: proposed)
+	let t = unionOf(p, name: "Option", cases: optionCases(full), noncopyable: false)
+	var tt = ast.TypeSlot.scratch()
+	let map = valueMap(p, tt: tt, t: t, holder: ast.Holder.inElement, purpose: proposed)
+	expectMap("no pattern left", map: map, bytes: 2, want: ast.StringList from ["0+1 a case index from 0 to 1", "1+1 an integer from 0 to 255, in a byte"])
+end 'a union held as its payload keeps its empty case where the narrow bytes leave room'
+
+test 'a closure holds each capture in its own bytes in the narrow layout'
+	var p = irProject()
+	let byte = ranged(p, name: "U8", low: 0, high: 255)
+	let half = ranged(p, name: "I16", low: -300, high: 300)
+	let captured = ast.TypeIDList from [byte, ast.noType, half, p.builtins.stringTy]
+	var tt = ast.TypeSlot.scratch()
+	let (map, offsets) = captureMap(p, tt: tt, captured: captured, purpose: ast.LayoutPurpose.proposed)
+	expectMap("a closure", map: map, bytes: 64, want: ast.StringList from ["24+1 an integer from 0 to 255, in a byte", "40+2 signed an integer from -300 to 300", "48+16 a String"])
+	for (i, want) in [24, 32, 40, 48].enumerated() 'offsets'
+		if table.itemAt(offsets, at: i as Count) != want as Count then panic("capture {i} is at {table.itemAt(offsets, at: i as Count)}, not {want}")
+	end 'offsets'
+end 'a closure holds each capture in its own bytes in the narrow layout'

@@ -427,7 +427,7 @@ function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word, envir
 	let code = b.reg(ir.IrKind.kindScalar)
 	b.emit(ir.newBodyAddress(code, body: at))
 	let part = b.reg(ir.IrKind.kindScalar)
-	let area = b.b.frameArea(part, words: ir.partBytes / wordBytes)
+	let area = b.b.frameArea(part, words: ir.partBytes / ir.wordBytes)
 	b.emit(area)
 	let none = b.konst(0)
 	var read = none
@@ -787,7 +787,7 @@ function writingItsCapture(selfCapture Count) returns Outcome
 	var body = closureFn(p)
 	let closure = body.param(0, kind: ir.IrKind.kindManaged)
 	let captured = body.reg(ir.IrKind.kindManaged)
-	body.emit(ir.newLoadField(captured, obj: closure, offset: closureHeaderWords * wordBytes, place: ir.rawAccess()))
+	body.emit(ir.newLoadField(captured, obj: closure, offset: ast.closureCapturesOffset, place: ir.rawAccess()))
 	let three = body.konst(3)
 	body.storeField(captured, src: three)
 	let zero = body.konst(0)
@@ -2417,7 +2417,8 @@ end 'foundAt'
 
 function writeScalarAt(mutates b Fn, a ir.Reg, index ir.Word)
 	let found = foundAt(b, a: a, index: index, bytes: 2)
-	let element = b.loadAt(found, kind: ir.IrKind.kindScalar)
+	let element = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newLoadAt(element, addr: found, filled: false, place: ir.scalarPlaced(2)))
 	b.writeAnswer(element)
 end 'writeScalarAt'
 
@@ -2463,14 +2464,17 @@ test 'the entries that take an element s bytes run on the model s arrays of word
 	expectOutput("sized entries", out: runMain(p, main: b.idle()), wanted: "7 9 9 20 3 5 0 3 ")
 end 'the entries that take an element s bytes run on the model s arrays of words and of records'
 
-// The words of the array hold 2 and 513, whose two low bytes are those of the byte array, so the two folds are one; the
-// fold of the words widened is that of the words themselves.
+// The elements of the array are 2 and 513, whose two bytes are those of the byte array, so the two folds are one; the
+// fold of the elements widened is that of the array of words that holds the same numbers.
 test 'the hash of elements in under a word folds their low bytes, and widened folds their words'
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	let a = b.newArray()
+	let widened64 = b.newArray()
 	for word in [513, 2] 'words'
 		sized(b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 0, second: word as ir.Word, bytes: 2)
+		let v = b.konst(word as ir.Word)
+		b.insertFront(widened64, v: v)
 	end 'words'
 	let same = bytesWithRoom(b, room: 4)
 	for (at, byte) in [2, 0, 1, 2].enumerated() 'bytes'
@@ -2489,7 +2493,8 @@ test 'the hash of elements in under a word folds their low bytes, and widened fo
 	var widening = regs3(a, b: seed, c: width)
 	widening.push(b.konst(1))
 	let widened = b.runtime(ir.Rt.rtHashWidenedElements, kind: ir.IrKind.kindScalar, args: widening)
-	let words = b.runtime(ir.Rt.rtHashWords, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: seed))
+	let words = b.runtime(ir.Rt.rtHashWords, kind: ir.IrKind.kindScalar, args: ir.regs2(widened64, b: seed))
+	b.drop(widened64)
 	let widenedApart = b.binary(ir.BinOp.binXor, left: widened, right: words, fail: ir.noBlock)
 	b.writeAnswer(widenedApart)
 	b.drop(same)

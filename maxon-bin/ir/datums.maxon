@@ -27,12 +27,14 @@ export type DatumWord implements Equatable
 	export var value as Word
 	// key is the key of a tagged word's case (ast.taggedKeyOf), and 0 for every other part.
 	export var key as Count
-	// bytes is what the value takes in its box. A number is written in them, little-endian in two's complement.
+	// bytes is what the value takes in its box. A number is written in them, little-endian in two's complement, and signed is whether a read
+	// of fewer than a word's extends its sign.
 	export var bytes as Count
+	export var signed as bool
 
 	// make is a value that takes what one of its part does of the emitted code: a word, or a String's two.
 	export static function make(part DatumPart, value Word) returns DatumWord
-		return DatumWord{part: part, value: value, key: 0, bytes: wholeBytes(part)}
+		return DatumWord{part: part, value: value, key: 0, bytes: wholeBytes(part), signed: false}
 	end 'make'
 
 	// number is a number of bytes bytes, which it has to fit in, as a signed one or not: a value is never cut off.
@@ -40,19 +42,19 @@ export type DatumWord implements Equatable
 		if not ast.scalarHolds(bytes, signed: signed, value: value as FullRangeInt) 'misfit'
 			panic("ir: the number {value} of a constant does not fit the {bytes} bytes of its place")
 		end 'misfit'
-		return DatumWord{part: DatumPart.scalar, value: value, key: 0, bytes: bytes}
+		return DatumWord{part: DatumPart.scalar, value: value, key: 0, bytes: bytes, signed: signed}
 	end 'number'
 
 	export function equals(other Self) returns bool
-		return part == other.part and value == other.value and key == other.key and bytes == other.bytes
+		return part == other.part and value == other.value and key == other.key and bytes == other.bytes and signed == other.signed
 	end 'equals'
 
 	export static function taggedBoxOf(box Count, key Count) returns DatumWord
-		return DatumWord{part: DatumPart.taggedBox, value: wordAt(box), key: key, bytes: wholeBytes(DatumPart.taggedBox)}
+		return DatumWord{part: DatumPart.taggedBox, value: wordAt(box), key: key, bytes: wholeBytes(DatumPart.taggedBox), signed: false}
 	end 'taggedBoxOf'
 
 	export static function taggedEmptyOf(key Count) returns DatumWord
-		return DatumWord{part: DatumPart.taggedEmpty, value: 0 as Word, key: key, bytes: wholeBytes(DatumPart.taggedEmpty)}
+		return DatumWord{part: DatumPart.taggedEmpty, value: 0 as Word, key: key, bytes: wholeBytes(DatumPart.taggedEmpty), signed: false}
 	end 'taggedEmptyOf'
 end 'DatumWord'
 
@@ -70,12 +72,6 @@ function wholeBytes(part DatumPart) returns Count
 	end 'part'
 end 'wholeBytes'
 
-// datumWordWidth is how many words of memory a value of a box of words takes, as the interpreter holds it.
-export function datumWordWidth(w DatumWord) returns Count
-	if w.bytes mod wordBytes != 0 then panic("ir: a value of {w.bytes} bytes of a constant read as words")
-	return w.bytes / wordBytes
-end 'datumWordWidth'
-
 // datumTaggedKey is the key of a tagged word of a datum, which is below wordBytes and never 0, an empty place.
 export function datumTaggedKey(w DatumWord) returns Count
 	match w.part 'part'
@@ -91,17 +87,8 @@ export function datumTaggedKey(w DatumWord) returns Count
 	return w.key
 end 'datumTaggedKey'
 
-// datumWordsOf is how many words of memory the values words[first] on, count of them, take.
-export function datumWordsOf(words DatumWordList, first Count, count Count) returns Count
-	var total = 0 as Count
-	for i in first upto try first + count otherwise panic("ir: a datum past memory") 'each'
-		total = try total + datumWordWidth(try words.get(i) otherwise panic("words: index out of range")) otherwise panic("ir: a datum past memory")
-	end 'each'
-	return total
-end 'datumWordsOf'
-
 // datumPartsBytes is how many bytes the values words[first] on, count of them, take.
-function datumPartsBytes(words DatumWordList, first Count, count Count) returns Count
+export function datumPartsBytes(words DatumWordList, first Count, count Count) returns Count
 	var total = 0 as Count
 	for i in first upto try first + count otherwise panic("ir: a datum past memory") 'each'
 		let w = try words.get(i) otherwise panic("words: index out of range")

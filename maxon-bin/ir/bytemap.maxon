@@ -1,0 +1,559 @@
+// A byte map says what the bytes of a box hold: a place for each value in it, with the bytes it takes and how a read of it
+// extends them, and inside a record held in place a place for each of that record's. It is computed from the layout owner's answers
+// (ast.storageLayout) alone, for the purpose it is asked for, with the type arguments applied all the way down, and holds them to
+// each other: a member that lies anywhere but where the one before it and its own alignment leave it is a fault of the map. The
+// interpreter checks the accesses of a typed box against it (docs/COMPILER.md, "The interpreter").
+
+// PlaceKind is what a place holds. A lent word is the address of an array that a view or a cursor borrows, which a copy of the
+// record's words reads as a scalar and a read of the array as a managed word. The address of a record's words is that of a box of a
+// record that a variable holds in place, which a borrow reads as a scalar, the address of the words, and a move as a managed word.
+// An opaque word is one the map says nothing of: a
+// handle of the runtime's, or the word of a record of no fields.
+export enum PlaceKind
+	placeNumber
+	placeFloat
+	placeBool
+	placeCase
+	placeOpaque
+	placeManaged
+	placeWords
+	placeLent
+	placeString
+	placeTagged
+	placeRecord
+
+	export function text() returns String
+		return match self 'kind'
+			placeNumber gives "an integer"
+			placeFloat gives "a float"
+			placeBool gives "a bool"
+			placeCase gives "a case index"
+			placeOpaque gives "a word"
+			placeManaged gives "the address of a box"
+			placeWords gives "the address of a record's words"
+			placeLent gives "the address of an array it borrows"
+			placeString gives "a String"
+			placeTagged gives "a tagged word"
+			placeRecord gives "a record's words"
+		end 'kind'
+	end 'text'
+end 'PlaceKind'
+
+// Place is the bytes from at on that hold one value of the type ty, which is ast.noType for a part that is the layout's own (a
+// union's case index).
+export type Place
+	export var at as Count
+	export var bytes as Count
+	// moved is what an access of the place says of the bits it moves (movedBits), and that of wideBytes for a record's words.
+	export var moved as AccessCode
+	export var kind as PlaceKind
+	// low and high bound the words of an integer, a bool or a case, read as unsigned words where unsigned says so, and spare is a
+	// word that it may hold too: the pattern of an empty case that lies apart from the bounds, or one of them.
+	export var low as Word
+	export var high as Word
+	export var spare as Word
+	export var unsigned as bool
+	// inByte is whether a call that is lent the place reads and writes it one byte at a time (lentInByte).
+	export var inByte as bool
+	export var ty as ast.TypeID
+
+	// ofNoValue is a word of the kind that a map's reader has of its own.
+	export static function ofNoValue(kind PlaceKind) returns Place
+		return Place.make(kind, at: 0, bytes: wordBytes, ty: ast.noType)
+	end 'ofNoValue'
+
+	static function make(kind PlaceKind, at Count, bytes Count, ty ast.TypeID) returns Place
+		return Place.movedIn(movedAs(bytes, signed: false), kind: kind, at: at, bytes: bytes, ty: ty)
+	end 'make'
+
+	static function movedIn(moved AccessCode, kind PlaceKind, at Count, bytes Count, ty ast.TypeID) returns Place
+		return Place{at: at, bytes: bytes, moved: moved, kind: kind, low: 0 as Word, high: 0 as Word, spare: 0 as Word, unsigned: false, inByte: false, ty: ty}
+	end 'movedIn'
+
+	// record is the words of a value held in place, which no access moves whole.
+	static function record(at Count, bytes Count, ty ast.TypeID) returns Place
+		return Place.movedIn(movedAs(wideBytes, signed: false), kind: PlaceKind.placeRecord, at: at, bytes: bytes, ty: ty)
+	end 'record'
+
+	// bounded makes the place one of a scalar between least and most.
+	function bounded(mutates self, least Word, most Word)
+		low = least
+		high = most
+		spare = least
+	end 'bounded'
+
+	// laid makes the place one of the bytes and the extension of layout.
+	function laid(mutates self, layout ast.StorageLayout)
+		bytes = layout.bytes
+		moved = movedAs(bytes, signed: layout.signed)
+	end 'laid'
+
+	// admitSpare lets the place hold the word n too, the pattern of an empty case.
+	function admitSpare(mutates self, n Word)
+		if low > leastWordValue and n == low - 1 'below'
+			low = n
+			spare = n
+			return
+		end 'below'
+		if high < greatestWordValue and n == high + 1 'past'
+			high = n
+			return
+		end 'past'
+		spare = n
+	end 'admitSpare'
+
+	// admits is whether a scalar place may hold the word n.
+	export function admits(n Word) returns bool
+		return match kind 'kind'
+			placeNumber or
+			placeBool or
+			placeCase gives self.inBounds(n) or n == spare
+			placeFloat or
+			placeOpaque or
+			placeLent gives true
+			placeManaged or
+			placeWords or
+			placeString or
+			placeTagged or
+			placeRecord gives panic("ir: {kind.text()} asked for the scalars it admits")
+		end 'kind'
+	end 'admits'
+
+	function inBounds(n Word) returns bool
+		if unsigned then return bitsOfWord(n) >= bitsOfWord(low) and bitsOfWord(n) <= bitsOfWord(high)
+		return n >= low and n <= high
+	end 'inBounds'
+
+	function isBounded() returns bool
+		return kind == PlaceKind.placeNumber or kind == PlaceKind.placeBool or kind == PlaceKind.placeCase
+	end 'isBounded'
+
+	// movesAlike is whether a reader of other's type reads the place as it lies: a call that is lent either by the byte does, however wide
+	// the holder of each keeps it.
+	function movesAlike(other Place) returns bool
+		return moved == other.moved or (inByte and other.inByte)
+	end 'movesAlike'
+
+	// holdsAlike is whether other holds what the place does in as many bytes, whatever the names of their types.
+	export function holdsAlike(other Place) returns bool
+		return kind == other.kind and self.movesAlike(other) and low == other.low and high == other.high and spare == other.spare and unsigned == other.unsigned and inByte == other.inByte
+	end 'holdsAlike'
+
+	// liesWithin is whether every value that the place may hold is one that other may, held in one way: what a reader of other's type may
+	// be lent.
+	export function liesWithin(other Place) returns bool
+		if kind != other.kind or not self.movesAlike(other) then return false
+		if not self.isBounded() then return true
+		if not other.admits(spare) then return false
+		if unsigned == other.unsigned then return other.inBounds(low) and other.inBounds(high)
+		// Of an unsigned range and a signed one, only the unsigned reaches past a signed word.
+		return other.unsigned and low >= 0 and other.inBounds(low) and other.inBounds(high)
+	end 'liesWithin'
+
+	// valueText is what the place holds, for a report.
+	export function valueText() returns String
+		if not self.isBounded() then return kind.text()
+		if unsigned then return "{kind.text()} from {bitsOfWord(low)} to {bitsOfWord(high)}"
+		let bounds = "{kind.text()} from {low} to {high}"
+		return bounds if self.inBounds(spare) else "{bounds} or {spare}"
+	end 'valueText'
+end 'Place'
+
+let leastWordValue = -9223372036854775808 as Word
+
+let greatestWordValue = 9223372036854775807 as Word
+
+export typealias PlaceList = Array with Place
+
+// ByteMap is the places of a box of bytes bytes, or of one value, each place before the places inside it. faults say what is
+// wrong with the layout that it was computed from: where there are none, no two of its places meet but one inside the other.
+export type ByteMap
+	export var places as PlaceList
+	export var bytes as Count
+	export var faults as ast.StringList
+
+	static function new() returns ByteMap
+		return ByteMap{places: PlaceList.create(0), bytes: 0, faults: ast.StringList.create(0)}
+	end 'new'
+
+	// ofCaseIndex is, of a case's map of a union held in a box, the map of its case index alone, which every case has.
+	export function ofCaseIndex() returns ByteMap
+		let index = try places.get(0) otherwise panic("ir: the map of a case with no case index")
+		return ByteMap{places: PlaceList from [index.clone()], bytes: index.bytes, faults: ast.StringList.create(0)}
+	end 'ofCaseIndex'
+
+	// holdsRecord is whether the map is of one value whose words are a record's held in place.
+	export function holdsRecord() returns bool
+		return places.count() > 0 and places.get(0).kind == PlaceKind.placeRecord
+	end 'holdsRecord'
+
+	// hold adds the place at byte at of a value of the type t that a holder keeps as held, and the places inside it, in the layout
+	// for purpose.
+	function hold(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, at Count, purpose ast.LayoutPurpose)
+		match held 'holding'
+			word or
+			packed then self.holdScalar(p, tt: tt, t: t, held: held, at: at, purpose: purpose)
+			text then self.holdLaid(PlaceKind.placeString, p: p, tt: tt, t: t, held: held, at: at, purpose: purpose)
+			box then self.holdLaid(PlaceKind.placeWords if boxesWords(tt, reads: p.types, t: t) else PlaceKind.placeManaged, p: p, tt: tt, t: t, held: held, at: at, purpose: purpose)
+			tagged then self.holdLaid(PlaceKind.placeTagged, p: p, tt: tt, t: t, held: held, at: at, purpose: purpose)
+			inPlace or
+			address then self.holdRecord(p, tt: tt, t: t, at: at, purpose: purpose)
+		end 'holding'
+	end 'hold'
+
+	// holdLaid adds a place of the kind kind in the bytes that the layout of the value gives it.
+	function holdLaid(mutates self, kind PlaceKind, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, at Count, purpose ast.LayoutPurpose)
+		var place = Place.make(kind, at: at, bytes: wordBytes, ty: t)
+		place.laid(layoutOf(p, tt: tt, t: t, held: held, purpose: purpose))
+		self.places.push(place)
+	end 'holdLaid'
+
+	// holdScalar adds the place of a value held as a word of nothing to drop, and those of the case index and the payload of a union
+	// held as both.
+	function holdScalar(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, at Count, purpose ast.LayoutPurpose)
+		var place = scalarPlace(p, tt: tt, t: t, at: at)
+		if place.kind == PlaceKind.placeOpaque 'opaque'
+			self.places.push(place)
+			return
+		end 'opaque'
+		let layout = layoutOf(p, tt: tt, t: t, held: held, purpose: purpose)
+		if layout.kind == ast.StorageKind.cases 'indexed'
+			self.holdIndex(at, taken: layout.indexBytes, ty: t, cases: casesOf(tt, reads: p.types, owner: t))
+			let payload = nichePayload(tt, reads: p.types, owner: t, caseIndex: payloadCase(tt, reads: p.types, t: t))
+			self.holdScalar(p, tt: tt, t: payload, held: held, at: bytesPast(at, bytes: layout.payloadStart()), purpose: purpose)
+			return
+		end 'indexed'
+		place.laid(layout)
+		if ast.typeKind(tt, reads: p.types, t: t) == ast.TypeKind.unionTy and ast.unionForm(tt, reads: p.types, t: t) == ast.UnionForm.unionNiche 'niche'
+			place.admitSpare((try layout.spareWord() otherwise panic("ir: a union held as its payload with no spare pattern")) as Word)
+		end 'niche'
+		self.places.push(place)
+	end 'holdScalar'
+
+	// holdIndex adds the place of the case index of a union of cases cases, which takes taken bytes.
+	function holdIndex(mutates self, at Count, taken Count, ty ast.TypeID, cases Count)
+		var index = Place.make(PlaceKind.placeCase, at: at, bytes: taken, ty: ty)
+		index.bounded(0 as Word, most: lastCase(cases))
+		self.places.push(index)
+	end 'holdIndex'
+
+	// holdRecord adds a view or a record held in place, of the type t, in the bytes from at on.
+	function holdRecord(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, at Count, purpose ast.LayoutPurpose)
+		self.places.push(Place.record(at, bytes: layoutOf(p, tt: tt, t: t, held: ast.HoldingKind.inPlace, purpose: purpose).bytes, ty: t))
+		if ast.typeKind(tt, reads: p.types, t: t) == ast.TypeKind.builtinView 'view'
+			self.holdView(p, tt: tt, at: at, purpose: purpose)
+			return
+		end 'view'
+		self.holdFields(p, tt: tt, t: t, at: at, purpose: purpose)
+	end 'holdRecord'
+
+	function holdView(mutates self, p ast.Project, mutates tt ast.TypeSlot, at Count, purpose ast.LayoutPurpose)
+		self.holdLent(p, tt: tt, at: bytesPast(at, bytes: ast.viewSourceOffset), purpose: purpose)
+		self.holdCount(p, tt: tt, at: bytesPast(at, bytes: ast.viewStartOffset), purpose: purpose)
+		self.holdCount(p, tt: tt, at: bytesPast(at, bytes: ast.viewCountOffset), purpose: purpose)
+	end 'holdView'
+
+	// holdLent adds the address of an array that a view or a cursor borrows.
+	function holdLent(mutates self, p ast.Project, mutates tt ast.TypeSlot, at Count, purpose ast.LayoutPurpose)
+		self.holdLaid(PlaceKind.placeLent, p: p, tt: tt, t: ast.noType, held: ast.HoldingKind.address, at: at, purpose: purpose)
+	end 'holdLent'
+
+	// holdCount adds a word that is an index or a count.
+	function holdCount(mutates self, p ast.Project, mutates tt ast.TypeSlot, at Count, purpose ast.LayoutPurpose)
+		self.holdScalar(p, tt: tt, t: p.builtins.countTy, held: ast.HoldingKind.word, at: at, purpose: purpose)
+	end 'holdCount'
+
+	// holdCursor adds the parts of a cursor of the type t: a String's, or a buffer's.
+	function holdCursor(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, purpose ast.LayoutPurpose)
+		if ast.originOf(tt, reads: p.types, t: t) == p.builtins.stringCursorTy 'text'
+			self.holdLaid(PlaceKind.placeString, p: p, tt: tt, t: p.builtins.stringTy, held: ast.HoldingKind.text, at: ast.stringCursorTextOffset, purpose: purpose)
+			self.holdCount(p, tt: tt, at: ast.stringCursorStartOffset, purpose: purpose)
+			self.holdCount(p, tt: tt, at: ast.stringCursorEndOffset, purpose: purpose)
+			return
+		end 'text'
+		self.holdLent(p, tt: tt, at: ast.cursorSourceOffset, purpose: purpose)
+		self.holdCount(p, tt: tt, at: ast.cursorPositionOffset, purpose: purpose)
+	end 'holdCursor'
+
+	// holdOpaque adds a place for each of words words from byte at on that the map says nothing of.
+	function holdOpaque(mutates self, at Count, words Count)
+		for word in 0 upto words 'words'
+			self.places.push(Place.make(PlaceKind.placeOpaque, at: bytesPast(at, bytes: wordOffset(word)), bytes: wordBytes, ty: ast.noType))
+		end 'words'
+	end 'holdOpaque'
+
+	// holdFields adds the fields of the record t, whose contents start at byte at.
+	function holdFields(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, at Count, purpose ast.LayoutPurpose)
+		let origin = ast.originOf(tt, reads: p.types, t: t)
+		let count = fieldsOf(tt, reads: p.types, owner: t)
+		let foreign = ast.foreignWords(tt, reads: p.types, owner: t)
+		let layout = layoutOf(p, tt: tt, t: t, held: ast.HoldingKind.inPlace, purpose: purpose)
+		self.holdOpaque(at, words: 1 if count == 0 and foreign == 0 else foreign)
+		var reach = wordOffset(foreign)
+		for i in 0 upto count 'fields'
+			let declared = ast.typeEntry(tt, reads: p.types, t: origin).fieldAt(i).ty
+			let ty = ast.atInstance(tt, reads: p.types, instance: t, t: declared)
+			let start = ast.partOffset(tt, reads: p.types, layout: layout, index: i)
+			let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(t, index: i))
+			let name = "field '{ast.typeEntry(tt, reads: p.types, t: origin).fieldAt(i).name}' of {ast.typeName(tt, reads: p.types, t: t)}"
+			reach = self.member(p, tt: tt, name: name, ty: ty, held: held, at: at, start: start, reach: reach, purpose: purpose)
+		end 'fields'
+		self.ends(ast.typeName(tt, reads: p.types, t: t), said: ast.partOffset(tt, reads: p.types, layout: layout, index: count), reach: reach)
+	end 'holdFields'
+
+	// holdCase adds the case index and the payloads of the case caseIndex of the union t, which a box holds.
+	function holdCase(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, caseIndex Count, purpose ast.LayoutPurpose)
+		let origin = ast.originOf(tt, reads: p.types, t: t)
+		let layout = layoutOf(p, tt: tt, t: t, held: ast.HoldingKind.inPlace, purpose: purpose)
+		self.holdIndex(ast.tagOffset, taken: layout.indexBytes, ty: ast.noType, cases: casesOf(tt, reads: p.types, owner: t))
+		let payloads = payloadsOf(tt, reads: p.types, owner: t, caseIndex: caseIndex)
+		var reach = bytesPast(ast.tagOffset, bytes: layout.indexBytes)
+		for i in 0 upto payloads 'payloads'
+			let declared = ast.typeEntry(tt, reads: p.types, t: origin).caseAt(caseIndex).payloadAt(i).ty
+			let ty = ast.atInstance(tt, reads: p.types, instance: t, t: declared)
+			let start = ast.payloadOffsetIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex, index: i)
+			let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inPayload)
+			let name = "payload {i} of case '{ast.typeEntry(tt, reads: p.types, t: origin).caseAt(caseIndex).name}' of {ast.typeName(tt, reads: p.types, t: t)}"
+			reach = self.member(p, tt: tt, name: name, ty: ty, held: held, at: 0, start: start, reach: reach, purpose: purpose)
+		end 'payloads'
+		self.ends("case {caseIndex} of {ast.typeName(tt, reads: p.types, t: t)}", said: ast.payloadOffsetIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex, index: payloads), reach: reach)
+		self.bytes = ast.caseBytesIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex)
+	end 'holdCase'
+
+	// member adds a field or a payload that the layout of its box, whose contents start at byte at, has at start, where those before
+	// it end at reach, and is where it ends.
+	function member(mutates self, p ast.Project, mutates tt ast.TypeSlot, name String, ty ast.TypeID, held ast.HoldingKind, at Count, start Count, reach Count, purpose ast.LayoutPurpose) returns Count
+		let layout = layoutOf(p, tt: tt, t: ty, held: held, purpose: purpose)
+		try memberFault(start, reach: reach, alignment: layout.alignment) otherwise (what) 'fault'
+			self.faults.push("{name}, {ast.typeName(tt, reads: p.types, t: ty)}, {what.message()}")
+		end 'fault'
+		self.hold(p, tt: tt, t: ty, held: held, at: bytesPast(at, bytes: start), purpose: purpose)
+		return bytesPast(start, bytes: layout.bytes)
+	end 'member'
+
+	// ends holds where the layout says that the members of owner end to where the last of them does.
+	function ends(mutates self, owner String, said Count, reach Count)
+		if said != reach then self.faults.push("{owner} ends at byte {reach}, and its layout says {said}")
+	end 'ends'
+end 'ByteMap'
+
+export typealias ByteMapList = Array with ByteMap
+
+// BoxMap is what a box of a type holds: the one map of a record's, a cursor's, a view's or a thrown union's (wrappedError), and
+// for a union held in a box a map for each case, whose first place is the case index.
+export union BoxMap
+	oneMap(map ByteMap)
+	caseMaps(maps ByteMapList)
+end 'BoxMap'
+
+// boxMap is what a box that an Alloc of the type t gives holds in the layout for purpose. The type names no type parameter
+// (hasLayout).
+export function boxMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, purpose ast.LayoutPurpose) returns BoxMap
+	let kind = ast.typeKind(tt, reads: p.types, t: t)
+	if kind == ast.TypeKind.unionTy 'union'
+		if not ast.heldAsBox(tt, reads: p.types, t: t) then return BoxMap.oneMap(valueMap(p, tt: tt, t: t, holder: ast.Holder.inPayload, purpose: purpose))
+		var maps = ByteMapList.create(0)
+		for c in 0 upto casesOf(tt, reads: p.types, owner: t) 'cases'
+			var map = ByteMap.new()
+			map.holdCase(p, tt: tt, t: t, caseIndex: c, purpose: purpose)
+			maps.push(map)
+		end 'cases'
+		return BoxMap.caseMaps(maps)
+	end 'union'
+	var map = ByteMap.new()
+	if kind == ast.TypeKind.record 'record'
+		map.holdFields(p, tt: tt, t: t, at: 0, purpose: purpose)
+	end 'record' else if kind == ast.TypeKind.builtinCursor 'cursor'
+		map.holdCursor(p, tt: tt, t: t, purpose: purpose)
+	end 'cursor' else if kind == ast.TypeKind.builtinView 'view'
+		map.holdView(p, tt: tt, at: 0, purpose: purpose)
+	end 'view' else 'unmade'
+		panic("ir: a box of {ast.typeName(tt, reads: p.types, t: t)}, a {kind}, which no Alloc makes")
+	end 'unmade'
+	map.bytes = layoutOf(p, tt: tt, t: t, held: ast.HoldingKind.inPlace, purpose: purpose).bytes
+	return BoxMap.oneMap(map)
+end 'boxMap'
+
+// valueMap is one value of the type t as holder keeps it: an element of an array, a declared parameter or result, or the payload
+// that a thrown union is.
+export function valueMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, holder ast.Holder, purpose ast.LayoutPurpose) returns ByteMap
+	var map = ByteMap.new()
+	let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: holder)
+	map.hold(p, tt: tt, t: t, held: held, at: 0, purpose: purpose)
+	for place in map.places 'ends'
+		let stop = bytesPast(place.at, bytes: place.bytes)
+		if stop > map.bytes then map.bytes = stop
+	end 'ends'
+	return map
+end 'valueMap'
+
+// contentMap is the box of an interface value of the type t, whose first word names its table. It has no place for a value of a type
+// that has no layout (hasLayout).
+export function contentMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, purpose ast.LayoutPurpose) returns ByteMap
+	var map = ByteMap.new()
+	map.bytes = ast.ifaceBoxBytes
+	if not hasLayout(tt, reads: p.types, b: p.builtins, t: t) then return map
+	map.hold(p, tt: tt, t: t, held: ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inCapture), at: ast.ifaceValueOffset, purpose: purpose)
+	return map
+end 'contentMap'
+
+// captureMap is the box of a closure whose body captures values of the types captured, ast.noType for the address of a variable, and
+// where it holds each. It has a place for each that has a layout (hasLayout); any other is held as an address is.
+export function captureMap(p ast.Project, mutates tt ast.TypeSlot, captured ast.TypeIDList, purpose ast.LayoutPurpose) returns (ByteMap, ast.LayoutOffsets)
+	var parts = ast.HeldPartList.create(0)
+	for t in captured 'kinds'
+		let known = hasLayout(tt, reads: p.types, b: p.builtins, t: t)
+		parts.push(ast.HeldPart.make(t, holding: ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inCapture) if known else ast.HoldingKind.address))
+	end 'kinds'
+	let laid = ast.captureLayout(tt, reads: p.types, captures: parts, target: p.layoutTarget(), purpose: purpose)
+	var map = ByteMap.new()
+	map.bytes = laid.bytes
+	for (i, part) in parts.enumerated() 'places'
+		if part.holding == ast.HoldingKind.address then continue 'places'
+		map.hold(p, tt: tt, t: part.ty, held: part.holding, at: table.itemAt(laid.offsets, at: i as Count), purpose: purpose)
+	end 'places'
+	return (map, laid.offsets)
+end 'captureMap'
+
+// managedContent is the type of the box whose address a managed word of the type t is: the payload's of a union held as it, and
+// t for any other.
+export function managedContent(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.TypeID
+	if not ast.heldAsPayload(tt, reads: reads, t: t) then return t
+	let origin = ast.originOf(tt, reads: reads, t: t)
+	let declared = ast.typeEntry(tt, reads: reads, t: origin).caseAt(payloadCase(tt, reads: reads, t: t)).payloadAt(0).ty
+	return ast.atInstance(tt, reads: reads, instance: t, t: declared)
+end 'managedContent'
+
+// arrayElement is the type of the elements of the array that a managed word of the type t is.
+export function arrayElement(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.TypeID throws Miss
+	let content = managedContent(tt, reads: reads, t: t)
+	if ast.typeKind(tt, reads: reads, t: content) != ast.TypeKind.builtinArray then throw Miss.notFound
+	return ast.typeArgAt(tt, reads: reads, t: content, index: 0)
+end 'arrayElement'
+
+// hasBoxMap is whether boxMap has the places of a box of the type t: a value of any other type that owns heap (a String, a closure, an
+// interface value, a map's groups, a promise, ...) is an object of the runtime's.
+export function hasBoxMap(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	let kind = ast.typeKind(tt, reads: reads, t: t)
+	return kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or kind == ast.TypeKind.builtinCursor or kind == ast.TypeKind.builtinView
+end 'hasBoxMap'
+
+// hasLayout is whether t is a type and names no type parameter that no argument binds, on which its layout would depend, and no
+// argument that is erased, which stands for any type.
+export function hasLayout(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns bool
+	if t == ast.noType or ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.typeParam then return false
+	let args = ast.typeEntry(tt, reads: reads, t: t).typeArgs.count()
+	if args == 0 then return ast.typeEntry(tt, reads: reads, t: t).typeParams.count() == 0
+	return not ast.mentionsTypeParam(tt, reads: reads, t: t) and not ast.mentionsErased(tt, reads: reads, b: b, t: t)
+end 'hasLayout'
+
+function layoutOf(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, purpose ast.LayoutPurpose) returns ast.StorageLayout
+	return ast.storageLayout(tt, reads: p.types, t: t, holding: held, target: p.layoutTarget(), purpose: purpose)
+end 'layoutOf'
+
+// scalarPlace is the place at byte at of a value of the type t held as a word of nothing to drop, which its layout gives its bytes.
+function scalarPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	let kind = ast.typeKind(tt, reads: p.types, t: t)
+	var place = match kind 'kind'
+		primBool gives boundedPlace(PlaceKind.placeBool, at: at, low: 0 as Word, high: 1 as Word, ty: t)
+		intRange or
+		constInt gives numberPlace(tt, reads: p.types, t: t, at: at)
+		floatRange or
+		constFloat gives Place.make(PlaceKind.placeFloat, at: at, bytes: wordBytes, ty: t)
+		enumTy gives casePlace(p, tt: tt, t: t, at: at)
+		unionTy gives unionPlace(p, tt: tt, t: t, at: at)
+		builtinSlotKey or
+		builtinLogSink or
+		builtinService or
+		builtinOwner or
+		primVoid or
+		primNever gives Place.make(PlaceKind.placeOpaque, at: at, bytes: wordBytes, ty: t)
+		builtinVector128 or
+		builtinVector256 gives panic("ir: a vector, which is held in no place")
+		invalid or
+		primString or
+		primCharacter or
+		primCString or
+		record or
+		builtinArray or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		typeParam or
+		interfaceTy or
+		funcTy gives panic("ir: {ast.typeName(tt, reads: p.types, t: t)} held as a word of nothing to drop")
+	end 'kind'
+	if kind == ast.TypeKind.intRange or kind == ast.TypeKind.enumTy 'packs'
+		// Which element a target packs is a layout: no diagnostic depends on it.
+		var unrecorded = ast.TargetReads.none()
+		place.inByte = ast.packsByte(tt, reads: p.types, b: p.builtins, elem: t, targetReads: unrecorded)
+	end 'packs'
+	return place
+end 'scalarPlace'
+
+function boundedPlace(kind PlaceKind, at Count, low Word, high Word, ty ast.TypeID) returns Place
+	var place = Place.make(kind, at: at, bytes: wordBytes, ty: ty)
+	place.bounded(low, most: high)
+	return place
+end 'boundedPlace'
+
+function numberPlace(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, at Count) returns Place
+	let entry = ast.typeEntry(tt, reads: reads, t: t)
+	var place = boundedPlace(PlaceKind.placeNumber, at: at, low: wordOf(entry.minVal), high: wordOf(entry.maxVal), ty: t)
+	place.unsigned = ast.isUnsignedInt(tt, reads: reads, t: t)
+	return place
+end 'numberPlace'
+
+function casePlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	return boundedPlace(PlaceKind.placeCase, at: at, low: 0 as Word, high: lastCase(casesOf(tt, reads: p.types, owner: t)), ty: t)
+end 'casePlace'
+
+// boxesWords is whether the box that holds a value of the type t is one of the words of a value held in place: that value's own, or
+// a union's that is held as its one payload.
+function boxesWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
+	if ast.heldInPlace(tt, reads: reads, t: t) then return true
+	if not ast.heldAsPayload(tt, reads: reads, t: t) then return false
+	return ast.heldInPlace(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t)))
+end 'boxesWords'
+
+// unionPlace is the place of a union held as its case index, or as its one payload, which holds a spare pattern for its other case.
+function unionPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
+		unionCases gives casePlace(p, tt: tt, t: t, at: at)
+		unionNiche gives carriedPlace(p, tt: tt, t: t, at: at)
+		unionBoxed or
+		unionNull or
+		unionString or
+		unionTagged gives panic("ir: a union that owns heap held as a word of nothing to drop")
+	end 'form'
+end 'unionPlace'
+
+function carriedPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	let payload = nichePayload(tt, reads: p.types, owner: t, caseIndex: payloadCase(tt, reads: p.types, t: t))
+	var place = scalarPlace(p, tt: tt, t: payload, at: at)
+	place.inByte = false
+	place.ty = t
+	return place
+end 'carriedPlace'
+
+// lastCase is the greatest case index of a type of count cases, and the word below the first for a type with none, whose place no
+// word is right in.
+function lastCase(count Count) returns Word
+	let cases = try count as Word otherwise panic("ir: more cases than a word counts")
+	return cases - 1
+end 'lastCase'
+
+function bytesPast(at Count, bytes Count) returns Count
+	return try at + bytes otherwise panic("ir: a place past memory")
+end 'bytesPast'
+
+// memberFault throws what is wrong with a member of a box that the layout has at byte start, aligned to alignment, where those before it
+// end at reach.
+function memberFault(start Count, reach Count, alignment Count) throws MemberMisfit
+	if start < reach then throw MemberMisfit.misfit("lies at byte {start}, and what comes before it ends only at byte {reach}")
+	let wanted = table.alignUp(reach, alignment: alignment)
+	if start != wanted then throw MemberMisfit.misfit("lies at byte {start}, and what comes before it leaves it byte {wanted}")
+end 'memberFault'
