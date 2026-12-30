@@ -42,10 +42,11 @@ client dials after that, and a server whose output ends before that line is a fa
 handshake, reads and writes, a listener's accept and read, and an `s_client` run carry deadlines of their own. The certificates and keys are written to a directory of the working directory and
 removed afterwards.
 
-`MAXON_OPENSSL` names the `openssl` binary to spawn; without it the cases spawn `openssl` from `PATH`. They need
-OpenSSL 1.1.1 or later (`-ciphersuites`, `-naccept`, `-attime`); LibreSSL, the macOS default, lacks them, so the
-macOS CI lane points `MAXON_OPENSSL` at Homebrew's `openssl@3` (`tools/scripts/openssl-for-interop.sh` prints the
-path each CI lane uses). A host without a usable OpenSSL fails these cases; they are not skipped. `wasm32-wasi`
+`MAXON_OPENSSL` names the `openssl` binary to spawn. Without it the cases spawn `openssl` from `PATH`. They need
+OpenSSL 1.1.1 or later (`-ciphersuites`, `-naccept`, `-attime`). LibreSSL, the macOS default, lacks those options,
+so on macOS point `MAXON_OPENSSL` at the `openssl` binary from Homebrew's `openssl@3`. For WSL,
+`tools/scripts/cross-target-gate.sh` sets `MAXON_OPENSSL` to the path that `tools/scripts/openssl-for-interop.sh`
+prints inside the distribution. A host without a usable OpenSSL fails these cases. `wasm32-wasi`
 has no process spawning (E3074) and is excluded.
 
 ## Tests

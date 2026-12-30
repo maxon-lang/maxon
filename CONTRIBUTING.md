@@ -140,8 +140,8 @@ For the gate's other commands and the repository's scripts:
 - Node.js 22.12+, only if you are building the website (`website/` — Astro 7's minimum)
 - OpenSSL 1.1.1 or later, for the suite's `specs/tls-interop.md` cases, which handshake with a live
   `openssl`. Git for Windows includes one and Linux distributions install one. macOS ships LibreSSL, which
-  lacks the options they use: install `openssl@3` with Homebrew and set `MAXON_OPENSSL` to its `openssl`
-  (`tools/scripts/openssl-for-interop.sh` prints the path CI uses).
+  lacks the options they use. On macOS, install `openssl@3` with Homebrew and run
+  `export MAXON_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"`.
 
 > Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>` in PowerShell
 > on Windows and `./tools/gate.sh <command>` on Linux and macOS. The scripts that call it (`tools/gate.ps1 build`, `tools/gate.ps1 check`, `tools/gate.sh check`, ...)
