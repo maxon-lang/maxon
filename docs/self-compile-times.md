@@ -2328,6 +2328,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 15:26:10 | d8098c73 | Tests take no `sets` parameter but where the convention itself is what they pin (#1179) | 598810 | 10291 | 10375 | 10084 | 29101504 | 2204.5 | 2317.6 | eric-pc x64-windows | Lint +0.8% since 4b8f42d0 | 5574 | 125461 | 5.1 | 1.1 | 0.2 | 32017 | — | 285477622960 (index 94.925279, 4b8f42d0) |
 | 2026-12-30 15:32:04 | 3edc8eec | `maxon fix` removes a needless handler in each form that E3944 names | 599409 | 10693 | 10068 | 10325 | 29146240 | 2203.0 | 2319.4 | eric-pc x64-windows | Lint +1.3% since 4b8f42d0 | 5579 | 125461 | 4.7 | 1.3 | 0.2 | 32201 | — | 285137280652 (index 94.786665, 4b8f42d0) |
 | 2026-12-30 15:38:24 | 8e481f52 | `maxon fix` writes `_ = f()` for a needless `if let` that never reads what it bound | 600362 | 11203 | 10159 | 10459 | 29182656 | 2230.9 | 2346.8 | eric-pc x64-windows | Lint +1.0% since 4b8f42d0, Instructions +0.61% | — | 125461 | 4.4 | — | 1.3 | 32165 | — | 286869982630 (index 95.159363, 4b8f42d0) |
+| 2026-12-30 15:56:30 | be283e08 | fuzz has one table of the programs beside a seed's main one, and a sanitized run has debug twins | 600417 | 10295 | 10530 | 10522 | 29179200 | 2244.9 | 2361.3 | eric-pc x64-windows | Lint +1.8% since 4b8f42d0, Instructions +0.66% since 8e481f52 | — | 125461 | 2.0 | — | 0.7 | 32415 | — | 286597608607 (index 95.207228, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3825,6 +3826,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 15:26:10 | d8098c73 | eric-pc x64-windows | 6 | 47811252 | 25566.2 | 30437 | 4210.5 | 2.001 | 3.39 | 2.59 | — | 28456368 | 2.004 |
 | 2026-12-30 15:32:04 | 3edc8eec | eric-pc x64-windows | 6 | 47811252 | 25566.2 | 29421 | 4748.4 | 2.001 | 2.89 | 2.42 | — | 28456368 | 2.004 |
 | 2026-12-30 15:38:24 | 8e481f52 | eric-pc x64-windows | 6 | 47820051 | 25569.2 | 30937 | 4659.7 | 2.001 | 3.67 | 2.67 | — | 28455900 | 2.004 |
+| 2026-12-30 15:56:30 | be283e08 | eric-pc x64-windows | 6 | 47820051 | 25569.2 | 31265 | 4068.3 | 2.001 | 3.70 | 2.66 | — | 28455900 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
