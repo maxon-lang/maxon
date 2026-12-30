@@ -119,6 +119,7 @@ enum OwnershipDoor
 	droppedDefault
 	partsOrdered
 	tableKeys
+	takenField
 	sortedBoxes
 	replyDropped
 	unendedDropped
@@ -135,7 +136,7 @@ end 'OwnershipDoor'
 typealias OwnershipDoors = Array with OwnershipDoor
 
 // endingDoors are the doors that every seed ends with cases of alone.
-let endingDoors = [OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered, OwnershipDoor.tableKeys, OwnershipDoor.heldForm]
+let endingDoors = [OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered, OwnershipDoor.tableKeys, OwnershipDoor.takenField, OwnershipDoor.heldForm]
 
 // drawnDoors is every door that the swarm draws its half of, in the order of the enum: the ending ones are not among them.
 function drawnDoors() returns OwnershipDoors
@@ -238,6 +239,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		droppedDefault gives "a default that makes a value that cannot be dropped"
 		partsOrdered gives "parts computed as they are written"
 		tableKeys gives "a table read by a key out of its owner"
+		takenField gives "a field's old value taken as the field is assigned"
 		sortedBoxes gives "an array of boxed records sorted"
 		replyDropped gives "a message whose reply a statement drops"
 		unendedDropped gives "a value that cannot be dropped, under a try that hands nothing on"
@@ -318,7 +320,8 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		hookCompare gives "Two values of one record type or one array type compare the same way through the type's own equals or compare ... and a type without one cannot be compared (E3005) ... Interface values are not compared (E3005); and of docs/LANGUAGE_REFERENCE.md: A method of either name that takes one operand besides its receiver may not write that operand or its receiver ... (E3187, reported at the method)"
 		hookWalk gives "Where createIterator() returns borrowed ... Moving it on changes the collection, which must then be a place that lends it to be changed (E2013 for a let, a let parameter or a temporary, and through a bound or an interface value whose requirement does not take mutates self; E3197 for a frozen value) and is held while the body runs, so a change of it there, a loop over it included, is E3186; a cursor that current() and advance() only read may be lent by any value. The collection is passed as the receiver convention of createIterator() says ... either one taking its receiver (consumes self or destructs self) is E3996 ... A value of a type parameter or of an interface is walked only through what its bounds or the interface require ; and of docs/LANGUAGE_REFERENCE.md: A loop changes what it walks where the calls it makes would, and what was lent before the change is not read after it (E3186)"
 		hookScope gives "An implicit drop needs Droppable. These drop a value, and each is E3919 when its type lacks Droppable: the end of a scope that still holds an owned local ... freeze needs a Droppable content, because the last owner drops it"
-		elidedCopy gives "x.clone() is a deep copy that every type has ... so that every value has an owner of its own to free it"
+		elidedCopy or
+		takenField gives "x.clone() is a deep copy that every type has ... so that every value has an owner of its own to free it"
 		genericLayout gives "An instance is lowered by monomorphization: the checked body is lowered again for each list of type arguments with the parameters bound, so a slot is scalar or managed for the instance's type"
 		constantTaken gives "It moves the let where no later use on any path reads it, as any let is moved, and where a later use does it copies the value at the move, as .clone() does, so the constant is never E3102"
 		interfaceCarried gives "A function that lends the parameter back (returns borrowed) gives that box, and a local that holds it keeps a copy, as for a lent tuple"
@@ -441,6 +444,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		droppedDefault or
 		partsOrdered or
 		tableKeys or
+		takenField or
 		replyDropped or
 		unendedDropped or
 		setGiven or
@@ -538,6 +542,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		droppedDefault or
 		partsOrdered or
 		tableKeys or
+		takenField or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -730,6 +735,7 @@ union CaseForm
 	otherDoor
 	ofTables(drawn DrawnForm)
 	ofKeys(cell KeyCell)
+	ofTaken(cell TakenFieldCell)
 end 'CaseForm'
 
 // CaseDraw is what the generator chose for a case. Every case draws every choice, in one order, so that the draws of the
@@ -786,6 +792,7 @@ type CaseDraw
 		d.parts = rng.uint64()
 		if door == OwnershipDoor.heldForm then d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(HeldSort.written, turn: d.parts), neighbour: false))
 		if door == OwnershipDoor.tableKeys then d.form = CaseForm.ofKeys(keyCellInTurn(d.parts))
+		if door == OwnershipDoor.takenField then d.form = CaseForm.ofTaken(takenCellInTurn(d.parts))
 		return d
 	end 'draw'
 
@@ -794,7 +801,8 @@ type CaseDraw
 		return match form 'form'
 			ofTables(drawn) gives drawn.clone()
 			otherDoor or
-			ofKeys gives panic("fuzz: a case of the tables of forms that drew no cell")
+			ofKeys or
+			ofTaken gives panic("fuzz: a case of the tables of forms that drew no cell")
 		end 'form'
 	end 'drawnForm'
 
@@ -803,9 +811,20 @@ type CaseDraw
 		return match form 'form'
 			ofKeys(cell) gives cell.clone()
 			otherDoor or
-			ofTables gives panic("fuzz: a case of a table's keys that drew no cell")
+			ofTables or
+			ofTaken gives panic("fuzz: a case of a table's keys that drew no cell")
 		end 'form'
 	end 'keyCell'
+
+	// takenCell is the cell that a case of the door of a field's old value writes.
+	function takenCell() returns TakenFieldCell
+		return match form 'form'
+			ofTaken(cell) gives cell.clone()
+			otherDoor or
+			ofTables or
+			ofKeys gives panic("fuzz: a case of a field's old value that drew no cell")
+		end 'form'
+	end 'takenCell'
 
 	// straightRead is whether the read after the conflict runs after it.
 	function straightRead() returns bool
@@ -1357,6 +1376,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		droppedDefault or
 		partsOrdered or
 		tableKeys or
+		takenField or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -1830,6 +1850,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		droppedDefault or
 		partsOrdered or
 		tableKeys or
+		takenField or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -2170,6 +2191,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		droppedDefault gives droppedDefaultCase(d, helper: helper, calm: calm)
 		partsOrdered gives orderedCase(d, helper: helper, calm: calm)
 		tableKeys gives keyCase(d, helper: helper, calm: calm)
+		takenField gives takenFieldCase(d, helper: helper)
 		sortedBoxes gives sortedCase(d, helper: helper)
 		replyDropped gives replyDroppedCase(d, calm: calm)
 		unendedDropped gives unendedDroppedCase(d, calm: calm)
@@ -2388,12 +2410,15 @@ type OwnershipGen
 		self.takeCells()
 	end 'draw'
 
-	// takeCells adds the cells that are the seed's, the next one of a table's keys and of the tables of forms the next written one and
-	// the next impossible one, after every draw of the other doors, which they leave as it is.
+	// takeCells adds the cells that are the seed's, the next one of a table's keys, the next one of a field's old value and of the tables
+	// of forms the next written one and the next impossible one, after every draw of the other doors, which they leave as it is.
 	function takeCells(mutates self)
 		var keyed = CaseDraw.draw(rng, door: OwnershipDoor.tableKeys)
 		keyed.form = CaseForm.ofKeys(keyCellInTurn(seed))
 		draws.push(keyed)
+		var taken = CaseDraw.draw(rng, door: OwnershipDoor.takenField)
+		taken.form = CaseForm.ofTaken(takenCellInTurn(seed))
+		draws.push(taken)
 		for sort in HeldSort.allCases 'sorts'
 			var d = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
 			d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(sort, turn: seed), neighbour: false))

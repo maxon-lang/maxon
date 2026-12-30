@@ -9314,6 +9314,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Each program also has one case that reads a table by a key out of the table's owner (`maxon-bin/fuzz/tablekeys.maxon`): what gives the
   key and where a call stands that puts another owner in its place, or only grows the table, are the cells of a list that the seeds take
   in turn, so that as many seeds as it has cells write each of them.
+  So are those of a case that copies a field and gives the field another value, with nothing between that could keep the compiler from
+  moving the old value out in place of the copy (`maxon-bin/fuzz/takenfields.maxon`): where the field and its record lie, whether the
+  copy meets another value or goes on by one way alone, and whether a method does it or the case itself.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the

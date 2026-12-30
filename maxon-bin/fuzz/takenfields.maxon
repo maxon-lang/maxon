@@ -1,0 +1,205 @@
+// The door of the ownership lane that copies a field and then gives the field another value, with nothing between that could change what
+// the field holds or let the program go on without the store: the compiler moves the field's old value out in place of the copy, so a
+// read of it where it is gone prints what the interpreter does not. The cells are taken in turn by the seeds, one by each.
+
+// TakenUse is what becomes of the copy after the store.
+enum TakenUse
+	returned = "given back"
+	joined = "one of two values that meet"
+	branched = "given back on one way and measured on the other"
+end 'TakenUse'
+
+// TakenBetween is what stands between the copy and the store.
+enum TakenBetween
+	nothing = "nothing"
+	divides = "a division that panics where it fails"
+	indexes = "an index that panics where it fails"
+	narrows = "a cast that panics where it fails"
+	borrows = "a read of a part borrowed before the copy"
+end 'TakenBetween'
+
+// TakenField is where the field lies.
+enum TakenField
+	own = "a field"
+	inner = "a field of a field"
+end 'TakenField'
+
+// TakenHome is where the record lies that has the field.
+enum TakenHome
+	frame = "a record in the frame"
+	element = "a record in an array"
+end 'TakenHome'
+
+// TakenCode is where the copy and the store are written.
+enum TakenCode
+	small = "a small method"
+	recursive = "a method that calls itself, which is not copied into its caller"
+	place = "the case itself"
+end 'TakenCode'
+
+// takenTurns is how many times a case copies the field: each turn takes the other way of a branch.
+let takenTurns = 2 as Count
+
+// TakenFieldCell is a cell of the door. A field that is no list is a String.
+type TakenFieldCell
+	var isList as bool
+	var use as TakenUse
+	var between as TakenBetween
+	var field as TakenField
+	var home as TakenHome
+	var code as TakenCode
+
+	static function make(isList bool, use TakenUse, between TakenBetween, field TakenField, home TakenHome, code TakenCode) returns TakenFieldCell
+		return TakenFieldCell{isList: isList, use: use, between: between, field: field, home: home, code: code}
+	end 'make'
+
+	function text() returns String
+		let held = "a list" if isList else "a String"
+		return "{field.rawValue} of {home.rawValue} that holds {held}, copied and replaced in {code.rawValue}, with {between.rawValue} between, the copy {use.rawValue}"
+	end 'text'
+end 'TakenFieldCell'
+
+typealias TakenFieldCells = Array with TakenFieldCell
+
+function takenCells() returns TakenFieldCells
+	var out = TakenFieldCells.create(0)
+	for isList in [false, true] 'kinds'
+		for use in TakenUse.allCases 'uses'
+			for between in TakenBetween.allCases 'betweens'
+				for field in TakenField.allCases 'fields'
+					for home in TakenHome.allCases 'homes'
+						for code in TakenCode.allCases 'codes'
+							out.push(TakenFieldCell.make(isList, use: use, between: between, field: field, home: home, code: code))
+						end 'codes'
+					end 'homes'
+				end 'fields'
+			end 'betweens'
+		end 'uses'
+	end 'kinds'
+	return out
+end 'takenCells'
+
+function takenCellInTurn(turn Count) returns TakenFieldCell
+	let cells = takenCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'takenCellInTurn'
+
+// TakenText writes a cell for the record that the expression record names.
+type TakenText
+	var cell as TakenFieldCell
+	var record as String
+
+	static function make(cell TakenFieldCell, record String) returns TakenText
+		return TakenText{cell: cell.clone(), record: record.clone()}
+	end 'make'
+
+	function held() returns String
+		return "{record}.inner.held" if cell.field == TakenField.inner else "{record}.held"
+	end 'held'
+
+	// measured is a number read out of value without printing it.
+	function measured(value String) returns String
+		return "{value}.count()" if cell.isList else "{value}.byteLength()"
+	end 'measured'
+
+	// failing is a panic whose message reads the copy and the field, which are one value until the store.
+	function failing() returns String
+		return "panic({quoted("{braced(self.measured("old"))} {braced(self.measured(self.held()))}")})"
+	end 'failing'
+
+	// swapped is the copy, what stands between and the store.
+	function swapped() returns StringList
+		var out = StringList.create(0)
+		if cell.between == TakenBetween.borrows 'part'
+			out.push("{kwLet} part = {tried("{self.held()}.get(0)", fallback: panicking("no element"))}" if cell.isList else "{kwLet} part = {self.held()}.trim()")
+		end 'part'
+		out.push("{kwLet} old = {self.held()}.clone()")
+		match cell.between 'between'
+			nothing then break
+			divides then out.push("{record}.count = {tried("100 mod divisor", fallback: self.failing())}")
+			indexes then out.push("{record}.count = {tried("{record}.sizes.get(at {kwAs} ElementIndex)", fallback: self.failing())}")
+			narrows then out.push("{record}.level = {kwTry} ({record}.level + 1) {kwAs} Level {kwOtherwise} {self.failing()}")
+			borrows then out.push("{record}.last = part.byteLength()")
+		end 'between'
+		out.push("{self.held()} = to")
+		return out
+	end 'swapped'
+
+	// used gives the copy on, as what the method returns or as the local got.
+	function used(returns bool) returns StringList
+		let taking = "{kwReturn} " if returns else "{kwLet} got = "
+		return match cell.use 'use'
+			returned gives ["{taking}old"]
+			joined gives ["{taking}(old {kwIf} at mod 2 == 0 {kwElse} {record}.other.clone())"]
+			branched gives self.branches(returns)
+		end 'use'
+	end 'used'
+
+	function branches(returns bool) returns StringList
+		let measures = "{record}.last = {self.measured("old")}"
+		if returns then return ["{kwIf} at mod 2 == 0 {kwThen} {kwReturn} old", measures, "{kwReturn} {record}.other.clone()"]
+		var out = ["{kwVar} got {kwAs} {takenType(cell)}"] as StringList
+		var ways = labelled("{kwIf} at mod 2 == 0", label: "even", body: ["got = old"])
+		strayElse(ways, header: "", label: "odd", body: [measures, "got = {record}.other.clone()"])
+		out.append(ways)
+		return out
+	end 'branches'
+end 'TakenText'
+
+function takenType(cell TakenFieldCell) returns String
+	return "Texts" if cell.isList else "String"
+end 'takenType'
+
+// takenDeclared are the record of a cell, the record inside it where the field lies in one, and the method that swaps the field.
+function takenDeclared(cell TakenFieldCell, helper String) returns Blocks
+	let holder = "{helper}Holder"
+	let inner = "{helper}Inner"
+	let held = takenType(cell)
+	let lies = cell.field == TakenField.inner
+	let first = freshValue(cell.isList, what: "held")
+	let place = "inner: {inner}.make(pick)" if lies else "held: {first}"
+	var methods = [factory("pick Tag", fields: "{place}, other: {freshValue(cell.isList, what: "other")}, sizes: tagsOf(pick), count: 0, level: {levelBeforeCheck}, last: 0")]
+	if cell.code != TakenCode.place 'method'
+		let text = TakenText.make(cell, record: kwSelf)
+		var body = StringList.create(0)
+		if cell.code == TakenCode.recursive then body.push("{kwIf} divisor > neverBelow {kwThen} {kwReturn} {kwSelf}.swap(divisor - 1, at: at, to: to)")
+		body.append(text.swapped())
+		body.append(text.used(true))
+		methods.push(method(signature("swap", receiver: receiverWord(HookConv.mutates), parameters: "divisor Tag, at Tag, {kwConsumes} to {held}", result: held), name: "swap", body: body))
+	end 'method'
+	var out = [typeDeclaration("{kwType} {holder}", name: holder, fields: ["{kwVar} {"inner {kwAs} {inner}" if lies else "held {kwAs} {held}"}", "{kwVar} other {kwAs} {held}", "{kwVar} sizes {kwAs} Tags", "{kwVar} count {kwAs} Tag", "{kwVar} level {kwAs} Level", "{kwVar} last {kwAs} Count"], methods: methods)]
+	if lies then out.push(typeDeclaration("{kwType} {inner}", name: inner, fields: ["{kwVar} before {kwAs} Tag", "{kwVar} held {kwAs} {held}"], methods: [factory("pick Tag", fields: "before: pick, held: {first}")]))
+	if cell.home == TakenHome.element then out.push([aliased("{holder}s", to: "Array {kwWith} {holder}")])
+	return out
+end 'takenDeclared'
+
+// takenFieldCase swaps the field on each turn and prints the copy, the fields, and a String that is made after the swap, whose bytes may
+// lie where a value freed too early lay.
+function takenFieldCase(d CaseDraw, helper String) returns CaseText
+	let cell = d.takenCell()
+	let holder = "{helper}Holder"
+	let apart = cell.home == TakenHome.element
+	let record = "({tried("rows.get(0)", fallback: panicking("no row"))})" if apart else "value"
+	let text = TakenText.make(cell, record: record)
+	let fresh = freshValue(cell.isList, what: "new")
+	var turn = ["{kwLet} at = (turn + pick) mod 2"]
+	if cell.code == TakenCode.place 'place'
+		turn.push("{kwLet} to = {fresh}")
+		if cell.between == TakenBetween.divides then turn.push("{kwLet} divisor = pick")
+		turn.append(text.swapped())
+		turn.append(text.used(false))
+	end 'place' else 'method'
+		turn.push("{kwLet} got = {record}.swap(pick, at: at, to: {fresh})")
+	end 'method'
+	turn.push("{kwLet} after = {made("after")}")
+	turn.append(printedValue("got", isList: cell.isList, label: "got"))
+	turn.append(printedValue(text.held(), isList: cell.isList, label: "held"))
+	turn.append(printedValue("{record}.other", isList: cell.isList, label: "other"))
+	turn.push(readText("after"))
+	for number in ["count", "level", "last"] 'numbers'
+		turn.push(printed("{record}.{number}"))
+	end 'numbers'
+	let declared = "{kwVar} rows = [{holder}.make(pick)] {kwAs} {holder}s" if apart else "{kwVar} value = {holder}.make(pick)"
+	let body = joined([declared], after: labelled("{kwFor} turn {kwIn} 0 {kwUpto} {takenTurns}", label: "turns", body: turn))
+	return hookCase(body, helpers: takenDeclared(cell, helper: helper), facts: cell.text(), verdict: HookVerdict.legal())
+end 'takenFieldCase'
