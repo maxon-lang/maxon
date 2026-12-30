@@ -554,26 +554,18 @@ end 'lowerArrayCreateZeroed'
 // lowerManagedMemoryCreate is maxon's buffer of a stated capacity: an empty buffer with room for it, as create(n, zeroed: false)
 // is, once the stated element size is the one the instance's buffer lays an element out in; any other fails invalidAllocation.
 function lowerManagedMemoryCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let capacity = argAt(args, index: 0)
-	let stated = argAt(args, index: 1)
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	let laid = compareWith(l, op: CmpOp.cmpEq, a: stated, value: bufferStride(p, ms: ms, box: a), unsigned: true)
+	let stride = bufferStride(p, ms: ms, box: a, targetReads: l.targetReads())
+	let laid = compareWith(l, op: CmpOp.cmpEq, a: argAt(args, index: 1), value: stride, unsigned: true)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: laid, errorCase: ast.errorBufferInvalidAllocation)
-	return arrayNewWith(l, p: p, ms: ms, box: a, count: capacity)
+	return arrayNewWith(l, p: p, ms: ms, box: a, count: argAt(args, index: 0))
 end 'lowerManagedMemoryCreate'
 
-// bufferStride is the bytes an element of the array takes in its buffer, which maxon's buffer states as its element size: a
-// byte, a word, a String's two words, or the words of a record held in place.
-function bufferStride(p ast.Project, ms ast.ModuleState, box ArrayBox) returns Word
-	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives 1 as Word
-		heldWord gives wordBytes as Word
-		heldBox gives wordBytes as Word
-		heldString gives stringValueBytes as Word
-		heldInline(words) gives try wordOffset(words) as Word otherwise panic("lower: an element past a word")
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-		heldTagged gives wordBytes as Word
-	end 'way'
+// bufferStride is the bytes an element of the array takes in its buffer, which maxon's buffer states as its element size.
+function bufferStride(p ast.Project, mutates ms ast.ModuleState, box ArrayBox, mutates targetReads ast.TargetReads) returns Word
+	let elem = arrayElem(p, ms: ms, box: box)
+	let stride = ast.elementStride(p, tt: ms.types, t: elem, targetReads: targetReads)
+	return try stride as Word otherwise panic("lower: an element past a word")
 end 'bufferStride'
 
 // arrayZeroed is the array of count zero elements that a call makes: its buffer reserved for them, then one fill
@@ -972,13 +964,10 @@ function lowerArrayResize(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	return konst(l, value: 0 as Word)
 end 'lowerArrayResize'
 
-// lowerArrayElementSize is the bytes an element of the buffer takes in it: 1 in a buffer that packs its elements (ast.packsByte),
-// whose stride the raw intrinsics read it by, and otherwise what sizeof gives for the element.
 function lowerArrayElementSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	if ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: arrayElem(p, ms: ms, box: a), targetReads: l.targetReads()) then return konst(l, value: 1 as Word)
-	let size = try ast.byteSize(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: a)) as Word otherwise panic("lower: a size is a word")
-	return konst(l, value: size)
+	let stride = bufferStride(p, ms: ms, box: a, targetReads: l.targetReads())
+	return konst(l, value: stride)
 end 'lowerArrayElementSize'
 
 // lowerArraySwap exchanges two elements, failing with indexOutOfBounds for an index past the end.

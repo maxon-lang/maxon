@@ -2295,8 +2295,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   more of it. `__Raw` is narrower still: the runtime's alone (`E3152`). A raw buffer has an element type here, so the
   library's `__ManagedMemory.create(capacity, elementSize:)`, maxon's empty buffer with room for `capacity`, takes it from
   the call, a typealias of the instance or where the result goes, where maxon's buffer has none and is laid out by
-  `elementSize`; an `elementSize` other than the bytes an element takes in the buffer (1 for a byte, a word for a word, a
-  String's two words) fails `__ManagedMemoryError.invalidAllocation`, and it may be given by its place, as maxon's library
+  `elementSize`; an `elementSize` other than the bytes an element takes in the buffer, which the buffer's `elementSize()`
+  gives, fails `__ManagedMemoryError.invalidAllocation`, and it may be given by its place, as maxon's library
   writes `create(most, 1)`. A static is called through a typealias of an instance, so the converter writes maxon's bare
   buffer in a file over `__ManagedFile`, whose rows read and write bytes, as `__ManagedMemory with Byte`, and its create of
   the element size 1 through `ByteMemory`, the alias the library declares beside `__ManagedFile`.

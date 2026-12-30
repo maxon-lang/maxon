@@ -2395,8 +2395,9 @@
   maxon's is by the capacity, `slice` is a copy where maxon's is a zero-copy view of its parent, `grow` is `reserve`, which
   changes nothing a program sees, `create(n)` gives a capacity of exactly n, as Go's `make` does, where maxon raises one
   below 4 to 4, `setLength` is `resize`, and `elementSize()` is the stride of the buffer: 1 for an element of an integer
-  range that fits a `Byte` or of an enum of at most 256 cases, which the buffer holds in one byte, and for any other
-  element what `sizeof` gives for it, never maxon's negative bit width, since no element is bit-packed. Not provided, because no model-sound operation does the same
+  range that fits a `Byte` or of an enum of at most 256 cases, which the buffer holds in one byte, 16 for a `String`, the
+  words of a record held in place, and a word for any other element, a `bool` among them. It is not what `sizeof` gives,
+  and never maxon's negative bit width, since no element is bit-packed. Not provided, because no model-sound operation does the same
   (each is a row of the table of the members not provided, which refuses a call of it as `E2015`, or `E2073` for a static, naming
   what to write instead):
   `setByte` (it writes a buffer under another type than its element's), `fill` (maxon's window write under `refill` and

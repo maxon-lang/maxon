@@ -362,3 +362,91 @@ end 'main'
 7
 ```
 
+<!-- test: create-takes-the-stride-that-element-size-gives -->
+<!-- tier: stdlib -->
+`elementSize()` is the bytes from one element to the next in the buffer, and `create(n, elementSize:)` takes that
+number for the same element: 8 for a `bool`, which is 1 by `sizeof`, a `String`'s two words, one byte for a `Byte`,
+the words of both `Point`s for a `Segment`, which is held in place, and a word for a `Named`, which is held by its
+address.
+```maxon
+typealias Byte = int(0 to u8.max)
+
+typealias Integer = int(i64.min to i64.max)
+
+type Point
+	export var x as Integer
+	export var y as Integer
+	export var z as Integer
+end 'Point'
+
+type Segment
+	export var head as Point
+	export var tail as Point
+end 'Segment'
+
+type Named
+	export var name as String
+	export var id as Integer
+end 'Named'
+
+typealias Flags = Array with bool
+
+typealias FlagMemory = __ManagedMemory with bool
+
+typealias Names = Array with String
+
+typealias NameMemory = __ManagedMemory with String
+
+typealias Octets = Array with Byte
+
+typealias OctetMemory = __ManagedMemory with Byte
+
+typealias Segments = Array with Segment
+
+typealias SegmentMemory = __ManagedMemory with Segment
+
+typealias NamedList = Array with Named
+
+typealias NamedMemory = __ManagedMemory with Named
+
+function main() returns ExitCode
+	let flags = Flags.create(0)
+	let flagSize = try flags.managed.elementSize() as Count otherwise panic("a stride below 0")
+	print("bool {flagSize}\n")
+	let flagRoom = try FlagMemory.create(2, elementSize: flagSize) otherwise return 1
+
+	let names = Names.create(0)
+	let nameSize = try names.managed.elementSize() as Count otherwise panic("a stride below 0")
+	print("String {nameSize}\n")
+	let nameRoom = try NameMemory.create(2, elementSize: nameSize) otherwise return 2
+
+	let octets = Octets.create(0)
+	let octetSize = try octets.managed.elementSize() as Count otherwise panic("a stride below 0")
+	print("Byte {octetSize}\n")
+	let octetRoom = try OctetMemory.create(2, elementSize: octetSize) otherwise return 3
+
+	let segments = Segments.create(0)
+	let segmentSize = try segments.managed.elementSize() as Count otherwise panic("a stride below 0")
+	print("Segment {segmentSize}\n")
+	let segmentRoom = try SegmentMemory.create(2, elementSize: segmentSize) otherwise return 4
+
+	let named = NamedList.create(0)
+	let namedSize = try named.managed.elementSize() as Count otherwise panic("a stride below 0")
+	print("Named {namedSize}\n")
+	let namedRoom = try NamedMemory.create(2, elementSize: namedSize) otherwise return 5
+
+	print("{flagRoom.capacity()} {nameRoom.capacity()} {octetRoom.capacity()} {segmentRoom.capacity()} {namedRoom.capacity()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+bool 8
+String 16
+Byte 1
+Segment 48
+Named 8
+2 2 2 2 2
+```

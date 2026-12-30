@@ -128,11 +128,26 @@ end 'memberKind'
 export function elementKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID) returns HoldingKind
 	if heldInPlace(tt, reads: reads, t: t) then return HoldingKind.inPlace
 	// A layout is how the target compiled for keeps a value: no diagnostic depends on it, and a program that reads an element's
-	// size does so through lowerArrayElementSize, which records the read.
+	// size does so through sizedElementKind, which records the read.
 	var unrecorded = TargetReads.none()
 	if packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded) then return HoldingKind.packed
 	return formKind(tt, reads: reads, t: t)
 end 'elementKind'
+
+// sizedElementKind is elementKind where the bytes it takes can be seen by the program: it records the targets that pack t
+// otherwise.
+function sizedElementKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID, mutates targetReads TargetReads) returns HoldingKind
+	_ = packsByte(tt, reads: reads, b: b, elem: t, targetReads: targetReads)
+	return elementKind(tt, reads: reads, b: b, t: t)
+end 'sizedElementKind'
+
+// elementStride is the bytes from one element of the type t to the next in an array's buffer.
+export function elementStride(p Project, mutates tt TypeSlot, t TypeID, mutates targetReads TargetReads) returns Count
+	let holding = sizedElementKind(tt, reads: p.types, b: p.builtins, t: t, targetReads: targetReads)
+	// The bytes of the current layout are one for every target, but for what packs an element, which targetReads holds.
+	var unrecorded = TargetReads.none()
+	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.targetReadBy(unrecorded), purpose: LayoutPurpose.current)
+end 'elementStride'
 
 // mostTaggedCases is how many cases a union held as a tagged word has at most: every key, 1 up, fits taggedKeyMask, the
 // bits below the alignment of a box (taggedPayload), and a word of 0 is an empty place, never a key.
@@ -466,12 +481,11 @@ end 'fieldTypeIn'
 // packedElementBytes is what an element held as one byte takes in an array's buffer (packsByte).
 export let packedElementBytes = 1 as Count
 
-// arrayStride is how many bytes an element takes in the buffer of an array of the type ty that the data can hold
-// (arrayInData): one where it packs a byte, a String's two words, or a word.
+// arrayStride is elementStride of an array of the type ty that the data can hold (arrayInData), whose element is never
+// held in place, so that its way alone gives the bytes.
 function arrayStride(tt TypeSlot, reads TypeTable, b Builtins, ty TypeID, mutates targetReads TargetReads) returns Count
 	let elem = typeArgAt(tt, reads: reads, t: contentType(tt, reads: reads, t: ty), index: 0)
-	if packsByte(tt, reads: reads, b: b, elem: elem, targetReads: targetReads) then return packedElementBytes
-	return stringValueBytes if heldAsString(tt, reads: reads, t: elem) else wordBytes
+	return currentRoom(sizedElementKind(tt, reads: reads, b: b, t: elem, targetReads: targetReads)).bytes
 end 'arrayStride'
 
 // memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance
