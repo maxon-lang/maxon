@@ -965,12 +965,11 @@ end 'refusedList'
 // SpecSurvey is what a run of the spec tests knows before it reads a spec file: its tally and the spec files at its path, or the
 // code of a run that is refused.
 union SpecSurvey
-	surveyed(tally SpecRun)
+	surveyed(tally SpecRun, paths ast.StringList)
 	refused(code ExitCode)
 end 'SpecSurvey'
 
-function surveySpecs(path String, root String, options SpecOptions, compiling CorpusOptions, sets paths ast.StringList) returns SpecSurvey
-	paths = ast.StringList.create(0)
+function surveySpecs(path String, root String, options SpecOptions, compiling CorpusOptions) returns SpecSurvey
 	let listName = passedListNameFor(compiling.target)
 	let listPath = FilePath.joinedSpelling(root, name: listName)
 	var before = PassedRows.create(0)
@@ -980,7 +979,7 @@ function surveySpecs(path String, root String, options SpecOptions, compiling Co
 		return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
 	end 'unrecording'
 	var walk = project.Walk.new()
-	paths = specFiles(root, walk: walk)
+	let paths = specFiles(root, walk: walk)
 	try onlyNameFault(options, root: root, paths: paths) otherwise (onlyFault) 'only'
 		printError("{commandline.specTestCommandName}: {onlyFault.message()}\n")
 		return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
@@ -1005,7 +1004,7 @@ function surveySpecs(path String, root String, options SpecOptions, compiling Co
 		end 'missing'
 	end 'list'
 	let tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone(), comparesAlone: compiling.comparesAlone)
-	return SpecSurvey.surveyed(tally)
+	return SpecSurvey.surveyed(tally, paths: paths)
 end 'surveySpecs'
 
 // runSpecs runs the tests of the spec files at path on the lanes of a run (runJobs), which report the failures in the order
@@ -1022,8 +1021,8 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let root = project.absolutePath(path)
 	var tally as SpecRun
 	var paths as ast.StringList
-	match consumes surveySpecs(path, root: root, options: options, compiling: compiling, paths: paths) 'survey'
-		surveyed(value) then tally = value
+	match consumes surveySpecs(path, root: root, options: options, compiling: compiling) 'survey'
+		surveyed(value, found) then (tally, paths) = (value, found)
 		refused(code) then return code
 	end 'survey'
 	if not options.lists and not compiling.worker.isNamed() and compiling.base.commandLine.count() > 0 then return try superviseSpecs(tally, root: root, compiling: compiling)

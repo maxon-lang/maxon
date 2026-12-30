@@ -101,10 +101,10 @@ function framedAt(reader mxdbg.MxdbgReader, offset Count) returns bool
 	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) > 0 and into >= reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
 end 'framedAt'
 
-// blockLines is the lines of a thread's block of names for the list of its calls, and shows is set where one names a call.
-function blockLines(reader mxdbg.MxdbgReader, items TraceItems, hidden bool, sets shows bool) returns StringArray
+// blockLines is the lines of a thread's block of names for the list of its calls, and whether one of them names a call.
+function blockLines(reader mxdbg.MxdbgReader, items TraceItems, hidden bool) returns (StringArray, bool)
 	var lines = StringArray.create(0)
-	shows = false
+	var shows = false
 	let framed = items.count() > 0 and stoppedInFrame(reader, first: items.get(0))
 	for item in items 'items'
 		match item 'item'
@@ -114,7 +114,7 @@ function blockLines(reader mxdbg.MxdbgReader, items TraceItems, hidden bool, set
 			leftOut(calls) then lines.push("{namedCallIndent}{leftOutLead}{calls} {leftOutMiddle} {leftOutEnd}")
 		end 'item'
 	end 'items'
-	return lines
+	return (lines, shows)
 end 'blockLines'
 
 // stoppedInFrame is framedAt of the first item of a list.
@@ -173,10 +173,11 @@ function threadBlock(line String, reader mxdbg.MxdbgReader) returns String
 		wrong then return ""
 	end 'list'
 	_ = try parts.pop() otherwise panic("trace names: a line with no list")
-	var shows as bool
-	var lines = blockLines(reader, items: items, hidden: false, shows: shows)
-	var all as bool
-	if not shows then lines = blockLines(reader, items: items, hidden: true, shows: all)
+	var (lines, shows) = blockLines(reader, items: items, hidden: false)
+	if not shows 'libraryAlone'
+		let (all, _) = blockLines(reader, items: items, hidden: true)
+		lines = all
+	end 'libraryAlone'
 	if lines.count() == 0 then return ""
 	let head = parts.joined(separator: traceListLead)
 	return "{head}{namesHeadEnd}\n{lines.joined(separator: newlineText)}\n"

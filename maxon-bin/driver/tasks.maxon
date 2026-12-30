@@ -1109,8 +1109,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	if let kept = try takenParse(c, m: m) 'taken'
 		return takeTimedParse(c, work: work, kept: kept, timing: timing, errs: errs)
 	end 'taken'
-	var view as ast.Project
-	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, reader: reader, view: view)
+	var (view, ms) = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, reader: reader)
 	let ofLibrary = c.laterOf(m)
 	if ofLibrary 'scanned'
 		let scanned = known.at(c.compiled.slotOf(m))
@@ -1537,10 +1536,11 @@ function libraryModuleAt(c Compile, ordinal Count) returns Count
 	panic("driver: the index names a library module that the compile has not")
 end 'libraryModuleAt'
 
-// lendCheck lends a stage of the check of the module what it writes, to the module's state, and sets view to what it reads.
-function lendCheck(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String, sets view ast.Project)
-	let unit = lendTask(c, work: work, stage: stage, lent: lent, known: known, reader: reader, view: view)
+// lendCheck lends a stage of the check of the module what it writes, to the module's state, and gives what it reads.
+function lendCheck(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String) returns ast.Project
+	let (view, unit) = lendTask(c, work: work, stage: stage, lent: lent, known: known, reader: reader)
 	work.checkState.unit = unit
+	return view
 end 'lendCheck'
 
 // endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
@@ -1549,8 +1549,7 @@ end 'lendCheck'
 // digest, which has the compile be done again.
 function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
 	let module = work.home.module
-	var view as ast.Project
-	lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}", view: view)
+	let view = lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}")
 	_ = work.endCheck(view, keepsTests: c.options.runsTests)
 	verifyFound(work)
 	if let reads = try loadedReads(work) 'reads'
@@ -1593,8 +1592,7 @@ end 'restoredTask'
 // already selected by resolveSet. The words that the module gave the reach of the library (programWords, the scan) are read by
 // the parses and the index's write, which ended before it, so its product holds none.
 function resolveTask(c Compile, mutates work ModuleWork, known Known, reader String, mutates errs diag.ErrorList) returns frozen with Product
-	var view as ast.Project
-	var ms = lendTask(c, work: work, stage: Stage.resolve, lent: ast.Lent.resolution, known: known, reader: reader, view: view)
+	var (view, ms) = lendTask(c, work: work, stage: Stage.resolve, lent: ast.Lent.resolution, known: known, reader: reader)
 	resolve.resolveModule(ms, p: view, errs: errs)
 	work.home.noteNamed(view, resolved: ms.resolution)
 	if c.options.checksTier(diag.CodeTier.lint) then work.inactive = freeze(check.inactiveReferences(view, m: ast.modIndex(work.home.module)))
@@ -1714,11 +1712,12 @@ function reachLater(c Compile, d Count, mutates reached Placed, mutates pending 
 	pending.push(d)
 end 'reachLater'
 
-// lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and sets view
-// to its view of the project (taskView). giveTask ends it.
-function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String, sets view ast.Project) returns ast.ModuleState
-	view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: stage)
-	return ast.lendHome(work.home, reads: view, lent: lent, phase: phaseOfStage(stage), inputs: ast.viewInputs(view))
+// lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and gives its
+// view of the project (taskView) with what is lent. giveTask ends it.
+function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String) returns (ast.Project, ast.ModuleState)
+	let view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: stage)
+	let ms = ast.lendHome(work.home, reads: view, lent: lent, phase: phaseOfStage(stage), inputs: ast.viewInputs(view))
+	return (view, ms)
 end 'lendTask'
 
 // giveTask gives the module's home back what lendTask lent, and gives what the module's stages made up to stage, its
@@ -1790,8 +1789,7 @@ end 'segmentsUpTo'
 // verify ends the module's check.
 function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known, failedBefore bool, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	let module = work.home.module
-	var view as ast.Project
-	lendCheck(c, work: work, stage: stage, lent: ast.Lent.tree, known: known, reader: reader, view: view)
+	let view = lendCheck(c, work: work, stage: stage, lent: ast.Lent.tree, known: known, reader: reader)
 	work.checkState.checker.failedBefore = failedBefore
 	work.checkState.checker.reportsAll = c.options.reportsAll
 	work.checkState.checker.typesPastHalt = c.options.typesPastHalt
@@ -1864,10 +1862,10 @@ function digestsFacts(c Compile, work ModuleWork, tree ast.Tree) returns bool
 end 'digestsFacts'
 
 // Both passes charge the lower clock from the moment the module's tables are available.
-function beginLowering(c Compile, mutates work ModuleWork, stage Stage, known Known, reader String, sets view ast.Project, mutates timing TaskTiming) returns ast.ModuleState
-	let ms = lendTask(c, work: work, stage: stage, lent: ast.Lent.tables, known: known, reader: reader, view: view)
+function beginLowering(c Compile, mutates work ModuleWork, stage Stage, known Known, reader String, mutates timing TaskTiming) returns (ast.Project, ast.ModuleState)
+	let (view, ms) = lendTask(c, work: work, stage: stage, lent: ast.Lent.tables, known: known, reader: reader)
 	timing.lower.restart()
-	return ms
+	return (view, ms)
 end 'beginLowering'
 
 // lowerModule finds the instances of generic functions that the module needs and, for a compile that lowers, lowers the
@@ -1881,8 +1879,7 @@ end 'beginLowering'
 // (runsPastFailure), it lowers what is sound to lower alone (ir.lowerModule's soundOnly), for its facts, and nothing more.
 function lowerModule(c Compile, mutates work ModuleWork, known Known, reader String, failedBefore bool, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	var found = diag.ErrorList.create(0)
-	var view as ast.Project
-	var ms = beginLowering(c, work: work, stage: Stage.lower, known: known, reader: reader, view: view, timing: timing)
+	var (view, ms) = beginLowering(c, work: work, stage: Stage.lower, known: known, reader: reader, timing: timing)
 	dropUsesOnly(view, ms: ms, functions: work.checked.functions)
 	dropUsesOnly(view, ms: ms, functions: work.checked.callers)
 	if not lowersBodies(c.goal) 'instances'
@@ -1973,8 +1970,7 @@ end 'dropUsesOnly'
 // which then are the module's inline source and its code (ModuleWork), so --emit-ir and --verify-ir see what codegen gets, and
 // makes the module's summary for the build cache, which reads the summaries of the modules it names.
 function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String, mutates timing TaskTiming) returns frozen with Product
-	var view as ast.Project
-	var ms = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, view: view, timing: timing)
+	var (view, ms) = beginLowering(c, work: work, stage: Stage.inline, known: known, reader: reader, timing: timing)
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
 	var optimizer = timedOptimizer(c, timing: timing)
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
@@ -2115,8 +2111,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		if not work.entryFailed then throw Miss.notFound
 		return work.product(known.at(c.compiled.slotOf(m)).segments())
 	end 'kept'
-	var view as ast.Project
-	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
+	var (view, ms) = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader)
 	if c.cache.enabled() and not work.found.isHit() 'probe'
 		if not work.entryName.isNone() then probeEntry(c, work: work, p: view, m: m, known: known)
 		if work.found.isHit() and not c.cache.verifies 'hit'
@@ -2799,29 +2794,27 @@ function debugStreamNamesOf(p ast.Project) returns ast.StringList
 end 'debugStreamNamesOf'
 
 // linkUnits links the modules' units with the ready ones into the executable at the compile's output, with the files its
-// delivery names beside it (ast.Delivery, made here once from the options and the output), sets delivered to that delivery,
-// and gives what the link found of it, with the files to place (backend.LinkFacts, placeLinked); an output the system cannot
-// name, and a source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
+// delivery names beside it (ast.Delivery, made here once from the options and the output). It gives what the link found of
+// it, with the files to place (backend.LinkFacts, placeLinked), and that delivery; an output the system cannot name, and a
+// source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
 // holds the modules' homes. A compile that is done again (doneAgain) links nothing, and only the compile that is not writes
 // the executable, so one that then fails leaves the last one where it was.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, sets delivered BuildDelivery, mutates errs diag.ErrorList) returns backend.LinkFacts
-	delivered = BuildDelivery.unplaced
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, mutates errs diag.ErrorList) returns (backend.LinkFacts, BuildDelivery)
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
-	if doneAgain(known) then return backend.LinkFacts.none()
+	if doneAgain(known) then return (backend.LinkFacts.none(), BuildDelivery.unplaced)
 	_ = try ast.outputPathOf(c.output) otherwise (refusal) 'unnamed'
 		errs.push(refusal.diagnostic())
-		return backend.LinkFacts.none()
+		return (backend.LinkFacts.none(), BuildDelivery.unplaced)
 	end 'unnamed'
 	let delivery = c.options.deliveryTo(c.output)
 	let options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	let facts = backend.compileProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion, foreignParts: takenParts(c, statics: statics))
 	_ = pushRefusedPart(errs, p: p, statics: statics, refused: facts.refusedPart, platform: c.options.target)
-	delivered = BuildDelivery.placed(delivery)
 	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
 		project.pushChangedSource(errs, path: path)
 	end 'changed'
-	return facts
+	return (facts, BuildDelivery.placed(delivery))
 end 'linkUnits'
 
 // takenParts are the parts that the program's static libraries make, which the link takes for its own, or a test's of the image.
