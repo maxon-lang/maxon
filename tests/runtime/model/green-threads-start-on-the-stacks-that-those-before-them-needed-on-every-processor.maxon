@@ -9,8 +9,8 @@
 // model-harness: processors 1 2 3, steps 3416759
 
 // The green threads of a round, for each processor. testPlainOnes is so many deep ones that a processor which starts its share of them doubles
-// its size, and testDeepOnes is with the ones that come after them, which dive in a blocking call. testShallowOnes is more than have a
-// processor halve its size again.
+// its size, and testDeepOnes is with the ones that come after them, which dive in a blocking call. testShallowOnes is more than
+// testLargeStarts allows of large starts.
 let testPlainOnes = 6 as Count
 
 let testDeepOnes = 8 as Count
@@ -20,15 +20,10 @@ let testShallowOnes = 20 as Count
 // testLeastProcs is how many processors a round has green threads for where there are fewer.
 let testLeastProcs = 4 as Count
 
-// testSettles is more shallow green threads than bring a processor from twice the first size to the first, also where it has counted a growth
-// of main's stack meanwhile.
-let testSettles = 22 as Count
+// The record is one word: how many green threads of the round started on a large stack.
+let testRecordBytes = 8 as Count
 
-// The words of the record: how many deep green threads started on a large stack, and for each processor how many shallow ones it has started
-// since the deep ones.
 let testLargeOffset = 0 as Count
-
-let testStartsOffset = 8 as Count
 
 // testRoom is what each level of a dive has in its frame.
 let testRoom = 192 as Count
@@ -40,16 +35,18 @@ function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 	let made = procCount(schedulerOfThread())
 	let procs = made if made > testLeastProcs else testLeastProcs
-	let recordBytes = __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(procs))
-	let shared = alloc(recordBytes)
+	let shared = alloc(testRecordBytes)
 	let list = alloc(frameWordsBytes(testShare(procs, each: testShallowOnes)))
 	for _ in 0 upto 2 'rounds'
-		fillWords(shared, bytes: recordBytes, word: 0)
-		testRun(list, count: testShare(procs, each: testDeepOnes), plain: testShare(procs, each: testPlainOnes), code: __Raw.codeAddress("testDeep"), shared: shared)
-		// With MAXON_MOVE_STACKS each green thread starts on the first size.
-		if __Raw.loadAcquire(shared, offset: testLargeOffset) == 0 and stackMoves(schedulerOfThread()) == 0 then panic("no deep green thread started on a large stack")
+		// The deep ones may all start before enough of them have grown, so there are more until one has started on a large stack. With
+		// MAXON_MOVE_STACKS each green thread starts on the first size.
+		while true 'deep'
+			let large = testRun(list, count: testShare(procs, each: testDeepOnes), plain: testShare(procs, each: testPlainOnes), code: __Raw.codeAddress("testDeep"), shared: shared)
+			if large != 0 or stackMoves(schedulerOfThread()) != 0 then break 'deep'
+		end 'deep'
 		let shallow = testShare(procs, each: testShallowOnes)
-		testRun(list, count: shallow, plain: shallow, code: __Raw.codeAddress("testShallow"), shared: shared)
+		let large = testRun(list, count: shallow, plain: shallow, code: __Raw.codeAddress("testShallow"), shared: shared)
+		if large > testLargeStarts() then panic("the processors go on starting shallow green threads on large stacks")
 	end 'rounds'
 	free(list)
 	free(shared)
@@ -61,8 +58,19 @@ function testShare(procs Count, each Count) returns Count
 	return try procs * each otherwise panic("too many processors")
 end 'testShare'
 
+// testLargeStarts is the most shallow green threads of a round that start on a large stack, whatever the schedule. No deep one is left, and
+// no dive needs more than twice the first size. So a processor comes to that size or is on it with a count of startCountMiddle at most, and
+// each large start takes one until the size halves. Main's stack alone may grow past that size meanwhile, once, since after main's first park
+// no growth of its stack counts. The bound is of all processors together: a green thread may be stopped before it looks at its stack, and
+// goes on when the size is another one, on any processor.
+function testLargeStarts() returns Count
+	return __Raw.wrappingAdd(testShare(madeProcs(schedulerOfThread()), each: startCountMiddle), right: countOfSizePassed)
+end 'testLargeStarts'
+
 // testRun starts green threads, of which those after the plain ones dive in a blocking call, waits until each is parked, and has each go on.
-function testRun(list Count, count Count, plain Count, code Count, shared Count)
+// It gives how many started on a large stack.
+function testRun(list Count, count Count, plain Count, code Count, shared Count) returns Count
+	__Raw.storeWord(shared, offset: testLargeOffset, value: 0)
 	for i in 0 upto count 'start'
 		let g = greenSpawn(code)
 		greenSetArgument(g, index: 0, value: shared)
@@ -76,6 +84,7 @@ function testRun(list Count, count Count, plain Count, code Count, shared Count)
 		greenReady(g)
 		if greenAwait(g) != 0 then panic("a green thread gave no 0")
 	end 'ends'
+	return __Raw.loadAcquire(shared, offset: testLargeOffset)
 end 'testRun'
 
 function testDeep(g Count) returns Count
@@ -99,9 +108,7 @@ end 'testDeep'
 
 function testShallow(g Count) returns Count
 	let first = stackClass(switchedStackSpan(g)) == firstStackClass()
-	let place = __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(__Raw.loadWord(startsProc(), offset: procIdOffset)))
-	let starts = addWord(greenArgument(g, index: 0), offset: place, change: 1)
-	if starts > testSettles and not first then panic("a processor goes on starting shallow green threads on large stacks")
+	if not first then _ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: testLargeOffset, value: 1)
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	if stackClass(switchedStackSpan(g)) != firstStackClass() then panic("a green thread waited on a large stack that it never needed")
 	return 0
