@@ -1,0 +1,137 @@
+// The verifier's rules of the accesses that carry a place (hasPlace): each says how it reads or writes what lies there, as its operation
+// does; the place it names is one of the function's or raw memory; and a typed place is read, written and addressed as the layout of its
+// type keeps it, in bytes, extension and offset.
+
+// placeFaults adds to problems what f, the function name, breaks of them.
+function placeFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, mutates problems ast.StringList)
+	var offsets = ast.LayoutOffsets.create(0)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if not hasPlace(f.instrAt(k).op) then continue 'instrs'
+			try holdAccess(p, tt: tt, f: f, x: f.instrAt(k), offsets: offsets) otherwise (fault) 'broken'
+				problems.push("{name}: {opcodeName(f.instrAt(k).op)}, instruction {k} of b{b}, {fault.words()}")
+			end 'broken'
+		end 'instrs'
+	end 'blocks'
+end 'placeFaults'
+
+// PlaceFault is what an access breaks, in the words after its instruction.
+union PlaceFault implements Error
+	broken(words String)
+
+	function words() returns String
+		return match self 'fault'
+			broken(words) gives words.clone()
+		end 'fault'
+	end 'words'
+end 'PlaceFault'
+
+// holdAccess holds the access x of f to the rules. offsets is room for the places of a box's parts.
+function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, mutates offsets ast.LayoutOffsets) throws PlaceFault
+	let access = accessIn(x.placed())
+	if not isAccess(access) then throw PlaceFault.broken("says nothing of how it reads or writes")
+	let moved = try movedBytes(f, x: x) otherwise accessBytes(access)
+	if accessBytes(access) != moved then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
+	let number = x.place()
+	if number == rawPlace then return
+	if (number as Count) > f.places.count() then throw PlaceFault.broken("names place {number} of {f.places.count()}")
+	let place = f.placeAt(number).clone()
+	let laid = laidAccess(p, tt: tt, place: place)
+	let said = accessOf(p, tt: tt, t: placedType(p, tt: tt, place: place), holding: place.holding)
+	if access != said or movedBits(access) != movedBits(laid) then throw PlaceFault.broken("has the access {accessWords(access)} of {placeWords(p, tt: tt, place: place)}, which its layout keeps as {accessWords(laid)}")
+	let offset = try accessOffset(x) otherwise return
+	let at = laidOffset(p, tt: tt, place: place, offsets: offsets)
+	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
+end 'holdAccess'
+
+// movedBytes is how many bytes the operation of x moves, by itself or by the register that it moves; a field's address moves none.
+function movedBytes(f IrFunction, x Instr) returns Count throws Miss
+	let op = x.op
+	if op == Opcode.opFieldAddr then throw Miss.notFound
+	if op == Opcode.opLoadByteAt or op == Opcode.opStoreByteAt then return 1
+	if op == Opcode.opLoadField or op == Opcode.opLoadAt or op == Opcode.opMoveAt or op == Opcode.opOwnAt then return bytesOfKind(f.kindAt(x.dst))
+	if op == Opcode.opStoreField then return bytesOfKind(f.kindAt(storeFieldSrc(x)))
+	if op == Opcode.opStoreAt then return bytesOfKind(f.kindAt(storeAtSrc(x)))
+	panic("ir: {op.name} has a place, and nothing says how many bytes it moves")
+end 'movedBytes'
+
+function bytesOfKind(kind IrKind) returns Count
+	return accessBytes(accessIn(rawAccess(kind)))
+end 'bytesOfKind'
+
+// accessOffset is the offset of an access that has one from the address of the box that its place is in.
+function accessOffset(x Instr) returns Count throws Miss
+	if x.op == Opcode.opLoadField then return loadFieldOffset(x)
+	if x.op == Opcode.opStoreField then return storeFieldOffset(x)
+	if x.op == Opcode.opFieldAddr then return fieldAddrOffset(x)
+	if x.op == Opcode.opOwnAt then return ownAtOffset(x)
+	throw Miss.notFound
+end 'accessOffset'
+
+// inRecord is whether the place is a field, and not a part of a box of the runtime's, whose parts have no type of the program's.
+function inRecord(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns bool
+	return place.kind == StoragePlaceKind.part and ast.typeKind(tt, reads: p.types, t: place.owner) == ast.TypeKind.record
+end 'inRecord'
+
+// placedType is the type of the value at place, a whole number for a part of a box of the runtime's.
+function placedType(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns ast.TypeID
+	return match place.kind 'kind'
+		part gives ast.fieldTypeIn(tt, reads: p.types, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else p.builtins.countTy
+		payload gives payloadTypeIn(p, tt: tt, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
+		caseTag gives p.builtins.countTy
+		capture or
+		content or
+		whole gives place.owner
+	end 'kind'
+end 'placedType'
+
+// laidAccess is how the layout of the type around place has the value there read and written.
+function laidAccess(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns AccessCode
+	if place.kind == StoragePlaceKind.caseTag then return tagAccess()
+	let t = placedType(p, tt: tt, place: place)
+	let holding = match place.kind 'kind'
+		part gives ast.fieldKind(tt, reads: p.types, t: t, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else place.holding
+		payload gives ast.payloadKind(tt, reads: p.types, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
+		caseTag or
+		capture or
+		content or
+		whole gives place.holding
+	end 'kind'
+	return accessOf(p, tt: tt, t: t, holding: holding)
+end 'laidAccess'
+
+// laidOffset is where the layout has place from the address of the box that it is in, or of the value itself.
+function laidOffset(p ast.Project, tt ast.TypeSlot, place StoragePlace, mutates offsets ast.LayoutOffsets) returns Count
+	return match place.kind 'kind'
+		part gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.parts, offsets: offsets)
+		payload gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.payloads(place.caseIndex), offsets: offsets)
+		caseTag gives ast.tagOffset
+		capture gives ast.currentCaptureOffset(place.index)
+		content gives ast.ifaceValueOffset
+		whole gives 0
+	end 'kind'
+end 'laidOffset'
+
+function runOffset(p ast.Project, tt ast.TypeSlot, place StoragePlace, run ast.ContentRun, mutates offsets ast.LayoutOffsets) returns Count
+	offsets.clear()
+	ast.emittedPlaces(p, tt: tt, t: place.owner, run: run, places: offsets)
+	return table.itemAt(offsets, at: place.index)
+end 'runOffset'
+
+function accessWords(access AccessCode) returns String
+	if accessBytes(access) == wideBytes then return "of a value held in place"
+	let extended = ", its sign extended" if accessSigned(access) else ""
+	return "of {accessBytes(access)} bytes as {accessHolds(access).name}{extended}"
+end 'accessWords'
+
+function placeWords(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns String
+	let owner = "a variable" if place.owner == ast.noType else ast.typeName(tt, reads: p.types, t: place.owner)
+	return match place.kind 'kind'
+		part gives "part {place.index} of {owner}"
+		payload gives "payload {place.index} of case {place.caseIndex} of {owner}"
+		caseTag gives "the case index of {owner}"
+		capture gives "capture {place.index}, {owner}"
+		content gives "the {owner} in an interface value"
+		whole gives "a whole {owner}"
+	end 'kind'
+end 'placeWords'

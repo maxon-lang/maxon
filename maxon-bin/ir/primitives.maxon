@@ -1075,31 +1075,34 @@ function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let t = exprType(p, module: l.module, node: c.node)
 	let ty = applyType(l, p: p, ms: ms, t: t)
 	return match heldAs(p, ms: ms, t: ty) 'holding'
-		address gives exchangeWords(l, addr: addr, value: value, words: inPlaceWords(p, tt: ms.types, t: ty))
+		address gives exchangeWords(l, p: p, ms: ms, addr: addr, value: value, t: ty)
 		word or
 		text or
 		box or
-		tagged gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
+		tagged gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: ty)
 		inPlace or
 		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'lowerExchange'
 
-// exchangeWords gives the place at addr of a value held in place in words words the words of value, and the caller the
+// exchangeWords gives the place at addr of a value of the type t, held in place, the words of value, and the caller the
 // words it held: the place holds the address of the words, a frame area's or a box's, so the old words are copied out
 // before the new ones are copied in, and the place keeps its box.
-function exchangeWords(mutates l Lowerer, addr Reg, value Reg, words Count) returns Reg
-	let at = lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
+function exchangeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, value Reg, t ast.TypeID) returns Reg
+	let words = inPlaceWords(p, tt: ms.types, t: t)
+	let place = variablePlace(l, p: p, ms: ms, t: t)
+	let at = lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: place)
 	let old = placedCopy(l, words: words, v: at)
 	copyWords(l, dst: at, src: value, words: words)
 	return old
 end 'exchangeWords'
 
-// exchangeWord gives the place at addr of a value of the type t held in its form the value, and the caller the value it held.
+// exchangeWord gives the place at addr of a value of the type t, an instance's, held in its form the value, and the caller the value it held.
 function exchangeWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, value Reg, t ast.TypeID) returns Reg
 	let kind = kindOf(l, p: p, ms: ms, t: t)
-	let old = takeAt(l, addr: addr, kind: kind)
-	emit(l, i: newStoreAt(addr, src: value))
+	let place = variablePlace(l, p: p, ms: ms, t: t)
+	let old = takeAt(l, addr: addr, kind: kind, place: place)
+	emit(l, i: newStoreAt(addr, src: value, place: place))
 	return old
 end 'exchangeWord'
 

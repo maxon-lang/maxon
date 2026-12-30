@@ -203,8 +203,7 @@ function returnedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
 	let layout = ast.emittedContents(p, tt: ms.types, t: applied)
 	for (i, argument) in captures.enumerated() 'arguments'
-		let offset = ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: i as Count)
-		emit(l, i: newStoreField(box, offset: offset, src: argument, borrow: false))
+		fillPayload(l, p: p, ms: ms, box: box, owner: applied, layout: layout, caseIndex: caseIndex, index: i as Count, v: argument, borrow: false)
 	end 'arguments'
 	return box
 end 'returnedError'
@@ -342,7 +341,8 @@ function placedFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let layout = ast.emittedContents(p, tt: ms.types, t: t)
 	for i in 0 upto values.count() 'each'
 		let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: i)
-		emit(l, i: newStoreField(area, offset: offset, src: values.get(i), borrow: false))
+		let place = fieldOf(l, p: p, ms: ms, owner: t, index: i)
+		emit(l, i: newStoreField(area, offset: offset, src: values.get(i), borrow: false, place: place))
 	end 'each'
 	return area
 end 'placedFields'
@@ -549,11 +549,10 @@ function arrivingMessage(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let area = newReg(l, kind: IrKind.kindManaged)
 	let made = l.b.frameArea(area, words: words)
 	emit(l, i: made)
-	let tag = konst(l, value: try kind as Word otherwise panic("ir: a message case past a word"))
-	emit(l, i: newStoreField(area, offset: 0, src: tag, borrow: false))
+	storeTag(l, box: area, owner: messages, caseIndex: kind)
 	for i in 0 upto captures.count() 'args'
-		let offset = ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: kind, index: i)
-		emit(l, i: newStoreField(area, offset: offset, src: captures.get(i), borrow: owning(regKind(l, v: captures.get(i)))))
+		let borrow = owning(regKind(l, v: captures.get(i)))
+		fillPayload(l, p: p, ms: ms, box: area, owner: messages, layout: layout, caseIndex: kind, index: i, v: captures.get(i), borrow: borrow)
 	end 'args'
 	return area
 end 'arrivingMessage'
@@ -696,7 +695,8 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'params'
 	if not factory 'receiver'
 		// The state is lent once the arguments are out of a pending box: one may be a handle to this service, which holds it.
-		let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged)
+		let place = formPlace(inner, p: p, ms: ms, t: stateTy)
+		let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged, place: place)
 		args.insert(0, value: recv)
 	end 'receiver'
 	let resultTy = applyType(l, p: p, ms: ms, t: fn.retTy)
@@ -717,7 +717,8 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: owned)
 	if factory 'store'
 		let held = boxed(inner, p: p, ms: ms, v: dst, t: resultTy)
-		emit(inner, i: newStoreAt(state, src: held))
+		let place = formPlace(inner, p: p, ms: ms, t: resultTy)
+		emit(inner, i: newStoreAt(state, src: held, place: place))
 	end 'store' else if cell and not deferred 'reply'
 		let cellReg = paramReg(inner, index: cellIndex, kind: IrKind.kindScalar)
 		giveReply(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), cell: cellReg, dst: dst, resultTy: resultTy, err: err)
@@ -749,8 +750,9 @@ end 'ArgumentSource'
 function argumentOf(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, from ArgumentSource, box Reg, index Count, kind IrKind, moves bool) returns Reg
 	if from.pendingBoxTy == ast.noType then return paramReg(inner, index: try index + from.first otherwise panic("ir: more parameters than a word"), kind: kind)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: from.pendingBoxTy, index: table.successor(index))
-	if moves then return takeField(inner, box: box, offset: offset, kind: kind)
-	return readField(inner, obj: box, offset: offset, kind: kind)
+	let place = fieldOf(inner, p: p, ms: ms, owner: from.pendingBoxTy, index: table.successor(index))
+	if moves then return takeField(inner, box: box, offset: offset, kind: kind, place: place)
+	return readField(inner, obj: box, offset: offset, kind: kind, place: place)
 end 'argumentOf'
 
 // giveReply finishes the cell of a handler's reply with the value in dst and the error in err, noReg for a handler that
@@ -1069,9 +1071,10 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	let done = inner.b.newBlock()
 	branch(inner, cond: last, ifTrue: taken, ifFalse: done, next: taken)
 	let value = newReg(inner, kind: IrKind.kindManaged)
-	emit(inner, i: newMoveAt(value, addr: state))
+	let place = formPlace(inner, p: p, ms: ms, t: stateTy)
+	emit(inner, i: newMoveAt(value, addr: state, place: place))
 	let empty = konst(inner, value: 0 as Word)
-	emit(inner, i: newStoreAt(state, src: empty))
+	emit(inner, i: newStoreAt(state, src: empty, place: place))
 	let finish = stateFinish(inner, p: p, ms: ms, stateTy: stateTy)
 	if finish != ast.noFunc 'finish'
 		// finish is given the state, which it ends: what it leaves, a Reply among it, is dropped where it returns.
@@ -1338,7 +1341,8 @@ function callHook(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 	var drop = ast.noType
 	if field != ast.noPolicyField 'field'
 		let index = field - 1
-		let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged)
+		let place = formPlace(inner, p: p, ms: ms, t: stateTy)
+		let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged, place: place)
 		let addr = fieldAddr(inner, p: p, ms: ms, obj: recv, owner: stateTy, index: index)
 		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: stateTy, index: index)
 		// A policy that takes 'self' by address is given the field, where what its hook writes stays.
@@ -1405,12 +1409,15 @@ end 'runShed'
 // fieldReceiver is the field at index of the record owner, of the type t, whose address is addr, as a method's receiver is
 // given it: its words where they are the record's own, and else the word the field holds.
 function fieldReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, addr Reg) returns Reg
-	return match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
+	let holding = fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t)
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	let place = wholePlace(l, p: p, ms: ms, t: ty, holding: holding)
+	return match holding 'holding'
 		inPlace gives addr
-		word gives lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
+		word gives lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: place)
 		text gives panic("ir: a policy held as a String")
-		box gives lentWordAt(l, addr: addr, kind: IrKind.kindManaged)
-		tagged gives lentWordAt(l, addr: addr, kind: IrKind.kindTagged)
+		box gives lentWordAt(l, addr: addr, kind: IrKind.kindManaged, place: place)
+		tagged gives lentWordAt(l, addr: addr, kind: IrKind.kindTagged, place: place)
 		address or
 		packed gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -1485,7 +1492,7 @@ function runUnrun(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 		args.push(v)
 	end 'params'
 	// The state is lent once the arguments are out of a pending box: one may be a handle to this service, which holds it.
-	callOnState(inner, p: p, ms: ms, target: target, state: state, args: args)
+	callOnState(inner, p: p, ms: ms, target: target, stateTy: unhandled.written, state: state, args: args)
 	if boxTy != ast.noType then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
 end 'runUnrun'
 
@@ -1632,17 +1639,19 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	for j in 0 upto fn.params.count() 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(j))
 		let kindOfParam = holderKind(l, p: p, ms: ms, t: ty)
-		args.push(takeField(inner, box: box, offset: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: j), kind: kindOfParam))
+		let place = payloadPlace(inner, p: p, ms: ms, owner: messages, caseIndex: caseIndex, index: j)
+		args.push(takeField(inner, box: box, offset: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: j), kind: kindOfParam, place: place))
 	end 'params'
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
-	callOnState(inner, p: p, ms: ms, target: handler, state: state, args: args)
+	callOnState(inner, p: p, ms: ms, target: handler, stateTy: written, state: state, args: args)
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: args)
 end 'postedHandler'
 
-// callOnState calls target, which returns and throws nothing, with the state at state, lent to it, and then args.
-function callOnState(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, state Reg, args RegList)
+// callOnState calls target, which returns and throws nothing, with the state of the type stateTy at state, lent to it, and then args.
+function callOnState(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, stateTy ast.TypeID, state Reg, args RegList)
+	let place = formPlace(inner, p: p, ms: ms, t: stateTy)
 	var all = args.clone()
-	all.insert(0, value: lentWordAt(inner, addr: state, kind: IrKind.kindManaged))
+	all.insert(0, value: lentWordAt(inner, addr: state, kind: IrKind.kindManaged, place: place))
 	emitCall(inner, p: p, ms: ms, dst: noReg, target: target, args: all, err: noReg)
 end 'callOnState'
 
@@ -1675,7 +1684,8 @@ end 'lowerServicePost'
 function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let postedTy = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(0).ty)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: postedTy, index: 0 as Count)
-	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar)
+	let place = fieldOf(l, p: p, ms: ms, owner: postedTy, index: 0)
+	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar, place: place)
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)
 	emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop, shell: true)
 	let site = siteOf(l, p: p, node: c.node)

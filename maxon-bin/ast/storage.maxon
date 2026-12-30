@@ -318,20 +318,35 @@ export function emittedStride(p Project, mutates tt TypeSlot, t TypeID, holding 
 	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current)
 end 'emittedStride'
 
-// emittedPlaces adds to places where each field of a box of the record or the tuple t lies in the code that p is compiled to, and
+// emittedBytes is how the code that p is compiled to reads and writes a value of the type t that its holder keeps as holding, any way
+// but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign.
+export function emittedBytes(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns (Count, bool)
+	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current).bytes
+	if bytes >= wordBytes then return (bytes, false)
+	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current).signed)
+end 'emittedBytes'
+
+// ContentRun is the parts of a box that lie one after another: all of those of a record or a tuple, or the payloads of a case of a
+// union.
+export union ContentRun
+	parts
+	payloads(caseIndex Count)
+end 'ContentRun'
+
+// emittedPlaces adds to places where each part of run of a box of the type t lies in the code that p is compiled to, and
 // then where they end. It is for a holder that may not write the slot, as one that shares it with others: what the slot has
 // not laid out yet is laid out for this answer alone.
-export function emittedPlaces(p Project, tt TypeSlot, t TypeID, mutates places LayoutOffsets)
+export function emittedPlaces(p Project, tt TypeSlot, t TypeID, run ContentRun, mutates places LayoutOffsets)
 	let target = p.layoutTarget()
 	if let at = try viewFor(tt.layouts, target: target, purpose: LayoutPurpose.current) 'asked'
 		if let layout = try tt.layoutView(at).kept(t) 'kept'
-			addPlaces(tt.layoutView(at), first: layout.first, places: places)
+			addPlaces(tt.layoutView(at), layout: layout, run: run, places: places)
 			return
 		end 'kept'
 	end 'asked'
 	var view = LayoutView.make(0, target: target, purpose: LayoutPurpose.current)
 	let laid = contentsIn(view, tt: tt, reads: p.types, t: t)
-	addPlaces(view, first: laid.first, places: places)
+	addPlaces(view, layout: laid, run: run, places: places)
 end 'emittedPlaces'
 
 // emittedBoxBytes is the bytes of a box of the contents of a value of the type t in the code that p is compiled to, and
@@ -348,7 +363,11 @@ function emittedCaseBytes(p Project, tt TypeSlot, t TypeID, caseIndex Count) ret
 	return try view.offsetAt(laid.first, at: caseEntryAt(caseIndex, entry: caseBytesEntry)) otherwise panic("ast: {typeName(tt, reads: p.types, t: t)} has no case {caseIndex}")
 end 'emittedCaseBytes'
 
-function addPlaces(view LayoutView, first Count, mutates places LayoutOffsets)
+function addPlaces(view LayoutView, layout StorageLayout, run ContentRun, mutates places LayoutOffsets)
+	let first = match run 'run'
+		parts gives layout.first
+		payloads(caseIndex) gives try view.offsetAt(layout.first, at: caseEntryAt(caseIndex, entry: caseRunEntry)) otherwise panic("ast: the payloads of a case that its union does not have")
+	end 'run'
 	for at in 0 upto view.lengthAt(first) 'places'
 		places.push(try view.offsetAt(first, at: at) otherwise panic("ast: a run of places shorter than its length"))
 	end 'places'

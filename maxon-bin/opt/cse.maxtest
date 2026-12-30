@@ -381,10 +381,10 @@ function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Inter
 	return match between 'between'
 		nothing gives panic("an instruction that stands for nothing")
 		arithmetic gives ir.newBin(made, op: ir.BinOp.binAdd, left: first, right: s.y, unsigned: true, fail: ir.noBlock)
-		read gives ir.newLoadAt(made, addr: s.y, filled: false)
-		storeThere gives ir.newStoreAt(s.x, src: s.y)
-		storeElsewhere gives ir.newStoreAt(s.y, src: s.x)
-		storeOfElement gives ir.newStoreAt(made, src: s.y)
+		read gives ir.newLoadAt(made, addr: s.y, filled: false, place: ir.rawAccess())
+		storeThere gives ir.newStoreAt(s.x, src: s.y, place: ir.rawAccess())
+		storeElsewhere gives ir.newStoreAt(s.y, src: s.x, place: ir.rawAccess())
+		storeOfElement gives ir.newStoreAt(made, src: s.y, place: ir.rawAccess())
 		rawStore gives ir.newStoreRaw(s.y, src: s.x, width: ir.RawWidth.width64)
 		releaseStore gives ir.newStoreRelease(s.y, src: s.x)
 		atomicExchange gives ir.newAtomicExchange(made, addr: s.y, src: s.x)
@@ -396,9 +396,9 @@ function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Inter
 end 'interposed'
 
 // readPlace is the word at the place of the address, read at the end of what s has.
-function readPlace(mutates s TwoWords, address ir.Reg) returns ir.Reg
+function readPlace(mutates s TwoWords, address ir.Reg, place ir.Placed = ir.rawAccess()) returns ir.Reg
 	let word = s.b.b.f.newReg(ir.IrKind.kindScalar)
-	s.b.b.emit(s.entry, i: ir.newLoadAt(word, addr: address, filled: false))
+	s.b.b.emit(s.entry, i: ir.newLoadAt(word, addr: address, filled: false, place: place))
 	return word
 end 'readPlace'
 
@@ -416,7 +416,7 @@ function storeGoes(mutates p ast.Project, between Interposed, by StoredBy) retur
 	end 'between'
 	let held = s.b.b.f.newReg(ir.IrKind.kindScalar)
 	let store = match by 'by'
-		plain gives ir.newStoreAt(s.x, src: first)
+		plain gives ir.newStoreAt(s.x, src: first, place: ir.rawAccess())
 		raw gives ir.newStoreRaw(s.x, src: first, width: ir.RawWidth.width64)
 		release gives ir.newStoreRelease(s.x, src: first)
 		atomic gives ir.newAtomicExchange(held, addr: s.x, src: first)
@@ -445,6 +445,41 @@ test 'an atomic, a release and a raw store of the word just read from its place 
 	end 'by'
 end 'an atomic, a release and a raw store of the word just read from its place stay'
 
+// mergedPlace is the place that a read of one address is left with where the pass merges a read of it as second into one as first.
+function mergedPlace(mutates p ast.Project, first ir.Placed, second ir.Placed, places ir.StoragePlaceList) returns ir.PlaceNumber
+	var s = TwoWords.start(p)
+	for place in places 'places'
+		_ = s.b.b.placeNumber(place)
+	end 'places'
+	let address = s.x
+	let a = readPlace(s, address: address, place: first)
+	let b = readPlace(s, address: address, place: second)
+	s.returnsSum(a, right: b)
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	var left = ir.rawPlace
+	var reads = 0 as Count
+	for x in f.instrs 'reads'
+		if x.op != ir.Opcode.opLoadAt then continue
+		left = x.place()
+		reads = table.successor(reads)
+	end 'reads'
+	if reads != 1 then panic("{reads} reads of one place are left")
+	return left
+end 'mergedPlace'
+
+test 'two reads of one address are one, which names their place only where they do not name two'
+	var p = ir.irProject()
+	var places = ir.StoragePlaceList.create(0)
+	for index in 0 upto 2 'payload'
+		places.push(ir.StoragePlace.make(ir.StoragePlaceKind.payload, owner: p.builtins.countTy, holding: ast.HoldingKind.word, caseIndex: index as Count))
+	end 'payload'
+	let one = ir.rawAccess() or ir.placedAt(1, access: 0)
+	if mergedPlace(p, first: one, second: one, places: places) != 1 then panic("a place named twice is lost")
+	if mergedPlace(p, first: one, second: ir.rawAccess(), places: places) != 1 then panic("a place is lost to a raw read")
+	if mergedPlace(p, first: one, second: ir.rawAccess() or ir.placedAt(2, access: 0), places: places) != ir.rawPlace then panic("a read of two places names one")
+end 'two reads of one address are one, which names their place only where they do not name two'
+
 function vecWordFrom(mutates b ir.Builder, block ir.BlockID, low ir.Reg, high ir.Reg) returns ir.Reg
 	let v = b.f.newReg(ir.IrKind.kindVector)
 	b.emit(block, i: ir.newVecFromWords(v, low: low, high: high))
@@ -463,8 +498,7 @@ function vectorFromWordsCount(withCall bool) returns Count
 		s.b.b.emit(s.entry, i: callInstr)
 	end 'call'
 	let w2 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
-	let sum = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: w1, right: w2, fail: ir.noBlock)
-	s.b.b.terminate(s.entry, t: ir.newRet(sum))
+	s.returnsSum(w1, right: w2)
 	var f = s.b.b.finish()
 	_ = eliminated(f)
 	var count = 0 as Count

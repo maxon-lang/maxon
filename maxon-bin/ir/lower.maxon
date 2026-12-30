@@ -197,7 +197,7 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if not l.b.terminated(l.cur) 'open'
 		// Nothing reaches this end where the function returns a value, so a tuple's words are read from an area nothing wrote.
 		let none = areaReg(l, kind: IrKind.kindScalar) if l.words.elementCount() > 0 else konst(l, value: 0 as Word)
-		let last = giveBack(l, term: newRet(none))
+		let last = giveBack(l, p: p, ms: ms, term: newRet(none))
 		l.b.terminate(l.cur, t: last)
 	end 'open'
 end 'lowerBody'
@@ -387,12 +387,13 @@ function fieldAddr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	let mark = marksLetField(l, p: p, ms: ms, record: record, index: index)
-	emitFieldAddr(l, d: d, obj: obj, offset: offset, record: record, index: index, mark: mark)
+	let place = fieldOf(l, p: p, ms: ms, owner: record, index: index)
+	emitFieldAddr(l, d: d, obj: obj, offset: offset, record: record, index: index, mark: mark, place: place)
 	return d
 end 'fieldAddr'
 
-function emitFieldAddr(mutates l Lowerer, d Reg, obj Reg, offset Count, record ast.TypeID, index Count, mark bool)
-	emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
+function emitFieldAddr(mutates l Lowerer, d Reg, obj Reg, offset Count, record ast.TypeID, index Count, mark bool, place Placed)
+	emit(l, i: newFieldAddr(d, obj: obj, offset: offset, place: place))
 	if mark then l.b.f.markLetField(d, field: LetField.make(record, field: index))
 end 'emitFieldAddr'
 
@@ -428,7 +429,9 @@ function refRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, l
 		emit(l, i: newVecLoad(d, addr: addr))
 		return d
 	end 'vector'
-	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	let t = applyType(l, p: p, ms: ms, t: loc.ty)
+	let place = variablePlace(l, p: p, ms: ms, t: t)
+	emit(l, i: newLoadAt(d, addr: addr, filled: false, place: place))
 	return d
 end 'refRead'
 
@@ -1012,28 +1015,31 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	panic("lower: unhandled assignment target")
 end 'assignTo'
 
-// copyToPlace gives the caller's place at addr of a value held in place in words words a copy of v's words: the place holds
+// copyToPlace gives the caller's place at addr of a value of the type t, held in place, a copy of v's words: the place holds
 // the address of the words, a frame area's or a box's, whichever the caller keeps them in.
-function copyToPlace(mutates l Lowerer, addr Reg, v Reg, words Count)
-	let at = lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
-	copyWords(l, dst: at, src: v, words: words)
+function copyToPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
+	let place = variablePlace(l, p: p, ms: ms, t: t)
+	let at = lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: place)
+	copyWords(l, dst: at, src: v, words: inPlaceWords(p, tt: ms.types, t: t))
 end 'copyToPlace'
 
-// storeAtPlace gives the caller's place at addr of a value of the type t held in its form v, dropping its old value first.
-function storeAtPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
+// replaceAtPlace gives the caller's place at addr of a value of the type t held in its form v, dropping its old value first.
+function replaceAtPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
 	dropAt(l, p: p, ms: ms, addr: addr, t: t)
-	emit(l, i: newStoreAt(addr, src: v))
-end 'storeAtPlace'
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	let place = variablePlace(l, p: p, ms: ms, t: ty)
+	emit(l, i: newStoreAt(addr, src: v, place: place))
+end 'replaceAtPlace'
 
 // giveAt gives the caller's variable at addr, of the type t, the new value v.
 function giveAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
 	let ty = applyType(l, p: p, ms: ms, t: t)
 	match heldAs(p, ms: ms, t: ty) 'holding'
-		address then copyToPlace(l, addr: addr, v: v, words: inPlaceWords(p, tt: ms.types, t: ty))
+		address then copyToPlace(l, p: p, ms: ms, addr: addr, v: v, t: ty)
 		word or
 		text or
 		box or
-		tagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: t)
+		tagged then replaceAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: t)
 		inPlace or
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
@@ -1087,9 +1093,11 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		let run = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
 		let runType = appliedTypeOf(l, p: p, ms: ms, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
 		let layout = ast.emittedContents(p, tt: ms.types, t: runType)
-		let start = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeStartField), kind: IrKind.kindScalar)
+		let first = fieldOf(l, p: p, ms: ms, owner: runType, index: ast.keyRangeStartField)
+		let start = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeStartField), kind: IrKind.kindScalar, place: first)
 		emit(l, i: newStoreSlot(counter, src: start, borrow: false))
-		let past = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeEndExclusiveField), kind: IrKind.kindScalar)
+		let last = fieldOf(l, p: p, ms: ms, owner: runType, index: ast.keyRangeEndExclusiveField)
+		let past = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeEndExclusiveField), kind: IrKind.kindScalar, place: last)
 		emit(l, i: newStoreSlot(limit, src: past, borrow: false))
 	end 'keys' else 'bounds'
 		let counted = countedRange(l, p: p, ms: ms, s: s, characters: characters)
@@ -1231,7 +1239,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	zeroSlot(l, slot: index)
 	goTo(l, target: top)
 	let whole = load(l, slot: held)
-	let n = readField(l, obj: whole, offset: ast.viewCountOffset, kind: IrKind.kindScalar) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
+	let n = readBoxPart(l, p: p, ms: ms, obj: whole, part: BoxPart.viewCount) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
 	whileBelow(l, index: index, bound: n, body: body, exit: exit)
 	let walking = load(l, slot: held)
 	let i = load(l, slot: index)

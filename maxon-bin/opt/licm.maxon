@@ -721,7 +721,8 @@ export type Licm
 			if key == arrayItself or loaded == ir.noReg 'load'
 				loaded = f.newReg(ir.IrKind.kindManaged if key == arrayItself else ir.IrKind.kindTagged)
 				names.push(loaded)
-				self.appendToPreheader(f, x: ir.newLoadAt(loaded, addr: place, filled: false), span: ir.noSpan, l: l, into: into, analysis: analysis, facts: facts)
+				let of = ownedBy(f, l: l, analysis: analysis, facts: facts)
+				self.appendToPreheader(f, x: ir.newLoadAt(loaded, addr: place, filled: false, place: of), span: ir.noSpan, l: l, into: into, analysis: analysis, facts: facts)
 			end 'load'
 			var held = loaded
 			if key != arrayItself 'payload'
@@ -919,3 +920,14 @@ function boxRead(x ir.Instr) returns ir.Reg
 	if x.op == ir.Opcode.opLength and ir.lengthOf(x) == ir.Collection.collectionArray then return ir.lengthSrc(x)
 	return ir.noReg
 end 'boxRead'
+
+// ownedBy is the place that the OwnAts of loop l go to, one that ownedPlaceOf gives the address of.
+function ownedBy(f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns ir.Placed
+	for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
+		let s = facts.members.entryAt(m)
+		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			if f.instrAt(k).op == ir.Opcode.opOwnAt then return ir.ownAtPlace(f.instrAt(k))
+		end 'instrs'
+	end 'members'
+	panic("opt: a loop that owns no array carries the place of one")
+end 'ownedBy'

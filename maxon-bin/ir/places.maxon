@@ -1,0 +1,508 @@
+// What an access of memory carries besides its address (docs/COMPILER.md, "Accesses and places"): how what lies there is read and
+// written, and the place it is, by the type that lays it out. An instruction holds both in one word, a Placed. Lowering, which knows the
+// types, makes it from the layout owner's answers (ast.emittedBytes, ast.holdingKind); a pass that copies or moves an access keeps it, one
+// that takes an access for another asks sameStorage, and the verifier holds it to the layout (placeFaults).
+
+// Representation is what the bytes of an access are, named as the kinds of a field in the ABI table (maxon-bin/backend/abi.tsv) are.
+enum Representation
+	word
+	dataAddress
+	taggedReference
+	string
+	// wide is a value held in place, however many bytes its type takes, whose address alone a register holds.
+	wide
+end 'Representation'
+
+// AccessCode is the sub code of an operation with a place (hasPlace): in its low bits how many bytes the access moves (bytesCode), above
+// them whether a read of fewer than a word's extends the sign, and at the top what the bytes are (representationCode), so that 0 is no
+// access.
+export typealias AccessCode = bits(8)
+
+let accessBytesBits = 7 as AccessCode
+
+let accessSignBit = 8 as AccessCode
+
+let representationShift = 4 as AccessCode
+
+// wideBytes is how many bytes the access of a value held in place says it moves: its place says how many.
+let wideBytes = 0 as Count
+
+// PlaceNumber is a place of a function's, counted from 1, or rawPlace.
+export typealias PlaceNumber = int(0 to 16777215)
+
+// rawPlace is the place of an access of memory that no type lays out as one value: a word of a block that is copied or cleared whole,
+// or of an area that the compiler or the runtime lays out by itself.
+export let rawPlace = 0 as PlaceNumber
+
+// Placed is where an access goes and how, as an instruction holds them: its AccessCode in the bits of the sub code, and its PlaceNumber from
+// placeShift on.
+export typealias Placed = bits(64)
+
+// placedAt is the place place accessed as access.
+export function placedAt(place PlaceNumber, access AccessCode) returns Placed
+	return ((place as Placed) shl (placeShift as Placed)) or (access as Placed)
+end 'placedAt'
+
+function placeOf(at Placed) returns PlaceNumber
+	return (at shr (placeShift as Placed)) as PlaceNumber
+end 'placeOf'
+
+function accessIn(at Placed) returns AccessCode
+	return (at and (subCodeBits as Placed)) as AccessCode
+end 'accessIn'
+
+// placeNumberOf is the number of the place at index of a function's places.
+function placeNumberOf(index Count) returns PlaceNumber
+	return try table.successor(index) as PlaceNumber otherwise panic("ir: a function has more places than an instruction can name")
+end 'placeNumberOf'
+
+// StoragePlaceKind is what the type of a place says it is.
+export enum StoragePlaceKind
+	// part is the part at index of the contents of owner: a field of a record or a tuple, or a part of a box of the runtime's.
+	part
+	// payload is the payload at index of the case caseIndex in the box of the union owner.
+	payload
+	// caseTag is the index of its case in the box of the union owner.
+	caseTag
+	// capture is the capture at index of a closure's body, a value of the type owner, or the address of a variable for noType.
+	capture
+	// content is the value of the type owner in the box of an interface value.
+	content
+	// whole is a value of the type owner that nothing around it is said of: an element, a variable, a place that is lent.
+	whole
+end 'StoragePlaceKind'
+
+// StoragePlace is where a value lies by the type that lays it out, and holding is how it is kept there. The types are an instance's. index and
+// caseIndex are 0 where the kind has none.
+export type StoragePlace
+	export let kind as StoragePlaceKind
+	export let owner as ast.TypeID
+	export let index as Count
+	export let caseIndex as Count
+	export let holding as ast.HoldingKind
+
+	export static function make(kind StoragePlaceKind, owner ast.TypeID, holding ast.HoldingKind, index Count = 0, caseIndex Count = 0) returns StoragePlace
+		return StoragePlace{kind: kind, owner: owner, index: index, caseIndex: caseIndex, holding: holding}
+	end 'make'
+
+	function same(other StoragePlace) returns bool
+		return kind == other.kind and owner == other.owner and index == other.index and caseIndex == other.caseIndex and holding == other.holding
+	end 'same'
+
+	// hash tells the places of one function apart: they differ by a few small numbers and the types they name.
+	function hash() returns Count
+		let mixed = (owner as Word64) * 31 + (index as Word64) * 7 + (caseIndex as Word64) * 61 + (kind.ordinal as Word64)
+		return (mixed xor (mixed shr 32)) as Count
+	end 'hash'
+end 'StoragePlace'
+
+export typealias StoragePlaceList = Array with StoragePlace
+
+// representationOf is what the bytes of a value held as holding are.
+function representationOf(holding ast.HoldingKind) returns Representation
+	return match holding 'holding'
+		word or
+		packed gives Representation.word
+		box or
+		address gives Representation.dataAddress
+		tagged gives Representation.taggedReference
+		text gives Representation.string
+		inPlace gives Representation.wide
+	end 'holding'
+end 'representationOf'
+
+// bytesCode is how an access writes how many bytes it moves: 1 more than the power of 2 that they are, and 0 for wideBytes.
+function bytesCode(bytes Count) returns AccessCode
+	if bytes == wideBytes then return 0
+	if bytes == 1 then return 1
+	if bytes == 2 then return 2
+	if bytes == 4 then return 3
+	if bytes == 8 then return 4
+	if bytes == 16 then return 5
+	panic("ir: an access of {bytes} bytes, which no instruction makes")
+end 'bytesCode'
+
+// representationCode is how an access writes what its bytes are, which is never 0.
+function representationCode(what Representation) returns AccessCode
+	return match what 'what'
+		word gives 1 as AccessCode
+		dataAddress gives 2 as AccessCode
+		taggedReference gives 3 as AccessCode
+		string gives 4 as AccessCode
+		wide gives 5 as AccessCode
+	end 'what'
+end 'representationCode'
+
+function accessWith(bytes Count, signed bool, what Representation) returns AccessCode
+	let sign = accessSignBit if signed else 0 as AccessCode
+	return bytesCode(bytes) or sign or (representationCode(what) shl representationShift)
+end 'accessWith'
+
+// isAccess is whether an access was made of a representation, as every one that accessWith gives was.
+function isAccess(access AccessCode) returns bool
+	return (access shr representationShift) != 0
+end 'isAccess'
+
+// accessBytes is how many bytes an access moves, or wideBytes.
+function accessBytes(access AccessCode) returns Count
+	return match (access and accessBytesBits) as Count 'code'
+		0 gives wideBytes
+		1 gives 1 as Count
+		2 gives 2 as Count
+		3 gives 4 as Count
+		4 gives 8 as Count
+		5 gives 16 as Count
+		default panic("ir: an access of no number of bytes")
+	end 'code'
+end 'accessBytes'
+
+// accessSigned is whether a read of fewer bytes than a word extends their sign, and else they are extended with zeros.
+function accessSigned(access AccessCode) returns bool
+	return (access and accessSignBit) != 0
+end 'accessSigned'
+
+// accessHolds is what the bytes of an access are.
+function accessHolds(access AccessCode) returns Representation
+	return match (access shr representationShift) as Count 'code'
+		1 gives Representation.word
+		2 gives Representation.dataAddress
+		3 gives Representation.taggedReference
+		4 gives Representation.string
+		5 gives Representation.wide
+		default panic("ir: an access of no representation")
+	end 'code'
+end 'accessHolds'
+
+// movedBits is what an access says of the bits that it reads: how many and how they are extended, whatever they are. Two reads of
+// one address that agree on it give one word.
+export function movedBits(access AccessCode) returns AccessCode
+	return access and (accessBytesBits or accessSignBit)
+end 'movedBits'
+
+// isNarrow is whether an access moves fewer bytes than a word, which the printer says.
+function isNarrow(at Placed) returns bool
+	let bytes = accessBytes(accessIn(at))
+	return bytes != wideBytes and bytes < wordBytes
+end 'isNarrow'
+
+// accessText is how the printer writes a narrow access: i or u for the extension of a word, else what it is, and its bits.
+function accessText(at Placed) returns String
+	let access = accessIn(at)
+	let bits = try accessBytes(access) * bitsOfByte otherwise panic("ir: an access past memory")
+	if accessHolds(access) != Representation.word then return "{accessHolds(access).name}{bits}"
+	return "i{bits}" if accessSigned(access) else "u{bits}"
+end 'accessText'
+
+// accessOf is how a value of the type t that is held as holding is read and written.
+function accessOf(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind) returns AccessCode
+	if holding == ast.HoldingKind.inPlace then return accessWith(wideBytes, signed: false, what: Representation.wide)
+	let (bytes, signed) = ast.emittedBytes(p, tt: tt, t: t, holding: holding)
+	return accessWith(bytes, signed: signed, what: representationOf(holding))
+end 'accessOf'
+
+// rawAccess is the access of raw memory that a register of the kind kind is read from or written to.
+export function rawAccess(kind IrKind = IrKind.kindScalar) returns Placed
+	let access = match kind 'kind'
+		kindScalar gives accessWith(wordBytes, signed: false, what: Representation.word)
+		kindManaged gives accessWith(wordBytes, signed: false, what: Representation.dataAddress)
+		kindTagged gives accessWith(wordBytes, signed: false, what: Representation.taggedReference)
+		kindString gives accessWith(stringValueBytes, signed: false, what: Representation.string)
+		kindVector or
+		kindVector256 gives panic("ir: a vector is read and written by operations of its own, which have no place")
+	end 'kind'
+	return placedAt(rawPlace, access: access)
+end 'rawAccess'
+
+// rawByte is the access of a byte of raw memory.
+export function rawByte() returns Placed
+	return placedAt(rawPlace, access: accessWith(1, signed: false, what: Representation.word))
+end 'rawByte'
+
+// rawArea is what a FieldAddr says of raw memory that is read in no one way: the elements after an array's header, or an address given
+// a second register.
+export function rawArea() returns Placed
+	return placedAt(rawPlace, access: accessWith(wideBytes, signed: false, what: Representation.wide))
+end 'rawArea'
+
+// PlaceIndex finds the number that a place has among those of the function being built. It is empty while they are few enough to be
+// looked at one after another; then slots holds their numbers by their hashes, each at the first free slot from its own, rawPlace being
+// a free one, and is at most half full.
+type PlaceIndex
+	var slots as Array with PlaceNumber
+
+	static function new() returns PlaceIndex
+		return PlaceIndex{slots: Array.create(0)}
+	end 'new'
+
+	// numberIn is the number of place among places, which it is added to where it is not one of them.
+	function numberIn(mutates self, mutates places StoragePlaceList, place StoragePlace) returns PlaceNumber
+		if places.count() <= fewPlaces 'few'
+			for i in 0 upto places.count() 'each'
+				if places.get(i).same(place) then return placeNumberOf(i)
+			end 'each'
+			places.push(place.clone())
+			return placeNumberOf(table.predecessor(places.count()))
+		end 'few'
+		if places.count() >= slots.count() / 2 then self.grow(places)
+		let at = self.slotOf(places, place: place)
+		let known = try slots.get(at) otherwise panic("ir: a slot past the index of the places")
+		if known != rawPlace then return known
+		places.push(place.clone())
+		let number = placeNumberOf(table.predecessor(places.count()))
+		try slots.set(at, value: number) otherwise panic("ir: a slot past the index of the places")
+		return number
+	end 'numberIn'
+
+	// slotOf is the slot that holds the number of place, or the free one that it goes in.
+	function slotOf(places StoragePlaceList, place StoragePlace) returns Count
+		let mask = table.predecessor(slots.count())
+		var at = place.hash() and mask
+		while (try slots.get(at) otherwise panic("ir: a slot past the index of the places")) != rawPlace 'probe'
+			let number = try slots.get(at) otherwise panic("ir: a slot past the index of the places")
+			if (try places.get(table.predecessor(number as Count)) otherwise panic("ir: a place past the function's")).same(place) then return at
+			at = table.successor(at) and mask
+		end 'probe'
+		return at
+	end 'slotOf'
+
+	// grow makes the index anew with room for twice the places there are.
+	function grow(mutates self, places StoragePlaceList)
+		var room = firstPlaceSlots
+		while room / 4 < places.count() 'room'
+			room = try room * 2 otherwise panic("ir: an index of places past memory")
+		end 'room'
+		slots = Array.create(room)
+		for i in 0 upto places.count() 'each'
+			let at = self.slotOf(places, place: places.get(i))
+			try slots.set(at, value: placeNumberOf(i)) otherwise panic("ir: a slot past the index of the places")
+		end 'each'
+	end 'grow'
+end 'PlaceIndex'
+
+// fewPlaces is how many places are compared one after another, before an index of them pays.
+let fewPlaces = 16 as Count
+
+// firstPlaceSlots is the room of a function's first index, a power of 2 as every room is.
+let firstPlaceSlots = 64 as Count
+
+// sameStorage is whether two numbers name one place of f: one that a call was copied with has a number of its own there.
+export function sameStorage(f IrFunction, a PlaceNumber, b PlaceNumber) returns bool
+	if a == b then return true
+	if a == rawPlace or b == rawPlace then return false
+	return f.placeAt(a).same(f.placeAt(b))
+end 'sameStorage'
+
+// shiftedPlaceNumber is the number of the place that place, of a function whose places were copied behind by of another's, has there.
+function shiftedPlaceNumber(place PlaceNumber, by Count) returns PlaceNumber
+	if place == rawPlace then return rawPlace
+	return placeNumberOf(try table.predecessor(place as Count) + by otherwise panic("ir: a place moved past memory"))
+end 'shiftedPlaceNumber'
+
+// keptPlaceNumber is the number of place among the places that stay of a function's (BodyPlaces).
+function keptPlaceNumber(mutates places table.KeptPlaces, v PlaceNumber) returns PlaceNumber
+	if v == rawPlace then return rawPlace
+	return placeNumberOf(places.place(table.predecessor(v as Count), count: 1))
+end 'keptPlaceNumber'
+
+// placed is place of the function that l lowers, a value of the type t, as an access of it says.
+function placed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place StoragePlace, t ast.TypeID) returns Placed
+	let access = accessOf(p, tt: ms.types, t: t, holding: place.holding)
+	return placedAt(l.b.placeNumber(place), access: access)
+end 'placed'
+
+// partPlace is the field at index, of the type t, that a box of the record or the tuple owner keeps as holding.
+function partPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, holding ast.HoldingKind) returns Placed
+	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.part, owner: owner, holding: holding, index: index), t: t)
+end 'partPlace'
+
+// fieldOf is partPlace for code that knows the field by its owner alone.
+function fieldOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count) returns Placed
+	let (_, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index, t: ast.fieldTypeIn(ms.types, reads: p.types, owner: owner, index: index))
+	return place
+end 'fieldOf'
+
+// heldPart is how the record or the tuple owner keeps its part at index, of the type t, and the place of it.
+function heldPart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID) returns (ast.HoldingKind, Placed)
+	let holding = ast.fieldKind(ms.types, reads: p.types, t: t, owner: owner, index: index)
+	return (holding, partPlace(l, p: p, ms: ms, owner: owner, index: index, t: t, holding: holding))
+end 'heldPart'
+
+// payloadPlace is the payload at index of the case caseIndex in the box of the union owner.
+function payloadPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Placed
+	let place = StoragePlace.make(StoragePlaceKind.payload, owner: owner, holding: ast.payloadKind(ms.types, reads: p.types, owner: owner, caseIndex: caseIndex, index: index), index: index, caseIndex: caseIndex)
+	return placed(l, p: p, ms: ms, place: place, t: payloadTypeIn(p, tt: ms.types, owner: owner, caseIndex: caseIndex, index: index))
+end 'payloadPlace'
+
+// payloadTypeIn is the type of the payload at index of the case caseIndex of the union owner, bound as owner binds it.
+function payloadTypeIn(p ast.Project, tt ast.TypeSlot, owner ast.TypeID, caseIndex Count, index Count) returns ast.TypeID
+	let declared = ast.typeEntry(tt, reads: p.types, t: ast.originOf(tt, reads: p.types, t: owner)).caseAt(caseIndex).payloadAt(index).ty
+	return ast.boundType(tt, reads: p.types, owner: owner, declared: declared)
+end 'payloadTypeIn'
+
+// tagPlace is the case index in the box of the union owner.
+function tagPlace(mutates l Lowerer, owner ast.TypeID) returns Placed
+	let number = l.b.placeNumber(StoragePlace.make(StoragePlaceKind.caseTag, owner: owner, holding: ast.HoldingKind.word))
+	return placedAt(number, access: tagAccess())
+end 'tagPlace'
+
+function tagAccess() returns AccessCode
+	return accessWith(ast.caseIndexBytes, signed: false, what: Representation.word)
+end 'tagAccess'
+
+// capturePlace is the capture at index of the closure whose body l lowers: a value of the type t, an instance's, or for noType the
+// address of a variable.
+function capturePlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, index Count, t ast.TypeID) returns Placed
+	let holding = ast.HoldingKind.address if t == ast.noType else heldAs(p, ms: ms, t: t)
+	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.capture, owner: t, holding: holding, index: index), t: t)
+end 'capturePlace'
+
+// contentPlace is the value of the type t, an instance's, in the box of an interface value.
+function contentPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Placed
+	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.content, owner: t, holding: ast.formKind(ms.types, reads: p.types, t: t)), t: t)
+end 'contentPlace'
+
+// wholePlace is a value of the type t, an instance's, that is kept as holding at an address of its own.
+function wholePlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, holding ast.HoldingKind) returns Placed
+	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: holding), t: t)
+end 'wholePlace'
+
+// variablePlace is a value of the type t, an instance's, as a variable keeps it, which is how a call is lent one.
+function variablePlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Placed
+	return wholePlace(l, p: p, ms: ms, t: t, holding: heldAs(p, ms: ms, t: t))
+end 'variablePlace'
+
+// formPlace is a value of the type t, an instance's, as a holder with no way of its own keeps it (ast.formKind): an element of an array
+// that is no byte and is not held in place, a half of a group, or the state of a service.
+function formPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Placed
+	return wholePlace(l, p: p, ms: ms, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
+end 'formPlace'
+
+// BoxPart is a part of a box of the runtime's that lowering or a pass reads or writes by itself, on every type of the box alike.
+export enum BoxPart
+	arrayLength
+	arrayCapacity
+	arrayData
+	viewSource
+	viewStart
+	viewCount
+	cursorSource
+	cursorPosition
+	textCursorText
+	textCursorStart
+	textCursorEnd
+
+	export function offset() returns Count
+		return match self 'part'
+			arrayLength gives ast.arrayLengthOffset
+			arrayCapacity gives ast.arrayCapacityOffset
+			arrayData gives ast.arrayDataOffset
+			viewSource gives ast.viewSourceOffset
+			viewStart gives ast.viewStartOffset
+			viewCount gives ast.viewCountOffset
+			cursorSource gives ast.cursorSourceOffset
+			cursorPosition gives ast.cursorPositionOffset
+			textCursorText gives ast.stringCursorTextOffset
+			textCursorStart gives ast.stringCursorStartOffset
+			textCursorEnd gives ast.stringCursorEndOffset
+		end 'part'
+	end 'offset'
+
+	// index is the part's place among those of its box, as the layout owner lists them.
+	function index() returns Count
+		return match self 'part'
+			arrayLength or
+			viewSource or
+			cursorSource or
+			textCursorText gives 0 as Count
+			arrayCapacity or
+			viewStart or
+			cursorPosition or
+			textCursorStart gives 1 as Count
+			arrayData or
+			viewCount or
+			textCursorEnd gives 2 as Count
+		end 'part'
+	end 'index'
+
+	function owner(b ast.Builtins) returns ast.TypeID
+		return match self 'part'
+			arrayLength or
+			arrayCapacity or
+			arrayData gives b.arrayOrigin
+			viewSource or
+			viewStart or
+			viewCount gives b.arrayViewOrigin
+			// A slot array's cursor has the same parts.
+			cursorSource or
+			cursorPosition gives b.managedMemoryCursorOrigin
+			textCursorText or
+			textCursorStart or
+			textCursorEnd gives b.stringCursorTy
+		end 'part'
+	end 'owner'
+
+	function holding() returns ast.HoldingKind
+		return match self 'part'
+			arrayData or
+			viewSource or
+			cursorSource gives ast.HoldingKind.address
+			textCursorText gives ast.HoldingKind.text
+			arrayLength or
+			arrayCapacity or
+			viewStart or
+			viewCount or
+			cursorPosition or
+			textCursorStart or
+			textCursorEnd gives ast.HoldingKind.word
+		end 'part'
+	end 'holding'
+
+	function place(b ast.Builtins) returns StoragePlace
+		return StoragePlace.make(StoragePlaceKind.part, owner: self.owner(b), holding: self.holding(), index: self.index())
+	end 'place'
+
+	// kind is the kind of a register that is read from the part.
+	function kind() returns IrKind
+		return match self 'part'
+			viewSource or
+			cursorSource gives IrKind.kindManaged
+			textCursorText gives IrKind.kindString
+			arrayLength or
+			arrayCapacity or
+			arrayData or
+			viewStart or
+			viewCount or
+			cursorPosition or
+			textCursorStart or
+			textCursorEnd gives IrKind.kindScalar
+		end 'part'
+	end 'kind'
+end 'BoxPart'
+
+// boxPartPlace is the part part of a box of the runtime's.
+function boxPartPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, part BoxPart) returns Placed
+	return placed(l, p: p, ms: ms, place: part.place(p.builtins), t: p.builtins.countTy)
+end 'boxPartPlace'
+
+// boxPartIn is boxPartPlace for a pass, which adds the place to those of f where it is not one of them.
+export function boxPartIn(mutates f IrFunction, p ast.Project, tt ast.TypeSlot, part BoxPart) returns Placed
+	let place = part.place(p.builtins)
+	let access = accessOf(p, tt: tt, t: p.builtins.countTy, holding: place.holding)
+	for i in 0 upto f.places.count() 'places'
+		if f.places.get(i).same(place) then return placedAt(placeNumberOf(i), access: access)
+	end 'places'
+	f.places.push(place)
+	return placedAt(placeNumberOf(table.predecessor(f.places.count())), access: access)
+end 'boxPartIn'
+
+// readBoxPart is the part part of the box of the runtime's at obj, lent.
+function readBoxPart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, obj Reg, part BoxPart) returns Reg
+	let place = boxPartPlace(l, p: p, ms: ms, part: part)
+	return readField(l, obj: obj, offset: part.offset(), kind: part.kind(), place: place)
+end 'readBoxPart'
+
+// storeBoxPart gives the part part of the box of the runtime's at obj the value v, a borrow where borrow says so.
+function storeBoxPart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, obj Reg, part BoxPart, v Reg, borrow bool)
+	let place = boxPartPlace(l, p: p, ms: ms, part: part)
+	emit(l, i: newStoreField(obj, offset: part.offset(), src: v, borrow: borrow, place: place))
+end 'storeBoxPart'

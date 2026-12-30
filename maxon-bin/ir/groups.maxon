@@ -150,7 +150,7 @@ function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let group = countedLoopIndex(l, loop: groups)
 	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupWords(), unsigned: true)
 	let addr = elementEntry(l, p: p, site: g.site, symbol: Rt.rtArrayElem, args: argsOf2(out, b: index), checked: false)
-	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1)))
+	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: rawAccess()))
 	countedLoopEnd(l, loop: groups)
 	return out
 end 'lowerGroupsCreate'
@@ -163,14 +163,14 @@ end 'lowerGroupsCount'
 function lowerGroupsControl(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
 	let addr = controlWord(l, p: p, g: g, arr: recv, group: argAt(args, index: 0))
-	let d = lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
+	let d = lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: rawAccess())
 	return d
 end 'lowerGroupsControl'
 
 function lowerGroupsSetControl(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
 	let addr = controlWord(l, p: p, g: g, arr: recv, group: argAt(args, index: 0))
-	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1)))
+	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: rawAccess()))
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsSetControl'
 
@@ -178,7 +178,8 @@ end 'lowerGroupsSetControl'
 function pairLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, at Reg, half Word) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
 	let addr = pairHalf(l, p: p, g: g, arr: recv, at: at, half: half)
-	let d = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: g.half(half)))
+	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
+	let d = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: g.half(half)), place: place)
 	requireFilled(l, p: p, ms: ms, site: g.site, elem: g.half(half), element: d, index: at, read: SlotRead.slotLent)
 	// A half is lent at its address, with the caller's access to the buffer, as an array's element is (lendsElementPlace):
 	// the address of its word, or of a record a variable holds by the address of its words, those words, which the half
@@ -211,13 +212,15 @@ function pairEmpty(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		return
 	end 'owning'
 	let empty = konst(l, value: 0 as Word)
-	emit(l, i: newStoreAt(addr, src: empty))
+	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
+	emit(l, i: newStoreAt(addr, src: empty, place: place))
 end 'pairEmpty'
 
 // pairStore moves v into a half whose address is addr, dropping what the half held.
 function pairStore(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, g Groups, addr Reg, half Word, v Reg)
 	dropAt(l, p: p, ms: ms, addr: addr, t: g.half(half))
-	emit(l, i: newStoreAt(addr, src: v))
+	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
+	emit(l, i: newStoreAt(addr, src: v, place: place))
 end 'pairStore'
 
 // PairPlaces are the addresses of the two halves of the pair at an index.
@@ -259,7 +262,8 @@ function pairTake(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
 	let addr = pairHalf(l, p: p, g: g, arr: recv, at: at, half: half)
 	let kind = holderKind(l, p: p, ms: ms, t: g.half(half))
-	let d = takeAt(l, addr: addr, kind: kind)
+	let place = formPlace(l, p: p, ms: ms, t: g.half(half))
+	let d = takeAt(l, addr: addr, kind: kind, place: place)
 	return unboxed(l, p: p, ms: ms, v: d, t: g.half(half))
 end 'pairTake'
 

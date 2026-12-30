@@ -46,17 +46,17 @@ function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
 		emit(l, i: newOwnSlot(d, slot: loadSlotSlot(read), src: arr, packed: packed))
 		return d
 	end 'slot'
-	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), key: noKey, arr: arr, packed: packed)
-	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, key: noKey, arr: arr, packed: packed)
+	if read.op == Opcode.opLoadField then return ownArrayAt(l, base: loadFieldObj(read), offset: loadFieldOffset(read), key: noKey, arr: arr, packed: packed, place: loadFieldPlace(read))
+	if read.op == Opcode.opLoadAt then return ownArrayAt(l, base: loadAtAddr(read), offset: 0, key: noKey, arr: arr, packed: packed, place: loadAtPlace(read))
 	panic("ir: an array grows that a {read.op.name} gave, which is no read of a place that holds one")
 end 'ownArray'
 
 // noKey is the key of an OwnAt of a place that holds the array itself.
 let noKey = 0 as Count
 
-function ownArrayAt(mutates l Lowerer, base Reg, offset Count, key Count, arr Reg, packed bool) returns Reg
+function ownArrayAt(mutates l Lowerer, base Reg, offset Count, key Count, arr Reg, packed bool, place Placed) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
-	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed, key: key))
+	emit(l, i: newOwnAt(d, base: base, offset: offset, src: arr, packed: packed, key: key, place: place))
 	return d
 end 'ownArrayAt'
 
@@ -65,8 +65,8 @@ end 'ownArrayAt'
 function ownLent(mutates l Lowerer, at Count, arr Reg, packed bool) returns Reg
 	let place = l.lentPlaceAt(at).clone()
 	let owned = match place.source 'source'
-		element(held, index, _) gives ownElement(l, held: held, index: index, arr: arr, packed: packed)
-		payload(subject, _, _, form) gives ownPayload(l, subject: subject, form: form, arr: arr, packed: packed)
+		element(held, index, _) gives ownElement(l, held: held, index: index, arr: arr, packed: packed, at: place.at)
+		payload(subject, _, _, form) gives ownPayload(l, subject: subject, form: form, arr: arr, packed: packed, at: place.at)
 	end 'source'
 	giveLent(l, at: at, v: owned)
 	return owned
@@ -74,30 +74,30 @@ end 'ownLent'
 
 // ownElement is ownLent of the element of the array that the slot held holds, at the index that the slot index holds: a word
 // of an array of words, since it is an array.
-function ownElement(mutates l Lowerer, held Count, index Count, arr Reg, packed bool) returns Reg
+function ownElement(mutates l Lowerer, held Count, index Count, arr Reg, packed bool, at Placed) returns Reg
 	let of = load(l, slot: held)
-	let at = load(l, slot: index)
+	let i = load(l, slot: index)
 	let place = newReg(l, kind: IrKind.kindScalar)
-	let call = runtimeCall(l, dst: place, symbol: Rt.rtArrayElem, args: argsOf2(of, b: at), routine: ast.noFunc, proven: true)
+	let call = runtimeCall(l, dst: place, symbol: Rt.rtArrayElem, args: argsOf2(of, b: i), routine: ast.noFunc, proven: true)
 	emit(l, i: call)
-	return ownArrayAt(l, base: place, offset: 0, key: noKey, arr: arr, packed: packed)
+	return ownArrayAt(l, base: place, offset: 0, key: noKey, arr: arr, packed: packed, place: at)
 end 'ownElement'
 
 // ownPayload is ownLent of a payload of the subject. A tagged word holds its payload with the case's key.
-function ownPayload(mutates l Lowerer, subject SubjectPlace, form PayloadForm, arr Reg, packed bool) returns Reg
+function ownPayload(mutates l Lowerer, subject SubjectPlace, form PayloadForm, arr Reg, packed bool, at Placed) returns Reg
 	let outer = load(l, slot: subject.at)
 	return match form 'form'
-		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, key: noKey, arr: arr, packed: packed)
-		whole gives ownSubject(l, subject: subject, addr: outer, key: noKey, arr: arr, packed: packed)
-		inWord(caseIndex) gives ownSubject(l, subject: subject, addr: outer, key: ast.taggedKeyOf(caseIndex), arr: arr, packed: packed)
+		inBox(offset) gives ownArrayAt(l, base: outer, offset: offset, key: noKey, arr: arr, packed: packed, place: at)
+		whole gives ownSubject(l, subject: subject, addr: outer, key: noKey, arr: arr, packed: packed, at: at)
+		inWord(caseIndex) gives ownSubject(l, subject: subject, addr: outer, key: ast.taggedKeyOf(caseIndex), arr: arr, packed: packed, at: at)
 		scalar panic("ir: an array grows that is the payload of a union held as a scalar")
 	end 'form'
 end 'ownPayload'
 
 // ownSubject is ownPayload where the word at the subject's place, at addr, holds the array, so a new array changes what
 // every variable that is lent that place holds.
-function ownSubject(mutates l Lowerer, subject SubjectPlace, addr Reg, key Count, arr Reg, packed bool) returns Reg
-	let owned = ownArrayAt(l, base: addr, offset: 0, key: key, arr: arr, packed: packed)
+function ownSubject(mutates l Lowerer, subject SubjectPlace, addr Reg, key Count, arr Reg, packed bool, at Placed) returns Reg
+	let owned = ownArrayAt(l, base: addr, offset: 0, key: key, arr: arr, packed: packed, place: at)
 	subjectGrown(l, subject: subject, owned: owned, key: key)
 	return owned
 end 'ownSubject'

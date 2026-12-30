@@ -95,7 +95,7 @@ end 'roomOf'
 function zeroWords(mutates l Lowerer, at Reg, words Count)
 	let zero = konst(l, value: 0 as Word)
 	for i in 0 upto words 'words'
-		emit(l, i: newStoreField(at, offset: wordOffset(i), src: zero, borrow: false))
+		emit(l, i: newStoreField(at, offset: wordOffset(i), src: zero, borrow: false, place: rawAccess()))
 	end 'words'
 end 'zeroWords'
 
@@ -201,7 +201,7 @@ function arrayInsert(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		byte then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesInsert, args: argsOf3(arr, b: index, c: v))
 		record then insertWords(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsOpen, arr: arr, index: index, v: v)
 		sizedRecord then insertWords(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsOpenSized, arr: arr, index: index, v: v)
-		string then insertString(l, p: p, box: box, arr: arr, index: index, v: v)
+		string then insertString(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
 		word then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
 		sizedWord then sizedEntry(l, p: p, ms: ms, box: box, symbol: Rt.rtArrayInsertSized, arr: arr, first: index, second: v)
 	end 'room'
@@ -252,8 +252,8 @@ function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let at = accessEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes), checked: checked)
 	var d as Reg
 	if scalar 'value'
-		d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box)))
-		emit(l, i: newLoadAt(d, addr: at, filled: false))
+		let elem = arrayElem(p, ms: ms, box: box)
+		d = lentForm(l, p: p, ms: ms, elem: elem, addr: at)
 	end 'value' else 'words'
 		d = placedCopy(l, words: elementWords(p, ms: ms, box: box), v: at)
 	end 'words'
@@ -264,8 +264,10 @@ end 'removeFound'
 // removeString moves the String at index of an array of Strings out.
 function removeString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	let at = elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
-	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box)))
-	emit(l, i: newMoveAt(d, addr: at))
+	let elem = arrayElem(p, ms: ms, box: box)
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	emit(l, i: newMoveAt(d, addr: at, place: place))
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsClose, args: argsOf2(arr, b: index))
 	return d
 end 'removeString'
@@ -319,7 +321,8 @@ end 'requireFilled'
 // requireHeld fails with emptySlot, as raised says, where the slot at addr, of an element of the type elem, holds none.
 function requireHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, kind IrKind, elem ast.TypeID, raised Raised)
 	if not zeroIsEmpty(ms.types, reads: p.types, t: elem) then return
-	let held = lentWordAt(l, addr: addr, kind: kind)
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	let held = lentWordAt(l, addr: addr, kind: kind, place: place)
 	let filled = notZero(l, element: held)
 	failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot, raised: raised)
 end 'requireHeld'
@@ -409,7 +412,8 @@ function readForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let elem = arrayElem(p, ms: ms, box: box)
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: elem))
 	let tested = slotsMayBeEmpty(p, ms: ms, box: box)
-	emit(l, i: newLoadAt(d, addr: addr, filled: not tested and zeroIsEmpty(ms.types, reads: p.types, t: elem)))
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	emit(l, i: newLoadAt(d, addr: addr, filled: not tested and zeroIsEmpty(ms.types, reads: p.types, t: elem), place: place))
 	if tested then requireFilled(l, p: p, ms: ms, site: box.site, elem: elem, element: d, index: index, read: read)
 	return d
 end 'readForm'
@@ -478,11 +482,18 @@ function lendFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 	let elem = arrayElem(p, ms: ms, box: box)
 	if zeroIsEmpty(ms.types, reads: p.types, t: elem) and slotsMayBeEmpty(p, ms: ms, box: box) 'mayBeEmpty'
-		let held = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: elem))
+		let held = lentForm(l, p: p, ms: ms, elem: elem, addr: addr)
 		requireFilled(l, p: p, ms: ms, site: box.site, elem: elem, element: held, index: index, read: SlotRead.slotLent)
 	end 'mayBeEmpty'
 	return addr
 end 'lendFormSlot'
+
+// lentForm is the word or String at the address of an element's place, of the type elem, which stays there.
+function lentForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, elem ast.TypeID, addr Reg) returns Reg
+	let kind = kindOf(l, p: p, ms: ms, t: elem)
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	return lentWordAt(l, addr: addr, kind: kind, place: place)
+end 'lentForm'
 
 // fillSlotMessage is the trap of a fillSlot of a slot that holds an element, which it would have to drop.
 let fillSlotMessage = "fillSlot of a slot that holds an element"
@@ -492,7 +503,7 @@ let fillSlotMessage = "fillSlot of a slot that holds an element"
 // element, a scalar or a record held in place, no slot holds anything to drop, and it writes over what is there.
 function arrayFillSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		packed then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: true)
+		packed then byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: true)
 		inPlace then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: true)
 		text or
 		word or
@@ -507,12 +518,12 @@ function fillFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: true)
 	let elem = arrayElem(p, ms: ms, box: box)
 	if zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayHold'
-		let held = lentWordAt(l, addr: addr, kind: kindOf(l, p: p, ms: ms, t: elem))
+		let held = lentForm(l, p: p, ms: ms, elem: elem, addr: addr)
 		let word = slotWord(l, element: held)
 		let empty = compareWith(l, op: CmpOp.cmpEq, a: word, value: 0 as Word, unsigned: true)
 		requireOrTrap(l, cond: empty, message: fillSlotMessage)
 	end 'mayHold'
-	emit(l, i: newStoreAt(addr, src: v))
+	storeForm(l, p: p, ms: ms, elem: elem, addr: addr, v: v)
 end 'fillFormSlot'
 
 // arrayTakeSlot moves the element at index out and leaves its slot empty, all 0, so a type without Droppable can be taken
@@ -527,7 +538,7 @@ end 'arrayTakeSlot'
 function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, slot SlotMove) returns Reg
 	let zero = konst(l, value: 0 as Word)
 	return match elementWay(p, ms: ms, box: box) 'way'
-		packed gives takeByte(l, p: p, box: box, arr: arr, index: index, zero: zero)
+		packed gives takeByte(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero)
 		inPlace gives takeWords(l, p: p, ms: ms, box: box, arr: arr, index: index)
 		text or
 		word or
@@ -538,9 +549,9 @@ function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'arrayMoveOut'
 
 // takeByte reads the byte at index of an array of bytes and leaves it 0.
-function takeByte(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, zero Reg) returns Reg
+function takeByte(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, zero Reg) returns Reg
 	let byte = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: false)
-	byteWrite(l, p: p, box: box, arr: arr, index: index, v: zero, checked: false)
+	byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: zero, checked: false)
 	return byte
 end 'takeByte'
 
@@ -563,13 +574,9 @@ function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		everyFilled then break
 		mayBeEmpty(raised) then requireHeld(l, p: p, ms: ms, addr: addr, kind: kind, elem: elem, raised: raised)
 	end 'slot'
-	if owning(kind) 'owned'
-		let moved = newReg(l, kind: kind)
-		emit(l, i: newMoveAt(moved, addr: addr))
-		return moved
-	end 'owned'
-	let value = lentWordAt(l, addr: addr, kind: kind)
-	emit(l, i: newStoreAt(addr, src: zero))
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	let value = takeAt(l, addr: addr, kind: kind, place: place)
+	if not owning(kind) then emit(l, i: newStoreAt(addr, src: zero, place: place))
 	return value
 end 'takeForm'
 
@@ -584,7 +591,7 @@ end 'arraySwap'
 // swapElements exchanges the elements at two indexes that are inside the array, with no test.
 function swapElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		packed then swapBytes(l, p: p, box: box, arr: arr, i: i, j: j)
+		packed then swapBytes(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
 		inPlace then swapWords(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
 		text or
 		word or
@@ -595,11 +602,11 @@ function swapElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'swapElements'
 
 // swapBytes exchanges the bytes at two indexes of an array of bytes.
-function swapBytes(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, i Reg, j Reg)
+function swapBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
 	let first = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: i), checked: false)
 	let second = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: j), checked: false)
-	byteWrite(l, p: p, box: box, arr: arr, index: i, v: second, checked: false)
-	byteWrite(l, p: p, box: box, arr: arr, index: j, v: first, checked: false)
+	byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: i, v: second, checked: false)
+	byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: j, v: first, checked: false)
 end 'swapBytes'
 
 // swapWords exchanges the words of the elements at two indexes of an array held in place, word by word.
@@ -607,10 +614,10 @@ function swapWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
 	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
 	for w in 0 upto elementWords(p, ms: ms, box: box) 'words'
-		let first = readField(l, obj: addrI, offset: wordOffset(w), kind: IrKind.kindScalar)
-		let second = readField(l, obj: addrJ, offset: wordOffset(w), kind: IrKind.kindScalar)
-		emit(l, i: newStoreField(addrI, offset: wordOffset(w), src: second, borrow: false))
-		emit(l, i: newStoreField(addrJ, offset: wordOffset(w), src: first, borrow: false))
+		let first = readField(l, obj: addrI, offset: wordOffset(w), kind: IrKind.kindScalar, place: rawAccess())
+		let second = readField(l, obj: addrJ, offset: wordOffset(w), kind: IrKind.kindScalar, place: rawAccess())
+		emit(l, i: newStoreField(addrI, offset: wordOffset(w), src: second, borrow: false, place: rawAccess()))
+		emit(l, i: newStoreField(addrJ, offset: wordOffset(w), src: first, borrow: false, place: rawAccess()))
 	end 'words'
 end 'swapWords'
 
@@ -634,17 +641,18 @@ end 'swapForms'
 // that no place is overwritten while it holds an element.
 function exchangePlaces(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addrI Reg, addrJ Reg, elem ast.TypeID)
 	let kind = kindOf(l, p: p, ms: ms, t: elem)
-	let first = takeAt(l, addr: addrI, kind: kind)
-	let second = takeAt(l, addr: addrJ, kind: kind)
-	emit(l, i: newStoreAt(addrI, src: second))
-	emit(l, i: newStoreAt(addrJ, src: first))
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	let first = takeAt(l, addr: addrI, kind: kind, place: place)
+	let second = takeAt(l, addr: addrJ, kind: kind, place: place)
+	emit(l, i: newStoreAt(addrI, src: second, place: place))
+	emit(l, i: newStoreAt(addrJ, src: first, place: place))
 end 'exchangePlaces'
 
 // arrayWrite writes v to the element at index as arrayStore does, through a proven address where the index is proved
 // inside the array (not checked).
 function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	match elementWay(p, ms: ms, box: box) 'way'
-		packed then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: checked)
+		packed then byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
 		inPlace then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
 		text or
 		word or
@@ -655,17 +663,25 @@ function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'arrayWrite'
 
 // byteWrite writes the byte v to the element at index of an array of bytes, through its address.
-function byteWrite(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
+function byteWrite(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	let addr = byteAddress(l, p: p, box: box, arr: arr, index: index, checked: checked)
-	emit(l, i: newStoreByteAt(addr, src: v))
+	let place = wholePlace(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box), holding: ast.HoldingKind.packed)
+	emit(l, i: newStoreByteAt(addr, src: v, place: place))
 end 'byteWrite'
 
 // writeForm writes the word or String v to the element at index, dropping the one it replaces.
 function writeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-	dropAt(l, p: p, ms: ms, addr: addr, t: arrayElem(p, ms: ms, box: box))
-	emit(l, i: newStoreAt(addr, src: v))
+	let elem = arrayElem(p, ms: ms, box: box)
+	dropAt(l, p: p, ms: ms, addr: addr, t: elem)
+	storeForm(l, p: p, ms: ms, elem: elem, addr: addr, v: v)
 end 'writeForm'
+
+// storeForm stores the word or String v, of the type elem, at the address of an element's place, which holds nothing.
+function storeForm(mutates l Lowerer, p ast.Project, ms ast.ModuleState, elem ast.TypeID, addr Reg, v Reg)
+	let place = formPlace(l, p: p, ms: ms, t: elem)
+	emit(l, i: newStoreAt(addr, src: v, place: place))
+end 'storeForm'
 
 // arrayStore writes v to the element at index, dropping the element it replaces.
 function arrayStore(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
@@ -713,22 +729,22 @@ end 'bytePlace'
 // lentByteAddress is the address of the byte that the write-back at at stores back to (lentBytePlace), and noReg for any other.
 function lentByteAddress(l Lowerer, at Count) returns Reg
 	return match l.writeBackAt(at) 'owed'
-		byteAt(address, _) gives address
+		byteAt(address, _, _) gives address
 		element(_, _, _, _) gives noReg
-		word(_, _) gives noReg
-		retag(_, _, _, _) gives noReg
+		word(_, _, _) gives noReg
+		retag(_, _, _, _, _) gives noReg
 		relend(_, _) gives noReg
 	end 'owed'
 end 'lentByteAddress'
 
 // lentBytePlace is a slot that holds the byte at at, a place of a byte-sized type that a call lent (lentInByte), until
-// writeBack stores it back, so that a callee that takes the place by address writes a word of its own.
-function lentBytePlace(mutates l Lowerer, at Reg) returns Reg
+// writeBack stores it back, so that a callee that takes the place by address writes a word of its own. place is the byte's.
+function lentBytePlace(mutates l Lowerer, at Reg, place Placed) returns Reg
 	let slot = l.b.f.newSlot(IrKind.kindScalar)
 	let element = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newLoadByteAt(element, addr: at))
+	emit(l, i: newLoadByteAt(element, addr: at, place: place))
 	emit(l, i: newStoreSlot(slot, src: element, borrow: false))
-	l.writeBacks.push(WriteBack.byteAt(at, slot: slot))
+	l.writeBacks.push(WriteBack.byteAt(at, slot: slot, place: place))
 	return slotAddr(l, slot: slot)
 end 'lentBytePlace'
 
@@ -1144,9 +1160,10 @@ function insertWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'insertWords'
 
 // insertString moves the String v into a new element at index of an array of Strings.
-function insertString(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg)
+function insertString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
 	let at = entry(l, p: p, site: box.site, symbol: Rt.rtStrsOpen, kind: IrKind.kindScalar, args: argsOf2(arr, b: index))
-	emit(l, i: newStoreAt(at, src: v))
+	let place = formPlace(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
+	emit(l, i: newStoreAt(at, src: v, place: place))
 end 'insertString'
 
 // zeroElement writes 0 to the words of the element at index of an array held in place.

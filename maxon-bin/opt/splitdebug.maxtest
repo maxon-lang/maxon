@@ -75,13 +75,13 @@ function expectPieceValues(f ir.IrFunction, name String, off0 Count, off1 Count,
 end 'expectPieceValues'
 
 function initAggregate(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, off0 Count, v0 ir.Reg, off1 Count, v1 ir.Reg)
-	b.b.emit(blk, i: ir.newStoreField(obj, offset: off0, src: v0, borrow: false))
-	b.b.emit(blk, i: ir.newStoreField(obj, offset: off1, src: v1, borrow: false))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off0, src: v0, borrow: false, place: ir.rawAccess()))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off1, src: v1, borrow: false, place: ir.rawAccess()))
 end 'initAggregate'
 
 function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
 	let dst = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(blk, i: ir.newLoadField(dst, obj: obj, offset: offset))
+	b.b.emit(blk, i: ir.newLoadField(dst, obj: obj, offset: offset, place: ir.rawAccess()))
 	return dst
 end 'emitLoadField'
 
@@ -141,7 +141,7 @@ end 'NamedBox'
 
 function emitFieldAddr(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
 	let place = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(blk, i: ir.newFieldAddr(place, obj: obj, offset: offset))
+	b.b.emit(blk, i: ir.newFieldAddr(place, obj: obj, offset: offset, place: ir.rawArea()))
 	return place
 end 'emitFieldAddr'
 
@@ -155,7 +155,7 @@ end 'allocInitPairBox'
 
 function storeFieldWord(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count, value ir.Word) returns ir.Reg
 	let r = b.konst(blk, value: value)
-	b.b.emit(blk, i: ir.newStoreField(obj, offset: offset, src: r, borrow: false))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: offset, src: r, borrow: false, place: ir.rawAccess()))
 	return r
 end 'storeFieldWord'
 
@@ -258,7 +258,7 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join, m
 	let (join, v2, readB) = buildConditionalMutFn(b, obj: made.box, off0: 0, v0: made.text, off1: 16, v1: made.count, mutVal: 22)
 	let addr0 = emitFieldAddr(b, blk: join, obj: made.box, offset: 0)
 	let moved0 = b.b.f.newReg(ir.IrKind.kindString)
-	b.b.emit(join, i: ir.newMoveAt(moved0, addr: addr0))
+	b.b.emit(join, i: ir.newMoveAt(moved0, addr: addr0, place: ir.rawAccess(ir.IrKind.kindString)))
 	b.b.emit(join, i: ir.newDrop(made.box, ty: made.tyIdx, shell: false))
 	let box2 = allocBox(b, blk: join, bytes: 24, tyIdx: made.tyIdx)
 	(var f, let v3) = finishAfterFieldStore(b, join: join, obj: box2, offset: 16, value: 33, left: readB)
@@ -333,7 +333,7 @@ function buildLoopFn(mutates p ast.Project, ty ast.TypeID) returns (ir.IrFunctio
 	let cur = emitLoadField(b, blk: header, obj: box, offset: 8)
 	let one = b.konst(header, value: 1)
 	let stored = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.noBlock)
-	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: stored, borrow: false))
+	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: stored, borrow: false, place: ir.rawAccess()))
 	let exitVal = emitLoadField(b, blk: exit, obj: box, offset: 8)
 	b.b.terminate(exit, t: ir.newRet(exitVal))
 	b.b.terminate(header, t: ir.newBranch(cond, ifTrue: latch, ifFalse: exit))
@@ -553,7 +553,7 @@ function verifyMixedKindKept(mutates p ast.Project, ty ast.TypeID, isBox bool, c
 	end 'area'
 	let val = storeFieldWord(b, blk: entry, obj: obj, offset: 0, value: 7)
 	let mLoad = b.b.f.newReg(ir.IrKind.kindManaged)
-	b.b.emit(entry, i: ir.newLoadField(mLoad, obj: obj, offset: 0))
+	b.b.emit(entry, i: ir.newLoadField(mLoad, obj: obj, offset: 0, place: ir.rawAccess()))
 	b.b.terminate(entry, t: ir.newRet(val))
 	var f = finishKept(b)
 	let id = addLocal(f, name: name.clone(), ty: ty, body: ir.ownBody, reg: obj, block: 0, offset: 1)

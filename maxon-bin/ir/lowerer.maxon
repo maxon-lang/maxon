@@ -456,12 +456,12 @@ union WriteBack
 	// The byte at index of arr, an array of bytes, is stored back from the slot.
 	element(box ArrayBox, arr Reg, index Reg, slot Count)
 	// The byte at at, a place of a byte-sized type that a call lent (lentInByte), is stored back from the slot.
-	byteAt(at Reg, slot Count)
+	byteAt(at Reg, slot Count, place Placed)
 	// The word at address is stored back from the slot.
-	word(address Reg, slot Count)
+	word(address Reg, slot Count, place Placed)
 	// The tagged word at address, of the case caseIndex, is taken apart into its payload, which the slot holds for the call,
 	// given is the slot's address (fillPlaces), and made of what the slot then holds.
-	retag(address Reg, slot Count, given Reg, caseIndex Count)
+	retag(address Reg, slot Count, given Reg, caseIndex Count, place Placed)
 	// The variable at place among the lent places, whose place the call was given as given, is lent what its place holds again (lend).
 	relend(place Count, given Reg)
 end 'WriteBack'
@@ -500,15 +500,16 @@ end 'LentSource'
 
 // LentPlace is a variable that is lent a place to change (ast.lentToChange): the variable of a loop that lends it each
 // element, or a payload that a match arm binds with 'mutates'. Its slot holds what lies there, of the type ty, and a write
-// through the variable is a write of the place.
+// through the variable is a write of the place, whose word at holds: the element, the payload in its box or the union held as one.
 type LentPlace
 	var local as ast.LocalID
 	var slot as Count
 	var ty as ast.TypeID
 	var source as LentSource
+	var at as Placed
 
-	static function make(local ast.LocalID, slot Count, ty ast.TypeID, consumes source LentSource) returns LentPlace
-		return LentPlace{local: local, slot: slot, ty: ty, source: source}
+	static function make(local ast.LocalID, slot Count, ty ast.TypeID, consumes source LentSource, at Placed) returns LentPlace
+		return LentPlace{local: local, slot: slot, ty: ty, source: source, at: at}
 	end 'make'
 end 'LentPlace'
 
@@ -1085,37 +1086,37 @@ end 'slotHolding'
 
 // takeAt is the value of kind at addr, moved out where the kind owns what it holds, which leaves the place empty so that
 // it can be written without a drop, and else loaded.
-function takeAt(mutates l Lowerer, addr Reg, kind IrKind) returns Reg
+function takeAt(mutates l Lowerer, addr Reg, kind IrKind, place Placed) returns Reg
 	if owning(kind) 'moved'
 		let d = newReg(l, kind: kind)
-		emit(l, i: newMoveAt(d, addr: addr))
+		emit(l, i: newMoveAt(d, addr: addr, place: place))
 		return d
 	end 'moved'
-	return lentWordAt(l, addr: addr, kind: kind)
+	return lentWordAt(l, addr: addr, kind: kind, place: place)
 end 'takeAt'
 
 // lentWordAt is the word of kind at addr, which stays where it is, lent: a place that may hold no value reads as 0.
-function lentWordAt(mutates l Lowerer, addr Reg, kind IrKind) returns Reg
+function lentWordAt(mutates l Lowerer, addr Reg, kind IrKind, place Placed) returns Reg
 	let d = newReg(l, kind: kind)
-	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	emit(l, i: newLoadAt(d, addr: addr, filled: false, place: place))
 	return d
 end 'lentWordAt'
 
 // takeField is takeAt of the field at offset of the box, which reads a field it does not empty in place.
-function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind) returns Reg
+function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind, place Placed) returns Reg
 	if owning(kind) 'moved'
 		let addr = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newFieldAddr(addr, obj: box, offset: offset))
-		return takeAt(l, addr: addr, kind: kind)
+		emit(l, i: newFieldAddr(addr, obj: box, offset: offset, place: place))
+		return takeAt(l, addr: addr, kind: kind, place: place)
 	end 'moved'
-	return readField(l, obj: box, offset: offset, kind: kind)
+	return readField(l, obj: box, offset: offset, kind: kind, place: place)
 end 'takeField'
 
 // readField is a new register of the kind that holds the word at offset of the address obj.
-function readField(mutates l Lowerer, obj Reg, offset Count, kind IrKind) returns Reg
+function readField(mutates l Lowerer, obj Reg, offset Count, kind IrKind, place Placed) returns Reg
 	if isVectorKind(kind) then panic("ir: a vector read from a word of a layout, which holds none")
 	let d = newReg(l, kind: kind)
-	emit(l, i: newLoadField(d, obj: obj, offset: offset))
+	emit(l, i: newLoadField(d, obj: obj, offset: offset, place: place))
 	return d
 end 'readField'
 
@@ -1272,13 +1273,13 @@ function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
 	let first = newReg(l, kind: IrKind.kindScalar) if elements > 0 and dst != noReg else dst
-	let passed = wordArgs(l, args: args)
+	let passed = wordArgs(l, p: p, ms: ms, callee: callee, args: args)
 	let held = holdLent(l, p: p, ms: ms, args: args, passed: passed)
 	let instr = l.b.call(first, target: callee, args: passed, area: area, err: err, sig: sig)
 	emit(l, i: instr)
 	let taken = takeElements(l, first: first, count: elements)
-	takeWordsBack(l, args: args, held: held, mayFail: err != noReg)
-	placeElements(l, area: dst, elements: taken)
+	takeWordsBack(l, p: p, ms: ms, callee: callee, args: args, held: held, mayFail: err != noReg)
+	placeElements(l, p: p, ms: ms, area: dst, tuple: retTy, elements: taken)
 end 'emitCall'
 
 // lendsInArea is whether a call of the function callee lends its result in the area of the call's site, whose words nothing

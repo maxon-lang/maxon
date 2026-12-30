@@ -1,0 +1,52 @@
+// The words of an access and the places of a function (places.maxon).
+
+test 'an access gives back its bytes, its extension and what they are, beside its place'
+	for bytes in [1, 2, 4, 8, 16] 'bytes'
+		for what in [Representation.word, Representation.dataAddress, Representation.taggedReference, Representation.string] 'what'
+			for signed in [false, true] 'signed'
+				let access = accessWith(bytes as Count, signed: signed, what: what)
+				let at = placedAt(16777215, access: access)
+				let label = "{bytes} bytes as {what.name}"
+				if accessBytes(accessIn(at)) != bytes or accessSigned(accessIn(at)) != signed or accessHolds(accessIn(at)) != what then panic("{label}: the access is another")
+				if placeOf(at) != 16777215 or not isAccess(accessIn(at)) then panic("{label}: the place is another, or no access is said")
+			end 'signed'
+		end 'what'
+	end 'bytes'
+	if isAccess(0) or accessBytes(accessIn(rawArea())) != wideBytes then panic("the word 0 is an access, or an area has a number of bytes")
+end 'an access gives back its bytes, its extension and what they are, beside its place'
+
+test 'the printer says an access of fewer bytes than a word and no other'
+	var said = ""
+	for access in [accessWith(1, signed: false, what: Representation.word), accessWith(2, signed: true, what: Representation.word), accessWith(4, signed: false, what: Representation.taggedReference)] 'narrow'
+		let at = placedAt(rawPlace, access: access)
+		if not isNarrow(at) then panic("a narrow access is not said")
+		said = "{said} {accessText(at)}"
+	end 'narrow'
+	table.assertEqStr(said, expected: " u8 i16 taggedReference32", label: "the narrow accesses")
+	if isNarrow(rawAccess()) or isNarrow(rawAccess(IrKind.kindString)) or isNarrow(rawArea()) then panic("an access of a word or more is said")
+end 'the printer says an access of fewer bytes than a word and no other'
+
+test 'an instruction keeps its origin and its sub code beside its place'
+	var x = newStoreAt(regOf(1), src: regOf(2), place: placedAt(16777215, access: accessWith(wordBytes, signed: false, what: Representation.word)))
+	x.setOrigin(7)
+	x.setPlace(3)
+	if x.origin() != 7 or x.place() != 3 or accessBytes(x.sub() as AccessCode) != wordBytes then panic("an instruction loses a part of its word")
+	x.setPlace(rawPlace)
+	if x.origin() != 7 or x.place() != rawPlace then panic("a place taken off takes the origin")
+end 'an instruction keeps its origin and its sub code beside its place'
+
+test 'a function has each place once, however many it has'
+	var b = Builder.new()
+	for turn in 0 upto 2 'turn'
+		for i in 0 upto 300 'place'
+			let place = StoragePlace.make(StoragePlaceKind.payload, owner: ast.noType, holding: ast.HoldingKind.word, index: i as Count, caseIndex: turn as Count)
+			let number = b.placeNumber(place)
+			if number as Count != turn * 300 + i + 1 or b.placeNumber(place) != number then panic("place {i} of turn {turn} has the number {number as Count}")
+		end 'place'
+	end 'turn'
+	table.assertEqStr("{b.f.places.count()}", expected: "600", label: "the places")
+	if sameStorage(b.f, a: 1, b: 2) or sameStorage(b.f, a: 1, b: rawPlace) or not sameStorage(b.f, a: 2, b: 2) then panic("two places are one, or one is two")
+	let again = b.f.placeAt(1).clone()
+	b.f.places.push(again)
+	if not sameStorage(b.f, a: 1, b: 601) then panic("a place that a copied call brought again is another")
+end 'a function has each place once, however many it has'

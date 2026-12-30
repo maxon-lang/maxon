@@ -38,15 +38,30 @@ function lentContent(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) re
 	end 'form'
 end 'lentContent'
 
-// TupleWord is one word, or a String's two, of a tuple that is lent: where it lies, its kind and what it holds.
+// WordPlace is the element that a word of a lent tuple is, and how it is read and written, or raw for one of the words of a view.
+union WordPlace
+	raw
+	element(at StoragePlace, access AccessCode)
+end 'WordPlace'
+
+// TupleWord is one word, or a String's two, of a tuple that is lent: where it lies, its kind, what it holds and its place.
 type TupleWord
 	var offset as Count
 	var kind as IrKind
 	var content as LentContent
+	var place as WordPlace
 
-	static function make(offset Count, kind IrKind, consumes content LentContent) returns Self
-		return Self{offset: offset, kind: kind, content: content}
+	static function make(offset Count, kind IrKind, consumes content LentContent, consumes place WordPlace) returns Self
+		return Self{offset: offset, kind: kind, content: content, place: place}
 	end 'make'
+
+	// placed is the word's place as the function that l lowers names it.
+	function placed(mutates l Lowerer) returns Placed
+		return match place 'place'
+			raw gives rawAccess(kind)
+			element(at, access) gives placedAt(l.b.placeNumber(at), access: access)
+		end 'place'
+	end 'placed'
 end 'TupleWord'
 
 typealias TupleWords = Array with TupleWord
@@ -142,11 +157,13 @@ function tupleShape(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) ret
 		end 'holding'
 		let offset = ast.partOffset(ms.types, reads: p.types, layout: contents, index: i)
 		for k in 0 upto count 'inline'
-			words.push(TupleWord.make(fieldWordOffset(offset, i: k), kind: IrKind.kindScalar, content: LentContent.plainWord))
+			words.push(TupleWord.make(fieldWordOffset(offset, i: k), kind: IrKind.kindScalar, content: LentContent.plainWord, place: WordPlace.raw))
 		end 'inline'
 		if count == 0 'word'
 			let content = lentContent(p, ms: ms, t: element)
-			words.push(TupleWord.make(offset, kind: kindOfType(p, ms: ms, t: element), content: content))
+			let place = StoragePlace.make(StoragePlaceKind.part, owner: t, holding: held, index: i)
+			let named = WordPlace.element(place, access: accessOf(p, tt: ms.types, t: element, holding: held))
+			words.push(TupleWord.make(offset, kind: kindOfType(p, ms: ms, t: element), content: content, place: named))
 		end 'word'
 	end 'elements'
 	return TupleShape.make(contents.bytes / wordBytes, words: words)
@@ -172,8 +189,7 @@ end 'shapeArea'
 // box, the frame box next, and is the frame box past that one.
 function holdBox(mutates l Lowerer, shape TupleShape, kind IrKind, box Count, word TupleWord, next Count) returns Count
 	let held = boxAddress(l, box: next)
-	let area = areaAt(l, shape: shape, kind: kind, box: box)
-	emit(l, i: newStoreField(area, offset: word.offset, src: held, borrow: owning(word.kind)))
+	holdAddress(l, shape: shape, kind: kind, box: box, word: word, held: held)
 	return try next + frameAreaBoxes(ifaceBoxWords) otherwise panic("ir: a frame area past memory")
 end 'holdBox'
 
@@ -181,10 +197,16 @@ end 'holdBox'
 // shape inner at the frame box next, and is the frame box past that area's.
 function holdInner(mutates l Lowerer, shape TupleShape, kind IrKind, box Count, word TupleWord, inner TupleShape, next Count) returns Count
 	let held = shapeArea(l, shape: inner, kind: word.kind, box: next)
-	let area = areaAt(l, shape: shape, kind: kind, box: box)
-	emit(l, i: newStoreField(area, offset: word.offset, src: held, borrow: owning(word.kind)))
+	holdAddress(l, shape: shape, kind: kind, box: box, word: word, held: held)
 	return try next + inner.boxes() otherwise panic("ir: a frame area past memory")
 end 'holdInner'
+
+// holdAddress gives the word word of the area of the shape shape at the frame box box the address held.
+function holdAddress(mutates l Lowerer, shape TupleShape, kind IrKind, box Count, word TupleWord, held Reg)
+	let area = areaAt(l, shape: shape, kind: kind, box: box)
+	let place = word.placed(l)
+	emit(l, i: newStoreField(area, offset: word.offset, src: held, borrow: owning(word.kind), place: place))
+end 'holdAddress'
 
 function areaAt(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
 	let area = newReg(l, kind: kind)
@@ -228,13 +250,15 @@ end 'fillBox'
 // readLeaf is what the leaf leaf of the lent tuple tuple holds.
 function readLeaf(mutates l Lowerer, tuple Reg, leaf TupleLeaf) returns Reg
 	let from = innerAt(l, tuple: tuple, path: leaf.path)
-	return readField(l, obj: from, offset: leaf.word.offset, kind: leaf.word.kind)
+	let place = leaf.word.placed(l)
+	return readField(l, obj: from, offset: leaf.word.offset, kind: leaf.word.kind, place: place)
 end 'readLeaf'
 
 // storeLeaf gives the leaf leaf of the lent tuple tuple a borrow of the value v.
 function storeLeaf(mutates l Lowerer, tuple Reg, leaf TupleLeaf, v Reg)
 	let area = innerAt(l, tuple: tuple, path: leaf.path)
-	emit(l, i: newStoreField(area, offset: leaf.word.offset, src: v, borrow: true))
+	let place = leaf.word.placed(l)
+	emit(l, i: newStoreField(area, offset: leaf.word.offset, src: v, borrow: true, place: place))
 end 'storeLeaf'
 
 // innerAt is the address of the tuple that path leads to from the lent tuple tuple. It goes the path again for each word, so
@@ -242,7 +266,8 @@ end 'storeLeaf'
 function innerAt(mutates l Lowerer, tuple Reg, path TupleWords) returns Reg
 	var at = tuple
 	for word in path 'path'
-		at = readField(l, obj: at, offset: word.offset, kind: word.kind)
+		let place = word.placed(l)
+		at = readField(l, obj: at, offset: word.offset, kind: word.kind, place: place)
 	end 'path'
 	return at
 end 'innerAt'

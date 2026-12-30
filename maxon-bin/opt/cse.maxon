@@ -262,7 +262,7 @@ export type Cse
 	// An operation that reads its operands from args (ir.instrPool) holds in its fields only where they are, so its
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
-		if a.op != b.op or a.sub() != b.sub() or keyFlags(a) != keyFlags(b) or a.imm != b.imm then return false
+		if a.op != b.op or keySub(a) != keySub(b) or keyFlags(a) != keyFlags(b) or a.imm != b.imm then return false
 		if a.dst != ir.noReg and b.dst != ir.noReg and not self.sameVectorWidth(f, a: a.dst, b: b.dst) then return false
 		let (aStart, aCount) = try ir.instrPool(a) otherwise 'fields'
 			return self.sameKeyOperand(f, a: a.a, b: b.a) and self.sameKeyOperand(f, a: a.b, b: b.b)
@@ -293,7 +293,7 @@ export type Cse
 
 	function foldComputation(f ir.IrFunction, x ir.Instr, mutates h table.WordHash)
 		h.add(x.op.ordinal)
-		h.add(x.sub() as Count)
+		h.add(keySub(x) as Count)
 		h.add(keyFlags(x) as Count)
 		self.foldOperands(f, x: x, h: h)
 		h.add(ir.bitsOfWord(x.imm))
@@ -458,6 +458,7 @@ export type Cse
 				// An untested shift may not stand for a tested one, which gives 0, or the sign, past the proof.
 				let into = table.predecessor(earlier)
 				if ir.isProvenShift(f.instrAt(into)) and not ir.isProvenShift(f.instrAt(k)) then editor.unprove(f, k: into)
+				joinPlaces(f, into: into, k: k)
 				editor.remove(k)
 				merged = table.successor(merged)
 				let dst = f.instrAt(k).dst
@@ -984,6 +985,7 @@ export type Cse
 		if x.op != ir.Opcode.opStoreAt or f.kindAt(ir.storeAtSrc(x)) != ir.IrKind.kindScalar then return false
 		let at = analysis.flow.defs.instrAt(ir.regIndex(ir.storeAtSrc(x)))
 		if at == ir.noDef or (at as Count) < since or f.instrAt(at as Count).op != ir.Opcode.opLoadAt then return false
+		if keySub(f.instrAt(at as Count)) != keySub(x) then return false
 		return self.sameKeyOperand(f, a: ir.loadAtAddr(f.instrAt(at as Count)), b: ir.storeAtAddr(x))
 	end 'storesBack'
 
@@ -1115,6 +1117,23 @@ end 'regPart'
 function keyFlags(x ir.Instr) returns ir.FlagBits
 	return x.flags and not ir.flagProven if x.op == ir.Opcode.opBin else x.flags
 end 'keyFlags'
+
+// keySub is the sub code of x as far as it says what x computes. An access's says how many bits a read of its address moves and how they
+// are extended; what they are, and the place, change no word that it gives (joinPlaces), and an address is one whatever is read there.
+function keySub(x ir.Instr) returns ir.AccessCode
+	if x.op == ir.Opcode.opFieldAddr then return 0
+	let code = x.sub() as ir.AccessCode
+	return ir.movedBits(code) if ir.hasPlace(x.op) else code
+end 'keySub'
+
+// joinPlaces has the instruction into of f, which k is merged with, stand for the place of both: the one it names where k names the same
+// or none, and else none, as a read of a word that two cases of a union keep at one offset.
+function joinPlaces(mutates f ir.IrFunction, into Count, k Count)
+	let kept = f.instrAt(into).place()
+	let gone = f.instrAt(k).place()
+	if not ir.hasPlace(f.instrAt(into).op) or kept == ir.rawPlace or gone == ir.rawPlace or ir.sameStorage(f, a: kept, b: gone) then return
+	f.instrAt(into).setPlace(ir.rawPlace)
+end 'joinPlaces'
 
 // loopIndex is the loop that an index of ir.GraphLoops names, which is not ir.noLoop.
 function loopIndex(l ir.Index) returns Count

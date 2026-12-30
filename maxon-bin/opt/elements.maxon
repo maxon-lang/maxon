@@ -39,6 +39,8 @@ export type ElementSlots
 	var data as ir.Reg
 	var shift as Count
 	var preheader as Count
+	// place is that of the elements which the loop stores, one for all of a buffer.
+	var place as ir.Placed
 	// By instruction of the loop: the element plus 1 it reads (an ElemAt) or writes (a StoreAt), or 0.
 	var accessOf as Array with Count
 	var accesses as Array with Count
@@ -50,7 +52,7 @@ export type ElementSlots
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, place: ir.rawAccess(), accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -160,6 +162,7 @@ export type ElementSlots
 		try written.set(e, value: (try written.get(e) otherwise panic("written: index out of range")) or store) otherwise panic("written: index out of range")
 		try mustRun.set(e, value: (try mustRun.get(e) otherwise panic("mustRun: index out of range")) or runs) otherwise panic("mustRun: index out of range")
 		try readsFilled.set(e, value: (try readsFilled.get(e) otherwise panic("readsFilled: index out of range")) or filled) otherwise panic("readsFilled: index out of range")
+		if store then place = ir.storeAtPlace(f.instrAt(k))
 		accesses.push(k)
 		try accessOf.set(k, value: table.successor(e)) otherwise panic("accessOf: index out of range")
 		return true
@@ -228,7 +231,7 @@ export type ElementSlots
 					let addr = self.elementAt(f, b: out, e: e, address: true)
 					let v = f.newReg(ir.IrKind.kindScalar)
 					editor.append(out, x: ir.newLoadSlot(v, slot: try slot.get(e) otherwise panic("slot: index out of range")), span: ir.noSpan)
-					editor.append(out, x: ir.newStoreAt(addr, src: v), span: ir.noSpan)
+					editor.append(out, x: ir.newStoreAt(addr, src: v, place: place), span: ir.noSpan)
 					if f.keepsSpans then f.debug.push(ir.DebugEntry.release(table.itemAt(heldAt, at: e), block: out, offset: editor.appendedEnd(f, b: out)))
 				end 'written'
 			end 'elements'

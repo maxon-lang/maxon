@@ -131,7 +131,7 @@ type OwnedFn
 
 	function fieldAddress(mutates self, block ir.BlockID, of ir.Reg, offset Count) returns ir.Reg
 		let r = self.reg(ir.IrKind.kindScalar)
-		self.emit(block, x: ir.newFieldAddr(r, obj: of, offset: offset))
+		self.emit(block, x: ir.newFieldAddr(r, obj: of, offset: offset, place: ir.rawArea()))
 		return r
 	end 'fieldAddress'
 
@@ -149,10 +149,10 @@ type OwnedFn
 		let r = self.reg(ir.IrKind.kindManaged)
 		if moved 'moved'
 			let at = self.reg(ir.IrKind.kindScalar)
-			self.emit(block, x: ir.newFieldAddr(at, obj: holder, offset: 0))
-			self.emit(block, x: ir.newMoveAt(r, addr: at))
+			self.emit(block, x: ir.newFieldAddr(at, obj: holder, offset: 0, place: ir.rawArea()))
+			self.emit(block, x: ir.newMoveAt(r, addr: at, place: ir.rawAccess()))
 		end 'moved' else 'loaded'
-			self.emit(block, x: ir.newLoadField(r, obj: holder, offset: 0))
+			self.emit(block, x: ir.newLoadField(r, obj: holder, offset: 0, place: ir.rawAccess()))
 		end 'loaded'
 		return r
 	end 'fieldOf'
@@ -172,7 +172,7 @@ type OwnedFn
 	// fillLent stores a new value in the field that reading read.
 	function fillLent(mutates self, block ir.BlockID)
 		let next = self.made(block)
-		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false))
+		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false, place: ir.rawAccess()))
 	end 'fillLent'
 
 	// call is a call of target with args, whose result is dst and whose error is err, ir.noReg for either it has not.
@@ -438,9 +438,9 @@ type Straight
 				move then b.emit(block, x: ir.newMoveSlot(given, slot: slot, vacant: false))
 				dropSlot then b.dropSlot(block, slot: slot)
 				address then at = b.address(block, slot: slot)
-				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held))
-				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false))
-				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at))
+				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held, place: ir.rawAccess()))
+				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false, place: ir.rawAccess()))
+				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at, place: ir.rawAccess()))
 				dropAt then b.emit(block, x: ir.newDropAt(at, ty: b.ty))
 				take then b.call(block, target: takes, args: ir.regs1(held))
 				look then b.call(block, target: looks, args: ir.regs1(held))
@@ -1040,7 +1040,7 @@ function partial(mutates p ast.Project, dropped bool) returns OwnedFn
 	let start = b.block()
 	let box = b.made(start)
 	let part = b.made(start)
-	b.emit(start, x: ir.newStoreField(box, offset: 0, src: part, borrow: false))
+	b.emit(start, x: ir.newStoreField(box, offset: 0, src: part, borrow: false, place: ir.rawAccess()))
 	let moved = b.fieldOf(start, holder: box, moved: true)
 	b.drop(start, r: box)
 	if dropped then b.drop(start, r: moved)
@@ -1099,7 +1099,7 @@ function droppedEarly(mutates p ast.Project, moved bool) returns OwnedFn
 	b.drop(start, r: old)
 	b.fillLent(start)
 	let word = b.reg(ir.IrKind.kindScalar)
-	b.emit(start, x: ir.newLoadField(word, obj: element, offset: 0))
+	b.emit(start, x: ir.newLoadField(word, obj: element, offset: 0, place: ir.rawAccess()))
 	b.ret(start)
 	return b
 end 'droppedEarly'
@@ -1474,7 +1474,7 @@ function aliased(mutates p ast.Project, by Alias, dropped bool) returns OwnedFn
 	b.fn.jumpTo(start, target: next, args: ir.regs1(passed))
 	if dropped then b.emit(next, x: ir.newDropAt(other, ty: b.ty))
 	let second = b.made(next)
-	b.emit(next, x: ir.newStoreAt(other, src: second))
+	b.emit(next, x: ir.newStoreAt(other, src: second, place: ir.rawAccess()))
 	b.dropSlot(next, slot: held)
 	b.ret(next)
 	return b
@@ -1523,7 +1523,7 @@ function reaching(mutates p ast.Project, by Reached) returns OwnedFn
 	if by == Reached.empty then b.dropSlot(next, slot: held)
 	if by == Reached.read 'read'
 		let word = b.reg(ir.IrKind.kindScalar)
-		b.emit(next, x: ir.newLoadAt(word, addr: at, filled: false))
+		b.emit(next, x: ir.newLoadAt(word, addr: at, filled: false, place: ir.rawAccess()))
 	end 'read' else 'dropped'
 		b.emit(next, x: ir.newDropAt(at, ty: b.ty))
 	end 'dropped'
@@ -1623,7 +1623,7 @@ function lentByMany(mutates p ast.Project, slots Count, after After, drops Count
 			let borrowed = b.reg(ir.IrKind.kindManaged)
 			b.emit(does, x: ir.newLoadSlot(borrowed, slot: s))
 			let word = b.reg(ir.IrKind.kindScalar)
-			b.emit(does, x: ir.newLoadField(word, obj: borrowed, offset: 0))
+			b.emit(does, x: ir.newLoadField(word, obj: borrowed, offset: 0, place: ir.rawAccess()))
 		end 'read' else 'ended'
 			b.tested(at, r: flag, full: next, empty: does)
 			b.dropSlot(does, slot: s)

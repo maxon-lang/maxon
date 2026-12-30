@@ -57,7 +57,7 @@
 #   so only where the operation makes a call, as an entry of the runtime that is written in place does not.
 # operand	operation	name	kind	field	count	enum	flag	text
 #   an operand of the operation above it, in order: the name of its accessor (Maxon `binLeft(x)`) and of the constructor's
-#   parameter, its kind, the field of the record that holds it (an instruction has dst, a, b, c, imm, sub and flags; a
+#   parameter, its kind, the field of the record that holds it (an instruction has dst, a, b, c, imm, sub, place and flags; a
 #   terminator value, target, other, first, count, args, targetArgs, otherArgs and flags), the field that holds how many
 #   there are for a list or that holds the words a frameBox operand spans (one box where it has none), or the count of the list
 #   of the captures of the closure whose box it spans (closureBoxWords), or proof for a flag that records that something was
@@ -103,6 +103,10 @@
 #               block it goes to; moreEdgeArgs are those of a later edge, right after the edgeArgs before it, as many as
 #               the field says. An edge that a terminator's plain constructor makes passes none.
 #     moreEdgeArgs
+#     place     the place that an access reaches or a field's address names, and how what lies there is read and written: its bytes,
+#               how a read of fewer than a word's extends, and what they are (Placed, maxon-bin/ir/places.maxon). The field place holds
+#               its number among the function's places, 0 for raw memory, and the field that count names, sub, the access. The text
+#               comes before an access of fewer bytes than a word; an operation whose own words always say its bytes has none.
 #   The scale and the displacement of an access at an index of the address that a buffer gave (ElemAt, ElemAddrAt, ByteAt,
 #   WordAt) are Shift, an int in sub, which common subexpression elimination compares and hashes as it does imm (a WordAt's
 #   sub is its Width), and Disp, a word in imm, in elements (a ByteAt's and a WordAt's are bytes) and negative for an index
@@ -258,32 +262,39 @@ instr	LazyRead	value	Reads Writes Calls Allocates Frees	stays	none	drops	lazyrea
 operand	LazyRead	Param	int	imm	-	-	-	-
 instr	LazyRelease	-	Reads Writes Calls Frees	stays	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
 operand	LazyRelease	Param	int	imm	-	-	-	-
-instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}	LoadField reads the word at Obj + Offset.
+instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}{Place}	LoadField reads the word at Obj + Offset.
 operand	LoadField	Obj	reg	a	-	-	-	-
 operand	LoadField	Offset	int	imm	-	-	-	-
-instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}	StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+operand	LoadField	Place	place	place	sub	-	-	" as "
+instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}{Place}	StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreField	Obj	reg	a	-	-	-	-
 operand	StoreField	Offset	int	imm	-	-	-	-
 operand	StoreField	Src	reg	b	-	-	-	-
 operand	StoreField	Borrow	flag	flags	-	-	Borrow	" borrow"
-instr	FieldAddr	value	-	goes	none	offsets Obj	fieldaddr {Obj}+{Offset}	FieldAddr gives Obj + Offset.
+operand	StoreField	Place	place	place	sub	-	-	" as "
+instr	FieldAddr	value	-	goes	none	offsets Obj	fieldaddr {Obj}+{Offset}{Place}	FieldAddr gives Obj + Offset.
 operand	FieldAddr	Obj	reg	a	-	-	-	-
 operand	FieldAddr	Offset	int	imm	-	-	-	-
-instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}	LoadAt reads the word at an address.
+operand	FieldAddr	Place	place	place	sub	-	-	" as "
+instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}{Place}	LoadAt reads the word at an address.
 operand	LoadAt	Addr	reg	a	-	-	-	-
 operand	LoadAt	Filled	flag	flags	-	-	Filled	" filled"
-instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}	StoreAt writes Src to the word at an address.
+operand	LoadAt	Place	place	place	sub	-	-	" as "
+instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}{Place}	StoreAt writes Src to the word at an address.
 operand	StoreAt	Addr	reg	a	-	-	-	-
 operand	StoreAt	Src	reg	b	-	-	-	-
+operand	StoreAt	Place	place	place	sub	-	-	" as "
 
 # A place of a byte-sized type that a call lends by address is read and written one byte wide (ir.lentWidth): a byte
 # of a byte array's buffer, or the low byte of a word that holds the value, which is the value on every target, since
 # each is little-endian, the value is from 0 to 255, and the word's upper bytes are never written.
 instr	LoadByteAt	value	Reads	goes	none	drops	loadbyteat {Addr}	LoadByteAt reads the byte at an address, zero-extended to the word.
 operand	LoadByteAt	Addr	reg	a	-	-	-	-
+operand	LoadByteAt	Place	place	place	sub	-	-	-
 instr	StoreByteAt	-	Writes	stays	none	drops leaves Src	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
 operand	StoreByteAt	Addr	reg	a	-	-	-	-
 operand	StoreByteAt	Src	reg	b	-	-	-	-
+operand	StoreByteAt	Place	place	place	sub	-	-	-
 instr	LoadGlobal	value	Reads	goes	none	drops	global {Symbol}	LoadGlobal reads a global of the runtime.
 operand	LoadGlobal	Symbol	symbol	imm	-	-	-	-
 
@@ -661,8 +672,9 @@ operand	DropAt	Ty	type	c	-	-	-	-
 instr	MoveSlot	value	Reads Writes	stays	none	drops	move {Slot}{Vacant}	MoveSlot reads a slot and leaves it empty. A vacant one may hold nothing, which gives 0.
 operand	MoveSlot	Slot	slot	imm	-	-	-	-
 operand	MoveSlot	Vacant	flag	flags	-	-	Vacant	" vacant"
-instr	MoveAt	value	Reads Writes	stays	none	drops	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
+instr	MoveAt	value	Reads Writes	stays	none	drops	moveat {Addr}{Place}	MoveAt reads the value at an address and leaves the place empty.
 operand	MoveAt	Addr	reg	a	-	-	-	-
+operand	MoveAt	Place	place	place	sub	-	-	" as "
 instr	TakeAt	value	Reads Writes	stays	none	keeps Src	takeat {Addr}, {Src}	TakeAt gives Src, a value already read from the place at Addr, to its result, which owns it from there on. It touches no memory, so the\nplace still holds the word: nothing may read it, lend it or drop it until the next store of the place, which every path reaches once and\nwhich writes over it with no drop. MoveAt reads the place itself and leaves it empty, for a place that is read or dropped again unstored.
 operand	TakeAt	Addr	reg	a	-	-	-	-
 operand	TakeAt	Src	reg	b	-	-	-	-
@@ -673,12 +685,13 @@ instr	OwnSlot	value	Reads Writes Calls Allocates	stays	none	drops leaves Src	own
 operand	OwnSlot	Slot	slot	imm	-	-	-	-
 operand	OwnSlot	Src	reg	a	-	-	-	-
 operand	OwnSlot	Packed	flag	flags	-	-	Packed	" packed"
-instr	OwnAt	value	Reads Writes Calls Allocates	stays	none	drops leaves Src	ownat {Base}+{Offset}, {Src}{Packed}{Key}	OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.\nWith a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
+instr	OwnAt	value	Reads Writes Calls Allocates	stays	none	drops leaves Src	ownat {Base}+{Offset}, {Src}{Packed}{Key}{Place}	OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.\nWith a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
 operand	OwnAt	Base	reg	a	-	-	-	-
 operand	OwnAt	Offset	int	imm	-	-	-	-
 operand	OwnAt	Src	reg	b	-	-	-	-
 operand	OwnAt	Packed	flag	flags	-	-	Packed	" packed"
 operand	OwnAt	Key	int	c	-	-	-	" key "
+operand	OwnAt	Place	place	place	sub	-	-	" as "
 instr	Copy	value	Reads Calls Allocates	stays	none	drops leaves Src	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
 operand	Copy	Src	reg	a	-	-	-	-
 operand	Copy	Ty	type	c	-	-	-	-

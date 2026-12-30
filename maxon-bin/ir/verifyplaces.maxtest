@@ -1,0 +1,129 @@
+// The verifier's rules of places (verifyplaces.maxon), by accesses of a ByteIterator, the box of a String and a word after it: the
+// one that lowering makes is accepted, and each made wrong in one way is refused.
+
+let textPart = 0 as Count
+
+let positionPart = 1 as Count
+
+let positionOffset = 16 as Count
+
+let wordAccess = 20 as AccessCode
+
+// PlaceTrial is a function whose block b0 has the address %0 and room for an access that x makes of %0, and the places it may name.
+type PlaceTrial
+	var fn as BpFn
+	var address as Reg
+	var into as Reg
+
+	static function of(mutates p ast.Project) returns Self
+		var fn = BpFn.new(p)
+		let entry = fn.block()
+		let address = fn.konst(entry, value: 0)
+		let into = fn.b.f.newReg(IrKind.kindScalar)
+		return Self{fn: fn, address: address, into: into}
+	end 'of'
+
+	// named is place accessed as access, among the function's places.
+	function named(mutates self, place StoragePlace, access AccessCode) returns Placed
+		return placedAt(fn.b.placeNumber(place), access: access)
+	end 'named'
+
+	// position is the word of the iterator.
+	function position(mutates self, p ast.Project) returns Placed
+		return self.named(partOf(p, index: positionPart, holding: ast.HoldingKind.word), access: wordAccess)
+	end 'position'
+
+	// truth is a bool in a byte of its own, read with its sign extended where signed says so.
+	function truth(mutates self, p ast.Project, signed bool) returns Placed
+		let packed = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.boolTy, holding: ast.HoldingKind.packed)
+		return self.named(packed, access: accessWith(1, signed: signed, what: Representation.word))
+	end 'truth'
+
+	function problems(mutates self, p ast.Project, consumes x Instr) returns ast.StringList
+		fn.b.emit(block(0), i: x)
+		fn.returnsConstant(block(0), value: 0)
+		return bpProblems(p, f: fn.b.clone().finish())
+	end 'problems'
+
+	function refused(mutates self, p ast.Project, label String, consumes x Instr, fragment String)
+		let found = self.problems(p, x: x)
+		if found.count() != 1 then panic("{label}: want one refusal that says '{fragment}', got {found.count()}")
+		if not table.contains(found.get(0), fragment: fragment) then panic("{label}: the verifier says\n{found.get(0)}\nand not '{fragment}'")
+	end 'refused'
+
+	function accepted(mutates self, p ast.Project, label String, consumes x Instr)
+		let found = self.problems(p, x: x)
+		if found.count() > 0 then panic("{label} is refused: {found.get(0)}")
+	end 'accepted'
+end 'PlaceTrial'
+
+// partOf is the part at index of a ByteIterator, kept as holding.
+function partOf(p ast.Project, index Count, holding ast.HoldingKind) returns StoragePlace
+	return StoragePlace.make(StoragePlaceKind.part, owner: p.builtins.byteIteratorTy, holding: holding, index: index)
+end 'partOf'
+
+test 'an access of a place as its layout keeps it is accepted'
+	var p = irProject()
+	var word = PlaceTrial.of(p)
+	let number = word.into
+	let position = word.position(p)
+	table.assertEqStr("{wordAccess as Count}", expected: "{accessWith(wordBytes, signed: false, what: Representation.word) as Count}", label: "the access of a word")
+	word.accepted(p, label: "a word", x: newLoadField(number, obj: word.address, offset: positionOffset, place: position))
+	var text = PlaceTrial.of(p)
+	let string = text.fn.b.f.newReg(IrKind.kindString)
+	let held = text.named(partOf(p, index: textPart, holding: ast.HoldingKind.text), access: accessWith(stringValueBytes, signed: false, what: Representation.string))
+	text.accepted(p, label: "a String", x: newLoadField(string, obj: text.address, offset: 0, place: held))
+	var byte = PlaceTrial.of(p)
+	let flag = byte.into
+	let lent = byte.truth(p, signed: false)
+	byte.accepted(p, label: "a byte", x: newLoadByteAt(flag, addr: byte.address, place: lent))
+end 'an access of a place as its layout keeps it is accepted'
+
+test 'an access that says nothing, or other bytes than its operation moves, is refused'
+	var p = irProject()
+	var silent = PlaceTrial.of(p)
+	silent.refused(p, label: "no access", x: newLoadAt(silent.into, addr: silent.address, filled: false, place: 0 as Placed), fragment: "says nothing of how it reads or writes")
+	var wide = PlaceTrial.of(p)
+	wide.refused(p, label: "a word read as a String", x: newLoadAt(wide.into, addr: wide.address, filled: false, place: rawAccess(IrKind.kindString)), fragment: "moves 8 bytes, and its access says of 16 bytes as string")
+	var narrow = PlaceTrial.of(p)
+	narrow.refused(p, label: "a word stored as a halfword", x: newStoreAt(narrow.address, src: narrow.address, place: placedAt(rawPlace, access: accessWith(2, signed: false, what: Representation.word))), fragment: "moves 8 bytes, and its access says of 2 bytes as word")
+	var byte = PlaceTrial.of(p)
+	byte.refused(p, label: "a byte stored as a word", x: newStoreByteAt(byte.address, src: byte.address, place: rawAccess()), fragment: "moves 1 bytes, and its access says of 8 bytes as word")
+	var held = PlaceTrial.of(p)
+	held.refused(p, label: "a value held in place that is loaded", x: newLoadField(held.into, obj: held.address, offset: 0, place: rawArea()), fragment: "moves 8 bytes, and its access says of a value held in place")
+end 'an access that says nothing, or other bytes than its operation moves, is refused'
+
+test 'an access of a place that its function does not have is refused'
+	var p = irProject()
+	var past = PlaceTrial.of(p)
+	_ = past.position(p)
+	past.refused(p, label: "a place past the function's", x: newMoveAt(past.into, addr: past.address, place: placedAt(2, access: wordAccess)), fragment: "names place 2 of 1")
+end 'an access of a place that its function does not have is refused'
+
+test 'an access of other bytes than its place has is refused'
+	var p = irProject()
+	var word = PlaceTrial.of(p)
+	let half = word.named(partOf(p, index: textPart, holding: ast.HoldingKind.word), access: wordAccess)
+	word.refused(p, label: "a word of a String", x: newLoadField(word.into, obj: word.address, offset: 0, place: half), fragment: "has the access of 8 bytes as word of part 0 of ByteIterator, which its layout keeps as of 16 bytes as string")
+	var signed = PlaceTrial.of(p)
+	let extended = signed.truth(p, signed: true)
+	signed.refused(p, label: "an unsigned byte read signed", x: newLoadByteAt(signed.into, addr: signed.address, place: extended), fragment: "has the access of 1 bytes as word, its sign extended of a whole bool, which its layout keeps as of 1 bytes as word")
+end 'an access of other bytes than its place has is refused'
+
+test 'an access at another offset than its place has is refused'
+	var p = irProject()
+	var load = PlaceTrial.of(p)
+	let position = load.position(p)
+	load.refused(p, label: "a load", x: newLoadField(load.into, obj: load.address, offset: 8, place: position), fragment: "goes to offset 8 for part 1 of ByteIterator, which its layout has at 16")
+	var address = PlaceTrial.of(p)
+	let named = address.position(p)
+	address.refused(p, label: "a field's address", x: newFieldAddr(address.into, obj: address.address, offset: 0, place: named), fragment: "goes to offset 0 for part 1 of ByteIterator")
+	var capture = PlaceTrial.of(p)
+	let second = StoragePlace.make(StoragePlaceKind.capture, owner: ast.noType, holding: ast.HoldingKind.address, index: 1)
+	let captured = capture.named(second, access: accessWith(wordBytes, signed: false, what: Representation.dataAddress))
+	capture.refused(p, label: "a capture", x: newStoreField(capture.address, offset: ast.currentCaptureOffset(0), src: capture.address, borrow: false, place: captured), fragment: "for capture 1, a variable, which its layout has at {ast.currentCaptureOffset(1)}")
+	var whole = PlaceTrial.of(p)
+	let number = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.word)
+	let value = whole.named(number, access: wordAccess)
+	whole.refused(p, label: "a whole value", x: newLoadField(whole.into, obj: whole.address, offset: 8, place: value), fragment: "goes to offset 8 for a whole")
+end 'an access at another offset than its place has is refused'

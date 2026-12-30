@@ -47,7 +47,9 @@ end 'newCallbackType'
 
 // lendCallback binds the function that argument is, to a slot until the call ends: C gets the slot's address as the argument.
 function lendCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, entry ast.FuncEntry, argument ForeignArgument)
-	let box = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty)) if ast.isByAddress(argument.conv) else argument.given
+	let ty = applyType(l, p: p, ms: ms, t: argument.ty)
+	let place = variablePlace(l, p: p, ms: ms, t: ty)
+	let box = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty), place: place) if ast.isByAddress(argument.conv) else argument.given
 	let library = selfOf(l, p: p, ms: ms, entry: entry)
 	let callbackType = newCallbackType(l, p: p, ms: ms, t: argument.ty)
 	var args = argsOf4(call.worker, b: argument.at, c: box, d: library)
@@ -126,7 +128,7 @@ function bytesAddress(mutates l Lowerer, text String) returns Reg
 	d.boxes.push(DatumBox.make(DatumShape.bytes, first: 0, count: d.words.count()))
 	let box = datumReg(l, d: d)
 	let at = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(at, obj: box, offset: ast.arrayHeaderBytes))
+	emit(l, i: newFieldAddr(at, obj: box, offset: ast.arrayHeaderBytes, place: rawArea()))
 	return at
 end 'bytesAddress'
 
@@ -182,7 +184,7 @@ function workerSteps(mutates l Lowerer, name String, fill DatumFill, symbol Rt) 
 	steps.fill = fill
 	let box = datumReg(l, d: steps)
 	let at = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(at, obj: box, offset: 0))
+	emit(l, i: newFieldAddr(at, obj: box, offset: 0, place: rawArea()))
 	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf3(frame, b: area, c: at))
 end 'workerSteps'
 
@@ -199,8 +201,8 @@ function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let status = l.b.f.newSlot(IrKind.kindScalar)
 	storeStatus(l, slot: status, value: foreignOk)
 	let done = l.b.newBlock()
-	let value = lentWordAt(l, addr: library, kind: IrKind.kindManaged)
-	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
+	let value = lentWordAt(l, addr: library, kind: IrKind.kindManaged, place: rawAccess(IrKind.kindManaged))
+	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar, place: rawAccess())
 	var call = ForeignCall.make(worker, cName: noReg, from: layout.from.clone())
 	call.area = area
 	if callbackCrossesPointer(layout) then call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))

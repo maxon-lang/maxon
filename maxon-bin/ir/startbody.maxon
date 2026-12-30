@@ -36,10 +36,13 @@ end 'GivenCall'
 
 // givenArgument is the argument at index of the call that a start body makes, or noReg for one that the body does not hold and for
 // any other call. A byte is held in a word of the body's from here on, which the call stores back (writeBack).
-function givenArgument(mutates l Lowerer, call ast.NodeID, index Count) returns Reg
-	if not l.given.isOf(call) then return noReg
+function givenArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
+	if not l.given.isOf(c.node) then return noReg
 	let held = table.itemAt(l.given.args, at: index)
-	return lentBytePlace(l, at: held) if l.given.bytes.contains(index) else held
+	if not l.given.bytes.contains(index) then return held
+	let t = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(index).ty)
+	let place = wholePlace(l, p: p, ms: ms, t: t, holding: ast.HoldingKind.packed)
+	return lentBytePlace(l, at: held, place: place)
 end 'givenArgument'
 
 // Crossing is how what an async call gives its call crosses into the start body, in the body's parameter at param.
@@ -446,9 +449,11 @@ function givesArgumentPlace(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	return givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.info(p).orderedAt(index), conv: c.info(p).paramSpecAt(index).conv)
 end 'givesArgumentPlace'
 
-// arrayAt is the array that the place whose address crossed holds.
-function arrayAt(mutates l Lowerer, place Reg) returns Reg
-	return lentWordAt(l, addr: place, kind: IrKind.kindManaged)
+// arrayAt is the array that the place whose address crossed holds, which the call names at the node given.
+function arrayAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, given ast.NodeID, place Reg) returns Reg
+	let t = appliedTypeOf(l, p: p, ms: ms, node: given)
+	let held = variablePlace(l, p: p, ms: ms, t: t)
+	return lentWordAt(l, addr: place, kind: IrKind.kindManaged, place: held)
 end 'arrayAt'
 
 // crossKept gives the body the value of e, which the call only borrows, to own: one that the statement makes, or a copy of the words
@@ -549,7 +554,7 @@ function crossBox(mutates l Lowerer, mutates words StartWords, box Reg, copies P
 	end 'copies'
 	let first = words.regs.count()
 	for i in 0 upto ifaceBoxWords 'words'
-		let word = readField(l, obj: box, offset: wordOffset(i), kind: IrKind.kindScalar)
+		let word = readField(l, obj: box, offset: wordOffset(i), kind: IrKind.kindScalar, place: rawAccess())
 		_ = words.add(word, ty: ast.noType, access: ParamAccess.reads)
 	end 'words'
 	return Crossing.boxed(first)
@@ -587,7 +592,7 @@ function laneWords(mutates l Lowerer, v Reg, kind IrKind) returns RegList
 	end 'stored'
 	for lane in 0 upto vectorWords(kind) 'lanes'
 		if area != noReg 'loaded'
-			lanes.push(readField(l, obj: area, offset: wordOffset(lane), kind: IrKind.kindScalar))
+			lanes.push(readField(l, obj: area, offset: wordOffset(lane), kind: IrKind.kindScalar, place: rawAccess()))
 			continue 'lanes'
 		end 'loaded'
 		let word = newReg(l, kind: IrKind.kindScalar)
@@ -647,7 +652,7 @@ function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	l.given.subject = received
 	for (i, crossing) in crossings.enumerated() 'args'
 		let received = receive(l, p: p, ms: ms, crossing: crossing)
-		let v = arrayAt(l, place: received) if givesArgumentPlace(l, p: p, ms: ms, c: c, index: i as Count) else received
+		let v = arrayAt(l, p: p, ms: ms, given: c.info(p).orderedAt(i as Count), place: received) if givesArgumentPlace(l, p: p, ms: ms, c: c, index: i as Count) else received
 		// A default crosses as what its parameter takes.
 		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.info(p).orderedAt(i as Count) != 0 else v
 		l.given.args.push(given)
@@ -664,7 +669,7 @@ end 'receiveCrossings'
 function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns Reg
 	if givesPlaceOfArray(l, p: p, ms: ms, c: c, given: c.receiver, conv: c.info(p).selfConv) 'array'
 		let place = keptPlace(l, p: p, ms: ms, crossing: subject) if subject.isKept() else receive(l, p: p, ms: ms, crossing: subject)
-		return arrayAt(l, place: place)
+		return arrayAt(l, p: p, ms: ms, given: c.receiver, place: place)
 	end 'array'
 	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
 	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
@@ -695,12 +700,17 @@ end 'keptValue'
 // crossedBox is an interface value whose box, in the frame of the body, has the words that the parameters from first hold.
 function crossedBox(mutates l Lowerer, first Count) returns Reg
 	let box = newArea(l, words: ifaceBoxWords, kind: IrKind.kindManaged)
-	for i in 0 upto ifaceBoxWords 'words'
-		let word = crossed(l, param: try first + i otherwise panic("ir: too many parameters"))
-		emit(l, i: newStoreField(box, offset: wordOffset(i), src: word, borrow: true))
-	end 'words'
+	fillCrossed(l, area: box, first: first, words: ifaceBoxWords, borrow: true)
 	return box
 end 'crossedBox'
+
+// fillCrossed fills the words of an area with what the parameters from first hold, a borrow where borrow says so.
+function fillCrossed(mutates l Lowerer, area Reg, first Count, words Count, borrow bool)
+	for i in 0 upto words 'words'
+		let word = crossed(l, param: try first + i otherwise panic("ir: too many parameters"))
+		emit(l, i: newStoreField(area, offset: wordOffset(i), src: word, borrow: borrow, place: rawAccess()))
+	end 'words'
+end 'fillCrossed'
 
 // keptPlace is the address of the slot that keeps what crossed as crossing says.
 function keptPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
@@ -752,10 +762,7 @@ function crossedVector(mutates l Lowerer, first Count, kind IrKind) returns Reg
 		return v
 	end 'words'
 	let area = newArea(l, words: vectorWords(kind))
-	for lane in 0 upto vectorWords(kind) 'lanes'
-		let word = crossed(l, param: try first + lane otherwise panic("ir: too many parameters"))
-		emit(l, i: newStoreField(area, offset: wordOffset(lane), src: word, borrow: false))
-	end 'lanes'
+	fillCrossed(l, area: area, first: first, words: vectorWords(kind), borrow: false)
 	emit(l, i: newVecLoad(v, addr: area))
 	return v
 end 'crossedVector'

@@ -15,22 +15,23 @@ union Exhausted
 	endsLoop(exit BlockID)
 end 'Exhausted'
 
-// viewFieldOffset is where a field of a view or an iterator sits. Every view declares the String it reads alone, and every
+// viewField is where a field of a view or an iterator sits, and its place. Every view declares the String it reads alone, and every
 // iterator that and then its position, so a ByteIterator's layout places the fields of them all.
-function viewFieldOffset(p ast.Project, mutates ms ast.ModuleState, field Count) returns Count
+function viewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, field Count) returns (Count, Placed)
 	let contents = ast.emittedContents(p, tt: ms.types, t: p.builtins.byteIteratorTy)
-	return ast.partOffset(ms.types, reads: p.types, layout: contents, index: field)
-end 'viewFieldOffset'
+	let place = fieldOf(l, p: p, ms: ms, owner: p.builtins.byteIteratorTy, index: field)
+	return (ast.partOffset(ms.types, reads: p.types, layout: contents, index: field), place)
+end 'viewField'
 
 // loadText is the string that a view or an iterator holds, which they own.
 function loadText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, field Count) returns Reg
-	let offset = viewFieldOffset(p, ms: ms, field: field)
-	return readField(l, obj: obj, offset: offset, kind: IrKind.kindString)
+	let (offset, place) = viewField(l, p: p, ms: ms, field: field)
+	return readField(l, obj: obj, offset: offset, kind: IrKind.kindString, place: place)
 end 'loadText'
 
 function loadPosition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, field Count) returns Reg
-	let offset = viewFieldOffset(p, ms: ms, field: field)
-	return readField(l, obj: obj, offset: offset, kind: IrKind.kindScalar)
+	let (offset, place) = viewField(l, p: p, ms: ms, field: field)
+	return readField(l, obj: obj, offset: offset, kind: IrKind.kindScalar, place: place)
 end 'loadPosition'
 
 // continueIf goes on where cond holds, and does what exhausted says where it does not.
@@ -72,8 +73,8 @@ function readUnit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'readUnit'
 
 function setPosition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, iterator Reg, positionField Count, position Reg)
-	let offset = viewFieldOffset(p, ms: ms, field: positionField)
-	emit(l, i: newStoreField(iterator, offset: offset, src: position, borrow: false))
+	let (offset, place) = viewField(l, p: p, ms: ms, field: positionField)
+	emit(l, i: newStoreField(iterator, offset: offset, src: position, borrow: false, place: place))
 end 'setPosition'
 
 // stepOn sets the position of an iterator to the one that a step entry gave, which is the position plus 1, or 0 where there

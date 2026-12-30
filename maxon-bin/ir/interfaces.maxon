@@ -369,9 +369,11 @@ end 'passIfHolds'
 // takenFromBox moves the value of the type ty out of the interface value box of the type iface, which it frees.
 function takenFromBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(addr, obj: box, offset: ast.ifaceValueOffset))
+	let held = applyType(l, p: p, ms: ms, t: ty)
+	let place = contentPlace(l, p: p, ms: ms, t: held)
+	emit(l, i: newFieldAddr(addr, obj: box, offset: ast.ifaceValueOffset, place: place))
 	let kind = holderKind(l, p: p, ms: ms, t: ty)
-	let v = takeAt(l, addr: addr, kind: kind)
+	let v = takeAt(l, addr: addr, kind: kind, place: place)
 	let dropTy = dropType(l, p: p, ms: ms, t: iface)
 	emitDropReg(l, p: p, ms: ms, src: box, ty: dropTy)
 	return unboxed(l, p: p, ms: ms, v: v, t: ty)
@@ -434,11 +436,14 @@ function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	let ty = applyType(l, p: p, ms: ms, t: t)
 	if lentInByte(l, p: p, ms: ms, t: t) 'byte'
-		emit(l, i: newLoadByteAt(d, addr: addr))
+		let place = wholePlace(l, p: p, ms: ms, t: ty, holding: ast.HoldingKind.packed)
+		emit(l, i: newLoadByteAt(d, addr: addr, place: place))
 		return d
 	end 'byte'
-	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	let place = variablePlace(l, p: p, ms: ms, t: ty)
+	emit(l, i: newLoadAt(d, addr: addr, filled: false, place: place))
 	return d
 end 'lentValueAt'
 

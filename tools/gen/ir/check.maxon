@@ -14,9 +14,12 @@ let fieldDst = "dst"
 
 let fieldSub = "sub"
 
+// fieldPlace shares the word of the sub code, as the origin does.
+let fieldPlace = "place"
+
 // instrFields and termFields are the fields of the two records, in the order the codec writes them.
 function instrFields() returns StringArray
-	return ["dst", "a", "b", "c", "imm", "sub", "flags"]
+	return ["dst", "a", "b", "c", "imm", fieldSub, fieldPlace, "flags"]
 end 'instrFields'
 
 function termFields() returns StringArray
@@ -52,6 +55,7 @@ function kindFields(k Kind) returns StringArray
 		failure gives ["a"]
 		edgeArgs gives ["args"]
 		moreEdgeArgs gives ["otherArgs"]
+		place gives [fieldPlace]
 	end 'kind'
 end 'kindFields'
 
@@ -76,18 +80,16 @@ function check(t Table) throws Problem
 			let field = x.required(OperandCell.field)
 			if not kindFields(x.kind).contains(field) or not recordFields.contains(field) then throw Problem.field(x.line, op: o.name.clone(), x: x.name.clone(), field: field.clone())
 			if pooled(x) and not kindInFieldBefore(o, at: i, field: field, kind: Kind.regs) then throw Problem.poolAlone(x.line, op: o.name.clone(), x: x.name.clone())
-			for (j, f) in usedFields.enumerated() 'used'
-				if f != field or x.kind == Kind.flag or pooled(x) then continue 'used'
-				throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(j as Count) otherwise panic("ir: a used field with no name")).clone(), field: field.clone())
-			end 'used'
+			if x.kind != Kind.flag and not pooled(x) then try checkUnused(o, x: x, field: field, usedFields: usedFields, usedNames: usedNames)
 			setUsed(usedFields, names: usedNames, field: field, name: x.name)
 			try checkCount(o, x: x, at: i, usedFields: usedFields, usedNames: usedNames)
 			if x.kind == Kind.moreRegs and (i == 0 or kindBefore(o, at: i) != Kind.regs) then throw Problem.moreRegsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if x.kind == Kind.moreEdgeArgs and not kindIsBefore(o, at: i, kind: Kind.edgeArgs) then throw Problem.moreEdgeArgsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if isEdgeArgs(x) and (i == 0 or kindBefore(o, at: i) != Kind.block) then throw Problem.edgeNoBlock(x.line, op: o.name.clone(), x: x.name.clone())
 			try checkFlag(t, o: o, x: x)
-			if (optional(x) or x.kind == Kind.flag or pooled(x)) != x.text.isWritten() then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
-			if not o.text.contains("\{{x.name}\}") then throw Problem.unprinted(x.line, op: o.name.clone(), x: x.name.clone())
+			let hasText = optional(x) or x.kind == Kind.flag or pooled(x) or printedPlace(x)
+			if hasText != x.text.isWritten() then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
+			if o.text.contains("\{{x.name}\}") == impliedPlace(x) then throw Problem.unprinted(x.line, op: o.name.clone(), x: x.name.clone())
 		end 'operands'
 		for name in printedOperands(try templateParts(o.text, line: o.line)) 'printed'
 			if not operands.contains(name) then throw Problem.printsNone(o.line, op: o.name.clone(), x: name.clone())
@@ -169,15 +171,23 @@ function checkCells(t Table) throws Problem
 	end 'ops'
 end 'checkCells'
 
-// checkCount refuses an operand at i whose count is no field a list or a frame box can have, or a list with none.
+// checkCount refuses an operand at i whose count is no field a list or a frame box can have, a list with none, or a place whose
+// access is not in the sub code, by itself.
 function checkCount(o Op, x Operand, at Count, mutates usedFields StringArray, mutates usedNames StringArray) throws Problem
 	let isListKind = x.kind == Kind.regs or x.kind == Kind.cases or x.kind == Kind.edgeArgs
 	if not x.count.isWritten() 'none'
 		if isListKind then throw Problem.listNoCount(x.line, op: o.name.clone(), x: x.name.clone())
+		if x.kind == Kind.place then throw Problem.placeNoAccess(x.line, op: o.name.clone(), x: x.name.clone())
 		return
 	end 'none'
 	let field = x.required(OperandCell.count)
 	if x.isProof() then return
+	if x.kind == Kind.place 'access'
+		if field != fieldSub then throw Problem.placeNoAccess(x.line, op: o.name.clone(), x: x.name.clone())
+		try checkUnused(o, x: x, field: field, usedFields: usedFields, usedNames: usedNames)
+		setUsed(usedFields, names: usedNames, field: field, name: x.name)
+		return
+	end 'access'
 	if x.kind == Kind.frameBox 'words'
 		if not kindInFieldBefore(o, at: at, field: field, kind: Kind.int) and not listCountedBefore(o, at: at, field: field) then throw Problem.boxWordsAlone(x.line, op: o.name.clone(), x: x.name.clone(), field: field)
 		return
@@ -200,6 +210,13 @@ function flagOf(o Op, x Operand) returns String throws Problem
 	if not x.flag.isWritten() then throw Problem.noFlag(x.line, op: o.name.clone(), x: x.name.clone())
 	return x.required(OperandCell.flag)
 end 'flagOf'
+
+// checkUnused refuses the operand x of o where another operand has its field already.
+function checkUnused(o Op, x Operand, field String, usedFields StringArray, usedNames StringArray) throws Problem
+	for (i, used) in usedFields.enumerated() 'used'
+		if used == field then throw Problem.sharedField(x.line, op: o.name.clone(), x: x.name.clone(), prev: (try usedNames.get(i as Count) otherwise panic("ir: a used field with no name")).clone(), field: field.clone())
+	end 'used'
+end 'checkUnused'
 
 // setUsed says that the field holds the operand name, in place of what it held.
 function setUsed(mutates fields StringArray, mutates names StringArray, field String, name String)
@@ -276,6 +293,16 @@ function pooled(x Operand) returns bool
 	return x.kind == Kind.floats or x.kind == Kind.ownership or x.kind == Kind.failure
 end 'pooled'
 
+// printedPlace is whether an operand is a place whose access the printer writes where the operation's own words do not say it, and
+// impliedPlace whether it is one whose access they always say.
+function printedPlace(x Operand) returns bool
+	return x.kind == Kind.place and x.text.isWritten()
+end 'printedPlace'
+
+function impliedPlace(x Operand) returns bool
+	return x.kind == Kind.place and not x.text.isWritten()
+end 'impliedPlace'
+
 // isEdgeArgs is whether an operand is the arguments of an edge.
 function isEdgeArgs(x Operand) returns bool
 	return x.kind == Kind.edgeArgs or x.kind == Kind.moreEdgeArgs
@@ -322,7 +349,8 @@ function regClass(x Operand) returns RegClass
 		table or
 		floats or
 		ownership or
-		failure gives RegClass.none
+		failure or
+		place gives RegClass.none
 	end 'kind'
 end 'regClass'
 

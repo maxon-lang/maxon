@@ -6004,7 +6004,7 @@ what a later pass such as reference counting or an optimization changes.
   the round then lays the copy's entry and the block after it out in the blocks whose jumps alone enter them, so a callee of
   one block, or one whose constants left one way through it, joins the caller's block. Once the copies in a function are folded,
   and before its own callers copy it, what its code no longer uses is dropped and the rest numbered again in its order
-  (`ir.BodyTrim`, `maxon-bin/ir/trim.maxon`): registers, slots, frame boxes, pool entries, origins, inline sites and locals. So a
+  (`ir.BodyTrim`, `maxon-bin/ir/trim.maxon`): registers, slots, frame boxes, pool entries, places, origins, inline sites and locals. So a
   copy brings what the callee's code uses and not all that its own copies held, which would double at each function that calls
   two like it (`maxon-bin/driver/inlinedrecords.maxtest`). A module's
   calls of the leaves of the modules it names, directly or through others, are inlined as its own: its inline task waited for theirs (see "The modules
@@ -6576,7 +6576,7 @@ what a later pass such as reference counting or an optimization changes.
   `__Raw.addressOf` may make of a slot. A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
   `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
   are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
-  given it, besides its `endclosure`. On the IR the optimizer leaves it also checks that a register holding a module
+  given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"). On the IR the optimizer leaves it also checks that a register holding a module
   constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written or changed, and, where
   it may own something, is not taken, nor returned by a function that does not lend its result (`Verifier.datumsStayFrozen`;
   a register that owns nothing may hold a number that a call lent of a constant). Of a function the fold ran
@@ -6957,6 +6957,38 @@ parameter consumes, since a callee may keep what it consumes past the caller's f
 goes into the holder as a copy of its words into a new box (`boxed`), is read from it as the box's address, which is the address of
 its words, and leaves it, by a remove, a take or the start of a function that consumes it, as a copy in a frame area and a
 drop of the box (`unboxed`, `adoptPlaced`). `exchange` copies the place's words out and the new ones in.
+
+### Accesses and places
+
+An operation that reads, writes or addresses the place of a value says two things of it besides the address, both in one word
+(`ir.Placed`, `maxon-bin/ir/places.maxon`). The operations are those with an operand of the kind `place` in `ops.tsv`:
+`LoadField`, `StoreField`, `FieldAddr`, `LoadAt`, `StoreAt`, `LoadByteAt`, `StoreByteAt`, `MoveAt` and `OwnAt`. Their constructors
+take the word last and have no default, so no code makes such an instruction without one.
+
+- The **access** (`ir.AccessCode`, the instruction's `sub`) is how many bytes move (1, 2, 4, 8 or 16), whether a read of fewer
+  than a word's extends their sign, and what the bytes are (`ir.Representation`): a word of no reference, the address of data, a
+  tagged reference, a String, or a value held in place (`wide`), of which a `FieldAddr` gives the address and which no instruction
+  moves. The printer writes the access of fewer bytes than a word (` as u16`), and nothing for any other.
+- The **place** (`ir.StoragePlace`) is what lies there by the type that lays it out: a part of a box (a field of a record or
+  tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, the value in an interface
+  value's box, or a whole value at an address of its own (an element, a variable, a place that is lent). A function holds each of
+  its places once, in `IrFunction.places`, and an instruction holds its number there (`Instr.place`), counted from 1.
+
+Lowering makes both from the answers of the layout's owner (`ast.emittedBytes`, `ast.holdingKind`), through `ir.partPlace`,
+`payloadPlace`, `capturePlace`, `wholePlace` and the others beside them, never from a number written at the site. Memory that no
+type lays out as one value has the place 0 (`ir.rawPlace`, made by `ir.rawAccess`, `rawByte` and `rawArea`): the words of a value
+held in place that are copied, cleared or swapped one by one, the areas that a parallel loop and a start body hand their code, and
+the words before the fields of a foreign type.
+
+A pass that copies or moves an instruction keeps its word; one that makes an access of another keeps that one's. A copied call
+brings the callee's places behind the caller's own, so two numbers may name one place: `ir.sameStorage` compares two places, not
+their numbers. Common subexpression elimination merges two reads of one address that move the same bits in the same way, whatever
+they name (two cases of a union may keep a payload at one offset); the read that stays has no place where the two name different
+ones. A place is therefore what is known of an access, and a raw access may reach whatever a typed one does.
+
+The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
+moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that
+is not the layout's.
 
 ### Constants in the data section
 

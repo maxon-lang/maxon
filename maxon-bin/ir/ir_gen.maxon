@@ -1293,13 +1293,18 @@ export function goesUnread(op Opcode) returns bool
 	panic("ir: an operation of no kind is in no function")
 end 'goesUnread'
 
-// SubWord is an instruction's word of its sub code and its origin.
+// SubWord is an instruction's word of its sub code, its origin and its place.
 export typealias SubWord = bits(64)
 
-// subCodeBits are the bits of the word that hold the sub code, and originShift is where the origin starts.
+// subCodeBits are the bits of the word that hold the sub code, originShift is where the origin starts and originBits are its
+// bits, and placeShift is where the place starts, which has the rest.
 let subCodeBits = 255 as SubWord
 
 let originShift = 8 as SubWord
+
+let originBits = 1099511627520 as SubWord
+
+let placeShift = 40 as SubWord
 
 // originBias is what an origin is written plus: the least one is written 1, and 0 is no origin.
 let originBias = 6 as SubWord
@@ -1331,7 +1336,7 @@ export type Instr
 
 	// origin is where the program wrote the instruction's code, originUnmarked for one given no origin.
 	export function origin() returns BlockOrigin
-		let held = subOrigin shr originShift
+		let held = (subOrigin and originBits) shr originShift
 		if held == 0 then return originUnmarked
 		let written = (held - originBias) as Word
 		return try written as BlockOrigin otherwise panic("ir: an instruction's origin out of its range")
@@ -1340,8 +1345,26 @@ export type Instr
 	export function setOrigin(mutates self, origin BlockOrigin)
 		var held = 0 as SubWord
 		if origin != originUnmarked then held = (origin as SubWord) + originBias
-		subOrigin = (subOrigin and subCodeBits) or (held shl originShift)
+		subOrigin = (subOrigin and not originBits) or (held shl originShift)
 	end 'setOrigin'
+
+	// place is the place that an operation with one (hasPlace) reaches, by its number (IrFunction.placeAt).
+	export function place() returns PlaceNumber
+		return placeOf(self.placed())
+	end 'place'
+
+	export function setPlace(mutates self, place PlaceNumber)
+		self.setPlaced(placedAt(place, access: self.sub() as AccessCode))
+	end 'setPlace'
+
+	// placed is the place and the access, which is the sub code of an operation with a place.
+	export function placed() returns Placed
+		return (subOrigin and not originBits) as Placed
+	end 'placed'
+
+	export function setPlaced(mutates self, at Placed)
+		subOrigin = (subOrigin and originBits) or (at as SubWord)
+	end 'setPlaced'
 end 'Instr'
 
 export typealias InstrList = Array with Instr
@@ -1454,65 +1477,72 @@ function newLazyRelease(param Count) returns Instr
 end 'newLazyRelease'
 
 // LoadField reads the word at Obj + Offset.
-export function newLoadField(dst Reg, obj Reg, offset Count) returns Instr
+export function newLoadField(dst Reg, obj Reg, offset Count, place Placed) returns Instr
 	var r = Instr.make(Opcode.opLoadField)
 	r.dst = dst
 	r.a = obj
 	r.imm = try offset as Word otherwise panic("ir: loadField offset is out of range")
+	r.setPlaced(place)
 	return r
 end 'newLoadField'
 
 // StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's
 // field that borrows the buffer it walks); a scalar Src owns nothing, and Borrow
 // says that a lend copies it.
-export function newStoreField(obj Reg, offset Count, src Reg, borrow bool) returns Instr
+export function newStoreField(obj Reg, offset Count, src Reg, borrow bool, place Placed) returns Instr
 	var r = Instr.make(Opcode.opStoreField)
 	r.a = obj
 	r.imm = try offset as Word otherwise panic("ir: storeField offset is out of range")
 	r.b = src
 	if borrow then r.flags = r.flags or flagBorrow
+	r.setPlaced(place)
 	return r
 end 'newStoreField'
 
 // FieldAddr gives Obj + Offset.
-export function newFieldAddr(dst Reg, obj Reg, offset Count) returns Instr
+export function newFieldAddr(dst Reg, obj Reg, offset Count, place Placed) returns Instr
 	var r = Instr.make(Opcode.opFieldAddr)
 	r.dst = dst
 	r.a = obj
 	r.imm = try offset as Word otherwise panic("ir: fieldAddr offset is out of range")
+	r.setPlaced(place)
 	return r
 end 'newFieldAddr'
 
 // LoadAt reads the word at an address.
-export function newLoadAt(dst Reg, addr Reg, filled bool) returns Instr
+export function newLoadAt(dst Reg, addr Reg, filled bool, place Placed) returns Instr
 	var r = Instr.make(Opcode.opLoadAt)
 	r.dst = dst
 	r.a = addr
 	if filled then r.flags = r.flags or flagFilled
+	r.setPlaced(place)
 	return r
 end 'newLoadAt'
 
 // StoreAt writes Src to the word at an address.
-export function newStoreAt(addr Reg, src Reg) returns Instr
+export function newStoreAt(addr Reg, src Reg, place Placed) returns Instr
 	var r = Instr.make(Opcode.opStoreAt)
 	r.a = addr
 	r.b = src
+	r.setPlaced(place)
 	return r
 end 'newStoreAt'
 
 // LoadByteAt reads the byte at an address, zero-extended to the word.
-export function newLoadByteAt(dst Reg, addr Reg) returns Instr
+export function newLoadByteAt(dst Reg, addr Reg, place Placed) returns Instr
 	var r = Instr.make(Opcode.opLoadByteAt)
 	r.dst = dst
 	r.a = addr
+	r.setPlaced(place)
 	return r
 end 'newLoadByteAt'
 
 // StoreByteAt writes the low byte of Src to the byte at an address.
-export function newStoreByteAt(addr Reg, src Reg) returns Instr
+export function newStoreByteAt(addr Reg, src Reg, place Placed) returns Instr
 	var r = Instr.make(Opcode.opStoreByteAt)
 	r.a = addr
 	r.b = src
+	r.setPlaced(place)
 	return r
 end 'newStoreByteAt'
 
@@ -2597,10 +2627,11 @@ export function newMoveSlot(dst Reg, slot Count, vacant bool) returns Instr
 end 'newMoveSlot'
 
 // MoveAt reads the value at an address and leaves the place empty.
-export function newMoveAt(dst Reg, addr Reg) returns Instr
+export function newMoveAt(dst Reg, addr Reg, place Placed) returns Instr
 	var r = Instr.make(Opcode.opMoveAt)
 	r.dst = dst
 	r.a = addr
+	r.setPlaced(place)
 	return r
 end 'newMoveAt'
 
@@ -2637,7 +2668,7 @@ end 'newOwnSlot'
 
 // OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.
 // With a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
-export function newOwnAt(dst Reg, base Reg, offset Count, src Reg, packed bool, key Count) returns Instr
+export function newOwnAt(dst Reg, base Reg, offset Count, src Reg, packed bool, key Count, place Placed) returns Instr
 	var r = Instr.make(Opcode.opOwnAt)
 	r.dst = dst
 	r.a = base
@@ -2645,6 +2676,7 @@ export function newOwnAt(dst Reg, base Reg, offset Count, src Reg, packed bool, 
 	r.b = src
 	if packed then r.flags = r.flags or flagPacked
 	r.c = try key as Index otherwise panic("ir: ownAt key is out of range")
+	r.setPlaced(place)
 	return r
 end 'newOwnAt'
 
@@ -3015,6 +3047,11 @@ export function loadFieldOffset(x Instr) returns Count
 	return try x.imm as Count otherwise panic("ir: loadField offset is out of range")
 end 'loadFieldOffset'
 
+function loadFieldPlace(x Instr) returns Placed
+	if x.op != Opcode.opLoadField then wrongInstr("loadFieldPlace", found: x.op)
+	return x.placed()
+end 'loadFieldPlace'
+
 export function storeFieldObj(x Instr) returns Reg
 	if x.op != Opcode.opStoreField then wrongInstr("storeFieldObj", found: x.op)
 	return x.a
@@ -3035,6 +3072,11 @@ export function storeFieldBorrow(x Instr) returns bool
 	return (x.flags and flagBorrow) != 0
 end 'storeFieldBorrow'
 
+function storeFieldPlace(x Instr) returns Placed
+	if x.op != Opcode.opStoreField then wrongInstr("storeFieldPlace", found: x.op)
+	return x.placed()
+end 'storeFieldPlace'
+
 export function fieldAddrObj(x Instr) returns Reg
 	if x.op != Opcode.opFieldAddr then wrongInstr("fieldAddrObj", found: x.op)
 	return x.a
@@ -3044,6 +3086,11 @@ export function fieldAddrOffset(x Instr) returns Count
 	if x.op != Opcode.opFieldAddr then wrongInstr("fieldAddrOffset", found: x.op)
 	return try x.imm as Count otherwise panic("ir: fieldAddr offset is out of range")
 end 'fieldAddrOffset'
+
+function fieldAddrPlace(x Instr) returns Placed
+	if x.op != Opcode.opFieldAddr then wrongInstr("fieldAddrPlace", found: x.op)
+	return x.placed()
+end 'fieldAddrPlace'
 
 export function loadAtAddr(x Instr) returns Reg
 	if x.op != Opcode.opLoadAt then wrongInstr("loadAtAddr", found: x.op)
@@ -3055,6 +3102,11 @@ export function loadAtFilled(x Instr) returns bool
 	return (x.flags and flagFilled) != 0
 end 'loadAtFilled'
 
+export function loadAtPlace(x Instr) returns Placed
+	if x.op != Opcode.opLoadAt then wrongInstr("loadAtPlace", found: x.op)
+	return x.placed()
+end 'loadAtPlace'
+
 export function storeAtAddr(x Instr) returns Reg
 	if x.op != Opcode.opStoreAt then wrongInstr("storeAtAddr", found: x.op)
 	return x.a
@@ -3064,6 +3116,11 @@ export function storeAtSrc(x Instr) returns Reg
 	if x.op != Opcode.opStoreAt then wrongInstr("storeAtSrc", found: x.op)
 	return x.b
 end 'storeAtSrc'
+
+export function storeAtPlace(x Instr) returns Placed
+	if x.op != Opcode.opStoreAt then wrongInstr("storeAtPlace", found: x.op)
+	return x.placed()
+end 'storeAtPlace'
 
 export function loadByteAtAddr(x Instr) returns Reg
 	if x.op != Opcode.opLoadByteAt then wrongInstr("loadByteAtAddr", found: x.op)
@@ -4400,6 +4457,11 @@ export function moveAtAddr(x Instr) returns Reg
 	return x.a
 end 'moveAtAddr'
 
+function moveAtPlace(x Instr) returns Placed
+	if x.op != Opcode.opMoveAt then wrongInstr("moveAtPlace", found: x.op)
+	return x.placed()
+end 'moveAtPlace'
+
 export function takeAtAddr(x Instr) returns Reg
 	if x.op != Opcode.opTakeAt then wrongInstr("takeAtAddr", found: x.op)
 	return x.a
@@ -4464,6 +4526,11 @@ export function ownAtKey(x Instr) returns Count throws Miss
 	if not ownAtHasKey(x) then throw Miss.notFound
 	return try x.c as Count otherwise panic("ir: ownAt key is out of range")
 end 'ownAtKey'
+
+export function ownAtPlace(x Instr) returns Placed
+	if x.op != Opcode.opOwnAt then wrongInstr("ownAtPlace", found: x.op)
+	return x.placed()
+end 'ownAtPlace'
 
 export function copySrc(x Instr) returns Reg
 	if x.op != Opcode.opCopy then wrongInstr("copySrc", found: x.op)
@@ -5029,6 +5096,23 @@ export function instrCanFail(x Instr) returns bool
 	if x.op == Opcode.opBounds then return true
 	return false
 end 'instrCanFail'
+
+// hasPlace is whether an instruction of the operation carries the place it reaches and how it moves what lies there (Placed).
+export function hasPlace(op Opcode) returns bool
+	if op.ordinal < 15 'below15'
+		if op == Opcode.opLoadField then return true
+		if op == Opcode.opStoreField then return true
+		if op == Opcode.opFieldAddr then return true
+		if op == Opcode.opLoadAt then return true
+	end 'below15' else 'from15'
+		if op == Opcode.opStoreAt then return true
+		if op == Opcode.opLoadByteAt then return true
+		if op == Opcode.opStoreByteAt then return true
+		if op == Opcode.opMoveAt then return true
+		if op == Opcode.opOwnAt then return true
+	end 'from15'
+	return false
+end 'hasPlace'
 
 // instrReads appends the registers an instruction reads to out, in the order of its operands.
 export function instrReads(f IrFunction, x Instr, mutates out RegList)
@@ -6977,36 +7061,43 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opLoadField 'opLoadField'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opLoadField'
 	if x.op == Opcode.opStoreField 'opStoreField'
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opStoreField'
 	if x.op == Opcode.opFieldAddr 'opFieldAddr'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opFieldAddr'
 	if x.op == Opcode.opLoadAt 'opLoadAt'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opLoadAt'
 	if x.op == Opcode.opStoreAt 'opStoreAt'
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opStoreAt'
 	if x.op == Opcode.opLoadByteAt 'opLoadByteAt'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opLoadByteAt'
 	if x.op == Opcode.opStoreByteAt 'opStoreByteAt'
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opStoreByteAt'
 	if x.op == Opcode.opLoadGlobal 'opLoadGlobal'
@@ -7583,6 +7674,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 	if x.op == Opcode.opMoveAt 'opMoveAt'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opMoveAt'
 	if x.op == Opcode.opTakeAt 'opTakeAt'
@@ -7606,6 +7698,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opOwnAt'
 	if x.op == Opcode.opCopy 'opCopy'
@@ -7719,31 +7812,37 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 					if x.op == Opcode.opLoadField 'opLoadField'
 						x.dst = placedReg(at.regs, v: x.dst, count: 1)
 						x.a = placedReg(at.regs, v: x.a, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opLoadField'
 					if x.op == Opcode.opStoreField 'opStoreField'
 						x.a = placedReg(at.regs, v: x.a, count: 1)
 						x.b = placedReg(at.regs, v: x.b, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opStoreField'
 					if x.op == Opcode.opFieldAddr 'opFieldAddr'
 						x.dst = placedReg(at.regs, v: x.dst, count: 1)
 						x.a = placedReg(at.regs, v: x.a, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opFieldAddr'
 					if x.op == Opcode.opLoadAt 'opLoadAt'
 						x.dst = placedReg(at.regs, v: x.dst, count: 1)
 						x.a = placedReg(at.regs, v: x.a, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opLoadAt'
 					if x.op == Opcode.opStoreAt 'opStoreAt'
 						x.a = placedReg(at.regs, v: x.a, count: 1)
 						x.b = placedReg(at.regs, v: x.b, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opStoreAt'
 					if x.op == Opcode.opLoadByteAt 'opLoadByteAt'
 						x.dst = placedReg(at.regs, v: x.dst, count: 1)
 						x.a = placedReg(at.regs, v: x.a, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opLoadByteAt'
 				end 'from9'
@@ -7752,6 +7851,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 					if x.op == Opcode.opStoreByteAt 'opStoreByteAt'
 						x.a = placedReg(at.regs, v: x.a, count: 1)
 						x.b = placedReg(at.regs, v: x.b, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opStoreByteAt'
 					if x.op == Opcode.opLoadGlobal 'opLoadGlobal'
@@ -8346,6 +8446,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 					if x.op == Opcode.opMoveAt 'opMoveAt'
 						x.dst = placedReg(at.regs, v: x.dst, count: 1)
 						x.a = placedReg(at.regs, v: x.a, count: 1)
+						x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 						return
 					end 'opMoveAt'
 				end 'below125' else 'from125'
@@ -8371,6 +8472,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 							x.dst = placedReg(at.regs, v: x.dst, count: 1)
 							x.a = placedReg(at.regs, v: x.a, count: 1)
 							x.b = placedReg(at.regs, v: x.b, count: 1)
+							x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 							return
 						end 'opOwnAt'
 					end 'below129' else 'from129'
@@ -9451,19 +9553,33 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opLazyArg then return "{resultText(x.dst)}lazyarg {lazyArgRegion(x)}"
 	if x.op == Opcode.opLazyRead then return "{resultText(x.dst)}lazyread {lazyReadParam(x)}"
 	if x.op == Opcode.opLazyRelease then return "lazyrelease {lazyReleaseParam(x)}"
-	if x.op == Opcode.opLoadField then return "{resultText(x.dst)}field %{loadFieldObj(x)}+{loadFieldOffset(x)}"
+	if x.op == Opcode.opLoadField 'opLoadField'
+		var text = "{resultText(x.dst)}field %{loadFieldObj(x)}+{loadFieldOffset(x)}"
+		if isNarrow(loadFieldPlace(x)) then text = "{text} as {accessText(loadFieldPlace(x))}"
+		return text
+	end 'opLoadField'
 	if x.op == Opcode.opStoreField 'opStoreField'
 		var text = "setfield %{storeFieldObj(x)}+{storeFieldOffset(x)}, %{storeFieldSrc(x)}"
 		if storeFieldBorrow(x) then text = "{text} borrow"
+		if isNarrow(storeFieldPlace(x)) then text = "{text} as {accessText(storeFieldPlace(x))}"
 		return text
 	end 'opStoreField'
-	if x.op == Opcode.opFieldAddr then return "{resultText(x.dst)}fieldaddr %{fieldAddrObj(x)}+{fieldAddrOffset(x)}"
+	if x.op == Opcode.opFieldAddr 'opFieldAddr'
+		var text = "{resultText(x.dst)}fieldaddr %{fieldAddrObj(x)}+{fieldAddrOffset(x)}"
+		if isNarrow(fieldAddrPlace(x)) then text = "{text} as {accessText(fieldAddrPlace(x))}"
+		return text
+	end 'opFieldAddr'
 	if x.op == Opcode.opLoadAt 'opLoadAt'
 		var text = "{resultText(x.dst)}loadat %{loadAtAddr(x)}"
 		if loadAtFilled(x) then text = "{text} filled"
+		if isNarrow(loadAtPlace(x)) then text = "{text} as {accessText(loadAtPlace(x))}"
 		return text
 	end 'opLoadAt'
-	if x.op == Opcode.opStoreAt then return "storeat %{storeAtAddr(x)}, %{storeAtSrc(x)}"
+	if x.op == Opcode.opStoreAt 'opStoreAt'
+		var text = "storeat %{storeAtAddr(x)}, %{storeAtSrc(x)}"
+		if isNarrow(storeAtPlace(x)) then text = "{text} as {accessText(storeAtPlace(x))}"
+		return text
+	end 'opStoreAt'
 	if x.op == Opcode.opLoadByteAt then return "{resultText(x.dst)}loadbyteat %{loadByteAtAddr(x)}"
 	if x.op == Opcode.opStoreByteAt then return "storebyteat %{storeByteAtAddr(x)}, %{storeByteAtSrc(x)}"
 	if x.op == Opcode.opLoadGlobal then return "{resultText(x.dst)}global {rtText(loadGlobalSymbol(x))}"
@@ -9776,7 +9892,11 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		if moveSlotVacant(x) then text = "{text} vacant"
 		return text
 	end 'opMoveSlot'
-	if x.op == Opcode.opMoveAt then return "{resultText(x.dst)}moveat %{moveAtAddr(x)}"
+	if x.op == Opcode.opMoveAt 'opMoveAt'
+		var text = "{resultText(x.dst)}moveat %{moveAtAddr(x)}"
+		if isNarrow(moveAtPlace(x)) then text = "{text} as {accessText(moveAtPlace(x))}"
+		return text
+	end 'opMoveAt'
 	if x.op == Opcode.opTakeAt then return "{resultText(x.dst)}takeat %{takeAtAddr(x)}, %{takeAtSrc(x)}"
 	if x.op == Opcode.opOwn 'opOwn'
 		var text = "{resultText(x.dst)}own %{ownSrc(x)}"
@@ -9795,6 +9915,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 			let shown = try ownAtKey(x) otherwise panic("ir: an operand that is there is not read")
 			text = "{text} key {shown}"
 		end 'key'
+		if isNarrow(ownAtPlace(x)) then text = "{text} as {accessText(ownAtPlace(x))}"
 		return text
 	end 'opOwnAt'
 	if x.op == Opcode.opCopy 'opCopy'

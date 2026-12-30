@@ -62,7 +62,7 @@ function leaveDirect(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	endBindings(l, depth: dest.stopDepth())
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
 	if l.b.terminated(l.cur) then return
-	let last = giveBack(l, term: term) if dest.leavesFunction() else term
+	let last = giveBack(l, p: p, ms: ms, term: term) if dest.leavesFunction() else term
 	l.b.terminate(l.cur, t: last)
 end 'leaveDirect'
 
@@ -225,7 +225,7 @@ function exitTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let savedPos = l.b.pos
 	l.b.pos = noSpan
 	let blk = match dest 'dest'
-		ret gives returnTerminal(l)
+		ret gives returnTerminal(l, p: p, ms: ms)
 		throwErr gives throwTerminal(l, p: p, ms: ms)
 		jump(target, _) gives target
 		tryJump(target, _, _) gives target
@@ -235,24 +235,24 @@ function exitTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return blk
 end 'exitTerminal'
 
-function returnTerminal(mutates l Lowerer) returns BlockID
+function returnTerminal(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns BlockID
 	if l.retTerms.count() == 0 'base'
 		let blk = openExitTerminal(l)
 		if l.resultWords > 0 'inPlace'
 			let area = areaReg(l, kind: IrKind.kindScalar)
-			let last = giveBack(l, term: newRet(area))
+			let last = giveBack(l, p: p, ms: ms, term: newRet(area))
 			l.b.terminate(l.cur, t: last)
 		end 'inPlace' else if l.retSlot == noSlot 'void'
 			let v = konst(l, value: 0 as Word)
-			let last = giveBack(l, term: newRet(v))
+			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
 			l.b.terminate(l.cur, t: last)
 		end 'void' else if l.b.f.lendsResult 'lent'
 			let v = load(l, slot: slotIndex(l.retSlot))
-			let last = giveBack(l, term: newRet(v))
+			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
 			l.b.terminate(l.cur, t: last)
 		end 'lent' else 'value'
 			let v = fetch(l, slot: slotIndex(l.retSlot))
-			let last = giveBack(l, term: newRet(v))
+			let last = giveBack(l, p: p, ms: ms, term: newRet(v))
 			l.b.terminate(l.cur, t: last)
 		end 'value'
 		l.retTerms.push(blk)
@@ -273,7 +273,7 @@ function throwTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			dropAt(l, p: p, ms: ms, addr: addr, t: place.ty)
 		end 'sets'
 		let err = fetch(l, slot: slotIndex(l.errSlot))
-		let last = giveBack(l, term: newThrow(err))
+		let last = giveBack(l, p: p, ms: ms, term: newThrow(err))
 		l.b.terminate(l.cur, t: last)
 		l.throwTerms.push(blk)
 	end 'base'
@@ -674,7 +674,9 @@ end 'keepValue'
 // run made a value there, and keeps that value in its place.
 function settleKept(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site KeptSite)
 	let addr = slotAddr(l, slot: site.fresh)
-	let held = lentWordAt(l, addr: addr, kind: slotKind(l, slot: site.fresh))
+	let kept = applyType(l, p: p, ms: ms, t: site.ty)
+	let place = formPlace(l, p: p, ms: ms, t: kept)
+	let held = lentWordAt(l, addr: addr, kind: slotKind(l, slot: site.fresh), place: place)
 	let there = notZero(l, element: held)
 	let done = whenBegin(l, cond: there)
 	emitDropSlot(l, p: p, ms: ms, slot: site.kept, ty: site.ty)
@@ -705,19 +707,23 @@ end 'dropAt'
 // the interpreter runs a let field is stored through its address, which marks the store as one through the field.
 function storeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg)
 	let (record, at) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	let (holding, field) = heldPart(l, p: p, ms: ms, owner: record, index: index, t: ty)
+	var place = field
 	var box = obj
 	var offset = at
 	if marksLetField(l, p: p, ms: ms, record: record, index: index) 'let'
 		box = newReg(l, kind: IrKind.kindScalar)
-		emitFieldAddr(l, d: box, obj: obj, offset: offset, record: record, index: index, mark: true)
+		emitFieldAddr(l, d: box, obj: obj, offset: offset, record: record, index: index, mark: true, place: place)
 		offset = 0
+		place = wholePlace(l, p: p, ms: ms, t: ty, holding: holding)
 	end 'let'
-	match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
+	match holding 'holding'
 		inPlace then storeInPlace(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v)
 		word or
 		text or
 		box or
-		tagged then storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v)
+		tagged then storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v, place: place)
 		address or
 		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
@@ -729,15 +735,15 @@ function storeInPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	copyWordsAt(l, dst: obj, at: offset, src: v, words: inPlaceWords(p, tt: ms.types, t: ty))
 end 'storeInPlace'
 
-// storeOwnField assigns a field that the record holds in its form, as storeField says.
-function storeOwnField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, offset Count, t ast.TypeID, v Reg)
+// storeOwnField assigns a field that the record holds in its form, as storeField says, which is place.
+function storeOwnField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, offset Count, t ast.TypeID, v Reg, place Placed)
 	let kept = boxed(l, p: p, ms: ms, v: v, t: t)
 	if holderOwns(l, p: p, ms: ms, t: t) 'managed'
 		let addr = newReg(l, kind: IrKind.kindScalar)
-		emit(l, i: newFieldAddr(addr, obj: obj, offset: offset))
+		emit(l, i: newFieldAddr(addr, obj: obj, offset: offset, place: place))
 		dropAt(l, p: p, ms: ms, addr: addr, t: t)
 	end 'managed'
-	emit(l, i: newStoreField(obj, offset: offset, src: kept, borrow: false))
+	emit(l, i: newStoreField(obj, offset: offset, src: kept, borrow: false, place: place))
 end 'storeOwnField'
 
 // fetch reads a slot that held a value only on its way from one place to another, such as the result of a conditional. A

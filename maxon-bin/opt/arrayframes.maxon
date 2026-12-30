@@ -60,7 +60,7 @@ type ArrayFrames
 	// its drop name, the types of f read through tt and types and its calls through ft and funcReads, and gives whether it
 	// made any. The parameters that leave an array where it is are those of own, the module's facts, and of the named modules
 	// it may read.
-	function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, own Leaves, named NamedModules, mutates looks Looks) returns bool
+	function promote(mutates self, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, own Leaves, named NamedModules, mutates looks Looks) returns bool
 		if not self.findArrays(f) then return false
 		self.findSlots(f)
 		self.findOwned(f)
@@ -79,7 +79,7 @@ type ArrayFrames
 			if x.op == ir.Opcode.opCallRuntime 'call'
 				let symbol = ir.callRuntimeSymbol(x)
 				if isNew(symbol) and self.promoted(x.dst) 'allocation'
-					self.place(f, k: k, dst: x.dst)
+					self.place(f, p: p, tt: tt, k: k, dst: x.dst)
 				end 'allocation' else if isReserve(symbol) 'reserve'
 					scratch.clear()
 					ir.instrReads(f, x: x, out: scratch)
@@ -91,7 +91,7 @@ type ArrayFrames
 				editor.remove(k)
 			end 'dropSlot' else if ir.makesOwned(x) and self.promoted(x.dst) 'own'
 				// The array of a frame area is one of its own.
-				editor.replace(k, x: ir.newFieldAddr(x.dst, obj: ir.ownedArray(x), offset: 0))
+				editor.replace(k, x: ir.newFieldAddr(x.dst, obj: ir.ownedArray(x), offset: 0, place: ir.rawArea()))
 				try f.regs.set(ir.regIndex(x.dst), value: ir.IrKind.kindScalar) otherwise panic("opt: an array's box past the function's registers")
 			end 'own'
 		end 'rewrite'
@@ -416,7 +416,7 @@ type ArrayFrames
 
 	// place writes in place of the allocation k of the array whose box is dst the address of its frame area, the box's
 	// three words and the buffer after them.
-	function place(mutates self, mutates f ir.IrFunction, k Count, dst ir.Reg)
+	function place(mutates self, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, k Count, dst ir.Reg)
 		let a = table.predecessor(table.itemAt(arrayOfReg, at: ir.regIndex(dst)))
 		let count = table.itemAt(reserved, at: a)
 		let bufferWords = try (count * table.itemAt(elementBytes, at: a) + ir.wordBytes - 1) / ir.wordBytes otherwise panic("opt: a frame array past memory")
@@ -426,17 +426,22 @@ type ArrayFrames
 		let length = f.newReg(ir.IrKind.kindScalar)
 		let room = f.newReg(ir.IrKind.kindScalar)
 		let buffer = f.newReg(ir.IrKind.kindScalar)
-		self.storeWord(k, dst: dst, offset: ast.arrayLengthOffset, src: length, value: 0)
-		self.storeWord(k, dst: dst, offset: ast.arrayCapacityOffset, src: room, value: try count as ir.Word otherwise panic("opt: a frame array past a word"))
-		editor.replace(k, x: ir.newFieldAddr(buffer, obj: dst, offset: ast.arrayHeaderBytes))
-		editor.replace(k, x: ir.newStoreField(dst, offset: ast.arrayDataOffset, src: buffer, borrow: false))
+		self.storeWord(f, p: p, tt: tt, k: k, dst: dst, part: ir.BoxPart.arrayLength, src: length, value: 0)
+		self.storeWord(f, p: p, tt: tt, k: k, dst: dst, part: ir.BoxPart.arrayCapacity, src: room, value: try count as ir.Word otherwise panic("opt: a frame array past a word"))
+		editor.replace(k, x: ir.newFieldAddr(buffer, obj: dst, offset: ast.arrayHeaderBytes, place: ir.rawArea()))
+		self.storePart(f, p: p, tt: tt, k: k, dst: dst, part: ir.BoxPart.arrayData, src: buffer)
 	end 'place'
 
-	// storeWord writes in place of k the constant value into src and src into the box dst's word at offset.
-	function storeWord(mutates self, k Count, dst ir.Reg, offset Count, src ir.Reg, value ir.Word)
+	// storeWord writes in place of k the constant value into src and src into the part part of the box dst.
+	function storeWord(mutates self, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, k Count, dst ir.Reg, part ir.BoxPart, src ir.Reg, value ir.Word)
 		editor.replace(k, x: ir.newConst(src, value: value))
-		editor.replace(k, x: ir.newStoreField(dst, offset: offset, src: src, borrow: false))
+		self.storePart(f, p: p, tt: tt, k: k, dst: dst, part: part, src: src)
 	end 'storeWord'
+
+	function storePart(mutates self, mutates f ir.IrFunction, p ast.Project, tt ast.TypeSlot, k Count, dst ir.Reg, part ir.BoxPart, src ir.Reg)
+		let place = ir.boxPartIn(f, p: p, tt: tt, part: part)
+		editor.replace(k, x: ir.newStoreField(dst, offset: part.offset(), src: src, borrow: false, place: place))
+	end 'storePart'
 end 'ArrayFrames'
 
 // isNew is whether the runtime entry symbol makes an array or a byte array, empty or with room for a count.

@@ -43,7 +43,7 @@ type Trial
 	end 'of'
 
 	function store(mutates self, offset Count, v ir.Reg)
-		b.emit(ir.newStoreField(box, offset: offset, src: v, borrow: false))
+		b.emit(ir.newStoreField(box, offset: offset, src: v, borrow: false, place: ir.rawAccess()))
 	end 'store'
 
 	function storeNumber(mutates self, offset Count, n ir.Word)
@@ -67,13 +67,13 @@ type Trial
 
 	function load(mutates self, offset Count, kind ir.IrKind) returns ir.Reg
 		let v = b.reg(kind)
-		b.emit(ir.newLoadField(v, obj: box, offset: offset))
+		b.emit(ir.newLoadField(v, obj: box, offset: offset, place: ir.rawAccess()))
 		return v
 	end 'load'
 
 	function address(mutates self, offset Count) returns ir.Reg
 		let at = b.reg(ir.IrKind.kindScalar)
-		b.emit(ir.newFieldAddr(at, obj: box, offset: offset))
+		b.emit(ir.newFieldAddr(at, obj: box, offset: offset, place: ir.rawArea()))
 		return at
 	end 'address'
 
@@ -91,20 +91,20 @@ type Trial
 
 	function loadByte(mutates self, at ir.Reg) returns ir.Reg
 		let v = b.reg(ir.IrKind.kindScalar)
-		b.emit(ir.newLoadByteAt(v, addr: at))
+		b.emit(ir.newLoadByteAt(v, addr: at, place: ir.rawByte()))
 		return v
 	end 'loadByte'
 
 	function storeByte(mutates self, at ir.Reg, n ir.Word)
 		let v = b.konst(n)
-		b.emit(ir.newStoreByteAt(at, src: v))
+		b.emit(ir.newStoreByteAt(at, src: v, place: ir.rawByte()))
 	end 'storeByte'
 
 	// moveArrayTo moves the array in the first word to that of a new box of the shape, which is the trial's from then on.
 	function moveArrayTo(mutates self, shape BoxShape)
 		let at = self.address(0)
 		let moved = b.reg(ir.IrKind.kindManaged)
-		b.emit(ir.newMoveAt(moved, addr: at))
+		b.emit(ir.newMoveAt(moved, addr: at, place: ir.rawAccess()))
 		b.drop(box)
 		box = boxOf(p, b: b, shape: shape, words: 3)
 		self.store(0, v: moved)
@@ -142,7 +142,7 @@ type Trial
 		var body = Fn.of(p, decl: callee)
 		let given = body.param(0, kind: ir.IrKind.kindManaged)
 		let at = body.reg(ir.IrKind.kindScalar)
-		body.emit(ir.newFieldAddr(at, obj: given, offset: offset))
+		body.emit(ir.newFieldAddr(at, obj: given, offset: offset, place: ir.rawArea()))
 		others.push(body.ret(at))
 		b.call(callee, args: ir.regs1(box))
 	end 'lend'
@@ -228,7 +228,7 @@ test 'a byte of a buffer is not read or written as a word'
 	read.expect("a read through an address is of a word", holds: "at a byte of ")
 	var write = Trial.of(BoxShape.bytes, words: 3)
 	let to = write.byteAddress()
-	write.b.emit(ir.newStoreAt(to, src: write.box))
+	write.b.emit(ir.newStoreAt(to, src: write.box, place: ir.rawAccess()))
 	write.expect("a write through an address is of a word", holds: "at a byte of ")
 end 'a byte of a buffer is not read or written as a word'
 
@@ -255,7 +255,7 @@ test 'a place takes no scalar out of the bounds of its type'
 	var number = Trial.of(BoxShape.holder, words: 3)
 	let at = number.address(thirdWord)
 	let past = number.b.konst(50)
-	number.b.emit(ir.newStoreAt(at, src: past))
+	number.b.emit(ir.newStoreAt(at, src: past, place: ir.rawAccess()))
 	number.expect("the store writes 50 at word 2 of record", holds: "where Holder has an integer from 0 to 10")
 	expectStored(BoxShape.flags, words: 3, n: 2, does: "the field store writes 2 at word 0", holds: "a bool from 0 to 1")
 end 'a place takes no scalar out of the bounds of its type'

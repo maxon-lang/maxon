@@ -301,7 +301,7 @@ test 'the sanitizer tests a filled read through an element s address against the
 	let address = element.b.b.f.newReg(ir.IrKind.kindScalar)
 	element.b.b.emit(element.block, i: ir.newElemAddrAt(address, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement))
 	let read = element.result
-	let f = element.sanitized(p, x: ir.newLoadAt(read, addr: address, filled: true), label: "through")
+	let f = element.sanitized(p, x: ir.newLoadAt(read, addr: address, filled: true, place: ir.rawAccess()), label: "through")
 	expectSlotTest(f, op: ir.Opcode.opLoadAt, symbol: ir.Rt.rtSanitizeEmptyAddress, read: read, access: ir.AccessKind.elementReadThroughAddress, label: "through")
 end 'the sanitizer tests a filled read through an element s address against the empty slot'
 
@@ -541,12 +541,12 @@ function readBuilt(read Read) returns ReadBuilt
 	var result = value
 	var address = ExpectedAddress.register(at)
 	if read == Read.field or read == Read.stringField or read == Read.taggedField 'field'
-		b.b.emit(block, i: ir.newLoadField(value, obj: box, offset: 8))
+		b.b.emit(block, i: ir.newLoadField(value, obj: box, offset: 8, place: ir.rawAccess(kindRead(read))))
 		address = ExpectedAddress.field(box, offset: 8)
 	end 'field' else if read == Read.address 'word'
-		b.b.emit(block, i: ir.newLoadAt(value, addr: at, filled: false))
+		b.b.emit(block, i: ir.newLoadAt(value, addr: at, filled: false, place: ir.rawAccess()))
 	end 'word' else if read == Read.byteAddress 'byteWord'
-		b.b.emit(block, i: ir.newLoadByteAt(value, addr: at))
+		b.b.emit(block, i: ir.newLoadByteAt(value, addr: at, place: ir.rawByte()))
 	end 'byteWord' else if read == Read.raw8 or read == Read.raw16 or read == Read.raw32 or read == Read.raw64 'raw'
 		b.b.emit(block, i: ir.newLoadRaw(value, addr: at, width: widthRead(read)))
 	end 'raw' else if read == Read.acquired 'acquired'
@@ -554,7 +554,7 @@ function readBuilt(read Read) returns ReadBuilt
 	end 'acquired' else if read == Read.vector 'vector'
 		b.b.emit(block, i: ir.newVecLoad(value, addr: at))
 	end 'vector' else if read == Read.moved 'moved'
-		b.b.emit(block, i: ir.newMoveAt(value, addr: at))
+		b.b.emit(block, i: ir.newMoveAt(value, addr: at, place: ir.rawAccess(kindRead(read))))
 	end 'moved' else if read == Read.atomicSum 'sum'
 		b.b.emit(block, i: ir.newAtomicAdd(value, addr: at, src: index))
 	end 'sum' else if read == Read.atomicSwap 'swap'
@@ -746,18 +746,18 @@ test 'the sanitizer tests no read of the frame, of a global or of a literal s by
 	let slotAt = wordRegister(b.b.f)
 	b.b.emit(block, i: ir.newSlotAddr(slotAt, slot: slot))
 	let fromSlot = wordRegister(b.b.f)
-	b.b.emit(block, i: ir.newLoadAt(fromSlot, addr: slotAt, filled: false))
+	b.b.emit(block, i: ir.newLoadAt(fromSlot, addr: slotAt, filled: false, place: ir.rawAccess()))
 	let global = wordRegister(b.b.f)
 	b.b.emit(block, i: ir.newGlobalAddr(global, symbol: ir.Rt.rtHeap))
 	let past = wordRegister(b.b.f)
-	b.b.emit(block, i: ir.newFieldAddr(past, obj: global, offset: 8))
+	b.b.emit(block, i: ir.newFieldAddr(past, obj: global, offset: 8, place: ir.rawArea()))
 	let fromGlobal = wordRegister(b.b.f)
-	b.b.emit(block, i: ir.newLoadByteAt(fromGlobal, addr: past))
+	b.b.emit(block, i: ir.newLoadByteAt(fromGlobal, addr: past, place: ir.rawByte()))
 	let area = wordRegister(b.b.f)
 	let box = b.b.f.newFrameBox()
 	b.b.emit(block, i: ir.newFrameArea(area, words: 2, box: box))
 	let fromArea = wordRegister(b.b.f)
-	b.b.emit(block, i: ir.newLoadField(fromArea, obj: area, offset: 8))
+	b.b.emit(block, i: ir.newLoadField(fromArea, obj: area, offset: 8, place: ir.rawAccess()))
 	let text = b.b.f.newReg(ir.IrKind.kindString)
 	let literal = b.b.str(text, text: "literal")
 	b.b.emit(block, i: literal)

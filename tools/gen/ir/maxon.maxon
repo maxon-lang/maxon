@@ -118,6 +118,7 @@ function maxonType(x Operand) returns String
 		callee or
 		routine gives "ast.FuncID"
 		table gives "WitnessTable"
+		place gives "Placed"
 		regs or
 		moreRegs or
 		cases or
@@ -169,6 +170,7 @@ function maxonRead(o Op, x Operand) returns String
 		routine gives "f.calleeAt({fld})"
 		table gives "f.tableAt({fld})"
 		errorReg gives "try {fld} as Reg otherwise panic(\"ir: {what} is out of range\")"
+		place gives "{maxonVar(o)}.placed()"
 		regs or
 		moreRegs or
 		cases or
@@ -312,13 +314,13 @@ function emitMaxonFlags(mutates w String, flags Flags)
 	end 'flags'
 end 'emitMaxonFlags'
 
-// subWord is the field of an instruction that holds its sub code, in the low byte, and above it its origin (BlockOrigin,
-// hand-written in maxon-bin/ir), written plus originBias so that the word make leaves 0 holds none.
+// subWord is the field of an instruction that holds its sub code, in the low byte, above it its origin (BlockOrigin, hand-written in
+// maxon-bin/ir), written plus originBias so that the word make leaves 0 holds none, and at the top its place.
 let subWord = "subOrigin"
 
-let instrWordDecls = "// SubWord is an instruction's word of its sub code and its origin.\ntypealias SubWord = bits(64)\n\n// subCodeBits are the bits of the word that hold the sub code, and originShift is where the origin starts.\nlet subCodeBits = 255 as SubWord\n\nlet originShift = 8 as SubWord\n\n// originBias is what an origin is written plus: the least one is written 1, and 0 is no origin.\nlet originBias = 6 as SubWord\n\n"
+let instrWordDecls = "// SubWord is an instruction's word of its sub code, its origin and its place.\ntypealias SubWord = bits(64)\n\n// subCodeBits are the bits of the word that hold the sub code, originShift is where the origin starts and originBits are its\n// bits, and placeShift is where the place starts, which has the rest.\nlet subCodeBits = 255 as SubWord\n\nlet originShift = 8 as SubWord\n\nlet originBits = 1099511627520 as SubWord\n\nlet placeShift = 40 as SubWord\n\n// originBias is what an origin is written plus: the least one is written 1, and 0 is no origin.\nlet originBias = 6 as SubWord\n\n"
 
-let instrWordMethods = "\n\t// sub is which variant of its operation the instruction is, as its opcode says.\n\tfunction sub() returns Byte\n\t\treturn (subOrigin and subCodeBits) as Byte\n\tend 'sub'\n\n\tfunction setSub(mutates self, code Byte)\n\t\tsubOrigin = (subOrigin and not subCodeBits) or (code as SubWord)\n\tend 'setSub'\n\n\t// origin is where the program wrote the instruction's code, originUnmarked for one given no origin.\n\tfunction origin() returns BlockOrigin\n\t\tlet held = subOrigin shr originShift\n\t\tif held == 0 then return originUnmarked\n\t\tlet written = (held - originBias) as Word\n\t\treturn try written as BlockOrigin otherwise panic(\"ir: an instruction's origin out of its range\")\n\tend 'origin'\n\n\tfunction setOrigin(mutates self, origin BlockOrigin)\n\t\tvar held = 0 as SubWord\n\t\tif origin != originUnmarked then held = (origin as SubWord) + originBias\n\t\tsubOrigin = (subOrigin and subCodeBits) or (held shl originShift)\n\tend 'setOrigin'\n"
+let instrWordMethods = "\n\t// sub is which variant of its operation the instruction is, as its opcode says.\n\tfunction sub() returns Byte\n\t\treturn (subOrigin and subCodeBits) as Byte\n\tend 'sub'\n\n\tfunction setSub(mutates self, code Byte)\n\t\tsubOrigin = (subOrigin and not subCodeBits) or (code as SubWord)\n\tend 'setSub'\n\n\t// origin is where the program wrote the instruction's code, originUnmarked for one given no origin.\n\tfunction origin() returns BlockOrigin\n\t\tlet held = (subOrigin and originBits) shr originShift\n\t\tif held == 0 then return originUnmarked\n\t\tlet written = (held - originBias) as Word\n\t\treturn try written as BlockOrigin otherwise panic(\"ir: an instruction's origin out of its range\")\n\tend 'origin'\n\n\tfunction setOrigin(mutates self, origin BlockOrigin)\n\t\tvar held = 0 as SubWord\n\t\tif origin != originUnmarked then held = (origin as SubWord) + originBias\n\t\tsubOrigin = (subOrigin and not originBits) or (held shl originShift)\n\tend 'setOrigin'\n\n\t// place is the place that an operation with one (hasPlace) reaches, by its number (IrFunction.placeAt).\n\tfunction place() returns PlaceNumber\n\t\treturn placeOf(self.placed())\n\tend 'place'\n\n\tfunction setPlace(mutates self, place PlaceNumber)\n\t\tself.setPlaced(placedAt(place, access: self.sub() as AccessCode))\n\tend 'setPlace'\n\n\t// placed is the place and the access, which is the sub code of an operation with a place.\n\tfunction placed() returns Placed\n\t\treturn (subOrigin and not originBits) as Placed\n\tend 'placed'\n\n\tfunction setPlaced(mutates self, at Placed)\n\t\tsubOrigin = (subOrigin and originBits) or (at as SubWord)\n\tend 'setPlaced'\n"
 
 function emitMaxonRecords(mutates w String)
 	for term in [false, true] 'records'
@@ -331,6 +333,7 @@ function emitMaxonRecords(mutates w String)
 		w = "{w}{doc}type {rec}\n\tvar {sel} as {typ}\n"
 		var inits = "{sel}: {sel}"
 		for f in fields 'fields'
+			if f == fieldPlace then continue 'fields'
 			if f == fieldSub and not term 'shared'
 				w = "{w}\tvar {subWord} as SubWord\n"
 				inits = "{inits}, {subWord}: 0 as SubWord"
@@ -384,7 +387,8 @@ function maxonParams(x Operand) returns StringArray
 		errorReg or
 		body or
 		datum or
-		frameBox gives ["{n} {maxonType(x)}"]
+		frameBox or
+		place gives ["{n} {maxonType(x)}"]
 		flag gives ["{n} bool = false" if x.isProof() else "{n} {maxonType(x)}"]
 	end 'kind'
 end 'maxonParams'
@@ -417,6 +421,7 @@ function maxonSets(o Op, x Operand) returns String
 		flag gives "\tif {n} '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
 		fail gives "\tr.{x.required(OperandCell.field)} = {n} as Index\n{failFlagLines(x, n: n)}"
 		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n} as Word\n\tend '{n}'\n"
+		place gives "\tr.setPlaced({n})\n"
 		floats or
 		ownership or
 		failure gives ""
@@ -500,6 +505,8 @@ function emitMaxonGetters(mutates w String, t Table)
 			end 'list'
 			// One reader reads each pool (floatsReader, failureReader).
 			if pooled(x) then continue 'operands'
+			// The printer alone asks the place of one operation: a pass reads it of any (Instr.placed).
+			if x.kind == Kind.place and not x.text.isWritten() then continue 'operands'
 			let g = maxonGetter(o, x: x)
 			var params = "{v} {rec}"
 			if usesPool(x) then params = "f IrFunction, {params}"
@@ -531,6 +538,13 @@ function emitMaxonQueries(mutates w String, t Table)
 	end 'instrs'
 	emitDispatch(w, t: t, sel: "x.op", list: checked, arm: Arm.canFail)
 	w = "{w}\treturn false\nend 'instrCanFail'\n\n"
+	var placed = Ids.create(0)
+	for i in instrs 'placed'
+		if opAt(t, i: i).operands.containsWhere(function(x Operand) gives x.kind == Kind.place) then placed.push(i)
+	end 'placed'
+	w = "{w}// hasPlace is whether an instruction of the operation carries the place it reaches and how it moves what lies there (Placed).\nfunction hasPlace(op Opcode) returns bool\n"
+	emitDispatch(w, t: t, sel: "op", list: placed, arm: Arm.hasPlace)
+	w = "{w}\treturn false\nend 'hasPlace'\n\n"
 end 'emitMaxonQueries'
 
 // emitMaxonAddresses writes what a model of the machine that moves a stack asks of each operation: what its result is to an address into
@@ -770,7 +784,10 @@ function printOperand(mutates w String, mutates pr Printing, o Op, name String) 
 	end 'failure' else if x.kind == Kind.flag 'flag'
 		flush(w, pr: pr)
 		w = "{w}\t\tif {maxonGetter(o, x: x)}({v}) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\"\n\t\tend '{n}'\n"
-	end 'flag' else if optional(x) 'optional'
+	end 'flag' else if x.kind == Kind.place 'place'
+		flush(w, pr: pr)
+		w = "{w}\t\tif isNarrow({maxonGetter(o, x: x)}({v})) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{accessText({maxonGetter(o, x: x)}({v}))\}\"\n\t\tend '{n}'\n"
+	end 'place' else if optional(x) 'optional'
 		flush(w, pr: pr)
 		w = "{w}\t\tif {maxonHas(o, x: x)}({v}) '{n}'\n\t\t\tlet shown = try {maxonCall(o, x: x)} otherwise panic(\"ir: an operand that is there is not read\")\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}{maxonText(o, x: x, get: "shown")}\"\n\t\tend '{n}'\n"
 	end 'optional' else if isEdgeArgs(x) 'edge'
@@ -837,7 +854,8 @@ function maxonText(o Op, x Operand, get String) returns String
 		flag or
 		floats or
 		ownership or
-		failure panic("ir: operand {x.name} has no Maxon text")
+		failure or
+		place panic("ir: operand {x.name} has no Maxon text")
 	end 'kind'
 end 'maxonText'
 
@@ -918,6 +936,7 @@ function relocated(o Op, x Operand, v String) returns String
 		block gives "\t\t{fld} = relocatedBlock(at.blocks, b: {fld})\n"
 		fail gives present(o, x: x, body: "\t\t{fld} = relocatedBlock(at.blocks, b: {fld} as BlockID) as Index\n")
 		errorReg gives present(o, x: x, body: "\t\t{fld} = renamedReg(at.names, r: {maxonRead(o, x: x)}) as Word\n")
+		place gives "\t\t{v}.setPlace(shiftedPlaceNumber({v}.place(), by: at.places))\n"
 		// The float and failure pools move with the arguments' pool (relocationInto).
 		moreRegs or
 		moreEdgeArgs or
@@ -978,6 +997,7 @@ function placedOperand(o Op, x Operand, v String) returns String
 		type gives placed(fld, field: field, list: "types", count: "1")
 		callee gives placed(fld, field: field, list: "callees", count: "1")
 		routine gives present(o, x: x, body: placed(fld, field: field, list: "callees", count: "1"))
+		place gives "\t\t{v}.setPlace(keptPlaceNumber(at.places, v: {v}.place()))\n"
 		// The first range's count covers the ranges after it. The datums and the tables, which a function holds once however many
 		// copies name them, and the bodies all stay, and the frame boxes have a pass of their own.
 		datum or

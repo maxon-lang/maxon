@@ -32,14 +32,14 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let entry = chunk.cur
 	let part = newReg(chunk, kind: IrKind.kindScalar)
 	emit(chunk, i: newLoadParam(part, param: 0))
-	let env = readField(chunk, obj: part, offset: partEnvOffset, kind: IrKind.kindScalar)
+	let env = readField(chunk, obj: part, offset: partEnvOffset, kind: IrKind.kindScalar, place: rawAccess())
 	let partSlot = chunk.b.f.newSlot(IrKind.kindScalar)
 	emit(chunk, i: newStoreSlot(partSlot, src: part, borrow: false))
 	let index = chunk.b.f.newSlot(IrKind.kindScalar)
-	let low = readField(chunk, obj: part, offset: partLowOffset, kind: IrKind.kindScalar)
+	let low = readField(chunk, obj: part, offset: partLowOffset, kind: IrKind.kindScalar, place: rawAccess())
 	emit(chunk, i: newStoreSlot(index, src: low, borrow: false))
 	let high = chunk.b.f.newSlot(IrKind.kindScalar)
-	let past = readField(chunk, obj: part, offset: partHighOffset, kind: IrKind.kindScalar)
+	let past = readField(chunk, obj: part, offset: partHighOffset, kind: IrKind.kindScalar, place: rawAccess())
 	emit(chunk, i: newStoreSlot(high, src: past, borrow: false))
 	let failed = chunk.b.newBlock()
 	chunk.chunk.errors = ChunkErrors.make(loopFailure(l))
@@ -53,7 +53,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if chunk.chunk.errorSlot != noSlot 'fails'
 		let at = load(chunk, slot: index)
 		let partAgain = load(chunk, slot: partSlot)
-		emit(chunk, i: newStoreField(partAgain, offset: partFailIndexOffset, src: at, borrow: false))
+		emit(chunk, i: newStoreField(partAgain, offset: partFailIndexOffset, src: at, borrow: false, place: rawAccess()))
 		let errorSlot = slotIndex(chunk.chunk.errorSlot)
 		var word = load(chunk, slot: errorSlot)
 		wordKind = slotKind(chunk, slot: errorSlot)
@@ -99,13 +99,13 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	at = 0
 	for k in 0 upto captures.count() 'store'
 		let v = load(l, slot: captures.get(k))
-		emit(l, i: newStoreField(envReg, offset: at, src: v, borrow: owning(regKind(l, v: v))))
+		lendCapture(l, area: envReg, at: at, v: v)
 		at = nextCapture(at)
 	end 'store'
 	for k in 0 upto params.count() 'storeParams'
 		if params.get(k) != noSlot 'read'
 			let v = paramReg(l, index: k, kind: try paramKinds.get(k) otherwise panic("paramKinds: index out of range"))
-			emit(l, i: newStoreField(envReg, offset: at, src: v, borrow: owning(regKind(l, v: v))))
+			lendCapture(l, area: envReg, at: at, v: v)
 			at = nextCapture(at)
 		end 'read'
 	end 'storeParams'
@@ -137,6 +137,12 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		branch(l, cond: failedLoop, ifTrue: stub, ifFalse: after, next: after)
 	end 'rethrow'
 end 'visitParallelFor'
+
+// lendCapture stores v, a capture that the loop's chunks are lent, in their environment area, at the offset at.
+function lendCapture(mutates l Lowerer, area Reg, at Count, v Reg)
+	let kind = regKind(l, v: v)
+	emit(l, i: newStoreField(area, offset: at, src: v, borrow: owning(kind), place: rawAccess(kind)))
+end 'lendCapture'
 
 // ParallelWalk is what a parallel loop walks: a range, whose first value a slot holds, or the elements of an array that a
 // slot holds.
@@ -489,7 +495,7 @@ end 'untouched'
 // copyIn gives the chunk's slot the word of the environment at the offset at, a borrow of what the caller holds there.
 function copyIn(mutates l Lowerer, env Reg, at Count, slot Count)
 	let kind = slotKind(l, slot: slot)
-	let v = readField(l, obj: env, offset: at, kind: kind)
+	let v = readField(l, obj: env, offset: at, kind: kind, place: rawAccess(kind))
 	settleLent(l, v: v)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: owning(regKind(l, v: v))))
 end 'copyIn'

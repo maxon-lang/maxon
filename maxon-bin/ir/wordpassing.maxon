@@ -246,12 +246,18 @@ end 'wordSlot'
 // block with, which for a tuple in registers returns the first element where term returns the address of the area of them all.
 // A throw gives 0 for each element, and what a mutates parameter holds, as a caller that passed its address would find it, and 0
 // for one that is only set, which has no value after a failure.
-function giveBack(mutates l Lowerer, consumes term Term) returns Term
+function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes term Term) returns Term
 	if l.words.registers() == 0 then return term
 	let thrown = term.kind == TermKind.termThrow
+	let tuple = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	var elements = RegList.create(0)
 	for i in 0 upto l.words.elementCount() 'elements'
-		elements.push(konst(l, value: 0 as Word) if thrown else readField(l, obj: retValue(term), offset: wordOffset(i), kind: IrKind.kindScalar))
+		if thrown 'nothing'
+			elements.push(konst(l, value: 0 as Word))
+			continue 'elements'
+		end 'nothing'
+		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
+		elements.push(readField(l, obj: retValue(term), offset: wordOffset(i), kind: IrKind.kindScalar, place: place))
 	end 'elements'
 	var held = RegList.create(0)
 	for i in 0 upto l.words.count() 'words'
@@ -281,28 +287,40 @@ function takeElements(mutates l Lowerer, first Reg, count Count) returns RegList
 	return elements
 end 'takeElements'
 
-// placeElements makes area the address of a new frame area that holds elements, where there are any and area is a register.
-function placeElements(mutates l Lowerer, area Reg, elements RegList)
+// placeElements makes area the address of a new frame area that holds elements, those of the type tuple, where there are any and area
+// is a register.
+function placeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, area Reg, tuple ast.TypeID, elements RegList)
 	if area == noReg or elements.count() == 0 then return
 	let made = l.b.frameArea(area, words: elements.count())
 	emit(l, i: made)
 	for i in 0 upto elements.count() 'stores'
-		emit(l, i: newStoreField(area, offset: wordOffset(i), src: argAt(elements, index: i), borrow: false))
+		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
+		emit(l, i: newStoreField(area, offset: wordOffset(i), src: argAt(elements, index: i), borrow: false, place: place))
 	end 'stores'
 	l.b.f.passesTupleWords = true
 end 'placeElements'
 
 // wordArgs are the arguments of a call of a function whose words are l.callWords, from args, which have the address of the place of
 // each: the word that lies there now, after every argument was computed.
-function wordArgs(mutates l Lowerer, args RegList) returns RegList
+function wordArgs(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList) returns RegList
 	var passed = args.clone()
 	for i in 0 upto l.callWords.count() 'words'
-		let place = l.callWords.placeAt(i)
-		let word = konst(l, value: 0 as Word) if l.callWords.isOnlySet(i) else lentWordAt(l, addr: argAt(args, index: place), kind: IrKind.kindScalar)
-		table.setItemAt(passed, at: place, value: word)
+		let at = l.callWords.placeAt(i)
+		if l.callWords.isOnlySet(i) 'nothing'
+			table.setItemAt(passed, at: at, value: konst(l, value: 0 as Word))
+			continue 'words'
+		end 'nothing'
+		let place = calledWordPlace(l, p: p, ms: ms, callee: callee, i: i)
+		table.setItemAt(passed, at: at, value: lentWordAt(l, addr: argAt(args, index: at), kind: IrKind.kindScalar, place: place))
 	end 'words'
 	return passed
 end 'wordArgs'
+
+// calledWordPlace is the place of the caller's that the word at i of the call of callee being emitted (l.callWords) comes from and goes back to.
+function calledWordPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, i Count) returns Placed
+	let param = try paramWordParam(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: l.callWords.placeAt(i)) otherwise panic("ir: a word that comes back is no parameter's")
+	return variablePlace(l, p: p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(param))
+end 'calledWordPlace'
 
 // HeldWord says who holds a word of a call while the call has it: the word, by its place among those that come back, and the entry of the
 // debug info of a variable, of the held word of another place, or of a stub's own name for it.
@@ -363,9 +381,9 @@ function holdLent(mutates l Lowerer, p ast.Project, ms ast.ModuleState, args Reg
 			match owed 'owed'
 				relend(place, given) then holdLentVariable(l, held: held, word: i, place: place, isLent: given == addr)
 				element(_, _, _, _) then continue 'lent'
-				byteAt(_, _) then continue 'lent'
-				word(_, _) then continue 'lent'
-				retag(_, _, _, _) then continue 'lent'
+				byteAt(_, _, _) then continue 'lent'
+				word(_, _, _) then continue 'lent'
+				retag(_, _, _, _, _) then continue 'lent'
 			end 'owed'
 		end 'lent'
 	end 'words'
@@ -440,7 +458,7 @@ end 'nowHolds'
 // takeWordsBack puts the words that the call just emitted gives back in the places whose addresses args have, whether or not it
 // failed (mayFail): a variable's by a store of its slot, which defines it for the debug info, where one that is only set has no value
 // until the call is known to have returned (defineSetArguments). held are the call's HeldWords.
-function takeWordsBack(mutates l Lowerer, args RegList, held HeldWords, mayFail bool)
+function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList, held HeldWords, mayFail bool)
 	var taken = RegList.create(0)
 	for i in 0 upto l.callWords.count() 'takewords'
 		let word = newReg(l, kind: IrKind.kindScalar)
@@ -465,7 +483,8 @@ function takeWordsBack(mutates l Lowerer, args RegList, held HeldWords, mayFail 
 			markBack(l, held: held, word: i)
 			continue 'places'
 		end 'variable'
-		emit(l, i: newStoreAt(argAt(args, index: l.callWords.placeAt(i)), src: word))
+		let place = calledWordPlace(l, p: p, ms: ms, callee: callee, i: i)
+		emit(l, i: newStoreAt(argAt(args, index: l.callWords.placeAt(i)), src: word, place: place))
 		markBack(l, held: held, word: i)
 		for lent in held 'held'
 			if lent.word == i then endHold(l, binding: lent.binding, taken: word)
@@ -535,9 +554,9 @@ function holdCopied(mutates l Lowerer, owed WriteBack)
 	if not l.b.keepsSpans then return
 	match owed 'owed'
 		element(_, arr, _, slot) then holdBufferCopy(l, arr: arr, slot: slot)
-		byteAt(at, slot) then holdPlaceCopy(l, addr: at, slot: slot, isWord: l.b.f.instrAt(madeAt(l, r: at)).op == Opcode.opFieldAddr)
-		word(address, slot) then holdPlaceCopy(l, addr: address, slot: slot, isWord: true)
-		retag(address, slot, _, _) then holdPlaceCopy(l, addr: address, slot: slot, isWord: false)
+		byteAt(at, slot, _) then holdPlaceCopy(l, addr: at, slot: slot, isWord: l.b.f.instrAt(madeAt(l, r: at)).op == Opcode.opFieldAddr)
+		word(address, slot, _) then holdPlaceCopy(l, addr: address, slot: slot, isWord: true)
+		retag(address, slot, _, _, _) then holdPlaceCopy(l, addr: address, slot: slot, isWord: false)
 		relend(place, _) then endLentVariable(l, place: place)
 	end 'owed'
 end 'holdCopied'
@@ -564,9 +583,9 @@ function releaseCopy(mutates l Lowerer, owed WriteBack)
 	if l.heldCopies.count() == 0 then return
 	let slot = match owed 'owed'
 		element(_, _, _, slot) gives slot
-		byteAt(_, slot) gives slot
-		word(_, slot) gives slot
-		retag(_, slot, _, _) gives slot
+		byteAt(_, slot, _) gives slot
+		word(_, slot, _) gives slot
+		retag(_, slot, _, _, _) gives slot
 		relend(_, _) gives noSlotLent
 	end 'owed'
 	var i = l.heldCopies.count()

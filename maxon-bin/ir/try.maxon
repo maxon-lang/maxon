@@ -186,6 +186,12 @@ function thrownCase(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return unionTag(l, p: p, ms: ms, t: thrown, v: value)
 end 'thrownCase'
 
+// boxedTag is the case index of the union t in its box v.
+function boxedTag(mutates l Lowerer, t ast.TypeID, v Reg) returns Reg
+	let place = tagPlace(l, owner: t)
+	return readField(l, obj: v, offset: ast.tagOffset, kind: IrKind.kindScalar, place: place)
+end 'boxedTag'
+
 // unionTag is tagReg of a union type t that is already applied.
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
@@ -193,7 +199,7 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 		unionNiche or
 		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
-		unionBoxed gives readField(l, obj: v, offset: ast.tagOffset, kind: IrKind.kindScalar)
+		unionBoxed gives boxedTag(l, t: t, v: v)
 		unionTagged gives taggedTag(l, v: v)
 	end 'form'
 end 'unionTag'
@@ -381,7 +387,8 @@ function errorBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let contents = ast.emittedContents(p, tt: ms.types, t: tuple)
 	let box = newReg(l, kind: IrKind.kindManaged)
 	emitAlloc(l, dst: box, bytes: contents.bytes, ty: t, drop: 0)
-	emit(l, i: newStoreField(box, offset: ast.partOffset(ms.types, reads: p.types, layout: contents, index: 0), src: value, borrow: false))
+	let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: 0)
+	emit(l, i: newStoreField(box, offset: ast.partOffset(ms.types, reads: p.types, layout: contents, index: 0), src: value, borrow: false, place: place))
 	return box
 end 'errorBox'
 
@@ -416,16 +423,17 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let kind = kindOfType(p, ms: ms, t: t)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: errDrop, index: 0)
 	let values = l.b.f.newSlot(kind)
-	let held = readField(l, obj: err, offset: offset, kind: kind)
+	let place = fieldOf(l, p: p, ms: ms, owner: errDrop, index: 0)
+	let held = readField(l, obj: err, offset: offset, kind: kind, place: place)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
 	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)
 	emit(l, i: newStoreSlot(values, src: empty, borrow: false))
 	goTo(l, target: paths.join)
 	l.cur = paths.other
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(addr, obj: err, offset: offset))
+	emit(l, i: newFieldAddr(addr, obj: err, offset: offset, place: place))
 	let moved = newReg(l, kind: kind)
-	emit(l, i: newMoveAt(moved, addr: addr))
+	emit(l, i: newMoveAt(moved, addr: addr, place: place))
 	emit(l, i: newStoreSlot(values, src: moved, borrow: false))
 	goTo(l, target: paths.join)
 	emitDropReg(l, p: p, ms: ms, src: err, ty: errDrop)

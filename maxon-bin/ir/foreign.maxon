@@ -121,7 +121,7 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if hasPart then _ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.partOpened, args: argsOf2(worker, b: key))
 	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.lookedUp, args: argsOf2(worker, b: key))
 	let box = recordAlloc(l, p: p, ms: ms, t: made)
-	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false))
+	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false, place: rawAccess()))
 	let layout = ast.emittedContents(p, tt: ms.types, t: made)
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
@@ -161,7 +161,7 @@ function lowerForeignClose(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
 	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 0, t: owner))
 	let value = load(l, slot: slot)
-	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
+	let worker = readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar, place: rawAccess())
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignClose, args: argsOf1(worker), routine: ast.noFunc)
 	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
 end 'lowerForeignClose'
@@ -246,7 +246,7 @@ end 'lowerForeignRequest'
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
 	let value = selfOf(l, p: p, ms: ms, entry: entry)
-	return readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
+	return readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar, place: rawAccess())
 end 'workerOfSelf'
 
 // firstArgument is what the member entry is given after its receiver.
@@ -609,7 +609,9 @@ function lendWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		end 'crossing'
 		return LentBlock.one(lendOne(l, p: p, ms: ms, call: call, at: argument.at, bytes: bytes, cleared: true))
 	end 'set'
-	let held = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty))
+	let ty = applyType(l, p: p, ms: ms, t: argument.ty)
+	let place = variablePlace(l, p: p, ms: ms, t: ty)
+	let held = lentWordAt(l, addr: argument.given, kind: kindOf(l, p: p, ms: ms, t: argument.ty), place: place)
 	return match argument.crossing 'crossing'
 		address(value, _) gives LentBlock.one(lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: argument.ty, v: held))
 		elements(element) gives lendElements(l, p: p, ms: ms, call: call, at: argument.at, element: element, t: argument.ty, arr: held)
@@ -762,7 +764,9 @@ end 'givePointer'
 
 // giveArray gives each element of the caller's array what C wrote for it: of as many as the array was lent with, which it still has.
 function giveArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument, place ForeignPlace, element ast.CValue)
-	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged)
+	let ty = applyType(l, p: p, ms: ms, t: argument.ty)
+	let lent = variablePlace(l, p: p, ms: ms, t: ty)
+	let arr = lentWordAt(l, addr: argument.given, kind: IrKind.kindManaged, place: lent)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignLengthKept, args: argsOf2(arr, b: argument.lent.count), routine: ast.noFunc)
 	let elements = ForeignElements.of(l, p: p, ms: ms, t: argument.ty, count: argument.lent.count, step: element.size)
 	readElements(l, p: p, ms: ms, call: call, place: place, elements: elements, arr: arr)
