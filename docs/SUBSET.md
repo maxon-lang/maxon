@@ -5366,6 +5366,13 @@ them bound (`valueIn`), and finding instances follows the read to the calls of t
 other static let of a generic type is one value, read through the type itself (`Box.limit`); read through an instance or a
 typealias of one it is maxon's `E2073`. A `static var` is not supported.
 
+**A constant's size.** A constant is laid out whole in the executable's data, so a top-level or `static let`, a case's raw
+value and a field's default may lay out at most 16777216 bytes (2^24) there. A larger one is `E3227`, which names the bytes:
+build the value in a function that returns it. Every byte that the value adds counts: each array's header and elements, the
+room of `create(n, zeroed: false)`, each String's text, and each copy, so a constant named inside another counts again there
+and `FixedArray.create(value:)` counts the value once for each element. A value built where it is read, the same `create`
+in a function's body among them, has no such limit.
+
 ### Lazy parameters
 
 `lazy` before a parameter's name, in place of a convention, makes the parameter lazy: `function debug(lazy message String)`.

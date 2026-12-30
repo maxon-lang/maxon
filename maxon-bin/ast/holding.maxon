@@ -327,6 +327,38 @@ function carriedPayload(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	return carried
 end 'carriedPayload'
 
+// boxWords is how many words the box of a number of words of values takes: one for a box of none, and a first word for a
+// union's case index when tagged.
+export function boxWords(values Count, tagged bool) returns Count
+	var words = values
+	if words < 1 then words = 1
+	if tagged then words = table.successor(words)
+	return words
+end 'boxWords'
+
+// inlinedRecord is the record that the field at index of the record owner keeps among the owner's own words: one held in
+// place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
+// declared as an instance over the owner's type parameters (Pair with T) is a box in every instance, as the layout of such a
+// field cannot depend on what each instance binds.
+export function inlinedRecord(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns Option with TypeID
+	if isTupleType(tt, reads: reads, t: owner) then return Option.none
+	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+	let field = boundType(tt, reads: reads, owner: owner, declared: declared)
+	if typeKind(tt, reads: reads, t: field) != TypeKind.record or not heldInPlace(tt, reads: reads, t: field) then return Option.none
+	return Option.some(field)
+end 'inlinedRecord'
+
+// packedElementBytes is what an element held as one byte takes in an array's buffer (packsByte).
+export let packedElementBytes = 1 as Count
+
+// arrayStride is how many bytes an element takes in the buffer of an array of the type ty that the data can hold
+// (arrayInData): one where it packs a byte, a String's two words, or a word.
+function arrayStride(tt TypeSlot, reads TypeTable, b Builtins, ty TypeID, mutates targetReads TargetReads) returns Count
+	let elem = typeArgAt(tt, reads: reads, t: contentType(tt, reads: reads, t: ty), index: 0)
+	if packsByte(tt, reads: reads, b: b, elem: elem, targetReads: targetReads) then return packedElementBytes
+	return stringValueBytes if heldAsString(tt, reads: reads, t: elem) else wordBytes
+end 'arrayStride'
+
 // memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance
 // owner: a String, or a union whose one payload is one there, as an Option with T is for a T bound to String. Every other form
 // takes one word whatever the instance binds, so this is all that a member's room asks past boundType. A union within a union

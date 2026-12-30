@@ -58,6 +58,14 @@ release's version as its heading when the release is cut.
   conditional `try`'s `else`, or a `let` or `var` of a tuple assignment declares it. 0.7.0 accepted it there.
   Fix: give the name no leading `__`.
 
+#### Constants
+
+- A top-level or `static let`, a case's raw value or a field's default that would lay out more than 16777216 bytes (2^24)
+  in the executable's data is refused (`E3227`), which names the bytes it would lay out. 0.7.0 laid it out, however large.
+  Fix: build the value in a function that returns it, and read what the function returns where the constant was read:
+  `let table = Wholes.create(3000000, zeroed: true)` becomes `function table() returns Wholes` with
+  `return Wholes.create(3000000, zeroed: true)`.
+
 #### Arithmetic and types
 
 - A constant past `i64.max` that has no alias is shifted as the unsigned number it is: a `shr` of it fills with zeros and

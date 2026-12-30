@@ -28,7 +28,7 @@ function recordInPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, record ast.Typ
 	if counted.find(record as Count, slot: slot) then return counted.valueAt(slot)
 	var words = 0 as Count
 	for i in 0 upto fieldsOf(tt, reads: reads, owner: record) 'each'
-		let taken = match consumes inlinedRecord(tt, reads: reads, owner: record, index: i) 'inlined'
+		let taken = match consumes ast.inlinedRecord(tt, reads: reads, owner: record, index: i) 'inlined'
 			some(inner) gives recordInPlaceWords(tt, reads: reads, record: inner, counted: counted)
 			none gives fieldWords(tt, reads: reads, owner: record, index: i)
 		end 'inlined'
@@ -38,17 +38,6 @@ function recordInPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, record ast.Typ
 	counted.insert(record as Count, value: boxed)
 	return boxed
 end 'recordInPlaceWords'
-
-// inlinedRecord is the record that the field at index of the record owner keeps among the owner's own words: one held in
-// place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
-// declared as an instance over the owner's type parameters (Pair with T) is a box in every instance, as the layout of such a
-// field cannot depend on what each instance binds.
-function inlinedRecord(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Option with ast.TypeID
-	if ast.isTupleType(tt, reads: reads, t: owner) then return Option.none
-	let field = boundFieldType(tt, reads: reads, owner: owner, index: index)
-	if ast.typeKind(tt, reads: reads, t: field) != ast.TypeKind.record or not ast.heldInPlace(tt, reads: reads, t: field) then return Option.none
-	return Option.some(field)
-end 'inlinedRecord'
 
 // A view of an array (ast.TypeKind.builtinView) is held in place as viewWords words: the array it borrows, lent, the index
 // of its first element in the array, and its count.
@@ -90,9 +79,6 @@ export union Holding
 	heldTagged
 end 'Holding'
 
-// packedBytes is what an element held as heldPacked takes in an array's buffer.
-let packedBytes = 1 as Count
-
 // holding is how the holder keeps a value of the type t, an instance's types as it is bound. It is built from the predicates
 // of the forms (ast.heldInPlace, ast.packsByte) in this one place, and every part of the compiler that depends on the way a
 // value is held matches on its answer, every case named, so that a new way fails the build wherever it is not decided.
@@ -115,7 +101,7 @@ export function holdingBytes(h Holding) returns Count
 		heldAddress(_) gives wordBytes
 		heldString gives stringValueBytes
 		heldInline(words) gives wordOffset(words)
-		heldPacked gives packedBytes
+		heldPacked gives ast.packedElementBytes
 	end 'holding'
 end 'holdingBytes'
 
@@ -156,7 +142,7 @@ function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner 
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
-	return match consumes inlinedRecord(tt, reads: reads, owner: owner, index: index) 'inlined'
+	return match consumes ast.inlinedRecord(tt, reads: reads, owner: owner, index: index) 'inlined'
 		some(field) gives Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
 		none gives formHolding(tt, reads: reads, t: t) if ast.isTupleType(tt, reads: reads, t: owner) else memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
 	end 'inlined'
@@ -214,7 +200,7 @@ end 'elementIsBoxed'
 // of them asks it here.
 export function plainElementBytes(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns Count
 	return match elementHolding(tt, reads: reads, b: b, t: t) 'way'
-		heldPacked gives packedBytes
+		heldPacked gives ast.packedElementBytes
 		heldWord gives wordBytes
 		heldInline(words) gives wordOffset(words)
 		heldString or
@@ -359,13 +345,9 @@ function errorBias(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns W
 	end 'form'
 end 'errorBias'
 
-// boxBytes is the size of a box of a number of words of values (one for a box of none), and a first word for a union's
-// case index when tagged.
+// boxBytes is the size of a box of a number of words of values, with its case index where tagged (ast.boxWords).
 export function boxBytes(values Count, tagged bool) returns Count
-	var words = values
-	if words < 1 then words = 1
-	if tagged then words = table.successor(words)
-	return wordOffset(words)
+	return wordOffset(ast.boxWords(values, tagged: tagged))
 end 'boxBytes'
 
 // fieldOffset is where a value sits in a box after a number of words of the values before it: after the case index when

@@ -21,85 +21,237 @@ export enum ConstForm
 	end 'mayBeBuilt'
 end 'ConstForm'
 
-typealias ConstFormList = Array with ConstForm
+// mostConstantBytes is the most that a constant, or a field's default, may lay out in the executable's data. A constant is
+// laid out there whole and never changes, so a bigger one is a table that a function can build.
+let mostConstantBytes = 16777216 as Count
 
-typealias WalkedDefaults = Array with Count
+// DataSize is a number of bytes of the executable's data, or more than a Count holds.
+export type DataSize
+	var bytes as Count
+	var uncounted as bool
 
-// FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and the forms other
+	export static function of(bytes Count) returns DataSize
+		return DataSize{bytes: bytes, uncounted: false}
+	end 'of'
+
+	export static function none() returns DataSize
+		return DataSize.of(0)
+	end 'none'
+
+	static function beyondCount() returns DataSize
+		return DataSize{bytes: 0, uncounted: true}
+	end 'beyondCount'
+
+	function plus(other DataSize) returns DataSize
+		if uncounted or other.uncounted then return DataSize.beyondCount()
+		return DataSize.of(try bytes + other.bytes otherwise return DataSize.beyondCount())
+	end 'plus'
+
+	// times is the size of count copies, which of no copy is none however large one is.
+	function times(count Count) returns DataSize
+		if count == 0 then return DataSize.none()
+		if uncounted then return DataSize.beyondCount()
+		return DataSize.of(try bytes * count otherwise return DataSize.beyondCount())
+	end 'times'
+
+	// less is the size with up to taken bytes of it left out.
+	function less(taken Count) returns DataSize
+		if uncounted then return DataSize.beyondCount()
+		return DataSize.of(try bytes - taken otherwise 0)
+	end 'less'
+
+	// paddedToWords is the size rounded up to whole words, as the data pads a buffer of bytes and a text.
+	function paddedToWords() returns DataSize
+		if uncounted then return DataSize.beyondCount()
+		return self.plus(DataSize.of(try wholeWords(bytes) - bytes otherwise panic("ast: a size rounded down")))
+	end 'paddedToWords'
+
+	export function pastLimit() returns bool
+		return uncounted or bytes > mostConstantBytes
+	end 'pastLimit'
+
+	// covers is whether bytes of data are no more than the size.
+	export function covers(laid Count) returns bool
+		return uncounted or laid <= bytes
+	end 'covers'
+
+	export function toString() returns String
+		if uncounted then return "more than {u64MaxCount}"
+		return "{bytes}"
+	end 'toString'
+end 'DataSize'
+
+// pastLimitMessage is what refuses subject, whose value would lay out size.
+export function pastLimitMessage(subject String, size DataSize) returns String
+	return "{subject} would lay out {size.toString()} bytes in the executable's data, past the limit of {mostConstantBytes}: build it in a function that returns it"
+end 'pastLimitMessage'
+
+// wholeWords is bytes rounded up to whole words, as the data pads a buffer of bytes and a text.
+export function wholeWords(bytes Count) returns Count
+	let over = bytes mod wordBytes
+	if over == 0 then return bytes
+	return try bytes + (wordBytes - over) otherwise bytes
+end 'wholeWords'
+
+// textRoom is how many bytes the bytes of a text take in the data: whole words, so a word-at-a-time read of them stays in
+// their piece, and at least one byte for the empty text, whose address, never 0, is what tells it from an empty place and
+// must name a byte of the piece that holds it, which the link moves whole.
+export function textRoom(text String) returns Count
+	var bytes = text.byteLength() as Count
+	if bytes == 0 then bytes = 1
+	return wholeWords(bytes)
+end 'textRoom'
+
+// ConstData is what a value that is not built adds to the executable's data: size is the bytes of the boxes and the texts it
+// lays out, width the words that its holder keeps it in, and boxWords, of a record's box, the words of the box, which a field
+// held in place takes among its owner's instead.
+export type ConstData
+	export var size as DataSize
+	export var width as Count
+	export var boxWords as Count
+
+	export static function make(consumes size DataSize, width Count, boxWords Count) returns ConstData
+		return ConstData{size: size, width: width, boxWords: boxWords}
+	end 'make'
+end 'ConstData'
+
+// Walked is what the walk of a value finds: its form, and its data where it is not built.
+export type Walked
+	export var form as ConstForm
+	export var data as ConstData
+
+	static function make(form ConstForm, consumes size DataSize, width Count, boxWords Count) returns Walked
+		return Walked{form: form, data: ConstData.make(size, width: width, boxWords: boxWords)}
+	end 'make'
+
+	static function built() returns Walked
+		return Walked.make(ConstForm.built, size: DataSize.none(), width: 1, boxWords: 0)
+	end 'built'
+
+	// word is a value of width words that lays nothing out beside them.
+	static function word(width Count) returns Walked
+		return Walked.make(ConstForm.word, size: DataSize.none(), width: width, boxWords: 0)
+	end 'word'
+
+	// assumed is a part that the check cannot see yet.
+	static function assumed() returns Walked
+		return Walked.make(ConstForm.assumed, size: DataSize.none(), width: 1, boxWords: 0)
+	end 'assumed'
+
+	// box is a value held in one word, the address of a box of the data.
+	static function box(form ConstForm, consumes size DataSize) returns Walked
+		return Walked.make(form, size: size, width: 1, boxWords: 0)
+	end 'box'
+
+	// asPart is the value as another takes it into its own data: built where it is a box past the limit, which is refused
+	// where it is declared and so is in no datum.
+	function asPart() returns Walked
+		if form == ConstForm.box and data.size.pastLimit() then return Walked.built()
+		return self.copy()
+	end 'asPart'
+
+	function copy() returns Walked
+		return Walked.make(form, size: data.size.clone(), width: data.width, boxWords: data.boxWords)
+	end 'copy'
+end 'Walked'
+
+typealias WalkedList = Array with Walked
+
+typealias WalkedKeys = Array with Count
+
+typealias WalkedByKey = table.IntMap with Walked
+
+// FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and what other
 // constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
-// typing and body, with the parameters of the literal factory being read bound to the forms of its arguments. open are the
-// assumed constants it is inside the values of, and defaults the field's defaults, each by its module and node; endless is
-// whether it met one of open again.
-type FormWalk
+// typing and body, with the parameters of the literal factory being read bound to what its arguments are; endless is
+// whether it met an assumed constant again. open and walked are the values it is inside and what it found of each, a constant's
+// or a field's default's by its module and node, so that a chain that reads the one before twice is walked once a link; and
+// reads are those of its answers that a target decides.
+export type FormWalk
 	var whole as bool
 	var params as LocalIDList
-	var args as ConstFormList
-	var open as DeclRefList
-	var defaults as WalkedDefaults
+	var args as WalkedList
+	var open as WalkedKeys
 	var endless as bool
+	var walked as WalkedByKey
+	export var reads as TargetReads
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), defaults: WalkedDefaults.create(0), endless: false}
+		return FormWalk{whole: whole, params: LocalIDList.create(0), args: WalkedList.create(0), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none()}
 	end 'make'
+
+	// afterCheck is a walk for once the modules it reaches are checked, which reads them whole.
+	export static function afterCheck() returns FormWalk
+		return FormWalk.make(true)
+	end 'afterCheck'
 end 'FormWalk'
 
-// checkedForm is the form of e, the value of a constant of the module of ms, as the checker types it with typing.
-export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID) returns ConstForm
+// checkedForm is what the walk finds of e, the value of a constant of the module of ms, as the checker types it with typing,
+// adding to targetReads what a target decides of it.
+export function checkedForm(p Project, ms ModuleState, typing Typing, e NodeID, mutates targetReads TargetReads) returns Walked
 	var w = FormWalk.make(false)
-	return formOf(w, p: p, ms: ms, typing: typing, tree: ms.tree(), e: e)
+	let walked = formOf(w, p: p, ms: ms, typing: typing, tree: ms.tree(), e: e)
+	targetReads.merge(w.reads)
+	return walked
 end 'checkedForm'
 
-// constantForm is the form of the constant ref where lowering reads it: the form the checker gave it, an assumed one walked
-// again whole. Since the walk is the same, a form the checker did not assume is the one lowering finds.
-export function constantForm(p Project, ms ModuleState, ref DeclRef) returns ConstForm
-	return constantFormIn(p, ms: ms, typing: p.typingAt(modIndex(ref.module)), tree: p.moduleAt(modIndex(ref.module)).tree, ref: ref)
+// constantForm is what the walk finds of the constant ref where lowering reads it: what the checker gave it, an assumed one
+// walked again whole. Since the walk is the same, a form the checker did not assume is the one lowering finds.
+export function constantForm(p Project, ms ModuleState, ref DeclRef) returns Walked
+	var w = FormWalk.make(true)
+	return walkedConstant(w, p: p, ms: ms, typing: p.typingAt(modIndex(ref.module)), tree: p.moduleAt(modIndex(ref.module)).tree, ref: ref).asPart()
 end 'constantForm'
 
-// constantFormIn is constantForm asked from the module of typing and tree, whose typing need not be a product yet, as it is
-// not while the module is checked. Every module that the walk then reads is one the module names, through others or not,
-// whose check has ended; and none of those names it, so a walk that leaves the module never comes back to it.
-function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
-	var w = FormWalk.make(true)
-	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
-end 'constantFormIn'
-
-// isMadeWhereRead is whether the constant ref, asked as constantFormIn is, is built by each read of it, so that no read lends a
-// place that lasts. One that holds itself is not: it has no value, which the build of its module refuses
-// (ir.refuseEndlessConstants) only where nothing else was refused.
+// isMadeWhereRead is whether the constant ref is built by each read of it, so that no read lends a place that lasts. It is
+// asked from the module of typing and tree, whose typing need not be a product yet, as it is not while the module is
+// checked. Every module that the walk then reads is one the module names, through others or not, whose check has ended; and
+// none of those names it, so a walk that leaves the module never comes back to it. A constant that holds itself is not
+// built: it has no value, which the build of its module refuses (ir.refuseEndlessConstants) only where nothing else was
+// refused.
 export function isMadeWhereRead(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns bool
 	var w = FormWalk.make(true)
-	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref) == ConstForm.built and not w.endless
+	return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref).asPart().form == ConstForm.built and not w.endless
 end 'isMadeWhereRead'
 
-// resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value holds itself without end, which
-// no datum does, so it is built, and so is all that holds it. The build of its module refuses it (ir.refuseEndlessConstants),
-// but a module that names that one, and a lint past a failure of the check, lower their reads of it without that refusal.
-function resolvedForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
-	let form = storedForm(p, ms: ms, ref: ref)
-	if form != ConstForm.assumed then return form
-	for outer in w.open 'open'
-		if outer.module != ref.module or outer.ordinal != ref.ordinal then continue 'open'
-		w.endless = true
-		return ConstForm.built
-	end 'open'
+// walkedConstant is what the walk w finds where it meets the constant ref, of the module of typing and tree, the size of
+// its data past the limit or not. A constant met inside its own value holds itself without end, which no datum does, so it
+// is built, and so is all that holds it. The build of its module refuses it (ir.refuseEndlessConstants), but a module that
+// names that one, and a lint past a failure of the check, lower their reads of it without that refusal.
+export function walkedConstant(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns Walked
+	let stored = storedForm(p, ms: ms, ref: ref)
+	if stored.form != ConstForm.assumed then return stored
 	let node = constantValueNode(p, ref: ref)
+	if w.open.contains(nodeWideKey(modIndex(ref.module), low: node as Count)) then w.endless = true
 	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)
-	w.open.push(ref.clone())
-	let resolved = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: ref.module, e: node)
-	_ = try w.open.pop() otherwise panic("ast: a walk left a constant it did not enter")
-	if resolved != ConstForm.box and resolved != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
+	let resolved = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: ref.module, e: node)
+	if resolved.form != ConstForm.box and resolved.form != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
 	return resolved
-end 'resolvedForm'
+end 'walkedConstant'
+
+// walkedExpr is what the walk w finds of e, a constant's value, a case's raw value or a field's default, of module, asked
+// from the module of typing and tree, the size of its data past the limit or not. It is built where the walk is inside it
+// already, since such a value holds one of its own kind without end, which no datum does, so it is made where it is read.
+export function walkedExpr(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns Walked
+	let key = nodeWideKey(modIndex(module), low: e as Count)
+	var slot as Count
+	if w.walked.find(key, slot: slot) then return w.walked.valueAt(slot).copy()
+	if w.open.contains(key) then return Walked.built()
+	w.open.push(key)
+	let found = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
+	_ = try w.open.pop() otherwise panic("ast: a walk left a value it did not enter")
+	w.walked.insert(key, value: found.copy())
+	return found
+end 'walkedExpr'
 
 // rawInData is whether the raw values of the cases of an enum or a union are datums of the executable, each a box: else
 // every case's is built where it is read, so a read has one owner whichever case it is. It is asked from the module of typing
-// and tree, as constantFormIn is.
+// and tree, as isMadeWhereRead is.
 export function rawInData(p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID) returns bool
 	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return false
 	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	var w = FormWalk.make(true)
 	for case in typeEntry(ms.types, reads: p.types, t: origin).cases 'each'
-		var w = FormWalk.make(true)
-		if formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr) != ConstForm.box then return false
+		if formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr).asPart().form != ConstForm.box then return false
 	end 'each'
 	return true
 end 'rawInData'
@@ -141,7 +293,7 @@ end 'storedRead'
 function isBuilt(p Project, ms ModuleState, typing Typing, code StoredCode) returns bool
 	enterExpr(p, module: code.module, node: code.node)
 	var w = FormWalk.make(true)
-	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node) 'form'
+	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node).asPart().form 'form'
 		built gives true
 		word or
 		box gives false
@@ -164,7 +316,7 @@ export function readsDatum(p Project, ms ModuleState, typing Typing, tree Tree, 
 	let read = through(tree, e: e)
 	if isNameRead(tree, typing: typing, e: read) 'name'
 		let name = typing.names.expect(read as Count, what: "name")
-		return name.kind == NameKind.nameConst and name.refit == 0 and constantForm(p, ms: ms, ref: name.decl) == ConstForm.box
+		return name.kind == NameKind.nameConst and name.refit == 0 and constantForm(p, ms: ms, ref: name.decl).form == ConstForm.box
 	end 'name'
 	if tree.kindOf(read) != NodeKind.memberExpr then return false
 	let member = typing.members.expect(read as Count, what: "member")
@@ -255,7 +407,7 @@ end 'makesOwn'
 
 // formIn is formOf for e, of module, walked from typing and tree: theirs while it is their module's, and the products of
 // module otherwise.
-function formIn(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns ConstForm
+function formIn(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns Walked
 	if module == typing.module then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
 	return formOf(w, p: p, ms: ms, typing: p.typingAt(modIndex(module)), tree: p.moduleAt(modIndex(module)).tree, e: e)
 end 'formIn'
@@ -279,9 +431,11 @@ export function isArrayCreate(op Intrinsic) returns bool
 	return op == Intrinsic.intrArrayCreate or op == Intrinsic.intrArrayCreateZeroed or op == Intrinsic.intrArrayFilled or op == Intrinsic.intrFixedArrayCreate or op == Intrinsic.intrFixedArrayFilled or op == Intrinsic.intrFixedArrayCreateCounted
 end 'isArrayCreate'
 
-// storedForm is the form the checker gave the constant ref (ConstValue.heldForm), and one not typed yet is built.
-function storedForm(p Project, ms ModuleState, ref DeclRef) returns ConstForm
-	return (try lentDeclConst(p, ms: ms, ref: ref) otherwise return ConstForm.built).heldForm()
+// storedForm is what the checker found of the constant ref (ConstValue.heldForm and ConstValue.data), and one not typed yet
+// is built.
+function storedForm(p Project, ms ModuleState, ref DeclRef) returns Walked
+	let value = try lentDeclConst(p, ms: ms, ref: ref) otherwise return Walked.built()
+	return Walked.make(value.heldForm(), size: value.data.size.clone(), width: value.data.width, boxWords: value.data.boxWords)
 end 'storedForm'
 
 // boxWith is the form of a box whose parts so far have the form, with one more of the form part: built where any part is,
@@ -292,23 +446,23 @@ function boxWith(form ConstForm, part ConstForm) returns ConstForm
 	return ConstForm.box
 end 'boxWith'
 
-// formOf is the form of e, of the module whose tree and typing are given.
-function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
-	if e == 0 then return ConstForm.built
+// formOf is what the walk finds of e, of the module whose tree and typing are given.
+function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
+	if e == 0 then return Walked.built()
 	let ty = nodeType(typing, node: e)
-	if ty == noType or boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return ConstForm.built
+	if ty == noType or boxedTo(typing, node: e) != noType or typing.rawReads.has(e as Count) then return Walked.built()
 	let k = tree.kindOf(e)
-	if isNumberConstant(ms.types, reads: p.types, t: ty) then return ConstForm.built if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else ConstForm.word
-	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return ConstForm.word
-	if k == NodeKind.strLit then return ConstForm.word if tree.strIsPlain(strLitPartsRef(tree, id: e)) else ConstForm.built
+	if isNumberConstant(ms.types, reads: p.types, t: ty) then return Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: e) else Walked.word(1)
+	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return Walked.word(1)
+	if k == NodeKind.strLit then return textForm(tree, e: e)
 	if isNameRead(tree, typing: typing, e: e) then return nameForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
 	if k == NodeKind.memberExpr then return memberForm(p, ms: ms, typing: typing, e: e, ty: ty)
 	if k == NodeKind.castExpr 'cast'
 		let inner = castExprE(tree, id: e)
 		return match constantCast(ms.types, reads: p.types, src: nodeType(typing, node: inner), target: ty) 'kind'
 			operand gives formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: inner)
-			word gives ConstForm.built if constantRuns(p, ms: ms, t: tree, typing: typing, e: inner) else ConstForm.word
-			built gives ConstForm.built
+			word gives Walked.built() if constantRuns(p, ms: ms, t: tree, typing: typing, e: inner) else Walked.word(1)
+			built gives Walked.built()
 		end 'kind'
 	end 'cast'
 	if k == NodeKind.callExpr then return callForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e, ty: ty)
@@ -317,41 +471,71 @@ function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tr
 	if k == NodeKind.fromExpr 'from'
 		// An array written `Type from [...]` is the literal built as that type; any other type is built by its init, which runs
 		// code.
-		if not isLiteralCollection(ms.types, reads: p.types, t: ty) then return ConstForm.built
+		if not isLiteralCollection(ms.types, reads: p.types, t: ty) then return Walked.built()
 		return arrayForm(w, p: p, ms: ms, typing: typing, tree: tree, e: fromExprValue(tree, id: e), ty: ty)
 	end 'from'
-	if k == NodeKind.byteStrLit then return ConstForm.box if arrayInData(ms.types, reads: p.types, ty: ty) else ConstForm.built
+	if k == NodeKind.byteStrLit 'bytes'
+		if not arrayInData(ms.types, reads: p.types, ty: ty) then return Walked.built()
+		let text = strPartsText(tree, partsRef: byteStrLitPartsRef(tree, id: e))
+		return Walked.box(ConstForm.box, size: arraySize(p, ms: ms, ty: ty, capacity: text.byteLength() as Count, targetReads: w.reads))
+	end 'bytes'
 	if k == NodeKind.charLit or k == NodeKind.selfExpr or k == NodeKind.binaryExpr or k == NodeKind.unaryExpr or k == NodeKind.asyncExpr or k == NodeKind.awaitExpr or k == NodeKind.spawnExpr or k == NodeKind.condExpr or k == NodeKind.rangeExpr or k == NodeKind.tryExpr or k == NodeKind.panicExpr or k == NodeKind.matchExpr or k == NodeKind.closureExpr or k == NodeKind.typeQueryExpr 'perUse'
 		// Computed where it is read: these run code or compute a number that the type of the expression does not hold.
-		return ConstForm.built
+		return Walked.built()
 	end 'perUse'
 	panic("ast: a constant's value holds the node {e} of kind {k.name}, which no form describes")
 end 'formOf'
 
-// nameForm is the form of a name in a value: another constant's, or the argument a parameter of the literal factory being
-// read is bound to. A function named as a value is a box in another piece of the data, which no constant points into, and a field
-// of self is no constant.
-function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
-	if not typing.names.has(e as Count) then return ConstForm.built
+// textForm is a string literal: a word where nothing is written in it, its two words and its bytes in the data.
+function textForm(tree Tree, e NodeID) returns Walked
+	let parts = strLitPartsRef(tree, id: e)
+	if not tree.strIsPlain(parts) then return Walked.built()
+	return Walked.make(ConstForm.word, size: DataSize.of(textRoom(strPartsText(tree, partsRef: parts))), width: stringWords, boxWords: 0)
+end 'textForm'
+
+// arraySize is the box of an array of the type ty, its header and a buffer of capacity elements.
+function arraySize(p Project, ms ModuleState, ty TypeID, capacity Count, mutates targetReads TargetReads) returns DataSize
+	let stride = arrayStride(ms.types, reads: p.types, b: p.builtins, ty: ty, targetReads: targetReads)
+	return DataSize.of(arrayHeaderBytes).plus(DataSize.of(stride).times(capacity).paddedToWords())
+end 'arraySize'
+
+// recordSize is the box of a record, a tuple or a union of the words of values given.
+function recordSize(words Count, tagged bool) returns DataSize
+	return DataSize.of(wordBytes).times(boxWords(words, tagged: tagged))
+end 'recordSize'
+
+// nameForm is what a name in a value is: another constant, or the argument a parameter of the literal factory being read is
+// bound to, which is laid out at the call and lays out no more here. A function named as a value is a box in another piece of
+// the data, which no constant points into, and a field of self is no constant.
+function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
+	if not typing.names.has(e as Count) then return Walked.built()
 	let name = typing.names.expect(e as Count, what: "name")
-	if name.kind == NameKind.nameConst then return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: name.decl) if w.whole else storedForm(p, ms: ms, ref: name.decl)
+	if name.kind == NameKind.nameConst then return walkedConstant(w, p: p, ms: ms, typing: typing, tree: tree, ref: name.decl).asPart() if w.whole else storedForm(p, ms: ms, ref: name.decl)
 	if name.kind == NameKind.nameLocal 'param'
 		for i in 0 upto w.params.count() 'each'
-			if w.params.get(i) == name.local then return try w.args.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
+			if w.params.get(i) != name.local then continue 'each'
+			let arg = try w.args.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
+			return Walked.make(arg.form, size: DataSize.none(), width: arg.data.width, boxWords: arg.data.boxWords)
 		end 'each'
 	end 'param'
-	return ConstForm.built
+	return Walked.built()
 end 'nameForm'
 
-// memberForm is the form of a member read in a value: a case of an enum is a word, and a case of a union with no payload is
+// memberForm is what a member read in a value is: a case of an enum is a word, and a case of a union with no payload is
 // what unionForm says. A field, a raw value or a name read off another value is read where the constant is.
-function memberForm(p Project, ms ModuleState, typing Typing, e NodeID, ty TypeID) returns ConstForm
-	if not typing.members.has(e as Count) then return ConstForm.built
+function memberForm(p Project, ms ModuleState, typing Typing, e NodeID, ty TypeID) returns Walked
+	if not typing.members.has(e as Count) then return Walked.built()
 	let kind = typing.members.expect(e as Count, what: "member").kind
-	if kind == MemberKind.memberEnumCase then return ConstForm.word
-	if kind == MemberKind.memberUnionCase then return ConstForm.word if inNoBox(p, ms: ms, t: ty) else ConstForm.box
-	return ConstForm.built
+	if kind == MemberKind.memberEnumCase then return Walked.word(1)
+	if kind != MemberKind.memberUnionCase then return Walked.built()
+	if inNoBox(p, ms: ms, t: ty) then return Walked.word(emptyCaseWidth(p, ms: ms, t: ty))
+	return Walked.box(ConstForm.box, size: recordSize(0, tagged: true))
 end 'memberForm'
+
+// emptyCaseWidth is how many words the case without a payload of the union t, held in no box, takes.
+function emptyCaseWidth(p Project, ms ModuleState, t TypeID) returns Count
+	return stringWords if unionForm(ms.types, reads: p.types, t: t) == UnionForm.unionString else 1
+end 'emptyCaseWidth'
 
 // inNoBox is whether a case of the type t is held in no box (unionForm): its word is its payload, for the case that carries
 // one, or the word that stands for the case, a niche or the null form's 0 among them.
@@ -359,66 +543,127 @@ function inNoBox(p Project, ms ModuleState, t TypeID) returns bool
 	return typeKind(ms.types, reads: p.types, t: t) == TypeKind.unionTy and not heldAsBox(ms.types, reads: p.types, t: t)
 end 'inNoBox'
 
-// callForm is the form of a call in a value: a copy is its receiver's, a case of a union with a payload a box of its values
-// or, of a union held in no box, its payload's, `create` of an array a box where what it is given is known, and a literal factory
-// the record literal its body returns.
-function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns ConstForm
-	if not typing.calls.has(e as Count) then return ConstForm.built
+// partsForm is what the values that one box holds are together: its form a box's with each of them, their data summed, and
+// for its width the words that all of them take; built where one is, with parts holding each.
+function partsForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, values NodeIDList, sets parts WalkedList) returns Walked
+	parts = WalkedList.create(0)
+	var form = ConstForm.box
+	var size = DataSize.none()
+	var words = 0 as Count
+	for value in values 'each'
+		let part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
+		form = boxWith(form, part: part.form)
+		if form == ConstForm.built then return Walked.built()
+		size = size.plus(part.data.size)
+		words = try words + part.data.width otherwise panic("ast: a box past memory")
+		parts.push(part)
+	end 'each'
+	return Walked.make(form, size: size, width: words, boxWords: 0)
+end 'partsForm'
+
+// callForm is what a call in a value is: a copy is its receiver, a case of a union with a payload a box of its values or, of
+// a union held in no box, its payload, `create` of an array a box where what it is given is known, and a literal factory the
+// record literal its body returns.
+function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns Walked
+	if not typing.calls.has(e as Count) then return Walked.built()
 	let info = typing.calls.expect(e as Count, what: "call")
 	if info.kind == CallKind.callCopy then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: info.kind))
 	if info.kind == CallKind.callUnionCtor 'ctor'
 		if inNoBox(p, ms: ms, t: ty) 'payload'
 			// The value is its one payload's, whose key a tagged word adds, or the word of a case without one.
-			if info.ordered.count() == 0 then return ConstForm.word
+			if info.ordered.count() == 0 then return Walked.word(emptyCaseWidth(p, ms: ms, t: ty))
 			return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: info.ordered.get(0))
 		end 'payload'
-		var form = ConstForm.box
-		for value in info.ordered 'each'
-			form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
-			if form == ConstForm.built then return form
-		end 'each'
-		return form
+		var payloads as WalkedList
+		let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered, parts: payloads)
+		if parts.form == ConstForm.built then return parts
+		return Walked.box(parts.form, size: parts.data.size.plus(recordSize(parts.data.width, tagged: true)))
 	end 'ctor'
-	if info.kind != CallKind.callStatic or info.fn == noFunc then return ConstForm.built
+	if info.kind != CallKind.callStatic or info.fn == noFunc then return Walked.built()
 	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if isArrayCreate(op) then return createForm(w, p: p, ms: ms, typing: typing, tree: tree, info: info, op: op, ty: ty)
-	if op != Intrinsic.intrNone then return ConstForm.built
+	if op != Intrinsic.intrNone then return Walked.built()
 	return factoryForm(w, p: p, ms: ms, typing: typing, tree: tree, info: info)
 end 'callForm'
 
-// createForm is the form of a call of `create` of an Array or a FixedArray: a box where the data lays out the array, its count
-// is one the type states or a word, and the value it fills with, if any, is known.
-function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo, op Intrinsic, ty TypeID) returns ConstForm
-	if not arrayInData(ms.types, reads: p.types, ty: ty) then return ConstForm.built
+// createForm is what a call of `create` of an Array or a FixedArray is: a box where the data lays out the array, its count
+// is one the type states or a number known here, and the value it fills with, if any, is known. The buffer has room for the
+// count, whatever elements it holds, and a value is laid out again for each element.
+function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo, op Intrinsic, ty TypeID) returns Walked
+	if not arrayInData(ms.types, reads: p.types, ty: ty) then return Walked.built()
 	let stated = op == Intrinsic.intrFixedArrayCreate or op == Intrinsic.intrFixedArrayFilled
 	let first = try info.ordered.get(0) otherwise 0 as NodeID
-	if not stated and (first == 0 or formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: first) != ConstForm.word) then return ConstForm.built
+	var count = 0 as Count
+	if stated 'typed'
+		count = statedCount(ms.types, reads: p.types, t: ty)
+	end 'typed' else 'argument'
+		if first == 0 or formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: first).form != ConstForm.word then return Walked.built()
+		match consumes knownCount(p, ms: ms, typing: typing, tree: tree, e: first) 'count'
+			some(known) then count = known
+			none then return Walked.built()
+		end 'count'
+	end 'argument'
+	var values = NodeIDList.create(0)
 	var value = 0 as NodeID
 	if op == Intrinsic.intrFixedArrayFilled then value = first
 	if op == Intrinsic.intrArrayFilled then value = try info.ordered.get(1) otherwise 0 as NodeID
-	if value == 0 then return ConstForm.box
-	return boxWith(ConstForm.box, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value))
+	if value != 0 then values.push(value)
+	var walked as WalkedList
+	let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: values, parts: walked)
+	if parts.form == ConstForm.built then return parts
+	return Walked.box(parts.form, size: arraySize(p, ms: ms, ty: ty, capacity: count, targetReads: w.reads).plus(parts.data.size.times(count)))
 end 'createForm'
 
-// factoryForm is the form of a call of a literal factory, a function whose body is one return of a record literal: built
-// where an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body,
-// which the checker types after the constants, is assumed.
-function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns ConstForm
-	var args = ConstFormList.create(0)
+// knownCount is the number that e, a count whose form is a word, is, or none where the walk knows no number of it.
+function knownCount(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Option with Count
+	let ty = nodeType(typing, node: e)
+	if isNumberConstant(ms.types, reads: p.types, t: ty) then return countOf(typeEntry(ms.types, reads: p.types, t: ty).minVal)
+	let k = tree.kindOf(e)
+	if k == NodeKind.intLit then return countOf(intLitValue(tree, id: e))
+	if k == NodeKind.castExpr 'cast'
+		let inner = castExprE(tree, id: e)
+		let source = nodeType(typing, node: inner)
+		return match constantCast(ms.types, reads: p.types, src: source, target: ty) 'kind'
+			operand gives knownCount(p, ms: ms, typing: typing, tree: tree, e: inner)
+			word gives countOf(typeEntry(ms.types, reads: p.types, t: source).minVal)
+			built gives Option.none
+		end 'kind'
+	end 'cast'
+	if k == NodeKind.callExpr and typing.calls.has(e as Count) and typing.calls.expect(e as Count, what: "call").kind == CallKind.callCopy 'copy'
+		return knownCount(p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: CallKind.callCopy))
+	end 'copy'
+	match consumes constantHeld(p, ms: ms, tree: tree, typing: typing, e: e) 'constant'
+		some(part) then return match part.number.span() 'span'
+			some(span) gives countOf(span.low)
+			none gives Option.none
+		end 'span'
+		none then return Option.none
+	end 'constant'
+end 'knownCount'
+
+function countOf(v I128) returns Option with Count
+	if not v.fitsU64() then return Option.none
+	return Option.some(v.lo)
+end 'countOf'
+
+// factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
+// an argument is, or is an integer converted to a float parameter, which the data does not do; at check its body, which the
+// checker types after the constants, is assumed. Every argument is laid out at the call.
+function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, info CallInfo) returns Walked
 	for i in 0 upto info.ordered.count() 'each'
 		let arg = info.ordered.get(i)
-		if arg == 0 then return ConstForm.built
-		if i < info.paramSpecs.count() and isFloatType(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty) and isIntType(ms.types, reads: p.types, t: nodeType(typing, node: arg)) then return ConstForm.built
-		let form = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: arg)
-		if form == ConstForm.built then return form
-		args.push(form)
+		if arg == 0 then return Walked.built()
+		if i < info.paramSpecs.count() and isFloatType(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty) and isIntType(ms.types, reads: p.types, t: nodeType(typing, node: arg)) then return Walked.built()
 	end 'each'
-	if not w.whole then return ConstForm.assumed
+	var args as WalkedList
+	let given = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered, parts: args)
+	if given.form == ConstForm.built then return given
+	if not w.whole then return Walked.assumed()
 	let fn = info.fn
 	var body as FuncBody
 	match shownFactory(p, ms: ms, f: fn) 'shape'
 		some(admitted) then body = admitted.clone()
-		none then return ConstForm.built
+		none then return Walked.built()
 	end 'shape'
 	let module = body.module
 	let literal = returnedLiteral(tree, body: body) if module == typing.module else returnedLiteral(p.moduleAt(modIndex(module)).tree, body: body)
@@ -429,55 +674,59 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	end 'bind'
 	let savedParams = exchange(w.params, value: params)
 	let savedArgs = exchange(w.args, value: args)
-	let form = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: value)
+	let made = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: value)
 	w.params = savedParams
 	w.args = savedArgs
-	return form
+	if made.form == ConstForm.built then return made
+	return Walked.make(made.form, size: given.data.size.plus(made.data.size), width: made.data.width, boxWords: made.data.boxWords)
 end 'factoryForm'
 
-// literalForm is the form of a record or tuple literal: a box of its fields, of which one left to its default is read from
-// the record's declaration, perhaps another module's, which the checker has not typed (assumed); an empty array literal is a
-// box where the data lays out the array.
-function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
-	if not typing.structLits.has(e as Count) then return ConstForm.built
+// literalForm is what a record or tuple literal is: a box of its fields, of which one left to its default is read from the
+// record's declaration, perhaps another module's, which the checker has not typed (assumed), and one held in place keeps its
+// words among the box's in place of a box of its own; an empty array literal is a box where the data lays out the array.
+function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Walked
+	if not typing.structLits.has(e as Count) then return Walked.built()
 	let lit = typing.structLits.expect(e as Count, what: "record literal")
-	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray then return ConstForm.box if arrayInData(ms.types, reads: p.types, ty: lit.ty) else ConstForm.built
+	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray 'array'
+		if not arrayInData(ms.types, reads: p.types, ty: lit.ty) then return Walked.built()
+		return Walked.box(ConstForm.box, size: DataSize.of(arrayHeaderBytes))
+	end 'array'
 	var form = ConstForm.box
+	var size = DataSize.none()
+	var words = 0 as Count
 	for i in 0 upto lit.ordered.count() 'each'
 		let value = lit.ordered.get(i)
-		var part = ConstForm.assumed
+		var part = Walked.assumed()
 		if value != 0 'given'
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
 		end 'given' else if w.whole 'default'
 			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
-			part = defaultForm(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
+			part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr).asPart()
 		end 'default'
-		form = boxWith(form, part: part)
-		if form == ConstForm.built then return form
+		form = boxWith(form, part: part.form)
+		if form == ConstForm.built then return Walked.built()
+		var taken = part.data.width
+		var added = part.data.size.clone()
+		if inlinedRecord(ms.types, reads: p.types, owner: lit.ty, index: i).isSome() 'inline'
+			taken = part.data.boxWords
+			added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
+		end 'inline'
+		size = size.plus(added)
+		words = try words + taken otherwise panic("ast: a record past memory")
 	end 'each'
-	return form
+	return Walked.make(form, size: size.plus(recordSize(words, tagged: false)), width: 1, boxWords: boxWords(words, tagged: false))
 end 'literalForm'
 
-// defaultForm is the form of the field's default e of module, built where the walk is inside it already: such a value holds
-// one of its own kind without end, which no datum does, so it is made where it is read.
-function defaultForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns ConstForm
-	let at = nodeWideKey(modIndex(module), low: e as Count)
-	if w.defaults.contains(at) then return ConstForm.built
-	w.defaults.push(at)
-	let form = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
-	_ = try w.defaults.pop() otherwise panic("ast: a walk left a default it did not enter")
-	return form
-end 'defaultForm'
-
-// arrayForm is the form of an array literal e of the type ty: a box where the data lays out the array and each element is
-// known.
-function arrayForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns ConstForm
-	if not arrayInData(ms.types, reads: p.types, ty: ty) then return ConstForm.built
+// arrayForm is what an array literal e of the type ty is: a box where the data lays out the array and each element is known.
+function arrayForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, ty TypeID) returns Walked
+	if not arrayInData(ms.types, reads: p.types, ty: ty) then return Walked.built()
 	let elemsRef = collectionLitExprElemsRef(tree, id: e)
-	var form = ConstForm.box
+	var elements = NodeIDList.create(0)
 	for i in 0 upto tree.listLen(elemsRef) 'each'
-		form = boxWith(form, part: formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: tree.listAt(elemsRef, index: i) as NodeID))
-		if form == ConstForm.built then return form
+		elements.push(tree.listAt(elemsRef, index: i) as NodeID)
 	end 'each'
-	return form
+	var walked as WalkedList
+	let parts = partsForm(w, p: p, ms: ms, typing: typing, tree: tree, values: elements, parts: walked)
+	if parts.form == ConstForm.built then return parts
+	return Walked.box(parts.form, size: parts.data.size.plus(arraySize(p, ms: ms, ty: ty, capacity: elements.count(), targetReads: w.reads)))
 end 'arrayForm'

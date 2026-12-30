@@ -952,6 +952,11 @@ by its name, by a typealias or as `Owner.member` (`Catalog.Items.create(0)`). A 
 the program runs lies in the executable's read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`
 takes a copy. String literals with nothing interpolated are likewise bytes of the executable and borrow nothing.
 
+A constant lays out at most 16777216 bytes (2^24) in the executable: a top-level or `static let`, a case's raw value or a
+field's default that would lay out more is **E3227**, so build such a value in a function that returns it. Headers,
+elements, reserved room, text and every copy count: `Wholes.create(2097149, zeroed: true)`, whose elements take 8 bytes
+each, is the longest array of them that a constant holds.
+
 ```maxon
 let Greeting = "hello"
 

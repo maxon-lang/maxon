@@ -1453,6 +1453,21 @@ extension ConformanceHead
 	end 'cacheLoadAt'
 end 'ConformanceHead'
 
+function storeConstData(mutates w table.CacheWriter, v ConstData)
+	storeDataSize(w, v: v.size)
+	w.word64(v.width as Word64)
+	w.word64(v.boxWords as Word64)
+end 'storeConstData'
+
+extension ConstData
+	static function cacheLoad(mutates r table.CacheReader) returns ConstData
+		let theSize = DataSize.cacheLoad(r)
+		let theWidth = r.word64() as Count
+		let theBoxWords = r.word64() as Count
+		return ConstData{size: theSize, width: theWidth, boxWords: theBoxWords}
+	end 'cacheLoad'
+end 'ConstData'
+
 function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
 	match v 'v'
 		noNumber then w.word8(0 as Word64)
@@ -1503,6 +1518,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeFoldedValue(w, held: held, v: v.folded)
 	storeTypePlace(w, held: held, v: v.instanceOf, field: "ast.ConstValue.instanceOf")
 	w.word8(v.form.ordinal as Word64)
+	storeConstData(w, v: v.data)
 	w.flag(v.runsCode)
 	w.flag(v.runsWhereRead)
 	w.flag(v.known)
@@ -1522,6 +1538,7 @@ extension ConstValue
 		let theFolded = FoldedValue.cacheLoad(r)
 		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
+		let theData = ConstData.cacheLoad(r)
 		let theRunsCode = r.flag()
 		let theRunsWhereRead = r.flag()
 		let theKnown = r.flag()
@@ -1531,7 +1548,7 @@ extension ConstValue
 		let theCaseIndex = r.word64() as Count
 		let theBrand = r.word64() as Brand
 		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1574,6 +1591,19 @@ function loadCountSource(mutates r table.CacheReader) returns CountSource
 	end 'parameter'
 	panic("cache: a stored CountSource has no case {tag}")
 end 'loadCountSource'
+
+function storeDataSize(mutates w table.CacheWriter, v DataSize)
+	w.word64(v.bytes as Word64)
+	w.flag(v.uncounted)
+end 'storeDataSize'
+
+extension DataSize
+	static function cacheLoad(mutates r table.CacheReader) returns DataSize
+		let theBytes = r.word64() as Count
+		let theUncounted = r.flag()
+		return DataSize{bytes: theBytes, uncounted: theUncounted}
+	end 'cacheLoad'
+end 'DataSize'
 
 function storeDeclRef(mutates w table.CacheWriter, v DeclRef)
 	w.word64(v.module as Word64)

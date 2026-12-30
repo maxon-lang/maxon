@@ -433,6 +433,9 @@
   the datum, as a read of an element lends it (below): the binding owns nothing, and a use that would own it is `E3900`, where
   `fix` writes `.clone()` (see "Constants in the data section" in COMPILER.md). A `var` bound to it, a `consumes` argument and a box of an
   interface still take a copy, and a constant built where it is read gives a let its own value.
+- **A constant lays out at most 16777216 bytes (2^24).** A top-level or `static let`, a case's raw value or a field's
+  default that would lay out more in the executable's data is `E3227`, this compiler's own code: a constant is there whole
+  and never changes, so a bigger one is a table that a function can build.
 - **A process sets its scheduling priority to one of four levels and reads it back** (`Process.setPriority`, `Process.priority`),
   the owner's addition, in place of the old compiler's `Process.enterBackgroundPriority`, which lowers it to one level and which this compiler
   does not have: `Process.setPriority(ProcessPriority.background)` is its spelling. The levels mean the same on every host, a

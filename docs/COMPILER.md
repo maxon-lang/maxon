@@ -6828,6 +6828,17 @@ and a service, which own what a `let` parameter would be lent. Where the place i
 binding that keeps anything of the default. A cast to the value's own type, parentheses or a `try` around a value hands it on
 (`ast.givenBy`), in a function's own code too.
 
+A value that would lay out more than 16777216 bytes (2^24) is refused with `E3227` where it is declared: a constant, a
+case's raw value and a field's default. The walk that gives a value its form (below) sizes it too (`ast.DataSize`): every
+box with its header and buffer, each text, a constant named inside at its full size and a `create`'s value once for each
+element, checked, a sum past a `Count` being past the limit. The limit and its message are the walk's, so no other code
+decides what is too big. The constants stage refuses a constant whose size it knows, which then has no value, so no
+constant that names it is refused too. The verify refuses the others, which a literal factory's body or a field's default
+takes part in, with the raw values and the defaults (`check.refuseOversized`); in the walk a box past the limit is no part
+of a datum, so what holds one is built and only the declaration that passes the limit is reported. A literal factory's
+arguments are all counted, one that its literal leaves out too, since the layout lays each out before it drops what no word
+reaches. `ir.datumOf` stops the compile on a datum larger than the walk counted.
+
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
@@ -6856,7 +6867,7 @@ binding keeps what a read of it makes until its block ends, as it keeps a built 
 a block around the loop is known only once the loop is lowered, after the exits written above the statement, so each exit of
 that block lowered within the loop leaves an empty block, which the end of the loop fills with the drops (`ir.closeKept`). The
 ownership pass makes the same
-walk (`ast.constantFormIn`) where it judges a default, which lasts where it lies in the data. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
+walk (`ast.isMadeWhereRead`) where it judges a default, which lasts where it lies in the data. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
 drop of one, a store into one or a move out of one as a violation.
 
 ### The primitives in the IR

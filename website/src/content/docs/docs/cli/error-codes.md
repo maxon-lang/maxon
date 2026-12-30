@@ -1358,6 +1358,10 @@ The compiler reports it as:
 - `Function '{name}' must take no parameters`
 - `Function '{name}' must take no parameters; every exported function of this file is a target or task, so give it no parameters, or remove '{word}' if it is a helper`
 
+### E3227 — `constantTooLarge`
+
+A top-level or `static` `let`, the raw value of an enum's or a union's case, or a field's default would lay out more than 16777216 bytes (2^24) in the executable's data, where a constant is laid out whole, before the program runs, and never changes. Every byte that it adds there counts: each array's header and its elements, the room that `zeroed: false` reserves, the text of each String, and each copy, so a constant named inside another counts again and `FixedArray.create(value:)` counts the value once for each element. Build the value in a function that returns it: each call builds it when the program runs.
+
 ### E3900 — `moveOutOfBorrow`
 
 A borrowed value is moved somewhere that would own it.

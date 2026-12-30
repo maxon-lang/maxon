@@ -8,6 +8,8 @@ let constPlaced = 3 as Byte
 
 typealias ReadLists = Array with ast.OrdinalList
 
+typealias WalkedValues = Array with ast.Walked
+
 // ConstOrder is where the ordering of a module's constants is: what each reads of the module, the ones visited in the order
 // their visits finished, and the ones being visited, of which those from cases on are visited for a case that one before them
 // names.
@@ -662,6 +664,8 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let bound = functionOfValue(c, p: p, ms: ms, e: cd.value)
 		if bound != ast.noFunc then value.bindFunction(p, ms: ms, f: bound)
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
+		// A constant past the limit has no value, so that no constant that names it is refused for its bytes too.
+		if refusesPastLimit(c, p: p, ms: ms, form: value.form, size: value.data.size, subject: "constant '{cd.name}'", node: cd.id, errs: errs) then return
 		let integer = ast.isIntType(ms.types, reads: p.types, t: t)
 		let number = integer or ast.isFloatType(ms.types, reads: p.types, t: t)
 		var asked = ast.ConstantRuns.new()
@@ -796,6 +800,71 @@ function checkConstants(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'k'
 	end 'each'
 end 'checkConstants'
+
+// refuseOversized refuses, once every module that the walk reads is checked, what the constants stage cannot size: a
+// constant whose value holds a literal factory's body or a field's default, a raw value laid out in the data, and a field's
+// default, which a constant may hold.
+function refuseOversized(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var walk = ast.FormWalk.afterCheck()
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		match p.moduleAt(c.modIdx).declAt(i) 'decl'
+			constDecl(cd) then refuseOversizedConstant(c, p: p, ms: ms, ref: ref, cd: cd.clone(), walk: walk, errs: errs)
+			typeDecl(_) then refuseOversizedDefaults(c, p: p, ms: ms, ref: ref, walk: walk, errs: errs)
+			enumDecl(_) then refuseOversizedRaws(c, p: p, ms: ms, ref: ref, walk: walk, errs: errs)
+			unionDecl(_) then refuseOversizedRaws(c, p: p, ms: ms, ref: ref, walk: walk, errs: errs)
+			funcDecl(_) then break
+			aliasDecl(_) then break
+			interfaceDecl(_) then break
+			extensionDecl(_) then break
+		end 'decl'
+	end 'decls'
+end 'refuseOversized'
+
+function refuseOversizedConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, cd ast.ConstDecl, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
+	// The constants stage sizes every other form.
+	if (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return).heldForm() != ast.ConstForm.assumed then return
+	let walked = ast.walkedConstant(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), ref: ref)
+	_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: "constant '{cd.name}'", node: cd.id, errs: errs)
+end 'refuseOversizedConstant'
+
+function refuseOversizedDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
+	let t = declTypeOrNone(p, ms: ms, ref: ref)
+	if t == ast.noType then return
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() 'fields'
+		let value = ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).defaultExpr
+		if value == 0 then continue 'fields'
+		let walked = ast.walkedExpr(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), module: c.modID, e: value)
+		let subject = "the default of field '{nameOfType(p, ms: ms, t: t)}.{ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).name}'"
+		_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: subject, node: value, errs: errs)
+	end 'fields'
+end 'refuseOversizedDefaults'
+
+// refuseOversizedRaws refuses each raw value of the enum or union ref past the limit, where the type's raw values would
+// otherwise be in the data: every case's is a box.
+function refuseOversizedRaws(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
+	let t = declTypeOrNone(p, ms: ms, ref: ref)
+	if t == ast.noType or ast.rawKindOf(p, ms: ms, t: t) != ast.RawKind.value then return
+	var values = WalkedValues.create(0)
+	for case in ast.typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
+		let walked = ast.walkedExpr(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), module: c.modID, e: case.rawExpr)
+		if walked.form != ast.ConstForm.box then return
+		values.push(walked)
+	end 'cases'
+	for i in 0 upto values.count() 'values'
+		let case = ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).clone()
+		let subject = "the raw value of '{nameOfType(p, ms: ms, t: t)}.{case.name}'"
+		let walked = values.get(i)
+		_ = refusesPastLimit(c, p: p, ms: ms, form: walked.form, size: walked.data.size, subject: subject, node: case.rawExpr, errs: errs)
+	end 'values'
+end 'refuseOversizedRaws'
+
+// refusesPastLimit refuses subject, at node, where its value is a box of the data past the limit, and tells whether it did.
+function refusesPastLimit(mutates c Checker, p ast.Project, ms ast.ModuleState, form ast.ConstForm, size ast.DataSize, subject String, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if form != ast.ConstForm.box or not size.pastLimit() then return false
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errConstantTooLarge, msg: ast.pastLimitMessage(subject, size: size), errs: errs)
+	return true
+end 'refusesPastLimit'
 
 // isLiteralFactoryCall is whether the callee of a call in the value of a constant is a literal factory of a record
 // (`Meta.create(4, isMemory: true)`): the call is known before the program runs, as the literal it returns is, so a constant

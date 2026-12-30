@@ -61,6 +61,7 @@ let PRIMES = [2, 3, 5, 7, 11]
 - Initializers that depend on each other in a cycle are **E2012**. A constant depends on every constant that the code of its value reads, whether or not a run would meet the read: in the initializer, in the literal that a literal factory's call stands for, in the body of an operator or an `init` that a type defines and of the functions these call, in the defaults left out, and in the body of a closure. A function that the body of such an operator, `init` or function names counts, called or not, and so does what its closures call
 - In a constant's own expression, a default or a literal factory, a function named as a value and the calls in a closure do not count, so a table of handlers may be read by its handlers. A call through an interface value is not followed, nor is a send to a service. A cycle through any of these exceptions overflows the stack where a run meets it
 - A top-level `var` does not exist (`specs/module-var-removed.md`): a module-level binding is a `let`
+- A constant may lay out at most 16777216 bytes (2^24) in the executable's data: a top-level or `static let`, a case's raw value or a field's default that would lay out more is **E3227**, and the value is built in a function that returns it. Every byte that the value adds counts: each array's header and elements, the room that `zeroed: false` reserves, each String's text and each copy, so a constant named inside another counts again there
 
 ---
 
@@ -6893,4 +6894,468 @@ end 'main'
 ```
 ```maxoncstderr
 error E2010: specs/top-level-let/error.a-method-whose-head-lost-its-keyword-reports-only-the-lost-head.maxon:9:9: Expected 'function' but got 'first'
+```
+
+<!-- test: error.a-constant-of-a-count-of-u64-max-is-past-the-limit -->
+A constant that would lay out more bytes than a 64-bit count holds is refused (E3227).
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(18446744073709551615, zeroed: false)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-of-a-count-of-u64-max-is-past-the-limit.maxon:6:5: constant 'held' would lay out more than 18446744073709551615 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-whose-size-passes-a-count-is-past-the-limit -->
+The room that `zeroed: false` reserves counts, and a size past a 64-bit count is past the limit.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(2305843009213693952, zeroed: false)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-whose-size-passes-a-count-is-past-the-limit.maxon:6:5: constant 'held' would lay out more than 18446744073709551615 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-of-zeroed-elements-past-the-limit -->
+Every element counts, a zero too.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(2147483648, zeroed: true)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-of-zeroed-elements-past-the-limit.maxon:6:5: constant 'held' would lay out 17179869208 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-of-reserved-room-past-the-limit -->
+A count of 3000000 words is past the limit.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(3000000, zeroed: true)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-of-reserved-room-past-the-limit.maxon:6:5: constant 'held' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-fixed-array-constant-of-a-stated-count-past-the-limit -->
+The count that a `FixedArray` type states counts as a written one.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias Row = FixedArray with 4294967295 Whole
+
+let held = Row.create()
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-fixed-array-constant-of-a-stated-count-past-the-limit.maxon:8:5: constant 'held' would lay out 34359738384 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-fixed-array-constant-of-a-filled-value-past-the-limit -->
+`create(value:)` lays out the value once for each element.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias Row = FixedArray with 4294967295 Whole
+
+let held = Row.create(value: 7)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-fixed-array-constant-of-a-filled-value-past-the-limit.maxon:8:5: constant 'held' would lay out 34359738384 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-of-copies-of-an-array-past-the-limit -->
+A value's own bytes are counted once for each copy: 65536 arrays of 65536 elements.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias FixedGrid = FixedArray with Wholes
+
+let held = FixedGrid.create(65536, value: Wholes.create(65536, zeroed: true))
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-of-copies-of-an-array-past-the-limit.maxon:8:5: constant 'held' would lay out 34361835544 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-byte-array-constant-past-the-limit -->
+An element of a packed array counts one byte.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = ByteArray.create(17179869184, zeroed: true)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-byte-array-constant-past-the-limit.maxon:6:5: constant 'held' would lay out 17179869208 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-tuple-holding-an-array-past-the-limit -->
+A tuple's parts count.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = (Wholes.create(2147483648, zeroed: true), 4 as Whole)
+
+function main() returns ExitCode
+	print("{held.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-tuple-holding-an-array-past-the-limit.maxon:6:5: constant 'held' would lay out 17179869224 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-literal-factory-argument-past-the-limit -->
+A literal factory's argument is laid out where the factory's literal holds it.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+type Rec
+	export var xs as Wholes
+
+	static function make(consumes xs Wholes) returns Self
+		return Self{xs: xs}
+	end 'make'
+end 'Rec'
+
+let held = Rec.make(Wholes.create(2147483648, zeroed: true))
+
+function main() returns ExitCode
+	print("{held.xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-literal-factory-argument-past-the-limit.maxon:14:5: constant 'held' would lay out 17179869216 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.named-constants-laid-out-again-past-the-limit -->
+A constant named inside another is laid out again there, at its full size. The constant that passes the limit is refused, and none that names it.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias Grid = Array with Wholes
+
+typealias Cube = Array with Grid
+
+let part = Wholes.create(1048576, zeroed: false)
+
+let two = [part, part, part] as Grid
+
+let held = [two, two, two, two] as Cube
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.named-constants-laid-out-again-past-the-limit.maxon:12:5: constant 'two' would lay out 25165944 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-factory-body-that-copies-a-constant-past-the-limit -->
+What a literal factory's body names is laid out in the constant that calls it.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias Grid = Array with Wholes
+
+let part = Wholes.create(1000000, zeroed: true)
+
+type Rec
+	export var xs as Grid
+
+	static function make() returns Self
+		return Self{xs: [part, part, part]}
+	end 'make'
+end 'Rec'
+
+let held = Rec.make()
+
+function main() returns ExitCode
+	print("{held.xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-factory-body-that-copies-a-constant-past-the-limit.maxon:18:5: constant 'held' would lay out 24000128 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.texts-copied-past-the-limit -->
+A String's text counts once for each copy.
+```maxon
+typealias Row = FixedArray with String
+
+let held = Row.create(1000000, value: "a text of some length that repeats")
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.texts-copied-past-the-limit.maxon:4:5: constant 'held' would lay out 56000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-static-let-past-the-limit -->
+A `static let` is a constant as a top-level one is.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+type Owner
+	static let held = Wholes.create(3000000, zeroed: true)
+end 'Owner'
+
+function main() returns ExitCode
+	print("{Owner.held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-static-let-past-the-limit.maxon:7:13: constant 'Owner.held' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-field-default-past-the-limit -->
+A field's default lies in a constant that leaves it out, so one past the limit is refused where it is declared, and the constant is not.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+type Rec
+	export var xs = Wholes.create(3000000, zeroed: true)
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Rec'
+
+let held = Rec.make()
+
+function main() returns ExitCode
+	print("{held.xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-field-default-past-the-limit.maxon:7:25: the default of field 'Rec.xs' would lay out 24000024 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.field-defaults-that-pass-the-limit-together -->
+Each default is below the limit, and the constant that holds both is past it.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+type Rec
+	export var xs = Wholes.create(1500000, zeroed: true)
+	export var ys = Wholes.create(1500000, zeroed: true)
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Rec'
+
+let held = Rec.make()
+
+function main() returns ExitCode
+	print("{held.xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.field-defaults-that-pass-the-limit-together.maxon:15:5: constant 'held' would lay out 24000064 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-raw-value-past-the-limit -->
+A case's raw value is laid out in the data as a constant is.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+typealias Grid = Array with Wholes
+
+let part = Wholes.create(1500000, zeroed: true)
+
+type Rec
+	export var xs as Grid
+
+	static function make(consumes xs Grid) returns Self
+		return Self{xs: xs}
+	end 'make'
+end 'Rec'
+
+enum Table
+	small = Rec.make([part])
+	big = Rec.make([part, part])
+end 'Table'
+
+function main() returns ExitCode
+	print("{Table.big.rawValue.xs.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-raw-value-past-the-limit.maxon:20:12: the raw value of 'Table.big' would lay out 24000096 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: error.a-constant-one-byte-past-the-limit -->
+The array's header of 24 bytes and 16777193 elements are one byte past 16777216, which pads to eight.
+```maxon
+let held = ByteArray.create(16777193, zeroed: true)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3227: specs/top-level-let/error.a-constant-one-byte-past-the-limit.maxon:2:5: constant 'held' would lay out 16777224 bytes in the executable's data, past the limit of 16777216: build it in a function that returns it
+```
+
+<!-- test: a-constant-of-exactly-the-limit -->
+The array's header of 24 bytes and 2097149 words are 16777216 bytes, the most a constant may lay out.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(2097149, zeroed: true)
+
+function main() returns ExitCode
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2097149
+```
+
+<!-- test: a-count-past-the-limit-in-a-function-body -->
+In a function's body the value is built when the program runs, and nothing bounds it but memory.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+function built(n Whole) returns Count
+	if n == 0 'empty'
+		return 0
+	end 'empty'
+
+	let held = Wholes.create(3000000, zeroed: true)
+	return held.count()
+end 'built'
+
+function main() returns ExitCode
+	print("{built(1)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3000000
+```
+
+<!-- test: a-lent-default-that-names-a-constant -->
+A function that returns borrowed what a call lends from a default it leaves out, the default a constant.
+```maxon
+typealias Whole = int(0 to i64.max)
+
+typealias Wholes = Array with Whole
+
+let held = Wholes.create(4, zeroed: true)
+
+function pick(b Wholes = held) returns borrowed Wholes
+	return b
+end 'pick'
+
+function omitted() returns borrowed Wholes
+	return pick()
+end 'omitted'
+
+function main() returns ExitCode
+	print("{omitted().count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4
 ```

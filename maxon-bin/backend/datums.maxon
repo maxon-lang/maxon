@@ -2,16 +2,6 @@
 // strings as literals are, all in one piece. Code only reads it, and every use that takes the value copies it, so nothing
 // counts, writes or frees it; the strings in it are immortal as every string of the data section is.
 
-// datumBoxBytes is the size of a box of a datum and the buffer it owns.
-function datumBoxBytes(d ir.Datum, box ir.DatumBox) returns Count
-	let words = ir.datumWordsOf(d.words, first: box.first, count: box.count)
-	return match box.shape 'shape'
-		words gives try words * wordBytes otherwise panic("backend: a constant past memory")
-		array gives try arrayHeaderBytes + words * wordBytes + box.roomBytes otherwise panic("backend: a constant past memory")
-		bytes gives try arrayHeaderBytes + target.alignUp(box.count * byteBytes + box.roomBytes, alignment: wordBytes) otherwise panic("backend: a constant past memory")
-	end 'shape'
-end 'datumBoxBytes'
-
 // layOutDatum writes the datum d at the end of the data as a piece of its own, and gives where its value is: its root box.
 function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	let at = data.startPiece(false)
@@ -21,12 +11,12 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	for i in 0 upto d.boxes.count() 'boxes'
 		if next mod wordBytes != 0 then panic("backend: a box of the constant '{d.symbol}' is not aligned to a word, which a tagged word's key needs")
 		boxAt.push(next)
-		next = try next + datumBoxBytes(d, box: d.boxes.get(i)) otherwise panic("backend: a constant past memory")
+		next = try next + ir.datumBoxBytes(d, box: d.boxes.get(i)) otherwise panic("backend: a constant past memory")
 	end 'boxes'
 	var textAt = project.CountList.create(0)
 	for i in 0 upto d.texts.count() 'texts'
 		textAt.push(next)
-		next = try next + textRoom(d.texts.get(i)) otherwise panic("backend: a constant past memory")
+		next = try next + ast.textRoom(d.texts.get(i)) otherwise panic("backend: a constant past memory")
 	end 'texts'
 	for i in 0 upto d.boxes.count() 'write'
 		let box = d.boxes.get(i).clone()
