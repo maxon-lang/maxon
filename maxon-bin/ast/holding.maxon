@@ -139,9 +139,6 @@ export function taggedKeyOf(caseIndex Count) returns Count
 	return table.successor(caseIndex)
 end 'taggedKeyOf'
 
-// stringWords is how many words a String takes where it is held.
-let stringWords = stringValueBytes / wordBytes
-
 // isServiceWord is whether the type is a service's handle or owner, a word that holds nothing (runtime/servicetable.maxon):
 // copied as it is and dropped by nothing, though the checker keeps an owner linear. An interface handle is an interface
 // value, the box of a table and such a word.
@@ -582,16 +579,19 @@ export function takesResultArea(tt TypeSlot, reads TypeTable, result ResultConv,
 	return lentForm(tt, reads: reads, t: t) != LentForm.plainWord
 end 'takesResultArea'
 
-// coroutineWords is how many argument words an async call of a function passes its coroutine, each in the word its thunk
-// passes the function in: the leading parameters' (leadingParams), each parameter's (a String's two by value,
-// passesString), and the area of its result (takesResultArea), which the call makes for it. The function is an
-// instance, whose types are its own: the back end asks, for the call and for its thunk.
-export function coroutineWords(tt TypeSlot, reads TypeTable, leading Count, params ParamSpecList, result ResultConv, retTy TypeID) returns Count
-	var words = leading
+// coroutineParts are what an async call of a function passes its coroutine, in the order that its thunk passes them to the function:
+// the leading parameters (leadingParams), each parameter as its call takes it, by address or as a variable keeps it, and the area of its
+// result (takesResultArea), which the call makes for it. The function is an instance, whose types are its own: the back end asks,
+// for the call and for its thunk.
+export function coroutineParts(tt TypeSlot, reads TypeTable, b Builtins, leading Count, params ParamSpecList, result ResultConv, retTy TypeID) returns HeldPartList
+	var parts = HeldPartList.create(0)
+	for _ in 0 upto leading 'leading'
+		parts.push(HeldPart.rawWord())
+	end 'leading'
 	for spec in params 'params'
-		let passed = stringWords if passesString(tt, reads: reads, conv: spec.conv, t: spec.ty) else 1
-		words = try words + passed otherwise panic("ast: a call past memory")
+		let holding = HoldingKind.address if isByAddress(spec.conv) else holdingKind(tt, reads: reads, b: b, t: spec.ty, holder: Holder.inVariable)
+		parts.push(HeldPart.make(spec.ty, holding: holding))
 	end 'params'
-	if takesResultArea(tt, reads: reads, result: result, t: retTy) then words = table.successor(words)
-	return words
-end 'coroutineWords'
+	if takesResultArea(tt, reads: reads, result: result, t: retTy) then parts.push(HeldPart.make(noType, holding: HoldingKind.address))
+	return parts
+end 'coroutineParts'

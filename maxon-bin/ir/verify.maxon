@@ -21,7 +21,7 @@ end 'ownsWords'
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
 	let inRuntime = fromRuntimeSource(p, ft: ft, funcReads: funcReads, f: f)
-	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, captured: ast.GivenBox.none, inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
@@ -33,8 +33,9 @@ function fromRuntimeSource(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTab
 end 'fromRuntimeSource'
 
 // verifyInto is verifyIr for f and its bodies; folded says the fold ran on f, which it does on optimized IR but that of a
-// function with a refusal and of its bodies.
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
+// function with a refusal and of its bodies. captured is where the closure around f holds what it captured, which a body that is a part of the
+// code around it (IrFunction.declIsEnclosing) reads as that code does.
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, captured ast.GivenBox, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
 	let foldedHere = folded and f.refusals.count() == 0
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
@@ -52,11 +53,13 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
 	if inRuntime and v.problems.count() == 0 then v.noFixedLoad(f)
-	if v.problems.count() == 0 then placeFaults(p, tt: tt, name: v.name, f: f, problems: v.problems)
+	let own = captured.clone() if f.declIsEnclosing else f.received.clone()
+	if v.problems.count() == 0 then boxFaults(v.name, f: f, problems: v.problems)
+	if v.problems.count() == 0 then placeFaults(p, tt: tt, name: v.name, f: f, captured: own, problems: v.problems)
 	problems.append(v.problems)
 	if not optimized and problems.count() == 0 then grownFaults(f, problems: problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
@@ -696,7 +699,7 @@ type Verifier
 	function frameBoxesInFrame(mutates self, f IrFunction)
 		for b in 0 upto f.blocks.count() 'blocks'
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
-				let (first, count) = try instrFrameBoxes(f.instrAt(k)) otherwise continue 'instrs'
+				let (first, count) = try instrFrameBoxes(f, x: f.instrAt(k)) otherwise continue 'instrs'
 				if first > f.frameBoxes or count > f.frameBoxes - first then self.problem("instruction {k} of b{b} names {count} frame boxes from box {first}, past a frame of {f.frameBoxes}")
 			end 'instrs'
 		end 'blocks'

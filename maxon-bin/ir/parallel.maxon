@@ -70,43 +70,48 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	chunk.b.terminate(chunk.cur, t: newRet(none))
 	let captures = readsOfFrame(l, inner: chunk, outerSlots: outerSlots)
 	let params = chunk.chunk.paramSlots.clone()
-	var paramKinds = IrKindList.create(0)
-	for k in 0 upto params.count() 'kinds'
-		var kind = IrKind.kindScalar
-		if params.get(k) != noSlot then kind = slotKind(chunk, slot: slotIndex(params.get(k)))
-		paramKinds.push(kind)
-	end 'kinds'
-	chunk.cur = entry
-	var at = 0 as Count
-	for k in 0 upto captures.count() 'slots'
-		copyIn(chunk, env: env, at: at, slot: captures.get(k))
-		at = nextCapture(at)
+	// What the environment holds, and the chunk's slot of each, the captured slots first.
+	var slots = captures.clone()
+	var held = ast.HeldPartList.create(0)
+	for slot in captures 'slots'
+		let t = slotType(l, p: p, ms: ms, slot: slot)
+		held.push(valuePart(p, ms: ms, t: t, kind: slotKind(l, slot: slot)))
 	end 'slots'
-	for k in 0 upto params.count() 'params'
-		if params.get(k) != noSlot 'read'
-			copyIn(chunk, env: env, at: at, slot: slotIndex(params.get(k)))
-			at = nextCapture(at)
-		end 'read'
+	var paramKinds = IrKindList.create(0)
+	for (index, slot) in params.enumerated() 'params'
+		if slot == noSlot 'unread'
+			paramKinds.push(IrKind.kindScalar)
+			continue 'params'
+		end 'unread'
+		let kind = slotKind(chunk, slot: slotIndex(slot))
+		paramKinds.push(kind)
+		slots.push(slotIndex(slot))
+		let t = paramValueType(l, p: p, ms: ms, index: index as Count)
+		held.push(valuePart(p, ms: ms, t: t, kind: kind))
 	end 'params'
+	let layout = ast.emittedBodyLayout(p, tt: ms.types, box: ast.BodyBox.environment, held: held)
+	chunk.cur = entry
+	for (index, slot) in slots.enumerated() 'copies'
+		copyIn(chunk, env: env, index: index as Count, t: table.itemAt(held, at: index as Count).ty, part: layout.partAt(index as Count), slot: slot)
+	end 'copies'
 	chunk.b.terminate(chunk.cur, t: newJump(top))
 	let errors = exchange(chunk.chunk.errors, value: ChunkErrors.make(ast.LoopFailure.failureTaken))
 	let fails = chunk.chunk.errorSlot != noSlot
 	var body = adoptBody(l, inner: chunk)
 	body.threadStart = GreenStart.running(l.fn)
+	body.received = ast.GivenBox.laid(layout.clone())
 	let bodyIndex = l.b.body(body)
 	var envReg = konst(l, value: 0 as Word)
-	if at > 0 then envReg = newArea(l, words: at / wordBytes)
-	at = 0
-	for k in 0 upto captures.count() 'store'
-		let v = load(l, slot: captures.get(k))
-		lendCapture(l, area: envReg, at: at, v: v)
-		at = nextCapture(at)
+	if not held.isEmpty() then envReg = newArea(l, words: table.alignUp(layout.bytes, alignment: wordBytes) / wordBytes)
+	var lent = 0 as Count
+	for slot in captures 'store'
+		let v = load(l, slot: slot)
+		lendCapture(l, area: envReg, body: bodyIndex, lent: lent, held: held, layout: layout, v: v)
 	end 'store'
 	for k in 0 upto params.count() 'storeParams'
 		if params.get(k) != noSlot 'read'
 			let v = paramReg(l, index: k, kind: try paramKinds.get(k) otherwise panic("paramKinds: index out of range"))
-			lendCapture(l, area: envReg, at: at, v: v)
-			at = nextCapture(at)
+			lendCapture(l, area: envReg, body: bodyIndex, lent: lent, held: held, layout: layout, v: v)
 		end 'read'
 	end 'storeParams'
 	let code = newReg(l, kind: IrKind.kindScalar)
@@ -138,10 +143,14 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'rethrow'
 end 'visitParallelFor'
 
-// lendCapture stores v, a capture that the loop's chunks are lent, in their environment area, at the offset at.
-function lendCapture(mutates l Lowerer, area Reg, at Count, v Reg)
+// lendCapture stores v, the value after the first lent of held, which the loop lends its chunks, whose body is at body, in the environment
+// area, where layout has it, and counts it in lent.
+function lendCapture(mutates l Lowerer, area Reg, body Count, mutates lent Count, held ast.HeldPartList, layout ast.BodyLayout, v Reg)
 	let kind = regKind(l, v: v)
-	emit(l, i: newStoreField(area, offset: at, src: v, borrow: owning(kind), place: rawAccess(kind)))
+	let part = layout.partAt(lent)
+	let place = environmentPlace(l, index: lent, t: table.itemAt(held, at: lent).ty, part: part, body: table.successor(body))
+	emit(l, i: newStoreField(area, offset: part.offset, src: v, borrow: owning(kind), place: place))
+	lent = table.successor(lent)
 end 'lendCapture'
 
 // ParallelWalk is what a parallel loop walks: a range, whose first value a slot holds, or the elements of an array that a
@@ -492,18 +501,15 @@ function untouched(read Array with bool, stored Array with bool) returns Array w
 	return marks
 end 'untouched'
 
-// copyIn gives the chunk's slot the word of the environment at the offset at, a borrow of what the caller holds there.
-function copyIn(mutates l Lowerer, env Reg, at Count, slot Count)
+// copyIn gives the chunk's slot the value at index of the environment, of the type t, which lies there as part says: a borrow of what the
+// caller holds there.
+function copyIn(mutates l Lowerer, env Reg, index Count, t ast.TypeID, part ast.LaidPart, slot Count)
 	let kind = slotKind(l, slot: slot)
-	let v = readField(l, obj: env, offset: at, kind: kind, place: rawAccess(kind))
+	let place = environmentPlace(l, index: index, t: t, part: part)
+	let v = readField(l, obj: env, offset: part.offset, kind: kind, place: place)
 	settleLent(l, v: v)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: owning(regKind(l, v: v))))
 end 'copyIn'
-
-// nextCapture is the offset in an environment after the capture at the offset at, which has room for a String's two words.
-function nextCapture(at Count) returns Count
-	return try at + ast.closureCaptureBytes otherwise panic("lower: an environment past memory")
-end 'nextCapture'
 
 // errorDropBody is the body that drops an error of the union t, which the runtime calls on the error of each index that
 // failed but the loop's, where the loop's error is taken (ast.LoopFailure).

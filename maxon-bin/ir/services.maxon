@@ -653,7 +653,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	// A message of a type with shedding kinds is given its mark word, enqueue time and case before its arguments.
 	let first = 4 if sheds else 1
 	let cellIndex = first if pending else params + first
-	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms))
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms), captured: ast.GivenBox.none)
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
 	inner.b.f.borrowsReply = cell
 	inner.b.f.runsUnrun = not factory and ast.hasUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info(p).fn)
@@ -680,6 +680,8 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var owned = RegList.create(0)
 	var strings = table.noArgs
 	var given = table.noArgs
+	// The words of the runtime's, the arguments but for those in a pending word's box, and the cell.
+	var held = ast.HeldPartList.filled(table.predecessor(first), value: ast.HeldPart.rawWord())
 	let places = params + first
 	for i in 0 upto params 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
@@ -688,6 +690,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		if not pending 'param'
 			if kind == IrKind.kindString then strings = table.withArg(strings, place: param, places: places, wide: inner.b.f.wideArgs)
 			if owning(kind) then given = table.withArg(given, place: param, places: places, wide: inner.b.f.wideArgs)
+			held.push(formPart(p, ms: ms, t: ty))
 		end 'param'
 		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind, moves: true)
 		args.push(v)
@@ -731,8 +734,14 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), running: true)
 		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: symbol)
 	end 'shot'
-	return closeBehaviour(l, inner: inner, serviceType: handleTy, strings: strings, owned: given, start: GreenStart.running(target), endsState: false)
+	if cell then held.push(ast.HeldPart.rawWord())
+	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, strings: strings, owned: given, start: GreenStart.running(target), endsState: false)
 end 'lowerServiceBody'
+
+// formPart is a value of the type t, an instance's, as a message or an error that gives its arguments back holds it (formPlace).
+function formPart(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.HeldPart
+	return ast.HeldPart.make(t, holding: ast.formKind(ms.types, reads: p.types, t: t))
+end 'formPart'
 
 // ArgumentSource is where a behaviour's body finds the arguments of its message: in its parameters from the parameter
 // first, or in the box of the type pendingBoxTy that its pending word holds, which a coalescing kind's is, and else noType.
@@ -1022,7 +1031,7 @@ end 'endStateIf'
 function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handle Reg, handleTy ast.TypeID)
 	if body == ast.noFunc then panic("ir: a stop of a service with no behaviour noted to end its state")
 	let stateTy = ast.serviceState(ms.types, reads: p.types, t: handleTy)
-	var inner = nestedLowerer(l, p: p, ms: ms, fn: body, name: behaviourBodyName(l, p: p, ms: ms))
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: body, name: behaviourBodyName(l, p: p, ms: ms), captured: ast.GivenBox.none)
 	// The behaviour waits in the service's queue among its messages, so it is one to the runtime: its release is the service's,
 	// and where the type sheds it holds a mark, of no policy, which a view walking the queue reads.
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
@@ -1040,7 +1049,8 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	if ends != ast.noType then finish = stateFinish(inner, p: p, ms: ms, stateTy: ends)
 	var start = GreenStart.stateDrop(handleTy)
 	if finish != ast.noFunc then start = GreenStart.running(finish)
-	let index = closeBehaviour(l, inner: inner, serviceType: handleTy, strings: table.noArgs, owned: table.noArgs, start: start, endsState: true)
+	let held = ast.HeldPartList.filled(captures.count(), value: ast.HeldPart.rawWord())
+	let index = closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, strings: table.noArgs, owned: table.noArgs, start: start, endsState: true)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	emitWhen(l, behaviour: index, serviceRecord: record, captures: captures)
 end 'endState'
@@ -1539,7 +1549,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let state = applyType(l, p: p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: watcherTy))
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let messages = messageUnionAt(p, ms: ms, stateTy: state)
-	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms))
+	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms), captured: ast.GivenBox.none)
 	let unionIndex = postedLinkWords + 2
 	inner.b.f.paramCount = unionIndex + 1
 	let stateReg = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
@@ -1596,7 +1606,9 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	let applied = applyType(l, p: p, ms: ms, t: watcherTy)
 	let owned = table.withArg(table.noArgs, place: unionIndex, places: table.successor(unionIndex), wide: inner.b.f.wideArgs)
-	return closeBehaviour(l, inner: inner, serviceType: applied, strings: table.noArgs, owned: owned, start: GreenStart.posted(applied), endsState: false)
+	var held = ast.HeldPartList.filled(table.predecessor(unionIndex), value: ast.HeldPart.rawWord())
+	held.push(ast.HeldPart.make(messages, holding: ast.HoldingKind.box))
+	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: applied, held: held, strings: table.noArgs, owned: owned, start: GreenStart.posted(applied), endsState: false)
 end 'lowerPostedBody'
 
 // postedKind is whether the kind named so of a service's type decl is one a post can name (ast.isPostable).

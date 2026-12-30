@@ -71,14 +71,17 @@ export enum StoragePlaceKind
 	caseTag
 	// capture is the capture at index of a closure's body, a value of the type owner, or the address of a variable for noType.
 	capture
+	// environment is the value at index, of the type owner, of what a parallel loop lends its chunks (ast.BodyBox.environment): in a chunk
+	// of its own environment, and in the function that fills one of that of the body before caseIndex.
+	environment
 	// content is the value of the type owner in the box of an interface value.
 	content
 	// whole is a value of the type owner that nothing around it is said of: an element, a variable, a place that is lent.
 	whole
 end 'StoragePlaceKind'
 
-// StoragePlace is where a value lies by the type that lays it out, and holding is how it is kept there. The types are an instance's. index and
-// caseIndex are 0 where the kind has none.
+// StoragePlace is where a value lies by the type or the box (IrFunction.received) that lays it out, and holding is how it is kept there. The
+// types are an instance's. index and caseIndex are 0 where the kind has none.
 export type StoragePlace
 	export let kind as StoragePlaceKind
 	export let owner as ast.TypeID
@@ -252,6 +255,30 @@ function accessOf(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.Hold
 	return accessWith(bytes, signed: signed, what: representationOf(holding))
 end 'accessOf'
 
+// partAccess is how a value in a body's box is read and written.
+export function partAccess(part ast.LaidPart) returns AccessCode
+	return accessWith(part.bytes, signed: part.signed, what: representationOf(part.holding))
+end 'partAccess'
+
+// kindPart is how a body's box holds a register of the kind kind whose type says nothing more of it: whole.
+function kindPart(kind IrKind) returns ast.HeldPart
+	return match kind 'kind'
+		kindScalar gives ast.HeldPart.rawWord()
+		kindManaged gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.box)
+		kindTagged gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.tagged)
+		kindString gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.text)
+		kindVector or
+		kindVector256 gives panic("ir: a vector is passed as its lanes, which are words")
+	end 'kind'
+end 'kindPart'
+
+// valuePart is how a body's box holds a value of the type t, an instance's or noType, that a register of the kind kind has: a number, a bool
+// or an enum by its type, and any other as kindPart says. The register holds no address of a number.
+function valuePart(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind IrKind) returns ast.HeldPart
+	if kind != IrKind.kindScalar or t == ast.noType or heldAs(p, ms: ms, t: t) != ast.HoldingKind.word then return kindPart(kind)
+	return ast.HeldPart.make(t, holding: ast.HoldingKind.word)
+end 'valuePart'
+
 // rawAccess is the access of raw memory that a register of the kind kind is read from or written to.
 export function rawAccess(kind IrKind = IrKind.kindScalar) returns Placed
 	let access = match kind 'kind'
@@ -402,10 +429,21 @@ end 'tagAccess'
 
 // capturePlace is the capture at index of the closure whose body l lowers: a value of the type t, an instance's, or for noType the
 // address of a variable.
-function capturePlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, index Count, t ast.TypeID) returns Placed
-	let holding = ast.HoldingKind.address if t == ast.noType else heldAs(p, ms: ms, t: t)
-	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.capture, owner: t, holding: holding, index: index), t: t)
+function capturePlace(mutates l Lowerer, index Count, t ast.TypeID) returns Placed
+	let part = l.captured.part(index).clone()
+	return bodyPlace(l, kind: StoragePlaceKind.capture, index: index, t: t, part: part)
 end 'capturePlace'
+
+// environmentPlace is the value at index of an environment, of the type t, an instance's or noType, which lies there as part says: the
+// chunk's own that l lowers, or, with 1 more than its index for body, that of a body of the function that l lowers.
+function environmentPlace(mutates l Lowerer, index Count, t ast.TypeID, part ast.LaidPart, body Count = 0) returns Placed
+	return bodyPlace(l, kind: StoragePlaceKind.environment, index: index, t: t, part: part, body: body)
+end 'environmentPlace'
+
+function bodyPlace(mutates l Lowerer, kind StoragePlaceKind, index Count, t ast.TypeID, part ast.LaidPart, body Count = 0) returns Placed
+	let place = StoragePlace.make(kind, owner: t, holding: part.holding, index: index, caseIndex: body)
+	return placedAt(l.b.placeNumber(place), access: partAccess(part))
+end 'bodyPlace'
 
 // contentPlace is the value of the type t, an instance's, in the box of an interface value.
 function contentPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Placed

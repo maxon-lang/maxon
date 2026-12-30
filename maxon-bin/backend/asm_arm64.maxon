@@ -217,6 +217,29 @@ extension Asm
 		end 'way'
 	end 'arm64Load'
 
+	// arm64LoadNarrow loads as many bits as width says at base plus disp into the whole of dst, by their sign where signed says so.
+	function arm64LoadNarrow(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt, width ir.RawWidth, signed bool)
+		let isNear = arm64NarrowOffsetWay(disp, width: width) == Arm64OffsetWay.scaled
+		if not isNear then self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
+		let from = base if isNear else arm64AddressScratch
+		let field = arm64Field32(disp) if isNear else 0 as Imm32
+		if signed 'signed'
+			match width 'signedWidth'
+				width8 then encodeArm64LdrsbOff(code, dest: dst, base: from, disp: field)
+				width16 then encodeArm64LdrshOff(code, dest: dst, base: from, disp: field)
+				width32 then encodeArm64LdrswOff(code, dest: dst, base: from, disp: field)
+				width64 then panic("backend: a load of a word among those of fewer bytes")
+			end 'signedWidth'
+			return
+		end 'signed'
+		match width 'width'
+			width8 then encodeArm64LdrbOff(code, dest: dst, base: from, disp: field)
+			width16 then encodeArm64LdrhOff(code, dest: dst, base: from, disp: field)
+			width32 then encodeArm64Ldr32Off(code, dest: dst, base: from, disp: field)
+			width64 then panic("backend: a load of a word among those of fewer bytes")
+		end 'width'
+	end 'arm64LoadNarrow'
+
 	function arm64Store(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register)
 		let way = self.arm64Reach(base, disp: disp)
 		match way 'way'

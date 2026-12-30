@@ -133,8 +133,9 @@ function takesPending(mutates p ast.Project) returns ir.IrFunction
 	return b.idle()
 end 'takesPending'
 
-// viewsQueue is a message that sleeps, reads the messages queued behind it through a view, and gives its reply.
-function viewsQueue(mutates p ast.Project) returns ir.IrFunction
+// viewsQueue is a message that sleeps, reads the messages queued behind it through a view, writes what the first holds in parts, and
+// gives its reply.
+function viewsQueue(mutates p ast.Project, parts ScalarParts) returns ir.IrFunction
 	var b = message(p, name: "viewer", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
 	b.sleep(opensAfter)
 	let state = b.param(0, kind: ir.IrKind.kindScalar)
@@ -143,6 +144,13 @@ function viewsQueue(mutates p ast.Project) returns ir.IrFunction
 	let policy = b.konst(viewedPolicy)
 	let view = b.runtime(ir.Rt.rtServiceViewOpen, kind: ir.IrKind.kindScalar, args: regs3(state, b: slot, c: policy))
 	let messages = b.runtime(ir.Rt.rtServiceViewMessages, kind: ir.IrKind.kindManaged, args: ir.regs1(view))
+	if not parts.isEmpty() 'read'
+		let first = b.konst(0)
+		let seen = b.elemLoad(messages, index: first, filled: true)
+		for (offset, bytes, signed, _) in parts 'parts'
+			writePart(b, obj: seen, offset: offset, bytes: bytes, signed: signed)
+		end 'parts'
+	end 'read'
 	_ = b.runtime(ir.Rt.rtServiceViewClose, kind: ir.IrKind.kindScalar, args: ir.regs1(view))
 	b.drop(messages)
 	givesZero(b, reply: reply)
@@ -155,7 +163,9 @@ function viewed(mutates p ast.Project) returns ir.IrFunction
 	convs.push(ast.Convention.convLet)
 	convs.push(ast.Convention.convLet)
 	var b = message(p, name: "viewed", convs: convs)
-	return b.idle()
+	var body = b.idle()
+	body.received = ast.GivenBox.laid(ir.rawBox(p, box: ast.BodyBox.message, count: 4))
+	return body
 end 'viewed'
 
 // adopting is a message, given the handle of a service, that makes its own service the parent of that one.
@@ -229,7 +239,7 @@ function prepared(mutates p ast.Project, mutates b Fn, crossing Crossing) return
 	end 'turn'
 	if crossing == Crossing.queueViewed 'viewed'
 		let handle = pendingService(b, words: 2)
-		let reply = b.sendKeeping(viewsQueue(p), handle: handle, captures: ir.RegList.create(0))
+		let reply = b.sendKeeping(viewsQueue(p, parts: ScalarParts.create(0)), handle: handle, captures: ir.RegList.create(0))
 		return Ends.make(handle, second: none, kept: reply)
 	end 'viewed'
 	panic("no crossing {crossing.name}")

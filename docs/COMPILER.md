@@ -6819,7 +6819,7 @@ data: PE's `.rdata`, a read-only ELF `PT_LOAD` between the code's and the data's
 lays out each piece of a unit's data (`DataSection.readOnly`) in one or the other, so a write through a literal faults.
 
 **How a value is held** is decided in `maxon-bin/ast/holding.maxon`, below the checker, with
-the count of an async call's argument words that the back end places (`ast.coroutineWords`): a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
+what an async call gives the coroutine that it starts, each argument and the way it is held (`ast.coroutineParts`): a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
 words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace`), its
 niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
 last case, a bool's past true, a String's String niche), and the way each holder keeps it (`ast.holdingKind`), on which lowering, the
@@ -6842,8 +6842,7 @@ contents and `ast.emittedStride` of the distance from one value to the next. No 
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
 them are the holder's to drop. Where the way alone decides the emitted distance it is `ast.currentStride`, and the word that no
 value of a type is `ast.currentSpareWord`. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
-compile on a part that the type has not; `ast.captureLayout` places what a closure captured, by the types it captured, and
-`ast.currentCaptureOffset` in the emitted code, where each has the same room. The boxes of the runtime's that a type names (an
+compile on a part that the type has not. The boxes of the runtime's that a type names (an
 array's, a view's, a cursor's, an interface value's, a frozen value's) keep their parts where `maxon-bin/backend/abi.tsv` says. `ast.byteSize` is what `sizeof` gives. A place of `maxon-bin/`
 that keeps a number of its own for such a size has a row of `maxon-bin/resolve/wordsizes.tsv`, with what removes it, which
 `resolve/wordsizes.maxtest` holds. A scalar's or an address's
@@ -6860,9 +6859,20 @@ argument (`ast.boundType`), and a union over one (`Maybe with T`) by the form th
 The rule that holds a record in place (`ast.heldInPlace`) reads each field's declared type, bound one step, so a record with
 a field declared as a union over its parameters (`Maybe with T`) is held in a box whatever they are bound to.
 
+**A box that a body is given values in** has no type of the program's: a closure with what it captured, the environment that a
+parallel loop lends its chunks, the record of a message's behaviour or of a `when`'s, and a coroutine's arguments, in its green thread or in an argument image
+(`ast.BodyBox`). `ast.bodyLayout` lays it out from its kind, which says where the first value lies, and the list of what it holds, a type and a way for
+each (`ast.HeldPart`): the offset, the bytes and the extension of each value, and the bytes of the box (`ast.BodyLayout`). In the emitted
+layout a capture and a value of an environment each have the room of the widest value (`closureCaptureBytes`), and what a message or a coroutine is given
+follows closely. A reference takes a word in every layout, so that a drop or a copy of what the box owns finds it by the way that its part is held.
+Lowering computes the layout once, as it makes the body, and keeps it with the body (`IrFunction.received`, an `ast.GivenBox`, which code that is
+given no box has none of). The code that fills the box, the body's reads, the routine that drops it, the interpreter and the model machine
+all go by that one, and none of them counts. A thunk, which every start of a function shares, has no such body: `ast.coroutineParts` gives its list,
+from the instance's declaration, to it and to the calls that start it.
+
 **The byte map** (`maxon-bin/ir/bytemap.maxon`) is that layout read back, value by value, for the purpose it is asked for: `ir.boxMap`
 gives the places of a box of a type (of each case, for a union held in a box), `ir.valueMap` those of one value in a holder,
-`ir.contentMap` those of an interface value's box and `ir.captureMap` those of a closure's, each place its first byte and its bytes, what a
+`ir.contentMap` those of an interface value's box and `ir.captureMap` those of a closure's, at the offsets of its body's layout, each place its first byte and its bytes, what a
 read of it does to its sign, what it holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that
 is lent it reads it by the byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ast.holdingKind` how
 the member is held then, and holds the layout to it: a member that lies anywhere but at the first byte of its alignment past the one before
@@ -7019,15 +7029,16 @@ take the word last and have no default, so no code makes such an instruction wit
   tagged reference, a String, or a value held in place (`wide`), of which a `FieldAddr` gives the address and which no instruction
   moves. The printer writes the access of fewer bytes than a word (` as u16`), and nothing for any other.
 - The **place** (`ir.StoragePlace`) is what lies there by the type that lays it out: a part of a box (a field of a record or
-  tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, the value in an interface
-  value's box, or a whole value at an address of its own (an element, a variable, a place that is lent). A function holds each of
+  tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, a value of a parallel loop's
+  environment, the value in an interface value's box, or a whole value at an address of its own (an element, a variable, a place that is lent). A function holds each of
   its places once, in `IrFunction.places`, and an instruction holds its number there (`Instr.place`), counted from 1.
 
 Lowering makes both from the answers of the layout's owner (`ast.emittedBytes`, `ast.holdingKind`), through `ir.partPlace`,
-`payloadPlace`, `capturePlace`, `wholePlace` and the others beside them, never from a number written at the site. Memory that no
+`payloadPlace`, `wholePlace` and the others beside them, and those of a capture and of a value of an environment (`capturePlace`,
+`environmentPlace`) from the layout of the body's box, never from a number written at the site. Memory that no
 type lays out as one value has the place 0 (`ir.rawPlace`, made by `ir.rawAccess`, `rawByte` and `rawArea`): the words of a value
-held in place that are copied, cleared or swapped one by one, the areas that a parallel loop and a start body hand their code, and
-the words before the fields of a foreign type.
+held in place that are copied, cleared or swapped one by one, the areas that hold the parts of a parallel loop and that a start body hands
+its code, and the words before the fields of a foreign type.
 
 A pass that copies or moves an instruction keeps its word; one that makes an access of another keeps that one's. A copied call
 brings the callee's places behind the caller's own, so two numbers may name one place: `ir.sameStorage` compares two places, not
@@ -7065,7 +7076,10 @@ part that a call was lent, or that another turn of a parallel loop writes, is ne
 
 The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
 moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that
-is not the layout's.
+is not the layout's. A register of a number may move fewer bytes than its word where the place has a type, whose layout says how many.
+A capture and a value of an environment are held to the layout that is kept with the body, which one that was given another's fails. Whoever
+makes a body's box (`ir.boxFaults`) gives it as many values as its layout has, each with the bytes of its part and a number alone in fewer than a word, and
+that layout has its values one after another, each narrow one at a multiple of its bytes, inside the box.
 
 ### Constants in the data section
 
@@ -12833,7 +12847,7 @@ trap on any thread writes its line, a stack trace and exits with 2 at once.
   caller waits; the thunk calls the function with the words, keeps what it failed with (`greenErrorOffset`) and gives back
   what it returned. The green thread holds eight argument words (`greenArgWords`); a call that passes more writes every word
   into an argument image, which it allocates through the heap's uncounted doors as a behaviour's record is, and whose
-  address the green thread's first argument word holds (`backend.CoroutineArgs`), and the thunk frees the image once it has
+  address the green thread's first argument word holds (`backend.argumentsImaged`), and the thunk frees the image once it has
   read the last word, after the call or, for a coroutine whose promise was ended before it started (`greenUnwantedOffset`), after the drop of what the function
   was given to own. The tests of `tests/runtime/` that start
 with `green-` hold the scheduler to many green threads ping-ponging, a busy loop stopped for another, a loop in the runtime's calls (the clock, allocation) giving way

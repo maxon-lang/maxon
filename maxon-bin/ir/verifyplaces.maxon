@@ -1,19 +1,72 @@
 // The verifier's rules of the accesses that carry a place (hasPlace): each says how it reads or writes what lies there, as its operation
 // does; the place it names is one of the function's or raw memory; and a typed place is read, written and addressed as the layout of its
-// type keeps it, in bytes, extension and offset.
+// type keeps it, in bytes, extension and offset. What a body is given in a box is read as the layout that is kept with the body has it, and
+// whoever makes the box gives it as many values, each of the size that the layout says.
 
-// placeFaults adds to problems what f, the function name, breaks of them.
-function placeFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, mutates problems ast.StringList)
+// placeFaults adds to problems what f, the function name, breaks of them. captured is where the closure that f's code reads captures of
+// holds them.
+function placeFaults(p ast.Project, tt ast.TypeSlot, name String, f IrFunction, captured ast.GivenBox, mutates problems ast.StringList)
 	var offsets = ast.LayoutOffsets.create(0)
 	for b in 0 upto f.blocks.count() 'blocks'
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 			if not hasPlace(f.instrAt(k).op) then continue 'instrs'
-			try holdAccess(p, tt: tt, f: f, x: f.instrAt(k), offsets: offsets) otherwise (fault) 'broken'
+			try holdAccess(p, tt: tt, f: f, captured: captured, x: f.instrAt(k), offsets: offsets) otherwise (fault) 'broken'
 				problems.push("{name}: {opcodeName(f.instrAt(k).op)}, instruction {k} of b{b}, {fault.words()}")
 			end 'broken'
 		end 'instrs'
 	end 'blocks'
 end 'placeFaults'
+
+// boxFaults adds to problems what f, the function name, breaks of the rules of the boxes that its bodies are given.
+function boxFaults(name String, f IrFunction, mutates problems ast.StringList)
+	for (i, body) in f.bodies.enumerated() 'bodies'
+		if body.received.count() == 0 then continue 'bodies'
+		try holdLayout(body.received.layout()) otherwise (fault) 'broken'
+			problems.push("{name}: the box of its body {i} {fault.words()}")
+		end 'broken'
+	end 'bodies'
+	if f.bodies.isEmpty() then return
+	for (k, x) in f.instrs.enumerated() 'instrs'
+		let (body, first, count) = try boxMade(f, x: x) otherwise continue 'instrs'
+		try holdValues(f, box: f.bodyAt(body).received, first: first, count: count) otherwise (fault) 'broken'
+			problems.push("{name}: {opcodeName(x.op)}, instruction {k}, {fault.words()}")
+		end 'broken'
+	end 'instrs'
+end 'boxFaults'
+
+// holdLayout holds the parts of layout to lying one after another, each at a multiple of its own bytes, and inside the box.
+function holdLayout(layout ast.BodyLayout) throws PlaceFault
+	var past = 0 as Count
+	for (i, part) in layout.parts.enumerated() 'parts'
+		if part.offset < past then throw PlaceFault.broken("has value {i} at {part.offset}, before {past}, where the one before it ends")
+		if part.isNarrow() and part.offset != table.alignUp(part.offset, alignment: part.bytes) then throw PlaceFault.broken("has value {i} at {part.offset}, which is no multiple of its {part.bytes} bytes")
+		past = try part.offset + part.bytes otherwise panic("ir: a box past memory")
+	end 'parts'
+	if past > layout.bytes then throw PlaceFault.broken("has {layout.bytes} bytes, and its values reach {past}")
+end 'holdLayout'
+
+// boxMade is the body whose box the instruction x of f makes, by its index, and the arguments of f that fill it, as the first and how many.
+export function boxMade(f IrFunction, x Instr) returns (Count, Count, Count) throws Miss
+	if x.op == Opcode.opClosure then return (closureBody(f, x: x), closureCapturesStart(x), closureCapturesCount(x))
+	if x.op == Opcode.opFrameClosure then return (frameClosureBody(f, x: x), frameClosureCapturesStart(x), frameClosureCapturesCount(x))
+	if x.op == Opcode.opStart then return (startBody(f, x: x), startArgsStart(x), startArgsCount(x))
+	if x.op == Opcode.opWhen then return (whenBody(f, x: x), whenServiceStart(x), table.successor(whenCapturesCount(x)))
+	throw Miss.notFound
+end 'boxMade'
+
+// holdValues holds the count arguments of f from first on to the parts of box: a String in its two words, and a number alone in a part of
+// fewer bytes than a word.
+function holdValues(f IrFunction, box ast.GivenBox, first Count, count Count) throws PlaceFault
+	if count != box.count() then throw PlaceFault.broken("gives {count} values to a box of {box.count()}")
+	if count == 0 then return
+	let layout = box.layout().clone()
+	for (i, part) in layout.parts.enumerated() 'parts'
+		let r = f.argAt(try first + i otherwise panic("ir: an argument past the pool"))
+		let kind = f.kindAt(r)
+		let fits = kind == IrKind.kindScalar if part.isNarrow() else bytesOfKind(kind) == part.bytes
+		if not fits then throw PlaceFault.broken("gives the {kindName(kind)} %{r} for value {i} of its body's box, which has {part.bytes} bytes for it")
+	end 'parts'
+end 'holdValues'
 
 // PlaceFault is what an access breaks, in the words after its instruction.
 union PlaceFault implements Error
@@ -26,16 +79,32 @@ union PlaceFault implements Error
 	end 'words'
 end 'PlaceFault'
 
-// holdAccess holds the access x of f to the rules. offsets is room for the places of a box's parts.
-function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, mutates offsets ast.LayoutOffsets) throws PlaceFault
+// holdAccess holds the access x of f to the rules. captured is placeFaults', and offsets is room for the places of a box's parts.
+function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.GivenBox, x Instr, mutates offsets ast.LayoutOffsets) throws PlaceFault
 	let access = accessIn(x.placed())
 	if not isAccess(access) then throw PlaceFault.broken("says nothing of how it reads or writes")
-	let moved = try movedBytes(f, x: x) otherwise accessBytes(access)
-	if accessBytes(access) != moved then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
 	let number = x.place()
+	let moved = try movedBytes(f, x: x) otherwise accessBytes(access)
+	// The layout of a typed place says how many bytes of a number's register go there.
+	let isNumber = number != rawPlace and isNarrow(x.placed()) and movesNumber(f, x: x)
+	if accessBytes(access) != moved and not isNumber then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
 	if number == rawPlace then return
 	if (number as Count) > f.places.count() then throw PlaceFault.broken("names place {number} of {f.places.count()}")
 	let place = f.placeAt(number).clone()
+	if place.kind == StoragePlaceKind.capture 'capture'
+		try holdGiven(p, tt: tt, box: captured, place: place, x: x)
+		return
+	end 'capture'
+	if place.kind == StoragePlaceKind.environment 'environment'
+		if place.caseIndex == 0 'own'
+			try holdGiven(p, tt: tt, box: f.received, place: place, x: x)
+			return
+		end 'own'
+		let body = table.predecessor(place.caseIndex)
+		if body >= f.bodies.count() then throw PlaceFault.broken("names the environment of body {body} of {f.bodies.count()}")
+		try holdGiven(p, tt: tt, box: f.bodyAt(body).received, place: place, x: x)
+		return
+	end 'environment'
 	let laid = laidAccess(p, tt: tt, place: place)
 	let said = accessOf(p, tt: tt, t: placedType(p, tt: tt, place: place), holding: place.holding, within: place.owner)
 	if access != said or movedBits(access) != movedBits(laid) then throw PlaceFault.broken("has the access {accessWords(access)} of {placeWords(p, tt: tt, place: place)}, which its layout keeps as {accessWords(laid)}")
@@ -45,16 +114,38 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, mutat
 	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
 end 'holdAccess'
 
+// holdGiven holds the access x of place, a value of the box box of a body, to the layout of the box.
+function holdGiven(p ast.Project, tt ast.TypeSlot, box ast.GivenBox, place StoragePlace, x Instr) throws PlaceFault
+	if place.index >= box.count() then throw PlaceFault.broken("goes to {placeWords(p, tt: tt, place: place)}, and its box holds {box.count()}")
+	let part = box.part(place.index).clone()
+	let access = accessIn(x.placed())
+	if access != partAccess(part) or place.holding != part.holding then throw PlaceFault.broken("has the access {accessWords(access)} of {placeWords(p, tt: tt, place: place)}, which its layout keeps as {accessWords(partAccess(part))}")
+	let offset = try accessOffset(x) otherwise return
+	if offset != part.offset then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {part.offset}")
+end 'holdGiven'
+
 // movedBytes is how many bytes the operation of x moves, by itself or by the register that it moves; a field's address moves none.
 function movedBytes(f IrFunction, x Instr) returns Count throws Miss
 	let op = x.op
 	if op == Opcode.opFieldAddr then throw Miss.notFound
 	if op == Opcode.opLoadByteAt or op == Opcode.opStoreByteAt then return 1
-	if op == Opcode.opLoadField or op == Opcode.opLoadAt or op == Opcode.opMoveAt or op == Opcode.opOwnAt then return bytesOfKind(f.kindAt(x.dst))
-	if op == Opcode.opStoreField then return bytesOfKind(f.kindAt(storeFieldSrc(x)))
-	if op == Opcode.opStoreAt then return bytesOfKind(f.kindAt(storeAtSrc(x)))
-	panic("ir: {op.name} has a place, and nothing says how many bytes it moves")
+	return bytesOfKind(f.kindAt(movedRegister(x)))
 end 'movedBytes'
+
+// movesNumber is whether the access x reads or writes a register that holds a number.
+function movesNumber(f IrFunction, x Instr) returns bool
+	return x.op != Opcode.opFieldAddr and f.kindAt(movedRegister(x)) == IrKind.kindScalar
+end 'movesNumber'
+
+// movedRegister is the register that the access x reads into or writes.
+function movedRegister(x Instr) returns Reg
+	let op = x.op
+	if op == Opcode.opLoadField or op == Opcode.opLoadAt or op == Opcode.opLoadByteAt or op == Opcode.opMoveAt or op == Opcode.opOwnAt then return x.dst
+	if op == Opcode.opStoreField then return storeFieldSrc(x)
+	if op == Opcode.opStoreAt then return storeAtSrc(x)
+	if op == Opcode.opStoreByteAt then return storeByteAtSrc(x)
+	panic("ir: {op.name} has a place, and nothing says what it moves")
+end 'movedRegister'
 
 // accessOffset is the offset of an access that has one from the address of the box that its place is in.
 function accessOffset(x Instr) returns Count throws Miss
@@ -77,6 +168,7 @@ function placedType(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns 
 		payload gives ast.payloadTypeIn(tt, reads: p.types, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
 		caseTag gives p.builtins.countTy
 		capture or
+		environment or
 		content or
 		whole gives place.owner
 	end 'kind'
@@ -91,6 +183,7 @@ function laidAccess(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns 
 		payload gives ast.payloadKind(tt, reads: p.types, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
 		caseTag or
 		capture or
+		environment or
 		content or
 		whole gives place.holding
 	end 'kind'
@@ -103,7 +196,8 @@ function laidOffset(p ast.Project, tt ast.TypeSlot, place StoragePlace, mutates 
 		part gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.parts, offsets: offsets)
 		payload gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.payloads(place.caseIndex), offsets: offsets)
 		caseTag gives ast.tagOffset
-		capture gives ast.currentCaptureOffset(place.index)
+		capture or
+		environment gives panic("ir: the offset of a value of a body's box is its layout's (holdGiven)")
 		content gives ast.ifaceValueOffset
 		whole gives 0
 	end 'kind'
@@ -128,6 +222,7 @@ function placeWords(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns 
 		payload gives "payload {place.index} of case {place.caseIndex} of {owner}"
 		caseTag gives "the case index of {owner}"
 		capture gives "capture {place.index}, {owner}"
+		environment gives "value {place.index} of an environment, {owner}"
 		content gives "the {owner} in an interface value"
 		whole gives "a whole {owner}"
 	end 'kind'

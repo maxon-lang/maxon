@@ -192,8 +192,8 @@ typealias Routines = Array with Routine
 // ProgramIndex is the program's code as the executor reaches it: the lowered functions, each by the path of its place (its
 // module, its place among the module's functions, and the bodies down to it), its link name, whether it is the body of a
 // closure, which takes its closure last, whether it throws, and the words it gives back in registers; the live parts of the image in the order of their
-// addresses; the link names of the functions that the IR names by a handle, in a call or at an inline site; which types it drops as a
-// String's two words; and where the statements of its functions are in the source.
+// addresses; the link names of the functions that the IR names by a handle, in a call or at an inline site; where the coroutine of each
+// that an async call starts holds its arguments; which types it drops as a String's two words; and where the statements of its functions are in the source.
 export type ProgramIndex
 	var paths as FunctionPaths
 	var symbols as ast.StringList
@@ -206,12 +206,13 @@ export type ProgramIndex
 	var parts as CodeParts
 	var routines as Routines
 	var callees as Symbols
+	var started as table.IntMap with ast.BodyLayout
 	var stringDrops as table.IntMap with bool
 	var sanitized as bool
 	var places as ir.SourcePlaces
 
 	export static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
-		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), written: WrittenFunctions.create(0), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), written: WrittenFunctions.create(0), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), started: table.IntMap.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
 		let ms = ast.ModuleState.ofProject()
 		// In the order the link lays the units out, so that of two copies of an instance the index runs the one it keeps.
 		for m in ast.modulesInOutputOrder(p) 'modules'
@@ -265,8 +266,8 @@ export type ProgramIndex
 		end 'bodies'
 	end 'addTree'
 
-	// nameHandles names the functions f calls and those whose copies it holds, and notes whether each type it drops is held as a String's
-	// two words.
+	// nameHandles names the functions f calls and those whose copies it holds, and notes how the coroutine of each that it starts holds its
+	// arguments, and whether each type it drops is held as a String's two words.
 	function nameHandles(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 		for callee in f.callees 'callees'
 			self.nameCallee(p, ms: ms, callee: callee)
@@ -275,6 +276,11 @@ export type ProgramIndex
 			self.nameCallee(p, ms: ms, callee: site.callee)
 		end 'copies'
 		for x in f.instrs 'instrs'
+			if x.op == ir.Opcode.opAsync 'async'
+				let callee = ir.asyncCallee(f, x: x)
+				if not started.has(callee as Count) then started.insert(callee as Count, value: backend.calleeArguments(p, ms: ms, callee: callee))
+				continue 'instrs'
+			end 'async'
 			if x.op != ir.Opcode.opDrop and x.op != ir.Opcode.opDropSlot and x.op != ir.Opcode.opDropAt then continue 'instrs'
 			let ty = backend.droppedTy(f, x: x)
 			if not stringDrops.has(ty as Count) then stringDrops.insert(ty as Count, value: ast.heldAsString(ms.types, reads: p.types, t: ty))
@@ -358,6 +364,11 @@ export type ProgramIndex
 	function calleeSymbol(fid ast.FuncID) returns borrowed String
 		return callees.expect(fid as Count, what: "model: a callee the index did not name")
 	end 'calleeSymbol'
+
+	// calleeArguments is backend.calleeArguments of a function that an async call of the program starts.
+	function calleeArguments(fid ast.FuncID) returns borrowed ast.BodyLayout
+		return started.expect(fid as Count, what: "model: a coroutine of a function the index did not lay out")
+	end 'calleeArguments'
 
 	function dropsString(ty ast.TypeID) returns bool
 		return stringDrops.expect(ty as Count, what: "model: a dropped type the index did not name")

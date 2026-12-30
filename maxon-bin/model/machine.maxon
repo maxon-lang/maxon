@@ -1152,6 +1152,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 				word(value) then self.storeWord(at, value: ir.bitsOfWord(value as ir.Word))
 				address(symbol) then self.storeWord(at, value: self.resolve(symbol))
 				value(place) then self.storeValue(f, r: try values.get(place) otherwise panic("model: a store of a value that the box is not made from"), address: at)
+				lowBytes(place, width) then self.store(at, value: self.word(try values.get(place) otherwise panic("model: a store of a value that the box is not made from")), width: width)
 			end 'field'
 		end 'stores'
 	end 'fillBox'
@@ -1949,7 +1950,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitWhen'
 
 	function visitAsync(mutates self, f ir.IrFunction, x ir.Instr)
-		self.startCoroutine(f, dst: x.dst, lowering: backend.asyncLowering(f, ins: x, callee: program.calleeSymbol(ir.asyncCallee(f, x: x)).clone()))
+		self.startCoroutine(f, dst: x.dst, lowering: backend.asyncLowering(f, ins: x, callee: program.calleeSymbol(ir.asyncCallee(f, x: x)).clone(), layout: program.calleeArguments(ir.asyncCallee(f, x: x))))
 	end 'visitAsync'
 
 	function visitStart(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1960,18 +1961,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.callLowered(f, call: lowering.create.clone(), inputs: CallInputs.nothing, after: AfterCall.coroutineMade(dst, lowering: lowering))
 	end 'startCoroutine'
 
-	function closureBox(mutates self, f ir.IrFunction, dst ir.Reg, stores backend.BoxStores, start Count, count Count)
-		var captures = ir.RegList.create(0)
-		for i in 0 upto count 'captures'
-			captures.push(operandAt(f, start: start, at: i))
-		end 'captures'
-		self.allocate(f, bytes: ast.currentCaptureOffset(count), kind: ir.functionValueBoxKind, ty: ast.noType, after: AfterCall.boxFill(dst, stores: stores.clone(), values: captures))
-	end 'closureBox'
-
 	function visitClosure(mutates self, f ir.IrFunction, x ir.Instr)
-		let count = ir.closureCapturesCount(x)
-		let stores = backend.bodyClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: ir.closureBody(f, x: x), captures: count)
-		self.closureBox(f, dst: x.dst, stores: stores, start: ir.closureCapturesStart(x), count: count)
+		let index = ir.closureBody(f, x: x)
+		let stores = backend.bodyClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: index)
+		self.allocate(f, bytes: f.bodyAt(index).received.layout().bytes, kind: ir.functionValueBoxKind, ty: ast.noType, after: AfterCall.boxFill(x.dst, stores: stores, values: backend.boxValues(f, ins: x)))
 	end 'visitClosure'
 
 	function visitFuncValue(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1990,10 +1983,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'setStaticBox'
 
 	function visitFrameClosure(mutates self, f ir.IrFunction, x ir.Instr)
-		let captures = backend.framedCaptures(f, x: x)
-		let box = self.objectAddress(backend.frameAreaDisp(f, box: ir.frameClosureBox(x), words: ir.closureBoxWords(captures.count())))
-		let stores = backend.framedClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: ir.frameClosureBody(f, x: x), captures: captures.count(), lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
-		self.fillBox(f, box: box, stores: stores, values: captures)
+		let index = ir.frameClosureBody(f, x: x)
+		let box = self.objectAddress(backend.frameAreaDisp(f, box: ir.frameClosureBox(x), words: ir.closureBoxWords(f, body: index)))
+		let stores = backend.framedClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: index, lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
+		self.fillBox(f, box: box, stores: stores, values: backend.boxValues(f, ins: x))
 		self.setWord(x.dst, value: box)
 	end 'visitFrameClosure'
 

@@ -1,0 +1,762 @@
+// The boxes that a body is given its values in, laid out narrow, which no build emits yet: a closure's, a parallel loop's environment, the
+// record of a message and the arguments of a coroutine. Each program runs on the host: main fills the box, the body holds each value to
+// what main gave, and the drop of the box ends the one reference in it, or the link's count of live boxes says otherwise. Stand-ins of the
+// runtime run a coroutine and a message at once, on main's own stack.
+
+// GivenKind is a value that the bodies are given.
+enum GivenKind
+	small
+	text
+	signed
+	reference
+	wide
+	flag
+
+	// word is the number that main gives.
+	function word() returns ir.Word
+		return match self 'kind'
+			small gives 200
+			signed gives -5
+			wide gives 4000000000
+			flag gives 1
+			text or
+			reference gives panic("a test asks for the number of a {self.name}")
+		end 'kind'
+	end 'word'
+
+	function regKind() returns ir.IrKind
+		return match self 'kind'
+			small or
+			signed or
+			wide or
+			flag gives ir.IrKind.kindScalar
+			text gives ir.IrKind.kindString
+			reference gives ir.IrKind.kindManaged
+		end 'kind'
+	end 'regKind'
+end 'GivenKind'
+
+typealias GivenKinds = Array with GivenKind
+
+let numbers = [GivenKind.small, GivenKind.signed, GivenKind.wide, GivenKind.flag] as GivenKinds
+
+// mixed has a String and a reference between the numbers.
+let mixed = [GivenKind.small, GivenKind.text, GivenKind.signed, GivenKind.reference, GivenKind.wide, GivenKind.flag] as GivenKinds
+
+function placeIn(kinds GivenKinds, kind GivenKind) returns Count
+	return try kinds.findFirst(kind) otherwise panic("no {kind.name} is given")
+end 'placeIn'
+
+let givenText = "given\n"
+
+// heldNumber is what the box of the reference holds.
+let heldNumber = 7 as ir.Word
+
+// StandIn is an entry of the runtime that a program brings a function of its own for.
+type StandIn
+	var entry as ir.Rt
+	var symbol as String
+
+	static function make(entry ir.Rt, consumes symbol String) returns StandIn
+		return StandIn{entry: entry, symbol: symbol}
+	end 'make'
+end 'StandIn'
+
+typealias StandIns = Array with StandIn
+
+// Where the stand-ins keep, in the record of a green thread, its thunk and what the thunk gave: past what the thunk reads and writes.
+let threadCodeOffset = 600 as Count
+
+let threadResultOffset = 608 as Count
+
+let threadBytes = 1024 as Count
+
+let serviceBytes = 64 as Count
+
+// BoxTrial is a program whose main fills the box of a body.
+type BoxTrial
+	var p as ast.Project
+	var fns as ir.IrFunctionList
+	var standIns as StandIns
+	var main as Checks
+	var kinds as GivenKinds
+	var types as ast.TypeIDList
+	var layout as ast.BodyLayout
+	var held as ast.TypeID
+	var closureTy as ast.TypeID
+	var values as ir.RegList
+
+	static function of(box ast.BodyBox, kinds GivenKinds, consumes before ast.HeldPartList = ast.HeldPartList.create(0), target ast.Target = testHost()) returns BoxTrial
+		var p = ir.irProject(target: target)
+		let small = ir.rangeType(p, name: "Small", low: ast.I128.zero(), high: ast.I128.fromCount(255))
+		let signed = ir.rangeType(p, name: "Signed", low: ast.I128.fromInt(-32768), high: ast.I128.fromInt(32767))
+		let wide = ir.rangeType(p, name: "Wide", low: ast.I128.zero(), high: ast.I128.fromCount(4294967295))
+		let held = ir.plainRecord(p, name: "Held", fields: ast.TypeIDList from [p.builtins.countTy])
+		let closureTy = countGiver(p)
+		var types = ast.TypeIDList.create(0)
+		var parts = before
+		for kind in kinds 'kinds'
+			let (t, holding) = match kind 'kind'
+				small gives (small, ast.HoldingKind.word)
+				signed gives (signed, ast.HoldingKind.word)
+				wide gives (wide, ast.HoldingKind.word)
+				flag gives (p.builtins.boolTy, ast.HoldingKind.word)
+				text gives (p.builtins.stringTy, ast.HoldingKind.text)
+				reference gives (held, ast.HoldingKind.box)
+			end 'kind'
+			types.push(t)
+			parts.push(ast.HeldPart.make(t, holding: holding))
+		end 'kinds'
+		let layout = ir.boxOf(p, box: box, held: parts, purpose: ast.LayoutPurpose.proposed)
+		let main = Checks.begin(ir.BpFn.new(p))
+		return BoxTrial{p: p, fns: ir.IrFunctionList.create(0), standIns: StandIns.create(0), main: main, kinds: kinds.clone(), types: types, layout: layout, held: held, closureTy: closureTy, values: ir.RegList.create(0)}
+	end 'of'
+
+	// give makes what main gives the body, in the order of kinds.
+	function give(mutates self)
+		for kind in kinds 'kinds'
+			let v = match kind 'kind'
+				small or
+				signed or
+				wide or
+				flag gives main.konst(kind.word())
+				text gives main.text(givenText)
+				reference gives main.boxed(held)
+			end 'kind'
+			values.push(v)
+		end 'kinds'
+	end 'give'
+
+	// body begins a function of the program named name that takes params words, the code of a body around which main stands where encloses
+	// says so.
+	function body(mutates self, name String, params Count, encloses bool) returns Checks
+		let decl = main.fn.decl if encloses else ir.interpFunction(p, name: name, convs: letConvs(params))
+		var b = ir.Builder.new()
+		b.start(decl, name: "main${name}", paramCount: params)
+		b.f.declIsEnclosing = encloses
+		return Checks.begin(ir.BpFn.of(b, decl: decl))
+	end 'body'
+
+	// standIn gives the program the function f of params words for the entry.
+	function standIn(mutates self, entry ir.Rt, consumes f Checks)
+		var made = f
+		standIns.push(StandIn.make(entry, symbol: ast.funcLinkName(p, fid: made.fn.decl)))
+		fns.push(made.finished())
+	end 'standIn'
+
+	// free ends a box of main's of the runtime's.
+	function free(mutates self, box ir.Reg)
+		main.runtime(ir.Rt.rtFree, args: ir.regs1(box))
+	end 'free'
+
+	// run holds the program, whose main ends here, to its exit code and to the text that its body wrote laps times.
+	function run(mutates self, name String, laps Count = 1)
+		main.fn.b.terminate(main.at, t: ir.newRet(main.wrong))
+		let f = main.fn.b.clone().finish()
+		ir.expectVerified(name, p: p, f: f, optimized: false)
+		let entry = main.fn.decl
+		fns.push(f)
+		var ready = UnitList.create(0)
+		ready.push(runtimeUnit(testTarget(p), count: true))
+		ready.push(self.standInUnit())
+		var modules = FunctionLists.create(0)
+		modules.push(fns.clone())
+		let linked = accepted(buildProgram(p, modules: modules, ready: freezeUnits(ready), entry: entry, options: RuntimeOptions.make(true), mapsSymbols: false))
+		let written = givenText.repeated(laps) if kinds.contains(GivenKind.text) else ""
+		runImage(linked.image, name: "maxon_box_{name}.exe", expectedCode: allRight as ExitCode, expectedOutput: written)
+	end 'run'
+
+	// standInUnit is the code of the entries: a jump to what stands in for each.
+	function standInUnit() returns CodeUnit
+		let made = testTarget(p)
+		var u = CodeUnit.new()
+		u.system = UnitSystem.targeted(made.system)
+		for standIn in standIns 'entries'
+			u.beginSection(SectionKind.routine)
+			u.defineCode(ir.rtSymbol(standIn.entry))
+			RoutineOp.jumpSymbol(standIn.symbol.clone()).emit(u, a: made.arch)
+		end 'entries'
+		return u
+	end 'standInUnit'
+
+	// placeOf is the place of the value at index of a body's box, of the kind kind, as the access of a body goes there.
+	function placeOf(mutates body Checks, kind ir.StoragePlaceKind, index Count) returns ir.Placed
+		let part = layout.partAt(index)
+		let place = ir.StoragePlace.make(kind, owner: table.itemAt(types, at: index), holding: part.holding, index: index)
+		return ir.placedAt(body.fn.b.placeNumber(place), access: ir.partAccess(part))
+	end 'placeOf'
+
+	// readsBox has a body hold each value of its box, which lies in the register box, to what main gave.
+	function readsBox(mutates body Checks, kind ir.StoragePlaceKind, box ir.Reg)
+		for (i, given) in kinds.enumerated() 'values'
+			let at = self.placeOf(body, kind: kind, index: i as Count)
+			let v = body.fn.b.f.newReg(given.regKind())
+			body.emit(ir.newLoadField(v, obj: box, offset: layout.partAt(i as Count).offset, place: at))
+			body.holdsGiven(v, kind: given)
+		end 'values'
+	end 'readsBox'
+
+	// closes gives main the body, laid out as the trial's box, and is its index.
+	function closes(mutates self, consumes body Checks) returns Count
+		var made = body
+		var f = made.finished()
+		f.received = ast.GivenBox.laid(layout.clone())
+		return main.fn.b.body(f)
+	end 'closes'
+end 'BoxTrial'
+
+function testHost() returns ast.Target
+	return ast.Target.host()
+end 'testHost'
+
+function letConvs(count Count) returns ir.ConvList
+	return ir.ConvList.filled(count, value: ast.Convention.convLet)
+end 'letConvs'
+
+// Checks builds a function of one block that counts what it finds wrong in the register wrong.
+type Checks
+	var fn as ir.BpFn
+	var at as ir.BlockID
+	var wrong as ir.Reg
+
+	static function begin(consumes fn ir.BpFn) returns Checks
+		var made = fn
+		let at = made.block()
+		let wrong = made.konst(at, value: 0)
+		return Checks{fn: made, at: at, wrong: wrong}
+	end 'begin'
+
+	function emit(mutates self, consumes x ir.Instr)
+		fn.b.emit(at, i: x)
+	end 'emit'
+
+	function konst(mutates self, value ir.Word) returns ir.Reg
+		return fn.konst(at, value: value)
+	end 'konst'
+
+	function param(mutates self, index Count, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+		let r = fn.b.f.newReg(kind)
+		self.emit(ir.newLoadParam(r, param: index))
+		return r
+	end 'param'
+
+	function load(mutates self, box ir.Reg, offset Count) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: ir.rawAccess()))
+		return r
+	end 'load'
+
+	function store(mutates self, box ir.Reg, offset Count, src ir.Reg)
+		self.emit(ir.newStoreField(box, offset: offset, src: src, borrow: false, place: ir.rawAccess()))
+	end 'store'
+
+	function adds(mutates self, count ir.Reg)
+		wrong = fn.bin(at, op: ir.BinOp.binAdd, left: wrong, right: count, fail: ir.noBlock)
+	end 'adds'
+
+	function holds(mutates self, r ir.Reg, value ir.Word)
+		let expected = self.konst(value)
+		let differs = fn.cmp(at, op: ir.CmpOp.cmpNe, left: r, right: expected)
+		self.adds(differs)
+	end 'holds'
+
+	// holdsGiven holds r to what main gave of the kind: a number, the one in the box of the reference, or a text, which it writes.
+	function holdsGiven(mutates self, r ir.Reg, kind GivenKind)
+		match kind 'kind'
+			small or
+			signed or
+			wide or
+			flag then self.holds(r, value: kind.word())
+			reference then self.holdsReference(r)
+			text then self.writes(r)
+		end 'kind'
+	end 'holdsGiven'
+
+	function holdsReference(mutates self, box ir.Reg)
+		let number = self.load(box, offset: 0)
+		self.holds(number, value: heldNumber)
+	end 'holdsReference'
+
+	function writes(mutates self, text ir.Reg)
+		let out = self.konst(ir.standardOutputStream as ir.Word)
+		self.runtime(ir.Rt.rtWrite, args: ir.regs2(out, b: text))
+	end 'writes'
+
+	function runtime(mutates self, entry ir.Rt, args ir.RegList)
+		let x = fn.b.callRuntime(ir.noReg, symbol: entry, args: args, routine: ast.noFunc, proven: false)
+		self.emit(x)
+	end 'runtime'
+
+	function text(mutates self, words String) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindString)
+		let x = fn.b.str(r, text: words.clone())
+		self.emit(x)
+		return r
+	end 'text'
+
+	// boxed is a new box of the record held, which holds heldNumber.
+	function boxed(mutates self, held ast.TypeID) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindManaged)
+		let x = fn.b.alloc(r, bytes: ir.wordBytes, ty: held, drop: 0)
+		self.emit(x)
+		let number = self.konst(heldNumber)
+		self.store(r, offset: 0, src: number)
+		return r
+	end 'boxed'
+
+	function area(mutates self, bytes Count) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let x = fn.b.frameArea(r, words: table.alignUp(bytes, alignment: ir.wordBytes) / ir.wordBytes)
+		self.emit(x)
+		return r
+	end 'area'
+
+	function room(mutates self, bytes Count) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let x = fn.b.alloc(r, bytes: bytes, ty: ast.noType, drop: 0)
+		self.emit(x)
+		return r
+	end 'room'
+
+	function drop(mutates self, r ir.Reg, ty ast.TypeID)
+		let x = fn.b.drop(r, ty: ty)
+		self.emit(x)
+	end 'drop'
+
+	// calls calls the code at the address that is the first of args with the others.
+	function calls(mutates self, args ir.RegList) returns ir.Reg
+		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let x = fn.b.callCode(r, args: args)
+		self.emit(x)
+		return r
+	end 'calls'
+
+	// runsThunk calls the thunk whose address of holds at offset with of, and gives what that gives.
+	function runsThunk(mutates self, of ir.Reg, offset Count) returns ir.Reg
+		let thunk = self.load(of, offset: offset)
+		return self.calls(ir.regs2(thunk, b: of))
+	end 'runsThunk'
+
+	// marked is set, one of places parameters, with that at place too where marks says so.
+	function marked(mutates self, set table.ArgSet, place Count, places Count, marks bool) returns table.ArgSet
+		if not marks then return set.clone()
+		return table.withArg(set, place: place, places: places, wide: fn.b.f.wideArgs)
+	end 'marked'
+
+	// finished is the function, which gives what it counted wrong.
+	function finished(mutates self) returns ir.IrFunction
+		fn.b.terminate(at, t: ir.newRet(wrong))
+		return fn.b.clone().finish()
+	end 'finished'
+
+	// gives is the function, which gives r.
+	function gives(mutates self, r ir.Reg)
+		wrong = r
+	end 'gives'
+end 'Checks'
+
+// calledClosure has main call the closure and count what it gives as wrong.
+function calledClosure(mutates trial BoxTrial, closure ir.Reg)
+	let given = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+	let call = trial.main.fn.b.callValueInstr(given, target: closure, args: ir.RegList.create(0), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	trial.main.emit(call)
+	trial.main.adds(given)
+end 'calledClosure'
+
+// ownsReference says of the body of a closure that it owns the reference it captured, and of the others that it holds copies.
+function ownsReference(mutates trial BoxTrial, index Count)
+	for (i, kind) in trial.kinds.enumerated() 'captures'
+		trial.main.fn.b.f.bodyAt(index).captureTypes.push(table.itemAt(trial.types, at: i as Count))
+		trial.main.fn.b.f.bodyAt(index).captureOwned.push(kind == GivenKind.reference)
+	end 'captures'
+end 'ownsReference'
+
+// closureTrial is a program whose main calls a closure of kinds laps times, and then drops it, or ends it where its box lies in the frame.
+function closureTrial(kinds GivenKinds, laps Count, framed bool, target ast.Target = testHost()) returns BoxTrial
+	var trial = BoxTrial.of(ast.BodyBox.closure, kinds: kinds, target: target)
+	trial.give()
+	var body = trial.body("$fn0", params: 1, encloses: false)
+	let box = body.param(0, kind: ir.IrKind.kindManaged)
+	trial.readsBox(body, kind: ir.StoragePlaceKind.capture, box: box)
+	let index = trial.closes(body)
+	ownsReference(trial, index: index)
+	let closure = trial.main.fn.b.f.newReg(ir.IrKind.kindManaged)
+	let made = trial.main.fn.b.frameClosureInstr(closure, body: index, captures: trial.values) if framed else trial.main.fn.b.closureInstr(closure, body: index, captures: trial.values)
+	trial.main.emit(made)
+	for _ in 0 upto laps 'calls'
+		calledClosure(trial, closure: closure)
+	end 'calls'
+	if framed 'ended'
+		trial.standIns.push(StandIn.make(ir.Rt.rtFramedClosureLost, symbol: ir.rtSymbol(ir.Rt.rtPanic)))
+		let ending = trial.main.fn.b.endClosureInstr(closure, body: index, ty: trial.closureTy)
+		trial.main.emit(ending)
+	end 'ended' else 'dropped'
+		trial.main.drop(closure, ty: trial.closureTy)
+	end 'dropped'
+	return trial
+end 'closureTrial'
+
+function startsRight(mutates trial BoxTrial)
+	let start = trial.main.konst(allRight)
+	trial.main.adds(start)
+end 'startsRight'
+
+test 'a closure gives its body the narrow values that it captured, and its drop ends the reference among them once'
+	for framed in [false, true] 'boxes'
+		var plain = closureTrial(numbers, laps: 2, framed: framed)
+		startsRight(plain)
+		plain.run("numbers")
+		var around = closureTrial(mixed, laps: 2, framed: framed)
+		startsRight(around)
+		around.run("mixed", laps: 2)
+	end 'boxes'
+end 'a closure gives its body the narrow values that it captured, and its drop ends the reference among them once'
+
+// filledBy is the code that makes a closure of numbers for the target, in hex.
+function filledBy(target ast.Target) returns ByteArray
+	var trial = closureTrial(numbers, laps: 0, framed: false, target: target)
+	let f = trial.main.finished()
+	return unitOf(trial.p, f: f).asm.code.clone()
+end 'filledBy'
+
+// A store of a byte, a halfword or a word of 32 bits by its form, whose field holds the offset in units of what it moves.
+typealias StoreForm = (Count, Count)
+
+let arm64StoreMask = 0xFFC00000 as Count
+
+let arm64StoreFieldShift = 10 as Count
+
+let arm64StoreFieldMask = 0xFFF as Count
+
+test 'arm64 and wasm32 fill the box of a closure with stores of the bytes that each value has'
+	// strb at 24, strh at 2 * 13, str of a w register at 4 * 7, and strb at 32.
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		let code = filledBy(ast.Target.make(ast.TargetArch.arm64, system: system))
+		for (form, field) in [(0x39000000, 24), (0x79000000, 13), (0xB9000000, 7), (0x39000000, 32)] as Array with StoreForm 'stores'
+			var found = false
+			for at in 0 upto code.count() / 4 'words'
+				let word = wordOf32(code, at: target.product(at, b: 4))
+				if (word and arm64StoreMask) == form and ((word shr arm64StoreFieldShift) and arm64StoreFieldMask) == field then found = true
+			end 'words'
+			if not found then panic("arm64 {system.name}: no store of the form {form} at {field} units in {Hex.encode(code)}")
+		end 'stores'
+	end 'systems'
+	// i64.store8 (3c) at 24 and 32, store16 (3d) at 26 and store32 (3e) at 28, each with the alignment of its bytes.
+	let code = Hex.encode(filledBy(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)))
+	for piece in ["3c0018", "3d011a", "3e021c", "3c0020"] 'pieces'
+		if not code.contains(piece) then panic("wasm32: the code is {code}, without {piece}")
+	end 'pieces'
+end 'arm64 and wasm32 fill the box of a closure with stores of the bytes that each value has'
+
+function wordOf32(code ByteArray, at Count) returns Count
+	var word = 0 as Count
+	for i in 0 upto 4 'bytes'
+		let byte = try code.get(target.sum(at, b: i)) otherwise panic("a word past the code")
+		word = word or ((byte as Count) shl (i * target.bitsPerByte))
+	end 'bytes'
+	return word
+end 'wordOf32'
+
+// The halfword that the closure changes lies between a byte and a word of 32 bits: each call finds what the one before left, and the
+// others as main gave them.
+test 'a closure that changes a halfword that it captured leaves the values beside it'
+	var trial = BoxTrial.of(ast.BodyBox.closure, kinds: numbers)
+	trial.give()
+	var body = trial.body("$fn0", params: 1, encloses: false)
+	let box = body.param(0, kind: ir.IrKind.kindManaged)
+	let changed = placeIn(numbers, kind: GivenKind.signed)
+	let at = trial.placeOf(body, kind: ir.StoragePlaceKind.capture, index: changed)
+	let offset = trial.layout.partAt(changed).offset
+	let before = body.fn.b.f.newReg(ir.IrKind.kindScalar)
+	body.emit(ir.newLoadField(before, obj: box, offset: offset, place: at))
+	for value in [-32768, 32767, -1, 0] as Array with ir.Word 'values'
+		let given = body.konst(value)
+		body.emit(ir.newStoreField(box, offset: offset, src: given, borrow: false, place: at))
+		let after = body.fn.b.f.newReg(ir.IrKind.kindScalar)
+		body.emit(ir.newLoadField(after, obj: box, offset: offset, place: at))
+		body.holds(after, value: value)
+		for (i, kind) in numbers.enumerated() 'canaries'
+			if i as Count == changed then continue 'canaries'
+			let place = trial.placeOf(body, kind: ir.StoragePlaceKind.capture, index: i as Count)
+			let beside = body.fn.b.f.newReg(ir.IrKind.kindScalar)
+			body.emit(ir.newLoadField(beside, obj: box, offset: trial.layout.partAt(i as Count).offset, place: place))
+			body.holds(beside, value: kind.word())
+		end 'canaries'
+	end 'values'
+	// What the next call finds: one less than this one did, and as much is counted as wrong, which main takes off again.
+	let one = body.konst(1)
+	let less = body.fn.bin(body.at, op: ir.BinOp.binSub, left: before, right: one, fail: ir.noBlock)
+	body.emit(ir.newStoreField(box, offset: offset, src: less, borrow: false, place: at))
+	body.adds(before)
+	let index = trial.closes(body)
+	ownsReference(trial, index: index)
+	let closure = trial.main.fn.b.f.newReg(ir.IrKind.kindManaged)
+	let made = trial.main.fn.b.closureInstr(closure, body: index, captures: trial.values)
+	trial.main.emit(made)
+	for lap in 0 upto 3 'calls'
+		calledClosure(trial, closure: closure)
+		let found = trial.main.konst(0 - (GivenKind.signed.word() - (lap as ir.Word)))
+		trial.main.adds(found)
+	end 'calls'
+	trial.main.drop(closure, ty: trial.closureTy)
+	startsRight(trial)
+	trial.run("changed")
+end 'a closure that changes a halfword that it captured leaves the values beside it'
+
+// parallelRunner is rt.parallelRun of one worker, which runs all of the count indices as one chunk.
+function parallelRunner(mutates trial BoxTrial) returns Checks
+	var runner = trial.body("parallel", params: 5, encloses: false)
+	let code = runner.param(0)
+	let env = runner.param(1)
+	let count = runner.param(2)
+	let part = runner.param(4)
+	let zero = runner.konst(0)
+	runner.store(part, offset: ir.partEnvOffset, src: env)
+	runner.store(part, offset: ir.partLowOffset, src: zero)
+	runner.store(part, offset: ir.partHighOffset, src: count)
+	let given = runner.calls(ir.regs2(code, b: part))
+	runner.gives(given)
+	return runner
+end 'parallelRunner'
+
+test 'the chunks of a parallel loop read the narrow values of its environment, and the indices of their part whole'
+	for kinds in [numbers, mixed] 'kinds'
+		var trial = BoxTrial.of(ast.BodyBox.environment, kinds: kinds)
+		trial.give()
+		var chunk = trial.body("$fn0", params: 1, encloses: true)
+		let part = chunk.param(0)
+		let env = chunk.load(part, offset: ir.partEnvOffset)
+		trial.readsBox(chunk, kind: ir.StoragePlaceKind.environment, box: env)
+		let low = chunk.load(part, offset: ir.partLowOffset)
+		chunk.holds(low, value: 0)
+		let high = chunk.load(part, offset: ir.partHighOffset)
+		chunk.holds(high, value: wideIndices)
+		let index = trial.closes(chunk)
+		let area = trial.main.area(trial.layout.bytes)
+		for (i, v) in trial.values.clone().enumerated() 'filled'
+			let part = trial.layout.partAt(i as Count).clone()
+			let place = ir.StoragePlace.make(ir.StoragePlaceKind.environment, owner: table.itemAt(trial.types, at: i as Count), holding: part.holding, index: i as Count, caseIndex: table.successor(index))
+			let at = ir.placedAt(trial.main.fn.b.placeNumber(place), access: ir.partAccess(part))
+			trial.main.emit(ir.newStoreField(area, offset: part.offset, src: v, borrow: true, place: at))
+		end 'filled'
+		let code = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+		trial.main.emit(ir.newBodyAddress(code, body: index))
+		let count = trial.main.konst(wideIndices)
+		let zero = trial.main.konst(0)
+		let partArea = trial.main.area(ir.partBytes)
+		let word = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+		let run = trial.main.fn.b.callRuntime(word, symbol: ir.Rt.rtParallelRun, args: [code, area, count, zero, partArea] as ir.RegList, routine: ast.noFunc, proven: false)
+		trial.main.emit(run)
+		trial.main.adds(word)
+		// The loop only lends what its environment holds.
+		if kinds.contains(GivenKind.reference) 'reference'
+			trial.main.drop(table.itemAt(trial.values, at: placeIn(kinds, kind: GivenKind.reference)), ty: trial.held)
+		end 'reference'
+		startsRight(trial)
+		let runner = parallelRunner(trial)
+		trial.standIn(ir.Rt.rtParallelRun, f: runner)
+		trial.run("environment")
+	end 'kinds'
+end 'the chunks of a parallel loop read the narrow values of its environment, and the indices of their part whole'
+
+// wideIndices is more indices than 32 bits count, which a part, whose words are the runtime's, holds whole.
+let wideIndices = 5000000000 as ir.Word
+
+// scaffolding gives the program the doors of the boxes that no counter of the runtime counts: those of any box.
+function scaffolding(mutates trial BoxTrial)
+	trial.standIns.push(StandIn.make(ir.Rt.rtAllocUncountedUnzeroed, symbol: ir.rtSymbol(ir.Rt.rtAlloc)))
+	trial.standIns.push(StandIn.make(ir.Rt.rtFreeUncounted, symbol: ir.rtSymbol(ir.Rt.rtFree)))
+end 'scaffolding'
+
+// threadMaker is rt.async.new: a green thread that holds its thunk, and that nobody awaits any more where cancelled says so.
+function threadMaker(mutates trial BoxTrial, cancelled bool) returns Checks
+	var maker = trial.body("thread", params: 1, encloses: false)
+	let thunk = maker.param(0)
+	let thread = maker.room(threadBytes)
+	maker.store(thread, offset: threadCodeOffset, src: thunk)
+	let unwanted = maker.konst(1 if cancelled else 0)
+	maker.store(thread, offset: greenUnwantedOffset, src: unwanted)
+	maker.gives(thread)
+	return maker
+end 'threadMaker'
+
+// threadStarter is rt.async.start, which runs the coroutine to its end and keeps what it gave.
+function threadStarter(mutates trial BoxTrial) returns Checks
+	var starter = trial.body("start", params: 1, encloses: false)
+	let thread = starter.param(0)
+	let given = starter.runsThunk(thread, offset: threadCodeOffset)
+	starter.store(thread, offset: threadResultOffset, src: given)
+	return starter
+end 'threadStarter'
+
+function coroutineStandIns(mutates trial BoxTrial, cancelled bool)
+	scaffolding(trial)
+	let maker = threadMaker(trial, cancelled: cancelled)
+	trial.standIn(ir.Rt.rtAsyncNew, f: maker)
+	let starter = threadStarter(trial)
+	trial.standIn(ir.Rt.rtAsyncStart, f: starter)
+end 'coroutineStandIns'
+
+// takesParameters has a body hold each value of kinds that it takes from the parameter first on to what main gave.
+function takesParameters(mutates trial BoxTrial, mutates body Checks, first Count)
+	var taken = ir.RegList.create(0)
+	for (i, kind) in trial.kinds.enumerated() 'taken'
+		let place = target.sum(first, b: i as Count)
+		let places = target.sum(first, b: trial.kinds.count())
+		let isText = kind == GivenKind.text
+		let strings = body.marked(body.fn.b.f.stringParams.clone(), place: place, places: places, marks: isText)
+		body.fn.b.f.stringParams = strings
+		let owned = body.marked(body.fn.b.f.ownedParams.clone(), place: place, places: places, marks: isText or kind == GivenKind.reference)
+		body.fn.b.f.ownedParams = owned
+		taken.push(body.param(place, kind: kind.regKind()))
+	end 'taken'
+	// A value that the body holds in its frame while another coroutine runs is what it was once that has ended.
+	let slot = body.fn.b.f.newSlot(ir.IrKind.kindScalar)
+	let kept = placeIn(trial.kinds, kind: GivenKind.signed)
+	body.emit(ir.newStoreSlot(slot, src: table.itemAt(taken, at: kept), borrow: false))
+	let promise = body.konst(0)
+	body.runtime(ir.Rt.rtAsyncWait, args: ir.regs1(promise))
+	let held = body.fn.b.f.newReg(ir.IrKind.kindScalar)
+	body.emit(ir.newLoadSlot(held, slot: slot))
+	body.holds(held, value: GivenKind.signed.word())
+	for (i, kind) in trial.kinds.enumerated() 'held'
+		body.holdsGiven(table.itemAt(taken, at: i as Count), kind: kind)
+		if kind == GivenKind.reference then body.drop(table.itemAt(taken, at: i as Count), ty: trial.held)
+	end 'held'
+end 'takesParameters'
+
+// waiter is rt.async.wait of a promise that has given its value already.
+function waiter(mutates trial BoxTrial) returns Checks
+	var made = trial.body("wait", params: 1, encloses: false)
+	_ = made.param(0)
+	return made
+end 'waiter'
+
+// startTrial is a program whose main starts a coroutine with kinds, which runs, or is cancelled before it does.
+function startTrial(kinds GivenKinds, cancelled bool) returns BoxTrial
+	var trial = BoxTrial.of(ast.BodyBox.arguments, kinds: kinds)
+	trial.give()
+	var body = trial.body("$start0", params: kinds.count(), encloses: true)
+	takesParameters(trial, body: body, first: 0)
+	var params = ir.StartParamList.create(0)
+	for (i, kind) in kinds.enumerated() 'params'
+		params.push(ir.StartParam.make(table.itemAt(trial.types, at: i as Count), access: ir.ParamAccess.owns if kind == GivenKind.reference else ir.ParamAccess.reads))
+	end 'params'
+	body.fn.b.f.startBody = ir.StartBody.make(params, errTy: ast.noType)
+	body.fn.b.f.threadStart = ir.GreenStart.running(trial.main.fn.decl)
+	let index = trial.closes(body)
+	let promise = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+	let start = trial.main.fn.b.startInstr(promise, body: index, args: trial.values)
+	trial.main.emit(start)
+	let given = trial.main.load(promise, offset: threadResultOffset)
+	trial.main.adds(given)
+	trial.free(promise)
+	startsRight(trial)
+	coroutineStandIns(trial, cancelled: cancelled)
+	let waits = waiter(trial)
+	trial.standIn(ir.Rt.rtAsyncWait, f: waits)
+	return trial
+end 'startTrial'
+
+// many is more than a green thread holds the arguments of: five Strings and what mixed has.
+let many = [GivenKind.small, GivenKind.text, GivenKind.signed, GivenKind.text, GivenKind.flag, GivenKind.text, GivenKind.reference, GivenKind.text, GivenKind.wide, GivenKind.text, GivenKind.small] as GivenKinds
+
+test 'a coroutine is given its narrow arguments, by its green thread or an image, and keeps one while another runs'
+	var few = startTrial(numbers, cancelled: false)
+	few.run("arguments")
+	var some = startTrial(mixed, cancelled: false)
+	if argumentsImaged(some.layout) then panic("the arguments of a coroutine that take {some.layout.bytes} bytes lie in an image")
+	some.run("mixed_arguments")
+	var imaged = startTrial(many, cancelled: false)
+	if not argumentsImaged(imaged.layout) then panic("the arguments of a coroutine that take {imaged.layout.bytes} bytes lie in no image")
+	imaged.run("imaged_arguments", laps: 5)
+end 'a coroutine is given its narrow arguments, by its green thread or an image, and keeps one while another runs'
+
+test 'a coroutine that is cancelled before it starts drops the reference among its narrow arguments once'
+	for kinds in [mixed, many] 'kinds'
+		var trial = startTrial(kinds, cancelled: true)
+		trial.run("cancelled_arguments", laps: 0)
+	end 'kinds'
+end 'a coroutine that is cancelled before it starts drops the reference among its narrow arguments once'
+
+// acquirer is rt.service.acquire, which runs the behaviour of the record at once.
+function acquirer(mutates trial BoxTrial) returns Checks
+	var made = trial.body("acquire", params: 2, encloses: false)
+	let record = made.param(0)
+	let given = made.runsThunk(record, offset: behaviourRunOffset)
+	made.gives(given)
+	return made
+end 'acquirer'
+
+// releaser is rt.behaviour.release, or rt.behaviour.resumed, which leaves the behaviour its hold on the service.
+function releaser(mutates trial BoxTrial, name String, params Count) returns Checks
+	var made = trial.body(name, params: params, encloses: false)
+	let holdsStill = made.konst(1)
+	made.gives(holdsStill)
+	return made
+end 'releaser'
+
+test 'a message s behaviour is given the narrow values of its record, and owns the reference among them'
+	for kinds in [numbers, mixed] 'kinds'
+		var trial = BoxTrial.of(ast.BodyBox.message, kinds: kinds, before: ast.HeldPartList from [ast.HeldPart.rawWord()])
+		trial.give()
+		var body = trial.body("$when0", params: table.successor(kinds.count()), encloses: false)
+		let state = body.param(0)
+		takesParameters(trial, body: body, first: 1)
+		let found = body.wrong
+		body.store(state, offset: 0, src: found)
+		body.fn.b.f.serviceType = trial.held
+		body.fn.b.f.threadStart = ir.GreenStart.running(trial.main.fn.decl)
+		let index = trial.closes(body)
+		// The service has main's hold and the message's.
+		let record = trial.main.room(serviceBytes)
+		let holders = trial.main.konst(2)
+		trial.main.store(record, offset: serviceCountOffset as Count, src: holders)
+		let sent = trial.main.fn.b.whenInstr(ir.noReg, behaviour: index, serviceRecord: record, captures: trial.values)
+		trial.main.emit(sent)
+		let wrong = trial.main.load(record, offset: serviceStateOffset as Count)
+		trial.main.adds(wrong)
+		let left = trial.main.load(record, offset: serviceCountOffset as Count)
+		trial.main.holds(left, value: 1)
+		trial.free(record)
+		startsRight(trial)
+		scaffolding(trial)
+		let acquires = acquirer(trial)
+		trial.standIn(ir.Rt.rtServiceAcquire, f: acquires)
+		let releases = releaser(trial, name: "release", params: 2)
+		trial.standIn(ir.Rt.rtBehaviourRelease, f: releases)
+		let resumes = releaser(trial, name: "resume", params: 1)
+		trial.standIn(ir.Rt.rtBehaviourResumed, f: resumes)
+		let waits = waiter(trial)
+		trial.standIn(ir.Rt.rtAsyncWait, f: waits)
+		trial.run("message")
+	end 'kinds'
+end 'a message s behaviour is given the narrow values of its record, and owns the reference among them'
+
+// narrowLoads is the code of a routine that loads a byte, a halfword and a word of 32 bits, each without and with its sign.
+function narrowLoads(a ast.TargetArch) returns String
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.routine)
+	u.defineCode("narrow loads")
+	for (width, disp) in [(ir.RawWidth.width8, 3 as Imm32), (ir.RawWidth.width16, 6 as Imm32), (ir.RawWidth.width32, 12 as Imm32)] 'widths'
+		for signed in [false, true] 'signs'
+			RoutineOp.loadNarrow(rThunkWord, base: rThunkBase, disp: disp, width: width, signed: signed).emit(u, a: a)
+		end 'signs'
+	end 'widths'
+	return Hex.encode(u.asm.code)
+end 'narrowLoads'
+
+// movzx and movsx of a byte and a halfword, mov of r10d and movsxd, at r11; ldrb, ldrsb, ldrh, ldrsh, ldr of w14 and ldrsw, at x13.
+test 'a routine loads each narrow value whole, by its sign where it has one'
+	table.assertEqStr(narrowLoads(ast.TargetArch.x64), expected: "4d0fb653034d0fbe53034d0fb753064d0fbf5306458b530c4d63530c", label: "x64")
+	table.assertEqStr(narrowLoads(ast.TargetArch.arm64), expected: "ae0d4039ae0d8039ae0d4079ae0d8079ae0d40b9ae0d80b9", label: "arm64")
+end 'a routine loads each narrow value whole, by its sign where it has one'
+
+test 'a narrow number among the values of a body s box is no reference to drop'
+	let layout = BoxTrial.of(ast.BodyBox.closure, kinds: mixed).layout.clone()
+	expectOffset(ownedPartOffset(layout, index: placeIn(mixed, kind: GivenKind.reference)), want: 56)
+end 'a narrow number among the values of a body s box is no reference to drop'
+
+function expectOffset(got Count, want Count)
+	if got != want then panic("the reference lies at {got}, not {want}")
+end 'expectOffset'

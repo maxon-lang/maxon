@@ -292,14 +292,10 @@ test 'a closure holds each capture in the bytes of its type'
 	var t = Laid.start()
 	var body = closureFn(t.p)
 	let own = body.param(0, kind: ir.IrKind.kindManaged)
-	for (offset, signed) in [(24, false), (26, true)] 'captures'
-		let v = body.reg(ir.IrKind.kindScalar)
-		body.emit(ir.newLoadField(v, obj: own, offset: offset as Count, place: ir.scalarPlaced(2 if signed else 1, signed: signed)))
-		writeWhole(body, v: v)
-	end 'captures'
-	var made = capturing(body, captured: t.u8)
-	made.captureTypes.push(t.i16)
-	made.captureOwned.push(false)
+	writePart(body, obj: own, offset: 24, bytes: 1, signed: false)
+	writePart(body, obj: own, offset: 26, bytes: 2, signed: true)
+	var made = body.idle()
+	ir.giveCaptures(made, p: t.p, captured: ast.TypeIDList from [t.u8, t.i16], owned: false, purpose: ast.LayoutPurpose.proposed)
 	let at = t.b.b.body(made)
 	let closure = t.b.reg(ir.IrKind.kindManaged)
 	let first = t.b.konst(250)
@@ -311,6 +307,38 @@ test 'a closure holds each capture in the bytes of its type'
 	t.b.emit(calling)
 	t.expect("captures", obj: closure, wanted: "250 -250 ")
 end 'a closure holds each capture in the bytes of its type'
+
+// writePart writes the number in the bytes bytes at offset of the box obj.
+function writePart(mutates b Fn, obj ir.Reg, offset Count, bytes Count, signed bool)
+	let v = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newLoadField(v, obj: obj, offset: offset, place: ir.scalarPlaced(bytes, signed: signed)))
+	writeWhole(b, v: v)
+end 'writePart'
+
+test 'the message that a view lends has its narrow arguments where the record of its behaviour does'
+	var t = Laid.start()
+	var convs = ir.ConvList.create(0)
+	for i in 0 upto 6 'words'
+		convs.push(ast.Convention.convMutates if i == 0 else ast.Convention.convLet)
+	end 'words'
+	var body = message(t.p, name: "told", convs: convs)
+	var told = body.idle()
+	var held = ast.HeldPartList.filled(4, value: ast.HeldPart.rawWord())
+	held.push(ast.HeldPart.make(t.u8, holding: ast.HoldingKind.word))
+	held.push(ast.HeldPart.make(t.i16, holding: ast.HoldingKind.word))
+	told.received = ast.GivenBox.laid(ir.boxOf(t.p, box: ast.BodyBox.message, held: held, purpose: ast.LayoutPurpose.proposed))
+	let handle = pendingService(t.b, words: 2)
+	// The box of the message begins with its case.
+	let reply = t.b.sendKeeping(viewsQueue(t.p, parts: [(0, 8, false, 1), (8, 1, false, u8Most), (10, 2, true, -300)]), handle: handle, captures: ir.RegList.create(0))
+	var captures = ir.RegList.create(0)
+	for n in [viewedPolicy * (markPolicyUnit as ir.Word), 0, 1, u8Most, -300] 'captures'
+		captures.push(t.b.konst(n))
+	end 'captures'
+	t.b.send(told, handle: handle, captures: captures)
+	awaitPromise(t.b, promise: reply)
+	let out = runLaid(t.p, main: t.b.idle(), others: t.others)
+	if out.stdout != "1 255 -300 " then panic("a view's message: {out.stdout}")
+end 'the message that a view lends has its narrow arguments where the record of its behaviour does'
 
 test 'a copy of raw words moves the parts it covers, to a box of the type and through an area of none'
 	var t = Laid.start()

@@ -34,7 +34,7 @@ typealias NamedTables = table.StringMap with ir.WitnessTableList
 
 typealias NamedDatums = table.StringMap with ir.DatumList
 
-typealias CoroutineWordCounts = table.IntMap with Count
+typealias CoroutineLayouts = table.IntMap with ast.BodyLayout
 
 typealias WordPlans = table.IntMap with ir.WordPlan
 
@@ -136,9 +136,9 @@ export type Selector
 	// function being selected needs and the unit does not have yet, which are written after it.
 	var thunks as ThunkSet
 	var dueThunks as DueThunks
-	// asyncWords is how many argument words an async call of each function that the function being selected starts passes
-	// its coroutine (asyncCallWords), by function.
-	var asyncWords as CoroutineWordCounts
+	// asyncArguments is where the coroutine of each function that the function being selected starts holds its arguments
+	// (calleeArguments), by function.
+	var asyncArguments as CoroutineLayouts
 	// datums are the constants of the executable's data that the unit defines, by symbol.
 	var datums as NamedDatums
 	// readCount is how many times the instructions and terminators of the function being selected read each register,
@@ -194,7 +194,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncArguments: CoroutineLayouts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -231,7 +231,7 @@ export type Selector
 					let owned = table.copiedArgs(owns, from: f.wideArgs, into: wide)
 					dueThunks.push(DueThunk.make(started, owns: owned, wide: wide))
 				end 'due'
-				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
+				if not asyncArguments.has(started as Count) then asyncArguments.insert(started as Count, value: calleeArguments(p, ms: ms, callee: started))
 			end 'async'
 		end 'instrs'
 		ir.countReads(f, counts: readCount, scratch: reads)
@@ -846,10 +846,10 @@ export type Selector
 		self.store(self.frameBase(), disp: disp, src: src)
 	end 'storeInSlot'
 
-	// closureBox allocates the box of a closure into box and fills in what its stores say (closureStores), the captures from the
-	// IR registers values, one for each of its places.
-	function closureBox(mutates self, f ir.IrFunction, box MReg, stores BoxStores, values ir.RegList)
-		self.allocBox(f, dst: box, bytes: ast.currentCaptureOffset(values.count()), kind: ir.functionValueBoxKind, ty: ast.noType)
+	// closureBox allocates the box of a closure, of bytes bytes, into box and fills in what its stores say (closureStores), the captures
+	// from the IR registers values, one for each of its places.
+	function closureBox(mutates self, f ir.IrFunction, box MReg, bytes Count, stores BoxStores, values ir.RegList)
+		self.allocBox(f, dst: box, bytes: bytes, kind: ir.functionValueBoxKind, ty: ast.noType)
 		self.fillBox(f, box: box, stores: stores, values: values)
 	end 'closureBox'
 
@@ -860,7 +860,7 @@ export type Selector
 	end 'callWithClosure'
 
 	// fillBox makes the stores of stores into the box at box: a word, the address of a symbol, or the value of the IR register
-	// that the place of the store names in values.
+	// that the place of the store names in values, or its low bytes.
 	function fillBox(mutates self, f ir.IrFunction, box MReg, stores BoxStores, values ir.RegList)
 		for store in stores 'stores'
 			let disp = imm32Of(store.offset)
@@ -868,6 +868,7 @@ export type Selector
 				word(value) then self.storeImm(box, disp: disp, value: try value as Imm32 otherwise panic("backend: a word stored in a box past 2 GiB"))
 				address(symbol) then self.store(box, disp: disp, src: self.address(symbol.clone()))
 				value(place) then self.storeValue(box, disp: disp, r: try values.get(place) otherwise panic("backend: a store of a value that the box is not made from"), f: f)
+				lowBytes(place, width) then self.storeNarrow(vregOf(try values.get(place) otherwise panic("backend: a store of a value that the box is not made from")), address: NarrowAddress.offset(box, disp: disp as FullRangeInt), width: width)
 			end 'field'
 		end 'stores'
 	end 'fillBox'
@@ -2212,23 +2213,18 @@ end 'emitServiceEnding'
 // emitClosure makes the box of a closure: a count of 1, the code of its body, the routine that drops what it owns, and
 // what it captured.
 function emitClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let count = ir.closureCapturesCount(ins)
-	let start = ir.closureCapturesStart(ins)
-	var captures = ir.RegList.create(0)
-	for i in 0 upto count 'captures'
-		captures.push(fn.argAt(try start + i otherwise panic("backend: a capture past the pool")))
-	end 'captures'
-	let stores = bodyClosureStores(fn, symbol: sel.fnSymbol, index: ir.closureBody(fn, x: ins), captures: count)
-	sel.closureBox(fn, box: vregOf(ins.dst), stores: stores, values: captures)
+	let index = ir.closureBody(fn, x: ins)
+	let stores = bodyClosureStores(fn, symbol: sel.fnSymbol, index: index)
+	sel.closureBox(fn, box: vregOf(ins.dst), bytes: fn.bodyAt(index).received.layout().bytes, stores: stores, values: boxValues(fn, ins: ins))
 end 'emitClosure'
 
 // emitFrameClosure makes a closure whose box is the function's frame boxes (framedClosureStores).
 function emitFrameClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let captures = framedCaptures(fn, x: ins)
+	let index = ir.frameClosureBody(fn, x: ins)
 	let box = vregOf(ins.dst)
-	sel.frameAddressInto(box, disp: sel.frameAreaAt(fn, box: ir.frameClosureBox(ins), words: ir.closureBoxWords(captures.count())))
-	let stores = framedClosureStores(fn, symbol: sel.fnSymbol, index: ir.frameClosureBody(fn, x: ins), captures: captures.count(), lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
-	sel.fillBox(fn, box: box, stores: stores, values: captures)
+	sel.frameAddressInto(box, disp: sel.frameAreaAt(fn, box: ir.frameClosureBox(ins), words: ir.closureBoxWords(fn, body: index)))
+	let stores = framedClosureStores(fn, symbol: sel.fnSymbol, index: index, lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
+	sel.fillBox(fn, box: box, stores: stores, values: boxValues(fn, ins: ins))
 end 'emitFrameClosure'
 
 // emitEndClosure ends a closure that emitFrameClosure made: a build given --sanitize checks that nothing shares it, and it drops
@@ -2262,7 +2258,7 @@ end 'emitBox'
 function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let lowering = whenLowering(fn, ins: ins, symbol: sel.fnSymbol)
 	// The room of a posted message's record is the service's to give: the record of its last delivery that has finished,
-	// which the thunk parked (rt.service.postedPark) with the size postedRecordBytes gives it, or a new box. Of a message
+	// which the thunk parked (rt.service.postedPark) with the size of the body's box, or a new box. Of a message
 	// that is not posted it is the runtime's scaffolding, which the counters leave out (runtime/heap.maxon, the uncounted
 	// doors), as maxon's behaviour slab is outside its process totals; its thunk frees it through the same door.
 	var record as MReg
@@ -2289,11 +2285,8 @@ end 'emitUnexpandedLazy'
 // emitAsync starts a coroutine as asyncLowering says. The promise is the green thread.
 function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let callee = ir.asyncCallee(fn, x: ins)
-	let words = try sel.asyncWords.get(callee as Count) otherwise panic("backend: an async call that prepare did not count")
-	if valueWords(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins)) != words 'words'
-		panic("backend: an async call of {sel.calleeSymbol(callee)} passes other words than its coroutine takes")
-	end 'words'
-	startCoroutine(sel, fn: fn, ins: ins, lowering: asyncLowering(fn, ins: ins, callee: sel.calleeSymbol(callee)))
+	let held = try sel.asyncArguments.find(callee as Count) otherwise panic("backend: an async call that prepare did not lay out")
+	startCoroutine(sel, fn: fn, ins: ins, lowering: asyncLowering(fn, ins: ins, callee: sel.calleeSymbol(callee), layout: sel.asyncArguments.valueAt(held)))
 end 'emitAsync'
 
 // emitStart starts a coroutine that runs a start body, as emitAsync does one of a function.
@@ -2321,15 +2314,6 @@ function newCoroutineRecord(mutates sel Selector, fn ir.IrFunction, g MReg, imag
 	sel.store(g, disp: imm32Of(image.at), src: record)
 	return record
 end 'newCoroutineRecord'
-
-// valueWords is how many words the count arguments from first of fn's pool hold.
-function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
-	var words = 0 as Count
-	for i in 0 upto count 'args'
-		words = try words + valueWordsOf(fn, r: fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))) otherwise panic("backend: arguments past memory")
-	end 'args'
-	return words
-end 'valueWords'
 
 // asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs, which owns the
 // arguments whose places owns holds (ir.callOwnership), a set of wide, besides what the function consumes. It starts with
@@ -2973,11 +2957,10 @@ export function thunkSymbol(body String) returns String
 	return "run {body}"
 end 'thunkSymbol'
 
-// behaviourWordsOffset is where the record of a message's behaviour holds its service, after its request slot, the
-// captures following it.
-function behaviourWordsOffset() returns Count
-	return behaviourSlotsOffset + requestSlotBytes
-end 'behaviourWordsOffset'
+// serviceOffset is where the record of a message whose behaviour's body is body holds its service, the first value of its box.
+function serviceOffset(body ir.IrFunction) returns Count
+	return body.received.part(0).offset
+end 'serviceOffset'
 
 // postedBodies says, by body of f, whether it is the behaviour of a posted message: a `when` that makes a record for
 // the runtime to queue later names it, and its record is the runtime's to keep for its service's next post.

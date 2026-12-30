@@ -2123,32 +2123,35 @@ function entryServiceViewMessages(mutates vm Vm, f ir.IrFunction, x ir.Instr) th
 	giveRef(vm, x: x, o: arr)
 end 'entryServiceViewMessages'
 
-// messageBox is a box of the message behaviour b holds: its case, and then each argument at the word the union's layout
-// gives it, two for a String and one for any other. The arguments are in flight in the behaviour, so the box's cells hold
-// them while the view lends the box, and a clone of the message copies them as the executable's does.
+// messageBox is a box of the message behaviour b holds: its case and then its arguments, where the record of the behaviour has them,
+// which holds them as the union's box does. The arguments are in flight in the behaviour, so the box's cells hold them while the view
+// lends the box, and a clone of the message copies them as the executable's does.
 function messageBox(mutates vm Vm, b Count) returns Count throws Halt
-	var words = 1 as Count
+	let record = vm.prog.receivedAt(vm.behaviours.bodyAt(b)).clone()
 	let past = argumentsPast(vm, b: b)
-	for k in messageCapture + 1 upto past 'size'
-		words = try words + capturedWords(vm, b: b, k: k) otherwise panic("interp: a message past memory")
-	end 'size'
-	let message = vm.h.newBox(ir.wordOffset(words), shape: wordShape, site: vm.site())
-	vm.h.putPart(vm.h.cellIn(message, i: 0), n: try vm.behaviours.capturesNAt(b).get(messageCapture) otherwise panic("capturesNAt: index out of range"), r: 0)
-	var at = 1 as Count
-	for k in messageCapture + 1 upto past 'args'
-		let c = vm.h.cellIn(message, i: at)
+	let first = messagePart(record, k: messageCapture).offset
+	let last = messagePart(record, k: table.predecessor(past))
+	let bytes = try last.offset + last.bytes - first otherwise panic("interp: a message past memory")
+	let message = vm.h.newBox(table.alignUp(bytes, alignment: ir.wordBytes), shape: vm.prog.places.finest, site: vm.site())
+	for k in messageCapture upto past 'parts'
+		let part = messagePart(record, k: k)
+		let c = vm.h.partCell(message, offset: try part.offset - first otherwise panic("interp: a part of a message before it"))
 		let r = try vm.behaviours.capturesRAt(b).get(k) otherwise panic("capturesRAt: index out of range")
 		let n = try vm.behaviours.capturesNAt(b).get(k) otherwise panic("capturesNAt: index out of range")
 		if r > 0 'held'
 			try adopt(vm, c: c, o: r as Count, n: n, what: "a view's message")
-			vm.h.noteMoved(c, moved: ir.movedAs(ir.wordOffset(capturedWords(vm, b: b, k: k)), signed: false))
 		end 'held' else 'word'
 			vm.h.putPart(c, n: n, r: r)
 		end 'word'
-		at = try at + capturedWords(vm, b: b, k: k) otherwise panic("interp: a message past memory")
-	end 'args'
+		vm.h.noteMoved(c, moved: ir.movedAs(part.bytes, signed: part.signed))
+	end 'parts'
 	return message
 end 'messageBox'
+
+// messagePart is where the record of a message's behaviour holds its capture k, past its service.
+function messagePart(record ast.BodyLayout, k Count) returns borrowed ast.LaidPart
+	return record.partAt(table.successor(k))
+end 'messagePart'
 
 // argumentsPast is where the arguments of the message behaviour b holds end among its captures: at the cell of its reply, the
 // one promise a message's behaviour holds, since no argument is or holds one.
@@ -2160,13 +2163,6 @@ function argumentsPast(vm Vm, b Count) returns Count
 	end 'some'
 	return n
 end 'argumentsPast'
-
-// capturedWords is how many words the capture k of behaviour b takes in a box: two for a String, one for any other value.
-function capturedWords(vm Vm, b Count, k Count) returns Count
-	let r = try vm.behaviours.capturesRAt(b).get(k) otherwise panic("capturesRAt: index out of range")
-	if r > 0 and vm.h.oKindAt(r as Count) == kindString then return 2
-	return 1
-end 'capturedWords'
 
 // entryServiceViewClose ends a view: its messages, which the array of its messages lends, leave the array, which the drop of
 // the view frees then, as the runtime's does.

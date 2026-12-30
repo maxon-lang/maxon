@@ -385,30 +385,19 @@ end 'WhenLowering'
 // whenLowering is what native code makes of the `when` ins of fn, whose function has the link name symbol: the record is the
 // service's own parked one (rt.service.postedTake with the service and the bytes) where the message is posted, and a new
 // box that the counters leave out (rt.allocUncountedUnzeroed) otherwise, and the record then holds the thunk of the behaviour's body,
-// the service, and the captures, a word each past the service's. The acquire is told whether the body ends the service's state
+// the service, and the captures, where the body's box has them (ir.IrFunction.received). The acquire is told whether the body ends the service's state
 // (requestGoesOn).
 export function whenLowering(fn ir.IrFunction, ins ir.Instr, symbol String) returns WhenLowering
 	let index = ir.whenBody(fn, x: ins)
-	let first = ir.whenCapturesStart(ins)
-	let captures = ir.whenCapturesCount(ins)
-	if fn.bodyAt(index).paramCount != table.successor(captures) or fn.bodyAt(index).serviceType == ast.noType 'shape'
+	if fn.bodyAt(index).paramCount != fn.bodyAt(index).received.count() or fn.bodyAt(index).serviceType == ast.noType 'shape'
 		panic("backend: a behaviour's body does not take its service's state and its captures, which its thunk passes it")
 	end 'shape'
 	let serviceReg = ir.whenServiceRecord(fn, x: ins)
-	var values = ir.RegList.create(0)
-	values.push(serviceReg)
-	let start = behaviourWordsOffset()
+	let values = boxValues(fn, ins: ins)
 	var stores = BoxStores.create(0)
 	stores.push(BoxStore.make(behaviourRunOffset, field: BoxField.address(thunkSymbol(bodySymbol(symbol, f: fn, index: index)))))
-	stores.push(BoxStore.make(start, field: BoxField.value(0)))
-	var at = try start + wordBytes otherwise panic("backend: a behaviour past memory")
-	for i in 0 upto captures 'captures'
-		let capture = fn.argAt(try first + i otherwise panic("backend: a capture past the pool"))
-		values.push(capture)
-		stores.push(BoxStore.make(at, field: BoxField.value(table.successor(i))))
-		at = try at + valueWordsOf(fn, r: capture) * wordBytes otherwise panic("backend: a behaviour past memory")
-	end 'captures'
-	let bytes = at
+	storeParts(fn.bodyAt(index).received.layout(), base: 0, stores: stores)
+	let bytes = fn.bodyAt(index).received.layout().bytes
 	if ins.dst == ir.noReg 'acquired'
 		var acquire = CallArgs.create(0)
 		acquire.push(CallArg.subject)
@@ -435,7 +424,7 @@ end 'CoroutineImage'
 
 // AsyncLowering is how native code starts a coroutine (`async`): the call that makes its green thread, the image its argument
 // words are in where the green thread has no room for them, the stores that write the words from values, one place each, at
-// the green thread or the image (CoroutineArgs), and the call that queues the green thread, which is the promise.
+// the green thread or the image (argumentsBase), and the call that queues the green thread, which is the promise.
 export type AsyncLowering
 	export var create as LoweredCall
 	export var image as CoroutineSetup
@@ -448,49 +437,77 @@ export type AsyncLowering
 	end 'make'
 end 'AsyncLowering'
 
-// asyncLowering is coroutineLowering of the `async` ins of fn, which starts the function with the link name callee.
-export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String) returns AsyncLowering
+// asyncLowering is coroutineLowering of the `async` ins of fn, which starts the function with the link name callee, whose arguments its
+// coroutine holds as layout says (calleeArguments).
+export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String, layout ast.BodyLayout) returns AsyncLowering
 	let thunk = asyncThunkSymbol(callee, owns: ir.callOwnership(fn, x: ins), wide: fn.wideArgs)
-	return coroutineLowering(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins), thunk: thunk)
+	return coroutineLowering(givenValues(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins), layout: layout), layout: layout, thunk: thunk)
 end 'asyncLowering'
 
 // startLowering is coroutineLowering of the `start` ins of fn, a function whose link name is symbol.
 export function startLowering(fn ir.IrFunction, ins ir.Instr, symbol String) returns AsyncLowering
-	let body = bodySymbol(symbol, f: fn, index: ir.startBody(fn, x: ins))
-	return coroutineLowering(fn, first: ir.startArgsStart(ins), count: ir.startArgsCount(ins), thunk: bodyThunkSymbol(body))
+	let index = ir.startBody(fn, x: ins)
+	let thunk = bodyThunkSymbol(bodySymbol(symbol, f: fn, index: index))
+	return coroutineLowering(boxValues(fn, ins: ins), layout: fn.bodyAt(index).received.layout(), thunk: thunk)
 end 'startLowering'
 
-// coroutineLowering is what native code makes of an instruction of fn that starts a coroutine with the count arguments from first
-// of the pool: the runtime makes the green thread with the address of its thunk (rt.async.new), the words of the arguments are written
-// where the coroutine holds them, and the runtime then queues it (rt.async.start), publishing it last as maxon's __gt_ready does.
+// coroutineLowering is what native code makes of an instruction that starts a coroutine with the arguments that values are: the
+// runtime makes the green thread with the address of its thunk (rt.async.new), the arguments are written where the coroutine holds
+// them, as layout says, and the runtime then queues it (rt.async.start), publishing it last as maxon's __gt_ready does.
 // The image is the runtime's scaffolding, as a behaviour's record is (whenLowering), and the thunk frees it through the same
 // door; its address is in the green thread before the start publishes it.
-function coroutineLowering(fn ir.IrFunction, first Count, count Count, consumes thunk String) returns AsyncLowering
-	let args = CoroutineArgs.of(valueWords(fn, first: first, count: count))
+function coroutineLowering(consumes values ir.RegList, layout ast.BodyLayout, consumes thunk String) returns AsyncLowering
 	var create = CallArgs.create(0)
 	create.push(CallArg.address(thunk))
 	var image = CoroutineSetup.direct
-	if args.imaged then image = CoroutineSetup.imaged(CoroutineImage.make(allocCall(ir.Rt.rtAllocUncountedUnzeroed, record: BoxTracking.untracked), bytes: args.imageBytes(), at: args.imageAt()))
-	var values = ir.RegList.create(0)
+	if argumentsImaged(layout) then image = CoroutineSetup.imaged(CoroutineImage.make(allocCall(ir.Rt.rtAllocUncountedUnzeroed, record: BoxTracking.untracked), bytes: layout.bytes, at: greenArgsOffset as Count))
 	var stores = BoxStores.create(0)
-	var at = args.firstAt()
-	for i in 0 upto count 'args'
-		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
-		values.push(r)
-		stores.push(BoxStore.make(at, field: BoxField.value(i)))
-		at = try at + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a coroutine past memory")
-	end 'args'
+	storeParts(layout, base: argumentsBase(layout), stores: stores)
 	var start = CallArgs.create(0)
 	start.push(CallArg.subject)
 	return AsyncLowering.make(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncNew)), args: create), image: image, values: values, stores: stores, start: LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncStart)), args: start))
 end 'coroutineLowering'
 
+// argumentsImaged is whether the arguments of a coroutine, laid out as layout, lie in an image of their own, whose address the green
+// thread holds in place of the first, and argumentsBase where the first is from the green thread or the image. The call that writes them,
+// the thunk that reads them and the drop of what a cancelled coroutine owned all ask here.
+function argumentsImaged(layout ast.BodyLayout) returns bool
+	return layout.bytes > greenArgWords * wordBytes
+end 'argumentsImaged'
+
+function argumentsBase(layout ast.BodyLayout) returns Count
+	return 0 as Count if argumentsImaged(layout) else greenArgsOffset as Count
+end 'argumentsBase'
+
+// givenValues are the registers of the count arguments of fn from first on, which fill a body's box that is laid out as layout.
+function givenValues(fn ir.IrFunction, first Count, count Count, layout ast.BodyLayout) returns ir.RegList
+	if count != layout.parts.count() then panic("backend: {ir.panicName(fn)} gives {count} values to a body whose box holds {layout.parts.count()}")
+	var values = ir.RegList.create(count, zeroed: false)
+	for (i, part) in layout.parts.enumerated() 'values'
+		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
+		if isStringReg(fn, r: r) != (part.holding == ast.HoldingKind.text) then panic("backend: {ir.panicName(fn)} gives %{r} for value {i} of a body's box, which holds a {part.holding.name} there")
+		values.push(r)
+	end 'values'
+	return values
+end 'givenValues'
+
+// storeParts adds to stores one for each value of a body's box that is laid out as layout, from base on.
+function storeParts(layout ast.BodyLayout, base Count, mutates stores BoxStores)
+	for (i, part) in layout.parts.enumerated() 'parts'
+		let place = i as Count
+		let field = BoxField.lowBytes(place, width: ir.rawWidthOfBytes(part.bytes)) if part.isNarrow() else BoxField.value(place)
+		stores.push(BoxStore.make(try base + part.offset otherwise panic("backend: a box past memory"), field: field))
+	end 'parts'
+end 'storeParts'
+
 // BoxField is what native code stores at a place of a box it has just allocated: a word known when the code is made, the
-// address the link gives a symbol, or the value of the IR register the box is made from (a String's two words).
+// address the link gives a symbol, the value of the IR register the box is made from (a String's two words), or as many of its low bytes
+// as width holds.
 export union BoxField
 	word(value FullRangeInt)
 	address(symbol String)
 	value(place Count)
+	lowBytes(place Count, width ir.RawWidth)
 end 'BoxField'
 
 export type BoxStore
@@ -511,8 +528,8 @@ export function staticBoxSymbol(code String) returns String
 end 'staticBoxSymbol'
 
 // closureStores are the stores that make the box of a closure: a count of 1, the address of its code, and the address of the
-// routine that drops what it owns, 0 for none (an empty drop), then each of its captures' values in the order of its body's.
-function closureStores(code String, drop String, captures Count) returns BoxStores
+// routine that drops what it owns, 0 for none (an empty drop), then each of its captures' values where held has it.
+function closureStores(code String, drop String, held ast.GivenBox) returns BoxStores
 	var stores = BoxStores.create(0)
 	stores.push(BoxStore.make(closureCountOffset, field: BoxField.word(1)))
 	stores.push(BoxStore.make(closureCodeOffset, field: BoxField.address(code.clone())))
@@ -521,24 +538,22 @@ function closureStores(code String, drop String, captures Count) returns BoxStor
 	end 'nothing' else 'routine'
 		stores.push(BoxStore.make(closureDropOffset, field: BoxField.address(drop.clone())))
 	end 'routine'
-	for i in 0 upto captures 'captures'
-		stores.push(BoxStore.make(ast.currentCaptureOffset(i), field: BoxField.value(i)))
-	end 'captures'
+	if held.count() > 0 then storeParts(held.layout(), base: 0, stores: stores)
 	return stores
 end 'closureStores'
 
 // bodyClosureStores are the stores of the closure of the body at index of f, a function whose link name is symbol, which owns
 // the captures it drops.
-export function bodyClosureStores(f ir.IrFunction, symbol String, index Count, captures Count) returns BoxStores
+export function bodyClosureStores(f ir.IrFunction, symbol String, index Count) returns BoxStores
 	let body = bodySymbol(symbol, f: f, index: index)
-	if ownsCaptures(f.bodyAt(index)) then return closureStores(body, drop: captureDropSymbol(body), captures: captures)
-	return closureStores(body, drop: "", captures: captures)
+	let drop = captureDropSymbol(body) if ownsCaptures(f.bodyAt(index)) else ""
+	return closureStores(body, drop: drop, held: f.bodyAt(index).received)
 end 'bodyClosureStores'
 
 // framedClosureStores are bodyClosureStores of a closure whose box lies in the frame, whose drop word is the symbol lost
 // (ir.Rt.rtFramedClosureLost): only its EndClosure ends it, so a drop that finds itself the last owner's is a fault of the compiler.
-export function framedClosureStores(f ir.IrFunction, symbol String, index Count, captures Count, lost String) returns BoxStores
-	return closureStores(bodySymbol(symbol, f: f, index: index), drop: lost, captures: captures)
+export function framedClosureStores(f ir.IrFunction, symbol String, index Count, lost String) returns BoxStores
+	return closureStores(bodySymbol(symbol, f: f, index: index), drop: lost, held: f.bodyAt(index).received)
 end 'framedClosureStores'
 
 // No count is stepped: the function that made the closure is its one owner by then.
@@ -548,12 +563,11 @@ export function endClosureRoutine(f ir.IrFunction, x ir.Instr, symbol String) re
 	return captureDropSymbol(bodySymbol(symbol, f: f, index: index))
 end 'endClosureRoutine'
 
-// framedCaptures are the registers that the closure x makes in the frame captures.
-export function framedCaptures(f ir.IrFunction, x ir.Instr) returns ir.RegList
-	var captures = ir.RegList.create(0)
-	f.regsInto(ir.frameClosureCapturesStart(x), count: ir.frameClosureCapturesCount(x), out: captures)
-	return captures
-end 'framedCaptures'
+// boxValues are the registers that fill the body's box that ins, an instruction of f, makes (ir.boxMade), in the order of its layout.
+export function boxValues(f ir.IrFunction, ins ir.Instr) returns ir.RegList
+	let (index, first, count) = try ir.boxMade(f, x: ins) otherwise panic("backend: a {ins.op.name} makes the box of no body")
+	return givenValues(f, first: first, count: count, layout: f.bodyAt(index).received.layout())
+end 'boxValues'
 
 // ifaceStores are the stores that fill the box of an interface value: the address of its table, and the value it holds.
 export function ifaceStores(tableSymbol String) returns BoxStores

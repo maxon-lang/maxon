@@ -398,22 +398,23 @@ export function contentMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID,
 	return map
 end 'contentMap'
 
-// captureMap is the box of a closure whose body captures values of the types captured, ast.noType for the address of a variable, and
-// where it holds each. It has a place for each that has a layout (hasLayout); any other is held as an address is.
-export function captureMap(p ast.Project, mutates tt ast.TypeSlot, captured ast.TypeIDList, purpose ast.LayoutPurpose) returns (ByteMap, ast.LayoutOffsets)
-	var parts = ast.HeldPartList.create(0)
-	for t in captured 'kinds'
-		let known = hasLayout(tt, reads: p.types, b: p.builtins, t: t)
-		parts.push(ast.HeldPart.make(t, holding: ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inCapture) if known else ast.HoldingKind.address))
-	end 'kinds'
-	let laid = ast.captureLayout(tt, reads: p.types, captures: parts, target: p.layoutTarget(), purpose: purpose)
+// captureMap is the box of a closure that is laid out as given, what its body is given (IrFunction.received), and captured values of the
+// types captured. It has no place for the address of a variable, but where that is the address of a record's words, and none for a value
+// that has no layout (hasLayout).
+export function captureMap(p ast.Project, mutates tt ast.TypeSlot, captured ast.TypeIDList, given ast.BodyLayout, purpose ast.LayoutPurpose) returns ByteMap
 	var map = ByteMap.new()
-	map.bytes = laid.bytes
-	for (i, part) in parts.enumerated() 'places'
-		if part.holding == ast.HoldingKind.address then continue 'places'
-		map.hold(p, tt: tt, t: part.ty, held: part.holding, at: table.itemAt(laid.offsets, at: i as Count), purpose: purpose)
+	map.bytes = given.bytes
+	for (i, t) in captured.enumerated() 'places'
+		let part = given.partAt(i as Count)
+		let known = hasLayout(tt, reads: p.types, b: p.builtins, t: t)
+		let lent = part.holding == ast.HoldingKind.address
+		if not known or (lent and not ast.heldInPlace(tt, reads: p.types, t: t)) then continue 'places'
+		let held = ast.HoldingKind.box if lent else part.holding
+		let bytes = layoutOf(p, tt: tt, t: t, held: held, purpose: purpose).bytes
+		if bytes != part.bytes then map.faults.push("capture {i}, {ast.typeName(tt, reads: p.types, t: t)}, takes {bytes} bytes, and its closure gives it {part.bytes}")
+		map.hold(p, tt: tt, t: t, held: held, at: part.offset, purpose: purpose)
 	end 'places'
-	return (map, laid.offsets)
+	return map
 end 'captureMap'
 
 // managedContent is the type of the box whose address a managed word of the type t is: the payload's of a union held as it, and

@@ -3959,7 +3959,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   service is refused. A function that gives a vector is `E3986`. An async call passes any number of
   arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,
   what the call is made on, the count a FixedArray static takes and the area of a result held in place or of a lent tuple one each
-  (`ast.coroutineWords`, of the
+  (`ast.coroutineParts`, of the
   instance the call starts), and a call that passes more puts every word in an argument image that the coroutine's
   thunk frees once it has read them, whether the function runs or the coroutine is cancelled before it starts.
   A float argument is written into the coroutine as its bits, and the coroutine's thunk passes it in the xmm register the

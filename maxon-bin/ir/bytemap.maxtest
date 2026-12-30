@@ -231,11 +231,23 @@ test 'a closure holds each capture in its own bytes in the narrow layout'
 	var p = irProject()
 	let byte = ranged(p, name: "U8", low: 0, high: 255)
 	let half = ranged(p, name: "I16", low: -300, high: 300)
-	let captured = ast.TypeIDList from [byte, ast.noType, half, p.builtins.stringTy]
+	let word = ast.HoldingKind.word
+	let held = ast.HeldPartList from [ast.HeldPart.make(byte, holding: word), ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.address), ast.HeldPart.make(half, holding: word), ast.HeldPart.make(p.builtins.stringTy, holding: ast.HoldingKind.text)]
+	let given = boxOf(p, box: ast.BodyBox.closure, held: held, purpose: ast.LayoutPurpose.proposed)
+	let captured = ast.TypeIDList from [byte, half, half, p.builtins.stringTy]
 	var tt = ast.TypeSlot.scratch()
-	let (map, offsets) = captureMap(p, tt: tt, captured: captured, purpose: ast.LayoutPurpose.proposed)
+	let map = captureMap(p, tt: tt, captured: captured, given: given, purpose: ast.LayoutPurpose.proposed)
 	expectMap("a closure", map: map, bytes: 64, want: ast.StringList from ["24+1 an integer from 0 to 255, in a byte", "40+2 signed an integer from -300 to 300", "48+16 a String"])
-	for (i, want) in [24, 32, 40, 48].enumerated() 'offsets'
-		if table.itemAt(offsets, at: i as Count) != want as Count then panic("capture {i} is at {table.itemAt(offsets, at: i as Count)}, not {want}")
-	end 'offsets'
+	let current = boxOf(p, box: ast.BodyBox.closure, held: held)
+	let mixed = captureMap(p, tt: tt, captured: captured, given: current, purpose: ast.LayoutPurpose.proposed)
+	if mixed.faults.count() != 2 then panic("a closure laid for another purpose has {mixed.faults.count()} faults, not one for each narrow capture")
 end 'a closure holds each capture in its own bytes in the narrow layout'
+
+test 'a closure that is lent a record holds the address of its words'
+	var p = irProject()
+	let pair = pairOfCounts(p)
+	let held = ast.HeldPartList from [ast.HeldPart.make(pair, holding: ast.HoldingKind.address)]
+	var tt = ast.TypeSlot.scratch()
+	let map = captureMap(p, tt: tt, captured: ast.TypeIDList from [pair], given: boxOf(p, box: ast.BodyBox.closure, held: held), purpose: ast.LayoutPurpose.current)
+	expectMap("a lent record", map: map, bytes: 40, want: ast.StringList from ["24+8 the address of a record's words"])
+end 'a closure that is lent a record holds the address of its words'

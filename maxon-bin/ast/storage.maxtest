@@ -485,32 +485,80 @@ test 'an element takes its layout with its padding, and one of a constant array 
 	table.assertEqStr(ofConstants, expected: "u8 1, bool 8, i16 8, text 16, MaybeText 16, array 8, Owning 8", label: "the strides of constants")
 end 'an element takes its layout with its padding, and one of a constant array what the emitted code gives it'
 
-// captured is where a closure keeps the values of types that it captured, after the address of a variable where address says
-// that it captured one, and the bytes of its box: in the emitted code, and in the narrow layout on a native target and on
-// wasm32.
-function captured(mutates laid LaidTypes, types String, address bool) returns String
-	var captures = HeldPartList.create(0)
-	if address then captures.push(HeldPart.make(laid.typeOf("u32"), holding: HoldingKind.address))
-	for t in laid.typesOf(types) 'types'
-		captures.push(HeldPart.make(t, holding: formKind(laid.ms.types, reads: laid.p.types, t: t)))
+// givenIn is where the box box keeps the values of types, a word of the runtime's for `raw` and the address of a variable for `address`,
+// and its bytes: in the emitted code, and in the narrow layout on a native target and on wasm32. A value whose sign a read extends has a
+// `-` after its place.
+function givenIn(mutates laid LaidTypes, box BodyBox, types String) returns String
+	var held = HeldPartList.create(0)
+	for name in types.split(" ") 'types'
+		if name == "" then continue 'types'
+		if name == "raw" 'raw'
+			held.push(HeldPart.rawWord())
+			continue 'types'
+		end 'raw'
+		if name == "address" 'address'
+			held.push(HeldPart.make(noType, holding: HoldingKind.address))
+			continue 'types'
+		end 'address'
+		let t = laid.typeOf(name)
+		held.push(HeldPart.make(t, holding: formKind(laid.ms.types, reads: laid.p.types, t: t)))
 	end 'types'
 	var text = ""
 	for (target, purpose) in [(wasm, LayoutPurpose.current), (native, LayoutPurpose.proposed), (wasm, LayoutPurpose.proposed)] 'layouts'
-		let closure = captureLayout(laid.ms.types, reads: laid.p.types, captures: captures, target: target, purpose: purpose)
-		for offset in closure.offsets 'offsets'
-			text = "{text}{offset} "
-		end 'offsets'
-		text = "{text}of {closure.bytes}, "
+		let layout = bodyLayout(laid.ms.types, reads: laid.p.types, box: box, held: held, target: target, purpose: purpose)
+		for part in layout.parts 'parts'
+			text = "{text}{part.offset}{"-" if part.signed else ""} "
+		end 'parts'
+		text = "{text}of {layout.bytes}, "
 	end 'layouts'
 	return text
-end 'captured'
+end 'givenIn'
 
 test 'a closure keeps what it captured after its count and its code'
 	var laid = LaidTypes.make()
-	table.assertEqStr(captured(laid, types: "", address: false), expected: "of 24, of 24, of 16, ", label: "a closure of nothing")
-	table.assertEqStr(captured(laid, types: "u8 i16 u32", address: false), expected: "24 40 56 of 72, 24 26 28 of 32, 16 18 20 of 24, ", label: "a closure of u8, i16, u32")
-	table.assertEqStr(captured(laid, types: "text", address: true), expected: "24 40 of 56, 24 32 of 48, 16 24 of 40, ", label: "a closure of an address and a String")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: ""), expected: "of 24, of 24, of 16, ", label: "a closure of nothing")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 i16 u32 bool"), expected: "24 40 56 72 of 88, 24 26- 28 32 of 40, 16 18- 20 24 of 32, ", label: "a closure of numbers")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "address text"), expected: "24 40 of 56, 24 32 of 48, 16 24 of 40, ", label: "a closure of an address and a String")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 text i16 array u32 bool"), expected: "24 40 56 72 88 104 of 120, 24 32 48- 56 64 68 of 72, 16 24 40- 44 48 52 of 56, ", label: "a closure of numbers around a String and a reference")
 end 'a closure keeps what it captured after its count and its code'
+
+test 'the environment of a parallel loop begins with its first value'
+	var laid = LaidTypes.make()
+	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 i16 u32 bool"), expected: "0 16 32 48 of 64, 0 2- 4 8 of 12, 0 2- 4 8 of 12, ", label: "numbers")
+	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 raw text"), expected: "0 16 32 of 48, 0 8 16 of 32, 0 8 16 of 32, ", label: "a number, a word and a String")
+end 'the environment of a parallel loop begins with its first value'
+
+test 'a message s record keeps its service past the runtime s words, and then what the message carries'
+	var laid = LaidTypes.make()
+	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw u8 i16 u32 text bool"), expected: "40 48 56 64 72 88 of 96, 40 48 50- 52 56 72 of 80, 40 48 50- 52 56 72 of 80, ", label: "a message")
+	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw"), expected: "40 of 48, 40 of 48, 40 of 48, ", label: "a message of nothing")
+end 'a message s record keeps its service past the runtime s words, and then what the message carries'
+
+test 'a coroutine s arguments follow one another from the first'
+	var laid = LaidTypes.make()
+	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "u8 i16 u32 bool address"), expected: "0 8 16 24 32 of 40, 0 2- 4 8 16 of 24, 0 2- 4 8 12 of 16, ", label: "numbers and an address")
+	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "bool text"), expected: "0 8 of 24, 0 8 of 24, 0 8 of 24, ", label: "a bool and a String")
+end 'a coroutine s arguments follow one another from the first'
+
+// A view of the queued messages lends a policy the words of a record from the case on as a value of the message union (ir.addMark).
+test 'a message that carries its case holds its arguments where a box of the message union does'
+	var laid = LaidTypes.make()
+	laid.addUnion("Messages", cases: "u8 i16 text u32,")
+	let messages = laid.typeOf("Messages")
+	var held = HeldPartList.filled(4, value: HeldPart.rawWord())
+	for i in 0 upto 4 'payloads'
+		let t = typeEntry(laid.ms.types, reads: laid.p.types, t: messages).caseAt(0).payloadAt(i).ty
+		held.push(HeldPart.make(t, holding: payloadKind(laid.ms.types, reads: laid.p.types, owner: messages, caseIndex: 0, index: i)))
+	end 'payloads'
+	for purpose in [LayoutPurpose.current, LayoutPurpose.proposed] 'purposes'
+		let record = bodyLayout(laid.ms.types, reads: laid.p.types, box: BodyBox.message, held: held, target: native, purpose: purpose)
+		let box = storageLayout(laid.ms.types, reads: laid.p.types, t: messages, holding: HoldingKind.inPlace, target: native, purpose: purpose)
+		for i in 0 upto 4 'payloads'
+			let inUnion = payloadOffsetIn(laid.ms.types, reads: laid.p.types, layout: box, caseIndex: 0, index: i)
+			expectCount(record.partAt(i + 4).offset - record.partAt(3).offset, expected: inUnion, label: "payload {i}, {purpose.name}")
+		end 'payloads'
+	end 'purposes'
+end 'a message that carries its case holds its arguments where a box of the message union does'
 
 typealias LayoutQuestion = (Target, LayoutPurpose)
 

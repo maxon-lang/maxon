@@ -677,6 +677,27 @@ function loadArrayOfKeptPlace(mutates r table.CacheReader) returns Array with Ke
 	return a
 end 'loadArrayOfKeptPlace'
 
+function storeArrayOfLaidPart(mutates w table.CacheWriter, v Array with LaidPart)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeLaidPart(w, v: item)
+	end 'items'
+end 'storeArrayOfLaidPart'
+
+function loadArrayOfLaidPart(mutates r table.CacheReader) returns Array with LaidPart
+	let n = r.items()
+	var a as Array with LaidPart
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(18, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 18 otherwise panic("cache: a place past memory")
+		a.push(LaidPart.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfLaidPart'
+
 function storeArrayOfLentParam(mutates w table.CacheWriter, v Array with LentParam)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1199,6 +1220,19 @@ extension AssociatedRegionBound
 		return AssociatedRegionBound{instance: theInstance, off: theOff}
 	end 'cacheLoadAt'
 end 'AssociatedRegionBound'
+
+function storeBodyLayout(mutates w table.CacheWriter, v BodyLayout)
+	storeArrayOfLaidPart(w, v: v.parts)
+	w.word64(v.bytes as Word64)
+end 'storeBodyLayout'
+
+extension BodyLayout
+	static function cacheLoad(mutates r table.CacheReader) returns BodyLayout
+		let theParts = loadArrayOfLaidPart(r)
+		let theBytes = r.word64() as Count
+		return BodyLayout{parts: theParts, bytes: theBytes}
+	end 'cacheLoad'
+end 'BodyLayout'
 
 function storeBoundCall(mutates w table.CacheWriter, mutates held HeldPlaces, v BoundCall)
 	storeTypePlace(w, held: held, v: v.param, field: "ast.BoundCall.param")
@@ -2027,6 +2061,28 @@ extension GenericStore
 		return GenericStore{at: theAt, part: thePart, ty: theTy, lends: theLends}
 	end 'cacheLoad'
 end 'GenericStore'
+
+export function storeGivenBox(mutates w table.CacheWriter, v GivenBox)
+	match v 'v'
+		none then w.word8(0 as Word64)
+		laid(p0) then storeGivenBoxLaid(w, p0: p0)
+	end 'v'
+end 'storeGivenBox'
+
+function storeGivenBoxLaid(mutates w table.CacheWriter, p0 BodyLayout)
+	w.word8(1 as Word64)
+	storeBodyLayout(w, v: p0)
+end 'storeGivenBoxLaid'
+
+export function loadGivenBox(mutates r table.CacheReader) returns GivenBox
+	let tag = r.word8()
+	if tag == 0 then return GivenBox.none
+	if tag == 1 'laid'
+		let theLayout = BodyLayout.cacheLoad(r)
+		return GivenBox.laid(theLayout)
+	end 'laid'
+	panic("cache: a stored GivenBox has no case {tag}")
+end 'loadGivenBox'
 
 function storeGroupedNode(mutates w table.CacheWriter, mutates held HeldPlaces, v GroupedNode)
 	storePlace(w, held: held, v: v.node as Count, field: "ast.GroupedNode.node")
@@ -4390,6 +4446,23 @@ function storeKeyNames(mutates w table.CacheWriter, v KeyNames)
 	storeDeclRef(w, v: v.equatable)
 	storeDeclRef(w, v: v.hashValue)
 end 'storeKeyNames'
+
+function storeLaidPart(mutates w table.CacheWriter, v LaidPart)
+	w.word64(v.offset as Word64)
+	w.word64(v.bytes as Word64)
+	w.flag(v.signed)
+	w.word8(v.holding.ordinal as Word64)
+end 'storeLaidPart'
+
+extension LaidPart
+	static function cacheLoadAt(r table.CacheReader, at Count) returns LaidPart
+		let theOffset = r.word64At(at, offset: 0) as Count
+		let theBytes = r.word64At(at, offset: 8) as Count
+		let theSigned = r.flagAt(at, offset: 16)
+		let theHolding = try HoldingKind.fromRawValue(r.word8At(at, offset: 17) as Count) otherwise panic("cache: a stored HoldingKind is out of its range")
+		return LaidPart{offset: theOffset, bytes: theBytes, signed: theSigned, holding: theHolding}
+	end 'cacheLoadAt'
+end 'LaidPart'
 
 function storeLentFate(mutates w table.CacheWriter, v LentFate)
 	match v 'v'

@@ -93,6 +93,19 @@ test 'an access that says nothing, or other bytes than its operation moves, is r
 	held.refused(p, label: "a value held in place that is loaded", x: newLoadField(held.into, obj: held.address, offset: 0, place: rawArea()), fragment: "moves 8 bytes, and its access says of a value held in place")
 end 'an access that says nothing, or other bytes than its operation moves, is refused'
 
+test 'a number s register may move the fewer bytes that its place s layout keeps, and no other register or place'
+	var p = irProject()
+	let kept = ast.HeldPartList from [ast.HeldPart.make(p.builtins.boolTy, holding: ast.HoldingKind.word)]
+	let narrow = boxOf(p, box: ast.BodyBox.environment, held: kept, purpose: ast.LayoutPurpose.proposed).partAt(0).clone()
+	var typed = PlaceTrial.of(p)
+	let word = typed.named(StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.boolTy, holding: ast.HoldingKind.word), access: partAccess(narrow))
+	typed.refused(p, label: "a word's place read as a byte", x: newLoadField(typed.into, obj: typed.address, offset: 0, place: word), fragment: "has the access of 1 bytes as word of a whole bool, which its layout keeps as of 8 bytes as word")
+	var managed = PlaceTrial.of(p)
+	let reference = managed.fn.b.f.newReg(IrKind.kindManaged)
+	let lent = managed.truth(p, signed: false)
+	managed.refused(p, label: "a reference read of a byte", x: newLoadAt(reference, addr: managed.address, filled: false, place: lent), fragment: "moves 8 bytes, and its access says of 1 bytes as word")
+end 'a number s register may move the fewer bytes that its place s layout keeps, and no other register or place'
+
 test 'an access of a place that its function does not have is refused'
 	var p = irProject()
 	var past = PlaceTrial.of(p)
@@ -118,12 +131,191 @@ test 'an access at another offset than its place has is refused'
 	var address = PlaceTrial.of(p)
 	let named = address.position(p)
 	address.refused(p, label: "a field's address", x: newFieldAddr(address.into, obj: address.address, offset: 0, place: named), fragment: "goes to offset 0 for part 1 of ByteIterator")
-	var capture = PlaceTrial.of(p)
-	let second = StoragePlace.make(StoragePlaceKind.capture, owner: ast.noType, holding: ast.HoldingKind.address, index: 1)
-	let captured = capture.named(second, access: accessWith(wordBytes, signed: false, what: Representation.dataAddress))
-	capture.refused(p, label: "a capture", x: newStoreField(capture.address, offset: ast.currentCaptureOffset(0), src: capture.address, borrow: false, place: captured), fragment: "for capture 1, a variable, which its layout has at {ast.currentCaptureOffset(1)}")
 	var whole = PlaceTrial.of(p)
 	let number = StoragePlace.make(StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.word)
 	let value = whole.named(number, access: wordAccess)
 	whole.refused(p, label: "a whole value", x: newLoadField(whole.into, obj: whole.address, offset: 8, place: value), fragment: "goes to offset 8 for a whole")
 end 'an access at another offset than its place has is refused'
+
+// The box of the tests below: a byte, a signed halfword, a reference and a word of 32 bits, as the narrow layout keeps them, and the
+// same with the byte after the halfword.
+enum BoxOrder
+	written
+	swapped
+end 'BoxOrder'
+
+// GivenTypes are the numbers of the box, of 1 byte, 2 with a sign, and 4.
+type GivenTypes
+	var u8 as ast.TypeID
+	var i16 as ast.TypeID
+	var u32 as ast.TypeID
+
+	static function of(mutates p ast.Project) returns GivenTypes
+		let u8 = rangeType(p, name: "Small", low: ast.I128.zero(), high: ast.I128.fromCount(255))
+		let i16 = rangeType(p, name: "Signed", low: ast.I128.fromInt(-32768), high: ast.I128.fromInt(32767))
+		let u32 = rangeType(p, name: "Wide", low: ast.I128.zero(), high: ast.I128.fromCount(4294967295))
+		return GivenTypes{u8: u8, i16: i16, u32: u32}
+	end 'of'
+
+	function held(order BoxOrder) returns ast.HeldPartList
+		let byte = ast.HeldPart.make(u8, holding: ast.HoldingKind.word)
+		let half = ast.HeldPart.make(i16, holding: ast.HoldingKind.word)
+		let reference = kindPart(IrKind.kindManaged)
+		let wide = ast.HeldPart.make(u32, holding: ast.HoldingKind.word)
+		return match order 'order'
+			written gives ast.HeldPartList from [byte, half, reference, wide]
+			swapped gives ast.HeldPartList from [half, byte, reference, wide]
+		end 'order'
+	end 'held'
+end 'GivenTypes'
+
+// readerOf is a body that reads each value of its box, which its first parameter is the address of, as places of the kind kind that lie
+// where reads says, and that is given a box laid out as laid.
+function readerOf(mutates p ast.Project, kind StoragePlaceKind, held ast.HeldPartList, reads ast.BodyLayout, laid ast.BodyLayout) returns IrFunction
+	var fn = BpFn.of(startedBody(p, encloses: kind == StoragePlaceKind.environment), decl: ast.noFunc)
+	let entry = fn.block()
+	let box = fn.b.f.newReg(IrKind.kindManaged)
+	fn.b.emit(entry, i: newLoadParam(box, param: 0))
+	for (i, part) in reads.parts.enumerated() 'reads'
+		let place = StoragePlace.make(kind, owner: table.itemAt(held, at: i as Count).ty, holding: part.holding, index: i as Count)
+		let into = fn.b.f.newReg(IrKind.kindManaged if part.holding == ast.HoldingKind.box else IrKind.kindScalar)
+		let at = placedAt(fn.b.placeNumber(place), access: partAccess(part))
+		fn.b.emit(entry, i: newLoadField(into, obj: box, offset: part.offset, place: at))
+	end 'reads'
+	fn.returnsConstant(entry, value: 0)
+	var body = fn.b.clone().finish()
+	body.received = ast.GivenBox.laid(laid.clone())
+	return body
+end 'readerOf'
+
+function startedBody(mutates p ast.Project, encloses bool) returns Builder
+	let decl = interpFunction(p, name: "body", convs: ConvList from [ast.Convention.convLet])
+	var b = Builder.new()
+	b.start(decl, name: "main$body", paramCount: 1)
+	b.f.declIsEnclosing = encloses
+	return b
+end 'startedBody'
+
+// holderProblems is what the verifier says of a function that makes a closure of body, with values of the kinds kinds.
+function holderProblems(mutates p ast.Project, consumes body IrFunction, kinds IrKindList) returns ast.StringList
+	var fn = BpFn.new(p)
+	let entry = fn.block()
+	let index = fn.b.body(body)
+	var values = RegList.create(0)
+	for kind in kinds 'values'
+		let v = fn.b.f.newReg(kind)
+		fn.b.emit(entry, i: newConst(v, value: 0))
+		values.push(v)
+	end 'values'
+	let closure = fn.b.f.newReg(IrKind.kindManaged)
+	let made = fn.b.closureInstr(closure, body: index, captures: values)
+	fn.b.emit(entry, i: made)
+	fn.returnsConstant(entry, value: 0)
+	return bpProblems(p, f: fn.b.clone().finish())
+end 'holderProblems'
+
+function expectProblem(problems ast.StringList, label String, fragment String)
+	if problems.isEmpty() then panic("{label}: the verifier accepts it, and not `{fragment}`")
+	if not table.contains(problems.get(0), fragment: fragment) then panic("{label}: the verifier says\n{problems.get(0)}\nand not `{fragment}`")
+end 'expectProblem'
+
+function boxKinds() returns IrKindList
+	return IrKindList from [IrKind.kindScalar, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
+end 'boxKinds'
+
+// GivenTrial is a body's box in the narrow layout that holds the numbers and the reference of GivenTypes as written, in a project of its own.
+type GivenTrial
+	var p as ast.Project
+	var kind as StoragePlaceKind
+	var box as ast.BodyBox
+	var types as GivenTypes
+	var held as ast.HeldPartList
+	var narrow as ast.BodyLayout
+
+	static function of(kind StoragePlaceKind) returns GivenTrial
+		let box = ast.BodyBox.closure if kind == StoragePlaceKind.capture else ast.BodyBox.environment
+		var p = irProject()
+		let types = GivenTypes.of(p)
+		let held = types.held(BoxOrder.written)
+		let narrow = boxOf(p, box: box, held: held, purpose: ast.LayoutPurpose.proposed)
+		return GivenTrial{p: p, kind: kind, box: box, types: types, held: held, narrow: narrow}
+	end 'of'
+
+	// expectReads holds the verifier to refusing a body that reads the box as reads has it, and is given it laid out as laid, with a problem
+	// that has fragment in it, or to accepting it where fragment is empty.
+	function expectReads(mutates self, label String, reads ast.BodyLayout, laid ast.BodyLayout, fragment String, values ast.HeldPartList, kinds IrKindList = boxKinds())
+		let body = readerOf(p, kind: kind, held: values, reads: reads, laid: laid)
+		let problems = holderProblems(p, body: body, kinds: kinds)
+		if not fragment.isEmpty() 'refused'
+			expectProblem(problems, label: label, fragment: fragment)
+			return
+		end 'refused'
+		if not problems.isEmpty() then panic("{label}: the verifier refuses {problems.get(0)}")
+	end 'expectReads'
+
+	// expectFilled is expectReads of a body that reads nothing.
+	function expectFilled(mutates self, label String, laid ast.BodyLayout, fragment String, kinds IrKindList = boxKinds())
+		let none = ast.BodyLayout.make(ast.LaidParts.create(0), bytes: 0)
+		self.expectReads(label, reads: none, laid: laid, fragment: fragment, values: held.clone(), kinds: kinds)
+	end 'expectFilled'
+end 'GivenTrial'
+
+test 'a body that reads its box by the layout that it is filled by is accepted, and by another is refused'
+	for kind in [StoragePlaceKind.capture, StoragePlaceKind.environment] 'kinds'
+		var t = GivenTrial.of(kind)
+		let narrow = t.narrow.clone()
+		let held = t.held.clone()
+		t.expectReads("one layout of a {kind.name}", reads: narrow, laid: narrow, fragment: "", values: held)
+		let emitted = boxOf(t.p, box: t.box, held: held)
+		t.expectReads("words read of a narrow {kind.name}", reads: emitted, laid: narrow, fragment: "has the access of 8 bytes as word of", values: held)
+		let swapped = t.types.held(BoxOrder.swapped)
+		let other = boxOf(t.p, box: t.box, held: swapped, purpose: ast.LayoutPurpose.proposed)
+		t.expectReads("a {kind.name} read in another order", reads: other, laid: narrow, fragment: "which its layout keeps as of 1 bytes as word", values: swapped)
+	end 'kinds'
+	var t = GivenTrial.of(StoragePlaceKind.capture)
+	let narrow = t.narrow.clone()
+	let held = t.held.clone()
+	// The bytes and the extension of each are right, and the first alone lies elsewhere.
+	var moved = narrow.clone()
+	try moved.parts.set(0, value: ast.LaidPart.make(25, bytes: 1, signed: false, holding: ast.HoldingKind.word)) otherwise panic("a box of no values")
+	t.expectReads("a capture read beside its place", reads: moved, laid: narrow, fragment: "goes to offset 25 for capture 0, Small, which its layout has at 24", values: held)
+	let fewer = boxOf(t.p, box: t.box, held: ast.HeldPartList from [table.itemAt(held, at: 0).clone()], purpose: ast.LayoutPurpose.proposed)
+	t.expectReads("a capture past the box", reads: narrow, laid: fewer, fragment: "goes to capture 1, Signed, and its box holds 1", values: held, kinds: IrKindList from [IrKind.kindScalar])
+end 'a body that reads its box by the layout that it is filled by is accepted, and by another is refused'
+
+test 'the box of a body whose values overlap, or that is given others than it holds, is refused'
+	var t = GivenTrial.of(StoragePlaceKind.capture)
+	let narrow = t.narrow.clone()
+	t.expectFilled("too few values", laid: narrow, fragment: "gives 1 values to a box of 4", kinds: IrKindList from [IrKind.kindScalar])
+	let crossed = IrKindList from [IrKind.kindManaged, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
+	t.expectFilled("a reference in a byte", laid: narrow, fragment: "gives the managed %0 for value 0 of its body's box, which has 1 bytes for it", kinds: crossed)
+	var over = narrow.clone()
+	try over.parts.set(2, value: ast.LaidPart.make(24, bytes: wordBytes, signed: false, holding: ast.HoldingKind.box)) otherwise panic("a box of too few values")
+	t.expectFilled("values that overlap", laid: over, fragment: "the box of its body 0 has value 2 at 24, before 28, where the one before it ends")
+	over = narrow.clone()
+	over.bytes = 40
+	t.expectFilled("a box too small", laid: over, fragment: "has 40 bytes, and its values reach 44")
+end 'the box of a body whose values overlap, or that is given others than it holds, is refused'
+
+// fillsEnvironment is what the verifier says of a function that writes the first value of the environment of its one body, laid out as laid,
+// as filled has it.
+function fillsEnvironment(mutates p ast.Project, held ast.HeldPartList, laid ast.BodyLayout, filled ast.BodyLayout, body Count = 1) returns ast.StringList
+	var trial = PlaceTrial.of(p)
+	let none = ast.BodyLayout.make(ast.LaidParts.create(0), bytes: 0)
+	let chunk = readerOf(p, kind: StoragePlaceKind.environment, held: held, reads: none, laid: laid)
+	_ = trial.fn.b.body(chunk)
+	let part = filled.partAt(0)
+	let place = StoragePlace.make(StoragePlaceKind.environment, owner: table.itemAt(held, at: 0).ty, holding: part.holding, caseIndex: body)
+	let named = trial.named(place, access: partAccess(part))
+	return trial.problems(p, x: newStoreField(trial.address, offset: part.offset, src: trial.address, borrow: false, place: named))
+end 'fillsEnvironment'
+
+test 'an environment that is filled by another layout than its chunks read is refused'
+	var t = GivenTrial.of(StoragePlaceKind.environment)
+	let narrow = t.narrow.clone()
+	let held = t.held.clone()
+	let kept = fillsEnvironment(t.p, held: held, laid: narrow, filled: narrow)
+	if not kept.isEmpty() then panic("an environment filled as its chunks read it is refused: {kept.get(0)}")
+	expectProblem(fillsEnvironment(t.p, held: held, laid: narrow, filled: boxOf(t.p, box: t.box, held: held)), label: "an environment filled in words", fragment: "has the access of 8 bytes as word of value 0 of an environment, Small, which its layout keeps as of 1 bytes as word")
+	expectProblem(fillsEnvironment(t.p, held: held, laid: narrow, filled: narrow, body: 2), label: "an environment of no body", fragment: "names the environment of body 1 of 1")
+end 'an environment that is filled by another layout than its chunks read is refused'

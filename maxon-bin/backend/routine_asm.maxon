@@ -93,8 +93,9 @@ export union RoutineOp
 	// loadRelaxed is a load of a word that other threads may be adding to (lockAdd), which orders nothing: the instruction of an
 	// aligned load is atomic on every architecture, and a model of the machine's threads takes it for an atomic access.
 	loadRelaxed(dst RoutineReg, base RoutineReg, disp Imm32)
-	// loadByte loads the byte at base into dst, its other bits 0.
-	loadByte(dst RoutineReg, base RoutineReg)
+	// loadNarrow loads into dst as many bits as width says at base plus disp, extended to the register by their sign where signed says so
+	// and with zeros otherwise.
+	loadNarrow(dst RoutineReg, base RoutineReg, disp Imm32, width ir.RawWidth, signed bool)
 	store(base RoutineReg, disp Imm32, src RoutineReg)
 	move(dst RoutineReg, src RoutineReg)
 	moveImm(dst RoutineReg, imm FullRangeInt)
@@ -165,7 +166,7 @@ export union RoutineOp
 			leaveStub or
 			load or
 			loadRelaxed or
-			loadByte or
+			loadNarrow or
 			store or
 			move or
 			moveImm or
@@ -218,7 +219,7 @@ export union RoutineOp
 			closeArgs gives RoutineFraming.withinRecord
 			load or
 			loadRelaxed or
-			loadByte or
+			loadNarrow or
 			store or
 			move or
 			moveImm or
@@ -262,7 +263,7 @@ export union RoutineOp
 			leaveStub or
 			load or
 			loadRelaxed or
-			loadByte or
+			loadNarrow or
 			store or
 			move or
 			moveImm or
@@ -333,7 +334,7 @@ function routineSymbolOf(op RoutineOp) returns String throws Miss
 		leaveStub or
 		load or
 		loadRelaxed or
-		loadByte or
+		loadNarrow or
 		store or
 		move or
 		moveImm or
@@ -410,7 +411,7 @@ function takesStackValue(op RoutineOp) returns bool
 		leaveStub or
 		load or
 		loadRelaxed or
-		loadByte or
+		loadNarrow or
 		moveImm or
 		zero or
 		branchCompare or
@@ -450,7 +451,7 @@ function routineStackOf(op RoutineOp, a ast.TargetArch) returns (Count, Count)
 		leaveStub or
 		load or
 		loadRelaxed or
-		loadByte or
+		loadNarrow or
 		store or
 		move or
 		moveImm or
@@ -556,7 +557,7 @@ function x64Op(mutates u CodeUnit, op RoutineOp)
 		leaveStub then u.asm.pop(rbp)
 		load(dst, base, disp) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
 		loadRelaxed(dst, base, disp) then u.asm.load(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp)
-		loadByte(dst, base) then u.asm.loadByte(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: 0)
+		loadNarrow(dst, base, disp, width, signed) then u.asm.loadNarrow(x64RoutineRegister(dst), base: x64RoutineRegister(base), disp: disp, width: width, signed: signed)
 		store(base, disp, src) then u.asm.store(x64RoutineRegister(base), disp: disp, src: x64RoutineRegister(src))
 		move(dst, src) then u.asm.mov(x64RoutineRegister(dst), src: x64RoutineRegister(src))
 		moveImm(dst, imm) then u.asm.movImm(x64RoutineRegister(dst), imm: imm)
@@ -604,7 +605,7 @@ function arm64Op(mutates u CodeUnit, op RoutineOp)
 		leaveStub then u.asm.arm64Leave()
 		load(dst, base, disp) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
 		loadRelaxed(dst, base, disp) then u.asm.arm64Load(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt)
-		loadByte(dst, base) then encodeArm64LdrbOff(u.asm.code, dest: arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: 0)
+		loadNarrow(dst, base, disp, width, signed) then u.asm.arm64LoadNarrow(arm64RoutineRegister(dst), base: arm64RoutineRegister(base), disp: disp as FullRangeInt, width: width, signed: signed)
 		store(base, disp, src) then u.asm.arm64Store(arm64RoutineRegister(base), disp: disp as FullRangeInt, src: arm64RoutineRegister(src))
 		move(dst, src) then arm64Move(u, dst: arm64RoutineRegister(dst), src: arm64RoutineRegister(src))
 		moveImm(dst, imm) then u.asm.arm64MovImm(arm64RoutineRegister(dst), value: imm)

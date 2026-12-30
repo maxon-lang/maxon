@@ -930,17 +930,45 @@ function caseBytes(reach PartReach, purpose LayoutPurpose) returns Count
 	return reach.room().bytes
 end 'caseBytes'
 
-// CaptureLayout is where the box of a closure holds what it captured, in the order of its body's captures, and its bytes.
-export type CaptureLayout
-	export var offsets as LayoutOffsets
-	export var bytes as Count
+// BodyBox is a box that a body is given values in.
+export enum BodyBox
+	// closure is the box of a closure: its count, its two references to code, and then what it captured.
+	closure
+	// environment is what the chunks of a parallel loop are lent of the function around it.
+	environment
+	// message is the record of a message's behaviour: the runtime's words, its service, and then what the message carries.
+	message
+	// arguments is what a coroutine is started with, from the place that its green thread or its image has for the first.
+	arguments
 
-	static function make(consumes offsets LayoutOffsets, bytes Count) returns CaptureLayout
-		return CaptureLayout{offsets: offsets, bytes: bytes}
-	end 'make'
-end 'CaptureLayout'
+	// start is where the box holds its first value, past the words that every box of the kind has.
+	function start(target Target, purpose LayoutPurpose) returns Count
+		return match self 'box'
+			closure gives closureCapturesOffset if purpose == LayoutPurpose.current else closureHeaderBytes(target)
+			message gives behaviourSlotsOffset + requestSlotBytes
+			environment or
+			arguments gives 0
+		end 'box'
+	end 'start'
 
-// HeldPart is a value of the type ty that a holder keeps as holding.
+	// hasSlots is whether the emitted code gives each value of the box closureCaptureBytes, whatever the value is.
+	function hasSlots() returns bool
+		return match self 'box'
+			closure or
+			environment gives true
+			message or
+			arguments gives false
+		end 'box'
+	end 'hasSlots'
+end 'BodyBox'
+
+// closureHeaderBytes is what the count and the two references to code of a closure take in the proposed layout.
+function closureHeaderBytes(target Target) returns Count
+	return try wordBytes + target.pointerBytes() * 2 otherwise panic("ast: a layout past memory")
+end 'closureHeaderBytes'
+
+// HeldPart is a value of the type ty that a holder keeps as holding. A word of no type of the program's, as one that the runtime
+// reads by itself, is noType's.
 export type HeldPart
 	export let ty as TypeID
 	export let holding as HoldingKind
@@ -948,34 +976,99 @@ export type HeldPart
 	export static function make(ty TypeID, holding HoldingKind) returns HeldPart
 		return HeldPart{ty: ty, holding: holding}
 	end 'make'
+
+	export static function rawWord() returns HeldPart
+		return HeldPart.make(noType, holding: HoldingKind.word)
+	end 'rawWord'
 end 'HeldPart'
 
 export typealias HeldPartList = Array with HeldPart
 
-// currentCaptureOffset is where the box of a closure holds its capture at index in the emitted code, and past the last
-// capture where the box ends: closureCaptureBytes to each, whatever it captured.
-export function currentCaptureOffset(index Count) returns Count
-	return try closureCapturesOffset + index * closureCaptureBytes otherwise panic("ast: a layout past memory")
-end 'currentCaptureOffset'
+// LaidPart is where a box holds a value that is kept as holding, how many bytes it takes there, and whether a read of fewer than a
+// word's extends its sign.
+export type LaidPart
+	export let offset as Count
+	export let bytes as Count
+	export let signed as bool
+	export let holding as HoldingKind
 
-// captureLayout is the box of a closure of captures, for the current or the proposed layout: currentCaptureOffset's in the
-// current one, and in the proposed one each in its own room after the box's count and its two references to code.
-export function captureLayout(mutates tt TypeSlot, reads TypeTable, captures HeldPartList, target Target, purpose LayoutPurpose) returns CaptureLayout
-	var offsets = LayoutOffsets.create(0)
-	if purpose == LayoutPurpose.current 'slots'
-		for i in 0 upto captures.count() 'each'
-			offsets.push(currentCaptureOffset(i))
-		end 'each'
-		return CaptureLayout.make(offsets, bytes: currentCaptureOffset(captures.count()))
-	end 'slots'
-	if purpose != LayoutPurpose.proposed then panic("ast: a closure is a word of the language, whatever it captured")
-	var reach = PartReach.from(wordBytes)
-	let code = Room.make(target.pointerBytes(), alignment: target.pointerBytes(), pointers: HeldPointers.none)
-	_ = reach.place(code)
-	_ = reach.place(code)
-	for capture in captures 'captures'
-		let taken = storageLayout(tt, reads: reads, t: capture.ty, holding: capture.holding, target: target, purpose: purpose).room()
-		offsets.push(reach.place(taken))
-	end 'captures'
-	return CaptureLayout.make(offsets, bytes: reach.room().bytes)
-end 'captureLayout'
+	export static function make(offset Count, bytes Count, signed bool, holding HoldingKind) returns LaidPart
+		return LaidPart{offset: offset, bytes: bytes, signed: signed, holding: holding}
+	end 'make'
+
+	// isNarrow is whether the part takes fewer bytes than a word: a number, a bool or an enum, and no reference.
+	export function isNarrow() returns bool
+		return bytes < wordBytes
+	end 'isNarrow'
+end 'LaidPart'
+
+export typealias LaidParts = Array with LaidPart
+
+// BodyLayout is where the box of a body holds the values that the body is given, in their order, and its bytes.
+export type BodyLayout
+	export var parts as LaidParts
+	export var bytes as Count
+
+	export static function make(consumes parts LaidParts, bytes Count) returns BodyLayout
+		return BodyLayout{parts: parts, bytes: bytes}
+	end 'make'
+
+	export function partAt(index Count) returns borrowed LaidPart
+		return try parts.get(index) otherwise panic("ast: value {index} of a body's box that holds {parts.count()}")
+	end 'partAt'
+end 'BodyLayout'
+
+// GivenBox is the box that a function's code is given its values in, as laid out, which only a body has.
+export union GivenBox
+	none
+	laid(layout BodyLayout)
+
+	export function layout() returns borrowed BodyLayout
+		match self 'box'
+			laid(layout) then return layout
+			none then panic("ast: the layout of a box is asked of code that is given none")
+		end 'box'
+	end 'layout'
+
+	// part is where the box holds its value at index.
+	export function part(index Count) returns borrowed LaidPart
+		return self.layout().partAt(index)
+	end 'part'
+
+	// count is how many values the box holds.
+	export function count() returns Count
+		return match self 'box'
+			laid(layout) gives layout.parts.count()
+			none gives 0
+		end 'box'
+	end 'count'
+end 'GivenBox'
+
+// bodyLayout is the box box of a body that is given held, for the current or the proposed layout. Whoever writes the box, reads it or
+// drops what it owns goes by the one answer that is kept with the body (ir.IrFunction.received). None of held is held in place: a body is
+// given the address of such a value.
+export function bodyLayout(tt TypeSlot, reads TypeTable, box BodyBox, held HeldPartList, target Target, purpose LayoutPurpose) returns BodyLayout
+	let isCurrent = purpose == LayoutPurpose.current
+	if not isCurrent and purpose != LayoutPurpose.proposed then panic("ast: a body's box is a word of the language, whatever it holds")
+	var reach = PartReach.from(box.start(target, purpose: purpose))
+	var parts = LaidParts.create(held.count(), zeroed: false)
+	let inSlots = isCurrent and box.hasSlots()
+	for part in held 'parts'
+		let (room, signed) = heldPartRoom(tt, reads: reads, part: part, target: target, purpose: purpose)
+		let offset = reach.place(Room.wordOf(closureCaptureBytes, pointers: room.pointers)) if inSlots else reach.place(room)
+		parts.push(LaidPart.make(offset, bytes: room.bytes, signed: signed, holding: part.holding))
+	end 'parts'
+	return BodyLayout.make(parts, bytes: reach.room().bytes)
+end 'bodyLayout'
+
+// emittedBodyLayout is bodyLayout in the code that p is compiled to.
+export function emittedBodyLayout(p Project, tt TypeSlot, box BodyBox, held HeldPartList) returns BodyLayout
+	return bodyLayout(tt, reads: p.types, box: box, held: held, target: p.layoutTarget(), purpose: emittedPurpose)
+end 'emittedBodyLayout'
+
+// heldPartRoom is the room of part, and whether a read of it extends its sign.
+function heldPartRoom(tt TypeSlot, reads TypeTable, part HeldPart, target Target, purpose LayoutPurpose) returns (Room, bool)
+	if purpose == LayoutPurpose.current or (part.ty == noType and part.holding == HoldingKind.word) then return (currentRoom(part.holding), false)
+	let laid = wordLayout(tt, reads: reads, t: part.ty, holding: part.holding, target: target, purpose: purpose)
+	return (laid.room(), laid.signed and laid.bytes < wordBytes)
+end 'heldPartRoom'
