@@ -1,7 +1,8 @@
-// Whether the branch still replays over main (Repo.replayed), which a landing asks before each rebase, to stop with the commit of
-// main that brought a conflict, and between the steps of a gate, after a fetch, to end the gate with it.
+// Whether the branch still replays over main (Repo.replayed), which a landing asks before each rebase, to stop with the commits of
+// main that a conflict is in, and after a fetch before each long step of a gate and while its files of tests run, to end the
+// gate with it.
 
-// questionNanos is how long after a question of a gate the next one waits.
+// questionNanos is how often main is asked about around a gate's short steps and while its files of tests run.
 let questionNanos = 60000000000 as sys.Nanos
 
 // questionDeadlineMs is how long each git command of a question's fetch may run: a dead network holds a step for no longer.
@@ -35,6 +36,17 @@ union ReplayCache
 	end 'covers'
 end 'ReplayCache'
 
+// conflictOf names the files that the branch conflicts with main in, and the commits of main that touch them.
+function conflictOf(repo Repo, main String, files StringArray) returns String throws sys.Failure
+	var named = StringArray.create(0)
+	for commit in try repo.bringers(main, files: files) 'bringers'
+		named.push(try repo.named(commit))
+	end 'bringers'
+	let inFiles = files.joined(separator: ", ")
+	if named.count() == 1 then return "main's commit {named.joined(separator: ", ")} conflicts with the branch in {inFiles}"
+	return "main's commits {named.joined(separator: ", ")} touch {inFiles}, where main conflicts with the branch"
+end 'conflictOf'
+
 // MainWatch is the questions of one landing. None of them stops it for failing: the first failure is said, and the rebases
 // find what a question did not.
 type MainWatch
@@ -52,22 +64,33 @@ type MainWatch
 		return MainWatch{everyNanos: questionNanos, askedAt: sys.now(), replays: true, clean: ReplayCache.unchecked, failed: false, said: StringArray.create(0)}
 	end 'make'
 
-	// start takes what `git --version` said, and counts the time to the first question of a gate from now.
+	// start takes what `git --version` said, and counts the time to the first question before a short step from now.
 	function start(mutates self, version String)
 		askedAt = sys.now()
 		replays = canReplay(version)
 		if not replays then self.note("\"{version}\" is not git {replayingMajor}.{replayingMinor} or newer: a conflict with {mainName} is found by the rebase before the gate and in each round, not while the gate runs")
 	end 'start'
 
-	// between is the question before a step of a gate, asked when one is due: failed, with the conflict, where main has one now.
-	function between(mutates self, repo Repo) returns sys.StepVerdict
-		if not replays or sys.since(askedAt) < everyNanos then return sys.StepVerdict.passed
+	// between is the question before a step of a gate, asked before a long one and before another when one is due.
+	function between(mutates self, repo Repo, long bool = false) returns sys.StepVerdict
+		if not long and sys.since(askedAt) < everyNanos then return sys.StepVerdict.passed
+		return self.asked(repo)
+	end 'between'
+
+	// pace is how often main is asked about while a step runs.
+	function pace() returns check.GuardPace
+		if not replays then return check.GuardPace.unwatched
+		return check.GuardPace.every((everyNanos / sys.millisecond) as Milliseconds)
+	end 'pace'
+
+	// asked is the question now: failed, with the conflict, where main has one.
+	function asked(mutates self, repo Repo) returns sys.StepVerdict
 		askedAt = sys.now()
 		try self.ofFetched(repo, fetch: true) otherwise (conflict) 'found'
 			return sys.StepVerdict.failed(conflict.text())
 		end 'found'
 		return sys.StepVerdict.passed
-	end 'between'
+	end 'asked'
 
 	function ofFetched(mutates self, repo Repo, fetch bool = false) throws sys.Failure
 		if not replays then return
@@ -84,14 +107,15 @@ type MainWatch
 	function question(mutates self, repo Repo, fetch bool) returns sys.StepVerdict throws sys.Failure
 		if fetch 'fetch'
 			var near = Repo.within(repo.dir, deadlineMs: questionDeadlineMs)
-			try near.fetchMain()
+			// What the steps of a gate read of main stays as the gate began with it.
+			try near.fetchOwnMain()
 			if (try repo.isAncestor(fetchedMain, of: head)) then return sys.StepVerdict.passed
 		end 'fetch'
 		let main = try repo.git("rev-parse {fetchedMain}")
 		if fetch and clean.covers(main) then return sys.StepVerdict.passed
 		match try repo.replayed(main) 'replayed'
 			clean then break
-			conflicted(files) then return sys.StepVerdict.failed("main's commit {try repo.named(try repo.bringer(main, files: files))} conflicts with the branch in {files.joined(separator: ", ")}{conflictFix}")
+			conflicted(files) then return sys.StepVerdict.failed("{try conflictOf(repo, main: main, files: files)}{conflictFix}")
 		end 'replayed'
 		if fetch then clean = ReplayCache.cleanAt(main.clone())
 		return sys.StepVerdict.passed

@@ -121,6 +121,11 @@ type Repos
 		git(work, args: ["config", "remote.origin.uploadpack", "sh ../{failingFetchFile}"])
 	end 'failFetches'
 
+	// countFetches has each fetch of the work checkout add a line to the file fetches of the test's directory, and fail none.
+	function countFetches()
+		self.failFetches(0, and: 0)
+	end 'countFetches'
+
 	// refusals are how many pushes to main (refuseMain) or fetches (failFetches) origin refused.
 	function refusals() returns Count
 		let said = try sys.readText(FilePath.joinedSpelling(origin, name: refusalsFile)) otherwise ""
@@ -358,11 +363,14 @@ end 'behindMain'
 
 let whatToDo = "rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again"
 
-// conflictSaid is what a landing says of the commit of the other checkout, a move of main in the file at path, that the branch
-// conflicts with in that file.
+// otherNamed is a commit of the other checkout, a move of main in the file at path, as a landing names it.
+function otherNamed(r Repos, commit String, path String) returns String
+	return "{says(r.other, command: "rev-parse --short=8 {commit}")} (main moves in {path})"
+end 'otherNamed'
+
+// conflictSaid is what a landing says of such a commit that the branch conflicts with in that file.
 function conflictSaid(r Repos, commit String, path String) returns String
-	let hash = says(r.other, command: "rev-parse --short=8 {commit}")
-	return "main's commit {hash} (main moves in {path}) conflicts with the branch in {path}: {whatToDo}"
+	return "main's commit {otherNamed(r, commit: commit, path: path)} conflicts with the branch in {path}: {whatToDo}"
 end 'conflictSaid'
 
 // headMoves are the moves of HEAD that git logged, which a rebase adds to even when it is aborted.
@@ -1067,22 +1075,139 @@ function branchOfA() returns Repos
 	return r
 end 'branchOfA'
 
-// The commit after the one that conflicts changes the same file, and the one after that another.
-test 'a main that moves into a conflict during the gate ends it, naming the commit that brought the conflict'
+// conflictsSaid is conflictSaid of two commits that touch the file.
+function conflictsSaid(r Repos, newest String, older String, path String) returns String
+	return "main's commits {otherNamed(r, commit: newest, path: path)}, {otherNamed(r, commit: older, path: path)} touch {path}, where main conflicts with the branch: {whatToDo}"
+end 'conflictsSaid'
+
+function expectSaidNothing(l Landing)
+	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+end 'expectSaidNothing'
+
+// expectUnreadSaidOnce fails unless origin refused two fetches of the landing, which said one of them.
+function expectUnreadSaidOnce(r Repos, l Landing)
+	if r.refusals() != 2 then panic("origin refused {r.refusals()} fetches, want 2")
+	let said = l.watch.said.joined(separator: "\n")
+	if l.watch.said.count() != 1 or not said.startsWith("NOTE: whether origin/main conflicts with the branch is not read: git fetch ") then panic("the watch said \"{said}\"")
+end 'expectUnreadSaidOnce'
+
+// The last commit that main gains changes another file.
+test 'a main that moves into a conflict during the gate ends it, naming the commits that touch the files'
 	let r = branchOfA()
 	r.commitOther("a.txt", text: "main\n")
 	r.commitOther("a.txt", text: "main\nmore\n")
 	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
-	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD~2", path: "a.txt")}")
-	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictsSaid(r, newest: "HEAD~1", older: "HEAD~2", path: "a.txt")}")
+	expectSaidNothing(l)
 	r.remove()
-end 'a main that moves into a conflict during the gate ends it, naming the commit that brought the conflict'
+end 'a main that moves into a conflict during the gate ends it, naming the commits that touch the files'
+
+// heldStep is the steps of a scripted gate of one step, which runs the script and so holds the gate where the script waits:
+// git runs it at the root of the checkout, and it drops the variables that name that checkout, to run git elsewhere.
+function heldStep(r Repos, name String, phase suites.StepPhase, script String) returns ScriptedSteps
+	try sys.writeText(FilePath.joinedSpelling(r.dir, name: "held.sh"), text: "unset $(git rev-parse --local-env-vars)\n{script}") otherwise panic("cannot write the script")
+	var steps = ScriptedSteps.create(0)
+	steps.push(ScriptedStep.make(name, phase: phase, command: ["-c", "alias.held=!sh ../held.sh", "held"]))
+	return steps
+end 'heldStep'
+
+// holding is a script whose gate is one run of files of tests that runs the script.
+function holding(r Repos, script String) returns Script
+	var held = Script.make("", figures: unmeasured(), writes: StringArray.create(0))
+	held.steps = heldStep(r, name: "test files", phase: suites.StepPhase.runsPrograms, script: script)
+	return held
+end 'holding'
+
+// pushFromOther moves main to what the other checkout committed.
+let pushFromOther = "(cd ../other && git push --quiet origin HEAD:main) || exit 1\n"
+
+// untilEnded never ends by itself. It starts no process, which on Windows could outlive the end of the shell's tree.
+let untilEnded = "while :; do :; done\n"
+
+// untilAsked waits for two more fetches of the checkout (countFetches) to begin, so that the question that made the first of them
+// is answered.
+let untilAsked = "asked=$(wc -l < ../fetches)\nuntil [ \"$(wc -l < ../fetches)\" -ge $((asked + 2)) ]; do :; done\n"
+
+// seeTracking leaves what origin/main was when the step first read it in the file seen of the test's directory.
+let seeTracking = "[ -e ../seen ] || git rev-parse refs/remotes/origin/main > ../seen\n"
+
+// expectSaw fails unless seeTracking read the commit.
+function expectSaw(r Repos, commit String)
+	let seen = (try sys.readText(FilePath.joinedSpelling(r.dir, name: "seen")) otherwise panic("the step read no origin/main")).trim().clone()
+	if not commit.startsWith(seen) then panic("the step read origin/main at {seen}, not {commit}")
+end 'expectSaw'
+
+// The last question was made within the interval, so only the step's length has one made before it.
+test 'a clash that main gained before a long step ends the gate before the step runs'
+	let r = branchOfA()
+	r.commitOther("a.txt", text: "main\n")
+	var script = mainMovingAtGate(r, path: "maxon-bin/y.maxon")
+	script.steps = heldStep(r, name: "compiler through C1", phase: suites.StepPhase.buildsCompiler, script: "touch ../ran\n")
+	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(script))
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD~1", path: "a.txt")}")
+	if File.exists(try sys.pathOf(FilePath.joinedSpelling(r.dir, name: "ran")) otherwise panic("no path")) then panic("the step ran")
+	r.remove()
+end 'a clash that main gained before a long step ends the gate before the step runs'
+
+// The step ends only when the landing ends its processes.
+test 'a clash that main gains while files of tests run ends the run and its processes'
+	let r = branchOfA()
+	r.commitOther("a.txt", text: "main\n")
+	var l = asking(r.work, script: holding(r, script: "{pushFromOther}{untilEnded}"))
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: "a.txt")}")
+	r.remove()
+end 'a clash that main gains while files of tests run ends the run and its processes'
+
+test 'a main that gains a commit that does not clash leaves origin/main as the gate began with it'
+	let r = branch()
+	var script = mainMovingAtGate(r, path: "maxon-bin/y.maxon")
+	script.steps = heldStep(r, name: "compiler through C1", phase: suites.StepPhase.buildsCompiler, script: seeTracking)
+	let began = r.mainOfOrigin()
+	var l = asking(r.work, script: script)
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	expectSaw(r, commit: began)
+	r.remove()
+end 'a main that gains a commit that does not clash leaves origin/main as the gate began with it'
+
+// expectPushedMidRunLands lands the checkout while the other checkout pushes the text at path as files of tests run, which go
+// on until a question has been asked of that main, and run the lines of after then.
+function expectPushedMidRunLands(r Repos, path String, text String, after String, ran String)
+	r.countFetches()
+	r.commitOther(path, text: text)
+	var l = asking(r.work, script: holding(r, script: "{pushFromOther}{untilAsked}{after}"))
+	expectLands(r, l: l, ran: ran)
+	expectSaidNothing(l)
+end 'expectPushedMidRunLands'
+
+test 'a main that gains a commit that does not clash while files of tests run does not end them'
+	let r = branch()
+	let began = r.mainOfOrigin()
+	expectPushedMidRunLands(r, path: "maxon-bin/y.maxon", text: "y\n", after: seeTracking, ran: "focused, rebased (disjoint)")
+	expectSaw(r, commit: began)
+	r.remove()
+end 'a main that gains a commit that does not clash while files of tests run does not end them'
+
+test 'a clash that a tool merges does not end a run of files of tests'
+	let r = notesOnBranch("{mineBullet}{oldBullet}")
+	expectPushedMidRunLands(r, path: check.releaseNotesPath, text: releaseNotes("{theirsBullet}{oldBullet}"), after: "", ran: "regenerate, focused, regenerate, rebased (overlap: {check.releaseNotesPath}; a generator change: {check.releaseNotesPath})")
+	r.remove()
+end 'a clash that a tool merges does not end a run of files of tests'
+
+// The fetches of the landing are its first, the question before the step, and then those made while it runs.
+test 'a fetch that fails while files of tests run does not end them, and is said once'
+	let r = branch()
+	r.failFetches(3, and: 4)
+	var l = asking(r.work, script: holding(r, script: "until [ -e ../origin.git/refusals ] && [ \"$(wc -l < ../origin.git/refusals)\" -ge 2 ]; do :; done\n"))
+	expectLands(r, l: l, ran: "focused")
+	expectUnreadSaidOnce(r, l: l)
+	r.remove()
+end 'a fetch that fails while files of tests run does not end them, and is said once'
 
 test 'a main that moves without a conflict during a gate that asks lands as one that is not asked about'
 	let r = branch()
 	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
 	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
-	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	expectSaidNothing(l)
 	r.remove()
 end 'a main that moves without a conflict during a gate that asks lands as one that is not asked about'
 
@@ -1100,7 +1225,7 @@ test 'a conflict during the gate in files that a tool merges does not end it'
 	expectLands(r, l: l, ran: "regenerate, focused, regenerate, rebased (overlap: {check.releaseNotesPath}, {generatedPath}; a generator change: {check.releaseNotesPath}, maxon-bin/ir/ops.tsv, {generatedPath})")
 	let notes = textIn(r.work, path: check.releaseNotesPath)
 	if notes != releaseNotes("{theirsBullet}{secondBullet}{mineBullet}{oldBullet}") then panic("the notes were merged as {notes}")
-	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	expectSaidNothing(l)
 	r.remove()
 end 'a conflict during the gate in files that a tool merges does not end it'
 
@@ -1118,9 +1243,7 @@ test 'a fetch that fails during a gate does not stop the landing, and is said on
 	r.failFetches(2, and: 4)
 	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
 	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
-	if r.refusals() != 2 then panic("origin refused {r.refusals()} fetches, want 2")
-	let said = l.watch.said.joined(separator: "\n")
-	if l.watch.said.count() != 1 or not said.startsWith("NOTE: whether origin/main conflicts with the branch is not read: git fetch ") then panic("the watch said \"{said}\"")
+	expectUnreadSaidOnce(r, l: l)
 	r.remove()
 end 'a fetch that fails during a gate does not stop the landing, and is said once'
 
@@ -1748,6 +1871,20 @@ test 'a landing with no figure of its base or of its tip says which and lands'
 		r.remove()
 	end 'rows'
 end 'a landing with no figure of its base or of its tip says which and lands'
+
+// The clash comes while a gate that asks nothing runs.
+test 'a clash that main gained before a rise is measured again ends the landing before the measurement'
+	let r = branchOfA()
+	recordPair(r, base: 6000, tip: 7500)
+	r.commitOther("a.txt", text: "main\n")
+	var script = mainMovingAtGate(r, path: "maxon-bin/y.maxon")
+	script.figures = heldAgain()
+	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(script))
+	let mergeBase = shortOf(r, revision: "origin/main")
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "landing stopped: {conflictSaid(r, commit: "HEAD~1", path: "a.txt")}")
+	expectLines(l, want: [risenLine(mergeBase)])
+	r.remove()
+end 'a clash that main gained before a rise is measured again ends the landing before the measurement'
 
 test 'a rise that a second measurement of both sides does not hold lands'
 	let r = timedBranch(6000, tip: 7500)

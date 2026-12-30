@@ -70,8 +70,8 @@ nothing there: a rebase, `git am`, a merge, a cherry-pick or a revert (between i
 once, before it fetches, checks or takes the machine's lock, naming which and the command that ends it. It runs, in order:
 
 1. without `--gated`, a fetch, `--squash` if asked, and where the branch lacks a part of `origin/main` a rebase onto it, as in
-   2.1: a conflict that no tool merges stops the landing before any step, with the checkout untouched, naming the commit of main
-   that brought it, the files and what to do ("A conflict with main", below), and the
+   2.1: a conflict that no tool merges stops the landing before any step, with the checkout untouched, naming the commits of main
+   that touch the files, the files and what to do ("A conflict with main", below), and the
    generated files are written again (`gate generate`) and amended into your commit when the rebase calls for it (a tool resolved a
    conflict, or either side changed a generator, a file one reads or a `*_gen.*` file), or with no rebase to make when the branch
    itself changed one of those. Then one focused gate over the whole
@@ -128,11 +128,15 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    rounds call for). Land again, with `--rounds` raised if main is busy.
 
 **A conflict with main** is found by replaying the branch over it in git's object store, which touches no file, branch or index of
-the checkout: before each rebase, and between the steps of a gate (the branch's and a round's recheck) when a minute has gone by
-since the last question, after a fetch of main. It exits 1 with `main's commit <hash> (<subject>) conflicts with the branch in
-<files>: rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again`: during a gate the gate ends at once,
-nothing is pushed and the branch is as it was, so rebase, resolve and land again. A conflict that a tool merges does not end it. A
-fetch or a replay that fails stops nothing and is said once as a `NOTE:` line. The replay needs **git 2.38**: with an older one a
+the checkout: before each rebase, and, after a fetch of main, before each long step of a gate (every step but those that only read
+files, in the branch's gate and a round's recheck), about once a minute while the step `test files` runs, before a second
+measurement of the self compile time, and before a short step when a minute has gone by since the last question. It exits 1 with
+`main's commit <hash> (<subject>) conflicts with the branch in <files>: rebase the branch onto origin/main, resolve the conflicts,
+and run `gate land` again`, or, where several commits of main touch the files, `main's commits <hash> (<subject>), ... touch
+<files>, where main conflicts with the branch: ...`. During a gate the gate ends at once, with the processes of the steps that run;
+nothing is pushed and the branch is as it was, so rebase, resolve and land again. A conflict that a tool merges does not end it, and
+without one the gate runs on the tip it began with: the questions move no ref that a step reads (`origin/main` stays where it was).
+A fetch or a replay that fails stops nothing and is said once as a `NOTE:` line. The replay needs **git 2.38**: with an older one a
 landing says so in a `NOTE:` at its start, and finds a conflict only by the rebase before the gate and in each round.
 
 **If either rebase changes the seed pin or `tools/gate/`**, the landing goes on by itself, once: it writes the generated

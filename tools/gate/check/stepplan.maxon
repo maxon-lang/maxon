@@ -1,7 +1,7 @@
 // Phase ordering and execution of a focused gate's step plan.
 
 // StepTurn is when a step of a plan runs.
-enum StepTurn
+export enum StepTurn
 	// inTurn is a step that runs in its place, once the step before it has ended.
 	inTurn
 	// beside is a step that starts once the compiler is built and runs while the steps in turn do.
@@ -15,7 +15,7 @@ export type PlanStep implements suites.Phased
 	var stepPhase as suites.StepPhase
 	var turn as StepTurn
 
-	static function make(name String, phase suites.StepPhase, turn StepTurn = StepTurn.inTurn) returns PlanStep
+	export static function make(name String, phase suites.StepPhase, turn StepTurn = StepTurn.inTurn) returns PlanStep
 		return PlanStep{name: name.clone(), stepPhase: phase, turn: turn}
 	end 'make'
 
@@ -24,7 +24,7 @@ export type PlanStep implements suites.Phased
 	end 'phase'
 end 'PlanStep'
 
-typealias PlanSteps = Array with PlanStep
+export typealias PlanSteps = Array with PlanStep
 
 typealias StepPhases = Array with suites.StepPhase
 
@@ -66,20 +66,6 @@ export interface StepRunner
 	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
 end 'StepRunner'
 
-export interface StepGuard
-	function beforeStep(mutates self) returns sys.StepVerdict
-end 'StepGuard'
-
-type NoGuard implements StepGuard
-	static function make() returns NoGuard
-		return NoGuard{}
-	end 'make'
-
-	function beforeStep(mutates self) returns sys.StepVerdict
-		return sys.StepVerdict.passed
-	end 'beforeStep'
-end 'NoGuard'
-
 function onlyStepCommand(name String) returns String
 	return onlyStepCommandFor(name, windows: hosts.target().endsWith("-windows"))
 end 'onlyStepCommand'
@@ -99,8 +85,9 @@ type FailedStep
 		return FailedStep{name: name.clone(), command: onlyStepCommand(name), why: why.clone()}
 	end 'forStep'
 
-	static function forGuard(stepName String, why String) returns FailedStep
-		return FailedStep{name: "stopped before {stepName}", command: "", why: why.clone()}
+	// forGuard is the refusal of the guard, named by where the plan stopped.
+	static function forGuard(stopped String, why String) returns FailedStep
+		return FailedStep{name: stopped.clone(), command: "", why: why.clone()}
 	end 'forGuard'
 end 'FailedStep'
 
@@ -148,9 +135,11 @@ type Besides
 	var names as StringArray
 	var runs as BesidePromises
 	var started as bool
+	// dropped names those that were cut.
+	var dropped as StringArray
 
 	static function create() returns Besides
-		return Besides{names: StringArray.create(0), runs: BesidePromises.create(0), started: false}
+		return Besides{names: StringArray.create(0), runs: BesidePromises.create(0), started: false, dropped: StringArray.create(0)}
 	end 'create'
 
 	// start starts them, once.
@@ -164,6 +153,15 @@ type Besides
 		end 'steps'
 	end 'start'
 
+	// cut asks each that has not ended to end early, and drops what it then gives: its processes are ended next.
+	function cut(mutates self)
+		for (i, running) in runs.enumerated() 'unended'
+			if running.isComplete() then continue 'unended'
+			running.requestCancel()
+			dropped.push((try names.get(i) otherwise panic("check: a step beside has no name")).clone())
+		end 'unended'
+	end 'cut'
+
 	// join waits for them in the order they started, and keeps their times and failures. The record of the machine's lock names
 	// the one that is waited for.
 	function join(mutates self, mutates failures FailedSteps, mutates times suites.Times)
@@ -175,6 +173,7 @@ type Besides
 			let run = await running
 			times.addBeside(run.times, waited: sys.since(began))
 			sys.noteStep(sys.Progress.idle)
+			if dropped.contains(name) then continue 'waited'
 			match run.verdict 'verdict'
 				passed then break
 				failed(why) then failures.push(FailedStep.forStep(name, why: why))
@@ -209,11 +208,12 @@ function runInTurn(steps PlanSteps, candidates Candidates, mutates runner R, mut
 			besides.join(failures, times: times)
 			if failures.count() > 0 then return
 		end 'after'
-		match guard.beforeStep() 'guard'
+		match guard.beforeStep(step) 'guard'
 			passed then break
-			failed(why) then throw Refusal.guarded(FailedStep.forGuard(step.name, why: why))
+			failed(why) then throw Refusal.guarded(FailedStep.forGuard("stopped before {step.name}", why: why))
 		end 'guard'
-		match runner.runStep(step, index: i as Count, candidates: candidates, times: times) 'verdict'
+		let verdict = try ranGuarded(runner, step: step, index: i as Count, candidates: candidates, times: times, guard: guard, besides: besides)
+		match verdict 'verdict'
 			passed then continue 'steps'
 			failed(why) then failures.push(FailedStep.forStep(step.name, why: why))
 		end 'verdict'
@@ -222,11 +222,15 @@ function runInTurn(steps PlanSteps, candidates Candidates, mutates runner R, mut
 	if failures.count() == 0 then besides.start(steps, candidates: candidates, runner: runner)
 end 'runInTurn'
 
-function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
+export function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
 	var failures = FailedSteps.create(0)
 	var besides = Besides.create()
 	try runInTurn(steps, candidates: candidates, runner: runner, times: times, guard: guard, besides: besides, failures: failures) otherwise (refusal) 'stopped'
+		besides.cut()
+		sys.endStartedProcesses()
 		besides.join(failures, times: times)
+		// A step that was cut may have started a process before it ended.
+		sys.endStartedProcesses()
 		let stop = match consumes refusal 'guard'
 			guarded(step) gives step
 		end 'guard'

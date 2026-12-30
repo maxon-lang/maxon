@@ -463,24 +463,25 @@ type Repo
 		return (try self.ran(words("cat-file -e", then: object), env: sys.noEnvironment())).succeeded
 	end 'has'
 
-	// bringer is the commit of main that brought the branch's conflict in the files: of the first-parent commits since the merge
-	// base that touch them, or of all of those where none does, the oldest of the newest ones that the replay conflicts onto.
-	function bringer(main String, files StringArray) returns String throws sys.Failure
+	// bringers are the commits of main that the branch's conflict in the files is laid to, newest first: the first-parent commits
+	// since the merge base that touch them, or where none does, as after a rename, the oldest of the newest ones that the replay
+	// conflicts onto.
+	function bringers(main String, files StringArray) returns StringArray throws sys.Failure
 		let range = "{try self.git("merge-base {main} {head}")}..{main}"
 		var args = "rev-list --first-parent".splitOn()
 		args.append([range.clone(), "--"])
 		args.append(files.clone())
-		var candidates = (try self.out(args)).lines()
-		if candidates.count() == 0 then candidates = try self.commits(range)
+		let touching = (try self.out(args)).lines()
+		if touching.count() > 0 then return touching
 		var brought = main.clone()
-		for commit in candidates 'candidates'
+		for commit in try self.commits(range) 'candidates'
 			match try self.replayed(commit) 'replayed'
 				clean then break 'candidates'
 				conflicted(_) then brought = commit.clone()
 			end 'replayed'
 		end 'candidates'
-		return brought
-	end 'bringer'
+		return [brought]
+	end 'bringers'
 
 	// mergedTree merges the two commits into a tree, writing to the object store alone.
 	function mergedTree(ours String, theirs String) returns MergedTree throws sys.Failure
@@ -898,10 +899,15 @@ type Repo
 		_ = try self.out(args)
 	end 'commitSelfTimes'
 
-	// fetchMain brings fetchedMain to main of origin. The fetch writes no ref that worktrees share (--refmap= keeps it off
+	// fetchOwnMain brings fetchedMain to main of origin. The fetch writes no ref that worktrees share (--refmap= keeps it off
 	// their ref of main, --no-tags off the tags): git fails a fetch whose shared ref another moves while it runs.
-	export function fetchMain() throws sys.Failure
+	function fetchOwnMain() throws sys.Failure
 		_ = try self.git("fetch --quiet --no-tags --refmap= {remote} +refs/heads/main:{fetchedMain}")
+	end 'fetchOwnMain'
+
+	// fetchMain brings fetchedMain to main of origin, and the shared ref of main with it.
+	export function fetchMain() throws sys.Failure
+		try self.fetchOwnMain()
 		try self.updateTracking()
 	end 'fetchMain'
 

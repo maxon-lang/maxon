@@ -1189,11 +1189,19 @@ type ScriptedStepGuard implements StepGuard
 		return ScriptedStepGuard{failOnCall: failOnCall, calls: 0, refusal: refusal.clone()}
 	end 'make'
 
-	function beforeStep(mutates self) returns sys.StepVerdict
+	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
 		calls = try calls + 1 otherwise panic("too many guard calls")
 		if calls == failOnCall then return sys.StepVerdict.failed(refusal.clone())
 		return sys.StepVerdict.passed
 	end 'beforeStep'
+
+	function pace(step PlanStep) returns GuardPace
+		return GuardPace.unwatched
+	end 'pace'
+
+	function duringStep(mutates self) returns sys.StepVerdict
+		return sys.StepVerdict.passed
+	end 'duringStep'
 end 'ScriptedStepGuard'
 
 function failedText(verdict sys.StepVerdict) returns String
@@ -1263,46 +1271,6 @@ test 'a guard refusal after a cheap failure preserves both the cheap failure and
 	if not text.contains("stopped before site pages") then panic("missing guard summary: {text}")
 end 'a guard refusal after a cheap failure preserves both the cheap failure and the guard refusal'
 
-typealias LatchReplies = Array with Reply with bool
-
-// A Latch holds whoever awaits passed() until it is open.
-service Latch has stopPolicy Drain
-	var isOpen as bool
-	var waiting as LatchReplies
-
-	static function create() returns Self
-		return Self{isOpen: false, waiting: LatchReplies.create(0)}
-	end 'create'
-
-	export function passed(mutates self) returns bool throws ReplyStopped
-		let pending = reply.later()
-		self.waiting.push(pending)
-		self.answerWhereOpen()
-		return
-	end 'passed'
-
-	export function open(mutates self)
-		self.isOpen = true
-		self.answerWhereOpen()
-	end 'open'
-
-	function answerWhereOpen(mutates self)
-		if not self.isOpen then return
-		while self.waiting.count() > 0 'waiters'
-			let pending = self.waiting.pop()
-			pending.answer(true)
-		end 'waiters'
-	end 'answerWhereOpen'
-end 'Latch'
-
-function openLatch(latch Latch.handle)
-	try latch.open() otherwise panic("the latch has stopped")
-end 'openLatch'
-
-function passLatch(latch Latch.handle)
-	_ = try await latch.passed() otherwise panic("the latch has stopped")
-end 'passLatch'
-
 // besideCaseStep is the case step that the step beside, "layers", runs through.
 let besideCaseStep = "corpus cases"
 
@@ -1340,26 +1308,6 @@ type MarkingStepRunner implements StepRunner
 	end 'runStep'
 end 'MarkingStepRunner'
 
-// A MarkingStepGuard refuses at its call as a ScriptedStepGuard does, once the step beside has started, and lets that go.
-type MarkingStepGuard implements StepGuard
-	var scripted as ScriptedStepGuard
-	var besideStarted as Latch.handle
-	var besideLetGo as Latch.handle
-
-	static function make(consumes scripted ScriptedStepGuard, consumes besideStarted Latch.handle, consumes besideLetGo Latch.handle) returns MarkingStepGuard
-		return MarkingStepGuard{scripted: scripted, besideStarted: besideStarted, besideLetGo: besideLetGo}
-	end 'make'
-
-	function beforeStep(mutates self) returns sys.StepVerdict
-		let verdict = scripted.beforeStep()
-		if not verdict.isPassed() 'refused'
-			passLatch(besideStarted)
-			openLatch(besideLetGo)
-		end 'refused'
-		return verdict
-	end 'beforeStep'
-end 'MarkingStepGuard'
-
 // buildAndBeside is a build and a step beside, the plan of a run with --only= of that step.
 function buildAndBeside() returns PlanSteps
 	var steps = PlanSteps.create(0)
@@ -1385,7 +1333,7 @@ type MarkedRun
 	// failure is "" for a pass.
 	export var failure as String
 
-	static function of(steps PlanSteps, consumes failing StringArray, refusedAt Count) returns MarkedRun
+	static function of(steps PlanSteps, consumes failing StringArray) returns MarkedRun
 		let dir = try sys.temporaryDirectory("maxon-beside-") otherwise panic("no directory")
 		let besideStarted = spawn Latch.create()
 		let besideLetGo = spawn Latch.create()
@@ -1396,7 +1344,7 @@ type MarkedRun
 		if not hasCaseStep then openLatch(besideLetGo.handle)
 		var runner = MarkingStepRunner.make(dir, failing: failing, besideStarted: besideStarted.handle, besideLetGo: besideLetGo.handle)
 		var times = suites.Times.create()
-		var guard = MarkingStepGuard.make(ScriptedStepGuard.make(refusedAt, refusal: "main moved with a conflict"), besideStarted: besideStarted.handle, besideLetGo: besideLetGo.handle)
+		var guard = NoGuard.make()
 		let verdict = runStepPlan(steps, candidates: Candidates.create(0), runner: runner, times: times, guard: guard)
 		let mark = try sys.pathOf(sys.inRoot(dir, path: "{suites.layersStep}.ended")) otherwise panic("no path")
 		let ended = File.exists(mark)
@@ -1408,41 +1356,131 @@ type MarkedRun
 	end 'of'
 end 'MarkedRun'
 
-// noRefusal is the call of the guard that never comes.
-let noRefusal = 0 as Count
-
 // besideSummary is what ends the failure of a run whose step beside alone failed.
 function besideSummary() returns String
 	return "boom: {suites.layersStep}\n\nfailed steps:\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}"
 end 'besideSummary'
 
 test 'a step beside starts once the compiler is built, and the slow steps wait for it'
-	let run = MarkedRun.of(besidePlan(), failing: StringArray.create(0), refusedAt: noRefusal)
+	let run = MarkedRun.of(besidePlan(), failing: StringArray.create(0))
 	if run.saw != "{compilerThroughC1Step}, corpus cases+started, debug info+started+ended" then panic("the steps saw {run.saw}")
 	if run.failure != "" then panic("the plan failed: {run.failure}")
 end 'a step beside starts once the compiler is built, and the slow steps wait for it'
 
 test 'a step beside runs, and fails the run, where no step in turn follows the build'
-	let run = MarkedRun.of(buildAndBeside(), failing: [suites.layersStep.clone()], refusedAt: noRefusal)
+	let run = MarkedRun.of(buildAndBeside(), failing: [suites.layersStep.clone()])
 	if not run.besideEnded or not run.failure.endsWith(besideSummary()) then panic("the step beside ended: {run.besideEnded}; the failure is {run.failure}")
 end 'a step beside runs, and fails the run, where no step in turn follows the build'
 
 test 'a failure beside is reported with those of the steps in turn, and stops before the slow steps'
-	let run = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone()], refusedAt: noRefusal)
+	let run = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone()])
 	if run.saw != "{compilerThroughC1Step}, corpus cases+started" then panic("the steps saw {run.saw}")
 	if not run.failure.endsWith(besideSummary()) then panic("the failure is {run.failure}")
-	let both = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone(), "corpus cases"], refusedAt: noRefusal)
+	let both = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone(), "corpus cases"])
 	if not both.failure.endsWith("failed steps:\n  corpus cases — {onlyStepCommand("corpus cases")}\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}") then panic("the failure is {both.failure}")
 end 'a failure beside is reported with those of the steps in turn, and stops before the slow steps'
 
+// HeldStepRunner runs the step beside, "layers", until it is let go, and fails every step.
+type HeldStepRunner implements StepRunner
+	var letGo as Latch.handle
+
+	static function make(consumes letGo Latch.handle) returns HeldStepRunner
+		return HeldStepRunner{letGo: letGo}
+	end 'make'
+
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+		if step.name == suites.layersStep then passLatch(letGo)
+		return sys.StepVerdict.failed("boom: {step.name}")
+	end 'runStep'
+end 'HeldStepRunner'
+
+test 'a cut keeps the failure of a step beside that had ended, and drops that of one it cut'
+	var steps = PlanSteps.create(0)
+	steps.push(PlanStep.make(suites.layersStep, phase: suites.StepPhase.runsPrograms, turn: StepTurn.beside))
+	steps.push(PlanStep.make("debug info", phase: suites.StepPhase.runsPrograms, turn: StepTurn.beside))
+	let letGo = spawn Latch.create()
+	var runner = HeldStepRunner.make(letGo.handle)
+	var besides = Besides.create()
+	besides.start(steps, candidates: Candidates.create(0), runner: runner)
+	// Only the step that is not held can end.
+	_ = besides.runs.awaitAny()
+	besides.cut()
+	openLatch(letGo.handle)
+	var failures = FailedSteps.create(0)
+	var times = suites.Times.create()
+	besides.join(failures, times: times)
+	letGo.stop()
+	var names = StringArray.create(0)
+	for failure in failures 'failures'
+		names.push(failure.name.clone())
+	end 'failures'
+	if names.joined(separator: ", ") != "debug info" then panic("the failures are of {names.joined(separator: ", ")}")
+end 'a cut keeps the failure of a step beside that had ended, and drops that of one it cut'
+
+// HungStepRunner runs the step beside, "layers", as a process that says it is up and never ends by itself.
+type HungStepRunner implements StepRunner
+	var ran as StringArray
+	var up as Latch.handle
+
+	static function make(consumes up Latch.handle) returns HungStepRunner
+		return HungStepRunner{ran: StringArray.create(0), up: up}
+	end 'make'
+
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+		ran.push(step.name.clone())
+		if step.name != suites.layersStep then return sys.StepVerdict.passed
+		var child = try sys.spawned(repositoryRoot, env: sys.noEnvironment(), name: "git", args: ["-c", "alias.hold=!echo up; while :; do :; done", "hold"]) otherwise panic("git does not start")
+		var output = try child.takeStdout() otherwise panic("no output of the held process")
+		_ = try output.readLine() otherwise panic("the held process did not say that it is up")
+		openLatch(up)
+		// The wait ends at the cut or with the process, which the run ends after it.
+		let ending = try child.wait() otherwise (error) 'cut'
+			child.release()
+			return sys.StepVerdict.failed("boom: {step.name}, cut")
+		end 'cut'
+		child.release()
+		return sys.StepVerdict.failed("boom: {step.name}, {ending}")
+	end 'runStep'
+end 'HungStepRunner'
+
+// An UpStepGuard refuses at its call as a ScriptedStepGuard does, once the process of the step beside is up.
+type UpStepGuard implements StepGuard
+	var scripted as ScriptedStepGuard
+	var up as Latch.handle
+
+	static function make(consumes scripted ScriptedStepGuard, consumes up Latch.handle) returns UpStepGuard
+		return UpStepGuard{scripted: scripted, up: up}
+	end 'make'
+
+	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
+		let verdict = scripted.beforeStep(step)
+		if not verdict.isPassed() then passLatch(up)
+		return verdict
+	end 'beforeStep'
+
+	function pace(step PlanStep) returns GuardPace
+		return GuardPace.unwatched
+	end 'pace'
+
+	function duringStep(mutates self) returns sys.StepVerdict
+		return sys.StepVerdict.passed
+	end 'duringStep'
+end 'UpStepGuard'
+
 // The guard's second question is the one before the case step, which the step beside runs through.
-test 'a guard that refuses while a step runs beside waits for it, and reports both'
-	let passed = MarkedRun.of(besidePlan(), failing: StringArray.create(0), refusedAt: 2)
-	if passed.saw != compilerThroughC1Step or not passed.besideEnded or passed.failure != "main moved with a conflict" then panic("the steps saw {passed.saw}; ended: {passed.besideEnded}; the failure is {passed.failure}")
-	let failed = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone()], refusedAt: 2)
-	let want = "boom: {suites.layersStep}\n\nmain moved with a conflict\n\nfailed steps:\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}\n  stopped before corpus cases"
-	if not failed.besideEnded or failed.failure != want then panic("ended: {failed.besideEnded}; the failure is {failed.failure}")
-end 'a guard that refuses while a step runs beside waits for it, and reports both'
+test 'a guard that refuses while a step runs beside ends it and its processes, and says the refusal alone'
+	let up = spawn Latch.create()
+	var runner = HungStepRunner.make(up.handle)
+	var times = suites.Times.create()
+	var guard = UpStepGuard.make(ScriptedStepGuard.make(2, refusal: "main moved with a conflict"), up: up.handle)
+	let verdict = runStepPlan(besidePlan(), candidates: Candidates.create(0), runner: runner, times: times, guard: guard)
+	up.stop()
+	if runner.ran.joined(separator: ", ") != compilerThroughC1Step then panic("ran {runner.ran.joined(separator: ", ")}")
+	let why = failedText(verdict)
+	if why != "main moved with a conflict" then panic("the failure is {why}")
+	let left = try Process.endDescendants() otherwise panic("the processes under the test are not listed")
+	if left.count() != 0 then panic("{left.count()} processes of the step ran on")
+end 'a guard that refuses while a step runs beside ends it and its processes, and says the refusal alone'
 
 test 'phase ordering derives order from StepPhase alone and preserves relative order within each phase'
 	var steps = PlanSteps.create(0)

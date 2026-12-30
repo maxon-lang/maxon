@@ -1,0 +1,150 @@
+// The guard of a step plan, which is asked before each step in turn and, at a pace that it gives, while one runs.
+
+// GuardPace is how often a guard is asked while a step runs.
+export union GuardPace
+	unwatched
+	every(interval Milliseconds)
+end 'GuardPace'
+
+export interface StepGuard
+	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
+	function pace(step PlanStep) returns GuardPace
+	// duringStep is asked at that pace. A refusal ends the step, those beside it and their processes.
+	function duringStep(mutates self) returns sys.StepVerdict
+end 'StepGuard'
+
+type NoGuard implements StepGuard
+	static function make() returns NoGuard
+		return NoGuard{}
+	end 'make'
+
+	function beforeStep(mutates self, step PlanStep) returns sys.StepVerdict
+		return sys.StepVerdict.passed
+	end 'beforeStep'
+
+	function pace(step PlanStep) returns GuardPace
+		return GuardPace.unwatched
+	end 'pace'
+
+	function duringStep(mutates self) returns sys.StepVerdict
+		return sys.StepVerdict.passed
+	end 'duringStep'
+end 'NoGuard'
+
+typealias LatchReplies = Array with Reply with bool
+
+// A Latch holds whoever awaits passed() until it is open.
+service Latch has stopPolicy Drain
+	var isOpen as bool
+	var waiting as LatchReplies
+
+	static function create() returns Self
+		return Self{isOpen: false, waiting: LatchReplies.create(0)}
+	end 'create'
+
+	export function passed(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.answerWhereOpen()
+		return
+	end 'passed'
+
+	export function open(mutates self)
+		self.isOpen = true
+		self.answerWhereOpen()
+	end 'open'
+
+	function answerWhereOpen(mutates self)
+		if not self.isOpen then return
+		while self.waiting.count() > 0 'waiters'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'waiters'
+	end 'answerWhereOpen'
+end 'Latch'
+
+function openLatch(latch Latch.handle)
+	try latch.open() otherwise panic("check: a latch has stopped")
+end 'openLatch'
+
+function passLatch(latch Latch.handle)
+	_ = try await latch.passed() otherwise panic("check: a latch has stopped")
+end 'passLatch'
+
+// Watched is what the watch of a step ends in.
+union Watched
+	unrefused
+	refused(why String)
+end 'Watched'
+
+// Waits are what a watch waits for: the end of its step, the first, and a nap.
+typealias Waits = Array with Promise with bool
+
+// endAgainMs is how long the step of a refusal has to end before what it has started since is ended too.
+let endAgainMs = 200 as Milliseconds
+
+function awaitedEnd(consumes ended Latch.handle) returns bool
+	passLatch(ended)
+	return true
+end 'awaitedEnd'
+
+function napped(interval Milliseconds) returns bool
+	sleep(interval)
+	return true
+end 'napped'
+
+// endsWithin waits for the end of the step for no longer than the interval, and is false where it has not come.
+function endsWithin(mutates waits Waits, interval Milliseconds) returns bool
+	waits.push(async napped(interval))
+	if waits.awaitAny() == 0 then return true
+	let nap = try waits.remove(1) otherwise panic("check: a watch has no nap to take")
+	_ = await nap
+	return false
+end 'endsWithin'
+
+// endedAtRefusal ends the steps beside and the processes of the run, over until the step has ended, since a step may start another
+// process.
+function endedAtRefusal(why String, mutates besides Besides, mutates waits Waits, name String) returns Watched
+	print("ending the step {name} and the processes it runs\n")
+	besides.cut()
+	sys.endStartedProcesses()
+	while not endsWithin(waits, interval: endAgainMs) 'unended'
+		sys.endStartedProcesses()
+	end 'unended'
+	return Watched.refused(why.clone())
+end 'endedAtRefusal'
+
+// watched asks the guard at each interval until the step has ended.
+function watched(mutates guard G, mutates besides Besides, consumes ended Latch.handle, interval Milliseconds, name String) uses G returns Watched where G implements StepGuard
+	var waits = Waits.create(0)
+	waits.push(async awaitedEnd(ended))
+	while not endsWithin(waits, interval: interval) 'running'
+		match guard.duringStep() 'guard'
+			passed then continue 'running'
+			failed(why) then return endedAtRefusal(why, besides: besides, waits: waits, name: name)
+		end 'guard'
+	end 'running'
+	return Watched.unrefused
+end 'watched'
+
+// ranWatched runs a step with a coroutine asking the guard meanwhile, and throws where that refused.
+function ranWatched(mutates runner R, step PlanStep, index Count, candidates Candidates, mutates times suites.Times, mutates guard G, mutates besides Besides, interval Milliseconds) uses R, G returns sys.StepVerdict throws Refusal where R implements StepRunner, G implements StepGuard
+	let ended = spawn Latch.create()
+	let watching = async watched(guard, besides: besides, ended: ended.handle, interval: interval, name: step.name)
+	let verdict = runner.runStep(step, index: index, candidates: candidates, times: times)
+	openLatch(ended.handle)
+	let watch = await watching
+	ended.stop()
+	match watch 'watch'
+		unrefused then return verdict
+		refused(why) then throw Refusal.guarded(FailedStep.forGuard("stopped during {step.name}", why: why))
+	end 'watch'
+end 'ranWatched'
+
+// ranGuarded runs a step in turn, the guard asked meanwhile at its pace, and throws where it refuses then.
+function ranGuarded(mutates runner R, step PlanStep, index Count, candidates Candidates, mutates times suites.Times, mutates guard G, mutates besides Besides) uses R, G returns sys.StepVerdict throws Refusal where R implements StepRunner, G implements StepGuard
+	match guard.pace(step) 'pace'
+		unwatched then return runner.runStep(step, index: index, candidates: candidates, times: times)
+		every(interval) then return try ranWatched(runner, step: step, index: index, candidates: candidates, times: times, guard: guard, besides: besides, interval: interval)
+	end 'pace'
+end 'ranGuarded'

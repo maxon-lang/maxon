@@ -194,20 +194,64 @@ function completedCommits(argument String) returns StringArray throws sys.Failur
 	return commits
 end 'completedCommits'
 
+// ScriptedStep is a step of a scripted focused gate, which runs in the checkout as a step of the gate does: git with the
+// arguments of command, nothing where there are none.
+type ScriptedStep
+	var plan as check.PlanStep
+	var command as StringArray
+
+	static function make(name String, phase suites.StepPhase, command StringArray) returns ScriptedStep
+		return ScriptedStep{plan: check.PlanStep.make(name, phase: phase), command: command.clone()}
+	end 'make'
+end 'ScriptedStep'
+
+typealias ScriptedSteps = Array with ScriptedStep
+
+// ScriptedRunner runs the steps of a scripted focused gate by the plan's own runner.
+type ScriptedRunner implements check.StepRunner
+	var dir as String
+	var steps as ScriptedSteps
+
+	static function make(dir String, steps ScriptedSteps) returns ScriptedRunner
+		return ScriptedRunner{dir: dir.clone(), steps: steps.clone()}
+	end 'make'
+
+	function plan() returns check.PlanSteps
+		var planned = check.PlanSteps.create(0)
+		for step in steps 'steps'
+			planned.push(step.plan.clone())
+		end 'steps'
+		return planned
+	end 'plan'
+
+	function runStep(mutates self, step check.PlanStep, index Count, candidates check.Candidates, mutates times suites.Times) returns sys.StepVerdict
+		let command = (try steps.get(index) otherwise panic("land: no scripted step {step.name} at {index}")).command.clone()
+		if command.count() == 0 then return sys.StepVerdict.passed
+		_ = try sys.capture(dir, env: sys.noEnvironment(), name: "git", args: command) otherwise (error) 'failed'
+			return sys.StepVerdict.failed(error.text())
+		end 'failed'
+		return sys.StepVerdict.passed
+	end 'runStep'
+end 'ScriptedRunner'
+
 // Script is what the checks of a test of the landing's own logic do: they pass every one but the check that failing names (focused,
 // the round's tier text of a recheck, regenerate), give figures for a second measurement, and have the focused gate write the
 // files of writes, as its steps write files of their own. Where there is a tipFigure the focused gate records that of the tip's
 // tree, as the step `compiler reproduces itself` does. The focused gate on the branch pushes the HEAD of the checkout of pushing
-// to main, as another landing that pushes while it runs.
+// to main, as another landing that pushes while it runs. The steps of each focused gate are steps, one that reads files where
+// none are given.
 type Script
 	export var failing as String
 	export var figures as compilers.Remeasure
 	export var writes as StringArray
 	export var tipFigure as TipFigure
 	export var pushing as MainUpdate
+	export var steps as ScriptedSteps
 
 	static function make(failing String, figures compilers.Remeasure, writes StringArray) returns Script
-		return Script{failing: failing.clone(), figures: figures.clone(), writes: writes.clone(), tipFigure: TipFigure.unmeasured, pushing: MainUpdate.unchanged}
+		var steps = ScriptedSteps.create(0)
+		steps.push(ScriptedStep.make("scripted", phase: suites.StepPhase.readsFiles, command: StringArray.create(0)))
+		return Script{failing: failing.clone(), figures: figures.clone(), writes: writes.clone(), tipFigure: TipFigure.unmeasured, pushing: MainUpdate.unchanged, steps: steps}
 	end 'make'
 end 'Script'
 
@@ -568,6 +612,8 @@ type Landing
 			didNotHold or
 			held then panic("land: the recorded figures decide nothing of a second measurement")
 		end 'first'
+		// A second measurement builds both sides: a long step.
+		try self.requireReplays(true)
 		let again = selfcompile.measuredAgain(try self.remeasured(mergeBase))
 		let said = again.text()
 		match consumes again 'again'
@@ -804,13 +850,18 @@ type Landing
 		return MainProgress.behind(Gain.make(own, over: over, called: called))
 	end 'mainGain'
 
+	// requireReplays stops the landing where the branch no longer replays over the fetched main, fetched first where fetch says.
+	function requireReplays(mutates self, fetch bool = false) throws sys.Failure
+		try watch.ofFetched(repo, fetch: fetch) otherwise (conflict) 'main'
+			throw sys.fail(push.stopped(": {conflict.text()}", fix: ""))
+		end 'main'
+	end 'requireReplays'
+
 	// rebaseOnto rebases the branch onto the fetched main and gives what a check of the rebased tip runs over, unless that moved
 	// the running gate's sources.
 	function rebaseOnto(mutates self, gain Gain) returns Onward with check.Rebased throws sys.Failure
 		// Before the rebase, which would write the checkout's files to find the same.
-		try watch.ofFetched(repo) otherwise (conflict) 'main'
-			throw sys.fail(push.stopped(": {conflict.text()}", fix: ""))
-		end 'main'
+		try self.requireReplays()
 		var pause = TimedPause.make()
 		let resolved = try push.rebase(conflictFix, pause: pause)
 		let rebased = check.rebasedPaths(repo.dir, own: gain.own, over: gain.over, resolved: resolved)
@@ -1083,10 +1134,15 @@ type Landing
 				unchanged then break
 			end 'pushing'
 		end 'branch'
-		match watch.between(repo) 'main'
+		var runner = ScriptedRunner.make(repo.dir, steps: script.steps)
+		var stepTimes = suites.Times.create()
+		var guard = LandingStepGuard.make(watch.clone(), repo: repo.clone())
+		let verdict = check.runStepPlan(runner.plan(), candidates: check.Candidates.create(0), runner: runner, times: stepTimes, guard: guard)
+		watch = guard.watch
+		match verdict 'gate'
 			passed then break
 			failed(why) then throw sys.fail(why)
-		end 'main'
+		end 'gate'
 	end 'scriptedGate'
 
 	function scripted(mutates self, what String, failing String) throws sys.Failure
@@ -1103,9 +1159,19 @@ type LandingStepGuard implements check.StepGuard
 		return LandingStepGuard{watch: watch, repo: repo}
 	end 'make'
 
-	function beforeStep(mutates self) returns sys.StepVerdict
-		return watch.between(repo)
+	// Every step but one that only reads files builds or runs programs, and may run for minutes.
+	function beforeStep(mutates self, step check.PlanStep) returns sys.StepVerdict
+		return watch.between(repo, long: step.phase() != suites.StepPhase.readsFiles)
 	end 'beforeStep'
+
+	function pace(step check.PlanStep) returns check.GuardPace
+		if not check.runsFilesOfTests(step.name) then return check.GuardPace.unwatched
+		return watch.pace()
+	end 'pace'
+
+	function duringStep(mutates self) returns sys.StepVerdict
+		return watch.asked(repo)
+	end 'duringStep'
 end 'LandingStepGuard'
 
 // GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main,
