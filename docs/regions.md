@@ -43,7 +43,6 @@ a type that cannot be copied has none (`E3918`).
 | none | an immutable borrow |
 | `mutates` | a mutable borrow, which the caller sees change |
 | `consumes` | ownership moves to the callee |
-| `sets` | the callee initializes a value that has none |
 | `destructs self` | the method ends its receiver |
 
 **Borrows are second-class.** A borrow is a parameter, a match binding, a call argument, a borrowed result or a `let`
@@ -55,7 +54,7 @@ type carries a lifetime.
 
 **Exclusivity.** A place is a local or a parameter followed by fields and elements. Two places overlap when one is a
 prefix of the other, and two elements of one collection always overlap, since their indexes are unknown before the
-program runs. An argument passed `mutates`, `consumes` or `sets` overlaps no other argument of its call. A place that
+program runs. An argument passed `mutates` or `consumes` overlaps no other argument of its call. A place that
 one part of a statement borrows is not changed while the rest of it is evaluated. Both are `E3186`.
 
 **Destructors.** A type with a destructor is never dropped. A value of it is ended by calling a destructor or moved

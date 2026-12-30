@@ -17,8 +17,6 @@ end 'OwnershipForm'
 // form may refuse that the direct one accepts. A case that the rule accepts and whose awaited form writes such a call expects
 // the difference's code.
 enum FormDifference
-	// setsVariable is a call with a 'sets' parameter.
-	setsVariable = "it runs later: the variable has no value where the caller goes on"
 	// awaitsLazily is a call in the argument of a lazy parameter.
 	awaitsLazily = "it awaits: a lazy argument runs inside the callee, where it reads the parameter, and holds no await"
 	// handsLazily is a call whose lazy argument reads a lazy parameter of the function that makes the call.
@@ -26,7 +24,6 @@ enum FormDifference
 
 	function code() returns String
 		return match self 'difference'
-			setsVariable gives diag.errUnsupportedFeature
 			awaitsLazily or
 			handsLazily gives diag.errLazyArgumentForm
 		end 'difference'
@@ -60,12 +57,11 @@ end 'AwaitedProgram'
 // is met only by a call that gives it an argument.
 type FormCallees
 	var unions as StringList
-	// setsTakes and lazyTakes are the sets and the lazy parameters, as 'callee:label' and, for the first, 'callee:' too.
-	var setsTakes as StringList
+	// lazyTakes are the lazy parameters, as 'callee:label' and, for the first, 'callee:' too.
 	var lazyTakes as StringList
 
 	static function make() returns FormCallees
-		return FormCallees{unions: StringList.create(0), setsTakes: StringList.create(0), lazyTakes: StringList.create(0)}
+		return FormCallees{unions: StringList.create(0), lazyTakes: StringList.create(0)}
 	end 'make'
 end 'FormCallees'
 
@@ -196,8 +192,6 @@ function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) 
 			// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
 			// refusing the call would take away what its refusal comes from.
 			if unit.calmed() or unit.refused() then continue 'calls'
-			// So is a call that would add another code than the case has met, since an error of an earlier stage hides that of a later one.
-			if meetsAnother(meetings, number: one.number, code: difference.code()) then continue 'calls'
 			meetings.push(FormMeeting.make(one.number, difference: difference))
 		end 'differs'
 		let grouped = usedFurther(m.tree, call: one.node, nodes: one.within.nodes)
@@ -205,14 +199,6 @@ function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) 
 	end 'calls'
 	return AwaitedProgram.make(withForms(source, calls: calls), meetings: meetings)
 end 'formedProgram'
-
-// meetsAnother is whether the case numbered number met a difference of another code than code.
-function meetsAnother(meetings FormMeetings, number Count, code String) returns bool
-	for meeting in meetings 'meetings'
-		if meeting.number == number and meeting.difference.code() != code then return true
-	end 'meetings'
-	return false
-end 'meetsAnother'
 
 function caseNumbered(cases OwnershipCases, number Count) returns OwnershipCase
 	for unit in cases 'cases'
@@ -316,7 +302,6 @@ function formCallees(source String, m ast.ParsedModule) returns FormCallees
 		let name = calleeName(f)
 		for (at, param) in f.decl.params.enumerated() 'params'
 			if param.lazy != "" then pushParameter(callees.lazyTakes, callee: name, label: param.name, first: at == 0)
-			if ast.parseConvention(param.convention) == ast.Convention.convSets then pushParameter(callees.setsTakes, callee: name, label: param.name, first: at == 0)
 		end 'params'
 	end 'functions'
 	return callees
@@ -542,10 +527,6 @@ function isHeaderForm(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) retu
 	return false
 end 'isHeaderForm'
 
-function takesSets(tree ast.Tree, call ast.NodeID, callees FormCallees) returns bool
-	return argumentsOf(tree, call: call, listed: callees.setsTakes).count() > 0
-end 'takesSets'
-
 // isAwaitedLazily is whether the call stands in the argument of a lazy parameter.
 function isAwaitedLazily(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns bool
 	for around in nodes 'nodes'
@@ -570,7 +551,6 @@ function isHandedLazily(tree ast.Tree, call ast.NodeID, callees FormCallees, laz
 end 'isHandedLazily'
 
 function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, within FormFunction) returns FormDifference throws Miss
-	if takesSets(tree, call: call, callees: callees) then return FormDifference.setsVariable
 	if isAwaitedLazily(tree, call: call, callees: callees, nodes: within.nodes) then return FormDifference.awaitsLazily
 	if isHandedLazily(tree, call: call, callees: callees, lazies: within.lazies) then return FormDifference.handsLazily
 	throw Miss.notFound

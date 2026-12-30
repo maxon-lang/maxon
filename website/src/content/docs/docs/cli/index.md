@@ -1019,7 +1019,9 @@ names. Each function that a condition is about has it in its `conditions`; where
 A project that lists a library in `foreignLibraries:` has `build`, `run` and `test` write and compare its declarations
 themselves ([C libraries](/docs/cli/project-structure/#c-libraries)). What a function writes through its parameters is said there, by the
 [hints](/docs/language/build-system/#what-a-function-writes) of the entry: `safeffi generate` takes none, and declares such a
-function as the header has it.
+function as the header has it. There a parameter that C writes through is `mutates`, where the header settles it, or has that
+among the choices of its mark; a pointer that C writes is a `mutates ForeignPointer`, which
+[`taking`](/docs/language/foreign-libraries/#an-address-that-c-may-leave-null) makes a foreign pointer of.
 
 `maxon safeffi generate` writes the Maxon declarations of a C library: a [`foreign type`](/docs/language/foreign-libraries/)
 over the library, with a `foreign function` for each function of the header that the library exports, and the records,
@@ -1049,7 +1051,7 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 // the comment above it gives, which `|` separates. The file does not compile before.
 //
 // What a choice means, where `T` stands for a type:
-// - `mutates T`: one that C reads and writes
+// - `mutates T`: one that C writes, and may read
 // - `mutates Array with T`: many that C writes, of the size that C may write
 // - `String`: a text up to its zero, lent for the call
 // - `ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you
@@ -1193,8 +1195,7 @@ end 'total gives what its documentation says'
 
 A test is finished by adding lines, and none that was written needs to change. Declare each name before the line that uses
 it: a `let` for a value, a `var` where the function writes it, a function for a callback. A record that the function reads
-is made by its `create()`, whose fields you then set as the documentation asks. A record that the function only writes,
-`sets`, needs no value: `var decideTo as shape`. `decideResult` is what the function's documentation answers, or, where the
+or writes is made by its `create()`, whose fields you then set as the documentation asks. `decideResult` is what the function's documentation answers, or, where the
 result is not a number, a `bool` or a text, or there is none, `decideDone` is whether the function did what it says. A
 [foreign pointer](/docs/language/foreign-libraries/) that a call gives you is ended where the test has it, by
 `abandon()` or by the function that consumes it.

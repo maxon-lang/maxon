@@ -9794,28 +9794,6 @@ end 'main'
 error E2015: specs/async-as-call/refused.a-service-ended-by-its-owner-in-a-kept-promise.maxon:14:10: `async kept.stop(…)` gives 'self' a 'Tally.owner', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it
 ```
 
-### Refused: a `sets` argument
-
-<!-- test: refused.a-sets-argument -->
-```maxon
-typealias Integer = int(i64.min to i64.max)
-
-function fill(sets out Integer)
-	out = 4
-end 'fill'
-
-function main() returns ExitCode
-	var n as Integer
-	let p = async fill(n)
-	await p
-	print("{n}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E2015: specs/async-as-call/refused.a-sets-argument.maxon:10:21: an `async` call takes no argument for the `sets` parameter 'out': the coroutine gives it a value at no point the caller can see; give the variable a value first and pass it to a `mutates` parameter
-```
-
 ### Refused: a value bound to its green thread
 
 <!-- test: refused.a-receiver-bound-to-its-green-thread -->

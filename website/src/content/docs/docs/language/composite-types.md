@@ -1233,6 +1233,8 @@ A tuple is a record with one owner, like a `type`. Assigning a tuple moves it, a
 types, which builds a new one only when an element converts (see [Tuple Casts](#tuple-casts)); a tuple holding
 managed values (strings, records) releases them when its owner drops it. A tuple whose every element is a
 word with nothing to drop (an integer, a float, a `bool`, an enum) is held in place, whatever its length, and
-allocates nothing: a function that returns one writes its words to an area in its caller's frame, whether or
-not the function throws, and every holder that keeps the value copies the words. A tuple with any other
-element is a heap record, and so is the result of an `async` call, whose caller has no frame to lend.
+allocates nothing: every holder that keeps the value copies the words. A function called by its name returns such a tuple
+of up to four integers, `bool`s or enums in registers. A longer one, one with a float, and one that comes back through a
+function value or an interface are written to an area in the caller's frame, whether or not the function throws. A tuple
+with any other element is a heap record, which returning one allocates where the call is not inlined. The result of an
+`async` call is a heap record too, since its caller has no frame to lend.

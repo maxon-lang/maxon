@@ -246,12 +246,11 @@ anywhere is E3900 (E3901 for a part of a value that stays in use): `clone()` is 
 collection lends it, so a copy is written `.clone()` where one is meant. A `var x as T` with no value must be assigned
 on every path before it is read (E3902).
 
-**Parameter conventions:** a parameter is `let` (no marker), `mutates` (written; the caller sees the change), `consumes`
-(the callee owns it) or `sets` (the callee initialises it; the argument is a `var` with no value at the call, and has none
-where the call throws). A method's
-receiver is `self`, `mutates self`, `consumes self` or `destructs self`. A place passed `mutates`, `consumes` or
-`sets` overlaps no other argument of the call (E3186). A temporary is not changed: a `mutates self` method on a call's
-result is E2013, so bind it to a `var` first.
+**Parameter conventions:** a parameter is `let` (no marker), `mutates` (written; the caller sees the change) or `consumes`
+(the callee owns it). A method's receiver is `self`, `mutates self`, `consumes self` or `destructs self`. A place passed
+`mutates` or `consumes` overlaps no other argument of the call (E3186). A temporary is not changed: a `mutates self` method
+on a call's result is E2013, so bind it to a `var` first. Where a call that throws fails, its `mutates` argument has what
+the function last gave it.
 
 **Read-only data:** a constant (a `let` bound to a literal or another constant), a `freeze` result and the contents of a
 frozen value (see "Frozen values") are read, never written: a write through them is E3197. The initializer of a
@@ -293,6 +292,11 @@ end 'main'
 - `let` variables cannot be targets (E2013)
 - Name count must match tuple element count (E3005)
 - `_` discards the element without binding
+
+**A function returns what it makes:** one value, or a tuple of several. A function that can find nothing or can fail
+`throws`, a question of whether something is there is a `bool` predicate, and a `mutates` parameter is for a value that
+the caller already has. A tuple of up to four integers, `bool`s or enums costs no allocation and comes back in registers;
+one with a managed element costs a box where the call is not inlined.
 
 ## Functions
 
@@ -340,10 +344,9 @@ end 'main'
 a parameter's whole default, including a struct field default, either is E2060.
 
 **Parameter passing:** a parameter is `let` (a read-only borrow), `mutates` (a writable borrow: the callee's writes
-reach the caller's place, which must be a `var`, a `mutates` parameter or a field of one), `consumes` (the callee owns
-the value; a place passed there moves) or `sets` (the callee initialises it). The marker comes before the name
-(`mutates total Tally`). Passing a `let` to a `mutates` parameter is E2013. A parameter that is not `mutates` or
-`sets` may have a default.
+reach the caller's place, which must be a `var`, a `mutates` parameter or a field of one) or `consumes` (the callee owns
+the value; a place passed there moves). The marker comes before the name (`mutates total Tally`). Passing a `let` to a
+`mutates` parameter is E2013. A parameter that is not `mutates` may have a default.
 
 **Discarded results:** `_ = f()` discards a result, and `_ =` takes a value something made (`_ = x` of an existing value
 is E3067). The rules that a pure function's result must be used (E3064) and an impure one's discarded on purpose (E3065)
@@ -415,7 +418,7 @@ end 'main'
 
 A closure captures when it is made, and never copies on its own: a scalar is copied; a local that owns its value (a
 record, `String`, array) is **moved** into the closure, so reading it afterwards is E3102 (clone it first if you still
-need it); a borrow (a `let`, `mutates` or `sets` parameter, `self`, a match binding, a loop variable) is borrowed by the
+need it); a borrow (a `let` or `mutates` parameter, `self`, a match binding, a loop variable) is borrowed by the
 closure. A closure that holds a borrow does not escape: storing it in a field, element or payload, returning it, passing
 it to `consumes` or to a parameter that stands for a type parameter is E3925; capture an owned `clone()` instead. A
 closure does not capture a promise, or a local that holds one (E3141). A closure whose function type says `mutates captures` changes what it
@@ -468,7 +471,7 @@ Function-typed values can also live in collections — e.g.
 `typealias HandlerMap = Map with (String, UnaryOp)` lets the caller dispatch by
 key.
 
-**A convention is part of a function type.** A parameter's convention (`mutates`, `consumes`, `sets`) is written
+**A convention is part of a function type.** A parameter's convention (`mutates`, `consumes`) is written
 before its type, and `mutates captures` at the end marks a type whose closures change what they captured. Unmarked, a
 function type is read-only. A function value that writes beyond what its type declares is E3210.
 

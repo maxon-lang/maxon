@@ -14,7 +14,7 @@ function, at compile time; a correct program pays nothing at run time, and ordin
 Scalars (integers, floats, `bool`, payload-free enums) own nothing: they are copied wherever they go and never move.
 
 This model owes much to [Hylo](https://hylo-lang.org): its mutable value semantics, and its ways of passing a parameter,
-which are `let`, `inout`, `sink` and `set` there and none, `mutates`, `consumes` and `sets` here.
+which `let`, `inout` and `sink` are there and none, `mutates` and `consumes` here.
 
 ## Moves
 
@@ -66,36 +66,39 @@ A parameter states how it takes its argument; the marker comes before the name. 
 | Convention | The callee | The argument |
 |------------|------------|--------------|
 | none (`let`) | borrows it read-only | any value or place; it stays the caller's |
-| `mutates` | borrows it to change it; the caller sees the change | a mutable place: a `var`, a `mutates` or `sets` parameter, or a field of `mutates self` through `var` fields |
+| `mutates` | borrows it to change it; the caller sees the change | a mutable place: a `var`, a `mutates` parameter, or a field of `mutates self` through `var` fields |
 | `consumes` | owns it, read-only like a `let` local (move it into a `var` to change it) | moves in |
-| `sets` | must give it a value on every path that returns (**E3903**) | a variable with no value at the call: one declared without it, or whose value was ended or moved on (**E3904** if it has one) |
 
 A method's receiver is `self` (read-only), `mutates self`, `consumes self` or `destructs self` (see
 [Destructors](#destructors)), written as the first parameter. `var x as T` declares a variable with no value; reading it
 before every path has assigned it is **E3902**.
 
-A function that throws may have a `sets` parameter. Where the call returns, its argument has a value. Where the call
-fails, its argument has none: reading it in the handler is **E3902**, and the handler may give it one. A `mutates` argument
-has after a failure what the function last gave it. A failure that
-leaves the function drops what the parameter was given, so giving it a value that cannot be dropped before something that
-can fail is **E3919**: keep the value in a variable until then, and end it where the function fails.
+**A function returns what it makes**, and a `mutates` parameter is for a value that the caller already has. A function
+that makes several values returns a [tuple](/docs/language/composite-types/#tuples) of them ([Memory Semantics](/docs/language/composite-types/#memory-semantics) says what one costs),
+one that can find nothing or can fail [throws](/docs/language/error-handling/#throwing-functions), and a question of whether something is there is a
+`bool` predicate. Where a call fails, a `mutates` argument has what the function last gave it.
 
 ```maxon
 typealias Port = int(0 to 65535)
+
+typealias Attempts = int(0 to 100)
 
 enum OpenError implements Error
 	refused
 end 'OpenError'
 
-function open(sets name String, port Port) throws OpenError
-	name = "port {port}"
-	if port == 0 then throw OpenError.refused // drops the name
+function open(port Port, mutates attempts Attempts) returns (String, Port) throws OpenError
+	attempts = try attempts + 1 otherwise panic("too many attempts")
+	if port == 0 then throw OpenError.refused
+	return ("port {port}", port)
 end 'open'
 
 function main() returns ExitCode
-	var name as String
-	try open(name, port: 80) otherwise return 1
-	print("{name}\n") // port 80
+	var attempts = 0 as Attempts
+	let (name, port) = try open(80, attempts: attempts) otherwise return 1
+	print("{name}, {port}, {attempts}\n") // port 80, 80, 1
+	let refused = try open(0, attempts: attempts) otherwise ("closed", 0)
+	print("{refused.0}, {attempts}\n") // closed, 2
 	return 0
 end 'main'
 ```
@@ -121,13 +124,12 @@ function keep(consumes values TotalArray) returns TotalArray
 	return values
 end 'keep'
 
-function start(sets values TotalArray)
-	values = TotalArray.create(0)
+function start() returns TotalArray
+	return TotalArray.create(0)
 end 'start'
 
 function main() returns ExitCode
-	var xs as TotalArray
-	start(xs)
+	var xs = start()
 	addOne(xs)
 	addOne(xs)
 	print("{sum(xs)}\n") // 2
@@ -575,7 +577,7 @@ end 'main'
 A place is a local or parameter followed by fields and elements; two places overlap when one is a prefix of the other
 (`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). The payloads of one case that
 a `match` arm [binds `mutates`](/docs/language/enums-unions/#changing-a-payload-in-place) are places apart from each other. An argument passed
-`mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
+`mutates` or `consumes` must not overlap any other argument of the call, the receiver included (**E3186**).
 A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
 statement is evaluated (**E3186**), and the same holds for a part of a tuple, of a record literal or of a case's payload
 while the parts after it are evaluated: `(first(items), grow(items))` is refused.
@@ -1051,7 +1053,6 @@ home has no key 2
 | **E3900** | a borrowed value moved to where it would be owned |
 | **E3901** | a part moved out of a value that stays in use (an element, a frozen value's contents, a temporary) |
 | **E3902** | a variable read before it has a value |
-| **E3903**, **E3904** | a `sets` parameter not given a value on every path that returns, or an argument for one that has a value at the call |
 | **E3910** | `freeze` of a plain value |
 | **E3918** | a copy of a value that is not `Copyable` |
 | **E3919** | a value that is not `Droppable` dropped instead of ended or moved on |

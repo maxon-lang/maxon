@@ -619,7 +619,7 @@ Frozen data (`freeze(x)`) is written by nobody, so any number of holders can sha
 
 ### Choose the Parameter Convention That Says What the Function Does
 
-A parameter is a read-only borrow by default; write `mutates` where the function changes the caller's value, `consumes` where it takes ownership (stores it, returns it) and `sets` where it initialises a variable. The marker is the function's contract and the checker holds callers and bodies to it.
+A parameter is a read-only borrow by default; write `mutates` where the function changes the caller's value and `consumes` where it takes ownership (stores it, returns it). The marker is the function's contract and the checker holds callers and bodies to it.
 
 ```maxon
 type Token
@@ -777,6 +777,44 @@ function main() returns ExitCode
 	print("{active.count()}\n")
 	return 0
 end 'main'
+```
+
+### Return What a Function Makes
+
+A function returns what it makes: one value, or a tuple of several, which the caller destructures. A function that can miss throws, with an error without a payload where a miss has nothing to say, and a question of whether something is there is a `bool` predicate (`contains`, `has…`). A `mutates` parameter is for a value that the caller already has.
+
+A tuple of up to four integers, `bool`s or enums costs no allocation and comes back in registers. One with a managed element, such as a `String` or a record, costs a box where the call is not inlined.
+
+```maxon
+typealias Score = int(0 to 1000)
+
+typealias Place = int(0 to 1000)
+
+typealias Scores = Array with Score
+
+enum SearchError implements Error
+	notFound
+end 'SearchError'
+
+function firstOver(scores Scores, limit Score) returns (Place, Score) throws SearchError
+	var place = 0 as Place
+	for score in scores 'each'
+		if score > limit then return (place, score)
+		place = try place + 1 otherwise panic("too many scores")
+	end 'each'
+	throw SearchError.notFound
+end 'firstOver'
+
+function main() returns ExitCode
+	let scores = Scores from [10, 80, 40]
+	let (place, score) = try firstOver(scores, limit: 50) otherwise return 1
+	print("{score} at {place}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+80 at 1
 ```
 
 ### Handle Pure vs Impure Return Values Correctly

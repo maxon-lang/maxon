@@ -501,15 +501,6 @@ export type Selector
 		end 'args'
 	end 'addArgs'
 
-	// addPassed adds the arguments of ins, a call of a function whose words that come back in registers calleeWords holds at words:
-	// nothing for one that the function only sets.
-	function addPassed(mutates self, f ir.IrFunction, ins ir.Instr, words Count)
-		let floats = ir.callFloats(f, x: ins)
-		for i in 0 upto ir.callArgsCount(ins) 'args'
-			if not calleeWords.valueAt(words).passesNothing(i) then self.addArgs(f, start: try ir.callArgsStart(ins) + i otherwise panic("backend: an argument past the pool"), count: 1, floats: floats, first: i)
-		end 'args'
-	end 'addPassed'
-
 	// addValue adds an IR register to the call being selected: a float, a word, or the two words of a String, in order.
 	function addValue(mutates self, r ir.Reg, float bool)
 		self.addArg(vregOf(r), float: float)
@@ -1224,19 +1215,14 @@ export type Selector
 		end 'arch'
 	end 'takeParams'
 
-	// placeParams lays out the words of f's parameters and where the convention passes each: place 0 for one that nothing is
-	// passed for. None has a register yet.
+	// placeParams lays out the words of f's parameters and where the convention passes each. None has a register yet.
 	function placeParams(mutates self, f ir.IrFunction)
-		layParams(f, closure: closureBody, words: ownWords, floats: paramFloats, wordAt: paramWordAt, positions: wordPositions)
+		layParams(f, closure: closureBody, floats: paramFloats, wordAt: paramWordAt, positions: wordPositions)
 		_ = placeArgs(arch, floats: paramFloats, places: places)
 		params.clear()
 		paramPlaces.clear()
 		for w in 0 upto wordPositions.count() 'params'
-			var place = 0 as Count
-			if table.itemAt(wordPositions, at: w) != notPassed 'passed'
-				place = try places.get(wordPositions.get(w)) otherwise panic("places: index out of range")
-			end 'passed'
-			paramPlaces.push(place)
+			paramPlaces.push(try places.get(wordPositions.get(w)) otherwise panic("places: index out of range"))
 			params.push(noMReg)
 		end 'params'
 	end 'placeParams'
@@ -1244,7 +1230,6 @@ export type Selector
 	// takeRegisterParams copies each word that the convention passes in a register out of it.
 	function takeRegisterParams(mutates self)
 		for w in 0 upto wordPositions.count() 'params'
-			if table.itemAt(wordPositions, at: w) == notPassed then continue 'params'
 			let place = self.paramPlaceAt(w)
 			if isStackPlace(arch, place: place) then continue 'params'
 			let v = self.newTempOf(classOfNumber(arch, number: physicalNumber(placeRegister(place))))
@@ -1259,7 +1244,6 @@ export type Selector
 
 	// paramWordAtAt is the first word of the parameter at, which the function reads.
 	function paramWordAtAt(at Count) returns borrowed Count
-		if ownWords.passesNothing(at) then panic("backend: {fnSymbol} reads a parameter that it is passed nothing for")
 		return try paramWordAt.get(at) otherwise panic("Selector.paramWordAt: an index past the end")
 	end 'paramWordAtAt'
 
@@ -1638,15 +1622,11 @@ end 'emitCallCode'
 function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let symbol = sel.calleeSymbol(ir.callCallee(fn, x: ins))
 	let callee = ir.callCallee(fn, x: ins) as Count
-	var givesWords = false
-	if let slot = try sel.calleeWords.find(callee) 'words'
-		givesWords = true
-		sel.addPassed(fn, ins: ins, words: slot)
-	end 'words' else 'arguments'
-		sel.addArgs(fn, start: ir.callArgsStart(ins), count: ir.callArgsCount(ins), floats: ir.callFloats(fn, x: ins), first: 0)
-	end 'arguments'
+	sel.addArgs(fn, start: ir.callArgsStart(ins), count: ir.callArgsCount(ins), floats: ir.callFloats(fn, x: ins), first: 0)
 	sel.callSymbol(symbol)
-	if givesWords then takeWords(sel, fn: fn, count: sel.calleeWords.expect(callee, what: "words of a callee").registers())
+	if let slot = try sel.calleeWords.find(callee) 'words'
+		takeWords(sel, fn: fn, count: sel.calleeWords.valueAt(slot).registers())
+	end 'words'
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
 	sel.takeError(try ir.callErrReg(ins) otherwise ir.noReg)
 end 'emitCall'
@@ -2481,29 +2461,24 @@ end 'emitThrow'
 
 // layParams lays out the words of f's parameters, a String's two in a row, as the internal convention passes them to f, the body
 // of a closure where closure says so: floats is whether each word is a float in the order the convention passes them, wordAt the
-// first word of each parameter, and positions where in that order each word is, by parameter: notPassed for one of words that f
-// is passed nothing for.
-export function layParams(f ir.IrFunction, closure bool, words ir.WordPlan, mutates floats Array with bool, mutates wordAt project.CountList, mutates positions project.CountList)
+// first word of each parameter, and positions where in that order each word is, by parameter.
+export function layParams(f ir.IrFunction, closure bool, mutates floats Array with bool, mutates wordAt project.CountList, mutates positions project.CountList)
 	floats.clear()
 	wordAt.clear()
 	positions.clear()
 	var starts = project.CountList.create(0)
-	let some = words.count() > 0
 	for at in 0 upto f.paramCount 'order'
 		let k = paramAtPosition(at, count: f.paramCount, closure: closure)
 		starts.push(floats.count())
-		if not (some and words.passesNothing(k)) then pushPlaceWords(floats, args: f.floatParams, strings: f.stringParams, wide: f.wideArgs, place: k)
+		pushPlaceWords(floats, args: f.floatParams, strings: f.stringParams, wide: f.wideArgs, place: k)
 	end 'order'
 	for k in 0 upto f.paramCount 'params'
 		let start = try starts.get(paramPosition(k, count: f.paramCount, closure: closure)) otherwise panic("starts: index out of range")
 		wordAt.push(positions.count())
-		positions.push(notPassed if some and words.passesNothing(k) else start)
+		positions.push(start)
 		if table.hasArg(f.stringParams, place: k, wide: f.wideArgs) then positions.push(table.successor(start))
 	end 'params'
 end 'layParams'
-
-// notPassed is the position of a parameter that nothing is passed for.
-let notPassed = 4294967295 as Count
 
 // paramPosition is where the internal convention passes parameter k of a function of count of them: in order, but for
 // the body of a closure, which takes the closure, its first parameter, last.

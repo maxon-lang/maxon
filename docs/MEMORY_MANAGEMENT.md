@@ -107,15 +107,14 @@ A parameter takes its argument in one of four ways, written before the name:
 | none (`p Point`) | An immutable borrow: the callee reads, the caller keeps ownership |
 | `mutates p Point` | A mutable borrow: the caller sees the change and passes no marker |
 | `consumes p Point` | The callee owns the argument and drops it or moves it on |
-| `sets p Point` | The callee initializes the argument |
 
 A method's receiver is `self`, `mutates self`, `consumes self` or `destructs self`. A `consumes` parameter is owned but not mutable; move it into a `var` to change it.
 
 ### Borrows are second-class
 
-A borrowed value (a `let`, `mutates` or `sets` parameter, a `match` binding of a payload, anything reached through one) cannot be moved anywhere: a binding, a field or a `consumes` argument is `E3900`. An element of a collection, which the collection owns, and a part of a frozen value or of a temporary are not moved out either (`E3901`). `clone()` is the fix for all of them.
+A borrowed value (a `let` or `mutates` parameter, a `match` binding of a payload, anything reached through one) cannot be moved anywhere: a binding, a field or a `consumes` argument is `E3900`. An element of a collection, which the collection owns, and a part of a frozen value or of a temporary are not moved out either (`E3901`). `clone()` is the fix for all of them.
 
-A borrow lasts until the borrowed value is read for the last time on every path. Changing the lender before a later read of the borrow is `E3186`, which names the line of the read. No two names reach one place in a call: a place passed `mutates`, `consumes` or `sets` overlaps no other argument, and a place a call or an assignment holds while the rest of it is evaluated is not changed meanwhile (`E3186`). Every value has one owner, so what two names would share is a copy: `s.append(s)` is written `s.append(s.clone())`.
+A borrow lasts until the borrowed value is read for the last time on every path. Changing the lender before a later read of the borrow is `E3186`, which names the line of the read. No two names reach one place in a call: a place passed `mutates` or `consumes` overlaps no other argument, and a place a call or an assignment holds while the rest of it is evaluated is not changed meanwhile (`E3186`). Every value has one owner, so what two names would share is a copy: `s.append(s)` is written `s.append(s.clone())`.
 
 ### Reads lend, copies are explicit
 

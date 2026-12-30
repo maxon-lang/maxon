@@ -1174,7 +1174,7 @@ scalars, floats, `String`, enums, values that own their parts and hold only what
 interface values. A parameter is `let` or `consumes`; either way the argument **moves** into the service, and reading
 the sender's variable afterwards is **E3102**. These are **E3217** (**E3140** for an error that cannot cross back):
 
-- a `mutates` or `sets` parameter: nothing is lent to a service, which runs after the sender's frame may be gone;
+- a `mutates` parameter: nothing is lent to a service, which runs after the sender's frame may be gone;
 - a promise, or anything that holds one: a coroutine belongs to the green thread that started it;
 - a function value, which a message could call only by waiting on what the check cannot see;
 - the contents of a frozen value, which are lent;

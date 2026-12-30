@@ -323,10 +323,9 @@ end 'main'
 ```
 
 - `consumes n T` takes ownership: the caller's value moves in, and the callee may move it on (store it, return it).
-- `sets n T` is initialised by the callee.
 - `lazy n T` runs the caller's argument only where the callee reads it (see [Lazy Parameters](#lazy-parameters)).
 - A parameter of a message or a factory is `let` or `consumes`, and its argument moves into the service either way;
-  `mutates` and `sets` are **E3217** (see [What Crosses a Message](/docs/language/async/#what-crosses-a-message)).
+  `mutates` is **E3217** (see [What Crosses a Message](/docs/language/async/#what-crosses-a-message)).
 - Passing a `var` lets the callee's writes propagate. Any place you could assign to at that point may be passed: a
   local `var`, a field of a `var` (`p.x`), a field of the receiver (`count` or `self.count`), and a chain of them.
   A `let`, a literal, another expression or a temporary is **E2013**: bind it to a `var` first. A cast that converts
@@ -382,7 +381,7 @@ bad input
 - **A result** that holds a borrow, such as a view, may borrow a lazy parameter where the caller gives it a variable. A call
   that gives it a value made in the call is **E3927**: bind the value to a variable first.
 - **At the call** the argument only reads the caller's places. It moves and consumes none, passes none to a `mutates`
-  or `sets` parameter and calls no function value of the caller's that `mutates captures`, and no other argument, nor
+  parameter and calls no function value of the caller's that `mutates captures`, and no other argument, nor
   the receiver, changes or takes what it reads (**E3983**). It holds no `try`, `await` or closure (**E3984**). Bind
   such a value with `let` before the call.
 - **The function** is copied into each of its calls. So it is no function value and no message of a service
@@ -536,7 +535,7 @@ A parameter whose declared type is a type parameter takes no function value that
 or without, since generic code may store, clone or return what it is given (**E3925**). The code of a function value may be a
 closure over a type parameter, which its type does not tell, so a call through one takes none either where that code can
 keep it or give it out: where the result can hold a function value (one itself, a tuple, a record, a union or a collection
-with one in it, an interface value, a promise of anything), where a `mutates` or `sets` parameter can, or where the type
+with one in it, an interface value, a promise of anything), where a `mutates` parameter can, or where the type
 `mutates captures`. A call of a `function(Reader) returns Count` takes one.
 
 So a closure over a type parameter whose type shows no such place does not keep what it is lent where the type parameter
@@ -651,8 +650,6 @@ it. Two names for one record that only exist at run time are beyond what the com
 - Write `_` for a closure parameter you do not use.
 - Inside an instance method a closure may use `self`; elsewhere `self` is **E2001**.
 - Assigning to a captured `let` is an error, as it is outside the closure.
-- A captured variable is no argument of a `sets` parameter (**E3904**), whether it holds a value or not: a closure gives
-  no variable it captured its first value. Make the call outside the closure.
 - A captured value answers the same fields, methods and enum or union accessors it answers outside the
   closure.
 

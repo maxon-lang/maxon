@@ -1,12 +1,12 @@
 // The words that a function gives back beside its result, in registers, or on wasm32 as further results: the elements past the first
-// of a tuple of numbers that it returns (registerElements), and those its sets and mutates parameters of an integer, a bool or an
+// of a tuple of numbers that it returns (registerElements), and those its mutates parameters of an integer, a bool or an
 // enum end with. Registers are assigned as Go's ABIInternal assigns results: the first element in the result register, then each
 // word in the word registers in this order, the tuple's elements before any parameter's word.
 //
 // Of such a tuple a call passes no area: it takes each element behind the call (TakeElement) into an area of its own, and the
-// function gives the words of its own area at each return and throw (GiveElement). Of such a parameter a call passes the word, and
-// nothing where the function only sets it, and takes it back behind the call (TakeWord); the function holds it in a slot of its own
-// and gives it back at each return and throw (GiveWord). A WordPlan says which these are, by the declaration alone, so that a
+// function gives the words of its own area at each return and throw (GiveElement). Of such a parameter a call passes the word
+// and takes it back behind the call (TakeWord); the function holds it in a slot of its own and gives it back at each return and
+// throw (GiveWord). A WordPlan says which these are, by the declaration alone, so that a
 // caller, the function and the back end each ask it and agree. What calls a function otherwise than by its name passes addresses: a
 // function value, a table and __Raw.codeAddress hold a stub that calls it (ast.addressStub), and an async call starts a body that
 // does (needsStartBody).
@@ -14,8 +14,7 @@
 export type WordPlan
 	// The elements of the tuple the function returns where they come back in registers (registerElements), and otherwise 0.
 	var elements as Count
-	// By parameter word that comes back, in order: twice the place of its parameter among the function's parameter words, and 1
-	// more where the function only sets it.
+	// By parameter word that comes back, in order: the place of its parameter among the function's parameter words.
 	var words as Array with Count
 
 	export static function new() returns WordPlan
@@ -43,13 +42,8 @@ export type WordPlan
 	end 'registers'
 
 	export function placeAt(i Count) returns Count
-		return table.itemAt(words, at: i) / 2
+		return table.itemAt(words, at: i)
 	end 'placeAt'
-
-	// isOnlySet is whether the function only sets the word at i, so that a call passes nothing for it.
-	export function isOnlySet(i Count) returns bool
-		return table.itemAt(words, at: i) mod 2 == 1
-	end 'isOnlySet'
 
 	// wordOf is which of the parameter words that come back the one at place is.
 	export function wordOf(place Count) returns Count throws Miss
@@ -69,12 +63,6 @@ export type WordPlan
 		return false
 	end 'holds'
 
-	// passesNothing is whether a call passes nothing for the parameter word at place.
-	export function passesNothing(place Count) returns bool
-		let at = try self.wordOf(place) otherwise return false
-		return self.isOnlySet(at)
-	end 'passesNothing'
-
 	// find finds the words of the function f.
 	export function find(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID)
 		self.findIn(ast.funcEntry(ft, funcReads: funcReads, f: f), p: p, tt: tt, reads: reads)
@@ -92,8 +80,7 @@ export type WordPlan
 			if ast.isByAddress(param.conv) and isOneNumber(tt, reads: reads, t: entry.paramTypeAt(i)) 'number'
 				if self.registers() == 0 and not mayGiveWords(tt, reads: reads, entry: entry, givesElements: false) then return
 				if self.registers() == p.wordResults() then return
-				let place = try ast.leadingParams(entry) + i otherwise panic("ir: too many parameters")
-				words.push(try place * 2 + (1 if param.conv == ast.Convention.convSets else 0) otherwise panic("ir: too many parameters"))
+				words.push(try ast.leadingParams(entry) + i otherwise panic("ir: too many parameters"))
 			end 'number'
 			i = table.successor(i)
 		end 'params'
@@ -219,7 +206,6 @@ function holdWords(mutates l Lowerer)
 	l.firstWordSlot = l.b.f.slots.count()
 	for i in 0 upto l.words.count() 'words'
 		let slot = l.b.f.newSlot(IrKind.kindScalar)
-		if l.words.isOnlySet(i) then continue 'words'
 		let given = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newLoadParam(given, param: l.words.placeAt(i)))
 		emit(l, i: newStoreSlot(slot, src: given, borrow: false))
@@ -244,8 +230,7 @@ end 'wordSlot'
 // giveBack gives what the function gives beside its result at the end of the block being lowered, which the way out term leaves
 // the function by next: the elements of its tuple past the first and then its parameters' words. It gives the way out to end the
 // block with, which for a tuple in registers returns the first element where term returns the address of the area of them all.
-// A throw gives 0 for each element, and what a mutates parameter holds, as a caller that passed its address would find it, and 0
-// for one that is only set, which has no value after a failure.
+// A throw gives 0 for each element, and what a mutates parameter holds, as a caller that passed its address would find it.
 function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes term Term) returns Term
 	if l.words.registers() == 0 then return term
 	let thrown = term.kind == TermKind.termThrow
@@ -261,7 +246,7 @@ function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes
 	end 'elements'
 	var held = RegList.create(0)
 	for i in 0 upto l.words.count() 'words'
-		held.push(konst(l, value: 0 as Word) if thrown and l.words.isOnlySet(i) else load(l, slot: wordSlot(l, i: i)))
+		held.push(load(l, slot: wordSlot(l, i: i)))
 	end 'words'
 	for i in 1 upto l.words.elementCount() 'giveelements'
 		emit(l, i: newGiveElement(i, src: argAt(elements, index: i)))
@@ -306,10 +291,6 @@ function wordArgs(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee a
 	var passed = args.clone()
 	for i in 0 upto l.callWords.count() 'words'
 		let at = l.callWords.placeAt(i)
-		if l.callWords.isOnlySet(i) 'nothing'
-			table.setItemAt(passed, at: at, value: konst(l, value: 0 as Word))
-			continue 'words'
-		end 'nothing'
 		let place = calledWordPlace(l, p: p, ms: ms, callee: callee, i: i)
 		table.setItemAt(passed, at: at, value: lentWordAt(l, addr: argAt(args, index: at), kind: IrKind.kindScalar, place: place))
 	end 'words'
@@ -403,11 +384,7 @@ function nameStubWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, pas
 		local.given = table.successor(i)
 		held.push(HeldWord.make(i, binding: binding))
 		l.b.f.debug.push(local)
-		if l.callWords.isOnlySet(i) 'unset'
-			l.b.f.debug.push(DebugEntry.awaited(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
-		end 'unset' else 'passed'
-			nowHolds(l, binding: binding, r: argAt(passed, index: place))
-		end 'passed'
+		nowHolds(l, binding: binding, r: argAt(passed, index: place))
 	end 'words'
 end 'nameStubWords'
 
@@ -456,9 +433,8 @@ function nowHolds(mutates l Lowerer, binding Count, r Reg)
 end 'nowHolds'
 
 // takeWordsBack puts the words that the call just emitted gives back in the places whose addresses args have, whether or not it
-// failed (mayFail): a variable's by a store of its slot, which defines it for the debug info, where one that is only set has no value
-// until the call is known to have returned (defineSetArguments). held are the call's HeldWords.
-function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList, held HeldWords, mayFail bool)
+// failed: a variable's by a store of its slot, which defines it for the debug info. held are the call's HeldWords.
+function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList, held HeldWords)
 	var taken = RegList.create(0)
 	for i in 0 upto l.callWords.count() 'takewords'
 		let word = newReg(l, kind: IrKind.kindScalar)
@@ -476,10 +452,6 @@ function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cal
 		let slot = lentSlot(l, args: args, i: i)
 		if slot != noSlotLent 'variable'
 			emit(l, i: newStoreSlot(slot, src: word, borrow: false))
-			if mayFail and l.callWords.isOnlySet(i) 'unknown'
-				awaitSlot(l, slot: slot)
-				continue 'places'
-			end 'unknown'
 			markBack(l, held: held, word: i)
 			continue 'places'
 		end 'variable'

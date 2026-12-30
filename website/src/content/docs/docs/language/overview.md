@@ -280,10 +280,10 @@ default     destructs   else        end         enum        export      extends 
 fallthrough false       for         from        function    gives       if          ignore
 implements  in          int         interface   is          let         match       mod
 mutates     noncopyable not         or          otherwise   panic       parallel    public
-requires    return      returns     self        Self        service     sets        shl
-shr         sizeof      static      then        throw       throws      to          true
-try         type        typealias   union       upto        uses        var         where
-while       with        xor
+requires    return      returns     self        Self        service     shl         shr
+sizeof      static      then        throw       throws      to          true        try
+type        typealias   union       upto        uses        var         where       while
+with        xor
 ```
 
 `bool`, `float` and `cstring` are type names, not keywords.

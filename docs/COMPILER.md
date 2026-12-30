@@ -2887,7 +2887,7 @@ runs the stages that can report an error.
 | declare | `check` | `moduleDeclare`: the module's fields, cases, function signatures, type parameters and the interfaces its types implement, into the module's slots of the `TypeTable` and `FuncTable`; the declare finds `main`, in the first module that declares it (`E3001` when none does, a task of the project: `projectEntry`, which `planEntry` leaves out for a compile that makes no executable and reads a file of tests; `E3006` for a second) |
 | constants | `check` | `moduleConstantOrder`, then `moduleConstants`, two stages: types the top-level `let`s and the raw values that enums and unions write that are no literal (see "Raw values" in SUBSET.md), each after the constants and raw values of its module that it names (a cycle is `E2012`); the raw values of a type that writes any such value are then judged: where they are integers, floats, Strings or Characters, the stage folds them to the literals they hold and records them in the module's tables (`RawFold`), which every later read of the type's raw kind and raw values goes through (`ast.rawKindOf`, `ast.caseRaw`), and finds the duplicates (`E3031`) on those values |
 | bodies | `check` | `moduleBodies` types every type declaration and function body, a generic one once against its bounds, and the body of a behaviour as a function of its own that captures the variables it uses. A call into another module is recorded, not bound (`PendingCall`); a call that needs an instance of a generic is recorded on its function (`callers`) |
-| verify | `check` | `moduleVerify`: binds the recorded cross-module calls (`verifyCalls`) and checks every type argument against its parameter's bounds (`E3017`); then, for a module that found no error in this stage, the range analysis, which decides how each operator and cast can fail and requires a `try` around what can (`E3057`, `E3059`, `E3991`; see "Checked arithmetic" in SUBSET.md), and the ownership pass: moves, conventions, borrows, exclusivity, initialisation, frozen values and what a behaviour takes (`E3102`, `E3900` to `E3904`, `E3197`, `E2013`) |
+| verify | `check` | `moduleVerify`: binds the recorded cross-module calls (`verifyCalls`) and checks every type argument against its parameter's bounds (`E3017`); then, for a module that found no error in this stage, the range analysis, which decides how each operator and cast can fail and requires a `try` around what can (`E3057`, `E3059`, `E3991`; see "Checked arithmetic" in SUBSET.md), and the ownership pass: moves, conventions, borrows, exclusivity, initialisation, frozen values and what a behaviour takes (`E3102`, `E3900` to `E3902`, `E3197`, `E2013`) |
 | lower | `ir` | once the module's verify ended, which made its typing its product and waited on the verify of each module it names, `lowerModule`: it reads of other modules only the typings of those its calls, constants and instances reach, so it waits on no other module's stage. It first finds the instances of generic functions that the module needs (`findInstances`: it starts from the calls recorded by its functions that are not generic, and follows each instance's recorded calls depth first, whichever module declares the generic, with the type arguments bound, but not those of the arm that an `if` on an instance constant does not take there (`ir.takenArm`), until no new instance turns up, and once more in the order that ranks refusals where it refused something; `E3906` where the type arguments nest too deep), then lowers the module's functions that are not generic, in source order, and the instances, in the order followed. A `check` only finds the instances. A module of the standard library that the program reaches is lowered whole too, with the build cache or without it, and its lower waits for its own verify alone, as a module of the program's does: what nothing calls of it is lowered, optimized and emitted, and the link drops it (`backend.markLive`). A place that needs something the backend cannot run yet is noted as a refusal, and the driver reports the first of each function (`E9000`, for example) before the backend, in a task of the project that first holds the runtime to the functions the compiler calls (`checkRuntimeFunctions`) and writes `--emit-ir` |
 | optimize | `opt` | for a native build, in the task that lowers the module, right after it: `opt.optimizeModule` puts each function in SSA form and folds it (see "The IR"); then the module's inline (`inline`, a stage of its own that waits on the module's lower and on the inline of each module it names, since it reads their optimized code and leaves): `opt.inlineModule` expands the primitives of its functions, folds them and decides which are leaves, then replaces the calls of leaves, its own and those of the modules it names, by copies of their bodies and folds again what got one (see "Leaf inlining"), reads once the place of each receiver that its method cannot grow (see "A receiver's place read once"), then turns the conditional updates of each function into unconditional ones, rotates its loops, moves what does not change out of them and merges what is computed twice (see "The passes after inlining"); `--emit-ir` and `--verify-ir` see the result. The passes that read one function alone, `optimizeModule`'s and those after inlining, run on contiguous shares of a module's functions at once, each with an `Optimizer` of its own, where at least half of the processors are idle and the module is large enough for two shares (`opt.onEachFunction`, `table.Shares`): the functions keep their order and `--timings` adds the shares' phases, so only the time shows it; under `--verify-ir` the module is one share. A test keeps the IR as lowered for the interpreter (`Options.keepsLowered`), which tracks borrows by the loads of slots and reports a drop of a register that holds nothing |
 | emit | `backend` | `emitModule`: IR to x64 or arm64 machine code, or for `wasm32-wasi` to wasm function bodies (`wasmEmitModule`, dispatched on the target before any selection; see `backend` in "Modules"), one code unit per module, in module order, calls between units symbolic; an instance that several modules need is emitted by each, and the link keeps one. The emit then makes in the unit the drop and copy routine of every type its code asks for, and of every type those reach (a record's fields, a union's payloads, an array's elements), in the order they are first asked for (`backend.carryRoutines`), so a unit asks the link for nothing and holds no handle, which is what lets the build cache keep it; as the emit of a module goes on it looks for idle processors, and where at least half are, the functions left are made in contiguous shares at once (`emitShares`, `table.Shares`), each by a `Selector` of its own over a state beside the module's (`ast.stateBeside`), and `UnitJoin` joins their units in the functions' order into the unit that one run makes: offsets, spans, inline sites and types are moved, and a table, a thunk, a constant or a routine asked for that the unit holds already is dropped, so the unit does not show how it was made; a share that meets a hot loop past the registers, whose source form only the module's whole state gives, is made again by the task itself, and a module for `wasm32-wasi` is one share; a routine that several units make is kept once, as an instance is. In the link (`linkProgram`) the entry stub and the runtime's unit come first; `emitTypeRoutines` makes there, in waves, only what units made without the driver ask for (the backend's own tests) |
@@ -5061,7 +5061,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   stores, moves and drops, and leaves SSA construction what holds each class where a block starts (`SplitJoins`). In the SSA
   construction that follows (`maxon-bin/opt/ssa.maxon`), which keeps every per-field slot in registers
   in a build with debug info and in one without (`Ssa.keepPart`), `Ssa.slotValues` resolves each transient `slot`,
-  and each definition that names no register of its own (a call that takes the variable by `sets`), directly from `cur` without calling `valueOf` (so debug info mints
+  and each definition that names no register of its own, directly from `cur` without calling `valueOf` (so debug info mints
   no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines on each block
   parameter it places the pieces that hold its part there. `ir.carryLocals` copies
   `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment, that no `debugValue` leaves optimization
@@ -5071,7 +5071,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks
   keeps it where a definition names its register, or names a tagged word made of it (`ir.keepConstants`, in
   `IrFunction.removedConstants`, which inlining carries with the callee's locals). In an inlined copy each of the callee's parameters holds the argument the call passes
-  for it, whether the callee reads it or not. A `mutates` or `sets` parameter of a copy is passed an address, and names what is
+  for it, whether the callee reads it or not. A `mutates` parameter of a copy is passed an address, and names what is
   there before a pass takes the place out of memory and the address with it. Where the address is a slot's, the parameter becomes
   another name of the slot (`ir.bindPlaces`, as the copy is spliced in; `ir.nameSlots`), by value, as the caller's variable
   names it. SSA construction defines the variable at each store, and each other name of the slot (`Namesakes`,
@@ -5079,20 +5079,18 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   last given; past a join that different values of the slot meet at and nothing reads it from, where no block parameter is
   placed, the slot's value is not known (`Ssa.staleJoins`). Where the address is a field's, the parameter gets a second name
   that says how far past the address of the box the place is (`ir.nameHolders`), which holds on when the field's address is
-  gone, and `BoxSlots` and `FrameAreas` make it a name of the slot that the field becomes. A `sets` parameter at the entry of
-  its function, and a variable declared with no value, hold no value until something gives them one, whatever is in the place
-  (`DebugEntry.awaiting`): each store through the parameter, and each call that takes the parameter or the variable by `sets`,
-  where it returns, defines it from there on, and a copy gives its `sets` parameters no value at its entry. Where paths meet, such a name has a
+  gone, and `BoxSlots` and `FrameAreas` make it a name of the slot that the field becomes. A variable declared with no value holds
+  none until something gives it one, whatever is in the place (`DebugEntry.awaiting`). Where paths meet, such a name has a
   value only where every path gave it one, for a slot in registers too, whose block parameter then may stand for no value of
   the source (`Unassigned`, `opt/unassigned.maxon`).
-  A `mutates` or `sets` parameter whose word the function gives back in a register (`ir.WordPlan`) is a local in a slot of its own, by value, from
-  its entry on, or for `sets` from its first store. While a call of such a function runs, the caller's variable still holds what it passed, so a
+  A `mutates` parameter whose word the function gives back in a register (`ir.WordPlan`) is a local in a slot of its own, by value, from
+  its entry on. While a call of such a function runs, the caller's variable still holds what it passed, so a
   `debugLent` entry behind the call says that the callee has the variable's value, and a place that is no variable (a field, an
   element, a variable that a closure captured) is a held word (`debugHeld`) from before the call until the store behind it, with
   such an entry too (`ir.holdLent`). A copy of the callee gives the variable each value that it gives its parameter
   (`ir.shareWithLender`), and the entry goes. A call that knows no declaration passes the address of the variable's slot, which
   its entry says (`byRef`). An entry behind the store of the word (`DebugEntry.returned`) has the register that the word came back in named from the
-  return on, up to that store, where a step out of the function stops; a variable that is only set has no value there where the call may have failed. Where a call by address runs a stub (`ast.addressStub`), the stub names the words itself (`ir.nameStubWords`), and holds the
+  return on, up to that store, where a step out of the function stops. Where a call by address runs a stub (`ast.addressStub`), the stub names the words itself (`ir.nameStubWords`), and holds the
   word of each place that it was passed the address of, whatever the place is. A place that a call changes through a copy in a slot
   (`ir.WriteBack`: a `bool` field, an element of a packed array, a union's numeric payload) is a held word from before the call
   until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register, and
@@ -5236,7 +5234,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its elements' stride in its buffer (`ast.emittedStride` of how the buffer holds an element: a word, a String's two words, the
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ast.holdingKind` says a
   variable of its type holds an address, and `byRef` (this compiler's flag) when its location holds the address of the place
-  that holds the value, or one that the place is a piece offset past: a parameter taken by `mutates` or `sets`, whose address is
+  that holds the value, or one that the place is a piece offset past: a parameter taken by `mutates`, whose address is
   the caller's place's or its box's (a parameter whose word comes back in a register is none), and what a closure captured, whose
   address is the closure's environment's. The word at the place of a capture by address, a variable that the closure may change,
   is the variable's address, which `byAddress` (this compiler's) says. `parameter` (this compiler's) marks each record of a
@@ -5676,7 +5674,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
   in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box `BoxSlots`
   made a slot per field, or a frame area `FrameAreas` made a slot per part, is described by the piece record of each part
-  (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` or `sets` parameter of a copy is described by value
+  (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` parameter of a copy is described by value
   where the caller's variable is in registers or a slot of the frame, and by reference where its place is in a box. Over code of the copy
   past the last read of the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where code still reads the value and nothing holds it, or where nothing holds it anywhere.
 
@@ -6469,8 +6467,8 @@ what a later pass such as reference counting or an optimization changes.
   - Code motion and elimination record each value they make live where the program did not hold it
     (`ir.IrFunction.lengthened`: one moved out of a loop, one that a later computation of it was merged into), and SSA
     construction each value of a variable held in a register only because a call gives it back there ("Words that come
-    back in registers"): one that a call of the function sets or changes through such a word, which the program had in
-    memory across the call. A function's own `mutates` or `sets` parameter is no such variable for that alone. Spilling
+    back in registers"): one that a call of the function changes through such a word, which the program had in
+    memory across the call. A function's own `mutates` parameter is no such variable for that alone. Spilling
     reloads those first in a hot loop over its pool, before its E5001 test (tier 4 of "Liveness, spilling and E5001"). A
     reload stands where the program computed or read the value, as one load in place of the program's own read or the
     operation it took out, so a hoist, a merge or a variable kept in a register that does not fit is undone in that loop
@@ -6714,19 +6712,19 @@ that the runtime calls on Windows (`import`), none of which takes or returns a f
 system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host convention applies only to
 the call of the vDSO's clock on Linux (`rt.hostCall`, "The worker's stack").
 
-**Words that come back in registers.** On x64 and arm64 the first three `sets` and `mutates` parameters of a function that are an
+**Words that come back in registers.** On x64 and arm64 the first three `mutates` parameters of a function that are an
 integer, a `bool` or an enum without payloads come back in registers beside the result, `rdx`, `rsi` and `rdi` on x64 and
 `x2`, `x3` and `x4` on arm64 (the `word results`
 of a `system` row of the target table; a target whose row has `-` there passes the address of each). On `wasm32-wasi`,
 which has no registers and whose functions return several values, the row says how many, three, and they are further
 results of the function, after its two value words and the error of one that throws; the types of `call_indirect` have
-none, since a function value and a table hold a stub. The call passes the word that a `mutates` parameter has, as any
-argument, and nothing for one that is `sets`. `ir.WordPlan` (`maxon-bin/ir/wordpassing.maxon`) says which parameters
+none, since a function value and a table hold a stub. The call passes the word that such a parameter has, as any
+argument. `ir.WordPlan` (`maxon-bin/ir/wordpassing.maxon`) says which parameters
 those are from the declaration alone, and lowering, the verifier, selection and the WebAssembly emitter each ask it. It
 leaves out receivers, C members, stubs, closures, bodies, and a function that lends its result or writes it to its caller's area.
 In the IR a `giveword i, %v` right before each `ret` and `throw` gives the caller the word of parameter `i`, and a
 `takeword i` right behind the call takes it; the caller then stores it in the variable's slot, before it tests the
-call's error. A throw gives back what a `mutates` parameter holds, and 0 for a `sets` one; a panic gives nothing back,
+call's error. A throw gives back what the parameter holds; a panic gives nothing back,
 since no code of the caller runs after it. The words are a part of the way out and of the call, so nothing stands
 between them: `ops.tsv` says it of the two operations (`stays withExit` and `stays withCall` in the `unread` cell),
 `ir.firstGiven` and `ir.lastOfCall` say where a way out starts and a call ends, and `Editor` (`maxon-bin/opt/edit.maxon`),
@@ -6743,8 +6741,8 @@ row of `runtime_entries.tsv` whose function takes a place.
 **A returned tuple of numbers comes back in registers.** A function that returns a tuple that it does not lend, whose
 elements are each an integer, a `bool` or an enum without payloads and no more than the word results and one (four on every
 target), returns it in registers and takes no area for it, a function that throws too. As Go's ABIInternal assigns results,
-the first element is in the result register and the others in the word results in order, ahead of the words of `mutates` and
-`sets` parameters, which take what is left of them; the parameters that then have none pass their addresses. `ir.registerElements`
+the first element is in the result register and the others in the word results in order, ahead of the words of `mutates`
+parameters, which take what is left of them; the parameters that then have none pass their addresses. `ir.registerElements`
 says which results those are, from the declaration alone, and `ir.WordPlan` how the registers are shared. Any other tuple, with a
 float, a `String`, a record or a tuple among its elements or with more elements, is written to its caller's area
 (`ast.takesResultArea`). In the IR a `giveelement i, %v` stands with the givewords, before them, and a `takeelement i` with the
@@ -6772,7 +6770,7 @@ has its types substituted there), a `callvalue` and a closure's body off the fun
 the code around them applied (`ir.valueSignature`), and a `callwitness` off the requirement as the call sees it, the
 interface value's types bound, which the declaration of every method that meets it matches (and the value the box holds,
 never a float). A function value of a named function calls its code, whose declaration matches the function type. A
-parameter passed by address (`mutates`, `sets`) and a result that `returns borrowed` lends are words. A behaviour's body
+parameter passed by address (`mutates`) and a result that `returns borrowed` lends are words. A behaviour's body
 takes words, as its thunk passes the words of the behaviour's record, and so do a runtime entry (`runtime`), whose
 signature `check runtime` holds to words, `callcode`, the drop and copy routines, the thread start and the entry stub.
 
@@ -6936,7 +6934,7 @@ to a frame box of the local's own, a view's words to an area of the local's own,
 (`lendsInArea`), and so are an element that
 `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
 the checker holds while they are lent. The variable of
-a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
+a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
 function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
 writes the result there before its scopes end and returns the address (`resultWords`, `returnPlaced`); every caller passes
@@ -7469,7 +7467,7 @@ cannot tell:
   an interface among them. A call through a function value is none, and neither is a `foreign function`, whose library may
   hold what it is given for longer;
 - the parameter is declared with a function type, not a type parameter, and only borrows what it is given: it is not
-  `mutates`, `consumes`, `sets` or `lazy`, and the closure's type does not mutate its captures;
+  `mutates`, `consumes` or `lazy`, and the closure's type does not mutate its captures;
 - nothing the call gives may lie in the closure or hold it: a `returns borrowed` result is not lent from that parameter
   (`ast.lendsFrom`), and neither the result's type nor the error's can hold a borrow or a function value;
 - the statement that makes it hands none of its temporaries on: the call is not started by `async`, awaited where it
@@ -8241,7 +8239,7 @@ interpreter and native code free exactly there.
 | Instruction | Drops |
 |---|---|
 | `dropslot s2 T` | what slot `s2` owns, if anything, and leaves it empty: a local at the end of its block, on every way out of it (fallthrough, `return`, `break`, `continue`), and the old value of a local that is assigned |
-| `dropat %a T` | what the address holds, if anything: the old value of a field, an element or a `mutates` or `sets` parameter that is assigned |
+| `dropat %a T` | what the address holds, if anything: the old value of a field, an element or a `mutates` parameter that is assigned |
 | `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled`. `shell` marks the drop of a box that holds no value of its type, a literal's while its fields are computed or one that a built-in took apart, which only the interpreter's destructor rule reads |
 | `%r = move s2` | reads a slot and leaves it empty: a whole local that moves (a binding, a `consumes` argument, a return, a field, a branch of a conditional). `vacant` marks the move of a slot that only one side of a branch filled, a temporary that goes to a coroutine, which gives 0 where it holds nothing |
 | `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
@@ -8605,7 +8603,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `callvalue`, a `callwitness` (its receiver too) and an `async`, each capture of a `closure`, and what a function that lends its result
   returns. The address of a place is held to the row of the declared type, the address of a record's words to its rows one by
   one (through the slot of a variable that holds it, for a parameter that changes it), an array to its elements and a box whose type is known to the
-  declared type's map. A word through which the value is changed or owned (`mutates`, `sets`, `consumes`, a capture by address,
+  declared type's map. A word through which the value is changed or owned (`mutates`, `consumes`, a capture by address,
   a place lent by its address) must be of the declared bounds themselves, and one that is only read of bounds within them, so
   a record of narrower fields may be lent to a let. An array that has no type yet takes the elements of the parameter that it is given to.
   An array of boxes may be lent as one of plain words, as the library's sorts see it (`__Builtins.boxesAsWords`), and keeps the type of its elements
@@ -8635,8 +8633,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   which no command line sets, makes the checker take every `let` field for a `var`, so that a test runs under the interpreter
   the programs the checker refuses (`driver/letfieldsinterp.maxtest`).
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
-  a leak (a value still live when the program ends, a slot that owns a value when its function returns, or the place of a `sets`
-  parameter that owns one when its function throws), use of a moved value
+  a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
   another owner holds it, a stale borrow (an element's address used after its structure changed, an array's box used after
   an own gave the array a new one, or a frame area or frame box read through a reference made before it was given new
@@ -8657,7 +8654,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/ir/access.maxon`): the lowering takes as many words as `ir.paramWords` counts, and `ir.paramWordAccess` gives the
   access of word i of a function (and `ir.paramWordParam` which declared parameter it is) from its declaration alone, so a pass can ask it at a call of a function of any module,
   lowered or not, by the callee a `Call` or an `Async` names (a `CallValue`'s and a `CallWitness`'s callee is found only when
-  it runs); the interpreter keeps each function's list of them (`ir.paramAccesses`). A `let` parameter reads, even one passed by address; `mutates` and `sets` change,
+  it runs); the interpreter keeps each function's list of them (`ir.paramAccesses`). A `let` parameter reads, even one passed by address; `mutates` changes,
   as do the area of a result and the reply cell of a message that defers; `consumes` and `destructs` own; and the box of a
   closure changes when its function type mutates its captures. Two words that only read may reach one place. Whether a word
   is an address, an object or a scalar decides only what it reaches, and a closure reaches the variables whose addresses it
@@ -9073,7 +9070,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed 0 leaves in one chunk, or that a failing iteration keeps from running. It requires the same stdout and exit code as the directives, no oracle failure and no violation, or leaks alone where the
   directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
-  strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
+  strings, the three conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
   arrays, lists through maxon's value API (and a field of an element that get lends, written with a try before the target, often a byte-sized Small, and read again after the list changes shape), slot maps with slot keys, a borrowed place held while a later operand of the same expression changes or
   consumes what it lies in, frozen values, and functions with a lazy parameter that read it on none, one or both of two paths, inside a string with
   parts made as the program runs, as one of two lazy parameters read in either order, in a statement of a loop that then
@@ -9085,7 +9082,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the checker lacked would be all that stands between that program and the interpreter. A refusal is no failure only when
   every error in it is one of the rules the generator aims at (`aimedRefusals` in `maxon-bin/driver/fuzz.maxon`: exclusivity,
   use after a move, a move out of a borrow or a field, use before initialization, a change to a frozen value, a closure's
-  borrow, a lazy parameter read twice or changed by its argument, and a `sets` parameter left unset); a refusal with any
+  borrow, and a lazy parameter read twice or changed by its argument); a refusal with any
   other code is a hole in the generator and fails the run, with the seed and the program. Every program it accepts must run
   clean, and one that does not is a hole. A program is a pure function of
   its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
@@ -9250,7 +9247,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   output says when each box was dropped. The end is a panic, `Process.exit`, a loop that only an exit leaves, the handler of a
   `try` whose call throws, or the `unwrap` of none.
   One seed in three also has a program of its own (`maxon-bin/fuzz/givenback.maxon`), drawn from a stream of its own, whose
-  functions take up to five scalars (two int ranges, a bool, an enum with no payload) by `mutates` and `sets`, the parameters
+  functions take up to five scalars (two int ranges, a bool, an enum with no payload) by `mutates`, the parameters
   whose words come back in registers ("Words that come back in registers"): they leave early on a word that the path knows,
   throw before and after a write and may call themselves to a depth that is not constant, and each is called directly, through
   a function value where it throws nothing, through an interface value and through a type parameter's bound, on a variable, a
@@ -9405,10 +9402,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/fuzz/startedplaces.maxon`) a lent record, String or item of a tuple is changed through the await, a coroutine reads what a
   temporary cursor or its holder walks, a method would change a temporary, and generic code gives a coroutine, each way it can, a
   value that an instance binds to a machine pin or to what holds a `Reply`.
-  One door calls a function that throws and gives a variable its value through a `sets` parameter (`maxon-bin/fuzz/setgiven.maxon`): a
-  value of the heap, one that the frame holds, a view or a value that must be ended, the failure before or after it is given, by each
-  road out of the function and straight or through a `sets` parameter passed on, and each handler.
-  Every program ends with cases of that door and then of defaults that leave out one another, one to three deep, each lent,
+  Every program ends with cases of defaults that leave out one another, one to three deep, each lent,
   copied, taken or read late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
   Each program also has one case that reads a table by a key out of the table's owner (`maxon-bin/fuzz/tablekeys.maxon`): what gives the
   key and where a call stands that puts another owner in its place, or only grows the table, are the cells of a list that the seeds take
@@ -9451,9 +9445,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Each program is judged in two forms: as written, and with the calls of its cases written `await async`
   (`maxon-bin/fuzz/forms.maxon`, which finds them with the compiler's parser). Both are held to the truth of their cases, and
   they must get the same codes for each case and print the same. The documented differences are the members of
-  `fuzz.FormDifference` alone, each with its reason: a call with a `sets` parameter (it runs later) and a call in the argument of a `lazy`
-  parameter, which holds no `await`. A case meets the difference of one code, and its calls that would add another stay as they
-  are written. So do: a
+  `fuzz.FormDifference` alone, each with its reason: a call in the argument of a `lazy` parameter, which holds no `await`, and
+  a call whose lazy argument reads a lazy parameter of its caller, which runs later. These calls stay as they are written: a
   call of a union's case, which calls no function; what an `async`, a `spawn` or an `await` takes already; a message sent
   through a handle; the `drain()` or `enumerated()` of a `for`'s header; a call between the binding of a promise and its
   await, which would run the coroutine there; and a call that has a value of one green thread, a machine pin or what holds a `Reply`, which no
@@ -9488,7 +9481,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | Answer | What is held | Collections | Function values |
   |---|---|---|---|
   | ruled | 3166 | 972 | 478 |
-  | kept | 387 | 174 | 117 |
+  | kept | 378 | 174 | 117 |
   | impossible E2013 | 189 | 11 | 38 |
   | impossible E2015 | 0 | 75 | 0 |
   | impossible E3005 | 0 | 9 | 0 |
@@ -9496,15 +9489,15 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | impossible E3102 | 0 | 0 | 54 |
   | impossible E3141 | 15 | 0 | 0 |
   | impossible E3186 | 72 | 0 | 0 |
-  | impossible E3212 | 420 | 0 | 67 |
+  | impossible E3212 | 417 | 0 | 67 |
   | impossible E3217 | 61 | 0 | 0 |
   | impossible E3900 | 734 | 0 | 38 |
-  | impossible E3901 | 566 | 0 | 5 |
+  | impossible E3901 | 551 | 0 | 5 |
   | impossible E3918 | 39 | 0 | 14 |
   | impossible E3919 | 0 | 0 | 4 |
-  | impossible E3925 | 728 | 0 | 142 |
+  | impossible E3925 | 720 | 0 | 142 |
   | impossible E3926 | 9 | 0 | 0 |
-  | impossible E3927 | 404 | 0 | 0 |
+  | impossible E3927 | 389 | 0 | 0 |
   | impossible E3962 | 4 | 0 | 19 |
   | impossible E3963 | 4 | 0 | 0 |
   | impossible E3983 | 5 | 0 | 0 |
@@ -9512,7 +9505,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | impossible E3986 | 2 | 0 | 0 |
   | impossible E3990 | 3 | 0 | 0 |
   | unwritable borrowsWhatIsLent | 0 | 0 | 26 |
-  | unwritable capturesByName | 518 | 45 | 0 |
+  | unwritable capturesByName | 516 | 45 | 0 |
   | unwritable conversionGivesInterface | 96 | 0 | 0 |
   | unwritable defaultUnnamed | 494 | 0 | 0 |
   | unwritable fieldDefaultOwns | 96 | 0 | 0 |
@@ -9528,7 +9521,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | unwritable sideTableByPlace | 0 | 6 | 0 |
   | unwritable startGivesPromise | 192 | 0 | 0 |
   | unwritable staticReachesNone | 50 | 0 | 0 |
-  | all | 9621 | 3360 | 1022 |
+  | all | 9569 | 3360 | 1022 |
 
   Which cell a program holds is read from its syntax tree (`heldread.maxon`, `collectionread.maxon`, `functionread.maxon`), never from the
   generator's label: a text that is not the form it is named for fails a test, and so does a written cell that no seed of a round
@@ -13011,7 +13004,7 @@ that bears an entry's name is the entry's. It refuses with `E3999`:
   call, a load or a store after it, or a depth that is a constant or another function's;
 - a wipes entry's function whose own code does more than compute in registers, call functions by name and wipe (`ir.opReach`,
   which places every operation of the IR): a load or a store, a slot, a frame area or a frame buffer, a word that comes back in a
-  register for a `sets` or `mutates` parameter, taken or given (`takeword`, `giveword`), or a call of another
+  register for a `mutates` parameter, taken or given (`takeword`, `giveword`), or a call of another
   runtime entry;
 - a wipes entry's function that holds a vector register, which would lie in its own frame;
 - an entry's function that reaches, through the runtime's calls, an AES, SHA or carry-less product instruction, or the text

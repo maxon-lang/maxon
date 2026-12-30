@@ -84,7 +84,7 @@ suite('TextMate Grammar Validation', () => {
 		const patterns = grammar.repository.keywords.patterns;
 		const classes: [string, string[]][] = [
 			['storage.modifier.maxon', ['export', 'public', 'static', 'noncopyable']],
-			['storage.modifier.convention.maxon', ['mutates', 'consumes', 'sets', 'destructs']],
+			['storage.modifier.convention.maxon', ['mutates', 'consumes', 'destructs']],
 			['keyword.control.clause.maxon', ['requires']],
 			['keyword.control.concurrency.maxon', ['async', 'await', 'parallel']],
 			['entity.name.type.maxon', ['int', 'Self']],

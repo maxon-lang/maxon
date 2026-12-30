@@ -646,29 +646,28 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		typeParameter gives "a type parameter does not cross, as every instance of the foreign type calls the one C function, so write the type that C takes"
 		unnamedNumber gives unnamedNumberAdvice(p, ms: ms, t: fault.ty)
 		lazyArgument gives "C takes a value, and no code that makes one later: remove 'lazy'"
-		numberMoved gives "a number and a bool are passed by value as they stand: write no convention, or 'mutates' or 'sets' for C to get its address"
-		addressMoved gives "a ForeignPointer is an address passed as it stands, and ends nothing: write no convention, or 'mutates' or 'sets' for C to get the address of it; where C ends what it points at, take the foreign pointer itself, with 'consumes'"
+		numberMoved gives "a number and a bool are passed by value as they stand: write no convention, or 'mutates' for C to get its address"
+		addressMoved gives "a ForeignPointer is an address passed as it stands, and ends nothing: write no convention, or 'mutates' for C to get the address of it; where C ends what it points at, take the foreign pointer itself, with 'consumes'"
 		textChanged gives "C would get an address that it may write through, and a String and a WideText are never changed: lend it with no convention, or pass an 'Array with CUint8' as 'mutates' for C to fill"
 		textWritten gives "C would write an address there, of a text that is C's: make the field a 'ForeignPointer', or a 'FixedArray' of 'CUint8' for a text that lies in the record"
 		textGiven gives "C would hold the address of a text whose end nobody knows: make the field a 'ForeignPointer', or a 'FixedArray' of 'CUint8' for a text that lies in the record"
 		textElement gives "a text crosses as a parameter by itself, or as a field of a record that is lent or moved to C by itself, and no array holds one: make it a 'ForeignPointer'"
 		wideResult gives "C would give an address of a text of its own: return a 'ForeignPointer', or pass an 'Array with {from.wideUnit()}' as 'mutates' for C to fill"
-		arraySet gives "C would get an address and could not say how many elements it wrote: pass an array of the size that C may write as 'mutates', and cut it to the length that C gives"
 		arrayMoved gives "C gets the address of the elements for the length of the call, and nothing moves: write no convention, or 'mutates' where C writes them"
 		arrayResult gives "C would give an address and no length: return a 'ForeignPointer', or pass an array for C to fill as 'mutates'"
 		arrayField gives "a record of C holds its array in itself, or an address: make it a 'FixedArray' with its count, as 'FixedArray with 32 CUint8' is 'uint8_t[32]', or a 'ForeignPointer'"
 		fixedArrayAlone gives "C passes an array as its address, and never by value: pass an 'Array', or a 'type' with this as its field"
 		fixedArrayUncounted gives "an array in a record of C has its count in its type: write one, as 'FixedArray with 32 CUint8'"
-		pointerChanged gives "C would get the address of a pointer that it may put another in the place of, and the first would be left with no end: lend it with no convention, end it with 'consumes', or take a new one with 'sets'"
+		pointerChanged gives "C would get the address of a pointer that it may put another in the place of, and the first would be left with no end: lend it with no convention, end it with 'consumes', or take a pointer that C writes into a 'mutates ForeignPointer', and {takingAdvice(p, ms: ms, t: fault.ty)}"
 		pointerHeld gives "C would keep a copy of a value that must be ended once: make it a 'ForeignPointer', the bare address, which 'pointer()' of the value gives"
-		nullableOutput gives "C writes null there, or a pointer in the place of one that would be left with no end: write 'sets ForeignPointer', and make it yours with '{nameOfType(p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: fault.ty))}.{ast.ForeignMember.taking.name}(...)' in a method of the foreign type"
+		nullableOutput gives "C writes null there, or a pointer in the place of one that would be left with no end: write 'mutates ForeignPointer', and {takingAdvice(p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: fault.ty))}"
 		nullableElsewhere gives "only a text, a lent record and a foreign pointer are null in C where there is none: write the type itself, without '{ast.foreignMaybeNullName}', or a 'ForeignPointer' where C has an address there"
 		genericRecord gives "a record of C has one layout: declare a 'type' without type parameters"
 		endedRecord gives "C would get the bytes of a value that must be ended: pass a 'type' without a destructor"
 		emptyRecord gives "a record of C has at least one field"
 		largeRecord gives "a record of C holds at most {ast.maxCLeaves} numbers: pass an 'Array' of them, whose length has no such bound"
 		largeMoved gives "{largeByValue(p, ms: ms, from: from, t: fault.ty)}: lend it with no convention, and C gets its address"
-		largeResult gives "{largeByValue(p, ms: ms, from: from, t: fault.ty)}: take it as a parameter that C fills, with 'sets'"
+		largeResult gives "{largeByValue(p, ms: ms, from: from, t: fault.ty)}: take it as a parameter that C fills, with 'mutates'"
 		hiddenField gives hiddenFieldAdvice(p, ms: ms, from: from, fault: fault)
 		functionHeld gives "a function crosses only as a parameter of a C function, by itself and lent for the one call: write 'ForeignPointer', which takes 'pointer()' of a function that 'keep' keeps, 'ForeignPointer.none' for C's null and 'ForeignPointer.constant' for a constant of C's"
 		keptItself gives "C calls a kept function by its address: write 'ForeignPointer', which 'pointer()' of the 'Kept' gives"
@@ -683,6 +682,11 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		callbackReplaced gives "C calls a function and puts no other in its place: write no convention, or end the function type with 'mutates captures' for one that changes what it captured"
 	end 'fault'
 end 'crossingAdvice'
+
+// takingAdvice is how the address that C wrote becomes a value of the foreign pointer t.
+function takingAdvice(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	return "make it yours with '{nameOfType(p, ms: ms, t: t)}.{ast.ForeignMember.taking.name}(...)' in a method of the foreign type"
+end 'takingAdvice'
 
 function callbackReceiverAdvice(p ast.Project, ms ast.ModuleState, library ast.TypeID) returns String
 	let name = nameOfType(p, ms: ms, t: library)

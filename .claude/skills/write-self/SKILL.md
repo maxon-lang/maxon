@@ -54,10 +54,11 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
   of a union with `match consumes`.
 - A `consumes` parameter is not mutable: `var mc = c` first.
 - `a[i]` borrows: bind a scalar freely (`let n = a[i]`), `.copy()` anything else, assign through `a[i] = v`.
-- Exclusivity (`E3186`): an argument passed `mutates`/`consumes`/`sets` may not overlap another argument, and
+- Exclusivity (`E3186`): an argument passed `mutates`/`consumes` may not overlap another argument, and
   `a[i]` overlaps `a[j]`. Read the index or the scalar into a local before the call.
 - A borrowed place is held while later operands are evaluated: compute the call that changes it into a local first.
-- `sets` for out-parameters; `var x as T` for a value assigned later.
+- A function returns what it makes: several values as a tuple (no allocation where each is a word with nothing to drop),
+  a miss as a `throws`, a presence test as a `bool`; `var x as T` for a value assigned later.
 - Every block carries a label (`if c 'name'` ... `end 'name'`); labelled arguments after the first.
 - An if of one simple statement (a call, an assignment, `_ =`, `return`, `break`, `continue`, `throw`) with no else is
   written on one line with no label, `if n == 0 then return`, whenever that line is at most 120 columns (a tab counts

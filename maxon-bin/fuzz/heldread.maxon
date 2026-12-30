@@ -885,25 +885,12 @@ function outlivingValue(program ReadProgram, body HeldBody) returns HeldFound th
 end 'outlivingValue'
 
 // printedHeld follows a print that reads a name: what a call gave that was passed the value beside the conflict or lazily, or
-// what a function gave back, wrote to a sets parameter or passed on over a type parameter.
+// what a function gave back or passed on over a type parameter.
 function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) returns HeldFound throws Unread
 	let at = try lastStatement(body.statements)
 	let name = try lastLocalRead(program, body: body, node: printed) otherwise throw Unread.absent
 	let init = try body.initOf(name)
-	if init == 0 'sets'
-		// A var declared with no value is given one by the function that writes it.
-		for place in table.successor(try body.declarationOf(program, name: name)) upto at 'statements'
-			let statement = try body.statementAt(place)
-			let call = try program.loneCall(statement) otherwise continue 'statements'
-			let argument = try argumentAt(program, call: call, at: 0)
-			let written = try heldPlaceText(program, node: argument) otherwise continue 'statements'
-			if written != name then continue 'statements'
-			let met = try metBetween(program, body: body, statements: body.statements, first: table.successor(place), last: at)
-			return HeldFound.make(try argumentAt(program, call: call, at: 1), body: body.clone(), destination: HeldDestination.setsArgument, met: met)
-		end 'statements'
-		throw Unread.unrecognised("no call writes '{name}'")
-	end 'sets'
-	if program.kindOf(init) != ast.NodeKind.callExpr then throw Unread.absent
+	if init == 0 or program.kindOf(init) != ast.NodeKind.callExpr then throw Unread.absent
 	let decl = try calleeTaking(program, call: init) otherwise throw Unread.absent
 	let params = decl.params.clone()
 	let first = (try params.get(0) otherwise panic("fuzz: a function that takes a parameter has none")).clone()

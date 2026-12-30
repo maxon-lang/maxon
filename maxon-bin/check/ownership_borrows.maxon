@@ -144,8 +144,7 @@ enum CallGift
 end 'CallGift'
 
 // addCallBorrows adds what gives, of the call e, borrows: what each of the lenders that it may borrow from holds or is, those of
-// resultLenders for a result, and any of callLenders for an error, which no return gives. The error of a call that fails
-// borrows none of its sets arguments, which have no value then.
+// resultLenders for a result, and any of callLenders for an error, which no return gives.
 function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
 	let call = sharedCall(o, node: e)
 	if call.kind == ast.CallKind.callSend 'send'
@@ -159,7 +158,6 @@ function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'copy'
 	let from = resultLenders(o, p: p, ms: ms, e: e, call: call, receiver: receiver) if gives == CallGift.result else callLenders(ms, e: e, call: call, receiver: receiver)
 	for lender in from 'lenders'
-		if gives == CallGift.error and lender.conv == ast.Convention.convSets then continue 'lenders'
 		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: fallback, out: out)
 	end 'lenders'
 end 'addCallBorrows'
@@ -579,6 +577,12 @@ function lentByCaller(o Ownership, local ast.LocalID, place bool) returns bool
 	return not place or not ast.ownsValue(entry.conv)
 end 'lentByCaller'
 
+// requireStandingOutlivesCall is requireOutlivesCall of what b borrows where no local stands for something else.
+function requireStandingOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, site diag.U32, what String, s OwnState)
+	let standing = standingBorrows(o, p: p, ms: ms, b: b, from: 0 as diag.U32, s: s)
+	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: site, what: what)
+end 'requireStandingOutlivesCall'
+
 // requireOutlivesCall refuses a value that holds a borrow where it leaves the call, which what says: it may borrow only
 // what the caller lends.
 function requireOutlivesCall(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, site diag.U32, what String)
@@ -824,16 +828,8 @@ end 'errorSite'
 function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	// Everything the function declares ends before its caller has the error.
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
-	let standing = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
 	let site = errorSite(o, p: p, ms: ms, e: e)
-	for local in standing.borrows.roots 'sets'
-		// The failure drops what a sets parameter holds, which the caller lends for a return alone.
-		if not o.setParams.contains(local) then continue 'sets'
-		let name = o.c.typing.localAt(local as Count).name.clone()
-		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value borrows the 'sets' parameter '{name}', which has no value once the function fails, so it cannot be passed on to the caller as an error; give the error a copy of what it borrows")
-		return
-	end 'sets'
-	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: site, what: "passed on to the caller as an error")
+	requireStandingOutlivesCall(o, p: p, ms: ms, b: thrown, site: site, what: "passed on to the caller as an error", s: s)
 end 'requireErrorOutlivesCall'
 
 // catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
@@ -984,6 +980,5 @@ end 'failTakenOver'
 function requireReturnable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
 	// A local that stands for something else borrows what that does: it is judged as that, at the return.
 	let returned = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
-	let standing = standingBorrows(o, p: p, ms: ms, b: returned, from: 0 as diag.U32, s: s)
-	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: site, what: "returned")
+	requireStandingOutlivesCall(o, p: p, ms: ms, b: returned, site: site, what: "returned", s: s)
 end 'requireReturnable'

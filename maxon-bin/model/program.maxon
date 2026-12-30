@@ -26,10 +26,6 @@ typealias Flags = Array with bool
 
 typealias Symbols = table.IntMap with String
 
-typealias WordPlanList = Array with ir.WordPlan
-
-typealias CalleeWords = table.IntMap with ir.WordPlan
-
 typealias LabelSteps = table.IntMap with Count
 
 // CodeKind is what a live part of the image came from, as the executor runs it: the IR of a function of the index, the
@@ -210,14 +206,12 @@ export type ProgramIndex
 	var parts as CodeParts
 	var routines as Routines
 	var callees as Symbols
-	var ownWords as WordPlanList
-	var calleeWords as CalleeWords
 	var stringDrops as table.IntMap with bool
 	var sanitized as bool
 	var places as ir.SourcePlaces
 
 	export static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
-		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), written: WrittenFunctions.create(0), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), ownWords: WordPlanList.create(0), calleeWords: CalleeWords.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), written: WrittenFunctions.create(0), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
 		let ms = ast.ModuleState.ofProject()
 		// In the order the link lays the units out, so that of two copies of an instance the index runs the one it keeps.
 		for m in ast.modulesInOutputOrder(p) 'modules'
@@ -263,9 +257,6 @@ export type ProgramIndex
 		closures.push(closure)
 		throwing.push(backend.throwsError(p, ms: ms, f: f))
 		definitions.push(backend.definitionsOf(f))
-		var own = ir.WordPlan.new()
-		own.findOwn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
-		ownWords.push(own)
 		self.nameHandles(p, ms: ms, f: f)
 		for i in 0 upto f.bodies.count() 'bodies'
 			var inner = path.clone()
@@ -293,9 +284,6 @@ export type ProgramIndex
 	function nameCallee(mutates self, p ast.Project, ms ast.ModuleState, callee ast.FuncID)
 		if callees.has(callee as Count) then return
 		callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
-		var plan = ir.WordPlan.new()
-		plan.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee)
-		calleeWords.insert(callee as Count, value: plan)
 	end 'nameCallee'
 
 	function kindOf(mutates self, source backend.SectionSource) returns CodeKind
@@ -370,16 +358,6 @@ export type ProgramIndex
 	function calleeSymbol(fid ast.FuncID) returns borrowed String
 		return callees.expect(fid as Count, what: "model: a callee the index did not name")
 	end 'calleeSymbol'
-
-	function wordsOf(at Count) returns borrowed ir.WordPlan
-		return try ownWords.get(at) otherwise panic("model: a function past the index")
-	end 'wordsOf'
-
-	// passesNothing is whether a call of fid passes nothing for its parameter word at place.
-	function passesNothing(fid ast.FuncID, place Count) returns bool
-		let slot = try calleeWords.find(fid as Count) otherwise panic("model: a callee the index did not name")
-		return calleeWords.valueAt(slot).passesNothing(place)
-	end 'passesNothing'
 
 	function dropsString(ty ast.TypeID) returns bool
 		return stringDrops.expect(ty as Count, what: "model: a dropped type the index did not name")

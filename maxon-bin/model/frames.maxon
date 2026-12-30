@@ -179,7 +179,7 @@ type FrameLayout
 	// of is the layout of the frames of f, the function at code, the body of a closure where closure says so, which the map of
 	// the code walks as walk says, whose native code takes what native says, and whose stopped threads are stoppedOffset past its entry.
 	// symbol names the function in a panic.
-	static function of(f ir.IrFunction, symbol String, closure bool, words ir.WordPlan, code Count, unit Count, entry Count, walk backend.CodeWalk, native NativeFrame, stoppedOffset Count) returns FrameLayout
+	static function of(f ir.IrFunction, symbol String, closure bool, code Count, unit Count, entry Count, walk backend.CodeWalk, native NativeFrame, stoppedOffset Count) returns FrameLayout
 		var extraAt = project.CountList.create(0)
 		var at = headerWords + f.regs.count()
 		for kind in f.regs 'registers'
@@ -188,23 +188,15 @@ type FrameLayout
 		end 'registers'
 		extraAt.push(at)
 		var floats = Flags.create(0)
-		var laidAt = project.CountList.create(0)
+		var wordAt = project.CountList.create(0)
 		var positions = project.CountList.create(0)
-		backend.layParams(f, closure: closure, words: words, floats: floats, wordAt: laidAt, positions: positions)
+		backend.layParams(f, closure: closure, floats: floats, wordAt: wordAt, positions: positions)
 		var placed = project.CountList.create(0)
 		_ = backend.placeArgs(x64, floats: floats, places: placed)
-		// A parameter that nothing is passed for has no word in the frame: nothing reads it.
-		var wordAt = project.CountList.create(0)
 		var places = project.CountList.create(0)
-		for k in 0 upto f.paramCount 'params'
-			wordAt.push(places.count())
-			if words.passesNothing(k) then continue 'params'
-			let next = table.successor(k)
-			let past = table.itemAt(laidAt, at: next) if next < f.paramCount else positions.count()
-			for w in table.itemAt(laidAt, at: k) upto past 'words'
-				places.push(table.itemAt(placed, at: table.itemAt(positions, at: w)))
-			end 'words'
-		end 'params'
+		for w in 0 upto positions.count() 'words'
+			places.push(table.itemAt(placed, at: table.itemAt(positions, at: w)))
+		end 'words'
 		let unmarked = heldSum(at, b: places.count())
 		let tagsAt = unmarked if marksAddresses(f) else tagsNone
 		let frameWords = heldSum(unmarked, b: tagWords(f.regs.count())) if tagsAt != tagsNone else unmarked

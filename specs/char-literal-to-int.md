@@ -15493,33 +15493,6 @@ error E3005: specs/char-literal-to-int/error.n3.maxon:33:3: cannot assign a valu
 error E3005: specs/char-literal-to-int/error.n3.maxon:39:3: Value 18446744073709551614 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807))
 ```
 
-<!-- test: error.n4 -->
-A program of the review of constant fits, `review-num/n4.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
-```maxon
-typealias Index = int(0 to 3)
-
-function setIt(sets x Index)
-	x = 'a' + 1
-end 'setIt'
-
-function mutIt(mutates x Index)
-	x = 'a' - 1
-end 'mutIt'
-
-function main() returns ExitCode
-	var i = 0 as Index
-	setIt(i)
-	mutIt(i)
-	print("{i}\n")
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3005: specs/char-literal-to-int/error.n4.maxon:5:2: Value 98 is outside the range of 'Index' (int(0 to 3))
-error E3005: specs/char-literal-to-int/error.n4.maxon:9:2: Value 96 is outside the range of 'Index' (int(0 to 3))
-error E3904: specs/char-literal-to-int/error.n4.maxon:14:8: 'i' already has a value, but the 'sets' parameter 'x' initialises its argument; declare a variable without a value: 'var x as T'
-```
-
 <!-- test: error.n4-mutates -->
 A program of the review of constant fits, `review-num/n4.maxon`, is refused: Value 98 is outside the range of 'Index' (int(0 to 3)).
 ```maxon

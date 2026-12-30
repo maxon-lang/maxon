@@ -194,13 +194,13 @@ unrunDecl builds FuncDecl
 // else, and it stands in place of a convention, since what a read gives is lent as a `let` parameter's value is.
 /** a parameter */
 param
-    : ({atLazy}? lazy=Name | convention=('mutates' | 'consumes' | 'sets'))? name=(Name | '_' | Keyword){declaresParam} type=typeRef? ('=' default=expr)?
+    : ({atLazy}? lazy=Name | convention=('mutates' | 'consumes'))? name=(Name | '_' | Keyword){declaresParam} type=typeRef? ('=' default=expr)?
     ;
 
 // A payload of a union case is a parameter that `let` does not name: every payload is a `let` already, as maxon's parser has it.
 /** a payload */
 payload builds Param
-    : convention=('mutates' | 'consumes' | 'sets')? name=(Name | '_' | Keyword | ~'let'){declares} type=typeRef ('=' default=expr)?
+    : convention=('mutates' | 'consumes')? name=(Name | '_' | Keyword | ~'let'){declares} type=typeRef ('=' default=expr)?
     ;
 
 constDecl
@@ -308,7 +308,7 @@ funcType
     ;
 
 funcTypeParam
-    : convention=('mutates' | 'consumes' | 'sets')? type=typeRef
+    : convention=('mutates' | 'consumes')? type=typeRef
     ;
 
 // A typealias takes its type arguments as a bare list, which a type elsewhere cannot because the comma would end the
@@ -846,7 +846,7 @@ closureExpr
 
 /** a closure parameter */
 closureParam
-    : convention=('mutates' | 'consumes' | 'sets')? name=(Name | '_' | Keyword){declaresParam} type=typeRef?
+    : convention=('mutates' | 'consumes')? name=(Name | '_' | Keyword){declaresParam} type=typeRef?
     ;
 
 closureBody builds ReturnStmt

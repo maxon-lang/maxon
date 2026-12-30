@@ -10,7 +10,7 @@ Maxon makes a bet: the AI writes the code, so the code has to answer for itself.
 
 When an agent writes the code, typing it costs little, and checking it is the work that is left. Where another language is
 terse, Maxon is explicit. A block's end names the block it closes, a call that can fail says so with `try`, and a parameter
-that a function changes is marked `mutates` or `sets`. What you look for in a review is on the page.
+that a function changes is marked `mutates`. What you look for in a review is on the page.
 
 ### Constraints live in types
 

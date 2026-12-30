@@ -1009,7 +1009,6 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 			if let at = try lentPlace(l, local: name.local) 'lent'
 				return lentAddress(l, p: p, ms: ms, at: at)
 			end 'lent'
-			placeSlot(l, slot: slotOf(l, e: loc))
 			return slotAddr(l, slot: slotOf(l, e: loc))
 		end 'local'
 		if name.kind == ast.NameKind.nameSelfField 'field'
@@ -1298,8 +1297,6 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		popPending(l, n: mark)
 		continueUnlessThrown(l, p: p, ms: ms, err: err, t: errTy, at: c.node)
 	end 'throwing'
-	// Only a call that returned gave its sets arguments their values.
-	defineSetArguments(l, p: p, c: c, base: base, stores: iface == ast.noType and err == noReg)
 	popArgs(l, n: base)
 	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst, t: exprType(p, module: l.module, node: node))
 	if dst == noReg then return konst(l, value: 0 as Word)
@@ -1431,7 +1428,6 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		fillPlaces(l, mark: places)
 		emitValueCall(l, p: p, ms: ms, dst: dst, target: closure, t: fnTy, args: args)
 		markAddressed(l, p: p, ms: ms, c: c)
-		defineSetArguments(l, p: p, c: c, base: base, stores: false)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)
 		if dst == noReg then return konst(l, value: 0 as Word)
@@ -1678,10 +1674,7 @@ function functionArgument(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if c.info(p).paramSpecAt(index).has(ast.ParamFlag.lazy) then return lazyArgument(l, p: p, ms: ms, c: c, index: index)
 	if c.info(p).orderedAt(index) == 0 then return lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info(p), place: index)
 	if not ast.isByAddress(c.info(p).paramSpecAt(index).conv) then return argValue(l, p: p, ms: ms, c: c, index: index)
-	let place = address(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
-	// What the slot of a value held in place was given to pass its address is not the variable's value.
-	if c.info(p).paramSpecAt(index).conv == ast.Convention.convSets then awaitArgument(l, p: p, e: c.info(p).orderedAt(index))
-	return place
+	return address(l, p: p, ms: ms, e: c.info(p).orderedAt(index))
 end 'functionArgument'
 
 // builtinArgument is the argument at index of a call of a built-in, taken in the form form (ArgumentTaker).

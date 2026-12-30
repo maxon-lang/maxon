@@ -59,7 +59,7 @@ returns int                    returns SomeTypealias
 cond ? a : b                   a if cond else b
 (x) gives x + 1                function(x) gives x + 1
 param (T) returns U            typealias F = function(T) returns U; param F
-mutable param                  mutates param  (`mutates`, `consumes` and `sets` come before the name)
+mutable param                  mutates param  (`mutates` and `consumes` come before the name)
 import / include               (does not exist: a module is a directory, and another module's names are written qualified: geometry.area())
 defer                          (does not exist)
 global var / static var        (do not exist: a local `var` passed to a `mutates` parameter, a field, or a service's fields)
@@ -209,7 +209,7 @@ let b = connect(host: "localhost", port: 80) // E2052: the first argument cannot
 
 Against `function open(path String = "config.toml", mode Mode = Mode.read)`, `open(mode: Mode.write)`
 names the first argument and is legal, because `path` has a default. A default is an expression of the declaring module,
-evaluated at each call that leaves the argument out, and a parameter that is `mutates` or `sets` takes none.
+evaluated at each call that leaves the argument out, and a `mutates` parameter takes none.
 
 A built-in such as `min` or `max` is the exception: all of its arguments are positional and naming one is **E2067**.
 
@@ -532,18 +532,17 @@ A value of a record, union, `String` or type-parameter type has one owner. Every
 outlive the call that made it. There are no shared pointers and no reference counts that a program sees.
 
 - **A parameter's convention comes before its name**: no word lends the argument read-only (a `let`), `mutates` lends it
-  to be changed (the caller passes no marker), `consumes` makes the callee its owner, and `sets` has the callee give a
-  variable its first value. A method's receiver is `self`, `mutates self`, `consumes self` or `destructs self`, written in
-  the parameter list (`function push(mutates self, value Count)`).
+  to be changed (the caller passes no marker), and `consumes` makes the callee its owner. A method's receiver is `self`,
+  `mutates self`, `consumes self` or `destructs self`, written in the parameter list (`function push(mutates self, value Count)`).
 - **A move ends the old name.** Binding a place (`let b = a`), assigning it, passing it to a `consumes` parameter,
   returning it and storing it in a field move it, and reading `a` afterwards is **E3102**. A number, `bool`, enum or
   other scalar is copied and never moves. `x.clone()` is the independent deep copy.
-- **A borrow cannot be moved on.** A `let`, `mutates` or `sets` parameter, a match binding and anything reached through
+- **A borrow cannot be moved on.** A `let` or `mutates` parameter, a match binding and anything reached through
   one cannot be bound, stored, returned or passed `consumes`: **E3900** (borrowed) or **E3901** (part of a value that stays in use).
   The fix is `.clone()`.
 - **Reading an element lends it.** `xs.get(i)`, `first()` and `last()` lend the element the collection still owns; copy it
   with `.clone()` where an owner is needed. A `String` slice (`sliceBytes`, `slice`, `trim`) is a view of the same bytes.
-- **No two names reach one place in a call.** A place passed `mutates`, `consumes` or `sets` overlaps no other argument
+- **No two names reach one place in a call.** A place passed `mutates` or `consumes` overlaps no other argument
   of the call, receiver included, and a place that a call holds while the rest of it is evaluated is not changed
   meanwhile: **E3186**. `xs.append(xs)` becomes `xs.append(xs.clone())`, and `xs.push(p.next())` for a `p` that holds `xs`
   gets `let next = p.next()` before it.
@@ -640,6 +639,12 @@ end 'MyType'
 A function with no `returns` clause returns nothing. A `throws` clause names one error enum or union. A function with a lazy
 parameter (`function debug(lazy message String)`) evaluates the argument only where the callee reads it. Operators and the
 default parameter values follow [LANGUAGE_REFERENCE.md](/docs/language/overview/).
+
+**A function returns what it makes**; a `mutates` parameter is for a value that the caller already has. Several values are
+a [tuple](#tuples) (`returns (Count, String)`, read with `let (size, name) = ...`), a function that can find nothing or can
+fail `throws`, and a question of whether something is there is a `bool` predicate. A tuple of up to four integers, `bool`s
+or enums costs no allocation and comes back in registers; one with a `String`, a record or another managed element costs a
+box where the call is not inlined.
 
 ### Variables
 
@@ -1439,6 +1444,11 @@ and function type that differs from the header. Change the declarations until no
 against the library's documentation. In the project's tests, expect `value.missingFunctions()` to be empty: it looks up every
 declared function, also one that nothing calls, in the library that is installed.
 
+A C function's output parameter is declared `mutates`, and its argument is a variable with a starting value; a pointer is
+`mutates p ForeignPointer`, started at `ForeignPointer.none` and made a foreign pointer by `Name.taking(p)` in a method of the
+foreign type. In a project, give the entry of `foreignLibraries:` a `ForeignHint` instead, and the build writes a method
+that returns the outputs ([What a Function Writes](/docs/language/build-system/#what-a-function-writes)).
+
 Start the declarations from the header with `maxon safeffi generate <header.h> --library=<file> --type=<Name>
 --output=<file.maxon>` ([Writing Foreign Declarations](/docs/cli/#writing-foreign-declarations)), and settle each
 mark that the file holds by the choices its comment gives.
@@ -1708,13 +1718,10 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping.
   (E3900, E3901), and ends at its last use. There are no shared pointers and no reference counts that a program sees.
 - **`let` is a read-only place, `var` a changeable one** (E2013 for a change through a `let`, a `let` parameter or a match
   binding).
-- A parameter is a `let` unless it says `mutates`, `consumes` or `sets`. A `mutates` argument is a `var`, a `mutates`
+- A parameter is a `let` unless it says `mutates` or `consumes`. A `mutates` argument is a `var`, a `mutates`
   parameter or a field of a mutable `self` (not a literal, an expression, a temporary or a module-level `let`). A
-  `mutates` parameter may be replaced as a whole. A `sets` parameter starts without a value and must have one on every
-  path that returns (E3903); its argument is a variable with no value at the call (E3904): `var x as T`, or one whose value
-  was ended or moved on, and not a variable that a closure captured: make such a call outside the closure. Where a call
-  that throws fails, its `sets` argument has no value: the function drops what it gave the parameter, so give it a value
-  that cannot be dropped only after the last thing that can fail (E3919).
+  `mutates` parameter may be replaced as a whole. Where a call that throws fails, its `mutates` argument has what the
+  function last gave it.
 - Constant data (a literal, a module-level `let`) is read-only and lasts the whole run. There is no module-level mutable
   state: a file-scope or `static` `var` is a syntax error (a `static let` is a constant).
 - A value of a type with no `Droppable` or `Copyable` capability (`noncopyable`, a destructor) is moved, never copied or dropped

@@ -152,7 +152,6 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	requireStartDroppable(o, p: p, ms: ms, call: call, info: info, awaited: o.awaitedStart == e and not o.cancelsStart, site: site)
 	if o.awaitedStart == e 'awaited'
 		let passed = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: table.noArgs, awaited: true, s: s)
-		if not passed.dead then refuseSetsArguments(o, p: p, ms: ms, info: info)
 		return lendLazyReads(o, p: p, ms: ms, e: e, site: site, awaited: true, s: passed) if ast.takesLazily(info) else passed
 	end 'awaited'
 	let lent = startedLend(o.c, p: p, ms: ms, e: e)
@@ -170,7 +169,6 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let moves = table.hasArg(lets, place: ast.subjectPlace(info), wide: o.c.typing.asyncWide)
 	var out = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: lets, awaited: false, s: s)
 	let before = out.lends.count()
-	if not out.dead then refuseSetsArguments(o, p: p, ms: ms, info: info)
 	// The coroutine is lent nothing of what it owns, so what it borrows is judged as if its call took those by consumes.
 	for i in 0 upto info.paramSpecs.count() 'moves'
 		if table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
@@ -528,7 +526,6 @@ function lendArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return match spec.conv 'conv'
 		convConsumes gives out
 		convDestructs gives out
-		convSets gives out
 		convLet gives lendToRead(o, p: p, ms: ms, arg: arg, t: t, site: site, s: out)
 		convMutates gives lendToChange(o, p: p, ms: ms, arg: arg, site: site, s: out)
 	end 'conv'
@@ -601,14 +598,6 @@ function lendToReadEach(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'locals'
 	return out
 end 'lendToReadEach'
-
-// refuseSetsArguments refuses each argument that the call info of an async call gives a sets parameter.
-function refuseSetsArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo)
-	for (i, arg) in info.ordered.enumerated() 'args'
-		if arg == 0 or info.paramSpecAt(i as Count).conv != ast.Convention.convSets then continue 'args'
-		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errUnsupportedFeature, msg: "an `async` call takes no argument for the `sets` parameter '{info.paramSpecAt(i as Count).name}': the coroutine gives it a value at no point the caller can see; give the variable a value first and pass it to a `mutates` parameter")
-	end 'args'
-end 'refuseSetsArguments'
 
 // lendPlacesToRead lends the coroutine, to read, each place that arg lies in: the place it names, or what a borrowed
 // result or an element may be lent from.

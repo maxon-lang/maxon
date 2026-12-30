@@ -1,5 +1,5 @@
 // The program generator writes random maxon programs over the constructs the memory model's rules cover: records, unions,
-// strings, let and var, assignment, moves, copy(), the four conventions, calls whose arguments overlap or are disjoint, match
+// strings, let and var, assignment, moves, copy(), the three conventions, calls whose arguments overlap or are disjoint, match
 // bindings, loops, generics with bounds, and arrays, lists and slot maps with slot keys. A program is well formed, and the types
 // are consistent, but nothing in it tries to obey the ownership rules: the checker decides which programs are accepted, and
 // every one it accepts must run without a violation. The generator only leans toward programs that pass, so that most of what
@@ -111,7 +111,7 @@ typealias CaseList = Array with CaseDecl
 type Param
 	var name as String
 	var t as Count
-	// conv is the parameter's convention: empty, or mutates, consumes or sets.
+	// conv is the parameter's convention: empty, or mutates or consumes.
 	var conv as String
 
 	static function make(consumes name String, t Count, consumes conv String) returns Param
@@ -254,8 +254,6 @@ type Generator
 	var loop as Count
 	var budget as Count
 	var guards as StringList
-	// pendingInit are variables that the statement being written gives a value, through a sets parameter.
-	var pendingInit as project.CountList
 	// carelessPercent is how often this program breaks a rule of ownership on purpose.
 	var carelessPercent as Count
 	// arraysOnly keeps a slot map out of the program, so that it also compiles to an executable.
@@ -290,7 +288,7 @@ type Generator
 		tys.push(Ty.make(Kind.kBool, name: "", args: project.CountList.create(0), src: "bool"))
 		tys.push(Ty.make(Kind.kString, name: "", args: project.CountList.create(0), src: "String"))
 		tys.push(Ty.make(Kind.kByte, name: "", args: project.CountList.create(0), src: "Small"))
-		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), pendingInit: project.CountList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, sections: StringList.create(0), tries: 0, zeros: StringList.create(0), lazily: false, sinning: false, recent: 0, recentOK: false}
+		return Generator{rng: Rand.new(seed), tys: tys, tyIndex: TyIndex.new(), records: RecordList.create(0), unions: UnionList.create(0), fns: FnList.create(0), lazyFns: LazyFnList.create(0), aliases: project.CountList.create(0), out: StringList.create(0), indent: 0, labels: 0, names: 0, scopes: Scopes.create(0), vars: VarList.create(0), store: PlaceList.create(0), hasRet: false, ret: 0, loop: 0, budget: 0, guards: StringList.create(0), carelessPercent: 0, arraysOnly: false, sharing: false, sinsLeft: 0, heldSin: false, inMain: false, sections: StringList.create(0), tries: 0, zeros: StringList.create(0), lazily: false, sinning: false, recent: 0, recentOK: false}
 	end 'new'
 
 	function tyAt(t Count) returns borrowed Ty
@@ -439,8 +437,8 @@ type Generator
 		indent = table.predecessor(indent)
 	end 'indentLess'
 
-	// openBlock starts the body of a block statement, which is a scope of its own: a variable an expression in it declares, as
-	// the argument of a sets parameter is, goes out of scope at its end (E2004).
+	// openBlock starts the body of a block statement, which is a scope of its own: a variable declared in it goes out of scope
+	// at its end (E2004).
 	function openBlock(mutates self)
 		self.indentMore()
 		self.push()
@@ -1607,15 +1605,6 @@ type Generator
 			return self.placeArgument(ps, earlier: earlier)
 		end 'mutates'
 		if p.conv == kwConsumes then return self.owned(p.t, depth: lower(depth))
-		if p.conv == kwSets 'sets'
-			// A variable with no value, which the call gives one.
-			let name = self.fresh("v")
-			self.line("{kwVar} {name} {kwAs} {self.tyAt(p.t).src}")
-			let v = self.declare(name, t: p.t, owned: true, mutable: true)
-			self.setMoved(v, moved: true)
-			pendingInit.push(v)
-			return name
-		end 'sets'
 		if self.chance(60) 'read'
 			let ps = self.places(p.t, mutable: false)
 			if ps.count() > 0 then return self.placeArgument(ps, earlier: earlier)
@@ -1906,14 +1895,7 @@ type Generator
 		if scopes.isEmpty() then panic("fuzz: a statement with no scope")
 		let top = scopes.count() - 1
 		let declared = scopes.get(top).count()
-		pendingInit = project.CountList.create(0)
-		if self.runAction(a, depth: depth) 'written'
-			let initialised = exchange(pendingInit, value: project.CountList.create(0))
-			for i in 0 upto initialised.count() 'init'
-				self.setMoved(initialised.get(i), moved: false)
-			end 'init'
-			return true
-		end 'written'
+		if self.runAction(a, depth: depth) then return true
 		truncate(out, keep: mark)
 		while (try scopes.get(top) otherwise panic("scopes: index out of range")).count() > declared 'declarations'
 			try (try scopes.get(top) otherwise panic("scopes: index out of range")).pop() otherwise ignore
@@ -1945,7 +1927,6 @@ type Generator
 			actMatchLet then return self.actMatchLet(depth)
 			actBoth then return self.actBoth(depth)
 			actTargetHold then return self.actTargetHold(depth)
-			actSet then return self.actSet(depth)
 			actUninit then return self.actUninit(depth)
 			actMethod then return self.actMethod(depth)
 			actGeneric then return self.actGeneric(depth)
@@ -2010,8 +1991,7 @@ type Generator
 		return true
 	end 'actUninit'
 
-	// assignInScope assigns the variable name an owned value in a block of its own: a variable that the value declares (a
-	// sets argument's) is not seen after it.
+	// assignInScope assigns the variable name an owned value, as the body of a block.
 	function assignInScope(mutates self, name String, t Count)
 		self.openBlock()
 		let value = self.owned(t, depth: 1)
@@ -2820,27 +2800,20 @@ type Generator
 		var params = ParamList.create(0)
 		scopes = Scopes.create(0)
 		self.push()
-		var setParams = project.CountList.create(0)
 		let first = self.anyType()
 		let second = self.anyType()
 		for i in 0 upto paramCount 'params'
 			var t = first
 			if self.pick(2) == 1 then t = second
 			if self.tyAt(t).kind == Kind.kSlotKey then t = tCount
-			var conv = convention(self.pick(5))
+			var conv = convention(self.pick(4))
 			if self.scalar(t) and conv == kwConsumes then conv = ""
 			let paramName = "a{i}"
 			params.push(Param.make(paramName.clone(), t: t, conv: conv.clone()))
 			var text = ""
 			if conv != "" then text = "{conv} "
 			parts.push("{text}{paramName} {self.tyAt(t).src}")
-			let v = self.declare(paramName, t: t, owned: conv == kwConsumes or conv == kwSets, mutable: conv == kwMutates or conv == kwSets)
-			if conv == kwSets 'sets'
-				// A sets parameter starts with no value, and the function gives it one before it does anything else, except in a
-				// program that is careless about it.
-				self.setMoved(v, moved: true)
-				setParams.push(v)
-			end 'sets'
+			_ = self.declare(paramName, t: t, owned: conv == kwConsumes, mutable: conv == kwMutates)
 		end 'params'
 		var header = "{kwFunction} {name}({parts.joined(separator: ", ")})"
 		if hasFnRet then header = "{header} {kwReturns} {self.tyAt(fnRet).src}"
@@ -2850,15 +2823,6 @@ type Generator
 		loop = 0
 		budget = 14
 		self.openBlock()
-		for i in 0 upto setParams.count() 'sets'
-			if not self.careless() 'initialised'
-				let v = setParams.get(i)
-				let setT = self.varAt(v).t
-				let value = self.owned(setT, depth: 1)
-				self.line("{self.varAt(v).name} = {value}")
-				self.setMoved(v, moved: false)
-			end 'initialised'
-		end 'sets'
 		if self.chance(60) then self.preamble()
 		while budget > 0 'body'
 			self.stmt(3)
@@ -3073,17 +3037,6 @@ type Generator
 		end 'both2'
 		return true
 	end 'bothWith'
-
-	// actSet declares a variable with no value and has a function that takes it as a sets parameter initialise it.
-	function actSet(mutates self, depth Depth) returns bool
-		let p = try self.valuePlace(false) otherwise return false
-		let t = self.placeAt(p).t
-		let name = self.fresh("v")
-		self.line("{kwVar} {name} {kwAs} {self.tyAt(t).src}")
-		self.line("fill({name}, from: {self.placeAt(p).src})")
-		_ = self.declare(name, t: t, owned: true, mutable: true)
-		return true
-	end 'actSet'
 
 	// writeLazyFunction writes a function with a lazy parameter, or two, which it reads in one of the ways of lazyShapes, and in
 	// a careless program twice on one path. A read prints the value, copies it, or passes it on to the lazy parameter of one

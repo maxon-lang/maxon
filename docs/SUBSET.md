@@ -89,7 +89,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   comparisons, `and`/`or`/`xor`/`not`, `x if c else y`, range values `a to b`
   and `a upto b` (see "Iteration"), `as` casts, error enums, `throw`, `throws E`, `try e`,
   `try e otherwise ...` and `try` blocks (see "Errors of the program"), calls with Maxon's
-  positional-then-labelled arguments (a label may be a keyword: `File.rename(from, to: dest)`), parameter conventions (`mutates`, `consumes`, `sets`), `x.clone()`,
+  positional-then-labelled arguments (a label may be a keyword: `File.rename(from, to: dest)`), parameter conventions (`mutates`, `consumes`), `x.clone()`,
   `.name`/`.ordinal`/`.rawValue`, `match consumes x`, payload bindings `case(mutates p)`. There is no subscript: an element is read with `get` and written with
   `set`, as in Maxon, and `a[i]` is a syntax error.
 - A keyword may be a name where Maxon takes one as a declared name and nothing else can stand: the name of a function, a
@@ -224,7 +224,7 @@ ElementIndex`, as maxon's does: it is then a subtype of the parent and of every 
 wherever one of them is declared with no cast; `as` converts the other way, with its check. Two subtypes of one parent
 are two types, but they meet in an operator and in the branches of a conditional at their nearest common ancestor
 rather than being `E3005`, and an operation whose context expects one of them is that one, as any operation is. A
-`mutates` or `sets` parameter takes exactly its type, so a subtype's variable is refused there: the callee could write
+`mutates` parameter takes exactly its type, so a subtype's variable is refused there: the callee could write
 any value of the parent. The parent is a ranged typealias, `int` or `float` (`E2003`), possibly of another module
 (`implements shapes.Index`); the subtype's range lies inside the parent's and is over the same primitive (`E3178`), whether
 or not either holds a negative value; a chain that comes back to the alias is `E3091`. The
@@ -674,7 +674,7 @@ wrote counts wherever the path goes on: a handler of a `try` that throws to a `t
 expression, or that breaks or continues, has changed what it wrote in the code after, and only one that ends in a return, a
 panic or an error of the function has not (`check.forgetWalked`). Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
 every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
-`mutates` or `sets` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
+`mutates` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
 in it), of a written call or of one the code makes with no call syntax (an interpolation's `toString`, and the `current` and
 `advance` that each pass of a `for` makes on the cursor it walks), a closure made that captures a local to change it, a walk of a drain, in the loops nested in the body too; a
 call of a function value and an `await` are opaque and forget whatever may be assigned. At the top, a local the
@@ -816,8 +816,8 @@ loop: where it was on entry, widened by the trip count times the most that the s
 run in one iteration (a statement in an inner `for` runs as often as that loop's trips, and one in an inner `while` is not
 bounded), add and subtract. That span holds everywhere in the loop and after it, so a sum of small values over a loop of a
 guarded length needs no `try`, and an operation is judged against it too, which is how a sum that fits only because the
-loop is short is proven. Any other write to the local in the body (another assignment, a call that takes it as `mutates`
-or `sets`, its declaration in the body), and a `when` in the body, make it an ordinary variable again, and so does a bound
+loop is short is proven. Any other write to the local in the body (another assignment, a call that takes it as `mutates`,
+its declaration in the body), and a `when` in the body, make it an ordinary variable again, and so does a bound
 that is not smaller than the type's. What `e` adds is found by a probe, a walk of the body from the state that forgetting
 gives, which records no error and no `Fails` and leaves no state behind; only a loop that contains such a statement, and
 that is not inside a probe, is probed, so the cost is at most one extra walk of each loop's body per loop around it. A
@@ -859,13 +859,13 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   box for each record inside `x`, and each union held in a box, and a new string for each string, so that every value has an owner of its
   own to free it. A value whose type is not `Copyable` has no `clone()` (`E3918`).
 -  **Conventions.** A parameter takes its argument as `let` (no marker: an immutable borrow), `mutates` (a mutable
-  borrow; the caller sees the change and passes no marker), `consumes` (the callee owns it) or `sets` (the callee
-  initialises it). The marker comes before the name (`consumes item T`). A method's receiver is `self` (let), `mutates
+  borrow; the caller sees the change and passes no marker) or `consumes` (the callee owns it). The marker comes before the
+  name (`consumes item T`). A method's receiver is `self` (let), `mutates
   self`, `consumes self` or `destructs self`. A `consumes` parameter is owned but not mutable, like a `let` local: move it into a `var` to
-  change it. Assignment, and passing as `mutates`, need a mutable place: a `var`, a `mutates` or `sets` parameter, or
+  change it. Assignment, and passing as `mutates`, need a mutable place: a `var`, a `mutates` parameter, or
   `mutates self`, through fields that are all `var` (`E2013`). `self` itself is the receiver and not a place that can be
   replaced, so it is never a `mutates` argument (`E2013`); a field of it can be, and a method can be called on it.
--  **Borrows are second-class.** A `let`, `mutates` or `sets` parameter, a `match` binding of a payload that is not a
+-  **Borrows are second-class.** A `let` or `mutates` parameter, a `match` binding of a payload that is not a
   scalar, and anything reached through one is borrowed: moving it anywhere (a binding, a field, a `consumes` argument,
   the return value) is `E3900`. An element of a collection, which the collection owns, and a part of a frozen value or
   of a temporary, which is dropped when its statement ends, are not moved out either (`E3901`); `clone()` is the fix for
@@ -924,7 +924,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   returned as its value, but by a method that lends by address (below). An interface result that the function puts in a
   box is judged as the value put in it, any scalar being accepted. Any other local is the function's own, as are the
   variable of a `for mutates`, a binding of `match consumes`, a value made in the function (a call's own result, a
-  record, a String with parts) and the place of a `consumes`, `destructs` or `sets` parameter, and so is every local in
+  record, a String with parts) and the place of a `consumes` or `destructs` parameter, and so is every local in
   a method that lends a place to be changed, whose result is an address. A place in one is `E3926`, whose message says
   what to write; a view among the items of a tuple
   that borrows from one is `E3927`, and a place in a `lazy` parameter is `E3986`. A `mutates self` method lends through a binding
@@ -970,7 +970,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `let` projection in Hylo borrows its `let` arguments. The body decides for what `returns borrowed` gives alone, a place or a
   view: a value that holds a borrow and is given without it, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
   judged by the signature. Everywhere a place is held (an argument while later ones are evaluated, an operand, a for
-  over it, a match binding of it) the result holds each of those, and an argument passed `mutates`, `consumes` or `sets`
+  over it, a match binding of it) the result holds each of those, and an argument passed `mutates` or `consumes`
   beside it that overlaps one is `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view
   borrows nothing of `i`. A scalar
   argument lends nothing to a result that is not a scalar. A view or a cursor is no scalar: it lends, and a result lent
@@ -1140,14 +1140,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   from within what it holds, from itself, or from what the assignment keeps (above), as a parser narrows what is left to read with `rest = rest.sliceBytes(n,
   endPos: rest.byteLength())`: no copy, no allocation, and nothing drops. A result lent from another place, which the
   `var` could outlive, is `E3927`, any other value, which would need an owner, is `E3901`, and changing it in place
-  (passing it `mutates` or `sets`) is `E2013`; each is fixed by binding the `var` to a copy, `.clone()`, which owns its
+  (passing it `mutates`) is `E2013`; each is fixed by binding the `var` to a copy, `.clone()`, which owns its
   value. The rule is local to the function, as a re-borrow of the same place in Rust is; a projection in Hylo is never
   rebound (assigning a `let` projection is an error and assigning an `inout` one writes through it), so a `var` view
   follows Hylo in everything but that it may be rebound.
 - **Exclusivity.** A place is a local or parameter followed by field selections and element selections (what `a.get(i)`
   lends, see "Primitives"), and two places overlap when one is a prefix of the other (`a` and `a.f`; `a.f` and `a.g` do
   not; two elements of `a` do, for every index; the variable of a `for mutates` is an element of the array it walks,
-  see "Iteration"; a `mutates` match binding is a payload of its subject, apart from the others of its case). An argument passed `mutates`, `consumes` or `sets`
+  see "Iteration"; a `mutates` match binding is a payload of its subject, apart from the others of its case). An argument passed `mutates` or `consumes`
   must not overlap any other argument of the call, receiver included (`E3186`). The rule applies to every
   argument that names a place, scalars too, except that a value a `consumes` parameter copies (a scalar or a frozen
   value) is read there as a `let` argument is, so `m.upsert(i, value: i)` is fine, and a value that owns nothing (a
@@ -1181,21 +1181,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `mutates` access begins, left to right, so an operand that only reads the place first, `sum(s.byteLength(), b: put(s))`
   or `f(s.clone(), n: put(s))`, sees it as it was and is not refused (see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Initialisation.** `var x as T` declares a variable with no value. Reading it before every path has assigned
-  it is `E3902`. A `sets` parameter starts without a value and must have one on every path that returns
-  (`E3903`); its argument must be a variable that has no value at the call (`E3904`) and that no closure making the call
-  captured: one declared without a value or one whose value was ended or moved on, which has a value after the call, and
-  not before: another argument of the same call that reads it is `E3902`. A variable that holds a droppable value on some
-  path only is an argument as it may be assigned, which drops what it holds; a promise that some path did not await is
-  `E3904`.
-- **A failure gives a `sets` argument nothing.** A function that throws may have a `sets` parameter. Where the call returns
-  its argument has a value. Where the call fails its argument has no value, whatever the function gave it: a path that throws
-  leaves the parameter without one, so a failure that leaves the function drops what the parameter was given (`ir.throwTerminal`),
-  and one that must be ended is `E3919` there (a promise `E3213`), whether the function throws, passes a call's failure on or leaves
-  by a handler. The function borrows the parameter, so it cannot end the value itself: it keeps it in a variable of its own
-  until nothing can fail, and then gives it. Where the handler meets the path of the call that returned, the variable is one that
-  was assigned on one path: reading it is `E3902`, and a value that must be ended is `E3919`. The error may not borrow what
-  the function gave the parameter (`E3927`). Such a function is no function value, since no function type says that its
-  function throws (`E3101`), and an `async` call (`E2015`) and a message (`E3217`) take no `sets` parameter at all.
+  it is `E3902`.
 
 ### Borrowing values
 
@@ -1249,7 +1235,7 @@ and an index, and nothing counts references.
   or for the place of a `consumes` or `destructs` parameter). A name that stands for something else is judged there by
   what that borrows: a binding of a `match` that does not consume its subject by the subject, the variable of a `for` by
   what it walks, and a `let` bound to a borrowed
-  result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` or a `sets` argument of a
+  result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a
   type that holds a borrow, only where that place borrows the same already (a `var` declared with no value borrows nothing yet), or is a parameter and it borrows only what the caller lends
   (`E3927`). What is read through a `let` or a `var` bound to a borrowed result borrows that name, not what lends it, so it is
   stored only where the name is borrowed already. A `var` bound to a borrowed result owns nothing, so the places it holds
@@ -1352,7 +1338,7 @@ one, given as an argument there fits only if its tuple at that position carries 
 'fn((Xs, Item))', got 'fn((Ys, Item))'`), as maxon's function types compare their tuples, brands and all. Any other position
 is compared by its type, as maxon compares an instance of a generic type whatever its typealias, so a `function(Xs)` takes a
 named function over `Ys`, and a closure is not held to the tuples' brands. `h as Callback` re-brands a value of the same shape (another shape is `E3005`), and so does
-a `return` without a cast. A `mutates` or `sets` parameter of a brand takes a variable of its shape that holds no other
+a `return` without a cast. A `mutates` parameter of a brand takes a variable of its shape that holds no other
 brand, since a value it writes there fits the variable. A conditional of a branded value and an unbranded one of its shape is of the brand; of two
 brands it is `E2028`. A message names a function type by its brand where only the brands differ, and by its shape
 (`fn(Count) returns Count`) where more does, as Maxon's do.
@@ -1481,7 +1467,7 @@ never copies what it captures on its own:
 |---|---|
 | a scalar | copied into the closure, as any scalar is |
 | a local that owns its value (or a `consumes` parameter) | **moved** into the closure, which owns it from then on: using the local afterwards is `E3102` (`its ownership moved to the closure that captures it`), and so is capturing it in a loop; a value with destructors cannot be captured (`E3919`), nor one that is or holds a promise (`E3141`) |
-| a borrow: a `let`, `mutates` or `sets` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
+| a borrow: a `let` or `mutates` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
 | in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed**: the closure holds the variable's address. It borrows one that its body changes, itself or in a closure within it, to be changed, and its writes are the variable's; one that its body only reads it borrows to be read |
 
 A scalar that is lent to be changed (a `mutates` match binding, the variable of a `for mutates` or a parallel loop) is copied
@@ -1500,8 +1486,8 @@ bare in a closure inside an instance method (`count` for `self.count`) is a fiel
 captures as it does for `self.count` written out.
 
 **A closure that borrows does not escape.** A function value holds a borrow when its closure captured one, when it
-took over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let`, `mutates` or
-`sets` parameter of a function type, or a function value a closure captured. One that is owned (a `consumes`
+took over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let` or `mutates`
+parameter of a function type, or a function value a closure captured. One that is owned (a `consumes`
 parameter, a field, an element, the result of a call that lends none back) holds none. A tuple with a function value
 in it holds what that value holds. A value that holds a borrow may be called, bound to a
 local with `let`, `var` or `if let` (which ends with its scope, inside the scope of what it borrows), given on by a
@@ -1526,7 +1512,7 @@ as a whole, or changed by a method or a `mutates` argument that takes the whole,
 it reads, and nothing that part lies in, may be moved out, also where the place is assigned again before the next call
 (`exchange` takes what a place holds and leaves another value there), while a part that it does not name moves as ever; and what a
 mutating closure changes, a variable or a part of one, may not be read, changed, moved or captured again by anything else,
-`self` among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
+`self` among them, named or by a field. What can be replaced is a `mutates` parameter, a variable lent a place to
 change (a `mutates` match binding, the variable of a `for mutates` or a parallel loop), and the `self` of a union, a
 String or an `extension` of an interface (`check.mayBeReplaced`); the `self` of a record or an `Array` stays where it
 is, so its methods may be called. What can be moved out is a part of a `var` that a mutating closure reads, and the `self` of a
@@ -1594,7 +1580,7 @@ type parameter does not meet a requirement that declares a function type there (
 `function take(f E) returns E` does not meet `function take(f Reader) returns Reader`.
 
 The code of a function value may be a closure over a type parameter, which its type does not tell, so a call of one is
-judged by where that code can leave what it is given (`ast.wayOut`): its result, a `mutates` or `sets` parameter, and
+judged by where that code can leave what it is given (`ast.wayOut`): its result, a `mutates` parameter, and
 what it captured where the type `mutates captures`. A result or a parameter is such a place where its type may hold a
 function value (`ast.mayHoldFunction`): a function type, an interface, a type parameter, a promise of anything, whose
 coroutine holds what its call was given, and a tuple, a record, a union, an array, a frozen value, a view or a cursor with
@@ -2106,7 +2092,7 @@ end 'main'
   interface value under the rules of "Ownership", so a borrowed one is `E3900`; a `let` parameter is lent the caller's
   value for the call, in a box in the caller's frame, and the caller keeps it. A function that lends the parameter back
   (`returns borrowed`) writes that box's words to the caller's area, unless it lends by address, and a local that holds
-  the result copies them to a box of its own, as for a lent tuple. A `mutates` or `sets` parameter of an interface type takes only an
+  the result copies them to a box of its own, as for a lent tuple. A `mutates` parameter of an interface type takes only an
   interface value (`E3005`), since the callee could put a value of another type there. Dropping an interface value drops
   what it holds, so the type must be `Droppable` (`E3919`). `clone()` of one is allowed where the interface extends
   `Copyable` (`interface Shape extends Copyable`), which every type that implements it must then be (`E3918`); otherwise
@@ -2441,8 +2427,8 @@ loop that lends it an element, and a local that hides a parameter, another local
 assignment is judged as one of an assignment is. A method called on a table that a
 parameter or the receiver holds is named by the type its declaration gives that place (`check.calleeBeforeBodies`), so
 `side.extend(to: t)`, which grows the side table and reads `t`, keeps `t`. A call it cannot name before the
-bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body, a `sets`
-parameter and, in the inference, a place whose type a type parameter decides all count as a replacement, which ends what was
+bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body
+and, in the inference, a place whose type a type parameter decides all count as a replacement, which ends what was
 known, as for any place. Where the range analysis follows a change at a call, a field of an instance of a generic record has
 the type the instance gives it, through every instance it lies in, so a growth through what such a type lends keeps the keys of
 its table; the inference does not
@@ -2513,7 +2499,7 @@ proves it at each store into an owner and knows it at each read out of one:
   parameter (`exchange(s.slot(), value: v)`) is judged where the code runs with a type that holds a key, by the type the
   receiver has there (`ir.requireGenericStores`).
 - **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
-  `mutates` or `sets` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
+  `mutates` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
   path, as it infers whether it keeps its tables (`check.inferFlags`, `ParamFlag.storesNoKeys`, `FuncFacts.selfStoresNoKeys`,
   carried to other modules in the entry): a call that gives such a parameter or receiver a part of an owner that holds keys of
   its table is refused (`E3057`, naming the owner, whose own stores are proven), so a function that changes only what holds no
@@ -2909,7 +2895,7 @@ one anywhere.
 |---|---|
 | `FixedArray with N T`, `FixedArray with T` | built-in fixed-size array: an array whose count never changes, which its type states (`with 3 Int`, a literal from 1 to 4294967295, `E2069`) or, runtime-sized, its value. `create()` and `create(value: x)` where the type states the count, `create(n)` and `create(n, value: x)` where it does not (`E3194` for the other form), each zeroed where no `value:` is given and `T` has a zero value (`E3106`), and a constant `n` gives the type that states it; `Alias from [a, b]`, of exactly the count a counted alias states, or stating the literal's; `count()`; `get(i)`, which lends the element as an array's does, and `set(i, value: v)` where `T` is `Droppable`; `refill(x)`, which consumes `x`: copies of it over every element, the last `x` itself. A get or a set at an index the range analysis proves inside the count cannot fail and compiles to the access with no check (see "Proven accesses" in COMPILER.md); for a type that states its count, a constant index outside it is `E3005`, and any other index throws `ArrayError.indexOutOfBounds` as an array's does, so it needs a `try` (`E3057`, naming the ranged type that would prove it). No slot of a fixed array is ever empty, so a read of one has no test for an empty slot. A `FixedArray with N T` is a subtype of `FixedArray with T`, so it goes where one is taken and a join of the two is the runtime-sized type. `for x in xs` walks it as an array; inside an `extension FixedArray` its `Self` states no count, one body serves every count, and `countof(Self)` and `Self{}` (that many zero elements, `E3106` at an instance whose element has no zero) read the count of the instance: in a method the receiver's, in a static one it takes before its parameters (see "`sizeof(T)` and `countof(T)`") |
 | `Array with T` | `create(n)`, `n` zero elements, where `T` has a zero value or `n` is the literal `0` (`E3106`): an integer or a float whose range takes 0, a `bool`, an enum none of whose cases writes a raw value or carries a payload (its first case), and a record that maxon packs into a word, an inline packed record, whose zero has every field 0 or `false` — a declared type that takes no type parameter, is no service and has no destructor, of at least one field, each a `let` of a `bool`, a `bits(n)` typealias or an integer range from 0, whose widths on maxon's storage ladder (1 bit to a maximum of 1, 2 to 3, 4 to 15, then 8, 16, 32 or 64 bits, and `n` for `bits(n)`) sum to at most 64; the record is held in place in the array, so its zero is its words, each 0. Every other record, a String, a slot key and a type parameter have none, and the same rule decides `resize` and a fixed array's zeroed `create` and `Self{}`; `filled(n, value: x)` where `T` is `Copyable`; `count()`, `isEmpty()`; `get(i)`, which lends the element where it is (the array still owns it: a copy is `.clone()`, and a value that owns nothing is read, see "Ownership"), and `set(i, value: v)`, where `T` is `Droppable`, both throwing `ArrayError.indexOutOfBounds` past the end, except where the range analysis proves the index inside the count (see "Proven accesses" in COMPILER.md); `push(value)`, which adds one element; `append(other)`, which consumes `other`, another array of the same type, the `toArray()` of a slice among them (an element is `E3005`, as in maxon: that is `push`), and moves its elements in after the last, whatever they are, in one reserve and one copy of their bytes (`rt.array.appendMoved`), which leaves `other` with none, so that its drop frees its buffer alone: a copy is written `a.append(b.clone())`; `a.append(a)` is `E3186`, under the rule that no two names reach one place in a call (see "Where it differs from Maxon" in DIFFERENCES.md): write `a.append(a.clone())`; `growFilled(n, value: x)` and `refill(n, value: x)`, where `T` is `Copyable`, consume `x`: the copies come first and `x` itself is moved in last, or dropped where nothing is added; `insert(at, value: v)`, which clamps `at` to the count; `remove(at)` and `pop()` return `T` and throw `ArrayError`; `swapRemove(at)` is `remove(at)` in constant time, the last element moved into the gap, so the order of the rest changes; `dropEmpty()` |
-| `ArrayView with T` | a view of a run of an array's elements: a lent value that owns nothing, which holds a borrow of the array (see "Borrowing values"), so nothing drops or copies the elements through it, the array cannot change while it lives, and it is never stored, captured or returned past the array. An array's `slice(start, endIndex: e)` makes one of the elements from `start` up to `e`, copying nothing, so it needs no `Copyable`, and throws `ArrayError.indexOutOfBounds` where `start` is past `e` or `e` past the count (maxon's slice copies: see "Where it differs from Maxon" in DIFFERENCES.md); an `Array with T` or a `FixedArray` of `T` given to a `let` parameter of `ArrayView with T` is lent as a view of the whole array, with no copy, and never the reverse: a view is no array, and a `mutates`, `sets` or `consumes` parameter takes a view only. `count()`, `isEmpty()`; `get(i)`, `first()` and `last()`, which lend the element where it stands in the array, read-only, and throw `ArrayError.indexOutOfBounds` outside the run, except where the range analysis proves the index inside the view's count (see "Proven accesses" in COMPILER.md); `toArray()`, where `T` is `Copyable`, copies the run out into an array of its own; `slice(start, endIndex: e)` is a view of a run of the view, which sees the same array and throws as an array's does; `for x in v` lends each element where it stands, read-only, and `for (i, x) in v.enumerated()` gives its index too, as an array's loop does, and a loop over a view that is no variable holds the array while the body runs (`E3186`); `equals(other)` and `contains(x)` compare the elements in place, of the types an array's built-in methods compare in place (an integer, a `bool`, a `String`, an enum; `E3004` for any other); `findFirst(x)`, of an `Equatable` element, is the index of the first equal element and throws `ArraySearchError.notFound` where none is, the library's one search for an array and a view (`stdlib/collections/array`), which also has `findFirstWhere(keep)` (the index of the first element `keep` holds for, throwing the same error), `containsWhere(keep)`, `binarySearch(target)` of a `Comparable` element and `binarySearchBy(probe)`, each answering the index in the view and, for the binary searches, whether the element is there; `readWord64(at)`, `readWord32(at)` and `readWord16(at)` of an `ArrayView with Byte` are a `ByteArray`'s over the run, with the same proofs of their room. A generic function's `ArrayView with T` parameter takes an `Array with T` too, whose element fixes `T`. A record or a tuple keeps a view among its own words; a union case may not hold one (`E3927`), since it would keep it in a box of its own |
+| `ArrayView with T` | a view of a run of an array's elements: a lent value that owns nothing, which holds a borrow of the array (see "Borrowing values"), so nothing drops or copies the elements through it, the array cannot change while it lives, and it is never stored, captured or returned past the array. An array's `slice(start, endIndex: e)` makes one of the elements from `start` up to `e`, copying nothing, so it needs no `Copyable`, and throws `ArrayError.indexOutOfBounds` where `start` is past `e` or `e` past the count (maxon's slice copies: see "Where it differs from Maxon" in DIFFERENCES.md); an `Array with T` or a `FixedArray` of `T` given to a `let` parameter of `ArrayView with T` is lent as a view of the whole array, with no copy, and never the reverse: a view is no array, and a `mutates` or `consumes` parameter takes a view only. `count()`, `isEmpty()`; `get(i)`, `first()` and `last()`, which lend the element where it stands in the array, read-only, and throw `ArrayError.indexOutOfBounds` outside the run, except where the range analysis proves the index inside the view's count (see "Proven accesses" in COMPILER.md); `toArray()`, where `T` is `Copyable`, copies the run out into an array of its own; `slice(start, endIndex: e)` is a view of a run of the view, which sees the same array and throws as an array's does; `for x in v` lends each element where it stands, read-only, and `for (i, x) in v.enumerated()` gives its index too, as an array's loop does, and a loop over a view that is no variable holds the array while the body runs (`E3186`); `equals(other)` and `contains(x)` compare the elements in place, of the types an array's built-in methods compare in place (an integer, a `bool`, a `String`, an enum; `E3004` for any other); `findFirst(x)`, of an `Equatable` element, is the index of the first equal element and throws `ArraySearchError.notFound` where none is, the library's one search for an array and a view (`stdlib/collections/array`), which also has `findFirstWhere(keep)` (the index of the first element `keep` holds for, throwing the same error), `containsWhere(keep)`, `binarySearch(target)` of a `Comparable` element and `binarySearchBy(probe)`, each answering the index in the view and, for the binary searches, whether the element is there; `readWord64(at)`, `readWord32(at)` and `readWord16(at)` of an `ArrayView with Byte` are a `ByteArray`'s over the run, with the same proofs of their room. A generic function's `ArrayView with T` parameter takes an `Array with T` too, whose element fixes `T`. A record or a tuple keeps a view among its own words; a union case may not hold one (`E3927`), since it would keep it in a box of its own |
 | `SlotKey with T` | no operations; `==` and `!=`. The library tiers alone (`E3185`) make one of a word, `SlotKey.fromWord(w)` through a typealias of the instance, and read its word, `key.word()`, a `Count`: each is the word itself, which a slot map of the library packs its slot and the slot's generation into |
 | `__ManagedMemory with T` | maxon's raw buffer, which only the library tiers name (`E3185`): the box of an array, seen through maxon's buffer operations, each the array operation that does the same, so there is one implementation of each on either target. `length()`, `capacity()`; `get(i)`, which lends the element as an array's does, throwing `__ManagedMemoryError.indexOutOfBounds` past the end (a buffer is only ever an array's, which has no empty slot below its count); `set(i, value:)`, `swap(i, j: j)` (an exchange in place, no copy), `append(other)`, `remove(at)`, `swapRemove(at)`, `clear()`, `slice(start, endIndex:)` (a copy), `grow(n)` (`reserve`), `setLength(n)` (`resize`), which are the array operations of the same name, and `__ManagedMemory.create(capacity, elementSize:)`, an empty buffer with room for `capacity`, typed by the call as "The raw surface is the library tiers'" says (see "Where it differs from Maxon" in DIFFERENCES.md for what is not provided). `xs.managed` is the buffer of an array: the array itself seen as one, so it is borrowed, moved and dropped as `xs` is (`let m = xs.managed` moves `xs`) |
 | `__SlotArray with T` | the slot array of the library's slot tables, which only the library tiers name (`E3185`): an array whose slots below its count may be empty. It is `Array with T` under another name, the same box and drop and copy, and each operation is the array operation of the same name at the same intrinsic: `count()`, `push(value)`, `get(i)` (a lend, throwing `ArrayError.emptySlot` at an empty slot) and `clear()`, as an array's. Its own are the operations that leave or meet an empty slot: `create(n)`, `n` empty slots, legal for every element; `adopt(array)`, the slot array of an array, every slot filled, which consumes the array and takes its box as it is, with no copy, for a library collection that takes an array literal as its slots; `clear()`, which drops the element of each filled slot, skipping the empty ones, and keeps the buffer; `dropEmpty()`, which ends a slot array whose every slot is empty and, unlike an array's, tests nothing, as the slot table that calls it tests its own count of elements;; `clearSlot(at)`, which drops the element at an index and leaves the slot empty, a hash table's tombstone, and its two other halves, which drop nothing, so a slot table holds an element without `Droppable`: `fillSlot(at, value: v)` moves a value into an empty slot and traps past the end or at a slot that holds an element, and `takeSlot(at)` moves the element out, leaves the slot empty and throws `indexOutOfBounds` past the end and `emptySlot` at an empty slot; `lendSlot(at)` lends the element at an index with the access its caller has to the slot array (a place in it, see "Ownership"), trapping past the end and at an empty slot, the one unchecked access that a SlotMap's and a List's `get` lend through (of byte-sized elements, which it packs, the element's byte, see "Ownership", the bytes lent by address); and `createCursor()`, a `__SlotArrayCursor with T` at its first slot, which a SlotMap's and a List's iterators walk. A slot array has no `.managed`: a buffer is only ever an array's. An empty slot of a managed element is 0, maxon's, the empty place a drop does nothing with, so dropping a slot array drops only the full slots, and a copy keeps an empty slot empty; `get` and a cursor's `peek` of an empty slot throw `emptySlot`, and a read that lends it (`lendSlot`, a cursor's `current()`) panics with maxon's `empty slot: element N of the array was never filled`, so no element that is not there is ever lent. Over a scalar, or a record held in place, an empty slot is the element 0, so those tests catch a misuse only where the zero is no value of the element; which slots are filled is the slot table's to know (a List's count, a SlotMap's live keys, a Slots' flag of each slot, a Cell's count of none or one), and the slot array has no `isFilled`. A plain `Array` has none of these operations, so it never has an empty slot below its count |
@@ -3509,7 +3495,7 @@ that the interpolation writes, with the specifier. With a specifier, `{x:spec}`,
 same way. A `toString` that takes `mutates self` changes the value as the written
 call `{x.toString()}` does, and is judged as it is (`E2013` on a `let`, `E3197` on a frozen value, `E3186` where an
 earlier part reads what it changes). The interpolation never gives the value up, so one that takes `consumes self`, or
-its format as `mutates`, `sets` or `lazy`, is `E3187` at the part. A text that `toString` lends (`returns borrowed String`)
+its format as `mutates` or `lazy`, is `E3187` at the part. A text that `toString` lends (`returns borrowed String`)
 is copied into the string from where it lies, and the part holds the places that the result of the written call would hold
 (`check.lendersOf`) until the string is joined, so a later part that changes, replaces or moves one is `E3186`; a value
 made in the part lives until then. An interpolation measures its parts (a String's length, a literal's
@@ -4182,7 +4168,7 @@ The loop's spellings, one for each need:
 What the body may do is proved by the checker from the borrow rules, with no run-time check:
 
 - It reads what is around it and changes or moves only its own element and what it declares (`E3962`, which says to
-  write each iteration's result into its element): an assignment, a `mutates`, `sets` or `consumes` argument, a
+  write each iteration's result into its element): an assignment, a `mutates` or `consumes` argument, a
   `mutates self` call, an await of a promise from around it.
 - Where it changes a part of its element, it reads nothing from around the loop that overlaps that part, in any element of the
   array (`E3962`, `check.requireIterationsApart`): another iteration is changing it. The rule goes by place, so it is the same for the
@@ -5134,7 +5120,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `ast.unsendableToService`): a message could call it only by waiting on what the check cannot see (`E3221`). An interface
   value may bring one to a service in its box, which then owns all that the function value holds, since code puts none there
   that it is only lent ("A lent function value does not outlive its call"). A
-  parameter is `let` or `consumes`, never `mutates` or `sets` (`E3217`); either way its argument moves into the service,
+  parameter is `let` or `consumes`, never `mutates` (`E3217`); either way its argument moves into the service,
   so the sender's variable is spent (`E3102`), and the contents of a frozen value, which are lent, are not sent (`E3217`).
   The state holds no promise (`E3216`).
 - A message is as visible as its service and no more (`E3167`), as maxon holds it: an unexported type that its module
@@ -5328,7 +5314,7 @@ so a formatter bug never changes a program.
 ### Default parameter values, static fields, default throws and fallthrough
 
 A parameter takes a default with `= expr` after its type (`function connect(port Port = 80, retries Retries = 3)`), on any
-parameter that is not `mutates` or `sets`, and on a function or a method but not on an interface requirement, a union case or a
+parameter that is not `mutates`, and on a function or a method but not on an interface requirement, a union case or a
 closure (`E2015`, which names the parameter and says to remove the default and pass the place at each call; the call that leaves the argument out is not refused again for it). The default is an expression of the module that declares the function, written and resolved there without the
 parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
 constant, an enum case or a `static let` reads it there). What the default makes lives as long as an argument written
@@ -5436,7 +5422,7 @@ only where the callee reads the parameter, so `log.debug("x = {expensive()}")` c
 level and a branch: nothing of the argument is evaluated, allocated or boxed. A default of a lazy parameter is lazy too.
 
 - **At the call** the argument may only read the caller's places, which it lends until the call ends. It moves none,
-  consumes none, passes none to a `mutates` or `sets` parameter, directly or through a place that a method lends, calls no
+  consumes none, passes none to a `mutates` parameter, directly or through a place that a method lends, calls no
   function value of the caller's that `mutates captures`, and no other argument of the same call, nor its receiver,
   changes or takes a place it reads, a part of one or what holds one, itself or anywhere nested in it: a call, a branch, a
   fallback, a closure it makes, or a change through a lend (`E3983`, whose fix binds the value with `let` before the

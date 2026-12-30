@@ -131,7 +131,7 @@ end 'writesWholeFloat'
 export union ForeignCrossing
 	// byValue is a number, a bool, a ForeignPointer or a record.
 	byValue(value CValue)
-	// address is the address of one value, which its parameter's convention says C reads, changes or sets. A nullable one is
+	// address is the address of one value, which its parameter's convention says C reads or changes. A nullable one is
 	// null for none.
 	address(value CValue, nullable bool)
 	// elements is the address of the elements of an array.
@@ -214,7 +214,6 @@ export enum ForeignFaultKind implements Error
 	textGiven
 	textElement
 	wideResult
-	arraySet
 	arrayMoved
 	arrayResult
 	arrayField
@@ -449,7 +448,6 @@ function callbackParameter(p Project, ms ModuleState, from ForeignScope, library
 	return match param.conv 'convention'
 		convLet gives refusedAt(place, kind: ForeignFaultKind.callbackChanging, t: param.ty) if changing else foreignCallback(p, ms: ms, from: from, library: library, t: param.ty, place: place)
 		convMutates gives foreignCallback(p, ms: ms, from: from, library: library, t: param.ty, place: place) if changing else refusedAt(place, kind: ForeignFaultKind.callbackReplaced, t: param.ty)
-		convSets or
 		convConsumes gives refusedAt(place, kind: ForeignFaultKind.functionHeld, t: param.ty)
 		convDestructs gives panic("ast: a parameter that ends its receiver")
 	end 'convention'
@@ -538,8 +536,7 @@ end 'valueParameter'
 function passedAs(value CValue, param ParamSpec, nullable bool, place String) returns ForeignCrossing
 	return match param.conv 'convention'
 		convLet gives ForeignCrossing.address(value.clone(), nullable: nullable) if value.isRecord else ForeignCrossing.byValue(value.clone())
-		convMutates or
-		convSets gives ForeignCrossing.address(value.clone(), nullable: false)
+		convMutates gives ForeignCrossing.address(value.clone(), nullable: false)
 		convConsumes gives recordByValue(value, place: place, t: param.ty, past: ForeignFaultKind.largeMoved) if value.isRecord else refusedAt(place, kind: scalarMoved(value), t: param.ty)
 		convDestructs gives panic("ast: a parameter that ends its receiver")
 	end 'convention'
@@ -603,7 +600,6 @@ end 'spansCType'
 
 // foreignArray is how param, an Array, crosses: the address of its elements, which C reads or changes in their places.
 function foreignArray(p Project, ms ModuleState, from ForeignScope, param ParamSpec, place String) returns ForeignCrossing
-	if param.conv == Convention.convSets then return refusedAt(place, kind: ForeignFaultKind.arraySet, t: param.ty)
 	if param.conv == Convention.convConsumes then return refusedAt(place, kind: ForeignFaultKind.arrayMoved, t: param.ty)
 	var walk = CrossingWalk.of(from, texts: FieldTexts.inElement)
 	return match consumes laidOut(p, ms: ms, t: typeArgAt(ms.types, reads: p.types, t: param.ty, index: 0), place: elementOf(place), walk: walk) 'element'

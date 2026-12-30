@@ -281,7 +281,8 @@ on Linux and macOS what Go does on Windows:
 - **The same code for every build.** The runtime reads no build option: what an option changes is the entry stub's
   (`maxon-bin/backend/entry.maxon`), as `--count-allocations` makes the stub call `checkLeaks`.
 - **No primitives.** The runtime implements `Array`, `Map` and the rest, so it uses none of them. A function that can miss
-  throws a payload-less error (`Miss` of `miss.maxon`, or one of its own file's), which costs registers only; an entry the
+  throws a payload-less error (`Miss` of `miss.maxon`, or one of its own file's), which costs registers only; one with several
+  values returns a tuple, which allocates nothing where each element is a word with nothing to drop; an entry the
   compiler calls throws nothing; a failure that cannot be passed on is a `panic`, whose message is a literal, or
   `exitProcess`.
 - **A layout is a named constant of `layout_gen.maxon`** (the table is `maxon-bin/backend/abi.tsv`), never a number in the code that reads the box.

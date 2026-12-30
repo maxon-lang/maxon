@@ -26,9 +26,8 @@ let foreignQualifier = "foreign."
 union UnfitFound
 	// narrowed is a number type that lacks values of the C scalar that it is over.
 	narrowed(name String, scalar String)
-	// holder is a record with such a number in it, and pointer a foreign pointer, which is never null.
+	// holder is a record with such a number in it.
 	holder(name String)
-	pointer(name String)
 	// elsewhere is a type that another module declares, which nothing here holds to C's.
 	elsewhere(name String)
 
@@ -36,7 +35,6 @@ union UnfitFound
 		return match self 'found'
 			narrowed(name, scalar) gives "`{name}` is narrower than C's `{scalar}`"
 			holder(name) gives "`{name}` holds a number narrower than its C type"
-			pointer(name) gives "a `{name}` that C leaves null fails the call"
 			elsewhere(name) gives "`{name}` is of another module, where it cannot be held to C's type"
 		end 'found'
 	end 'fault'
@@ -46,7 +44,6 @@ union UnfitFound
 		return match self 'found'
 			narrowed(name, scalar) gives "write `{scalar}`, or give `{name}` the whole range of `{scalar}`"
 			holder(name) gives "give each number of `{name}` the whole range of its C type"
-			pointer(_) gives "name `{written}` in `outputs:`, or take the hint out"
 			elsewhere(_) gives "write the C type that it stands for"
 		end 'found'
 	end 'remedy'
@@ -57,15 +54,10 @@ export type UnfitTypes implements Cloneable
 	var narrowed as TextByName
 	// holders are the records that hold such a number, however deep.
 	var holders as NameSet
-	var pointers as NameSet
 
 	static function none() returns UnfitTypes
-		return UnfitTypes{narrowed: TextByName.new(), holders: NameSet.new(), pointers: NameSet.new()}
+		return UnfitTypes{narrowed: TextByName.new(), holders: NameSet.new()}
 	end 'none'
-
-	function takePointer(mutates self, name String)
-		pointers.insert(name.clone(), value: true)
-	end 'takePointer'
 
 	// foundIn is why a value of the type that typeText writes may be none of it. One of which every value of C's is one is a
 	// miss.
@@ -74,7 +66,6 @@ export type UnfitTypes implements Cloneable
 			let name = (try word.cutPrefix(foreignQualifier) otherwise word).clone()
 			if narrowed.has(name) then return UnfitFound.narrowed(name.clone(), scalar: narrowed.getOr(name, fallback: "").clone())
 			if holders.has(name) then return UnfitFound.holder(name.clone())
-			if pointers.has(name) then return UnfitFound.pointer(name.clone())
 			if name.contains(".") then return UnfitFound.elsewhere(name.clone())
 		end 'words'
 		throw Miss.notFound

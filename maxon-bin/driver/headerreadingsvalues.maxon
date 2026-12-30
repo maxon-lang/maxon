@@ -34,7 +34,6 @@ function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.Header
 		elements(element, direction) then compareElements(r, run: run, d: d, here: element, direction: direction, id: there.typeId, place: at)
 		text(wide) then compareText(r, run: run, d: d, wide: wide, id: there.typeId, place: at)
 		pointer(pointer) then comparePointer(r, run: run, d: d, here: pointer, there: there, place: at)
-		pointerSet(pointer) then comparePointerSet(r, run: run, d: d, here: pointer, id: there.typeId, place: at)
 		callback(called) then compareCallback(r, run: run, d: d, here: called, id: there.typeId, place: at)
 	end 'form'
 end 'compareValue'
@@ -159,7 +158,7 @@ function numberAdvice(types cheader.CTypes, cType ast.CType, to cheader.CTypeId,
 	if place.isResult then return place.pointerAdvice()
 	if place.isGivenByC then return "C gives an address; write a record or a ForeignPointer"
 	if not types.isVoid(to) and not numberFits(types, id: to, cType: cType, signIsOpen: true) then return takesAddress
-	return "{takesAddress}; write a record or an Array" if types.isConst(to) else "{takesAddress}; write 'mutates' or 'sets'"
+	return "{takesAddress}; write a record or an Array" if types.isConst(to) else "{takesAddress}; write 'mutates'"
 end 'numberAdvice'
 
 function compareAddress(mutates r FunctionReading, types cheader.CTypes, id cheader.CTypeId, place ReadingPlace)
@@ -206,8 +205,8 @@ function compareBehind(mutates r FunctionReading, run HeaderRun, d cheader.Heade
 		if undecideBehind(r, d: d, id: to, place: place, definitionChecked: address) then return
 		let isArray = standsForArray(d.types, here: here, to: to, there: there)
 		var at = place.clone()
-		// C is who sets the address, so what a condition says of it is what C gives.
-		if here.isAddress() and direction == CrossingDirection.given then at.isGivenByC = true
+		// A program lends the room, and C sets the address in it: what a condition says of it is what C gives.
+		if here.isAddress() and direction == CrossingDirection.changed then at.isGivenByC = true
 		compareBytes(r, run: run, d: d, here: here, id: there.written if isArray else to, place: at, rule: BytesRule.several)
 		if not isArray and not place.isGivenByC then compareCount(r, types: d.types, here: here, to: to, count: there.count, place: place)
 	end 'bytes'
@@ -376,28 +375,6 @@ function comparePointer(mutates r FunctionReading, run HeaderRun, d cheader.Head
 	let verb = "gives" if place.isGivenByC else "takes"
 	r.differ(place, reason: "C {verb} a number; write it, or a ForeignPointer" if isWord(d.types, id: there.typeId) else "")
 end 'comparePointer'
-
-// comparePointerSet compares the address of a foreign pointer that C sets, which is what a pointer to a pointer is for.
-function comparePointerSet(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingPointer, id cheader.CTypeId, place ReadingPlace)
-	let to = try d.types.pointedAt(id) otherwise 'value'
-		r.differ(place, reason: "")
-		return
-	end 'value'
-	if d.types.isConst(to) 'read'
-		r.differ(place, reason: "C only reads it")
-		return
-	end 'read'
-	if d.types.isVoid(to) then return
-	if let why = try d.types.undecidedOf(to) 'undecided'
-		undecideType(r, d: d, place: place, why: why, isWhole: false)
-		return
-	end 'undecided'
-	if let held = try d.types.pointedAt(to) 'inner'
-		compareIdentity(r, run: run, d: d, here: here, to: held, text: d.types.textOf(to), place: place)
-	end 'inner' else 'none'
-		r.differ(place, reason: "")
-	end 'none'
-end 'comparePointerSet'
 
 // compareIdentity holds a foreign pointer to the one type of C that its first use gives it. text is how the header writes the pointer
 // to the type to.

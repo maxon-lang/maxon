@@ -125,9 +125,8 @@ type OwnFact implements table.Keyed
 	// aroundLoop is whether the fact reached where it is over a loop's back edge, from a later iteration's code: a use that
 	// comes before the move in the source then meets the move of an earlier iteration.
 	var aroundLoop as bool
-	// maybe is whether only some of the paths that joined here spent the promise (an await, a cancel, a store, a move), or left
-	// the sets parameter without a value that must be ended, so the others still hold it: a later use of it is a use of a spent
-	// promise or of no value, and a way out drops it.
+	// maybe is whether only some of the paths that joined here spent the promise (an await, a cancel, a store, a move), so the
+	// others still hold it: a later use of it is a use of a spent promise, and a way out drops it.
 	var maybe as bool
 	// said is whether a use of the moved value was reported, after which a value that must be ended stays moved and its
 	// later uses say nothing more.
@@ -702,20 +701,6 @@ type OwnObliged
 end 'OwnObliged'
 
 typealias OwnObligedList = Array with OwnObliged
-
-// OwnParam is a parameter of the function being checked: its local, or noLocal for one the body does not name (`_`), and where it
-// is declared.
-type OwnParam
-	var index as Count
-	var local as ast.LocalID
-	var site as diag.U32
-
-	static function make(index Count, local ast.LocalID, site diag.U32) returns OwnParam
-		return OwnParam{index: index, local: local, site: site}
-	end 'make'
-end 'OwnParam'
-
-typealias OwnParams = Array with OwnParam
 
 type OwnFrame
 	var target as ast.NodeID
@@ -1375,17 +1360,10 @@ type Ownership
 	var fn as ast.FuncID
 	var frames as OwnFrames
 	var projections as OwnProjections
-	var setParams as ast.LocalIDList
-	// initialising are the variables that the call being checked gives a value, through sets parameters. They have one
-	// when the call has run, so the arguments of that same call still find them empty.
-	var initialising as ast.LocalIDList
 	var accesses as CallAccesses
 	// obliged are the locals in scope that own a value which cannot be dropped, in declaration order. A scope ends by
 	// checking and removing the ones it declared; the facts of an obliged local say that it holds nothing.
 	var obliged as OwnObligedList
-	// obligedSets is how many of obliged are sets parameters, which are the first of them: a return gives the caller what
-	// they hold, and only a failure drops it.
-	var obligedSets as Count
 	// partials counts the partly moved facts the function has made: while it is 0, a read or an assignment of a field
 	// path needs no look at the facts.
 	// errsMark is the count of errors when the pass started on the current function or value: a halting error since then
@@ -1545,7 +1523,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), deciding: BoolIntMap.new(), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), deciding: BoolIntMap.new(), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1591,10 +1569,6 @@ type Ownership
 	function scopeAt(at Count) returns borrowed OwnScope
 		return try scopes.get(at) otherwise panic("Ownership.scopes: an index past the end")
 	end 'scopeAt'
-
-	function setParamAt(at Count) returns borrowed ast.LocalID
-		return try setParams.get(at) otherwise panic("Ownership.setParams: an index past the end")
-	end 'setParamAt'
 
 	function staleAt(at Count) returns borrowed OwnStale
 		return try stale.get(at) otherwise panic("Ownership.stale: an index past the end")
@@ -1718,9 +1692,7 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.fn = fid
 	o.frames.truncate(0)
 	o.projections.truncate(0)
-	o.setParams.truncate(0)
 	o.obliged.truncate(0)
-	o.obligedSets = 0 as Count
 	o.partials = 0 as Count
 	o.errsMark = o.errs.count()
 	o.catches.truncate(0)
@@ -1753,44 +1725,29 @@ function run(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid
 	resetOwn(o, fid: fid)
 	o.holders.append(holders)
 	let fnSite = funcSite(o, p: p, ms: ms)
-	var s = OwnState.clean()
-	for param in paramsGiven(o, p: p, ms: ms, conv: ast.Convention.convSets, paramSites: paramSites) 'sets'
-		o.setParams.push(param.local)
-		oblige(o, p: p, ms: ms, l: param.local, site: param.site)
-		s = withFact(s, fact: OwnFact.make(param.local, site: param.site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
-	end 'sets'
-	o.obligedSets = o.obliged.count()
 	let receiver = ast.receiverLocal(p, ms: ms, f: fid)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor 'destructor'
 		o.obliged.push(OwnObliged.make(receiver, site: fnSite, destroys: true))
 	end 'destructor' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).selfConv == ast.Convention.convConsumes 'consumesSelf'
 		oblige(o, p: p, ms: ms, l: receiver, site: fnSite)
 	end 'consumesSelf'
-	for param in paramsGiven(o, p: p, ms: ms, conv: ast.Convention.convConsumes, paramSites: paramSites) 'params'
-		if param.local == ast.noLocal 'anonymous'
-			let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(param.index)
-			requireDroppable(o, p: p, ms: ms, site: param.site, t: t, d: OwnDrop.make(OwnDropKind.dropParameter, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(param.index).name.clone()))
+	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() 'params'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).conv != ast.Convention.convConsumes then continue 'params'
+		let node = try paramSites.get(i) otherwise panic("paramSites: index out of range")
+		let site = offsetOfOwn(o, p: p, ms: ms, node: node)
+		let local = ast.paramLocal(p, ms: ms, f: fid, index: i)
+		if local == ast.noLocal 'anonymous'
+			let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i)
+			requireDroppable(o, p: p, ms: ms, site: site, t: t, d: OwnDrop.make(OwnDropKind.dropParameter, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).name.clone()))
 		end 'anonymous' else 'named'
-			oblige(o, p: p, ms: ms, l: param.local, site: param.site)
+			oblige(o, p: p, ms: ms, l: local, site: site)
 		end 'named'
 	end 'params'
-	s = withDeferredFields(o, p: p, ms: ms, s: s)
-	s = walkScope(o, p: p, ms: ms, body: body, s: s, mark: o.obligedSets)
-	requireSetsInitialised(o, p: p, s: s, site: fnSite)
+	let s = withDeferredFields(o, p: p, ms: ms, s: OwnState.clean())
+	_ = walkScope(o, p: p, ms: ms, body: body, s: s, mark: 0 as Count)
 	refuseRebuiltChanges(o, p: p, ms: ms)
 	dropFindingsBesideErrors(o)
 end 'run'
-
-// paramsGiven are the parameters of the function o checks whose convention is conv, in order.
-function paramsGiven(o Ownership, p ast.Project, ms ast.ModuleState, conv ast.Convention, paramSites ast.NodeIDList) returns OwnParams
-	var out = OwnParams.create(0)
-	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).params.count() 'params'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).paramAt(i).conv != conv then continue 'params'
-		let node = try paramSites.get(i) otherwise panic("paramSites: index out of range")
-		out.push(OwnParam.make(i, local: ast.paramLocal(p, ms: ms, f: o.fn, index: i), site: offsetOfOwn(o, p: p, ms: ms, node: node)))
-	end 'params'
-	return out
-end 'paramsGiven'
 
 // withDeferredFields is the state at the start of a static factory, where each field that it gives with `self.field = value`
 // holds nothing: a literal that takes the field must follow an assignment on every path (structLitOwn).
@@ -2178,10 +2135,6 @@ function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		var at = site
 		if kind == OwnDropKind.dropScopeEnd then at = ob.site
 		if s.refused.contains(ob.local) then continue 'each'
-		if i < o.obligedSets 'sets'
-			if heldAtExit(s, l: ob.local) then givenAtFailure(o, p: p, ms: ms, l: ob.local, site: at)
-			continue 'each'
-		end 'sets'
 		if isOwnerArrayLocal(o, p: p, ms: ms, l: ob.local) and not s.has(ob.local) and not s.isEmptied(AccessPath.at(ob.local)) 'ownerArray'
 			if owners.count() == 0 then ownersAt = at
 			owners.push(ob.local)
@@ -2200,18 +2153,6 @@ function requireEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'each'
 	if owners.count() > 0 then ownersLeft(o, p: p, ms: ms, owners: owners, site: ownersAt, kind: kind)
 end 'requireEnded'
-
-// givenAtFailure refuses the failure at site that leaves the function while its sets parameter l holds a value that must be
-// ended: the caller finds the variable without a value, so the failure would drop it. The function only borrows the variable,
-// so it cannot end the value there either.
-function givenAtFailure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32)
-	let name = o.c.typing.localAt(l as Count).name.clone()
-	let t = o.c.typing.localAt(l as Count).ty
-	let lacking = droppableLack(o, p: p, ms: ms, t: t)
-	let what = "a failure here drops the value that the 'sets' parameter '{name}' was given, since its caller finds no value there"
-	let code = diag.errPromiseDropped.clone() if isPromiseLocal(o, p: p, ms: ms, l: l) else undroppableCode(lacking)
-	failProvisional(o, p: p, site: site, code: code, msg: "{cannotDropText(p, ms: ms, what: what, t: t, info: lacking)}; keep the value in a variable of the function, end it where the function fails, and give it to '{name}' after everything that can fail")
-end 'givenAtFailure'
 
 // holdsEndedDrainElement is whether the local l holds the current element of a walk of a drain from the index drains of
 // linearDrains on.
@@ -2282,12 +2223,6 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 			if inA == inB and (not inA or (not a.hasPartial(ob.local) and not b.hasPartial(ob.local))) 'agree'
 				continue 'each'
 			end 'agree'
-			if i < o.obligedSets 'sets'
-				// A return refuses a sets parameter that one path left without a value (E3903), so what the other gave it is
-				// refused only where it is dropped: at an assignment or a failure.
-				spentOnSome.push(ob.local)
-				continue 'each'
-			end 'sets'
 			if loopBack and not inA and isPromiseLocal(o, p: p, ms: ms, l: ob.local) then continue 'each'
 			if not loopBack and isPromiseLocal(o, p: p, ms: ms, l: ob.local) and (spentWhole(a, l: ob.local) or spentWhole(b, l: ob.local)) 'maybe'
 				spentOnSome.push(ob.local)
@@ -2387,18 +2322,12 @@ function reportHeldMisfits(mutates o Ownership)
 	end 'each'
 end 'reportHeldMisfits'
 
-// SaidCode is which of the errors at a site are asked after.
-union SaidCode
-	anyCode
-	onlyCode(code String)
-end 'SaidCode'
-
-// dropSaidOfSite takes back the errors of this function that the pass reported at site, those that only asks after.
-function dropSaidOfSite(mutates o Ownership, site diag.Site, only SaidCode = SaidCode.anyCode)
+// dropSaidOfSite takes back the errors of this function that the pass reported at site.
+function dropSaidOfSite(mutates o Ownership, site diag.Site)
 	var kept = diag.ErrorList.create(0)
 	var dropped = false
 	for i in 0 upto o.errs.count() 'each'
-		if i >= o.errsMark and saysAt(o.errs.get(i), site: site, code: only) 'said'
+		if i >= o.errsMark and saysAt(o.errs.get(i), site: site) 'said'
 			dropped = true
 			continue 'each'
 		end 'said'
@@ -2410,7 +2339,7 @@ end 'dropSaidOfSite'
 // saidAt is whether this function has an error of the code at site.
 function saidAt(o Ownership, site diag.Site, code String) returns bool
 	for i in o.errsMark upto o.errs.count() 'each'
-		if saysAt(o.errs.get(i), site: site, code: SaidCode.onlyCode(code.clone())) then return true
+		if saysAt(o.errs.get(i), site: site) and o.errs.get(i).code == code then return true
 	end 'each'
 	return false
 end 'saidAt'
@@ -2423,13 +2352,9 @@ function saidOfSite(o Ownership, site diag.Site) returns bool
 	return false
 end 'saidOfSite'
 
-// saysAt is whether err is at site, and of the codes that code asks after.
-function saysAt(err diag.CompileError, site diag.Site, code SaidCode = SaidCode.anyCode) returns bool
-	if err.site.module != site.module or err.site.offset != site.offset then return false
-	return match code 'code'
-		onlyCode(wanted) gives err.code == wanted
-		anyCode gives true
-	end 'code'
+// saysAt is whether err is at site.
+function saysAt(err diag.CompileError, site diag.Site) returns bool
+	return err.site.module == site.module and err.site.offset == site.offset
 end 'saysAt'
 
 // lineOf is the line a site is on, for a message that says where a value was moved to.
@@ -2569,18 +2494,6 @@ end 'ownJump'
 function isBorrowed(l ast.LocalEntry) returns bool
 	return l.projected or (l.isParam and not ast.ownsValue(l.conv))
 end 'isBorrowed'
-
-// requireSetsInitialised is checked wherever the function returns: each sets parameter holds a value by then.
-function requireSetsInitialised(mutates o Ownership, p ast.Project, s OwnState, site diag.U32)
-	if s.dead then return
-	for i in 0 upto o.setParams.count() 'each'
-		let l = o.setParamAt(i)
-		if s.has(l) 'uninitialised'
-			let name = o.c.typing.localAt(l as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errSetNotInitialized, msg: "the 'sets' parameter '{name}' is not initialised on every path; assign it before the function returns")
-		end 'uninitialised'
-	end 'each'
-end 'requireSetsInitialised'
 
 // checkValueUnlessAbandoned checks the value of the constant cd, which has none where a syntax error abandoned it.
 function checkValueUnlessAbandoned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, cd ast.ConstDecl)

@@ -1016,18 +1016,18 @@ extension Shapes
 			if said.has(cheader.CAnnotationWord.salInOpt) then return nullablePart(name, assumption: "lent for the call", nulls: nulls)
 			var read = lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls)
 			read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
-			read.push(yourPointer(ChoiceForm.one))
+			read.push(yourPointer())
 			// `ForeignMaybeNull with` the record takes the null, so no header's word of one is said of the address.
 			return markedPointer(read, said: Said.nothing() if nulls == NullForm.maybeNull else said.clone())
 		end 'read'
 		if let settled = try settledPlace(name, said: said) 'settled'
 			return settled
 		end 'settled'
-		var choices = [ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone())]
+		var choices = [ForeignChoice.of(ChoiceForm.changed, typeText: name.clone())]
 		choices.append(lentChoicesOf(name, form: ChoiceForm.one, nulls: nulls))
 		choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)))
 		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
-		choices.push(yourPointer(ChoiceForm.one))
+		choices.push(yourPointer())
 		return markedPointer(choices, said: said)
 	end 'recordPart'
 
@@ -1060,19 +1060,12 @@ extension Shapes
 			return markedPointer(choices, said: said)
 		end 'read'
 		let isOutput = (said.has(cheader.CAnnotationWord.salOutptr) or said.has(cheader.CAnnotationWord.salOutptrOpt) or said.has(cheader.CAnnotationWord.salOutptrResultMaybeNull)) and not said.reads()
-		let orNull = isOutput and not said.has(cheader.CAnnotationWord.salOutptr)
 		let isUntyped = d.types.isVoid(target)
-		if self.isForeignPointee(target) 'foreign'
-			let name = self.foreignPointerText(try d.types.recordOf(target) otherwise panic("safeffigen: CTypes.recordOf found nothing"), reach: reach)
-			if isOutput then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone() if orNull else name)
-			choices.push(ForeignChoice.of(ChoiceForm.written, typeText: name.clone()))
-			choices.push(ForeignChoice.of(ChoiceForm.writtenOrNull, typeText: pointerText.clone()))
-		end 'foreign' else 'other'
-			if isOutput and isUntyped then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone())
-			if isUntyped or d.types.isRecord(target) then choices.push(yourPointer(ChoiceForm.written))
-			choices.push(ForeignChoice.of(ChoiceForm.written, typeText: pointerText.clone()))
-		end 'other'
-		choices.push(ForeignChoice.of(ChoiceForm.changed, typeText: pointerText.clone()))
+		let isForeign = self.isForeignPointee(target)
+		// The file declares the `foreign pointer` that `taking` makes of the address.
+		if isForeign then _ = self.foreignPointerText(try d.types.recordOf(target) otherwise panic("safeffigen: CTypes.recordOf found nothing"), reach: reach)
+		if isOutput and (isForeign or isUntyped) then return ForeignPart.passed(ast.Convention.convMutates, typeText: pointerText.clone())
+		choices.push(ForeignChoice.of(ChoiceForm.writtenPointer if isUntyped or d.types.isRecord(target) else ChoiceForm.changed, typeText: pointerText.clone()))
 		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(pointerText)))
 		choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(pointerText)))
 		return markedPointer(choices, said: said)
@@ -1102,12 +1095,12 @@ function offersAddress(choices ForeignChoices) returns bool
 end 'offersAddress'
 
 // yourPointer is the choice of a `foreign pointer` of the user's, for an address that C made.
-function yourPointer(form ChoiceForm) returns ForeignChoice
-	return ForeignChoice.yours(form, typeText: "", own: OwnDeclaration.foreignPointer)
+function yourPointer() returns ForeignChoice
+	return ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.foreignPointer)
 end 'yourPointer'
 
 function placeChoices(unit String) returns ForeignChoices
-	return [ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone()), ForeignChoice.of(ChoiceForm.written, typeText: unit.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit))]
+	return [ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit))]
 end 'placeChoices'
 
 function arraysPart(unit String, isConst bool, said Said) returns ForeignPart
@@ -1123,8 +1116,7 @@ function settledPlace(unit String, said Said) returns ForeignPart throws Miss
 	let changed = ForeignPart.passed(ast.Convention.convMutates, typeText: unit.clone())
 	if said.has(cheader.CAnnotationWord.salInout) then return changed
 	if said.has(cheader.CAnnotationWord.salOut) 'out'
-		if not said.reads() then return ForeignPart.passed(ast.Convention.convSets, typeText: unit.clone())
-		if said.saysNull() then throw Miss.notFound
+		if said.reads() and said.saysNull() then throw Miss.notFound
 		return changed
 	end 'out'
 	return try writtenArray(unit, said: said)
@@ -1178,8 +1170,7 @@ function untypedPart(isConst bool, said Said) returns ForeignPart
 	choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.record))
 	if not isConst 'written'
 		choices.push(ForeignChoice.yours(ChoiceForm.changed, typeText: "", own: OwnDeclaration.record))
-		choices.push(ForeignChoice.yours(ChoiceForm.written, typeText: "", own: OwnDeclaration.record))
-		choices.push(yourPointer(ChoiceForm.one))
+		choices.push(yourPointer())
 	end 'written'
 	return markedPointer(choices, said: said, mark: ForeignMark.anyType)
 end 'untypedPart'
@@ -1416,7 +1407,7 @@ extension Shapes
 			end 'verdict'
 			let name = try self.recordValue(held, made: made, reach: reach)
 			var choices = lentOrNullChoices(name, form: ChoiceForm.one)
-			choices.push(yourPointer(ChoiceForm.one))
+			choices.push(yourPointer())
 			return markedPointer(choices, said: Said.nothing())
 		end 'record'
 		let isNumber = try (d.types.scalarOf(to) != ast.CType.pointer) otherwise false

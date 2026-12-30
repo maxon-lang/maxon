@@ -1241,7 +1241,7 @@ The compiler reports it as:
 
 ### E3187 — `comparisonMethodWritesItsParameter`
 
-A method that the program calls with no call written takes something that such a call does not give it. A comparison operator passes both sides to be read, so its equals or compare neither writes nor takes its receiver or its operand. An interpolation never gives up the value it names, so its toString does not take its receiver as consumes, and it takes its format as no mutates, sets or lazy parameter. Remove the convention, or write the call, which is judged as any call is.
+A method that the program calls with no call written takes something that such a call does not give it. A comparison operator passes both sides to be read, so its equals or compare neither writes nor takes its receiver or its operand. An interpolation never gives up the value it names, so its toString does not take its receiver as consumes, and it takes its format as no mutates or lazy parameter. Remove the convention, or write the call, which is judged as any call is.
 
 The compiler reports it as:
 
@@ -1390,14 +1390,6 @@ The compiler reports it as:
 
 A name is read before it has a value, or a closure in an initializer reads through a value the raw values of an enum or a union that have no type yet: read them in a function.
 
-### E3903 — `setNotInitialized`
-
-A 'sets' parameter is unnamed or is not given a value on every path.
-
-### E3904 — `setArgument`
-
-An argument for a 'sets' parameter has a value at the call, is no variable, or is a variable that the closure making the call captured: pass one declared without a value, or one whose value was ended or moved on, and make such a call outside the closure.
-
 ### E3905 — `interfaceAsType`
 
 An interface that cannot be the type of a value, since a requirement names Self or is static, names one.
@@ -1522,7 +1514,7 @@ A clause of a foreign declaration is not text that it can be. The `has library` 
 
 ### E3934 — `notForeignCrossing`
 
-A parameter or a result of a C function of a `foreign type` does not cross to C, or a field or an element of it does not; the message names the place, what C would get and what to write instead. A number crosses as the C type that its typealias implements (`CInt8` to `CUint64`, `CInt`, `CUint`, `CLong`, `CUlong`, `CSize`, `CFloat` and `CDouble` of module `foreign`), and never by its range, also where that is exactly a C type's. A number, a `bool` and a `ForeignPointer` are passed by value, or by their address with `mutates` and `sets`. A record is a `type` without type parameters or a destructor, whose every field is such a value, another such record or a `FixedArray` of these; it is lent, `mutates` or `sets` by its address, and moved with `consumes` or returned by value, up to 65536 bytes. Each field of it, at any depth, is visible where the C function is declared, since C reads and writes them all: mark one `export`, or declare the function in the record's own module. A record that goes to C may also hold a `String` or a `WideText`. An `Array` of numbers or of records without a text is lent or `mutates`. A `String` and a `WideText` are lent, and a `String` is returned. A foreign pointer is lent, `consumes`, `sets` or returned. `ForeignMaybeNull` stands for C's null around a lent or returned text, a lent record and a foreign pointer that is lent, `consumes` or returned; where C writes a foreign pointer that may be null, declare `sets ForeignPointer` and make it yours with the foreign pointer's `taking`. A function that C calls is lent, or `mutates` where its type `mutates captures`, and is given for that one call: its type is a function type whose first parameter is `mutates` the foreign type, whose other parameters are what a C function may be lent, except an array, with no word, and whose result is none, a number, a `bool`, a record by value or a pointer. `keep` takes a function of such a type. Where C stores the function or takes null for it, declare a `ForeignPointer`, which takes `pointer()` of a kept function. C gets a block of the worker's memory by its `pointer()` too, and never the `ForeignBlock` itself. No parameter is `lazy`. A type parameter of the foreign type stands in no parameter and no result: every instance of the type calls the one C function, so write the type that C takes.
+A parameter or a result of a C function of a `foreign type` does not cross to C, or a field or an element of it does not; the message names the place, what C would get and what to write instead. A number crosses as the C type that its typealias implements (`CInt8` to `CUint64`, `CInt`, `CUint`, `CLong`, `CUlong`, `CSize`, `CFloat` and `CDouble` of module `foreign`), and never by its range, also where that is exactly a C type's. A number, a `bool` and a `ForeignPointer` are passed by value, or by their address with `mutates`. A record is a `type` without type parameters or a destructor, whose every field is such a value, another such record or a `FixedArray` of these; it is lent or `mutates` by its address, and moved with `consumes` or returned by value, up to 65536 bytes. Each field of it, at any depth, is visible where the C function is declared, since C reads and writes them all: mark one `export`, or declare the function in the record's own module. A record that goes to C may also hold a `String` or a `WideText`. An `Array` of numbers or of records without a text is lent or `mutates`. A `String` and a `WideText` are lent, and a `String` is returned. A foreign pointer is lent, `consumes` or returned. `ForeignMaybeNull` stands for C's null around a lent or returned text, a lent record and a foreign pointer that is lent, `consumes` or returned; where C writes a foreign pointer, declare `mutates ForeignPointer` and make it yours with the foreign pointer's `taking`. A function that C calls is lent, or `mutates` where its type `mutates captures`, and is given for that one call: its type is a function type whose first parameter is `mutates` the foreign type, whose other parameters are what a C function may be lent, except an array, with no word, and whose result is none, a number, a `bool`, a record by value or a pointer. `keep` takes a function of such a type. Where C stores the function or takes null for it, declare a `ForeignPointer`, which takes `pointer()` of a kept function. C gets a block of the worker's memory by its `pointer()` too, and never the `ForeignBlock` itself. No parameter is `lazy`. A type parameter of the foreign type stands in no parameter and no result: every instance of the type calls the one C function, so write the type that C takes.
 
 ### E3935 — `foreignFieldEnded`
 
@@ -1530,7 +1522,7 @@ A field of a `foreign type`, or of an instance of a generic one, holds or may ho
 
 ### E3936 — `foreignLiteral`
 
-A `foreign type` or a `foreign pointer` is written as a literal, `Name{...}` or `Self{...}`. The values of a foreign type are made by `Name.open(...)`, which starts the worker process that runs its library, and those of a foreign pointer by a C function that returns one or `sets` one.
+A `foreign type` or a `foreign pointer` is written as a literal, `Name{...}` or `Self{...}`. The values of a foreign type are made by `Name.open(...)`, which starts the worker process that runs its library, and those of a foreign pointer by a C function that returns one, or by its `taking` of an address that C wrote.
 
 ### E3937 — `foreignDiffers`
 
@@ -1786,7 +1778,7 @@ The compiler reports it as:
 
 ### E3992 — `constantOperand`
 
-A number that must be written in the source is not a constant inside its bounds: the number of `ForeignPointer.constant`, from -2147483648 to 65535, or an operand of a \_\_Raw intrinsic that the machine takes as an immediate, or the frame as a size. It must be a literal, the name of a constant or of an enum's case, or arithmetic over them, folded as a module's let is: a parameter or a local is no constant, even where it holds one value, and a constant past a bound or outside the values listed is refused. For the same reason `ForeignPointer.constant` is no function value and meets no requirement of an interface: a closure that gives the constant, `function() gives ForeignPointer.constant(-1)`, is one. The message names the bounds; write the value as a constant inside them. The address of real memory is no number that a program writes: C gives it, as a result, through a `sets` parameter or in a record.
+A number that must be written in the source is not a constant inside its bounds: the number of `ForeignPointer.constant`, from -2147483648 to 65535, or an operand of a \_\_Raw intrinsic that the machine takes as an immediate, or the frame as a size. It must be a literal, the name of a constant or of an enum's case, or arithmetic over them, folded as a module's let is: a parameter or a local is no constant, even where it holds one value, and a constant past a bound or outside the values listed is refused. For the same reason `ForeignPointer.constant` is no function value and meets no requirement of an interface: a closure that gives the constant, `function() gives ForeignPointer.constant(-1)`, is one. The message names the bounds; write the value as a constant inside them. The address of real memory is no number that a program writes: C gives it, as a result, through a `mutates` parameter or in a record.
 
 ### E3993 — `hostImport`
 

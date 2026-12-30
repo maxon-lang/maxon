@@ -18,6 +18,12 @@ release's version as its heading when the release is cut.
 
 #### Syntax
 
+- The parameter convention `sets` is removed. `sets` is an ordinary name, and a declaration that writes it before a
+  parameter is a syntax error.
+  Fix: return the value. A function that can miss throws, and one with several values returns a tuple:
+  `function find(name String, sets id Id) returns bool` becomes `function find(name String) returns Id throws Miss`,
+  with a `Miss` that is an error without a payload.
+
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
   its `end` outside the branch now gives `E2010` even on targets that leave the branch out.
   Fix: move the matching `end` into the same branch as the header. If only the body varies, put the header before
@@ -475,9 +481,6 @@ release's version as its heading when the release is cut.
   name and range is held to the rules of keys as one that lends it with no cast is: replacing the table while its owner holds
   keys of it, or storing a key that nothing proves, is `E3057`.
   Fix: name the owner and check the key, `try owner.nodes.check(k)`, or replace the owner whole.
-- A `sets` parameter whose value must be ended, given a value on one path and then assigned again, is `E3919`: the second
-  value would replace the first unended. 0.7.0 compiled it, and the first value was lost.
-  Fix: end the first value before the second assignment, or give the parameter its value once, on each path.
 - `self` under a cast that converts nothing (`change(self as Self)`) is refused at a `mutates` parameter as `self` is
   (`E2013`). 0.7.0 compiled it in a method that it built no code for, one that is generic or belongs to a generic type and
   that nothing calls.
@@ -804,9 +807,6 @@ release's version as its heading when the release is cut.
   is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
   message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
   Fix: read what the message needs before the loop, `let n = size(xs)`.
-- The body of a parallel loop that passes a variable around the loop as a `sets` argument is `E3962`, as an assignment to
-  it there is. 0.7.0 compiled it, and the iterations wrote the one variable at the same time.
-  Fix: declare the variable in the loop's body, and write what is wanted after the loop into the iteration's own element.
 - The body of a `parallel` loop over an array written under a cast that converts nothing (`parallel x in (names as Others)`)
   does not read the array while it changes its element (`E3962`), as the body of a loop over `names` does not. 0.7.0 compiled it, and an
   iteration could read an element while another changed it.
@@ -1482,7 +1482,7 @@ release's version as its heading when the release is cut.
 - **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
   x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated
   worker process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays,
-  strings, `mutates`/`sets`/`consumes` parameters, a C function called by another name (`has symbol`), what C gives or takes as null (`returns ForeignMaybeNull with File`,
+  strings, `mutates`/`consumes` parameters, a C function called by another name (`has symbol`), what C gives or takes as null (`returns ForeignMaybeNull with File`,
   while a null where the declaration has a plain type, as `returns String`, throws `nullPointer`), `taking` for an
   address that C set, `uses` with per-instance lifecycle, worker memory (`allocate`, `ForeignBlock`, `readMemory`),
   pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon callbacks (including C background threads
@@ -1515,8 +1515,6 @@ release's version as its heading when the release is cut.
 - **`TreeLeft` for process-tree termination**: `ProcessHandle.killTree()`, `StreamingSubprocess.endTree()`, and
   `treeNotEnded` errors report `TreeLeft` to distinguish processes confirmed still running (`survived`), refused by the OS
   (`refused`), or unconfirmed (`unconfirmed`).
-- **Throwing functions with `sets` parameters**: functions that `throws` can now take `sets` parameters, leaving the caller's
-  variable initialized only on the non-throwing path.
 - **Process, signal, promise, and certificate additions**: added `Process.idForName` and `Process.idFromName`,
   `InterruptWatch.cancel()` returning pending untaken signals, public `requestCancel()` on promises, and `acceptUnsupported`
   opt-in on `X509` and TLS root/client-certificate APIs for SHA-1 and unsupported algorithms.
@@ -1631,8 +1629,8 @@ release's version as its heading when the release is cut.
 - Programs start faster on Linux.
 - Workloads with many concurrent tasks and services run faster.
 - Float reading, `Crc32`, `Gzip`, short byte copies, string search, and HTTP header parsing are faster.
-- Closures that do not escape and non-capturing function values avoid heap allocation, and calls with up to three `sets`
-  or `mutates` parameters run with less overhead.
+- Closures that do not escape and non-capturing function values avoid heap allocation, and calls with up to three `mutates`
+  parameters run with less overhead.
 - An `extension` declared in the same module as its type or interface is visible wherever that type or interface is used,
   without importing that module separately.
 - `if`/`else` expressions can choose between two owned promises, as `match` does.

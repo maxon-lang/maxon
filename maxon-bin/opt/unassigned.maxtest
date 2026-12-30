@@ -18,8 +18,7 @@ function awaitingNames(mutates f ir.IrFunction, made SlotCase, code CodePlaces) 
 	return names
 end 'awaitingNames'
 
-// The slot of a value held in place is given the address of its words before a callee writes them, so what it holds says
-// nothing of whether it has a value: the call that wrote them does, for the variable and for the parameter of the copy.
+// What a slot holds says nothing of whether it has a value where its names await one: their definitions do.
 test 'a slot has no value of the source where it awaits one, whatever it holds'
 	var made = SlotCase.new()
 	_ = made.b.konst(made.entry, value: 2)
@@ -126,26 +125,3 @@ test 'a slot has the value it was given past code that says nothing of it, until
 	pastSide(3)
 	pastSide(1)
 end 'a slot has the value it was given past code that says nothing of it, until a scope around its variable ends'
-
-// The field had a value before the copy that is to give it one, so the record's variable has one where the sides meet.
-test 'the field that a parameter with no value yet names is still the record s'
-	var p = ir.irProject()
-	let ty = splitRecordType(p, name: "Pair", hasString: false)
-	var b = keptBp(p)
-	let entry = b.block()
-	let first = b.konst(entry, value: 1)
-	let second = b.konst(entry, value: 2)
-	b.b.f.types.push(ty)
-	let box = allocBox(b, blk: entry, bytes: 16, tyIdx: ir.indexOf(b.b.f.types.count() - 1))
-	let place = emitFieldAddr(b, blk: entry, obj: box, offset: 8)
-	let (join, _, read) = buildConditionalMutFn(b, obj: box, off0: 0, v0: first, off1: 8, v1: second, mutVal: 3)
-	var f = finishReturning(b, block: join, value: read)
-	let before = blockLen(f, blk: 0)
-	_ = addLocal(f, name: "pair", ty: ty, body: ir.ownBody, reg: box, block: 0, offset: before)
-	let passed = ir.passedAddress(f, name: "passed", r: place, offset: before)
-	awaitsAt(f, binding: passed, block: 0, offset: before)
-	runSplitAndVerify(f, p: p, isBox: true, label: "field")
-	let met = expectSoleJoinParam(f, block: 2)
-	expectEntries(f, binding: passed, block: 2, want: "end@0;", label: "the parameter")
-	expectEntries(f, binding: expectPiece(f, name: "pair", piece: 8, body: ir.ownBody, label: "field"), block: 2, want: "joined %{met}@0;", label: "the record's field")
-end 'the field that a parameter with no value yet names is still the record s'

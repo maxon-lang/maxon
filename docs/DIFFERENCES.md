@@ -957,8 +957,9 @@
   has no meaning, since there is no `byte` type.
 - Tuples (see "Tuples" in SUBSET.md): a tuple is owned by one variable like a `type`'s record and not shared by reference counting, so
   assigning it moves it and `.clone()` copies it. A tuple whose every element is a word with nothing to drop (an integer, a
-  float, a `bool`, an enum) is held in place, of any length: a function that returns one writes its words to an area in its
-  caller's frame and allocates nothing, where maxon returns a pair of such words in two registers and boxes a longer tuple.
+  float, a `bool`, an enum) is held in place, of any length, and allocates nothing: a function returns one of up to four
+  integers, `bool`s or enums in registers, and a longer one or one with a float through an area in its caller's frame,
+  where maxon returns a pair of such words in two registers and boxes a longer tuple.
   A tuple with any other element (a String, a record, a box) is a heap record. Destructuring a managed element out of a borrowed tuple, which Maxon shares, is `E3900` and takes
   `.clone()`, and so does naming it in a `for (a, b) in xs` over a collection of them. A tuple of bare numbers has the ranges of
   its numbers (`(int(1 to 1), int(2 to 2))`, for the messages that name it), not `(int, int)`, and two tuple literals of
@@ -2025,7 +2026,7 @@
   `var` on the line before its statement (`var x509Reader = X509Reader.over(b)`, then `x509Reader.sequenceElements()`),
   where the line computes it whenever it runs, or where it is a factory's value from places (a static function that makes
   its own type and throws nothing) under a condition (`a and X509Reader.over(b).readBoolean()`).
-- **No two names reach one place in a call** (see "Ownership" in SUBSET.md): a place passed `mutates`, `consumes` or `sets` overlaps
+- **No two names reach one place in a call** (see "Ownership" in SUBSET.md): a place passed `mutates` or `consumes` overlaps
   no other argument, and a place that a call, an operand or an assignment holds while the rest of it is evaluated is
   not changed meanwhile (`E3186`), where maxon's call shares the place by its reference count. `s.append(s)` is one such call, whose fix is `s.append(s.clone())`.
   So is a method's `self` that a call holds by its value while a later argument changes it, where the change may put another
@@ -2183,7 +2184,7 @@
   file-scope constant and a closure with no `returns` are the exception: they keep the nearest alias their operands share,
   where that alias holds the computed range.
 - **The reserved words are exactly the keywords the grammar uses**, so a word Maxon reserves for a feature this compiler
-  lacks is an ordinary name, and a word that could be read by context, such as `mutates`, `consumes` or `sets`, is
+  lacks is an ordinary name, and a word that could be read by context, such as `mutates` or `consumes`, is
   reserved where Maxon reserves it, except `from` and `to`, which Maxon's programs use as names and which name a value
   wherever a name does.
 - A `while` loop may state an invariant, `while i < n requires n <= xs.count() 'walk'`, which the range analysis proves
@@ -2208,7 +2209,7 @@
   of the few layout rules it checks. `maxon fmt` chooses between the two places by width, at most 120 columns on one line
   with a tab counted as four, and breaks no other line by width.
 - A parameter convention is a verb written before the parameter's name, with the function as its subject:
-  `push(consumes item T)`, `swap(mutates a T, mutates b T)`, `parse(sets result Ast)`, and `mutates self` or
+  `push(consumes item T)`, `swap(mutates a T, mutates b T)`, and `mutates self` or
   `consumes self` for a receiver, and `destructs self` for a destructor.
 - Modules are Go's, not Maxon's. Another module's names are always qualified by its path (`net.http.parse()`, and
   `export.X` for the project root's), where Maxon also finds a bare name in the root or as the one exported declaration

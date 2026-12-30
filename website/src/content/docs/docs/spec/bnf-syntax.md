@@ -70,10 +70,10 @@ default      destructs    else         end          enum         export       ex
 fallthrough  false        for          function     gives        if           ignore       implements
 in           int          interface    is           let          match        mod          mutates
 noncopyable  not          or           otherwise    panic        parallel     public       requires
-return       returns      self         Self         service      sets         shl          shr
-sizeof       static       then         throw        throws       true         try          type
-typealias    union        upto         uses         var          where        while        with
-xor          _
+return       returns      self         Self         service      shl          shr          sizeof
+static       then         throw        throws       true         try          type         typealias
+union        upto         uses         var          where        while        with         xor
+_
 ```
 
 A keyword may name a function, a parameter, an enum case or a union case.
@@ -201,7 +201,7 @@ any_name      = Name | keyword
 parameters    = receiver 'self' { ',' parameter } | parameter { ',' parameter }
 receiver      = 'mutates' | 'consumes' | 'destructs'
 parameter     = [ 'lazy' | convention ] ( any_name | '_' ) [ type ] [ '=' expr ]
-convention    = 'mutates' | 'consumes' | 'sets'
+convention    = 'mutates' | 'consumes'
 
 function_body = NEWLINE [ INDENT { statement NEWLINE }+ DEDENT ]
 

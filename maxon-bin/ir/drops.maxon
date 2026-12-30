@@ -34,12 +34,11 @@ function unwind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, de
 	if depth == 0 and l.wipes.count() > 0 then emitWipes(l)
 end 'unwind'
 
-// hasSharedCleanup is whether leaving through dest has any drop of a slot or a sets parameter, scope drain, or function-exit
+// hasSharedCleanup is whether leaving through dest has any drop of a slot, scope drain, or function-exit
 // frame wipe that a shared exit ladder can deduplicate. Exits with none emit their terminator directly so drop-free helpers keep direct
 // returns and throws without an extra merge block or phi.
 function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
 	if dest.leavesFunction() and l.wipes.count() > 0 then return true
-	if dest.same(ExitDest.throwErr) and l.setPlaces.count() > 0 then return true
 	let lowest = try dest.lowestScope(l.scopes.count()) otherwise return false
 	for s in lowest upto l.scopes.count() 'scopes'
 		if s >= dest.stopDepth() and l.scopeAt(s).walk.isDrain() then return true
@@ -260,18 +259,10 @@ function returnTerminal(mutates l Lowerer, p ast.Project, ms ast.ModuleState) re
 	return extendWipeChain(l, isThrow: false)
 end 'returnTerminal'
 
-// throwTerminal is the block that every failure leaves the function through, after its drops. It drops what the sets
-// parameters were given last, as the first of the locals: a place that was given nothing holds nothing to drop.
-function throwTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns BlockID
+// throwTerminal is the block that every failure leaves the function through, after its drops.
+function throwTerminal(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns BlockID
 	if l.throwTerms.count() == 0 'base'
 		let blk = openExitTerminal(l)
-		var i = l.setPlaces.count()
-		while i > 0 'sets'
-			i = i - 1
-			let place = (try l.setPlaces.get(i) otherwise panic("Lowerer.setPlaces: index out of range")).clone()
-			let addr = paramReg(l, index: place.param, kind: IrKind.kindScalar)
-			dropAt(l, p: p, ms: ms, addr: addr, t: place.ty)
-		end 'sets'
 		let err = fetch(l, slot: slotIndex(l.errSlot))
 		let last = giveBack(l, p: p, ms: ms, term: newThrow(err))
 		l.b.terminate(l.cur, t: last)
@@ -363,52 +354,6 @@ function awaitSlot(mutates l Lowerer, slot Count)
 	if binding == noBinding then return
 	l.b.f.debug.push(DebugEntry.awaited(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 end 'awaitSlot'
-
-// defineParam defines, for the debug info, the sets parameter loc, whose place is at addr, where a store or a call has just
-// given the place a value.
-function defineParam(mutates l Lowerer, loc ast.LocalEntry, addr Reg)
-	if not l.b.keepsSpans or not initialises(loc) then return
-	for i in 0 upto l.b.f.debug.count() 'params'
-		if l.b.f.debugAt(i).kind != DebugKind.debugLocal or l.b.f.debugAt(i).param != loc.paramIndex then continue 'params'
-		holdIn(l.b.f, binding: i, r: addr, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
-		return
-	end 'params'
-end 'defineParam'
-
-// setArgument is the local that the argument e of a sets parameter names, through a cast that changes nothing
-// (ast.throughPlace), which is always one (E3904).
-function setArgument(l Lowerer, p ast.Project, e ast.NodeID) returns borrowed ast.LocalEntry
-	let written = ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
-	return localEntry(p, module: l.fnModule, id: nameInfoAt(p, module: l.module, node: written).local)
-end 'setArgument'
-
-// awaitArgument is awaitSlot for the argument e of a sets parameter where it is a local of the function's own.
-function awaitArgument(mutates l Lowerer, p ast.Project, e ast.NodeID)
-	let loc = setArgument(l, p: p, e: e)
-	if not isByRef(l, local: loc) then awaitSlot(l, slot: slotOf(l, e: loc))
-end 'awaitArgument'
-
-// defineSetArguments defines, for the debug info, each local that the call c, which has just been emitted, gave its value: its
-// arguments, already lowered, are the last of l.args, which has every word of the call from base on. stores is whether the call is
-// of the function whose words l.callWords are, so that a store of such a word has defined its local.
-function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite, base Count, stores bool)
-	if not l.b.keepsSpans then return
-	let count = c.info(p).ordered.count()
-	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
-	for i in 0 upto count 'arguments'
-		if c.info(p).paramSpecAt(i).conv != ast.Convention.convSets then continue 'arguments'
-		let loc = setArgument(l, p: p, e: c.info(p).orderedAt(i))
-		if isByRef(l, local: loc) 'parameter'
-			let addr = try l.args.get(first + i) otherwise panic("ir: an argument past those lowered")
-			defineParam(l, loc: loc, addr: addr)
-			continue 'arguments'
-		end 'parameter'
-		let place = try first - base + i otherwise panic("ir: an argument before those of its call")
-		if stores and l.callWords.holds(place) then continue 'arguments'
-		let binding = slotBinding(l, slot: slotOf(l, e: loc))
-		if binding != noBinding then l.b.f.debug.push(DebugEntry.value(binding, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
-	end 'arguments'
-end 'defineSetArguments'
 
 // slotBinding is the binding of the debug info that slot holds, or noBinding where the function keeps no spans or the slot
 // holds none.
@@ -694,7 +639,7 @@ function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'dropValue'
 
 // dropAt drops the value held at an address and leaves it empty: the old value of a field, an element or a mutates parameter
-// that is about to be assigned, or what a sets parameter holds where the function fails.
+// that is about to be assigned.
 function dropAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID)
 	if holderOwns(l, p: p, ms: ms, t: t) 'managed'
 		let ty = dropType(l, p: p, ms: ms, t: t)
