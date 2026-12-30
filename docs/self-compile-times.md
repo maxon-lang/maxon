@@ -2266,6 +2266,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 02:17:55 | dbaebb49 | The scheduler lane has no program that takes most of its time, its seeds go where faults are rare, and what stays a gap is written down | 580183 | 11106 | 10730 | 10769 | 28330624 | 2160.8 | 2279.2 | eric-pc x64-windows | busy machine | 5610 | 124309 | 3.3 | 13.2 | 1.4 | 35246 | — | 282883399504 (index 97.682722, 8331e678) |
 | 2026-12-30 02:26:18 | 6e48c89b | A gate that is replaced while it runs starts its next step on macOS too | 580183 | 11827 | 12507 | 10482 | 28330624 | 2158.7 | 2277.1 | eric-pc x64-windows | busy machine | 5628 | 124309 | 10.3 | 7.7 | 0.2 | 39549 | — | 283024629205 (index 97.692178, 8331e678) |
 | 2026-12-30 02:32:10 | ba3d85f1 | A test's check of a thread's cycles on Windows sets a span against the time that it took | 580183 | 12315 | 12803 | 10796 | 28330624 | 2166.3 | 2281.4 | eric-pc x64-windows | busy machine | 5718 | 124309 | 19.7 | 12.4 | 1.0 | 33581 | — | 283177373952 (index 97.637091, 8331e678) |
+| 2026-12-30 03:29:55 | 98b1df3e | Two more plants have a bound of five times what finds them once, and the rarer one's harness a share | 580183 | 10582 | 10614 | 10605 | 28330624 | 2166.1 | 2286.3 | eric-pc x64-windows | Lint +4.3%, Instructions +3.60% since f885fe9b | 5460 | 124309 | 6.3 | 1.5 | 0.4 | 34090 | — | 283062636982 (index 97.580942, 8331e678) |
 
 ## Accepted rises
 
@@ -3698,6 +3699,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 02:17:55 | dbaebb49 | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 19781 | 1200.0 | 1.998 | 1.95 | 1.72 | — | 31815574 | 2.000 |
 | 2026-12-30 02:26:18 | 6e48c89b | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 18937 | 1202.5 | 1.998 | 1.29 | 1.65 | — | 31815574 | 2.000 |
 | 2026-12-30 02:32:10 | ba3d85f1 | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 15953 | 1208.5 | 1.998 | 2.25 | 1.80 | — | 31815574 | 2.000 |
+| 2026-12-30 03:29:55 | 98b1df3e | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 16484 | 1208.7 | 1.998 | 2.33 | 1.84 | — | 31815574 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
