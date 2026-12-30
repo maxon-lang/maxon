@@ -2260,6 +2260,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 00:24:33 | bd62fe94 | Select a program inside a source root with --program | 579255 | 11900 | 11340 | 11206 | 28291264 | 2155.5 | 2273.4 | eric-pc x64-windows | busy machine | 5579 | 124133 | 9.5 | 1.1 | 0.6 | 36211 | — | 282560346697 (index 97.576982, 8331e678) |
 | 2026-12-30 00:32:04 | 52ff59e3 | fuzz mutants: damaged files of six kinds and deep nesting, each shown able to fail | 580158 | 12231 | 11854 | 12541 | 28328064 | 2159.1 | 2277.0 | eric-pc x64-windows | busy machine | 5556 | 124133 | 14.8 | 2.9 | 0.8 | 34512 | — | 283293464511 (index 97.569494, 8331e678) |
 | 2026-12-30 01:03:03 | 8817dd52 | A CPU profile keeps its header and every whole sample that its file has room for | 580176 | 11892 | 11265 | 11726 | 28330752 | 2155.6 | 2277.6 | eric-pc x64-windows | busy machine | 5597 | 124221 | 47.0 | 4.4 | 2.0 | 34393 | — | 283329865778 (index 97.839391, 8331e678) |
+| 2026-12-30 01:18:46 | b388ef66 | Infer programs only under a source root described by a target | 580160 | 10602 | 10628 | 10648 | 28329856 | 2162.8 | 2279.8 | eric-pc x64-windows | busy machine | 5541 | 124223 | 6.1 | 2.7 | 0.4 | 36315 | — | 283339516710 (index 97.521833, 8331e678) |
 
 ## Accepted rises
 
@@ -3686,6 +3687,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 00:24:33 | bd62fe94 | eric-pc x64-windows | 6 | 51562096 | 11491.0 | 21281 | 1199.7 | 1.998 | 2.06 | 1.86 | — | 31815600 | 2.000 |
 | 2026-12-30 00:32:04 | 52ff59e3 | eric-pc x64-windows | 6 | 51563725 | 11490.8 | 17656 | 1198.7 | 1.998 | 2.33 | 1.87 | — | 31815600 | 2.000 |
 | 2026-12-30 01:03:03 | 8817dd52 | eric-pc x64-windows | 6 | 51573756 | 11491.9 | 19796 | 1199.1 | 1.998 | 3.27 | 1.96 | — | 31815600 | 2.000 |
+| 2026-12-30 01:18:46 | b388ef66 | eric-pc x64-windows | 6 | 51573879 | 11491.9 | 17203 | 1209.5 | 1.998 | 2.37 | 1.83 | — | 31815574 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
