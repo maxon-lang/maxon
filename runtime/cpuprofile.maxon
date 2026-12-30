@@ -298,7 +298,7 @@
 		__Raw.storeRelease(profile, offset: cpuProfileEndCodeOffset, value: __Raw.codeAddress("profileEndedAtExit"))
 		emptyRing(profile, rate: rate)
 		let file = openProfileFile(path, ring: __Raw.loadWord(profile, offset: cpuProfileRingOffset), osError: osError)
-		if profileOpenFailed(file) 'refused'
+		if newFileFailed(file) 'refused'
 			unmapRing(profile)
 			profileUnlock(profile)
 			return CpuProfileStart.refused
@@ -349,28 +349,33 @@
 			osError = win32
 			return handle
 		#else
-			var fd = openTerminated(path, flags: profileFileFlags, mode: privateFileMode)
-			// A program without the scheduler may have been started with a standard stream closed (reopenStandardFds), and what it writes there is
-			// not to go into the profile.
-			if fd < standardStreams 'standard'
-				let taken = fd
-				fd = fdCopiedFrom(taken, lowest: standardStreams)
-				_ = sysClose(taken)
-				// The open made the file.
-				if failed(fd) then _ = unlinkPath(path, flags: 0)
-			end 'standard'
+			let fd = pastStandardFds(openTerminated(path, flags: profileFileFlags, mode: privateFileMode), path: path)
 			if failed(fd) then osError = errnoOf(fd)
 			return fd
 		#endif
 	end 'openProfileFile'
 
-	function profileOpenFailed(file Count) returns bool
+	#if os(Linux) or os(macOS)
+		// pastStandardFds is the fd of a file that an open made at a path, past those of the standard streams, or -errno, which leaves no file. A
+		// program without the scheduler may have been started with a standard stream closed (reopenStandardFds), and what it writes there is not to go
+		// into a file of the runtime's.
+		function pastStandardFds(opened Count, path Count) returns Count
+			if failed(opened) or opened >= standardStreams then return opened
+			let fd = fdCopiedFrom(opened, lowest: standardStreams)
+			_ = sysClose(opened)
+			if failed(fd) then _ = unlinkPath(path, flags: 0)
+			return fd
+		end 'pastStandardFds'
+	#endif
+
+	// newFileFailed is whether what an open of a new file gave is no file.
+	function newFileFailed(file Count) returns bool
 		#if os(Windows)
 			return file == invalidHandle
 		#else
 			return failed(file)
 		#endif
-	end 'profileOpenFailed'
+	end 'newFileFailed'
 
 	// What a refusal of MAXON_CPU_PROFILE says after its value.
 	let cpuProfileFormTail = " does not start with a rate from 1 to 1000 and a colon: expected <rate>:<path>\n"
@@ -448,6 +453,11 @@
 			osError = refused
 			tail = cpuProfileFileTail
 		end 'whole'
+		refuseSystemValue(cpuProfileRefusalPrefix, value: value, length: length, tail: tail, osError: osError)
+	end 'profileAsked'
+
+	// refuseSystemValue is refuseVariable of a value as the system holds it, length units of UTF-16 on Windows and bytes elsewhere.
+	function refuseSystemValue(prefix String, value Count, length Count, tail String, osError Count)
 		#if os(Windows)
 			let shown = __Raw.frameBuffer(refusalShownBytes * maxUtf8BytesPerUnit)
 			// By no function of the heap's file, which a program without a heap does not link.
@@ -457,8 +467,8 @@
 			let shown = value
 			let shownBytes = length
 		#endif
-		refuseVariable(cpuProfileRefusalPrefix, value: shown, length: shownBytes, tail: tail, osError: osError)
-	end 'profileAsked'
+		refuseVariable(prefix, value: shown, length: shownBytes, tail: tail, osError: osError)
+	end 'refuseSystemValue'
 
 	// secureExecution is whether the system says that the process has privileges that its starter has not, as of a set-user-id or
 	// set-group-id file, so that the starter's variables are not to be obeyed: Go's initSecureMode (security_linux.go, AT_SECURE;
