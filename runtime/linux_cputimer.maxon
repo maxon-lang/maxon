@@ -89,15 +89,11 @@
 		return shiftedUp(__Raw.wrappingSub(0, right: __Raw.wrappingAdd(thread, right: 1)), bits: linuxThreadClockTidShift) or linuxThreadClockKind
 	end 'cpuClockOf'
 
-	// useOfThread gives the processor time that the thread of a context, which has not ended, has used, and is whether the system told it.
-	function useOfThread(context Count, sets used Count) returns bool
+	// useOfThread gives the processor time that the thread of a context, which has not ended, has used, and throws where the system does not tell it.
+	function useOfThread(context Count) returns Count throws Miss
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
-		if failed(__Raw.syscall2(linuxSysClockGettime, arg1: cpuClockOf(__Raw.loadAcquire(context, offset: contextThreadOffset)), arg2: time)) 'untold'
-			used = 0
-			return false
-		end 'untold'
-		used = timespecNanos(time)
-		return true
+		if failed(__Raw.syscall2(linuxSysClockGettime, arg1: cpuClockOf(__Raw.loadAcquire(context, offset: contextThreadOffset)), arg2: time)) then throw Miss.notFound
+		return timespecNanos(time)
 	end 'useOfThread'
 
 	// deleteCpuTimer deletes the timer of an id plus 1, which its caller alone has.
@@ -131,21 +127,19 @@
 	// makes and deletes them here, so one may come of a timer that is not in the word yet, that lost to another's (giveCpuTimer), or, on
 	// Linux before 6.13, that was deleted with an earlier profile.
 	//
-	// missed is how many further periods a signal of the thread's own timer stands for: the kernel looks at the thread's clock at its own tick, and
+	// With the answer it gives how many further periods a signal of the thread's own timer stands for, 0 for any other: the kernel looks at the thread's clock at its own tick, and
 	// sends one signal for the periods that went by until the thread takes it. Go ignores that count. No other signal has it: one of kill holds
 	// the sender's user in the same place. The kernel's count is never below 0, but another process of the user may forge a timer's signal with any.
-	function profileSignalCounts(context Count, signalContext Count, sets missed Count) returns bool
-		missed = 0
+	function profileSignalCounts(context Count, signalContext Count) returns (bool, Count)
 		let info = signalInfoAddress(signalContext)
 		let code = __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset)
 		let timer = cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
 		if code == linuxSiTimer 'timer'
-			if timer != __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1) then return false
+			if timer != __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1) then return (false, 0)
 			let overrun = __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset)
-			if (overrun and intSignBit) == 0 then missed = overrun
-			return true
+			return (true, overrun if (overrun and intSignBit) == 0 else 0)
 		end 'timer'
-		return code != linuxSiKernel or timer == 0
+		return (code != linuxSiKernel or timer == 0, 0)
 	end 'profileSignalCounts'
 
 	// signalInfoAddress is where the frame of a signal whose action has SA_SIGINFO holds its siginfo, from the ucontext that its handler is

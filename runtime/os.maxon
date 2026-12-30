@@ -363,38 +363,45 @@ end 'posixModeKind'
 // The looks at what is at a path, over each system's entryAt, which takes the path zero-terminated in the form of its calls.
 #if os(Windows) or os(Linux) or os(macOS)
 	// pathEntryAt is entryAt of a path: Go's os.Stat where followLinks, and os.Lstat otherwise.
-	function pathEntryAt(path String, followLinks bool, sets kind ModeKind) returns bool
+	function pathEntryAt(path String, followLinks bool) returns ModeKind throws Miss
 		#if os(Windows)
 			let systemPath = widePathOf(path)
 		#else
 			let systemPath = cPathOf(path)
 		#endif
-		let there = entryAt(systemPath, followLinks: followLinks, kind: kind)
+		if let kind = try entryAt(systemPath, followLinks: followLinks) 'there'
+			freeUncounted(systemPath)
+			return kind
+		end 'there'
 		freeUncounted(systemPath)
-		return there
+		throw Miss.notFound
 	end 'pathEntryAt'
+
+	// hasPathEntry is whether pathEntryAt finds an entry.
+	function hasPathEntry(path String, followLinks bool) returns bool
+		_ = try pathEntryAt(path, followLinks: followLinks) otherwise return false
+		return true
+	end 'hasPathEntry'
 
 	// directoryAt is whether a zero-terminated path in the system's form names a directory.
 	function directoryAt(systemPath Count) returns bool
-		var kind as ModeKind
-		return entryAt(systemPath, followLinks: true, kind: kind) and kind == modeKindDirectory
+		let kind = try entryAt(systemPath, followLinks: true) otherwise return false
+		return kind == modeKindDirectory
 	end 'directoryAt'
 
 	function osIsDirectory(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: true, kind: kind) and kind == modeKindDirectory
+		let kind = try pathEntryAt(path, followLinks: true) otherwise return false
+		return kind == modeKindDirectory
 	end 'osIsDirectory'
 
 	// osExists is whether a file or a directory is at a path, what a link names.
 	function osExists(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: true, kind: kind)
+		return hasPathEntry(path, followLinks: true)
 	end 'osExists'
 
 	// osEntryExists is whether an entry is at a path, a link whose target is gone among them.
 	function osEntryExists(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: false, kind: kind)
+		return hasPathEntry(path, followLinks: false)
 	end 'osEntryExists'
 
 	// A path that ends in a separator names the directory it leads to, never the link or the file before the separator.
@@ -455,8 +462,7 @@ end 'posixModeKind'
 			endSeparated(path, deletion: deletion, errorAddress: errorAddress)
 			return
 		end 'looks'
-		var class as EntryClass
-		let osError = deletedEntryError(path, deletion: deletion, class: class)
+		let (osError, class) = deletedEntryError(path, deletion: deletion)
 		if osError != notTakenError 'answered'
 			endWithError(errorAddress, osError: osError, table: deletionFailures(deletion))
 			return
@@ -1078,18 +1084,17 @@ let fileTimeAtUnixEpoch = 116444736000000000 as Count
 let nanosPerFileTimeStep = 100 as Count
 
 #if os(Windows)
-	// processCommandLine is a new UTF-8 copy of the process's command line, its length set, and sets a new scratch that
+	// processCommandLine is a new UTF-8 copy of the process's command line, its length, and a new scratch that
 	// scanArgument can write any argument of it into. The caller frees both with freeUncounted. A line of no unit, which a
 	// process started through NtCreateUserProcess can have, reads as the program's name alone, as Go's os/exec_windows.go
 	// init has it; a line of blanks splits to no argument, as there.
-	function processCommandLine(sets length Count, sets scratch Count) returns Count
+	function processCommandLine() returns (Count, Count, Count)
 		let wideLine = __Raw.callImport0("GetCommandLineW")
 		let units = wideLength(wideLine)
 		if units >= textUnitLimit then panic("command line too long to split")
 		let line = programNameLine() if units == 0 else utf8TerminatedOf(wideLine, units: units)
-		length = terminatedLength(line)
-		scratch = allocUncounted(__Raw.wrappingAdd(length, right: wordBytes))
-		return line
+		let length = terminatedLength(line)
+		return (line, length, allocUncounted(__Raw.wrappingAdd(length, right: wordBytes)))
 	end 'processCommandLine'
 
 	// programNameLine is a new command line that splits to the program's path alone, or to one empty argument where Windows
@@ -1105,9 +1110,7 @@ let nanosPerFileTimeStep = 100 as Count
 
 	// osArgs is the program's arguments, the program's own name first, as the command line splits by the C runtime's rules.
 	function osArgs() returns Count
-		var length as Count
-		var scratch as Count
-		let line = processCommandLine(length, scratch: scratch)
+		let (line, length, scratch) = processCommandLine()
 		let args = arrayWithOwnBox()
 		var position = skipSeparators(line, length: length, position: 0)
 		while position < length 'each'
@@ -1190,15 +1193,15 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'environmentNameIn'
 
 	// environmentValueInCopy is the read of a variable that takes no memory. It gives a copy of the environment, the system's,
-	// which the caller gives back with FreeEnvironmentStringsW, and sets value to where the variable's value lies in it,
-	// zero-terminated, and units to how many units that is, as the system holds them, a surrogate with no partner among them. It
+	// which the caller gives back with FreeEnvironmentStringsW, then where the variable's value lies in it,
+	// zero-terminated, and how many units that is, as the system holds them, a surrogate with no partner among them. It
 	// throws for a variable that is not set, and then leaves no copy to give back. The copy is the system's: a page the runtime
 	// took and gave back before main would be a free page of a program that freed nothing, which an-idle-heap-releases-nothing's
 	// second scavenge gives back. GetEnvironmentVariableW would need a room for the whole value. The variable is the first entry
 	// whose name is the name ignoring case, as GetEnvironmentVariableW finds it, which is asked first whether there is one: it
 	// searches in the system, where the walk of the copy costs the program as much as the whole environment is long, and almost
 	// every read finds none.
-	function environmentValueInCopy(name String, sets value Count, sets units Count) returns Count throws EnvironmentValueError
+	function environmentValueInCopy(name String) returns (Count, Count, Count) throws EnvironmentValueError
 		let wideName = __Raw.frameBuffer(environmentNameBytes)
 		let nameUnits = environmentNameIn(name, room: wideName)
 		if wideValueRoom(wideName) == 0 then throw EnvironmentValueError.unset
@@ -1209,9 +1212,8 @@ let nanosPerFileTimeStep = 100 as Count
 			let entryUnits = wideLength(at)
 			if entryUnits >= textUnitLimit then panic("environment entry too long to read")
 			if entryNameUnits(at, units: entryUnits) == nameUnits and nameUnits < entryUnits and dword(__Raw.callImport5("CompareStringOrdinal", arg1: at, arg2: nameUnits, arg3: wideName, arg4: nameUnits, arg5: ordinalIgnoreCase)) == ordinalEqual 'named'
-				value = __Raw.wrappingAdd(at, right: (nameUnits + 1) * wideUnitBytes)
-				units = __Raw.wrappingSub(entryUnits, right: __Raw.wrappingAdd(nameUnits, right: 1))
-				return copy
+				let value = __Raw.wrappingAdd(at, right: (nameUnits + 1) * wideUnitBytes)
+				return (copy, value, __Raw.wrappingSub(entryUnits, right: __Raw.wrappingAdd(nameUnits, right: 1)))
 			end 'named'
 			at = __Raw.wrappingAdd(at, right: (entryUnits + 1) * wideUnitBytes)
 		end 'entries'
@@ -1224,10 +1226,9 @@ let nanosPerFileTimeStep = 100 as Count
 	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
 		if capacity > environmentRoomLimit then panic("environment variable room too large to read into")
 		let staging = __Raw.frameBuffer(environmentStagingBytes)
-		var value as Count
-		var units as Count
-		let copy = try environmentValueInCopy(name, value: value, units: units) otherwise return 0
+		let (copy, value, held) = try environmentValueInCopy(name) otherwise return 0
 		// A unit past the capacity, for the second half of a pair that begins in the last.
+		var units = held
 		if units > __Raw.wrappingAdd(capacity, right: 1) then units = __Raw.wrappingAdd(capacity, right: 1)
 		var length = utf8FromUtf16(value, units: units, dst: staging)
 		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
@@ -1718,18 +1719,18 @@ let nanosPerFileTimeStep = 100 as Count
 
 	// fileEntryOf is the event entry of an open file's HANDLE that waits on the event queue: a named pipe's, which only its path
 	// tells, before the open, so that openFileBytes opened it overlapped, and which the completion port takes; any other file
-	// has none. A pipe the port refuses cannot be read or written without an OVERLAPPED, so its open is unwaited. It sets size to
-	// that of a file that has one, 0 for a device.
-	function fileEntryOf(file Count, path Count, length Count, unwaitedAddress Count, sets size Count) returns Count
-		size = 0
+	// has none. A pipe the port refuses cannot be read or written without an OVERLAPPED, so its open is unwaited. It gives after the
+	// entry the size of a file that has one, 0 for a device.
+	function fileEntryOf(file Count, path Count, length Count, unwaitedAddress Count) returns (Count, Count)
 		if not isPipePath(path, length: length) 'file'
+			var size = 0 as Count
 			var known = 0 as Count
 			if sizeOfFileHandle(file, sizeAddress: __Raw.addressOf(known)) == 0 then size = known
-			return noEntry
+			return (noEntry, size)
 		end 'file'
 		let entry = eventRegister(file, kind: entryKindHandle)
 		if entry == noEntry then __Raw.storeWord(unwaitedAddress, offset: 0, value: 1)
-		return entry
+		return (entry, 0)
 	end 'fileEntryOf'
 
 	// isPipePath is whether the bytes of a path name a named pipe, \\.\pipe\ and its name, either separator and any case of
@@ -2327,41 +2328,40 @@ end 'osPathFrom'
 			return 0
 		end 'refused'
 		let buffer = allocUncounted(longPathUnits * wideUnitBytes)
-		var units as Count
-		let named = handlePath(handle, buffer: buffer, units: units)
-		_ = closeFileHandle(handle, writes: false)
-		if not named 'unnamed'
+		if let units = try handlePath(handle, buffer: buffer) 'named'
+			_ = closeFileHandle(handle, writes: false)
+			let bytes = bytesWithOwnBox()
+			appendUtf8Of(bytes, source: buffer, units: units)
 			freeUncounted(buffer)
-			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
-			return 0
-		end 'unnamed'
-		let bytes = bytesWithOwnBox()
-		appendUtf8Of(bytes, source: buffer, units: units)
+			succeed(errorAddress)
+			return bytes
+		end 'named'
+		_ = closeFileHandle(handle, writes: false)
 		freeUncounted(buffer)
-		succeed(errorAddress)
-		return bytes
+		failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
+		return 0
 	end 'directoryResolve'
 
 	// handlePath writes into a buffer of longPathUnits the path that the system names the file of an open handle by, after
-	// `\\?\`, and sets its units. It gives false where the system names none or the path does not fit.
-	function handlePath(handle Count, buffer Count, sets units Count) returns bool
+	// `\\?\`, and gives its units. It throws where the system names none or the path does not fit.
+	function handlePath(handle Count, buffer Count) returns Count throws Miss
 		enterBlocking()
 		let named = dword(__Raw.callImport4("GetFinalPathNameByHandleW", arg1: handle, arg2: buffer, arg3: longPathUnits, arg4: finalPathNormalized))
 		exitBlocking()
-		units = named
-		return named != 0 and named < longPathUnits
+		if named == 0 or named >= longPathUnits then throw Miss.notFound
+		return named
 	end 'handlePath'
 
 	// nothingThereError is a Win32 error that says that nothing is at a path.
 	let nothingThereError = win32PathNotFound
 
 	// deletedEntryError is deletedEntry of a path, the separators that end it cut, since Windows follows a link before one.
-	function deletedEntryError(path String, deletion Deletion, sets class EntryClass) returns Count
+	function deletedEntryError(path String, deletion Deletion) returns (Count, EntryClass)
 		let widePath = widePathOf(path)
 		cutLastSeparators(widePath)
-		let win32 = deletedEntry(widePath, deletion: deletion, class: class)
+		let (win32, class) = deletedEntry(widePath, deletion: deletion)
 		freeUncounted(widePath)
-		return win32
+		return (win32, class)
 	end 'deletedEntryError'
 
 	// cutLastSeparators cuts the separators that end a wide path, never its root's.
@@ -2388,59 +2388,46 @@ end 'osPathFrom'
 	end 'ledDirectoryError'
 
 	// deletedEntry deletes the entry that a wide path names, itself and never what a link names, and gives the Win32 error or
-	// 0, or notTakenError with the class of an entry that the deletion does not take. It opens the entry as a held directory's
+	// 0, or notTakenError, and the class of the entry, which tells of an entry that the deletion does not take. It opens the entry as a held directory's
 	// delete does (openedForDelete), judges that handle and disposes through it, so the kind judged is the kind deleted. The
 	// open is NtCreateFile's: CreateFileW asks SYNCHRONIZE besides, which a file that its directory lets the caller delete may
 	// refuse.
-	function deletedEntry(widePath Count, deletion Deletion, sets class EntryClass) returns Count
-		var name as Count
-		var units as Count
-		if not ntPathOf(widePath, name: name, units: units) 'unnamed'
-			class = entryClassFile
-			return win32PathNotFound
-		end 'unnamed'
+	function deletedEntry(widePath Count, deletion Deletion) returns (Count, EntryClass)
+		let (name, units) = try ntPathOf(widePath) otherwise return (win32PathNotFound, entryClassFile)
 		let record = __Raw.frameBuffer(statRecordBytes)
-		var handle as Count
-		var win32 as Count
-		let status = openedForDelete(0, name: name, units: units, record: record, handle: handle, win32: win32)
+		let (status, handle, win32) = openedForDelete(0, name: name, units: units, record: record)
 		freeUncounted(name)
-		if not ntSuccess(status) then return refusedDeleteError(widePath, deletion: deletion, win32: win32ErrorOfStatus(status), class: class)
-		if win32 != 0 'unread'
-			class = entryClassFile
-			return win32
-		end 'unread'
-		win32 = disposedEntry(handle, record: record, deletion: deletion, class: class)
+		if not ntSuccess(status) then return refusedDeleteError(widePath, deletion: deletion, win32: win32ErrorOfStatus(status))
+		if win32 != 0 then return (win32, entryClassFile)
+		let (disposed, class) = disposedEntry(handle, record: record, deletion: deletion)
 		_ = closeFileHandle(handle, writes: false)
-		return win32
+		return (disposed, class)
 	end 'deletedEntry'
 
 	// refusedDeleteError is the Win32 error of a delete whose open for deletion of a wide path was refused with win32. An entry
 	// that another process holds refuses such an open as a sharing violation whichever its class, which a look tells. Where the
 	// look is refused its error is given, never the violation: a caller goes into a directory that is busy, and what no look
 	// tells may be a link or a mounted volume.
-	function refusedDeleteError(widePath Count, deletion Deletion, win32 Count, sets class EntryClass) returns Count
-		class = entryClassFile
-		if win32 != win32SharingViolation then return win32
+	function refusedDeleteError(widePath Count, deletion Deletion, win32 Count) returns (Count, EntryClass)
+		if win32 != win32SharingViolation then return (win32, entryClassFile)
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let unread = statAt(widePath, followSurrogates: false, record: record)
-		if unread != 0 then return unread
-		var kind as ModeKind
-		class = entryOfRecord(record, kind: kind)
-		return win32 if takenByDelete(class, deletion: deletion) else notTakenError
+		if unread != 0 then return (unread, entryClassFile)
+		let (class, _) = entryOfRecord(record)
+		return (win32 if takenByDelete(class, deletion: deletion) else notTakenError, class)
 	end 'refusedDeleteError'
 
-	// disposedEntry has the entry of a handle, whose stat record is record and whose class it sets, deleted where the deletion
-	// takes it, and gives 0, notTakenError or the Win32 error of the refusal.
-	function disposedEntry(handle Count, record Count, deletion Deletion, sets class EntryClass) returns Count
-		var kind as ModeKind
-		class = entryOfRecord(record, kind: kind)
-		if not takenByDelete(class, deletion: deletion) then return notTakenError
+	// disposedEntry has the entry of a handle, whose stat record is record, deleted where the deletion takes it, and gives 0,
+	// notTakenError or the Win32 error of the refusal, and the class of the entry.
+	function disposedEntry(handle Count, record Count, deletion Deletion) returns (Count, EntryClass)
+		let (class, _) = entryOfRecord(record)
+		if not takenByDelete(class, deletion: deletion) then return (notTakenError, class)
 		let status = removedThrough(handle, record: record)
-		if ntSuccess(status) then return 0
+		if ntSuccess(status) then return (0, class)
 		// An image is no directory, and no link to one.
 		let attributes = __Raw.loadWord(record, offset: statRecordAttributesOffset)
-		if (attributes and fileAttributeDirectory) == 0 and deleteRefusedAsImage(status, readOnly: (attributes and fileAttributeReadOnly) != 0) then return win32SharingViolation
-		return win32ErrorOfStatus(status)
+		if (attributes and fileAttributeDirectory) == 0 and deleteRefusedAsImage(status, readOnly: (attributes and fileAttributeReadOnly) != 0) then return (win32SharingViolation, class)
+		return (win32ErrorOfStatus(status), class)
 	end 'disposedEntry'
 
 	// win32ErrorOfStatus is the Win32 error of an NTSTATUS, as Go's NTStatus.Errno makes it.
@@ -2525,37 +2512,37 @@ end 'osPathFrom'
 	// followSurrogates says so. One of any other tag, an app execution alias or a cloud file, names nothing else and is reported as itself.
 	function statAt(widePath Count, followSurrogates bool, record Count) returns Count
 		let scratch = __Raw.frameBuffer(findDataBytes)
-		var win32 as Count
 		enterBlocking()
-		let told = attributesTell(widePath, record: record, scratch: scratch, win32: win32)
+		if let told = try attributesTell(widePath, record: record, scratch: scratch) 'told'
+			exitBlocking()
+			return told
+		end 'told'
 		exitBlocking()
-		if told then return win32
-		win32 = statOpened(widePath, flags: fileFlagBackupSemantics or fileFlagOpenReparsePoint, record: record)
+		let win32 = statOpened(widePath, flags: fileFlagBackupSemantics or fileFlagOpenReparsePoint, record: record)
 		if win32 != 0 or not followSurrogates then return win32
-		var kind as ModeKind
-		let class = entryOfRecord(record, kind: kind)
+		let (class, _) = entryOfRecord(record)
 		if class != entryClassLink and class != entryClassMountedVolume then return 0
 		return statOpened(widePath, flags: fileFlagBackupSemantics, record: record)
 	end 'statAt'
 
-	// attributesTell is whether statAt ends with what the system says of a path with no handle, the stat record filled or the
-	// Win32 error in win32. It does not of a reparse point, nor where the attributes are refused, which an open may not be. Its
-	// caller holds the blocking bracket and gives findDataBytes of scratch.
-	function attributesTell(widePath Count, record Count, scratch Count, sets win32 Count) returns bool
-		win32 = win32ErrorUnless(__Raw.callImport3("GetFileAttributesExW", arg1: widePath, arg2: getFileExInfoStandard, arg3: scratch))
-		if saysNotThere(win32) then return true
+	// attributesTell is what statAt gives where the system says it of a path with no handle: 0 with the stat record filled, or
+	// the Win32 error. It throws where statAt does not end with that: of a reparse point, and where the attributes are refused,
+	// which an open may not be. Its caller holds the blocking bracket and gives findDataBytes of scratch.
+	function attributesTell(widePath Count, record Count, scratch Count) returns Count throws Miss
+		var win32 = win32ErrorUnless(__Raw.callImport3("GetFileAttributesExW", arg1: widePath, arg2: getFileExInfoStandard, arg3: scratch))
+		if saysNotThere(win32) then return win32
 		if win32 == win32SharingViolation 'held'
 			// A file that the system holds, such as the page file, refuses even its attributes, which its directory's record has. That
 			// record is not asked first: NTFS brings it up to date only when the file is closed or the directory next opened.
 			var unfound = 0 as Count
 			let search = findFirst(widePath, findData: scratch, win32Address: __Raw.addressOf(unfound))
 			win32 = unfound
-			if search == invalidHandle then return true
+			if search == invalidHandle then return win32
 			_ = __Raw.callImport1("FindClose", arg1: search)
 		end 'held'
-		if win32 != 0 or (__Raw.loadWord32(scratch, offset: fileRecordAttributesOffset) and fileAttributeReparsePoint) != 0 then return false
+		if win32 != 0 or (__Raw.loadWord32(scratch, offset: fileRecordAttributesOffset) and fileAttributeReparsePoint) != 0 then throw Miss.notFound
 		keepStat(record, source: scratch, sizeOffset: attributeDataSizeOffset, fileType: fileTypeUnknown)
-		return true
+		return 0
 	end 'attributesTell'
 
 	// statOpened is statHandle of what a path names opened with flags. It asks no access, which a console alone refuses, and shares
@@ -2636,8 +2623,7 @@ end 'osPathFrom'
 		let tag = dword(__Raw.loadWord(buffer, offset: 0))
 		var mounted = false
 		if tag == ioReparseTagMountPoint 'mountPoint'
-			var units as Count
-			let name = substituteNameOf(buffer, pathOffset: reparseMountPointPathOffset, units: units)
+			let (name, units) = substituteNameOf(buffer, pathOffset: reparseMountPointPathOffset)
 			mounted = isVolumeRoot(name, units: units)
 		end 'mountPoint'
 		let attributes = __Raw.loadWord(record, offset: statRecordAttributesOffset)
@@ -2737,26 +2723,25 @@ end 'osPathFrom'
 		return __Raw.loadWord(identity, offset: identityDeviceOffset)
 	end 'osFileDevice'
 
-	// entryOfRecord is the class of the entry of a stat record, and sets its kind: every answer about what an entry is comes from
+	// entryOfRecord is the class and the kind of the entry of a stat record: every answer about what an entry is comes from
 	// here, and nothing else reads a reparse tag to decide one. A tag that stands for another name (Go's
 	// isReparseTagNameSurrogate) is a link's, but for a mounted volume, which is irregular as a link of an unknown tag is.
-	function entryOfRecord(record Count, sets kind ModeKind) returns EntryClass
+	function entryOfRecord(record Count) returns (EntryClass, ModeKind)
 		let tag = __Raw.loadWord(record, offset: statRecordTagOffset)
 		if (tag and nameSurrogateTag) == 0 'itself'
-			kind = unlinkedKind(record)
-			return classOfKind(kind)
+			let unlinked = unlinkedKind(record)
+			return (classOfKind(unlinked), unlinked)
 		end 'itself'
-		kind = modeKindIrregular
-		if __Raw.loadWord(record, offset: statRecordVolumeRootOffset) != 0 then return entryClassMountedVolume
+		if __Raw.loadWord(record, offset: statRecordVolumeRootOffset) != 0 then return (entryClassMountedVolume, modeKindIrregular)
+		var kind = modeKindIrregular as ModeKind
 		if tag == ioReparseTagSymlink then kind = modeKindSymbolicLink
 		if tag == ioReparseTagMountPoint then kind = modeKindJunction
-		return entryClassLink
+		return (entryClassLink, kind)
 	end 'entryOfRecord'
 
 	// recordKind is the kind that entryOfRecord sets.
 	function recordKind(record Count) returns ModeKind
-		var kind as ModeKind
-		_ = entryOfRecord(record, kind: kind)
+		let (_, kind) = entryOfRecord(record)
 		return kind
 	end 'recordKind'
 
@@ -2780,8 +2765,9 @@ end 'osPathFrom'
 		let widePath = widePathOf(path)
 		let win32 = statAt(widePath, followSurrogates: false, record: record)
 		freeUncounted(widePath)
-		var kind as ModeKind
-		return win32 == 0 and entryOfRecord(record, kind: kind) == entryClassLink
+		if win32 != 0 then return false
+		let (class, _) = entryOfRecord(record)
+		return class == entryClassLink
 	end 'linkAt'
 
 	// linkTextAtPath is linkTextOfHandle of the entry at a path itself, with the open's Win32 error where that is refused.
@@ -2808,8 +2794,7 @@ end 'osPathFrom'
 		let record = __Raw.frameBuffer(statRecordBytes)
 		fillWords(record, bytes: statRecordBytes, word: 0)
 		reparseEntry(buffer, record: record)
-		var kind as ModeKind
-		let class = entryOfRecord(record, kind: kind)
+		let (class, kind) = entryOfRecord(record)
 		if class != entryClassLink or kind == modeKindIrregular 'textless'
 			freeUncounted(buffer)
 			__Raw.storeWord(win32Address, offset: 0, value: win32ReparseTagInvalid if class == entryClassLink else win32NotAReparsePoint)
@@ -2817,8 +2802,7 @@ end 'osPathFrom'
 		end 'textless'
 		let symbolic = kind == modeKindSymbolicLink
 		let relative = symbolic and (dword(__Raw.loadWord(buffer, offset: reparseSymlinkFlagsOffset)) and symlinkFlagRelative) != 0
-		var units as Count
-		let name = substituteNameOf(buffer, pathOffset: reparseSymlinkPathOffset if symbolic else reparseMountPointPathOffset, units: units)
+		let (name, units) = substituteNameOf(buffer, pathOffset: reparseSymlinkPathOffset if symbolic else reparseMountPointPathOffset)
 		let text = linkText(name, units: units, relative: relative)
 		freeUncounted(buffer)
 		return text
@@ -2854,14 +2838,11 @@ end 'osPathFrom'
 		return search
 	end 'findFirst'
 
-	// entryAt is whether an entry is at a zero-terminated UTF-16 path, of a link itself where followLinks is false, and sets kind to
-	// what it is.
-	function entryAt(widePath Count, followLinks bool, sets kind ModeKind) returns bool
+	// entryAt is what the entry at a zero-terminated UTF-16 path is, of a link itself where followLinks is false.
+	function entryAt(widePath Count, followLinks bool) returns ModeKind throws Miss
 		let record = __Raw.frameBuffer(statRecordBytes)
-		kind = modeKindRegular
-		if statAt(widePath, followSurrogates: followLinks, record: record) != 0 then return false
-		kind = recordKind(record)
-		return true
+		if statAt(widePath, followSurrogates: followLinks, record: record) != 0 then throw Miss.notFound
+		return recordKind(record)
 	end 'entryAt'
 
 	// osCreateDirectory makes the one directory path names, in a single call, and gives whether this call made it: a path that

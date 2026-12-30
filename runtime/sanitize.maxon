@@ -988,24 +988,22 @@ end 'sanitizeFramedClosureEnd'
 // what it read: it reports a read in a quarantined box, or in the room an array left when it grew, and returns for every other
 // address, since live memory may hold the poison's byte. It takes no lock.
 function sanitizeRead(site String, address Count)
-	var freed as bool
-	let record = freedReadRecord(sanitizerRoot(runningPages()), address: address, freed: freed)
+	let (record, freed) = freedReadRecord(sanitizerRoot(runningPages()), address: address)
 	if record != noBoxRecord then reportFreedRead(site, record: record, freed: freed)
 end 'sanitizeRead'
 
-// freedReadRecord is the record of the box whose freed memory, or left room, holds address, or noBoxRecord; freed says which.
-// Most of its calls are of live boxes, so the record's state is tested first of all.
-function freedReadRecord(root Count, address Count, sets freed bool) returns Count
-	freed = false
+// freedReadRecord is the record of the box whose freed memory, or left room, holds address, or noBoxRecord, and whether it is
+// the freed memory. Most of its calls are of live boxes, so the record's state is tested first of all.
+function freedReadRecord(root Count, address Count) returns (Count, bool)
 	let record = recordNear(root, address: address)
-	if record == noBoxRecord then return noBoxRecord
+	if record == noBoxRecord then return (noBoxRecord, false)
 	let word = __Raw.loadAcquire(record, offset: recordStateOffset)
-	freed = (word and stateMask) == stateQuarantined
-	if not freed and (word and leftRoomBit) == 0 then return noBoxRecord
-	if not recordCovers(record, address: address) then return noBoxRecord
+	let freed = (word and stateMask) == stateQuarantined
+	if not freed and (word and leftRoomBit) == 0 then return (noBoxRecord, false)
+	if not recordCovers(record, address: address) then return (noBoxRecord, freed)
 	// The array's own words, before the room it left, are read as ever.
-	if not freed and address < __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordBoxOffset), right: arrayHeaderBytes) then return noBoxRecord
-	return record
+	if not freed and address < __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordBoxOffset), right: arrayHeaderBytes) then return (noBoxRecord, false)
+	return (record, freed)
 end 'freedReadRecord'
 
 // reportFreedRead reports the read at site in the box of a record that freedReadRecord found.
@@ -1045,8 +1043,7 @@ function sanitizePoisonedRange(site String, address Count)
 	// Before the first allocation nothing has been freed.
 	if heap == noHeap then return
 	let root = sanitizerRoot(heapPages(heap))
-	var freed as bool
-	let record = freedReadRecord(root, address: address, freed: freed)
+	let (record, freed) = freedReadRecord(root, address: address)
 	if record == noBoxRecord then return
 	let report = __Raw.loadWord(root, offset: rootReportOffset)
 	if report == noReportAddress then return
@@ -1375,8 +1372,7 @@ function sanitizeReadOptions()
 			end 'frees' else if bytesAreText(name, length: nameLength, text: sanitizeFreesWord) and bytesAreText(valueAt, length: valueLength, text: sanitizeOptionOff) 'freesOff'
 				__Raw.storeWord(root, offset: rootFreesOffset, value: unset)
 			end 'freesOff' else if bytesAreText(name, length: nameLength, text: sanitizeQuarantineWord) 'quarantine'
-				var value as Count
-				if not decimalNumber(room, from: valueStart, until: ends, value: value) 'malformed'
+				let value = try decimalNumber(room, from: valueStart, until: ends) otherwise 'malformed'
 					refuseVariable(sanitizeRefusalPrefix, value: room, length: length, tail: sanitizeRefusalTail)
 				end 'malformed'
 				if value > sanitizerMostQuarantineBytes 'past'
@@ -1448,8 +1444,7 @@ function sanitizeLeakReport()
 		drainQuarantine(__Raw.loadWord(thread, offset: contextHeapOffset), site: leakSite)
 		thread = nextHeapOwner(context, owner: thread)
 	end 'drain'
-	var ungrouped as Count
-	let live = walkLiveRecords(context, table: noLeakTable, mask: 0, groups: ungrouped)
+	let (live, _) = walkLiveRecords(context, table: noLeakTable, mask: 0)
 	if live != liveBoxes() then runtimeFatal(leakCountsDisagree)
 	if live == 0 then return
 	var slots = leastLeakEntries
@@ -1458,8 +1453,7 @@ function sanitizeLeakReport()
 	end 'size'
 	let tableBytes = try slots * leakEntryBytes otherwise panic("the leak report's table past the address space")
 	let table = keep(tableBytes)
-	var groups as Count
-	_ = walkLiveRecords(context, table: table, mask: __Raw.wrappingSub(slots, right: 1), groups: groups)
+	let (_, groups) = walkLiveRecords(context, table: table, mask: __Raw.wrappingSub(slots, right: 1))
 	let slot = openLeak("", live: live, tail: leakCountTail)
 	var shown = 0 as Count
 	while shown < maxLeaksReported and shown < groups 'shown'
@@ -1481,9 +1475,9 @@ function sanitizeLeakReport()
 end 'sanitizeLeakReport'
 
 // walkLiveRecords is the count of the live records of every heap's blocks, each added to its group of table where there is
-// one, groups set to the groups made.
-function walkLiveRecords(context Count, table Count, mask Count, sets groups Count) returns Count
-	groups = 0
+// one, and the count of the groups made.
+function walkLiveRecords(context Count, table Count, mask Count) returns (Count, Count)
+	var groups = 0 as Count
 	var live = 0 as Count
 	var thread = firstHeapOwner(context)
 	while thread != noThread 'threads'
@@ -1504,7 +1498,7 @@ function walkLiveRecords(context Count, table Count, mask Count, sets groups Cou
 		end 'blocks'
 		thread = nextHeapOwner(context, owner: thread)
 	end 'threads'
-	return live
+	return (live, groups)
 end 'walkLiveRecords'
 
 // addToGroup adds a live record to its group of table, and says whether it made the group.

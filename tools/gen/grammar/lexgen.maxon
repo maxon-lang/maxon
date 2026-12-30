@@ -261,51 +261,45 @@ type Nfa
 		(try states.get(from) otherwise panic("grammargen: no NFA state {from}")).eps.push(to)
 	end 'epsilon'
 
-	// build adds r's states and returns its entry, and its exit in exit.
-	function build(mutates self, g Grammar, r Count, sets exit Count) returns Count
+	// build adds r's states and returns its entry and its exit.
+	function build(mutates self, g Grammar, r Count) returns (Count, Count)
 		let x = g.rx(r)
 		if x.kind == RxKind.bytes 'bytes'
 			let entry = add()
-			exit = add()
+			let exit = add()
 			byteSets.push(x.set.clone())
 			let set = byteSets.count() - 1
 			(try states.get(entry) otherwise panic("grammargen: no NFA state {entry}")).edge = EdgeSaid.edge(SetEdge.make(set, next: exit))
-			return entry
+			return (entry, exit)
 		end 'bytes'
 		if x.kind == RxKind.seq 'seq'
 			let entry = add()
 			var at = entry
 			for s in x.subs 'subs'
-				var subOut as Count
-				let subIn = build(g, r: s, exit: subOut)
+				let (subIn, subOut) = build(g, r: s)
 				epsilon(at, to: subIn)
 				at = subOut
 			end 'subs'
-			exit = at
-			return entry
+			return (entry, at)
 		end 'seq'
 		if x.kind == RxKind.alt 'alt'
 			let entry = add()
 			let out = add()
 			for s in x.subs 'subs'
-				var subOut as Count
-				let subIn = build(g, r: s, exit: subOut)
+				let (subIn, subOut) = build(g, r: s)
 				epsilon(entry, to: subIn)
 				epsilon(subOut, to: out)
 			end 'subs'
-			exit = out
-			return entry
+			return (entry, out)
 		end 'alt'
 		let entry = add()
 		let out = add()
-		var subOut as Count
-		let subIn = build(g, r: try x.subs.get(0) otherwise panic("grammargen: a loop of nothing"), exit: subOut)
+		let (subIn, subOut) = build(g, r: try x.subs.get(0) otherwise panic("grammargen: a loop of nothing"))
 		epsilon(entry, to: subIn)
 		epsilon(subOut, to: out)
 		if x.kind != RxKind.plus then epsilon(entry, to: out)
 		if x.kind != RxKind.opt then epsilon(subOut, to: subIn)
-		exit = out
-		return entry
+		return (entry, out)
 	end 'build'
 end 'Nfa'
 
@@ -380,37 +374,30 @@ end 'lexTokens'
 // when they are single, as a byte string's `b"` is, and otherwise the first byte, from the set of those a match can start with.
 function scanStart(mutates g Grammar, body Count) returns Count
 	var start = Rx.make(RxKind.seq)
-	var whole as bool
-	start.subs = singleBytes(g, r: body, whole: whole)
+	let (singles, _) = singleBytes(g, r: body)
+	start.subs = singles
 	if start.subs.count() > 0 then return g.addRx(start)
 	var set = Rx.make(RxKind.bytes)
 	set.set = first(g, r: body)
 	return g.addRx(set)
 end 'scanStart'
 
-// singleBytes are the elements of r that start it and match one byte each, and in whole whether they are all of r.
-function singleBytes(g Grammar, r Count, sets whole bool) returns Ids
+// singleBytes are the elements of r that start it and match one byte each, and whether they are all of r.
+function singleBytes(g Grammar, r Count) returns (Ids, bool)
 	let x = g.rx(r)
 	var out = Ids.create(0)
 	if x.kind == RxKind.bytes 'bytes'
-		whole = isSingle(x.set)
+		let whole = isSingle(x.set)
 		if whole then out.push(r)
-		return out
+		return (out, whole)
 	end 'bytes'
-	if x.kind != RxKind.seq 'other'
-		whole = false
-		return out
-	end 'other'
+	if x.kind != RxKind.seq then return (out, false)
 	for s in x.subs 'subs'
-		var subWhole as bool
-		out.append(singleBytes(g, r: s, whole: subWhole))
-		if not subWhole 'part'
-			whole = false
-			return out
-		end 'part'
+		let (sub, subWhole) = singleBytes(g, r: s)
+		out.append(sub)
+		if not subWhole then return (out, false)
 	end 'subs'
-	whole = true
-	return out
+	return (out, true)
 end 'singleBytes'
 
 function isSingle(set Byte256) returns bool
@@ -458,8 +445,7 @@ function buildDfa(mutates g Grammar, keywords StringArray) returns Dfa throws Pr
 	let start = n.add()
 	for (i, t) in toks.enumerated() 'tokens'
 		n.owner = i as Count
-		var out as Count
-		let entry = n.build(g, r: t.re, exit: out)
+		let (entry, out) = n.build(g, r: t.re)
 		(try n.states.get(out) otherwise panic("grammargen: no NFA state {out}")).token = StateToken.accepts(i as Count)
 		n.epsilon(start, to: entry)
 	end 'tokens'

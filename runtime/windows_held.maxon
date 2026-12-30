@@ -144,29 +144,28 @@
 		return status
 	end 'heldEntryStatus'
 
-	// openHeldEntry opens the entry of a name of a directory with access, or fails the entry and gives false, with nothing left open.
-	function openHeldEntry(directory Count, name String, access Count, errorAddress Count, sets handle Count) returns bool
+	// openHeldEntry is the handle of the entry of a name of a directory opened with access. It fails the entry and throws, with
+	// nothing left open.
+	function openHeldEntry(directory Count, name String, access Count, errorAddress Count) returns Count throws Miss
 		var opened = 0 as Count
 		let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(opened))
-		handle = opened
 		if not ntSuccess(status) 'refused'
 			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
-			return false
+			throw Miss.notFound
 		end 'refused'
-		return true
+		return opened
 	end 'openHeldEntry'
 
-	// heldEntry opens the entry of a name of a directory with access and fills a stat record with what it is, or fails the
-	// entry and gives false, with nothing left open.
-	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count, sets handle Count) returns bool
-		if not openHeldEntry(directory, name: name, access: access, errorAddress: errorAddress, handle: handle) then return false
+	// heldEntry is openHeldEntry with a stat record filled with what the entry is.
+	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count) returns Count throws Miss
+		let handle = try openHeldEntry(directory, name: name, access: access, errorAddress: errorAddress)
 		let win32 = statHandle(handle, record: record)
 		if win32 != 0 'unread'
 			_ = closeFileHandle(handle, writes: false)
 			endWithError(errorAddress, osError: win32, table: heldFailures())
-			return false
+			throw Miss.notFound
 		end 'unread'
-		return true
+		return handle
 	end 'heldEntry'
 
 	// openedAndClosed is the NTSTATUS of an open or a making of the entry of a name itself (heldEntryStatus), whose handle is
@@ -210,8 +209,7 @@
 
 	function atOpenDirectory(directory Count, name String, errorAddress Count) returns Count
 		let record = __Raw.frameBuffer(statRecordBytes)
-		var handle as Count
-		if not heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		let handle = try heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress) otherwise return 0
 		return heldDirectoryOf(handle, record: record, errorAddress: errorAddress)
 	end 'atOpenDirectory'
 
@@ -219,17 +217,14 @@
 	// point alone reads the stub and not the data, so the file is opened again (dataHandle).
 	function atOpenFile(directory Count, name String, plain bool, errorAddress Count) returns Count
 		let record = __Raw.frameBuffer(statRecordBytes)
-		var handle as Count
-		if not heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		var handle = try heldEntry(directory, name: name, access: fileGenericRead, record: record, errorAddress: errorAddress) otherwise return 0
 		if recordKind(record) != modeKindRegular 'other'
 			_ = closeFileHandle(handle, writes: false)
 			failWith(errorAddress, errorCase: heldOtherKind)
 			return 0
 		end 'other'
 		if (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeReparsePoint) != 0 'deduplicated'
-			var data as Count
-			if not dataHandle(handle, errorAddress: errorAddress, data: data) then return 0
-			handle = data
+			handle = try dataHandle(handle, errorAddress: errorAddress) otherwise return 0
 		end 'deduplicated'
 		succeed(errorAddress)
 		return fileBoxOf(handle, entry: noEntry, writes: false, lockRecord: noFileLock, size: __Raw.loadWord(record, offset: statRecordSizeOffset))
@@ -239,23 +234,22 @@
 	// become of its name since (Go's openatFallback), with its reparse point left to the system, and closes looked. A reparse
 	// point set on the file meanwhile would lead elsewhere, so the two identities are compared.
 	// No test reaches it: that takes a volume that deduplicates.
-	function dataHandle(looked Count, errorAddress Count, sets data Count) returns bool
+	function dataHandle(looked Count, errorAddress Count) returns Count throws Miss
 		var opened = 0 as Count
 		let status = ntOpened(looked, name: 0, units: 0, access: fileGenericRead, disposition: ntFileOpen, options: ntOpenOptions, handleAddress: __Raw.addressOf(opened))
-		data = opened
 		if not ntSuccess(status) 'refused'
 			_ = closeFileHandle(looked, writes: false)
 			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
-			return false
+			throw Miss.notFound
 		end 'refused'
 		let same = sameFileHandles(looked, second: opened)
 		_ = closeFileHandle(looked, writes: false)
 		if not same 'another'
 			_ = closeFileHandle(opened, writes: false)
 			failWith(errorAddress, errorCase: heldOtherKind)
-			return false
+			throw Miss.notFound
 		end 'another'
-		return true
+		return opened
 	end 'dataHandle'
 
 	// FILE_CREATE takes no name that an entry holds, a link among them. Windows has no executable mode.
@@ -300,22 +294,20 @@
 
 	// lookedEntry is heldEntry to look at the entry alone. It asks FILE_READ_ATTRIBUTES, which a directory that lets its
 	// entries be listed gives of one whose own access list gives nothing, and no SYNCHRONIZE, which it does not give.
-	function lookedEntry(directory Count, name String, record Count, errorAddress Count, sets handle Count) returns bool
-		return heldEntry(directory, name: name, access: fileReadAttributesAccess, record: record, errorAddress: errorAddress, handle: handle)
+	function lookedEntry(directory Count, name String, record Count, errorAddress Count) returns Count throws Miss
+		return try heldEntry(directory, name: name, access: fileReadAttributesAccess, record: record, errorAddress: errorAddress)
 	end 'lookedEntry'
 
 	function atMode(directory Count, name String, errorAddress Count) returns Count
 		let record = __Raw.frameBuffer(statRecordBytes)
-		var handle as Count
-		if not lookedEntry(directory, name: name, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		let handle = try lookedEntry(directory, name: name, record: record, errorAddress: errorAddress) otherwise return 0
 		_ = closeFileHandle(handle, writes: false)
 		succeed(errorAddress)
 		return recordModeWord(record)
 	end 'atMode'
 
 	function atIdentity(directory Count, name String, errorAddress Count) returns Count
-		var handle as Count
-		if not openHeldEntry(directory, name: name, access: fileReadAttributesAccess, errorAddress: errorAddress, handle: handle) then return 0
+		let handle = try openHeldEntry(directory, name: name, access: fileReadAttributesAccess, errorAddress: errorAddress) otherwise return 0
 		let identity = identityOfOpen(handle, errorCase: heldFailed, errorAddress: errorAddress)
 		_ = closeFileHandle(handle, writes: false)
 		return identity
@@ -324,8 +316,7 @@
 	// atReadLink reads the text through the handle of the entry itself, as linkTextAtPath reads a path's.
 	function atReadLink(directory Count, name String, errorAddress Count) returns String
 		let record = __Raw.frameBuffer(statRecordBytes)
-		var handle as Count
-		if not lookedEntry(directory, name: name, record: record, errorAddress: errorAddress, handle: handle) then return noString()
+		let handle = try lookedEntry(directory, name: name, record: record, errorAddress: errorAddress) otherwise return noString()
 		var win32 = 0 as Count
 		let text = linkTextOfHandle(handle, win32Address: __Raw.addressOf(win32))
 		_ = closeFileHandle(handle, writes: false)
@@ -357,9 +348,7 @@
 	function removedEntry(directory Count, name String, deletion Deletion, errorAddress Count)
 		let record = __Raw.frameBuffer(statRecordBytes)
 		let wide = wideOf(name)
-		var handle as Count
-		var win32 as Count
-		let openStatus = openedForDelete(directory, name: wide, units: wideLength(wide), record: record, handle: handle, win32: win32)
+		let (openStatus, handle, win32) = openedForDelete(directory, name: wide, units: wideLength(wide), record: record)
 		freeUncounted(wide)
 		if not ntSuccess(openStatus) 'refused'
 			failWith(errorAddress, errorCase: heldStatusFailureOf(openStatus))
@@ -369,8 +358,8 @@
 			endWithError(errorAddress, osError: win32, table: heldFailures())
 			return
 		end 'unread'
-		var kind as ModeKind
-		if not takenByDelete(entryOfRecord(record, kind: kind), deletion: deletion) 'other'
+		let (class, _) = entryOfRecord(record)
+		if not takenByDelete(class, deletion: deletion) 'other'
 			_ = closeFileHandle(handle, writes: false)
 			failWith(errorAddress, errorCase: heldOtherKind)
 			return
@@ -383,23 +372,18 @@
 	// openedForDelete opens the entry itself of the name of units units at name relative to root (storeObjectName) to delete
 	// it, with the access of Go's Deleteat (at_windows.go): no SYNCHRONIZE, which the delete-child right of a directory does
 	// not give, and where that is refused DELETE alone, which the right gives of an entry whose own access list gives nothing.
-	// It gives the open's NTSTATUS. Where that succeeded, win32 is 0 with the entry's stat record filled and its handle set,
-	// and otherwise the Win32 error of the look, nothing left open.
-	function openedForDelete(root Count, name Count, units Count, record Count, sets handle Count, sets win32 Count) returns Count
-		handle = 0
-		win32 = 0
+	// It gives the open's NTSTATUS, a handle and a Win32 error. Where the open succeeded, the error is 0 with the entry's stat
+	// record filled and the handle its own, and otherwise that of the look, nothing left open and the handle 0.
+	function openedForDelete(root Count, name Count, units Count, record Count) returns (Count, Count, Count)
 		var opened = 0 as Count
 		var status = ntOpened(root, name: name, units: units, access: deleteAccess or fileReadAttributesAccess, disposition: ntFileOpen, options: ntUnsynchronizedEntryOptions, handleAddress: __Raw.addressOf(opened))
 		let readsAttributes = status != ntStatusAccessDenied
 		if not readsAttributes then status = ntOpened(root, name: name, units: units, access: deleteAccess, disposition: ntFileOpen, options: ntUnsynchronizedEntryOptions, handleAddress: __Raw.addressOf(opened))
-		if not ntSuccess(status) then return status
-		win32 = deleteRecord(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
-		if win32 == 0 'judged'
-			handle = opened
-		end 'judged' else 'unjudged'
-			_ = closeFileHandle(opened, writes: false)
-		end 'unjudged'
-		return status
+		if not ntSuccess(status) then return (status, 0, 0)
+		let win32 = deleteRecord(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
+		if win32 == 0 then return (status, opened, 0)
+		_ = closeFileHandle(opened, writes: false)
+		return (status, 0, win32)
 	end 'openedForDelete'
 
 	// deleteRecord fills a stat record from FileAttributeTagInfo alone, falling back to statHandle for non-filesystem handles.
@@ -566,9 +550,8 @@
 	// atCreateLink is Link.create's too, whose path is made the NT path of the file it names and opened with no root.
 	function atCreateLink(directory Count, path String, target String, inWorkingDirectory bool, directoryIfMissing bool, errorAddress Count)
 		var name as Count
-		var units as Count
 		if inWorkingDirectory 'whole'
-			if not newLinkName(path, name: name, units: units, errorAddress: errorAddress) then return
+			(name, let units) = try newLinkName(path, errorAddress: errorAddress) otherwise return
 			linkMade(0, name: name, units: units, target: target, directoryIfMissing: directoryIfMissing, errorAddress: errorAddress)
 		end 'whole' else 'held'
 			name = wideOf(path)
@@ -577,36 +560,34 @@
 		freeUncounted(name)
 	end 'atCreateLink'
 
-	// newLinkName sets name to ntPathOf of the path that a new link is asked for at, which the caller frees with freeUncounted.
-	// Where the path is none for a link it is false, the entry ended with why. A name that a separator follows is none, as
+	// newLinkName is ntPathOf of the path that a new link is asked for at, whose name the caller frees with freeUncounted.
+	// Where the path is none for a link it ends the entry with why and throws. A name that a separator follows is none, as
 	// POSIX's symlinkat answers, where Windows would make a directory link of it.
-	function newLinkName(path String, sets name Count, sets units Count, errorAddress Count) returns bool
+	function newLinkName(path String, errorAddress Count) returns (Count, Count) throws Miss
 		if endsInSeparator(path) 'separated'
-			name = 0
-			units = 0
 			failWith(errorAddress, errorCase: heldAlreadyExists if osEntryExists(path) else heldNotFound)
-			return false
+			throw Miss.notFound
 		end 'separated'
 		let wide = widePathOf(path)
-		let resolved = ntPathOf(wide, name: name, units: units)
+		if let named = try ntPathOf(wide) 'resolved'
+			freeUncounted(wide)
+			return named
+		end 'resolved'
 		freeUncounted(wide)
-		if not resolved then failWith(errorAddress, errorCase: heldNotFound)
-		return resolved
+		failWith(errorAddress, errorCase: heldNotFound)
+		throw Miss.notFound
 	end 'newLinkName'
 
 	// osCreateJunction makes a junction to the directory that a full path names, as `mklink /J` does: a directory that carries
 	// the mount point's reparse data (linkedAt), whose name the system reads as it stands, so `.`, `..` and `/` are resolved
 	// first. The directory need not be there.
 	function osCreateJunction(path String, target String, errorAddress Count)
-		var substitute as Count
-		var substituteUnits as Count
-		if not junctionName(target, name: substitute, units: substituteUnits) 'unheld'
+		let (substitute, substituteUnits) = try junctionName(target) otherwise 'unheld'
 			failWith(errorAddress, errorCase: heldOtherKind)
 			return
 		end 'unheld'
-		var name as Count
-		var units as Count
-		if newLinkName(path, name: name, units: units, errorAddress: errorAddress) 'placed'
+		if let link = try newLinkName(path, errorAddress: errorAddress) 'placed'
+			let (name, units) = link
 			let status = junctionMade(name, units: units, substitute: substitute, substituteUnits: substituteUnits)
 			endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(status))
 			freeUncounted(name)
@@ -614,32 +595,30 @@
 		freeUncounted(substitute)
 	end 'osCreateJunction'
 
-	// junctionName sets name to the new substitute name of a junction to a target, which the caller frees with freeUncounted. It
-	// gives false, with no name, for a target that no junction holds: a path that is not full, one of a share or of a drive that
+	// junctionName is the new substitute name of a junction to a target, which the caller frees with freeUncounted, and its
+	// units. It throws for a target that no junction holds: a path that is not full, one of a share or of a drive that
 	// stands for one, an entry that is there and leads to no directory, what heldByJunction refuses, and one too long.
-	function junctionName(target String, sets name Count, sets units Count) returns bool
+	function junctionName(target String) returns (Count, Count) throws Miss
 		let text = spelledWidePath(target)
 		let textUnits = wideLength(text)
 		backslashed(text, units: textUnits)
 		let form = linkFormOf(text, units: textUnits)
 		if form != linkDrive and form != linkDevice 'partial'
-			name = 0
-			units = 0
 			freeUncounted(text)
-			return false
+			throw Miss.notFound
 		end 'partial'
-		var resolvedUnits as Count
-		let resolved = ntPathOf(text, name: name, units: resolvedUnits)
+		let named = try ntPathOf(text) otherwise 'unresolved'
+			freeUncounted(text)
+			throw Miss.notFound
+		end 'unresolved'
 		freeUncounted(text)
-		units = 0
-		if not resolved then return false
-		units = unitsBeforeLastSeparators(name, units: resolvedUnits)
+		let (name, resolvedUnits) = named
+		let units = unitsBeforeLastSeparators(name, units: resolvedUnits)
 		storeUnit(name, index: units, value: 0)
 		let held = heldByJunction(name, units: units) and mountPointReparseBytes(units, printUnits: units) <= maximumReparseDataBytes and not onRemoteDrive(name) and not leadsToNoDirectory(name)
-		if held then return true
+		if held then return (name, units)
 		freeUncounted(name)
-		name = 0
-		return false
+		throw Miss.notFound
 	end 'junctionName'
 
 	// onRemoteDrive is whether an NT path is of a drive's letter that stands for a share, which a junction does not lead to.
@@ -660,10 +639,12 @@
 	// leadsToNoDirectory is whether an NT path names an entry that is there and that leads, every link followed, to no directory.
 	function leadsToNoDirectory(name Count) returns bool
 		let look = win32NameOf(name)
-		var kind as ModeKind
-		let there = entryAt(look, followLinks: true, kind: kind)
+		var leads = false
+		if let kind = try entryAt(look, followLinks: true) 'there'
+			leads = kind != modeKindDirectory
+		end 'there'
 		freeUncounted(look)
-		return there and kind != modeKindDirectory
+		return leads
 	end 'leadsToNoDirectory'
 
 	// win32NameOf is a new copy of a zero-terminated NT path as Win32 takes it, with `\\?\` for its `\??\`, which the caller
@@ -690,24 +671,22 @@
 	end 'junctionMade'
 
 	// ntPathOf is a new zero-terminated NT path of the file that a zero-terminated UTF-16 path names, `\??\` and the full path
-	// Windows resolves it to, which the caller frees with freeUncounted. It gives false, with no path, for a path that names
+	// Windows resolves it to, which the caller frees with freeUncounted, and its units. It throws for a path that names
 	// none. As CreateFileW does, it takes a path behind `\\?\` or `\??\` as it is and resolves every other, `\\.\` among them.
-	function ntPathOf(wide Count, sets name Count, sets units Count) returns bool
-		name = 0
-		units = 0
+	function ntPathOf(wide Count) returns (Count, Count) throws Miss
 		var length = wideLength(wide)
-		if length == 0 then return false
+		if length == 0 then throw Miss.notFound
 		let verbatim = linkFormOf(wide, units: length) == linkDevice and unitAt(wide, index: 2) == questionMarkByte
 		var full = wide
 		if not verbatim 'resolved'
 			full = fullWidePath(wide, slack: 0)
-			if full == 0 then return false
+			if full == 0 then throw Miss.notFound
 			length = wideLength(full)
 		end 'resolved'
-		name = allocUncounted(unitOffset(__Raw.wrappingAdd(length, right: linkFormGrowthUnits + 1)))
-		units = storeSubstituteName(full, units: length, form: linkFormOf(full, units: length), into: name)
+		let name = allocUncounted(unitOffset(__Raw.wrappingAdd(length, right: linkFormGrowthUnits + 1)))
+		let units = storeSubstituteName(full, units: length, form: linkFormOf(full, units: length), into: name)
 		if not verbatim then freeUncounted(full)
-		return true
+		return (name, units)
 	end 'ntPathOf'
 
 	// linkMade makes a symbolic link that holds target at the name of units units relative to the handle root, 0 for a whole
@@ -727,8 +706,7 @@
 			text = full
 			form = linkFormOf(text, units: wideLength(text))
 		end 'volumeRelative'
-		var toDirectory as bool
-		if not lookedAtTarget(root, name: name, units: units, target: text, form: form, directoryIfMissing: directoryIfMissing, toDirectory: toDirectory) 'unplaced'
+		let toDirectory = try lookedAtTarget(root, name: name, units: units, target: text, form: form, directoryIfMissing: directoryIfMissing) otherwise 'unplaced'
 			freeUncounted(text)
 			failWith(errorAddress, errorCase: heldFailed)
 			return
@@ -757,58 +735,50 @@
 		endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(statusUnder(root, status: status)))
 	end 'linkMade'
 
-	// lookedAtTarget sets whether what a target names, taken from the link's own directory, is a directory: the one look that
+	// lookedAtTarget is whether what a target names, taken from the link's own directory, is a directory: the one look that
 	// follows links, for the link's kind alone, a directory link or a file link (Go's os.Symlink). A target that names
-	// nothing, or that may not be looked at, is what directoryIfMissing says. It gives false where the target is taken from a
+	// nothing, or that may not be looked at, is what directoryIfMissing says. It throws where the target is taken from a
 	// directory that has no path.
-	function lookedAtTarget(root Count, name Count, units Count, target Count, form Count, directoryIfMissing bool, sets toDirectory bool) returns bool
-		toDirectory = false
+	function lookedAtTarget(root Count, name Count, units Count, target Count, form Count, directoryIfMissing bool) returns bool throws Miss
 		var base = 0 as Count
 		var baseUnits = 0 as Count
 		if form == linkRelative or form == linkRooted 'fromLink'
-			var directory as Count
-			var directoryUnits as Count
-			if not linkDirectory(root, name: name, units: units, directory: directory, directoryUnits: directoryUnits) then return false
-			base = directory
-			baseUnits = directoryUnits
+			(base, baseUnits) = try linkDirectory(root, name: name, units: units)
 		end 'fromLink'
 		let targetUnits = wideLength(target)
 		let look = allocUncounted(unitOffset(__Raw.wrappingAdd(__Raw.wrappingAdd(baseUnits, right: targetUnits), right: linkFormGrowthUnits)))
 		storeUnit(look, index: storeLookPath(form, target: target, units: targetUnits, base: base, baseUnits: baseUnits, into: look), value: 0)
 		freeUncounted(base)
 		let system = systemWidePath(look)
-		var kind as ModeKind
-		let there = entryAt(system, followLinks: true, kind: kind)
-		toDirectory = kind == modeKindDirectory if there else directoryIfMissing
+		var toDirectory = directoryIfMissing
+		if let kind = try entryAt(system, followLinks: true) 'there'
+			toDirectory = kind == modeKindDirectory
+		end 'there'
 		freeUncounted(system)
-		return true
+		return toDirectory
 	end 'lookedAtTarget'
 
-	// linkDirectory sets a new path, in the form Win32 takes, of the directory that holds the link: of a held directory the
-	// path that the system names its handle by, and of a whole NT path what is before its last name.
-	function linkDirectory(root Count, name Count, units Count, sets directory Count, sets directoryUnits Count) returns bool
-		directory = 0
-		directoryUnits = 0
+	// linkDirectory is a new path, in the form Win32 takes, of the directory that holds the link, and its units: of a held
+	// directory the path that the system names its handle by, and of a whole NT path what is before its last name.
+	function linkDirectory(root Count, name Count, units Count) returns (Count, Count) throws Miss
 		if root == 0 'whole'
 			var cut = units
 			while cut > 0 and unitAt(name, index: cut - 1) != backslashByte 'last'
 				cut = cut - 1
 			end 'last'
 			if cut > 0 then cut = cut - 1
-			directory = allocUncounted(unitOffset(__Raw.wrappingAdd(cut, right: 1)))
-			directoryUnits = storePrintName(name, units: cut, form: linkDevice, into: directory)
-			return true
+			let parent = allocUncounted(unitOffset(__Raw.wrappingAdd(cut, right: 1)))
+			return (parent, storePrintName(name, units: cut, form: linkDevice, into: parent))
 		end 'whole'
 		let named = allocUncounted(longPathUnits * wideUnitBytes)
-		var length as Count
-		if not handlePath(root, buffer: named, units: length) 'unnamed'
+		let length = try handlePath(root, buffer: named) otherwise 'unnamed'
 			freeUncounted(named)
-			return false
+			throw Miss.notFound
 		end 'unnamed'
-		directory = allocUncounted(unitOffset(length))
-		directoryUnits = storePrintName(named, units: length, form: linkFormOf(named, units: length), into: directory)
+		let directory = allocUncounted(unitOffset(length))
+		let directoryUnits = storePrintName(named, units: length, form: linkFormOf(named, units: length), into: directory)
 		freeUncounted(named)
-		return true
+		return (directory, directoryUnits)
 	end 'linkDirectory'
 
 	// linkedAt makes the link and sets its reparse data, of a directory link or a junction where toDirectory, and gives the

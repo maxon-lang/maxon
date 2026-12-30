@@ -183,17 +183,16 @@ end 'modifyEntry'
 // Before it takes the entry's lock under the heap's, it takes the dead off the heap: those at its tail and top
 // (timersCleanHead, which Go's maybeAdd calls), and, where more than a quarter of it are dead behind live ones at both, all of
 // them by an adjust, forced, as Go's check does for a P's own heap as it schedules, which a green thread that arms and cancels
-// with no park between comes to only once it is stopped. What it takes off is the caller's to end (armCleaned): freed is the list
-// of the timers let go of last, and adjusted the heap's next timer after an adjust, noTimer where there was none.
-function lockForArm(context Count, entry Count, sets freed Count, sets adjusted Count) returns Count
-	freed = noRecord
-	adjusted = noTimer
+// with no park between comes to only once it is stopped. What it takes off is the caller's to end (armCleaned): it gives after the
+// heap the list of the timers let go of last, and the heap's next timer after an adjust, noTimer where there was none.
+function lockForArm(context Count, entry Count) returns (Count, Count, Count)
 	lockEntry(entry)
-	if entryHeap(entry) != noProc then return noProc
+	if entryHeap(entry) != noProc then return (noProc, noRecord, noTimer)
 	unlockEntry(entry)
 	let proc = runningProc(context)
 	lock(proc, offset: procTimersLockOffset)
-	freed = timersCleanHead(proc, freed: noRecord)
+	var freed = timersCleanHead(proc, freed: noRecord)
+	var adjusted = noTimer
 	if timersCrowded(proc) 'crowded'
 		freed = timersAdjust(proc, now: 0, force: true, freed: freed)
 		adjusted = __Raw.loadWord(proc, offset: procTimerNextOffset)
@@ -201,9 +200,9 @@ function lockForArm(context Count, entry Count, sets freed Count, sets adjusted 
 	lockEntry(entry)
 	if entryHeap(entry) != noProc 'since'
 		unlock(proc, offset: procTimersLockOffset)
-		return noProc
+		return (noProc, freed, adjusted)
 	end 'since'
-	return proc
+	return (proc, freed, adjusted)
 end 'lockForArm'
 
 // greenTimerArm arms the timer of the running green thread g at due, on the running processor's heap or where its dead
@@ -212,9 +211,7 @@ end 'lockForArm'
 // finds the timer armed.
 function greenTimerArm(context Count, g Count, due Count, checkCancel bool) returns bool
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	var freed as Count
-	var adjusted as Count
-	let proc = lockForArm(context, entry: g, freed: freed, adjusted: adjusted)
+	let (proc, freed, adjusted) = lockForArm(context, entry: g)
 	if checkCancel and isCancelled(g) 'cancelled'
 		unlockEntry(g)
 		if proc != noProc then unlock(proc, offset: procTimersLockOffset)
@@ -941,9 +938,7 @@ function timerArm(context Count, timer Count, record Count, due Count, period Co
 		postedQueue(record)
 		return
 	end 'ended'
-	var freed as Count
-	var adjusted as Count
-	let proc = lockForArm(context, entry: entry, freed: freed, adjusted: adjusted)
+	let (proc, freed, adjusted) = lockForArm(context, entry: entry)
 	_ = __Raw.atomicAdd(timer, offset: timerHoldsOffset, value: 1)
 	let old = timerArmed(timer)
 	var dropped = noRecord

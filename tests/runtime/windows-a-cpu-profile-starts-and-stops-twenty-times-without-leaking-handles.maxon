@@ -62,8 +62,7 @@ end 'main'
 		fileRemoved(testHeldPath)
 		awaitProfileThreadsGone(profile)
 		computersEnded(warmWorkers, words: words)
-		var schedBefore as Count
-		let handlesBefore = handlesAtRest(scheduler, ofScheduler: schedBefore)
+		let (handlesBefore, schedBefore) = handlesAtRest(scheduler)
 		// Run 20 starts and stops while workers compute at 1000 Hz.
 		let workers = computersStarted(words)
 		var allCyclesOk = true
@@ -85,8 +84,7 @@ end 'main'
 		end 'cycles'
 		awaitProfileThreadsGone(profile)
 		computersEnded(workers, words: words)
-		var schedAfter as Count
-		let handlesAfter = handlesAtRest(scheduler, ofScheduler: schedAfter)
+		let (handlesAfter, schedAfter) = handlesAtRest(scheduler)
 		let baseBefore = __Raw.wrappingSub(handlesBefore, right: schedBefore)
 		let baseAfter = __Raw.wrappingSub(handlesAfter, right: schedAfter)
 		reportIs("stop during a held tick completed cleanly", ok: stopDuringTickOk)
@@ -97,8 +95,7 @@ end 'main'
 
 	function testStopper(g Count) returns Count
 		let words = greenArgument(g, index: 0)
-		var osError as Count
-		let stopped = stopCpuProfile(osError)
+		let (stopped, osError) = stopCpuProfile()
 		if stopped == CpuProfileStop.completed and osError == 0 then __Raw.storeRelease(words, offset: testStoppedOkOffset, value: set)
 		return 0
 	end 'testStopper'
@@ -128,16 +125,16 @@ end 'main'
 		_ = lotAwaited(lot, count: 2)
 	end 'computersEnded'
 
-	// handlesAtRest is how many handles the process holds, and in ofScheduler how many of them are those that the scheduler's
+	// handlesAtRest is how many handles the process holds, and how many of them are those that the scheduler's
 	// threads keep, both read with every other thread parked and the monitor held, so that no thread is born between the two
 	// reads or stands in a birth at them.
-	function handlesAtRest(scheduler Count, sets ofScheduler Count) returns Count
+	function handlesAtRest(scheduler Count) returns (Count, Count)
 		holdMonitor(scheduler)
 		if not othersParkedUntil(2000000000) then panic("the other threads never came to rest")
-		ofScheduler = schedulerHandles(scheduler)
+		let ofScheduler = schedulerHandles(scheduler)
 		let handles = handlesOpen()
 		releaseMonitor(scheduler)
-		return handles
+		return (handles, ofScheduler)
 	end 'handlesAtRest'
 
 	function awaitProfileThreadsGone(profile Count)

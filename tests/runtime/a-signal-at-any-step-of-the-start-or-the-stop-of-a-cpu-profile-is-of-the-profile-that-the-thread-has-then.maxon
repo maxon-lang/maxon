@@ -115,8 +115,7 @@ end 'main'
 		var nanos = 0 as Count
 		for steps in 1 upto testMostSteps 'steps'
 			nanos = __Raw.wrappingAdd(nanos, right: modelStepNanos)
-			var came as bool
-			let samples = testRound(words, kind: kind, nanos: nanos, came: came)
+			let (samples, came) = testRound(words, kind: kind, nanos: nanos)
 			if not came 'past'
 				if changed then return "right at each step"
 				return "{first} at every step"
@@ -134,13 +133,12 @@ end 'main'
 
 	// testSent has a thread's signals come wherever they do, and then one come where it has to be a sample.
 	function testSent(words Count, kind Count) returns String
-		var came as bool
 		let senders = sendersAt(__Raw.threadContext(), count: 1)
 		for _ in 0 upto testRounds 'rounds'
-			_ = testRound(words, kind: kind, nanos: 0, came: came)
+			_ = testRound(words, kind: kind, nanos: 0)
 		end 'rounds'
 		sendersStopped(senders)
-		let samples = testRound(words, kind: kind, nanos: 0, came: came, aimed: true)
+		let (samples, _) = testRound(words, kind: kind, nanos: 0, aimed: true)
 		return "right at each step" if samples == 1 else "{samples} samples of the signal that has to be one"
 	end 'testSent'
 
@@ -170,9 +168,9 @@ end 'main'
 		endTestThread(context)
 	end 'testAims'
 
-	// testRound makes one change with the signal after so much of the thread's processor time, and gives how many samples there are of it: came is whether
+	// testRound makes one change with the signal after so much of the thread's processor time, and gives how many samples there are of it, and whether
 	// it came before the change was over. An aimed round has the signal of testAim.
-	function testRound(words Count, kind Count, nanos Count, sets came bool, aimed bool = false) returns Count
+	function testRound(words Count, kind Count, nanos Count, aimed bool = false) returns (Count, bool)
 		let scheduler = schedulerOfThread()
 		let context = __Raw.threadContext()
 		let profile = __Raw.cpuProfileAddress()
@@ -195,12 +193,12 @@ end 'main'
 		if aimed then testAim(kind)
 		testArmed(words, nanos: nanos)
 		setProfileRate(profile, rate: rate)
-		came = testDisarmed(words)
+		let came = testDisarmed(words)
 		let samples = __Raw.wrappingSub(testSamples(profile), right: before)
 		testLooked(words, profile: profile)
 		if kind != testStops then setProfileRate(profile, rate: noProfileRate)
 		testOver(words, profile: profile)
-		return samples
+		return (samples, came)
 	end 'testRound'
 
 	// testFilled has a sample find no room in the ring, as one does where the test's thread sends the signal faster than its handler ends. The

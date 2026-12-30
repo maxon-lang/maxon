@@ -441,15 +441,16 @@
 		return result
 	end 'statFd'
 
-	// fdKind is whether fstat reads an open fd, in the blocking bracket, and sets kind to the bits of what it is (modeTypeMask) and
-	// size to a regular file's, 0 for any other.
-	function fdKind(fd Count, sets kind Count, sets size Count) returns bool
+	// fdKind is the bits of what an open fd is (modeTypeMask) and the size of a regular file, 0 for any other, by an fstat in the
+	// blocking bracket.
+	function fdKind(fd Count) returns (Count, Count) throws Miss
 		let stat = newStat()
 		let result = statFd(fd, stat: stat)
-		kind = statMode(stat) and modeTypeMask
-		size = statSize(stat) if kind == posixModeRegular and not failed(result) else 0
+		let kind = statMode(stat) and modeTypeMask
+		let size = statSize(stat) if kind == posixModeRegular else 0
 		freeUncounted(stat)
-		return not failed(result)
+		if failed(result) then throw Miss.notFound
+		return (kind, size)
 	end 'fdKind'
 
 	// nonblockingEntry is the event entry of an open file's fd, which it makes not wait (O_NONBLOCK) and registers, or noEntry
@@ -472,26 +473,36 @@
 		return result
 	end 'statPath'
 
-	// entryAt is whether an entry is at a zero-terminated path, of a symbolic link itself where followLinks is false, and sets
-	// kind to what it is.
-	function entryAt(cPath Count, followLinks bool, sets kind ModeKind) returns bool
+	// entryAt is what the entry at a zero-terminated path is, of a symbolic link itself where followLinks is false.
+	function entryAt(cPath Count, followLinks bool) returns ModeKind throws Miss
 		let stat = newStat()
 		let result = statCString(cPath, stat: stat, followLinks: followLinks)
-		kind = posixModeKind(statMode(stat) and modeTypeMask)
+		let kind = posixModeKind(statMode(stat) and modeTypeMask)
 		freeUncounted(stat)
-		return not failed(result)
+		if failed(result) then throw Miss.notFound
+		return kind
 	end 'entryAt'
 
-	// isProgramAt is whether a file that is no directory is at a zero-terminated path, and sets executable to whether the
-	// effective ids of this process may execute it.
-	function isProgramAt(cPath Count, sets executable bool) returns bool
+	// isEntryAt is whether entryAt finds an entry.
+	function isEntryAt(cPath Count, followLinks bool) returns bool
+		_ = try entryAt(cPath, followLinks: followLinks) otherwise return false
+		return true
+	end 'isEntryAt'
+
+	// programModeAt is the mode of the file that is no directory at a zero-terminated path.
+	function programModeAt(cPath Count) returns Count throws Miss
 		let stat = newStat()
 		let result = statCString(cPath, stat: stat, followLinks: true)
 		let mode = statMode(stat)
 		freeUncounted(stat)
-		let there = not failed(result) and (mode and modeTypeMask) != modeDirectory
-		executable = there and mayExecute(cPath, mode: mode)
-		return there
+		if failed(result) or (mode and modeTypeMask) == modeDirectory then throw Miss.notFound
+		return mode
+	end 'programModeAt'
+
+	// isProgramAt is whether a file that is no directory is at a zero-terminated path.
+	function isProgramAt(cPath Count) returns bool
+		_ = try programModeAt(cPath) otherwise return false
+		return true
 	end 'isProgramAt'
 
 	// mayExecute asks the system, as Go's os/exec findExecutable does, and takes the mode's execute bits where the system does
@@ -654,9 +665,8 @@
 	function executableText(lengthAddress Count) returns Count
 		let room = allocUncounted(imagePathRoomBytes)
 		let stat = newStat()
-		var length as Count
 		enterBlocking()
-		let name = presentImagePath(room, stat: stat, length: length)
+		let (name, length) = presentImagePath(room, stat: stat)
 		exitBlocking()
 		var text = noBox
 		if name != 0 'named'
@@ -671,8 +681,7 @@
 	// osCurrentPath is the working directory, as Go's syscall.Getwd gives it.
 	function osCurrentPath(errorAddress Count) returns String
 		let buffer = allocUncounted(pathRoomBytes)
-		var length as Count
-		let failure = currentDirectoryRead(buffer, length: length)
+		let (failure, length) = currentDirectoryRead(buffer)
 		if failure != 0 'failed'
 			freeUncounted(buffer)
 			endWithError(errorAddress, osError: failure, table: resolveFailures())
@@ -743,49 +752,45 @@
 	let nothingThereError = enoent
 
 	// deletedEntryError deletes the entry itself at a path, the separators that end it cut so that no system follows a link
-	// there, and gives the errno or 0, or notTakenError with the class of an entry that the deletion does not take.
-	function deletedEntryError(path String, deletion Deletion, sets class EntryClass) returns Count
+	// there, and gives the errno or 0, or notTakenError, and the class of the entry, which tells of an entry that the deletion
+	// does not take.
+	function deletedEntryError(path String, deletion Deletion) returns (Count, EntryClass)
 		let cPath = cPathOfBytes(__Raw.stringBytes(path), length: lengthBeforeLastSeparators(path))
-		let errno = deletedEntry(cPath, deletion: deletion, class: class)
+		let (errno, class) = deletedEntry(cPath, deletion: deletion)
 		freeUncounted(cPath)
-		return errno
+		return (errno, class)
 	end 'deletedEntryError'
 
 	// deletedEntry is deletedEntryError of a zero-terminated path. unlink takes a file and a link alike, so where the deletion
 	// takes only one of them a look comes first: what is put at the path in between is deleted in the place of what was seen,
 	// never what a link there leads to.
-	function deletedEntry(cPath Count, deletion Deletion, sets class EntryClass) returns Count
-		if deletion == Deletion.directory then return removedDirectory(cPath, class: class)
+	function deletedEntry(cPath Count, deletion Deletion) returns (Count, EntryClass)
+		if deletion == Deletion.directory then return removedDirectory(cPath)
 		if deletion != Deletion.fileOrLink 'judged'
-			let unseen = classAt(cPath, class: class)
-			if unseen != 0 then return unseen
-			if not takenByDelete(class, deletion: deletion) then return notTakenError
+			let (unseen, class) = classAt(cPath)
+			if unseen != 0 then return (unseen, class)
+			if not takenByDelete(class, deletion: deletion) then return (notTakenError, class)
 		end 'judged'
-		var isDirectory as bool
-		let errno = unlinkedFile(atCwd(), cPath: cPath, isDirectory: isDirectory)
-		class = entryClassDirectory
-		return notTakenError if isDirectory else errno
+		let (errno, isDirectory) = unlinkedFile(atCwd(), cPath: cPath)
+		return (notTakenError if isDirectory else errno, entryClassDirectory)
 	end 'deletedEntry'
 
 	// removedDirectory is deletedEntry of a directory. rmdir takes nothing else, and a look after its refusal tells the ENOTDIR of
 	// an entry from that of a path that passes through a file.
-	function removedDirectory(cPath Count, sets class EntryClass) returns Count
+	function removedDirectory(cPath Count) returns (Count, EntryClass)
 		let errno = osErrorOf(unlinkedAt(atCwd(), cPath: cPath, flags: atRemoveDirectory))
-		if errno != enotdir 'answered'
-			class = entryClassDirectory
-			return errno
-		end 'answered'
-		let unseen = classAt(cPath, class: class)
-		return notTakenError if unseen == 0 else unseen
+		if errno != enotdir then return (errno, entryClassDirectory)
+		let (unseen, class) = classAt(cPath)
+		return (notTakenError if unseen == 0 else unseen, class)
 	end 'removedDirectory'
 
-	// classAt sets the class of the entry itself at a zero-terminated path, and gives the errno of the look or 0.
-	function classAt(cPath Count, sets class EntryClass) returns Count
+	// classAt is the errno of the look at the entry itself at a zero-terminated path, or 0, and the class of the entry.
+	function classAt(cPath Count) returns (Count, EntryClass)
 		let stat = newStat()
 		let errno = osErrorOf(statCString(cPath, stat: stat, followLinks: false))
-		class = classOfKind(posixModeKind(statMode(stat) and modeTypeMask))
+		let class = classOfKind(posixModeKind(statMode(stat) and modeTypeMask))
 		freeUncounted(stat)
-		return errno
+		return (errno, class)
 	end 'classAt'
 
 	// linkThenUnlink is a rename to a name that is not taken where the system has no exclusive one, as maxon's runtime and Go's
@@ -799,10 +804,9 @@
 		let linked = hardLink(oldPath, newPath: newPath)
 		exitBlocking()
 		if failed(linked) 'unlinked'
-			var kind as ModeKind
-			if not entryAt(oldPath, followLinks: false, kind: kind) or kind != modeKindDirectory then return linked
-			var takenKind as ModeKind
-			return __Raw.wrappingSub(0, right: eexist) if entryAt(newPath, followLinks: false, kind: takenKind) else refusal
+			let kind = try entryAt(oldPath, followLinks: false) otherwise return linked
+			if kind != modeKindDirectory then return linked
+			return __Raw.wrappingSub(0, right: eexist) if isEntryAt(newPath, followLinks: false) else refusal
 		end 'unlinked'
 		let removed = unlinkedAt(atCwd(), cPath: oldPath, flags: noFlags)
 		if failed(removed) then _ = unlinkedAt(atCwd(), cPath: newPath, flags: noFlags)
@@ -814,8 +818,8 @@
 
 	// linkAt is whether the entry at a path itself is a link.
 	function linkAt(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: false, kind: kind) and classOfKind(kind) == entryClassLink
+		let kind = try pathEntryAt(path, followLinks: false) otherwise return false
+		return classOfKind(kind) == entryClassLink
 	end 'linkAt'
 
 	// linkTextAtPath is linkTextAt of a path of the working directory.
@@ -1098,17 +1102,19 @@
 			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
 			return 0
 		end 'refused'
-		var kind as Count
-		var size as Count
-		let read = fdKind(fd, kind: kind, size: size)
-		if not read or kind != posixModeRegular 'refusedKind'
-			_ = closeFileHandle(fd, writes: false)
-			failWith(errorAddress, errorCase: heldOtherKind if read else heldFailed)
-			return 0
-		end 'refusedKind'
-		makeBlocking(fd)
-		succeed(errorAddress)
-		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
+		var refusal = heldFailed as Count
+		if let opened = try fdKind(fd) 'read'
+			let (kind, size) = opened
+			if kind == posixModeRegular 'regular'
+				makeBlocking(fd)
+				succeed(errorAddress)
+				return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
+			end 'regular'
+			refusal = heldOtherKind
+		end 'read'
+		_ = closeFileHandle(fd, writes: false)
+		failWith(errorAddress, errorCase: refusal)
+		return 0
 	end 'atOpenFile'
 
 	// openPathBytes is openTerminated of the file that the bytes of a path name, taken against the directory of an fd where they are
@@ -1231,23 +1237,21 @@
 
 	function atDeleteFile(directory Count, name String, errorAddress Count)
 		let cName = cPathOf(name)
-		var isDirectory as bool
-		let errno = unlinkedFile(directory, cPath: cName, isDirectory: isDirectory)
+		let (errno, isDirectory) = unlinkedFile(directory, cPath: cName)
 		freeUncounted(cName)
 		endWithCase(errorAddress, osError: errno, errorCase: heldOtherKind if isDirectory else heldFailureOf(errno))
 	end 'atDeleteFile'
 
-	// unlinkedFile unlinks the entry of a name of a directory, which gives the errno or 0, and sets whether it was refused since
+	// unlinkedFile unlinks the entry of a name of a directory, and gives the errno or 0, and whether it was refused since
 	// the entry is a directory. Linux answers EISDIR there, and macOS EPERM, which a look then tells from a file that may not be
 	// removed.
-	function unlinkedFile(directory Count, cPath Count, sets isDirectory bool) returns Count
+	function unlinkedFile(directory Count, cPath Count) returns (Count, bool)
 		let errno = osErrorOf(unlinkedAt(directory, cPath: cPath, flags: noFlags))
-		isDirectory = errno == eisdir
-		if errno != eperm then return errno
+		if errno != eperm then return (errno, errno == eisdir)
 		let stat = newStat()
-		isDirectory = not failed(statCString(cPath, stat: stat, followLinks: false, directory: directory)) and statIsDirectory(stat)
+		let isDirectory = not failed(statCString(cPath, stat: stat, followLinks: false, directory: directory)) and statIsDirectory(stat)
 		freeUncounted(stat)
-		return errno
+		return (errno, isDirectory)
 	end 'unlinkedFile'
 
 	function atDeleteDirectory(directory Count, name String, errorAddress Count)

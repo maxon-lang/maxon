@@ -209,10 +209,10 @@
 		failed
 	end 'CpuProfileStop'
 
-	// startCpuProfile starts a profile of so many samples a second into a new file, Go's pprof.StartCPUProfile. osError is the errno of a
-	// file that the system refused. The form of the path that the system reads goes to pages of its own. A path that does not fit there is cut: it
-	// is still longer than any that a system takes, so the refusal is the system's own.
-	function startCpuProfile(path String, rate Count, sets osError Count) returns CpuProfileStart
+	// startCpuProfile starts a profile of so many samples a second into a new file, Go's pprof.StartCPUProfile. With what came of it, it
+	// gives the errno of a file that the system refused. The form of the path that the system reads goes to pages of its own. A path that
+	// does not fit there is cut: it is still longer than any that a system takes, so the refusal is the system's own.
+	function startCpuProfile(path String, rate Count) returns (CpuProfileStart, Count)
 		if rate < mxcpuMinRate or rate > mxcpuMaxRate then runtimeFatalNumbered("a CPU profile takes from 1 to 1000 samples a second, not ", n: rate, rest: "")
 		let room = pagesTaken(profilePathBytes)
 		let bytes = __Raw.stringBytes(path)
@@ -223,9 +223,9 @@
 			if length != 0 then copyBytes(bytes, target: room, count: length)
 		#endif
 		#if os(macOS)
-			let started = profileGate(room, rate: rate, osError: osError)
+			let started = profileGate(room, rate: rate)
 		#else
-			let started = startProfileInto(room, rate: rate, osError: osError)
+			let started = startProfileInto(room, rate: rate)
 		#endif
 		pagesRelease(room, bytes: profilePathBytes)
 		return started
@@ -241,7 +241,7 @@
 		// finds those of Security.framework; two at once store the same ones. The count is cleared last, by a release that the next start's look meets.
 		// A word is called from behind the door alone, or by an address that code behind it stored. Where the system lacks a function, a start that
 		// MAXON_CPU_PROFILE asks for (noProfileRate) ends the program, and any other is refused with ENOSYS.
-		function profileGate(from Count, rate Count, sets osError Count) returns CpuProfileStart
+		function profileGate(from Count, rate Count) returns (CpuProfileStart, Count)
 			let functions = __Raw.lateFunctionsAddress()
 			var left = __Raw.loadAcquire(functions, offset: 0)
 			var name = __Raw.wrappingAdd(lateWordAt(functions, index: left), right: wordBytes)
@@ -254,22 +254,18 @@
 				name = __Raw.wrappingAdd(name, right: __Raw.wrappingAdd(cLength(name), right: 1))
 			end 'functions'
 			exitBlocking()
-			var started as CpuProfileStart
 			if left == 0 'whole'
 				__Raw.storeRelease(functions, offset: 0, value: 0)
-				started = profileDoor(from, rate: rate, osError: osError)
-			end 'whole' else 'lacking'
-				if rate == noProfileRate 'asked'
-					let slot = standardError()
-					writeText(slot, text: cpuProfileLackStart)
-					_ = writeSlot(slot, data: name, length: cLength(name))
-					writeText(slot, text: cpuProfileLackEnd)
-					exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
-				end 'asked'
-				osError = macosEnosys
-				started = CpuProfileStart.refused
-			end 'lacking'
-			return started
+				return profileDoor(from, rate: rate)
+			end 'whole'
+			if rate == noProfileRate 'asked'
+				let slot = standardError()
+				writeText(slot, text: cpuProfileLackStart)
+				_ = writeSlot(slot, data: name, length: cLength(name))
+				writeText(slot, text: cpuProfileLackEnd)
+				exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
+			end 'asked'
+			return (CpuProfileStart.refused, macosEnosys)
 		end 'profileGate'
 
 		// lateWordAt is the address of the word at an index of the words at an address.
@@ -279,29 +275,28 @@
 
 		// profileDoor is what the link cuts off to tell which functions of libSystem only a profile calls (LinkImports): the start that
 		// MAXON_CPU_PROFILE asks for in the value at from, where rate is noProfileRate, or one of the program's into the path there.
-		function profileDoor(from Count, rate Count, sets osError Count) returns CpuProfileStart
-			if rate != noProfileRate then return startProfileInto(from, rate: rate, osError: osError)
-			osError = 0
+		function profileDoor(from Count, rate Count) returns (CpuProfileStart, Count)
+			if rate != noProfileRate then return startProfileInto(from, rate: rate)
 			profileAsked(from, length: cLength(from))
-			return CpuProfileStart.started
+			return (CpuProfileStart.started, 0)
 		end 'profileDoor'
 	#endif
 
 	// startProfileInto is startCpuProfile at a rate that a profile may have and with a path as the system reads one, zero-terminated: UTF-16 on
 	// Windows, and bytes elsewhere. The file stays off the writers' list as a log's does (openLogFile), since no program is run from it, so the
 	// writer closes it with no fork lock.
-	function startProfileInto(path Count, rate Count, sets osError Count) returns CpuProfileStart
-		osError = 0
+	function startProfileInto(path Count, rate Count) returns (CpuProfileStart, Count)
 		let profile = __Raw.cpuProfileAddress()
-		if not profileLocked(profile, runs: unset) then return CpuProfileStart.runs
+		if not profileLocked(profile, runs: unset) then return (CpuProfileStart.runs, 0)
 		// Before there is a file: from here on the program's end waits for this start (profileEndLock).
 		__Raw.storeRelease(profile, offset: cpuProfileEndCodeOffset, value: __Raw.codeAddress("profileEndedAtExit"))
 		emptyRing(profile, rate: rate)
+		var osError = 0 as Count
 		let file = openProfileFile(path, ring: __Raw.loadWord(profile, offset: cpuProfileRingOffset), osError: osError)
 		if newFileFailed(file) 'refused'
 			unmapRing(profile)
 			profileUnlock(profile)
-			return CpuProfileStart.refused
+			return (CpuProfileStart.refused, osError)
 		end 'refused'
 		handleProfileSignal(profile)
 		// Before the mark is stored and a note is cleared: a ticker of the last profile's that has yet to read either would take them for its own.
@@ -334,7 +329,7 @@
 		// Last of all: its account begins here, and is to tell of nothing that the start does.
 		profileMet(starter, walks: true)
 		profileUnlock(profile)
-		return CpuProfileStart.started
+		return (CpuProfileStart.started, osError)
 	end 'startProfileInto'
 
 	// openProfileFile opens a new file for the profile, for the user alone and never following a link, and stores the OS error on refusal, which
@@ -401,9 +396,7 @@
 	// environment first, so that no child has it, and its value is read where the system put it, on Windows in a copy that the system makes.
 	function cpuProfileAtStart()
 		#if os(Windows)
-			var value as Count
-			var units as Count
-			let copy = try environmentValueInCopy(cpuProfileVariable, value: value, units: units) otherwise return
+			let (copy, value, units) = try environmentValueInCopy(cpuProfileVariable) otherwise return
 			removeVariableAtStart(cpuProfileVariable)
 			if units != 0 then profileAsked(value, length: units)
 			_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
@@ -412,8 +405,7 @@
 			if value == noBox then return
 			#if os(macOS)
 				if profileCharacter(value) == 0 then return
-				var refused as Count
-				_ = profileGate(value, rate: noProfileRate, osError: refused)
+				_ = profileGate(value, rate: noProfileRate)
 			#else
 				let length = cLength(value)
 				if length == 0 then return
@@ -444,8 +436,8 @@
 		end 'malformed' else if profileCharacter(path) == 0 'nameless'
 			tail = cpuProfilePathTail
 		end 'nameless' else 'whole'
-			var refused as Count
-			if startProfileInto(path, rate: rate, osError: refused) == CpuProfileStart.started 'runs'
+			let (started, refused) = startProfileInto(path, rate: rate)
+			if started == CpuProfileStart.started 'runs'
 				// Past the start, which would find a profile that runs (profileLocked), and before main: no start and no stop of the program's own misses it.
 				__Raw.storeWord(__Raw.cpuProfileAddress(), offset: cpuProfileAskedOffset, value: set)
 				return
@@ -501,12 +493,12 @@
 	end 'profileCharacter'
 
 	// stopCpuProfile ends the profile that a start of the program's began, Go's pprof.StopCPUProfile, and comes back once its file has its end
-	// and is closed. One that MAXON_CPU_PROFILE asked for is none of the program's, and goes on to the exit. osError is the errno of the write
-	// that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is this one's to free.
-	function stopCpuProfile(sets osError Count) returns CpuProfileStop
-		osError = 0
+	// and is closed. One that MAXON_CPU_PROFILE asked for is none of the program's, and goes on to the exit. With what came of it, it gives
+	// the errno of the write that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is
+	// this one's to free.
+	function stopCpuProfile() returns (CpuProfileStop, Count)
 		let profile = __Raw.cpuProfileAddress()
-		if not profileLocked(profile, runs: set) then return CpuProfileStop.noneRan
+		if not profileLocked(profile, runs: set) then return (CpuProfileStop.noneRan, 0)
 		setProfileRate(profile, rate: noProfileRate)
 		#if os(Windows) or os(macOS)
 			stopProfileTicker(profile)
@@ -516,12 +508,12 @@
 		enterBlocking()
 		notesleep(profile, offset: cpuProfileDoneOffset)
 		exitBlocking()
-		osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
+		let osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
 		unmapRing(profile)
 		// Before the unlock's look at the word of the program's end, which stores that word before it looks at this one (profileEndLock).
 		storeSequential(profile, offset: cpuProfileRunsOffset, value: unset)
 		profileUnlock(profile)
-		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
+		return (CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed, osError)
 	end 'stopCpuProfile'
 
 	// What cpuProfileStart gives: the ordinals of ProfileStart of the library's CpuProfile.maxon.
@@ -533,8 +525,7 @@
 
 	// cpuProfileStart is CpuProfile.start.
 	function cpuProfileStart(path String, errorAddress Count) returns Count
-		var osError as Count
-		let started = startCpuProfile(path, rate: mxcpuDefaultRate, osError: osError)
+		let (started, osError) = startCpuProfile(path, rate: mxcpuDefaultRate)
 		#if os(macOS)
 			if osError == macosEnosys 'lacking'
 				succeed(errorAddress)
@@ -547,8 +538,7 @@
 
 	// cpuProfileStop is CpuProfile.stop: whether a profile that the program itself started ran.
 	function cpuProfileStop(errorAddress Count) returns bool
-		var osError as Count
-		let stopped = stopCpuProfile(osError)
+		let (stopped, osError) = stopCpuProfile()
 		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 		return stopped != CpuProfileStop.noneRan
 	end 'cpuProfileStop'
@@ -924,8 +914,8 @@
 				if mark <= openToProfiles then return 0
 			#endif
 			#if os(Linux)
-				var missed as Count
-				if not profileSignalCounts(context, signalContext: signalContext, missed: missed) and not profileHeld(testHoldAnyProfileSource) then return 0
+				let (counts, missed) = profileSignalCounts(context, signalContext: signalContext)
+				if not counts and not profileHeld(testHoldAnyProfileSource) then return 0
 			#else
 				// What macOS lets go by is counted by the ticker (ticksLostTaken).
 				let missed = 0 as Count
@@ -944,8 +934,7 @@
 		function takeSample(context Count, registers Count, missed Count, sent Count)
 			let profile = __Raw.cpuProfileAddress()
 			let frames = __Raw.frameBuffer(mostFramesBytes)
-			var count as Count
-			let flags = sampleStack(context, registers: registers, into: frames, count: count)
+			let (flags, count) = sampleStack(context, registers: registers, into: frames)
 			lockSamples(profile)
 			let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
 			let samples = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
@@ -1068,7 +1057,7 @@
 	end 'sampleBytes'
 
 	// sampleStack writes the calls of the code that registers say a signal stopped, innermost first, to the words from into, at most
-	// mxcpuMostFrames of them, and gives how many and the sample's flags: the place where the code stands, then return addresses as they lie
+	// mxcpuMostFrames of them, and gives the sample's flags and how many: the place where the code stands, then return addresses as they lie
 	// on the stack. Only what is certain is written. Where a stack cannot be walked from what the thread holds, the place stands alone, as
 	// the runtime's (mxcpuSampleSystem) or as code outside the image (mxcpuSampleExternal): Go's sigprof, which names _System or
 	// _ExternalCode there.
@@ -1076,78 +1065,80 @@
 	// The thread's own words say which stack is whose, and hold still, since only the stopped thread writes them. They are out of step with
 	// the stack pointer while execute and leaveGreen go over to a green thread and back, and while a move of the stack has its records go
 	// over: there the stack pointer is not on the stack that they name.
-	function sampleStack(context Count, registers Count, into Count, sets count Count) returns Count
+	function sampleStack(context Count, registers Count, into Count) returns (Count, Count)
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
-		if __Raw.loadAcquire(context, offset: contextMovingOffset) == stackChanges then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
-		if recordedCall(context) then return sampleOfCall(context, g: g, stopped: stopped, into: into, count: count)
+		if __Raw.loadAcquire(context, offset: contextMovingOffset) == stackChanges then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+		if recordedCall(context) then return sampleOfCall(context, g: g, stopped: stopped, into: into)
 		var place = stoppedPlace(g, registers: registers)
 		var stackPointer = stoppedStackPointer(registers)
 		var frame = stoppedRegister(registers, register: SignalRegister.fp)
 		var link = stoppedLink(registers, stackPointer: stackPointer)
-		var low as Count
-		var high as Count
 		if place == stopped and g != noGreen and inPreemptStub(stopped) 'saved'
-			if not greenStackHolds(g, live: stackPointer, low: low, high: high) or not stopPassed(place, frame: frame, low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
-			stackPointer = low
+			let (saved, top) = try greenStackHolds(g, live: stackPointer) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+			var passed = saved
+			if not stopPassed(place, frame: frame, low: passed, high: top) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
+			stackPointer = passed
 			link = stoppedLink(savedRegisters, stackPointer: stackPointer)
 		end 'saved'
 		let map = __Raw.codeMapAddress()
 		let row = mapRowOf(map, address: place)
 		let kind = rowKind(mapRowFields(map, row: row))
-		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into, count: count)
-		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
-		if not stackHolds(context, g: g, live: stackPointer, low: low, high: high) then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
+		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into)
+		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into)
+		var (low, high) = try stackHolds(context, g: g, live: stackPointer) otherwise return placeAlone(place, flag: mxcpuSampleSystem, into: into)
 		__Raw.storeWord(into, offset: 0, value: place)
-		count = 1
+		var count = 1 as Count
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
 		var own = noReturnSlot
 		if not inReturnStub(stopped) then own = stoppedReturn(row, instruction: place, stackPointer: stackPointer, link: link)
 		if own != noReturnSlot 'own'
-			if not returnReadable(own, link: link, low: low, high: high) then return 0
+			if not returnReadable(own, link: link, low: low, high: high) then return (0, count)
 			if own != link then low = __Raw.wrappingAdd(own, right: wordBytes)
 			let returned = returnHeld(g, slot: own)
-			if isStubStart(returned, start: traceFactsGreenStartOffset) then return 0
+			if isStubStart(returned, start: traceFactsGreenStartOffset) then return (0, count)
 			#if os(Windows)
-				if not inCode(placeOfCall(returned)) then return 0
+				if not inCode(placeOfCall(returned)) then return (0, count)
 			#endif
 			__Raw.storeWord(into, offset: wordBytes, value: returned)
 			count = 2
 		end 'own'
-		return sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
+		let flags = sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
+		return (flags, count)
 	end 'sampleStack'
 
 	// placeAlone is the sample of an address with no caller.
-	function placeAlone(place Count, flag Count, into Count, sets count Count) returns Count
+	function placeAlone(place Count, flag Count, into Count) returns (Count, Count)
 		__Raw.storeWord(into, offset: 0, value: place)
-		count = 1
-		return flag
+		return (flag, 1)
 	end 'placeAlone'
 
-	// stackHolds is greenStackHolds of the running green thread's stack, or threadStack where the thread runs none. A stack pointer below the
-	// guard of the thread's own stack is on neither: the thread may have yet to switch off the stack of a green thread that it names no more.
-	function stackHolds(context Count, g Count, live Count, sets low Count, sets high Count) returns bool
-		if g == noGreen then return threadStack(context, live: live, low: low, high: high)
-		return greenStackHolds(g, live: live, low: low, high: high)
+	// stackHolds is greenStackHolds of the running green thread's stack, or threadStack where the thread runs none, and throws where
+	// that stack does not hold the address. A stack pointer below the guard of the thread's own stack is on neither: the thread may
+	// have yet to switch off the stack of a green thread that it names no more.
+	function stackHolds(context Count, g Count, live Count) returns (Count, Count) throws Miss
+		if g != noGreen then return try greenStackHolds(g, live: live)
+		let (held, low, high) = threadStack(context, live: live)
+		if not held then throw Miss.notFound
+		return (low, high)
 	end 'stackHolds'
 
 	// sampleOfCall is sampleStack of a thread that is in the system's code, or in a function on its own stack that a green thread called:
 	// from the thread's record of that call, whatever the registers say. The place is the call, the byte before its return, since a sample's
 	// first address is no return address. The scheduler makes calls while the thread still names the green thread that it switched from, so
 	// the record's stack pointer says whose the call is.
-	function sampleOfCall(context Count, g Count, stopped Count, into Count, sets count Count) returns Count
+	function sampleOfCall(context Count, g Count, stopped Count, into Count) returns (Count, Count)
 		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
 		let caller = g if g != noGreen and leftGreenStack(context, g: g) else noGreen
-		var low as Count
-		var high as Count
-		if not stackHolds(context, g: caller, live: __Raw.loadWord(record, offset: systemRecordSpOffset), low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
+		let (low, high) = try stackHolds(context, g: caller, live: __Raw.loadWord(record, offset: systemRecordSpOffset)) otherwise return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
 		let callPlace = placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset)))
 		#if os(Windows)
-			if not inCode(callPlace) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
+			if not inCode(callPlace) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into)
 		#endif
 		__Raw.storeWord(into, offset: 0, value: callPlace)
-		count = 1
-		return sampleCallers(context, g: caller, frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into, count: count)
+		var count = 1 as Count
+		let flags = sampleCallers(context, g: caller, frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into, count: count)
+		return (flags, count)
 	end 'sampleOfCall'
 
 	// sampleCallers adds the return address of each frame record of a stack, from the one at frame up, and gives the flag of a stack that has

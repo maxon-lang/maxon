@@ -9,11 +9,8 @@
 	// wasmPageBytes is the page memory.grow counts in, and the page the system gives the page heap.
 	let wasmPageBytes = 65536 as Count
 
-	// memoryRefused is memory.grow's answer where the host refuses it, all ones; memoryNotGrown is what the page heap's calls answer
-	// then.
+	// memoryRefused is memory.grow's answer where the host refuses it, all ones.
 	let memoryRefused = 0xFFFFFFFFFFFFFFFF as Count
-
-	let memoryNotGrown = 1 as Count
 
 	// wasiReturnArea is where the host writes what a function returns by pointer. The link keeps the memory below the program's data,
 	// its first 1 KiB, free of any global, and a call's result is read before the next call is made, so one area serves every call.
@@ -77,16 +74,14 @@
 		return record
 	end 'makeOnceRecord'
 
-	// The page heap's part of the system (pages.maxon), each call answering 0 or an error: reservePages grows the memory by the
-	// pages of the arena and gives the address of its first, which is memory the host maps lazily and reads zero; the memory is
+	// The page heap's part of the system (pages.maxon): reservePages grows the memory by the pages of the arena and gives the
+	// address of its first, which is memory the host maps lazily and reads zero, and throws where the host refuses; the memory is
 	// readable and writable as it is, so mapPages and usedPages have nothing to do; and unusedPages cannot give memory back to the
-	// host, so it makes the pages read zero, as the page heap takes a page it released to.
-	function reservePages(bytes Count, sets block Count) returns Count
-		block = 0
+	// host, so it makes the pages read zero, as the page heap takes a page it released to. The others answer 0.
+	function reservePages(bytes Count) returns Count throws Miss
 		let before = __Raw.memoryGrow(__Raw.wrappingAdd(bytes, right: wasmPageBytes - 1) / wasmPageBytes)
-		if before == memoryRefused then return memoryNotGrown
-		block = try before * wasmPageBytes otherwise panic("the linear memory is past 4 GiB")
-		return 0
+		if before == memoryRefused then throw Miss.notFound
+		return try before * wasmPageBytes otherwise panic("the linear memory is past 4 GiB")
 	end 'reservePages'
 
 	function mapPages(block Count, bytes Count) returns Count
@@ -102,9 +97,9 @@
 		return 0
 	end 'unusedPages'
 
-	// systemOutOfMemory is whether an answer of the pages' calls says the host has no more memory.
+	// systemOutOfMemory is whether an answer of the pages' calls says the host has no more memory: none of them answers an error.
 	function systemOutOfMemory(errno Count) returns bool
-		return errno == memoryNotGrown
+		return false
 	end 'systemOutOfMemory'
 
 	// wasiOutputStream is the resource of the standard stream a slot writes, which the host gives by get-stdout or get-stderr once

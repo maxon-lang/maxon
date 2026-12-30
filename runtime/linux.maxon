@@ -378,8 +378,9 @@
 		return __Raw.syscall1(linuxSysClose, arg1: fd)
 	end 'sysClose'
 
-	// The page heap's part of the kernel (pages.maxon), Go's mem_linux.go, each call answering 0 or the errno: reservePages is
-	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
+	// The page heap's part of the kernel (pages.maxon), Go's mem_linux.go, each call but reservePages answering 0 or the errno:
+	// reservePages is sysReserveOS, address space with no access (PROT_NONE), which gives where it starts and throws where the
+	// kernel refuses it; mapPages is sysMapOS, a reserved range mapped
 	// read-write at its own address; usedPages is sysUsedOS, which does nothing but under Go's harddecommit; unusedPages is
 	// sysUnusedOS, MADV_DONTNEED and, where the kernel refuses that (seccomp, a locked range), a fresh mapping over the range, as
 	// Go falls back to one, after which the pages read zero either way. Go tries MADV_FREE first, whose pages keep what they
@@ -389,19 +390,19 @@
 	//
 	// The kernel places a mapping at a multiple of its own page, which may be less than pageBytes, so reservePages asks for the
 	// most that a multiple of pageBytes can lie past one and gives back what it does not need, Go's sysReserveAligned (malloc.go).
-	function reservePages(bytes Count, sets block Count) returns Count
+	function reservePages(bytes Count) returns Count throws Miss
 		let system = physPageSize()
 		let slack = __Raw.wrappingSub(pageBytes, right: system) if system < pageBytes else 0
 		let range = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: __Raw.wrappingAdd(bytes, right: slack), arg3: linuxProtNone, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
-		block = alignedUp(range, unit: pageBytes)
-		if failed(range) then return errnoOf(range)
+		if failed(range) then throw Miss.notFound
+		let block = alignedUp(range, unit: pageBytes)
 		let before = __Raw.wrappingSub(block, right: range)
 		if before != 0 'before'
-			let given = unmapBlock(range, bytes: before)
-			if failed(given) then return errnoOf(given)
+			if failed(unmapBlock(range, bytes: before)) then throw Miss.notFound
 		end 'before'
-		if before == slack then return 0
-		return osErrorOf(unmapBlock(__Raw.wrappingAdd(block, right: bytes), bytes: __Raw.wrappingSub(slack, right: before)))
+		if before == slack then return block
+		if failed(unmapBlock(__Raw.wrappingAdd(block, right: bytes), bytes: __Raw.wrappingSub(slack, right: before))) then throw Miss.notFound
+		return block
 	end 'reservePages'
 
 	function mapPages(block Count, bytes Count) returns Count
@@ -460,39 +461,35 @@
 	let imagePathRoomBytes = selfExecutableBytes + linuxPathBytes
 
 	// presentImagePath writes in a room of imagePathRoomBytes the name that the file of the running image has now, and gives its
-	// address, zero-terminated, with its length set; or 0 where it has none: no /proc, a name past the room, or a name that leads
+	// address, zero-terminated, and its length; or 0 and 0 where it has none: no /proc, a name past the room, or a name that leads
 	// to another file than the image, as the kernel's ` (deleted)` one does after a delete or a replacement. stat is room for a
 	// struct stat.
-	function presentImagePath(room Count, stat Count, sets length Count) returns Count
-		length = 0
+	function presentImagePath(room Count, stat Count) returns (Count, Count)
 		__Raw.storeWord(room, offset: 0, value: selfExecutableHead)
 		__Raw.storeWord(room, offset: wordBytes, value: selfExecutableTail)
 		let name = __Raw.wrappingAdd(room, right: selfExecutableBytes)
 		// Every path here is absolute, so no call reads its directory. A length past the room is an error's.
 		let read = syscallRetrying(linuxSysReadlinkat, arg1: atCwd(), arg2: room, arg3: name, arg4: linuxPathBytes)
-		if read >= linuxPathBytes then return 0
+		if read >= linuxPathBytes then return (0, 0)
 		__Raw.storeByte(name, offset: read, value: 0)
-		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: room, arg3: stat, arg4: noFlags)) then return 0
+		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: room, arg3: stat, arg4: noFlags)) then return (0, 0)
 		let device = statDevice(stat)
 		let inode = __Raw.loadWord(stat, offset: statInodeOffset)
-		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: name, arg3: stat, arg4: noFlags)) then return 0
-		if statDevice(stat) != device or __Raw.loadWord(stat, offset: statInodeOffset) != inode then return 0
-		length = read
-		return name
+		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: name, arg3: stat, arg4: noFlags)) then return (0, 0)
+		if statDevice(stat) != device or __Raw.loadWord(stat, offset: statInodeOffset) != inode then return (0, 0)
+		return (name, read)
 	end 'presentImagePath'
 
-	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, its length set, and gives 0, or the errno of
-	// why it could not.
-	function currentDirectoryRead(buffer Count, sets length Count) returns Count
+	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, and gives 0 and its length, or the errno of
+	// why it could not and 0.
+	function currentDirectoryRead(buffer Count) returns (Count, Count)
 		enterBlocking()
 		let size = syscallRetrying(linuxSysGetcwd, arg1: buffer, arg2: linuxPathBytes)
 		exitBlocking()
-		length = 0
-		if failed(size) then return errnoOf(size)
+		if failed(size) then return (errnoOf(size), 0)
 		// The kernel writes "(unreachable)" before a directory outside the process's root, which is no path (Go's syscall.Getwd).
-		if size == 0 or not isPathSeparator(__Raw.loadByte(buffer, offset: 0) as Count) then return linuxEnoent
-		length = size - 1
-		return 0
+		if size == 0 or not isPathSeparator(__Raw.loadByte(buffer, offset: 0) as Count) then return (linuxEnoent, 0)
+		return (0, size - 1)
 	end 'currentDirectoryRead'
 
 	// osClockNanos is the monotonic clock in nanoseconds.
@@ -592,8 +589,7 @@
 		let own = __Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: 0, arg3: nice)
 		if failed(own) then return priorityFailure(errnoOf(own))
 		for _ in 0 upto maxPriorityPasses 'passes'
-			var changed as bool
-			let walked = setTasksPriority(nice, changed: changed)
+			let (walked, changed) = setTasksPriority(nice)
 			if walked != prioritySet then return walked
 			if not changed then return prioritySet
 		end 'passes'
@@ -605,13 +601,13 @@
 		return priorityRefused
 	end 'priorityFailure'
 
-	// setTasksPriority walks /proc/self/task once, setting each thread whose nice value is not nice, and sets changed where it
-	// set one.
-	function setTasksPriority(nice Count, sets changed bool) returns Count
-		changed = false
+	// setTasksPriority walks /proc/self/task once, setting each thread whose nice value is not nice, and gives its answer and
+	// whether it set one.
+	function setTasksPriority(nice Count) returns (Count, bool)
 		let fd = openPath(taskDirectory, flags: linuxOpenDirectory, mode: 0)
-		if failed(fd) then return priorityRefused
+		if failed(fd) then return (priorityRefused, false)
 		let buffer = allocUncounted(directoryBufferBytes)
+		var changed = false
 		var answer = prioritySet
 		var listing = true
 		while listing 'batches'
@@ -625,8 +621,9 @@
 				var at = 0 as Count
 				while at < filled and answer == prioritySet 'records'
 					let record = __Raw.wrappingAdd(buffer, right: at)
-					let tid = taskId(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
-					if tid != 0 'task'
+					let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
+					// `.` and `..` are no threads.
+					if let tid = try decimalNumber(name, from: 0, until: cLength(name)) 'task'
 						let read = __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: tid)
 						if not failed(read) and __Raw.wrappingSub(linuxNiceBias, right: read) != nice 'other'
 							let set = __Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: tid, arg3: nice)
@@ -644,15 +641,8 @@
 		end 'batches'
 		freeUncounted(buffer)
 		closeFd(fd)
-		return answer
+		return (answer, changed)
 	end 'setTasksPriority'
-
-	// taskId is the thread id that the zero-terminated name of an entry of /proc/self/task spells, or 0 for `.` and `..`.
-	function taskId(name Count) returns Count
-		var id as Count
-		if not decimalNumber(name, from: 0, until: cLength(name), value: id) then return 0
-		return id
-	end 'taskId'
 
 	// osPriority is the nice value of the calling thread, which osSetPriority makes every thread's.
 	function osPriority() returns Count
@@ -785,11 +775,12 @@
 	// fileEntryOf is the event entry of an open file's fd that waits on the event queue, as Go's os.File decides: a FIFO's, a
 	// socket's or a character device's, which it makes not wait (O_NONBLOCK) and registers. A regular file, a directory and a
 	// block device have none, and neither has an fd the event queue refuses (epoll's EPERM, as /dev/null's), whose flags are
-	// put back. No fd of Linux must wait there, so the open is never unwaited. It sets size as fdKind does.
-	function fileEntryOf(fd Count, path Count, length Count, unwaitedAddress Count, sets size Count) returns Count
-		var kind as Count
-		if not fdKind(fd, kind: kind, size: size) or not (kind == linuxModeFifo or kind == linuxModeSocket or kind == linuxModeCharacter) then return noEntry
-		return nonblockingEntry(fd)
+	// put back. No fd of Linux must wait there, so the open is never unwaited. It gives the size of fdKind after the entry, 0
+	// for an fd that fstat does not read.
+	function fileEntryOf(fd Count, path Count, length Count, unwaitedAddress Count) returns (Count, Count)
+		let (kind, size) = try fdKind(fd) otherwise return (noEntry, 0)
+		if not (kind == linuxModeFifo or kind == linuxModeSocket or kind == linuxModeCharacter) then return (noEntry, size)
+		return (nonblockingEntry(fd), size)
 	end 'fileEntryOf'
 
 	// A null timeout waits for the fd. A probe supplies a timespec of zero instead. Either is made again after a signal.
@@ -943,18 +934,14 @@
 	end 'parentPathLength'
 
 	// absolutePathRead is a new copy of the length bytes of a path at an address, joined to the working directory where they are
-	// relative, its length set, which the caller frees; or noBox, with the errno of why there is none: no bytes name nothing.
-	function absolutePathRead(path Count, length Count, sets joinedLength Count, sets errno Count) returns Count
-		errno = 0
-		joinedLength = length
-		if length == 0 'empty'
-			errno = linuxEnoent
-			return noBox
-		end 'empty'
-		if isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) then return cStringOfBytes(path, length: length)
+	// relative, which the caller frees, then its length and 0; or noBox and the errno of why there is none: no bytes name
+	// nothing.
+	function absolutePathRead(path Count, length Count) returns (Count, Count, Count)
+		if length == 0 then return (noBox, length, linuxEnoent)
+		if isPathSeparator(__Raw.loadByte(path, offset: 0) as Count) then return (cStringOfBytes(path, length: length), length, 0)
 		let directory = allocUncounted(linuxPathBytes)
-		var directoryLength as Count
-		errno = currentDirectoryRead(directory, length: directoryLength)
+		let (errno, directoryLength) = currentDirectoryRead(directory)
+		var joinedLength = length
 		var joined = noBox
 		if errno == 0 'read'
 			let prefix = __Raw.wrappingAdd(directoryLength, right: 1)
@@ -965,16 +952,16 @@
 			copyBytes(path, target: __Raw.wrappingAdd(joined, right: prefix), count: length)
 		end 'read'
 		freeUncounted(directory)
-		return joined
+		return (joined, joinedLength, errno)
 	end 'absolutePathRead'
 
 	// walkLinks walks the absolute path of length bytes at pending, which it frees, name by name as Go's path/filepath
 	// walkSymlinks does: a `..` leaves the directory the walk reached, a link's text takes the link's place in what is left to
 	// walk, and a name that is no directory may only be the last. It writes the physical path to the linuxPathBytes at physical,
-	// its length set, and gives 0, or the errno of why there is none.
-	function walkLinks(pending Count, length Count, physical Count, sets physicalLength Count) returns Count
+	// and gives 0, or the errno of why there is none, and then the length it wrote.
+	function walkLinks(pending Count, length Count, physical Count) returns (Count, Count)
 		__Raw.storeByte(physical, offset: 0, value: pathSeparator)
-		physicalLength = 1
+		var physicalLength = 1 as Count
 		var rest = pending
 		var restLength = length
 		var position = 0 as Count
@@ -1050,7 +1037,7 @@
 		freeUncounted(stat)
 		freeUncounted(target)
 		freeUncounted(rest)
-		return errno
+		return (errno, physicalLength)
 	end 'walkLinks'
 
 	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: every link
@@ -1059,14 +1046,13 @@
 	// and gives 0 where the path names nothing or cannot be walked. A path that holds a NUL is the empty one, which names nothing.
 	function directoryResolve(path Count, errorAddress Count) returns Count
 		let data = collectionData(path)
-		var pendingLength as Count
-		var errno as Count
-		let pending = absolutePathRead(data, length: pathExtentOf(data, length: collectionLength(path)), joinedLength: pendingLength, errno: errno)
+		let (pending, pendingLength, unread) = absolutePathRead(data, length: pathExtentOf(data, length: collectionLength(path)))
+		var errno = unread
 		var bytes = 0 as Count
 		if errno == 0 'walk'
 			let physical = allocUncounted(linuxPathBytes)
-			var physicalLength as Count
-			errno = walkLinks(pending, length: pendingLength, physical: physical, physicalLength: physicalLength)
+			let (walked, physicalLength) = walkLinks(pending, length: pendingLength, physical: physical)
+			errno = walked
 			if errno == 0 'resolved'
 				bytes = bytesWithOwnBox()
 				appendBytesOf(bytes, address: physical, length: physicalLength)

@@ -57,8 +57,7 @@
 			// Before the use is asked: the ticks that come due after this are of the account's time.
 			let leftOut = ticksLeftOutNow(__Raw.cpuProfileAddress(), period: tickPeriod(mark))
 		#endif
-		var used as Count
-		if not useOfThread(context, used: used) then return false
+		let used = try useOfThread(context) otherwise return false
 		var taken = 0 as Count
 		#if os(Windows) or os(macOS)
 			let profile = __Raw.cpuProfileAddress()
@@ -96,10 +95,14 @@
 		let mark = __Raw.loadWord(context, offset: contextTickMarkOffset)
 		if mark != noProfileMark 'met'
 			let profile = __Raw.cpuProfileAddress()
-			var used as Count
 			// The use is asked before the samples are read, which a handler of the thread's may add to meanwhile.
-			let told = useOfThread(context, used: used)
-			let known = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset)) if told else 0)
+			var told = false
+			var since = 0 as Count
+			if let used = try useOfThread(context) 'used'
+				told = true
+				since = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
+			end 'used'
+			let known = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: since)
 			let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
 			var left = __Raw.wrappingSub(known, right: sampled if told else lesser(sampled, right: known))
 			#if os(macOS)

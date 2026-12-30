@@ -130,8 +130,7 @@
 			if __Raw.loadAcquire(thread, offset: contextAsleepOffset) != set and __Raw.compareExchange(thread, offset: contextTickHoldOffset, expected: unset, desired: set) == unset 'held'
 				let found = monotonicNanos()
 				if isProfiled(thread, profile: profile, mark: mark) 'sampled'
-					var owed as bool
-					if usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftBefore: leftBefore, owed: owed) 'uses'
+					if let owed = try usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftBefore: leftBefore) 'uses'
 						_ = profileHook(profileHookThread, first: testHoldTick, second: testTickHeld)
 						// Where a signal is on its way already, or its handler still runs, the thread is sent no other, whose word it would lack: its calls stay owed this one.
 						let word = (found and tickTimeMask) or (tickOwed if owed else 0)
@@ -152,22 +151,25 @@
 		end 'threads'
 	end 'tickThreads'
 
-	// usesProcessor is whether a thread that the ticker holds is to be signalled at the tick due at a deadline, and owed whether that is for its
-	// calls. In no call the thread is signalled unasked, and says itself whether it ran (tickCounts). The system is asked about it only where ticks were
-	// left out that it has not been asked about yet, and not at the first tick after them: the system may not know yet what a thread uses that makes no
-	// call, and the signal of that tick has it learn it (threadUse).
-	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count, sets owed bool) returns bool
-		owed = false
+	// usesProcessor is whether the signal of a thread that the ticker holds, at the tick due at a deadline, is for its calls; it throws where the thread
+	// is not to be signalled at that tick. In no call the thread is signalled unasked, and says itself whether it ran (tickCounts). The system is asked
+	// about it only where ticks were left out that it has not been asked about yet, and not at the first tick after them: the system may not know yet
+	// what a thread uses that makes no call, and the signal of that tick has it learn it (threadUse).
+	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count) returns bool throws Miss
 		// One whose use the system does not tell has no account: it is signalled where it computes, and in no call.
 		let computes = not recordedCall(context)
-		if __Raw.loadWord(context, offset: contextTickMarkOffset) != mark and not meetThread(context, mark: mark) then return computes
+		if __Raw.loadWord(context, offset: contextTickMarkOffset) != mark and not meetThread(context, mark: mark) 'unmet'
+			if computes then return false
+			throw Miss.notFound
+		end 'unmet'
 		if computes 'computes'
 			if __Raw.loadWord(context, offset: contextLeftOutOffset) < leftBefore 'asks'
-				var computed as Count
-				if useOfThread(context, used: computed) then _ = settleUse(context, profile: profile, used: computed, period: period, leftBefore: leftBefore, spares: 0)
+				if let computed = try useOfThread(context) 'told'
+					_ = settleUse(context, profile: profile, used: computed, period: period, leftBefore: leftBefore, spares: 0)
+				end 'told'
 			end 'asks'
 			askNext(context)
-			return true
+			return false
 		end 'computes'
 		let pc = __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
 		let sp = __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
@@ -177,19 +179,17 @@
 		let proc = __Raw.loadAcquire(context, offset: contextProcOffset)
 		let samePlace = pc == __Raw.loadWord(context, offset: contextWaitPcOffset) and sp == __Raw.loadWord(context, offset: contextWaitSpOffset)
 		let sameCall = call == __Raw.loadWord(context, offset: contextWaitCallOffset) and proc == __Raw.loadWord(context, offset: contextWaitProcOffset)
-		if samePlace and sameCall and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then return false
+		if samePlace and sameCall and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then throw Miss.notFound
 		_ = profileHook(profileHookThread, first: testHoldTickAsk, second: testTickAskHeld)
-		var used as Count
-		var runs as bool
-		if not threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset), used: used, runs: runs) then return false
+		let (used, runs) = try threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset))
 		let more = settleUse(context, profile: profile, used: used, period: period, leftBefore: leftBefore, spares: 1)
 		let left = __Raw.loadWord(context, offset: contextOwedOffset)
 		if left >= (period as Count) 'owed'
 			// A thread that waits is not signalled: that would break its call off, for a sample of what it did before.
 			if runs or more 'soon'
 				askNext(context)
-				owed = runs
-				return runs
+				if runs then return true
+				throw Miss.notFound
 			end 'soon'
 		end 'owed'
 		__Raw.storeWord(context, offset: contextWaitPcOffset, value: pc)
@@ -198,7 +198,7 @@
 		__Raw.storeWord(context, offset: contextWaitProcOffset, value: proc)
 		// It cannot be owed a period sooner than it can use what is left of one.
 		__Raw.storeWord(context, offset: contextWaitUntilOffset, value: __Raw.wrappingAdd(due, right: __Raw.wrappingSub(period as Count, right: left) if more else believedNanos(left, period: period)))
-		return false
+		throw Miss.notFound
 	end 'usesProcessor'
 
 	// believedNanos is how long the ticker asks no more about a thread that waits and is owed what is left. If the thread ran from now on, the
@@ -257,25 +257,24 @@
 		__Raw.storeWord(context, offset: contextWaitUntilOffset, value: 0)
 	end 'askNext'
 
-	// threadUse asks the system what a pthread does, which has not ended, and is whether it answered: whether the thread runs, and the processor time in nanoseconds
-	// that it has used. One that a wake has made ready and that has no processor yet runs too by that word, as long again as it does run where it waits for a
-	// moment over and over, so the word alone samples such a thread too often. The time is right as of the thread's last way into the kernel or out
-	// of it, or its last switch.
-	function threadUse(thread Count, sets used Count, sets runs bool) returns bool
+	// threadUse asks the system what a pthread does, which has not ended, and gives the processor time in nanoseconds that it has used and whether it runs;
+	// it throws where the system does not answer. One that a wake has made ready and that has no processor yet runs too by that word, as long again as it does run
+	// where it waits for a moment over and over, so the word alone samples such a thread too often. The time is right as of the thread's last way into the kernel or
+	// out of it, or its last switch.
+	function threadUse(thread Count) returns (Count, bool) throws Miss
 		let info = __Raw.frameBuffer(macosThreadBasicInfoWords * halfWordBytes)
 		let port = __Raw.callImport1("pthread_mach_thread_np", arg1: thread)
 		var words = macosThreadBasicInfoWords as Count
 		let told = intIsZero(__Raw.callImport4("thread_info", arg1: port, arg2: macosThreadBasicInfoFlavor, arg3: info, arg4: __Raw.addressOf(words)))
-		// Where it did not answer, these are of no thread.
-		used = __Raw.wrappingAdd(timeValueNanos(info, offset: macosThreadBasicInfoUserOffset), right: timeValueNanos(info, offset: macosThreadBasicInfoSystemOffset))
-		runs = __Raw.loadWord32(info, offset: macosThreadBasicInfoStateOffset) == macosThreadStateRunning
-		return told
+		if not told then throw Miss.notFound
+		let used = __Raw.wrappingAdd(timeValueNanos(info, offset: macosThreadBasicInfoUserOffset), right: timeValueNanos(info, offset: macosThreadBasicInfoSystemOffset))
+		return (used, __Raw.loadWord32(info, offset: macosThreadBasicInfoStateOffset) == macosThreadStateRunning)
 	end 'threadUse'
 
-	// useOfThread gives the processor time that the thread of a context, which has not ended, has used, and is whether the system told it.
-	function useOfThread(context Count, sets used Count) returns bool
-		var runs as bool
-		return threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset), used: used, runs: runs)
+	// useOfThread gives the processor time that the thread of a context, which has not ended, has used, and throws where the system does not tell it.
+	function useOfThread(context Count) returns Count throws Miss
+		let (used, _) = try threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset))
+		return used
 	end 'useOfThread'
 
 	// timeValueNanos is the time that a struct time_value of a record holds.

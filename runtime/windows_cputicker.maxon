@@ -128,8 +128,7 @@
 	// the tick tells of it one way or the other. One whose use the system does not tell is due at each tick: nothing says that it did not run.
 	function isDue(thread Count, profile Count, mark Count, period ProfilePeriod, leftBefore Count) returns bool
 		if __Raw.loadWord(thread, offset: contextTickMarkOffset) != mark and not meetThread(thread, mark: mark) then return true
-		var used as Count
-		if not useOfThread(thread, used: used) then return true
+		let used = try useOfThread(thread) otherwise return true
 		let ran = settleUse(thread, profile: profile, used: used, period: period, leftBefore: leftBefore, spares: 1)
 		let left = __Raw.loadWord(thread, offset: contextOwedOffset)
 		if not ran or left < (period as Count) then return false
@@ -137,21 +136,17 @@
 		return true
 	end 'isDue'
 
-	// useOfThread gives the processor time that the thread of a context has used, which has not ended, and is whether the system told it. The system counts it in cycles,
-	// of which a thread that runs is counted as many in any span, on whichever processor and at whatever frequency that runs. GetThreadTimes would give the time
-	// itself, but in steps of the system's tick.
-	function useOfThread(context Count, sets used Count) returns bool
+	// useOfThread gives the processor time that the thread of a context has used, which has not ended, and throws where the system does not tell it. The system counts it
+	// in cycles, of which a thread that runs is counted as many in any span, on whichever processor and at whatever frequency that runs. GetThreadTimes would give the
+	// time itself, but in steps of the system's tick.
+	function useOfThread(context Count) returns Count throws Miss
 		let cycles = threadCycles(__Raw.loadAcquire(context, offset: contextThreadOffset))
 		let span = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileCyclesOffset)
-		if cycles == noCycles or span == 0 'untold'
-			used = 0
-			return false
-		end 'untold'
+		if cycles == noCycles or span == 0 then throw Miss.notFound
 		let spans = cycles / span
 		let rest = cycles mod span
 		let part = (try rest * cycleSpanNanos otherwise panic("a span's cycles are few")) / span
-		used = __Raw.wrappingAdd(try spans * cycleSpanNanos otherwise panic("a program's processor time fits a word"), right: part)
-		return true
+		return __Raw.wrappingAdd(try spans * cycleSpanNanos otherwise panic("a program's processor time fits a word"), right: part)
 	end 'useOfThread'
 
 	// measureCycles sets how many cycles the system counts a thread that runs for cycleSpanNanos, once in a process. A start does it before its profile begins, so
@@ -189,9 +184,7 @@
 			if prev == 0 'fresh'
 				__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextInteger or windowsContextExceptionRequest)
 				if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
-					var walked as Count
-					flags = sampleStack(thread, registers: registers, into: frames, count: walked)
-					count = walked
+					(flags, count) = sampleStack(thread, registers: registers, into: frames)
 				end 'read'
 				fillWords(registers, bytes: windowsContextBytes, word: 0)
 			end 'fresh'

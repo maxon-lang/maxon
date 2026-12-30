@@ -261,19 +261,20 @@ function cgroupDirectory(mounts Count, mountsLength Count, version Count, cgroup
 	throw CgroupMountError.unreached
 end 'cgroupDirectory'
 
-// decimalNumber sets value to the number of the decimal digits of the text from from to until, and says whether they were
-// digits only, and some, and a number of a word that an int64 holds, as Go's reader of these files refuses any other.
-function decimalNumber(text Count, from Count, until Count, sets value Count) returns bool
-	value = 0
-	if from == until then return false
+// decimalNumber is the number of the decimal digits of the text from from to until, which must be digits only, and some, and
+// a number of a word that an int64 holds, as Go's reader of these files refuses any other.
+function decimalNumber(text Count, from Count, until Count) returns Count throws Miss
+	if from == until then throw Miss.notFound
+	var value = 0 as Count
 	var at = from
 	while at < until 'digits'
 		let digit = __Raw.loadByte(text, offset: at)
-		if digit < digitZero or digit > digitNine then return false
-		value = try value * decimalBase + ((digit - digitZero) as Count) otherwise return false
+		if digit < digitZero or digit > digitNine then throw Miss.notFound
+		value = try value * decimalBase + ((digit - digitZero) as Count) otherwise throw Miss.notFound
 		at = __Raw.wrappingAdd(at, right: 1)
 	end 'digits'
-	return value <= largestSignedNumber
+	if value > largestSignedNumber then throw Miss.notFound
+	return value
 end 'decimalNumber'
 
 // quotaProcessors is a quota over its period as a count of processors: rounded up, as Go rounds it, and at least
@@ -295,10 +296,8 @@ function versionTwoLimit(text Count, length Count) returns Count
 	let periodStart = __Raw.wrappingAdd(quotaEnd, right: 1)
 	let periodEnd = byteIndex(text, from: periodStart, until: length, byte: lineFeedByte)
 	if periodEnd == length then return noProcessorLimit
-	var quota as Count
-	var period as Count
-	if not decimalNumber(text, from: 0, until: quotaEnd, value: quota) then return noProcessorLimit
-	if not decimalNumber(text, from: periodStart, until: periodEnd, value: period) then return noProcessorLimit
+	let quota = try decimalNumber(text, from: 0, until: quotaEnd) otherwise return noProcessorLimit
+	let period = try decimalNumber(text, from: periodStart, until: periodEnd) otherwise return noProcessorLimit
 	return quotaProcessors(quota, period: period)
 end 'versionTwoLimit'
 
@@ -309,10 +308,8 @@ function versionOneLimit(quotaText Count, quotaLength Count, periodText Count, p
 	let quotaEnd = byteIndex(quotaText, from: 0, until: quotaLength, byte: lineFeedByte)
 	let periodEnd = byteIndex(periodText, from: 0, until: periodLength, byte: lineFeedByte)
 	if quotaEnd == quotaLength or periodEnd == periodLength then return noProcessorLimit
-	var quota as Count
-	var period as Count
-	if not decimalNumber(quotaText, from: 0, until: quotaEnd, value: quota) then return noProcessorLimit
-	if not decimalNumber(periodText, from: 0, until: periodEnd, value: period) then return noProcessorLimit
+	let quota = try decimalNumber(quotaText, from: 0, until: quotaEnd) otherwise return noProcessorLimit
+	let period = try decimalNumber(periodText, from: 0, until: periodEnd) otherwise return noProcessorLimit
 	return quotaProcessors(quota, period: period)
 end 'versionOneLimit'
 

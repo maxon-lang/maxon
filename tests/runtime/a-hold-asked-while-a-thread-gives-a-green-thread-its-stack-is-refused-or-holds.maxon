@@ -88,9 +88,10 @@ end 'main'
 		lockStacks(scheduler)
 		countTold(record, offset: testStepsOffset)
 		if not lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(scheduler, right: schedStackLockOffset), sleepers: 1), withinNanos: testSleepNanos) then panic("no thread came to sleep on the lock of the stacks' lists")
-		var refused as Count
-		while not testAsked(world, scheduler: scheduler, record: record, greens: greens, refused: refused) 'again'
+		var (stopped, refused) = testAsked(world, scheduler: scheduler, record: record, greens: greens)
+		while not stopped 'again'
 			__Raw.spinPause()
+			(stopped, refused) = testAsked(world, scheduler: scheduler, record: record, greens: greens)
 		end 'again'
 		unlock(scheduler, offset: schedStackLockOffset)
 		var held = false
@@ -109,10 +110,10 @@ end 'main'
 	end 'testDebugger'
 
 	// testAsked stops the world and asks for a hold of each green thread that has not run, and counts those that are refused. It says false,
-	// and holds none, where the world did not stop.
-	function testAsked(world Count, scheduler Count, record Count, greens Count, sets refused Count) returns bool
-		refused = 0
-		if not worldStops(world, scheduler: scheduler) then return false
+	// and holds none, where the world did not stop, and then the count of the refused.
+	function testAsked(world Count, scheduler Count, record Count, greens Count) returns (bool, Count)
+		if not worldStops(world, scheduler: scheduler) then return (false, 0)
+		var refused = 0 as Count
 		for i in 0 upto greens 'greens'
 			if __Raw.loadAcquire(record, offset: testRanAt(i)) != 0 then continue 'greens'
 			let g = __Raw.loadWord(record, offset: testGreenAt(i))
@@ -123,7 +124,7 @@ end 'main'
 			end 'accepted'
 		end 'greens'
 		worldGoesOn(world, scheduler: scheduler)
-		return true
+		return (true, refused)
 	end 'testAsked'
 
 	function testLiftAll(scheduler Count, record Count, greens Count)

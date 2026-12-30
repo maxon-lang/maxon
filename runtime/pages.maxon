@@ -339,19 +339,17 @@ function countedAlloc(call Count, counted Count) returns Count
 	let pages = __Raw.loadWord(call, offset: callFirstOffset)
 	let count = __Raw.loadWord(call, offset: callSecondOffset)
 	lockHeap(pages, offset: pagesLockOffset)
-	var arena as Count
-	let first = lowestRun(pages, count: count, arena: arena)
+	let (first, arena) = lowestRun(pages, count: count)
 	return runTaken(pages, arena: arena, first: first, count: count, counted: counted, zeroFrom: __Raw.loadWord(call, offset: callThirdOffset), zeroTo: __Raw.loadWord(call, offset: callFourthOffset))
 end 'countedAlloc'
 
-// chunkAlloc is the address of a new zeroed run of least to most pages, whose length it sets in count: the lowest free run that
+// chunkAlloc is the address of a new zeroed run of least to most pages, and its length: the lowest free run that
 // holds least of them, as long as it is up to most. A run of just most pages would pass over every hole that a trim leaves
 // (trimCentral), and the address space would grow each time a program filled and dropped what it holds.
-function chunkAlloc(pages Count, least Count, most Count, sets count Count) returns Count
+function chunkAlloc(pages Count, least Count, most Count) returns (Count, Count)
 	let length = __Raw.frameBuffer(wordBytes)
 	let chunk = callWithWords(__Raw.codeAddress("chunkAllocOnWorker"), first: pages, second: least, third: most, fourth: length)
-	count = __Raw.loadWord(length, offset: 0)
-	return chunk
+	return (chunk, __Raw.loadWord(length, offset: 0))
 end 'chunkAlloc'
 
 function chunkAllocOnWorker(call Count) returns Count
@@ -359,8 +357,7 @@ function chunkAllocOnWorker(call Count) returns Count
 	let least = __Raw.loadWord(call, offset: callSecondOffset)
 	let most = __Raw.loadWord(call, offset: callThirdOffset)
 	lockHeap(pages, offset: pagesLockOffset)
-	var arena as Count
-	let first = lowestRun(pages, count: least, arena: arena)
+	let (first, arena) = lowestRun(pages, count: least)
 	var count = __Raw.wrappingSub(__Raw.loadWord(arena, offset: arenaPagesOffset), right: first)
 	if count > most then count = most
 	if countBits(arena, bitmap: bitmapUsed, first: first, count: count) != 0 'bounded'
@@ -371,9 +368,9 @@ function chunkAllocOnWorker(call Count) returns Count
 end 'chunkAllocOnWorker'
 
 // lowestRun is the first page of the lowest free run of count pages of the first arena that has one, a new arena where none has,
-// and sets the arena, under the lock.
-function lowestRun(pages Count, count Count, sets arena Count) returns Count
-	arena = pages
+// and that arena, under the lock.
+function lowestRun(pages Count, count Count) returns (Count, Count)
+	var arena = pages
 	var first = findRun(arena, count: count)
 	while first == noPage 'arenas'
 		var next = arenaAfter(arena)
@@ -388,7 +385,7 @@ function lowestRun(pages Count, count Count, sets arena Count) returns Count
 		arena = next
 		first = findRun(arena, count: count)
 	end 'arenas'
-	return first
+	return (first, arena)
 end 'lowestRun'
 
 // runTaken takes the free run of count pages at an arena's page first, lets the lock go, releases for the growth that the run
@@ -546,9 +543,7 @@ end 'newArena'
 
 // reservedBlock is a new range of address space of a number of bytes.
 function reservedBlock(pages Count, bytes Count) returns Count
-	var block as Count
-	if reservePages(bytes, block: block) != 0 then pagesOutOfMemory(pages)
-	return block
+	return try reservePages(bytes) otherwise pagesOutOfMemory(pages)
 end 'reservedBlock'
 
 // readyBlock maps the first bytes of a reserved block and makes the first used of them usable.
@@ -862,9 +857,7 @@ end 'passPiece'
 // piece of a pass ends the process with the release's lock held: the end does not take it, since a free on the way there makes no
 // pass due while one is under way.
 function releasePiece(pages Count, goal Count, aged bool, mutates arena Count, mutates below Count, mutates given Count) returns bool
-	var first as Count
-	var past as Count
-	if not takePiece(pages, goal: goal, aged: aged, arena: arena, below: below, first: first, past: past) then return false
+	let (first, past) = try takePiece(pages, goal: goal, aged: aged, arena: arena, below: below) otherwise return false
 	if first == noPage then return true
 	let count = __Raw.wrappingSub(past, right: first)
 	let committed = __Raw.wrappingSub(count, right: countBits(arena, bitmap: bitmapReleased, first: first, count: count))
@@ -909,19 +902,20 @@ function pieceAwayHold(context Count) returns Count
 	return 0
 end 'pieceAwayHold'
 
-// takePiece looks for the next piece a release gives back, in one hold of the lock, and says whether the release goes on, from
-// the highest address down as Go's findScavengeCandidate (mgcscavenge.go) does: the highest neighbouring groups below the group
-// below of an arena that may go back (where aged says so, only those with no page freed lately, freedLately), while the
-// committed free pages are above goal. A hold examines at most releasePiecePages pages of groups of one arena, as Go's
-// scavengeOne looks at one chunk, so a release over pages all freed lately holds the lock no longer at a time than one that
-// gives pages back: a hold that finds none leaves first noPage. It leaves arena and below at the place the next hold looks from,
-// so a release examines no group twice. It examines only the groups whose releasable bit is set, so a release costs the groups
-// it may give back, not the arena's size: it runs on every run that commits pages.
-function takePiece(pages Count, goal Count, aged bool, mutates arena Count, mutates below Count, sets first Count, sets past Count) returns bool
-	first = noPage
-	past = noPage
+// takePiece looks for the next piece a release gives back, in one hold of the lock, and gives its first page and the one past
+// it, from the highest address down as Go's findScavengeCandidate (mgcscavenge.go) does: the highest neighbouring groups below
+// the group below of an arena that may go back (where aged says so, only those with no page freed lately, freedLately), while
+// the committed free pages are above goal. It throws where the release does not go on. A hold examines at most
+// releasePiecePages pages of groups of one arena, as Go's scavengeOne looks at one chunk, so a release over pages all freed
+// lately holds the lock no longer at a time than one that gives pages back: a hold that finds none gives noPage as the first.
+// It leaves arena and below at the place the next hold looks from, so a release examines no group twice. It examines only the
+// groups whose releasable bit is set, so a release costs the groups it may give back, not the arena's size: it runs on every
+// run that commits pages.
+function takePiece(pages Count, goal Count, aged bool, mutates arena Count, mutates below Count) returns (Count, Count) throws Miss
+	var first = noPage
+	var past = noPage
 	let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
-	if retained <= goal then return false
+	if retained <= goal then throw Miss.notFound
 	let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
 	var committed = 0 as Count
 	var examined = 0 as Count
@@ -944,10 +938,10 @@ function takePiece(pages Count, goal Count, aged bool, mutates arena Count, muta
 	end 'groups'
 	if first == noPage and group == noReleasable 'next'
 		arena = arenaAfter(arena)
-		if arena == noArena then return false
+		if arena == noArena then throw Miss.notFound
 		below = groupCount(arena)
 	end 'next'
-	return true
+	return (first, past)
 end 'takePiece'
 
 // freedLately is whether a page of count from first was freed since the release pass before the one under way began.
@@ -1255,9 +1249,9 @@ function setRecentAside(arena Count)
 end 'setRecentAside'
 
 // The system's part, Go's sysReserve, sysMap, sysUsed and sysUnused (mem_windows.go) and physPageSize (os_windows.go, getPageSize),
-// on Windows; the Linux and macOS ones are in their files. Each call answers 0, or the system's error number. reservePages
-// reserves address space for a number of bytes and sets its address, a multiple of pageBytes whatever the system's page is;
-// mapPages maps a reserved range read-write, which Windows
+// on Windows; the Linux and macOS ones are in their files. reservePages reserves address space for a number of bytes and
+// gives its address, a multiple of pageBytes whatever the system's page is, or throws where the system refuses it; each other
+// call answers 0, or the system's error number. mapPages maps a reserved range read-write, which Windows
 // does as it commits; usedPages commits pages of it, which read zero until written; unusedPages decommits committed pages, which
 // read zero when committed again; physPageSize is the system's page size, which no run is smaller than. Where Go's sysUsedOS
 // splits a commit that fails into halves, a range here is always inside one reservation, which one call commits and decommits
@@ -1288,10 +1282,10 @@ end 'setRecentAside'
 
 	let systemInfoPageOffset = 4 as Count
 
-	function reservePages(bytes Count, sets block Count) returns Count
-		block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memTopDown, arg4: pageReadWrite)
-		if block == 0 then return lastSystemError()
-		return 0
+	function reservePages(bytes Count) returns Count throws Miss
+		let block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memTopDown, arg4: pageReadWrite)
+		if block == 0 then throw Miss.notFound
+		return block
 	end 'reservePages'
 
 	function mapPages(block Count, bytes Count) returns Count
