@@ -2293,6 +2293,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 10:53:42 | 3467c146 | tools/reach measures what fuzz never reaches of the compiler | 590791 | 9825 | 10263 | 10193 | 28534784 | 2162.7 | 2284.6 | eric-pc x64-windows | Instructions +0.91% since b8fb05af | 5483 | 124936 | 5.1 | 1.4 | 0.3 | 31877 | — | 279941666882 (index 95.048441, 7525614d) |
 | 2026-12-30 11:00:16 | d1efa2d8 | Add ast.storageLayout, the one owner of what bytes a value takes | 591461 | 10411 | 9692 | 9778 | 28535296 | 2169.5 | 2286.3 | eric-pc x64-windows | Instructions +1.01% since b8fb05af | 5540 | 124936 | 4.4 | 1.2 | 0.4 | 31796 | — | 280457017853 (index 95.140804, 7525614d) |
 | 2026-12-30 11:02:32 | 2891aef5 | The coverage tests hold on Windows | 591461 | 10202 | 10044 | 10116 | 28535296 | 2171.1 | 2288.3 | eric-pc x64-windows | Instructions +0.98% since b8fb05af | 5471 | 124936 | 3.5 | 2.6 | 0.5 | 31631 | — | 280421923840 (index 95.112205, 7525614d) |
+| 2026-12-30 11:13:14 | 06b35b53 | The server tests give each compiler they start an environment of their own | 591461 | 9694 | 10305 | 9833 | 28535296 | 2175.8 | 2289.7 | eric-pc x64-windows | Instructions +0.93% since b8fb05af | 5501 | 124936 | 1.0 | 1.5 | 0.8 | 31474 | — | 280321458664 (index 95.072612, 7525614d) |
 
 ## Accepted rises
 
@@ -2313,6 +2314,7 @@ its row by hand.
 | 2026-12-29 06:24:30 | 3d8e9273 | eric-pc x64-windows | Cached | a gain that 2 quiet rows in turn show |
 | 2026-12-29 16:30:48 | 39d5486c | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 09:39:04 | 7525614d | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-30 11:13:14 | 06b35b53 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3753,6 +3755,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 10:53:42 | 3467c146 | eric-pc x64-windows | 6 | 46526054 | 11317.4 | 15406 | 1200.5 | 1.998 | 2.25 | 1.83 | — | 27570218 | 2.000 |
 | 2026-12-30 11:00:16 | d1efa2d8 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15421 | 1203.9 | 1.998 | 2.28 | 1.82 | — | 27570217 | 2.000 |
 | 2026-12-30 11:02:32 | 2891aef5 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15500 | 1200.3 | 1.998 | 2.09 | 1.79 | — | 27570217 | 2.000 |
+| 2026-12-30 11:13:14 | 06b35b53 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15546 | 1202.3 | 1.998 | 2.20 | 1.83 | — | 27570217 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
