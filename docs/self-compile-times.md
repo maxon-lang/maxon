@@ -2277,6 +2277,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 05:03:41 | d1052614 | Boxes that share slots are told apart where nothing drops one of them, as before a panic or in a loop that never ends | 580898 | 10959 | 10045 | 10333 | 28376320 | 2160.0 | 2281.4 | eric-pc x64-windows | busy machine | 6580 | 124309 | 5.6 | 17.8 | 0.2 | 34002 | — | 283683889229 (index 97.597060, 8331e678) |
 | 2026-12-30 05:36:58 | 1610e988 | A constant that would lay out more than 2^24 bytes in the executable is refused, with its bytes and what to write in its place | 581242 | 10212 | 9946 | 10126 | 28398016 | 2159.5 | 2279.2 | eric-pc x64-windows | Instructions +3.64% since f885fe9b | 5553 | 124309 | 0.5 | 1.4 | 1.0 | 33270 | — | 283721679212 (index 97.623786, 8331e678) |
 | 2026-12-30 06:04:32 | d3ce07ca | A record that shares slots is dropped at its own end, and not at the end of an empty variable that it was joined with | 581251 | 10370 | 10802 | 10879 | 28398720 | 2162.7 | 2283.9 | eric-pc x64-windows | busy machine | 5655 | 124309 | 3.6 | 4.3 | 1.8 | 33954 | — | 283576944393 (index 97.644300, 8331e678) |
+| 2026-12-30 06:37:08 | c7ae3cf6 | The count of a constant array is read by a match over every class of value | 581273 | 10103 | 9963 | 10154 | 28398912 | 2182.3 | 2302.6 | eric-pc x64-windows | Instructions +3.77% since f885fe9b | 5554 | 124309 | 4.0 | 1.7 | 1.2 | 32950 | — | 283981076691 (index 97.742640, 8331e678) |
 
 ## Accepted rises
 
@@ -3720,6 +3721,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 05:03:41 | d1052614 | eric-pc x64-windows | 6 | 51576142 | 11492.5 | 16500 | 1201.0 | 1.998 | 2.08 | 1.79 | — | 31812873 | 2.000 |
 | 2026-12-30 05:36:58 | 1610e988 | eric-pc x64-windows | 6 | 51631653 | 11495.5 | 16031 | 1205.2 | 1.998 | 2.08 | 1.80 | — | 31825630 | 2.000 |
 | 2026-12-30 06:04:32 | d3ce07ca | eric-pc x64-windows | 6 | 51631657 | 11495.5 | 18281 | 1201.8 | 1.998 | 1.95 | 1.83 | — | 31825630 | 2.000 |
+| 2026-12-30 06:37:08 | c7ae3cf6 | eric-pc x64-windows | 6 | 51631657 | 11495.5 | 15984 | 1202.9 | 1.998 | 1.87 | 1.75 | — | 31825630 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
