@@ -116,8 +116,7 @@ end 'readSelf'
 function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact) returns String
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	var line = "{lineOf(o, p: p, ms: ms, site: site)}"
-	var advice as String
-	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changed, hold: LetHold.make("", ends: HoldEnd.lastUse), advice: advice)
+	let (fix, advice) = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, root: fact.changed, hold: LetHold.make("", ends: HoldEnd.lastUse))
 	let around = fact.aroundLoop and (site <= fact.site or inPassOf(o, p: p, ms: ms, source: fact.site))
 	if not around and line == "{lineOf(o, p: p, ms: ms, site: fact.site)}" then line = "{line}, after this change"
 	let msg = diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder, line: line, advice: advice) if around else diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice)
@@ -139,41 +138,30 @@ end 'inPassOf'
 // failLentHeld refuses, at site, the change of place, which lies in the local root, while the let holder, bound to the borrowed result bound, is held, as hold
 // says, with the fix that lentRepair gives.
 function failLentHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, place String, holder String, hold LetHold, bound ast.NodeID, root ast.LocalID)
-	var advice as String
-	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: bound, root: root, hold: hold, advice: advice)
+	let (fix, advice) = lentRepair(o, p: p, ms: ms, holder: holder, bound: bound, root: root, hold: hold)
 	failFixed(o, p: p, site: site, code: diag.errExclusivity, msg: diag.lentHeldHere(place.clone(), holder: holder, why: hold.why, advice: advice), fix: fix)
 end 'failLentHeld'
 
 // lentRepair is the fix of a change of what the let holder, bound to the borrowed result bound and held as hold says, holds: a
-// copy of what it is bound to, where a copy does not borrow root, which changes (copyBorrows). It sets advice to how the change
+// copy of what it is bound to, where a copy does not borrow root, which changes (copyBorrows), and the advice of how the change
 // is made right: that copy, or the change made once what holds the let lets go of it; where the fix is a choice, the advice
 // names both choices.
-function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, root ast.LocalID, hold LetHold, sets advice String) returns diag.Fix
+function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, root ast.LocalID, hold LetHold) returns (diag.Fix, String)
 	let after = hold.ends.after(holder)
-	if bound == 0 'unbound'
-		advice = after
-		return diag.Fix.none()
-	end 'unbound'
+	if bound == 0 then return (diag.Fix.none(), after)
 	// The change is refused whatever bound borrows.
 	for lender in unrefusedLentPlaces(o, p: p, ms: ms, e: bound).paths 'lenders'
 		let around = try changedAround(o, held: lender, taken: offsetOfOwn(o, p: p, ms: ms, node: bound), path: AccessPath.at(root)) otherwise continue 'lenders'
-		advice = beforeIterations(o, p: p, ms: ms, source: around)
-		return diag.Fix.none()
+		return (diag.Fix.none(), beforeIterations(o, p: p, ms: ms, source: around))
 	end 'lenders'
 	if copyBorrows(o, p: p, ms: ms, e: bound, root: root) 'borrows'
-		advice = "{after}{viewCopyAdvice(o, p: p, ms: ms, holder: holder, bound: bound, hold: hold)}"
-		return diag.Fix.none()
+		return (diag.Fix.none(), "{after}{viewCopyAdvice(o, p: p, ms: ms, holder: holder, bound: bound, hold: hold)}")
 	end 'borrows'
 	let fix = cloneFixIf(o, p: p, ms: ms, e: bound, t: ownType(o, node: bound))
 	let copy = "copy what '{holder}' is bound to with '.clone()'"
-	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) 'uncopyable'
-		advice = after
-	end 'uncopyable' else if fix.isChoice() 'choice'
-		advice = "{after}, or {diag.copyOrKeepOne(copy)}"
-	end 'choice' else 'copy'
-		advice = "{copy}, or {after}"
-	end 'copy'
-	return fix
+	if not canCopy(o, p: p, ms: ms, t: ownType(o, node: bound)) then return (fix, after)
+	if fix.isChoice() then return (fix, "{after}, or {diag.copyOrKeepOne(copy)}")
+	return (fix, "{copy}, or {after}")
 end 'lentRepair'
 
 // viewCopyAdvice is what the advice of a change adds where a copy of what the let holder is bound to borrows still

@@ -319,15 +319,13 @@ function constDeclAt(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns b
 	end 'k'
 end 'constDeclAt'
 
-// readConst sets cd to the constant declared at ord of the module checked and owner to the type it is a static of (constOwner),
-// and is false where it has no value to read, which neither one that a syntax error left by its name alone nor a refused
-// static of an extension has.
-function readConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, sets cd ast.ConstDecl, sets owner ast.TypeID) returns bool
-	cd = constDeclAt(p, modIdx: c.modIdx, ord: ord).clone()
-	owner = ast.noType
-	if ms.tree().isAbandoned(cd.id) or ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then return false
-	owner = constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
-	return true
+// readConst is the type that the constant declared at ord of the module checked is a static of (constOwner), and misses
+// where it has no value to read, which neither one that a syntax error left by its name alone nor a refused static of an
+// extension has.
+function readConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal) returns ast.TypeID throws Miss
+	let cd = constDeclAt(p, modIdx: c.modIdx, ord: ord)
+	if ms.tree().isAbandoned(cd.id) or ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then throw Miss.notFound
+	return constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
 end 'readConst'
 
 // constReadsOf is what the value of a declaration of its module that the constants stage types reads: a constant's value,
@@ -593,9 +591,8 @@ end 'startStoredValue'
 // checkConst types a constant's value, which gives the constant its type: arithmetic of an unnamed range whose operands
 // share an integer alias that holds its value is of that alias.
 function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
-	var cd as ast.ConstDecl
-	var owner as ast.TypeID
-	if not readConst(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner) then return
+	let owner = try readConst(c, p: p, ms: ms, ord: ord) otherwise return
+	let cd = constDeclAt(p, modIdx: c.modIdx, ord: ord)
 	if refusesStaticLet(c, p: p, ms: ms, cd: cd, owner: owner, errs: errs) then return
 	c.constNamesParams = false
 	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)
@@ -732,8 +729,7 @@ function hiddenSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if ms.tree().kindOf(value) == ast.NodeKind.castExpr then return try hiddenOwnerIn(p, ms: ms, tr: ast.castExprTarget(ms.tree(), id: value), tier: tier)
 	let callee = try ast.memberCallee(ms.tree(), call: value) otherwise throw ast.Miss.notFound
 	let head = ast.memberExprObj(ms.tree(), id: callee)
-	var named as ast.TypeID
-	_ = headNamedQuietly(c, p: p, ms: ms, obj: head, named: named)
+	let (_, named) = headNamedQuietly(c, p: p, ms: ms, obj: head)
 	if named != t then throw ast.Miss.notFound
 	return try hiddenName(p, ms: ms, head: head, tier: tier)
 end 'hiddenSpelling'
@@ -866,8 +862,7 @@ function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'bare'
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	var t as ast.TypeID
-	_ = headNamedQuietly(c, p: p, ms: ms, obj: obj, named: t)
+	let (_, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
 	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
 	let fn = probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee)
 	return fn != ast.noFunc and ast.isLiteralFactory(p, ms: ms, fn: fn)
@@ -881,8 +876,8 @@ end 'isLiteralFactoryCall'
 function isBuildingCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if c.inRawValue or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	var t as ast.TypeID
-	if not headNamedQuietly(c, p: p, ms: ms, obj: obj, named: t) then return false
+	let (stands, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
+	if not stands then return false
 	if t == ast.noType 'unnamed'
 		// A name that names nothing here runs nothing: typing the call says what it names (E2004, E3008).
 		return ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and isUnboundHead(c, p: p, ms: ms, obj: obj)

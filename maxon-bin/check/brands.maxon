@@ -1947,8 +1947,7 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'notLocal'
 	let local = nameInfoOf(c.typing, node: target).local as Count
 	if isMutableLocal(c.typing.localAt(local)) and isInertBrand(c, p: p, ms: ms, b: c.typing.localAt(local).brand) 'adopts'
-		var slot as Count
-		if findLink(c, target: local as ast.LocalID, slot: slot) 'linked'
+		if hasLink(c, target: local as ast.LocalID) 'linked'
 			c.brandStores.push(BrandStore.make(local as ast.LocalID, value: value, place: ast.nodeType(c.typing, node: target), wrong: wrong.clone(), at: at))
 			return false
 		end 'linked'
@@ -2198,16 +2197,20 @@ function unbrandedVar(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	return info.local
 end 'unbrandedVar'
 
-// findLink is whether the var target has a link in brandLinks, and sets slot to its index where it has.
-function findLink(c Checker, target ast.LocalID, sets slot Count) returns bool
-	for i in 0 upto c.brandLinks.count() 'links'
-		if c.brandLinks.get(i).target == target 'hit'
-			slot = i
-			return true
-		end 'hit'
+// hasLink is whether the var target has a link in brandLinks.
+function hasLink(c Checker, target ast.LocalID) returns bool
+	for link in c.brandLinks 'links'
+		if link.target == target then return true
 	end 'links'
-	slot = 0
 	return false
+end 'hasLink'
+
+// findLink is the index in brandLinks of the link of the var target.
+function findLink(c Checker, target ast.LocalID) returns Count throws Miss
+	for i in 0 upto c.brandLinks.count() 'links'
+		if c.brandLinks.get(i).target == target then return i
+	end 'links'
+	throw Miss.notFound
 end 'findLink'
 
 // resolveBrandLinks settles the brand of each linked var, in the order of their first stores, and checks the stores into
@@ -2228,8 +2231,7 @@ end 'resolveBrandLinks'
 
 // settledBrand is the brand the var local settles on (resolveBrandLinks).
 function settledBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns ast.Brand
-	var k as Count
-	if not findLink(c, target: local, slot: k) then return c.typing.localAt(local as Count).brand
+	let k = try findLink(c, target: local) otherwise return c.typing.localAt(local as Count).brand
 	if c.brandLinkAt(k).state == LinkState.resolved then return c.typing.localAt(local as Count).brand
 	if c.brandLinkAt(k).state == LinkState.resolving then return ast.noBrand
 	(try c.brandLinks.get(k) otherwise panic("check: no element {k} in brandLinks")).state = LinkState.resolving

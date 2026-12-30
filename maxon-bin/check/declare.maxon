@@ -900,44 +900,42 @@ function requiresBuiltinClone(mutates c Checker, p ast.Project, mutates ms ast.M
 	return resolveTypeRef(c, p: p, ms: ms, tr: m.returnsRef, selfTy: selfTy, place: TypePlace.signed, errs: unresolved) == selfTy and unresolved.count() == 0
 end 'requiresBuiltinClone'
 
-// typeNamed sets named to the type that a name written as an expression names, or none for one that names no type and any
-// other expression, and is false where it refused the name: a 'Self' outside a type, a qualifier a local shadows, a
+// typeNamed is the type that a name written as an expression names, or none for one that names no type and any
+// other expression, and misses where it refused the name: a 'Self' outside a type, a qualifier a local shadows, a
 // declaration the module may not name, or a raw type. A generic type names its declaration, which only a call or a case that
 // infers the arguments accepts; requireInstance refuses it anywhere else. A typealias of an instance names the instance.
-function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
-	named = ast.noType
-	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then return true
+function typeNamed(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Miss
+	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr then return ast.noType
 	let spelling = ast.nameExprName(ms.tree(), id: name)
-	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then return false
+	if not checkShadowedQualifier(c, p: p, ms: ms, e: name, name: spelling, errs: errs) then throw Miss.notFound
 	if spelling == "Self" 'selfName'
 		if c.owner == ast.noType 'noOwner'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: name), code: diag.errUnsupportedFeature, msg: diag.selfOutsideType("Self"), errs: errs)
-			return false
+			throw Miss.notFound
 		end 'noOwner'
-		named = c.owner
-		noteConstantType(c, p: p, ms: ms, t: named)
-		return true
+		let owner = c.owner
+		noteConstantType(c, p: p, ms: ms, t: owner)
+		return owner
 	end 'selfName'
 	if not isQualifiedName(c, p: p, ms: ms, e: name) 'bare'
-		if lookupLocal(c, name: spelling) != ast.noLocal then return true
-		if isSelfFieldName(p, ms: ms, fn: c.fn, name: spelling) then return true
+		if lookupLocal(c, name: spelling) != ast.noLocal then return ast.noType
+		if isSelfFieldName(p, ms: ms, fn: c.fn, name: spelling) then return ast.noType
 	end 'bare'
-	let ref = try ast.nodeDecl(p, ms: ms, node: name as Count) otherwise return true
-	if ast.declIsType(p, ref: ref) and refusesHiddenDecl(c, p: p, ref: ref, off: offsetOf(c, p: p, ms: ms, node: name), bare: not isQualifiedName(c, p: p, ms: ms, e: name), errs: errs) then return false
-	if abandonedType(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(name), name: spelling, errs: errs) then return false
+	let ref = try ast.nodeDecl(p, ms: ms, node: name as Count) otherwise return ast.noType
+	if ast.declIsType(p, ref: ref) and refusesHiddenDecl(c, p: p, ref: ref, off: offsetOf(c, p: p, ms: ms, node: name), bare: not isQualifiedName(c, p: p, ms: ms, e: name), errs: errs) then throw Miss.notFound
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: ms.tree().startOf(name), name: spelling, errs: errs) then throw Miss.notFound
 	let found = nominalTypeOf(p, ms: ms, ref: ref.clone())
-	if found != ast.noType and not doorsEachCall(p, t: found) and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then return false
+	if found != ast.noType and not doorsEachCall(p, t: found) and refusesRawType(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: name), t: found, keeps: false, errs: errs) then throw Miss.notFound
 	if found != ast.noType then noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: offsetOf(c, p: p, ms: ms, node: name))
-	named = found
-	noteConstantType(c, p: p, ms: ms, t: named)
-	return true
+	noteConstantType(c, p: p, ms: ms, t: found)
+	return found
 end 'typeNamed'
 
 // typeNamedQuietly is typeNamed for a caller that only reads the answer: the error of a refused name is the typing of its
-// expression to report, so it is dropped here. It is false for a refused name, and named is then noType.
-function typeNamedQuietly(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID, sets named ast.TypeID) returns bool
+// expression to report, so it is dropped here.
+function typeNamedQuietly(mutates c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID) returns ast.TypeID throws Miss
 	var dropped = diag.ErrorList.create(0)
-	return typeNamed(c, p: p, ms: ms, name: name, named: named, errs: dropped)
+	return try typeNamed(c, p: p, ms: ms, name: name, errs: dropped)
 end 'typeNamedQuietly'
 
 function nominalTypeOf(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns ast.TypeID
@@ -986,8 +984,10 @@ function defaultType(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if t != ast.noType then return t
 	if byHead then return shapeType(c, p: p, ms: ms, e: e, selfTy: selfTy, errs: errs)
 	let headNode = defaultHead(ms.tree(), e: e)
-	var refused as ast.TypeID
-	if headNode != 0 and not defaultHeadType(c, p: p, ms: ms, head: headNode, named: refused, errs: errs) then return ast.noType
+	if headNode != 0 'head'
+		let (stands, _) = defaultHeadType(c, p: p, ms: ms, head: headNode, errs: errs)
+		if not stands then return ast.noType
+	end 'head'
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
 	return ast.noType
 end 'defaultType'
@@ -1001,17 +1001,16 @@ function headTypeQuietly(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let head = defaultHead(ms.tree(), e: e)
 	if head == 0 then return ast.noType
 	var dropped = diag.ErrorList.create(0)
-	var nt as ast.TypeID
-	_ = defaultHeadType(c, p: p, ms: ms, head: head, named: nt, errs: dropped)
-	return nt
+	let (_, named) = defaultHeadType(c, p: p, ms: ms, head: head, errs: dropped)
+	return named
 end 'headTypeQuietly'
 
 // defaultHeadType is headType for the head of a default value: `Owner.member` gives it a nominal type alone, as a name
 // does (typeNamed).
-function defaultHeadType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if not headType(c, p: p, ms: ms, obj: head, named: named, errs: errs) then return false
-	if ms.tree().kindOf(head) == ast.NodeKind.memberExpr then named = nominalOrNone(p, ms: ms, t: named)
-	return true
+function defaultHeadType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, mutates errs diag.ErrorList) returns (bool, ast.TypeID)
+	let (stands, named) = headType(c, p: p, ms: ms, obj: head, errs: errs)
+	if not stands or ms.tree().kindOf(head) != ast.NodeKind.memberExpr then return (stands, named)
+	return (true, nominalOrNone(p, ms: ms, t: named))
 end 'defaultHeadType'
 
 // staticNamed is the static let that the expression e reads as `Type.member`.
@@ -1039,9 +1038,8 @@ function staticValueType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	// A static of another module is typed by that module's check, and one that names itself by the constants stage.
 	while at.module == c.modID and not seen.contains(at.ordinal) 'chain'
 		seen.push(at.ordinal)
-		var cd as ast.ConstDecl
-		var owner as ast.TypeID
-		if not readConst(c, p: p, ms: ms, ord: at.ordinal, cd: cd, owner: owner) then return ast.noType
+		let owner = try readConst(c, p: p, ms: ms, ord: at.ordinal) otherwise return ast.noType
+		let cd = constDeclAt(p, modIdx: c.modIdx, ord: at.ordinal)
 		if let next = try staticNamed(c, p: p, ms: ms, e: cd.value, selfTy: owner) 'another'
 			at = next
 			continue 'chain'
@@ -1083,8 +1081,8 @@ function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.charLit then return p.builtins.characterTy
 	let head = defaultHead(ms.tree(), e: e)
 	if head != 0 'headed'
-		var nt as ast.TypeID
-		if not defaultHeadType(c, p: p, ms: ms, head: head, named: nt, errs: errs) then return ast.noType
+		let (stands, nt) = defaultHeadType(c, p: p, ms: ms, head: head, errs: errs)
+		if not stands then return ast.noType
 		if nt != ast.noType 'type'
 			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
 		end 'type'

@@ -400,25 +400,21 @@ type InstanceMemo
 		self.epoch = earlier
 	end 'resume'
 
-	// enters is whether the walk reaches key for the first time, which it notes as waiting for nothing while key is judged, so
-	// that a cycle that reaches no wait waits nowhere; where the walk reached key already, it sets what key may wait for there.
-	function enters(mutates self, key InstanceKey, sets verdict ast.Waiting) returns bool
-		verdict = ast.Waiting.waitsNever
+	// reachedBefore is what key may wait for where the walk reached it already. Where the walk reaches it for the first time it
+	// misses, having noted key as waiting for nothing while it is judged, so that a cycle that reaches no wait waits nowhere.
+	function reachedBefore(mutates self, key InstanceKey) returns ast.Waiting throws Miss
 		if let slot = try self.places.find(key as Count) 'known'
-			if table.itemAt(self.epochs, at: self.places.valueAt(slot)) == self.epoch 'reached'
-				verdict = table.itemAt(self.verdicts, at: self.places.valueAt(slot))
-				return false
-			end 'reached'
+			if table.itemAt(self.epochs, at: self.places.valueAt(slot)) == self.epoch then return table.itemAt(self.verdicts, at: self.places.valueAt(slot))
 		end 'known'
 		self.mark(key, verdict: ast.Waiting.waitsNever)
 		self.entered = table.successor(self.entered)
-		return true
-	end 'enters'
+		throw Miss.notFound
+	end 'reachedBefore'
 
-	// meets is enters for a walk that asks no verdict of what it reached.
+	// meets is whether the walk reaches key for the first time, for a walk that asks no verdict of what it reached.
 	function meets(mutates self, key InstanceKey) returns bool
-		var known as ast.Waiting
-		return self.enters(key, verdict: known)
+		_ = try self.reachedBefore(key) otherwise return true
+		return false
 	end 'meets'
 
 	// mark notes that the walk reached key, where it may wait for verdict.
@@ -1436,8 +1432,9 @@ function follow(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Fun
 	let keeps = bounded or walk.goal != WalkGoal.verdict
 	let key = instanceKey(walk.instances, f: fn, args: keyed, given: walk.chain.given) if keeps else fn as InstanceKey
 	if keeps 'kept'
-		var known as ast.Waiting
-		if not walk.instances.enters(key, verdict: known) then return known
+		if let known = try walk.instances.reachedBefore(key) 'reached'
+			return known
+		end 'reached'
 	end 'kept'
 	var verdict = foundOf(c, p: p, ms: ms, fn: fn, walk: walk)
 	if walk.stops() then return verdict
@@ -1613,9 +1610,10 @@ function followStoredAt(c Checker, p ast.Project, mutates ms ast.ModuleState, co
 		return ast.Waiting.waitsNever
 	end 'open'
 	let key = storedKey(walk.instances, code: code, args: args)
-	var verdict as ast.Waiting
-	if not walk.instances.enters(key, verdict: verdict) then return verdict
-	verdict = foundOfStored(c, p: p, code: code, walk: walk)
+	if let known = try walk.instances.reachedBefore(key) 'reached'
+		return known
+	end 'reached'
+	var verdict = foundOfStored(c, p: p, code: code, walk: walk)
 	if walk.stops() then return verdict
 	if walk.looksPast and leavesPastStored(c, p: p, code: code, walk: walk) then leaveStored(walk, code: code, args: args, at: at)
 	if let slot = try publishedFacts(c, p: p, module: code.module).storedBoundCalls.find(code.node as Count) 'held'

@@ -1,5 +1,5 @@
 // The arguments of a call: put in the order of the parameters, typed, and bound to them. A function here stops at its first
-// error, and one that orders, binds or infers is false where it added an error, giving what it made through a sets parameter.
+// error, and one that orders, binds or infers misses where it added an error, and otherwise gives what it made.
 
 // funcSymbol is how a message names a function: a method is written with its type, in parentheses where the type is an
 // instance, and an instance of a generic function with its type arguments. The refusal of a name (requireVisible) says it, so it
@@ -194,16 +194,16 @@ end 'refusesUnlabelledSurplus'
 
 // orderArgs puts a call's arguments in the order of the parameters, which labels name after the first.
 // names names specs, whose count it must agree with.
-function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, names ParamNames, specs ast.ParamSpecList, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, names ParamNames, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	if names.count(p, ms: ms) != specs.count() then panic("check: the call of {callee} has {specs.count()} parameters and {names.count(p, ms: ms)} names")
-	ordered = ast.NodeIDList.create(0)
+	var ordered = ast.NodeIDList.create(0)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	let total = ms.tree().listLen(argsRef)
 	let given = total
 	if given > specs.count() 'arity'
-		if refusesUnlabelledSurplus(c, p: p, ms: ms, argsRef: argsRef, specs: specs, errs: errs) then return false
+		if refusesUnlabelledSurplus(c, p: p, ms: ms, argsRef: argsRef, specs: specs, errs: errs) then throw Miss.notFound
 		failArity(c, p: p, ms: ms, call: call, callee: callee, specs: specs, given: given, errs: errs)
-		return false
+		throw Miss.notFound
 	end 'arity'
 	for _ in 0 upto specs.count() 'slots'
 		ordered.push(0 as ast.NodeID)
@@ -216,31 +216,31 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		if seen < specs.count() and takesByPosition(specs.get(seen)) and (label == "" or not specs.get(seen).has(ast.ParamFlag.discard)) 'positional'
 			if label != "" 'labelled'
 				checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: arg), code: diag.errBuiltinArgNamed, msg: diag.builtinArgNamed(), fix: labelDroppedFix(ms.tree(), arg: arg), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'labelled'
 		end 'positional' else if seen == 0 and label == "" 'first'
 			slot = 0
 		end 'first' else if label == "" and seen < specs.count() and specs.get(seen).has(ast.ParamFlag.mayOmitLabel) 'placed'
 			if (try ordered.get(slot) otherwise panic("ordered: index out of range")) != 0 'taken'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallArgMissingLabel, msg: diag.argMissingLabel(), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'taken'
 		end 'placed' else 'labelled'
 			if seen == 0 and not (try specs.get(0) otherwise panic("specs: index out of range")).hasDefault() and not (try specs.get(0) otherwise panic("specs: index out of range")).has(ast.ParamFlag.labelled) 'noDefault'
 				checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: arg), code: diag.errCallFirstArgNamed, msg: diag.firstArgNamed(), fix: firstLabelFix(ms.tree(), arg: arg, label: label, specs: specs), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'noDefault'
 			if label == "" 'unlabelled'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallArgMissingLabel, msg: diag.argMissingLabel(), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'unlabelled'
 			slot = try argSlot(seen, label: label, names: names, p: p, ms: ms) otherwise 'unknown'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallUnknownArgLabel, msg: diag.argUnknownLabel(callee, label: label), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'unknown'
 			if (try ordered.get(slot) otherwise panic("ordered: index out of range")) != 0 'duplicate'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallDuplicateArg, msg: diag.argDuplicate(label, callee: callee), errs: errs)
-				return false
+				throw Miss.notFound
 			end 'duplicate'
 		end 'labelled'
 		try ordered.set(slot, value: ast.argValue(ms.tree(), id: arg)) otherwise panic("check: no element {slot} in ordered")
@@ -249,10 +249,10 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 	for j in 0 upto specs.count() 'required'
 		if (try ordered.get(j) otherwise panic("ordered: index out of range")) == 0 and not specs.get(j).hasDefault() 'missing'
 			failArity(c, p: p, ms: ms, call: call, callee: callee, specs: specs, given: given, errs: errs)
-			return false
+			throw Miss.notFound
 		end 'missing'
 	end 'required'
-	return true
+	return ordered
 end 'orderArgs'
 
 // checkedArgs orders a call's arguments and types them, before the parameters' types are known: a generic callee's type
@@ -266,9 +266,9 @@ end 'orderArgs'
 // as often at each level as there are levels around it. Any other argument is read alone first, so that what has a type by
 // itself chooses the type arguments, and one with an error that its place could mend, whose parameter's type hangs on no
 // argument, waits to be read for it.
-function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, sets ordered ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns bool
+function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, params ast.TypeIDList, result ast.TypeID, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, ordered: ordered, errs: errs) then return false
+	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, errs: errs)
 	let hints = hintedArguments(c, p: p, ms: ms, params: params, specs: specs, result: result)
 	// A lone argument that nothing is hinted of has nothing to join.
 	let joins = hints.count() > 0 or ordered.count() > 1
@@ -330,7 +330,8 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if failedSince(errs, mark: mark) then break 'each'
 		untyped = true
 	end 'each'
-	return not untyped and not failedSince(errs, mark: mark)
+	if untyped or failedSince(errs, mark: mark) then throw Miss.notFound
+	return ordered
 end 'checkedArgs'
 
 // writesClosure is whether e, an argument whose place says that its parameter takes want, a function type, is read for that at
@@ -495,18 +496,19 @@ function tellsUntyped(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'tellsUntyped'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
-function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, ordered: ordered, errs: errs) then return false
+	let ordered = try orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: names, specs: specs, errs: errs)
 	_ = bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: argsChecked, arguments: arguments, errs: errs)
-	return not failedSince(errs, mark: mark)
+	if failedSince(errs, mark: mark) then throw Miss.notFound
+	return ordered
 end 'bindArgs'
 
 // orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the call where it is expanded.
-function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
-	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, ordered: ordered, errs: errs) then return false
+function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
+	let ordered = try orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, errs: errs)
 	if c.hasUses then recordExpandedCall(c, p: p, ms: ms, call: call, fn: fn)
-	return true
+	return ordered
 end 'orderWithDefaults'
 
 // checkArgExpecting types the argument e of call as a value of the type of its parameter, where a closure of the wrong arity is
@@ -1057,8 +1059,8 @@ end 'openArgs'
 // code is the refusal of a call that fixes some of them by none. erasable are the parameters that may stay open (inferRest).
 // parts are the arguments' (checkedArgs), which it marks where they join (markJoined): a literal among them that has no type
 // alone is not read yet, and where the type arguments are not all fixed, what refuses it is told in place of that.
-function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, result ast.TypeID, erasable ast.TypeIDList, code String, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
-	args = openArgs(params.count())
+function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, result ast.TypeID, erasable ast.TypeIDList, code String, mutates errs diag.ErrorList) returns ast.TypeIDList throws Miss
+	var args = openArgs(params.count())
 	let mark = errs.count()
 	var given = argumentsGiven(c, p: p, ms: ms, ordered: ordered, parts: parts)
 	var refused = RefusedParams.create(0)
@@ -1075,8 +1077,8 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 		takeForms(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, args: args)
 		fixWritten(c, p: p, ms: ms, params: params, specs: specs, given: given, parts: parts, args: args, refused: refused)
 	end 'written'
-	if refusesUnjoined(c, p: p, ms: ms, call: node, callee: callee, refused: refused, specs: specs, ordered: ordered, given: given, parts: parts, errs: errs) then return false
-	if tellsUntyped(c, p: p, ms: ms, call: node, parts: parts, errs: errs) then return false
+	if refusesUnjoined(c, p: p, ms: ms, call: node, callee: callee, refused: refused, specs: specs, ordered: ordered, given: given, parts: parts, errs: errs) then throw Miss.notFound
+	if tellsUntyped(c, p: p, ms: ms, call: node, parts: parts, errs: errs) then throw Miss.notFound
 	narrowSpanned(p, ms: ms, params: params, specs: specs, given: given, args: args, targetReads: c.reads)
 	var undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
@@ -1086,15 +1088,17 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	args = chosen
 	if failedSince(errs, mark: mark) 'unfixed'
 		refuseWaitingLiteral(c, p: p, ms: ms, call: node, parts: parts, mark: mark, errs: errs)
-		return false
+		throw Miss.notFound
 	end 'unfixed'
 	for (i, param) in params.enumerated() 'spanned'
 		if table.itemAt(spans, at: i as Count) != ast.noType then markJoined(p, ms: ms, parts: parts, specs: specs, param: param)
 	end 'spanned'
 	for arg in args 'args'
-		if holdsMessages(p, ms: ms, t: arg) then return not refusesArgumentsApart(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, given: given, errs: errs)
+		if not holdsMessages(p, ms: ms, t: arg) then continue 'args'
+		if refusesArgumentsApart(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, given: given, errs: errs) then throw Miss.notFound
+		break 'args'
 	end 'args'
-	return true
+	return args
 end 'infer'
 
 // isNamedNumber is whether t is a typealias of an integer or a float range, which joins another at an alias they both
@@ -1262,13 +1266,13 @@ function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.boundedFn = pending.boundedFn
 	c.recorded = ast.NodeIDList.create(0)
 	let edges = c.waitCalls.count()
-	var ordered as ast.NodeIDList
-	let stands = bindDeclared(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, specs: pending.params, argsChecked: true, ordered: ordered, errs: errs)
-	keepBoxesOf(c, from: edges, pending: pending)
-	if stands 'stands'
+	var stands = false
+	if let ordered = try bindDeclared(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, specs: pending.params, argsChecked: true, errs: errs) 'bound'
 		setCallOrdered(c, call: pending.callNode, ordered: ordered)
-		noteStoredReadsOf(c, p: p, ms: ms, pending: pending)
-	end 'stands'
+		stands = true
+	end 'bound'
+	keepBoxesOf(c, from: edges, pending: pending)
+	if stands then noteStoredReadsOf(c, p: p, ms: ms, pending: pending)
 	keepVerifiedUses(c)
 	c.dead = wasDead
 	c.boundedFn = wasBounded
@@ -1277,25 +1281,19 @@ function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.extensionScope = wasScope.clone()
 end 'verifyCall'
 
-// bindDeclared binds the arguments of a call of the function fn, whose parameters are specs, and is whether the call stands
-// (settleBoundCall); ordered is the arguments in the order of the parameters.
-function bindDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, argsChecked bool, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+// bindDeclared binds the arguments of a call of the function fn, whose parameters are specs, and gives them in the order of
+// the parameters where the call stands. Where binding fails it makes the errors a consequence of a refused signature
+// (callsRefused), and otherwise it refuses what a built-in's signature alone cannot.
+function bindDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, argsChecked bool, mutates errs diag.ErrorList) returns ast.NodeIDList throws Miss
 	let mark = errs.count()
-	let bound = bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: ParamNames.declared(fn), specs: specs, argsChecked: argsChecked, arguments: Arguments.parameters, ordered: ordered, errs: errs)
-	return settleBoundCall(c, p: p, ms: ms, call: call, target: fn, mark: mark, bound: bound, ordered: ordered, errs: errs)
-end 'bindDeclared'
-
-// settleBoundCall finishes a call of target whose arguments were bound since mark, and is whether it stands: where binding
-// failed it makes the errors a consequence of a refused signature (callsRefused), and otherwise it refuses what a built-in's
-// signature alone cannot.
-function settleBoundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mark Count, bound bool, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
-	if not bound 'failed'
-		callsRefused(c, p: p, ms: ms, call: call, target: target, mark: mark, errs: errs)
-		return false
+	let ordered = try bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: fn, names: ParamNames.declared(fn), specs: specs, argsChecked: argsChecked, arguments: Arguments.parameters, errs: errs) otherwise 'failed'
+		callsRefused(c, p: p, ms: ms, call: call, target: fn, mark: mark, errs: errs)
+		throw Miss.notFound
 	end 'failed'
-	checkBoundBuiltinArgs(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
-	return not failedSince(errs, mark: mark)
-end 'settleBoundCall'
+	checkBoundBuiltinArgs(c, p: p, ms: ms, call: call, target: fn, ordered: ordered, errs: errs)
+	if failedSince(errs, mark: mark) then throw Miss.notFound
+	return ordered
+end 'bindDeclared'
 
 // keepVerifiedUses adds the calls recorded while a pending call's arguments were bound to those its function or field
 // default recorded when it was checked (finishUses), and leaves the checker outside both.

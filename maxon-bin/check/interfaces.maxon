@@ -367,9 +367,7 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'added'
 		return refuseUnrequired(c, p: p, ms: ms, call: call, t: iface, name: name, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
 	end 'notRequired'
-	var sig as ast.FuncID
-	var at as ast.RequirementAt
-	if not requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, sig: sig, at: at, errs: errs) then return ast.noType
+	let (sig, at) = try requirementReached(c, p: p, ms: ms, call: call, iface: iface, named: named, name: name, handle: false, errs: errs) otherwise return ast.noType
 	if not recordsRequirementCall(c, p: p, ms: ms, call: call, callee: "{ifaceName}.{name}", sig: sig, receiver: receiver, at: at, errs: errs) then return ast.noType
 	return at.result
 end 'witnessCall'
@@ -389,25 +387,24 @@ function seenThroughInterface(mutates c Checker, p ast.Project, mutates ms ast.M
 	noteInterfaceThrough(c, p: p, ms: ms, call: call, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).ownerTy, receiver: receiver)
 end 'seenThroughInterface'
 
-// requirementReached sets sig to the requirement that call reaches through a value of iface, or through a handle of it where
-// handle says so, and at to its signature at iface's binding: the one of named, the requirements of that name, which hold at
-// least one. It is false after it refused two of them, or one that names an associated type that iface, bare, binds to
-// nothing it says.
-function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, sets sig ast.FuncID, sets at ast.RequirementAt, mutates errs diag.ErrorList) returns bool
+// requirementReached is the requirement that call reaches through a value of iface, or through a handle of it where handle
+// says so, and its signature at iface's binding: the one of named, the requirements of that name, which hold at least one. It
+// misses after it refused two of them, or one that names an associated type that iface, bare, binds to nothing it says.
+function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, named ast.RequirementList, name String, handle bool, mutates errs diag.ErrorList) returns (ast.FuncID, ast.RequirementAt) throws Miss
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let req = try named.get(0) otherwise panic("check: a requirement reached where none has its name")
-	sig = req.sig
-	at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req)
+	let sig = req.sig
+	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req)
 	if named.count() > 1 'inheritedTwice'
 		let through = "a send through '{ifaceName}.handle' sends" if handle else "a call through a value of '{ifaceName}' runs"
 		let pair = requirementPair(c, p: p, ms: ms, first: named.get(0), second: named.get(1))
 		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: requiredTwice(name, first: pair.first, second: pair.second, through: through), errs: errs)
-		return false
+		throw Miss.notFound
 	end 'inheritedTwice'
-	let unclaimed = try unclaimedIn(ms, p: p, iface: iface, req: req) otherwise return true
+	let unclaimed = try unclaimedIn(ms, p: p, iface: iface, req: req) otherwise return (sig, at)
 	let act = "send" if handle else "call"
 	failUnclaimed(c, p: p, ms: ms, node: call, cause: "'{ifaceName}.{name}' names the associated type '{unclaimed}'", iface: ifaceName, unclaimed: unclaimed, says: "the {act} takes or gives", handle: handle, errs: errs)
-	return false
+	throw Miss.notFound
 end 'requirementReached'
 
 // failUnclaimed refuses (E3120) a use at node through a value, or a handle where handle, of the bare interface iface, which

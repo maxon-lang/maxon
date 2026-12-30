@@ -38,15 +38,20 @@ type FlagSubject
 		return FlagSubject{fn: fn, flow: flow, index: index, ty: ty, name: name, lends: BodyLends.create(0)}
 	end 'make'
 
-	// lentBy is whether the loop or the arm at the node by lends its variables a place of the subject, which it sets.
-	function lentBy(by ast.NodeID, sets place SubjectPlace) returns bool
-		place = SubjectPlace.none()
+	// isLentBy is whether the loop or the arm at the node by lends its variables a place of the subject.
+	function isLentBy(by ast.NodeID) returns bool
 		for lend in lends 'lends'
-			if lend.by != by then continue 'lends'
-			place = lend.place.clone()
-			return true
+			if lend.by == by then return true
 		end 'lends'
 		return false
+	end 'isLentBy'
+
+	// lentBy is the place of the subject that the loop or the arm at the node by lends its variables.
+	function lentBy(by ast.NodeID) returns SubjectPlace throws Miss
+		for lend in lends 'lends'
+			if lend.by == by then return lend.place.clone()
+		end 'lends'
+		throw Miss.notFound
 	end 'lentBy'
 end 'FlagSubject'
 
@@ -208,8 +213,7 @@ end 'noteLends'
 // noteElements notes the loop where it lends its variable an element of the subject, and is whether it newly did.
 function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject, loop ast.NodeID) returns bool
 	if ast.forStmtTo(ms.tree(), id: loop) != 0 or not ast.lendsElementWritably(ms.tree(), st: loop) then return false
-	var noted as SubjectPlace
-	if subject.lentBy(loop, place: noted) then return false
+	if subject.isLentBy(loop) then return false
 	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: loop))
 	if not walked.found then return false
 	let element = lentOf(p, ms: ms, holder: walked, m: placeMethod(c, p: p, ms: ms, t: walked.ty, name: elementMethod))
@@ -225,8 +229,7 @@ function notePayloads(c Checker, p ast.Project, ms ast.ModuleState, mutates subj
 	let arms = ast.matchCoreArmsRef(ms.tree(), id: core)
 	for i in 0 upto ms.tree().listLen(arms) 'arms'
 		let arm = ms.tree().listAt(arms, index: i) as ast.NodeID
-		var noted as SubjectPlace
-		if ast.mutatesBindings(ms.tree(), arm: arm).count() == 0 or subject.lentBy(arm, place: noted) then continue 'arms'
+		if ast.mutatesBindings(ms.tree(), arm: arm).count() == 0 or subject.isLentBy(arm) then continue 'arms'
 		let held = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.matchCoreSubject(ms.tree(), id: core))
 		if not held.found then return found
 		subject.lends.push(BodyLend.make(arm, place: held.clone()))
@@ -372,15 +375,13 @@ function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at a
 	let receiver = subject.index == ast.selfIndex
 	if let declared = try p.resolutionAt(ast.modIndex(ms.module)).localBinders.copied(at as Count) 'bound'
 		if ms.tree().kindOf(declared) == ast.NodeKind.forStmt 'element'
-			var element as SubjectPlace
-			let lent = subject.lentBy(declared, place: element)
-			if not lent or name != loopElementName(ms.tree(), s: declared) then return SubjectPlace.none()
+			let element = try subject.lentBy(declared) otherwise return SubjectPlace.none()
+			if name != loopElementName(ms.tree(), s: declared) then return SubjectPlace.none()
 			return element
 		end 'element'
 		if ms.tree().kindOf(declared) == ast.NodeKind.matchArm 'payload'
-			var held as SubjectPlace
-			let lent = subject.lentBy(declared, place: held)
-			if not lent or not ast.lendsName(ms.tree(), arm: declared, name: name) then return SubjectPlace.none()
+			let held = try subject.lentBy(declared) otherwise return SubjectPlace.none()
+			if not ast.lendsName(ms.tree(), arm: declared, name: name) then return SubjectPlace.none()
 			return held
 		end 'payload'
 		if receiver or ms.tree().kindOf(declared) != ast.NodeKind.param then return SubjectPlace.none()

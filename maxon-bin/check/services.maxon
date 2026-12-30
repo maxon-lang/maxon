@@ -81,8 +81,7 @@ end 'serviceBody'
 // reply's promise, unless a discard drops it.
 function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let mark = errs.count()
-	var own as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, method: own, errs: errs) then return ast.noType
+	let own = try methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, errs: errs) otherwise return ast.noType
 	if own != ast.noFunc 'handleMethod'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic == ast.Intrinsic.intrServiceStopped 'watch'
 			return callStopped(c, p: p, ms: ms, call: call, handle: handle, own: own, errs: errs)
@@ -104,8 +103,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return callInterfaceSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 	end 'interface'
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
-	var method as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: state, name: name, node: call, method: method, errs: errs) then return ast.noType
+	let method = try methodOf(c, p: p, ms: ms, t: state, name: name, node: call, errs: errs) otherwise return ast.noType
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
 		let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
 		refuseNoMessage(c, p: p, ms: ms, state: state, name: name, off: offsetOf(c, p: p, ms: ms, node: call), msg: refusal, errs: errs)
@@ -164,8 +162,7 @@ end 'refuseNoMessage'
 // through a handle, a message or a handle's own call (a service may not declare a method named `stop`, E3973). `stop` waits
 // on no party: a message, a factory or a finish that calls it adopts the service and goes on (runtime/servicetable.maxon).
 function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	var own as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, method: own, errs: errs) then return ast.noType
+	let own = try methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, errs: errs) otherwise return ast.noType
 	let state = ast.serviceState(ms.types, reads: p.types, t: owner)
 	if own == ast.noFunc 'throughHandle'
 		let handle = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: state, errs: errs)
@@ -228,13 +225,13 @@ end 'callStopped'
 // give no reply, since nobody awaits it (E3955): a kind written as a case of the union is its case's, and a value of any other
 // form may be any case of it, so every one must be.
 
-// requirePostedMessageType sets posted to the library's PostedMessage, and is false where the project has none: phrase says what
-// the call does with it.
-function requirePostedMessageType(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, phrase String, sets posted ast.TypeID, mutates errs diag.ErrorList) returns bool
-	posted = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryServiceModule, name: ast.libraryPostedName)
-	if posted != ast.noType then return true
+// requirePostedMessageType is the library's PostedMessage, and refuses the call and misses where the project has none: phrase
+// says what the call does with it.
+function requirePostedMessageType(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, phrase String, mutates errs diag.ErrorList) returns ast.TypeID throws Miss
+	let posted = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryServiceModule, name: ast.libraryPostedName)
+	if posted != ast.noType then return posted
 	failAt(c, p: p, ms: ms, node: call, code: diag.errPostedMessageOfOtherType, msg: "{phrase} the library's PostedMessage, which this project does not have", errs: errs)
-	return false
+	throw Miss.notFound
 end 'requirePostedMessageType'
 
 // messageSpecs are the parameters of a method that takes one message of the type ty, which moves in.
@@ -247,8 +244,7 @@ end 'messageSpecs'
 // callNotifyStopped types `child.notifyStopped(message)`, whose message is a PostedMessage, which moves in.
 function callNotifyStopped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeID
 	if refusesArgCount(c, p: p, ms: ms, call: call, want: 1, msg: "'notifyStopped' takes the message to post once the service ends, as 'child.notifyStopped(self.handle.post(Sup.Message.childStopped(id)))'", errs: errs) then return ast.noType
-	var posted as ast.TypeID
-	if not requirePostedMessageType(c, p: p, ms: ms, call: call, phrase: "'notifyStopped' takes", posted: posted, errs: errs) then return ast.noType
+	let posted = try requirePostedMessageType(c, p: p, ms: ms, call: call, phrase: "'notifyStopped' takes", errs: errs) otherwise return ast.noType
 	return recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: messageSpecs(posted), posts: false, errs: errs)
 end 'callNotifyStopped'
 
@@ -268,8 +264,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if not checkPostedMessage(c, p: p, ms: ms, e: messageArg, handle: handle, messages: messages, errs: errs) 'badMessage'
 		return ast.noType
 	end 'badMessage'
-	var posted as ast.TypeID
-	if not requirePostedMessageType(c, p: p, ms: ms, call: call, phrase: "'post' gives", posted: posted, errs: errs) then return ast.noType
+	let posted = try requirePostedMessageType(c, p: p, ms: ms, call: call, phrase: "'post' gives", errs: errs) otherwise return ast.noType
 	if recordMethodCall(c, p: p, ms: ms, call: call, handle: handle, own: own, specs: messageSpecs(messages), posts: true, errs: errs) == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
@@ -541,8 +536,7 @@ end 'SpawnTarget'
 // the call reports that.
 function spawnTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns SpawnTarget throws ast.Miss
 	let callee = ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))
-	var named as ast.TypeID
-	_ = typeNamedQuietly(c, p: p, ms: ms, name: ast.memberExprObj(ms.tree(), id: callee), named: named)
+	let named = try typeNamedQuietly(c, p: p, ms: ms, name: ast.memberExprObj(ms.tree(), id: callee)) otherwise throw ast.Miss.notFound
 	if named == ast.noType then throw ast.Miss.notFound
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
 	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then throw ast.Miss.notFound
@@ -577,8 +571,8 @@ function requireSpawnHead(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let qualifier = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(qualifier) == ast.NodeKind.nameExpr 'bare'
 		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or typeParamNamed(c, p: p, ms: ms, e: qualifier) != ast.noType then return true
-		var named as ast.TypeID
-		if not typeNamedQuietly(c, p: p, ms: ms, name: qualifier, named: named) or named != ast.noType then return true
+		let named = try typeNamedQuietly(c, p: p, ms: ms, name: qualifier) otherwise return true
+		if named != ast.noType then return true
 		if primitiveNamed(p, ms: ms, e: qualifier) != ast.noType then return true
 		return refuseSpawnHead(c, p: p, ms: ms, e: e, reason: "nothing declares `{typeKeyword} {ast.nameExprName(ms.tree(), id: qualifier)}`", errs: errs)
 	end 'bare'

@@ -122,8 +122,7 @@ function callParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let info = share(c.typing.calls.valueAt(slot))
 	if info.kind == ast.CallKind.callCopy then return constantParts(c, p: p, ms: ms, e: ast.callReceiver(ms.tree(), e: e, kind: info.kind), errs: errs)
 	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc or not ast.isLiteralFactory(p, ms: ms, fn: info.fn) then return ast.ConstPartList.create(0)
-	var ordered as ast.NodeIDList
-	if not writtenOrder(c, p: p, ms: ms, e: e, info: info, ordered: ordered) then return ast.ConstPartList.create(0)
+	let ordered = try writtenOrder(c, p: p, ms: ms, e: e, info: info) otherwise return ast.ConstPartList.create(0)
 	var args = ast.ConstPartList.create(0)
 	for i in 0 upto ordered.count() 'args'
 		let arg = ordered.get(i)
@@ -139,15 +138,11 @@ end 'callParts'
 
 // writtenOrder is the arguments of the call info at e by parameter. A call of another module's function has them ordered
 // only once its module is checked, so it is ordered here as written, and not at all where that refuses it.
-function writtenOrder(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, sets ordered ast.NodeIDList) returns bool
-	ordered = info.ordered.clone()
-	if ordered.count() > 0 then return true
+function writtenOrder(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo) returns ast.NodeIDList throws Miss
+	if info.ordered.count() > 0 then return info.ordered.clone()
 	var probe = diag.ErrorList.create(0)
 	let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name.clone()
-	var written as ast.NodeIDList
-	if not orderArgs(c, p: p, ms: ms, call: e, callee: callee, names: ParamNames.declared(info.fn), specs: info.paramSpecs, ordered: written, errs: probe) then return false
-	ordered = written
-	return true
+	return try orderArgs(c, p: p, ms: ms, call: e, callee: callee, names: ParamNames.declared(info.fn), specs: info.paramSpecs, errs: probe)
 end 'writtenOrder'
 
 // factoryParts are the fields of the record that the literal factory fn returns when given args.

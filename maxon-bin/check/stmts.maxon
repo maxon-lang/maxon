@@ -759,8 +759,7 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkDrain(c, p: p, ms: ms, s: s, receiver: drained, errs: errs)
 		return
 	end 'drain'
-	var lent as bool
-	let elem = forElement(c, p: p, ms: ms, s: s, source: source, lent: lent, errs: errs)
+	let (elem, lent) = forElement(c, p: p, ms: ms, s: s, source: source, errs: errs)
 	if elem == ast.noType then return
 	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: source, elem: elem)
 	checkForBody(c, p: p, ms: ms, s: s, varType: elem, borrows: lent, brand: brand, errs: errs)
@@ -803,52 +802,45 @@ function cursorBound(c Checker, p ast.Project, mutates ms ast.ModuleState, sourc
 end 'cursorBound'
 
 // forElement types the collection source that the for s walks and gives the type of the element each pass binds, or none,
-// with an error, where the for cannot walk it. It sets lent where the element is lent to the variable rather than owned by
-// it.
-function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source ast.NodeID, sets lent bool, mutates errs diag.ErrorList) returns ast.TypeID
-	lent = false
-	var typed as ast.TypeID
-	let t = checkContent(c, p: p, ms: ms, e: source, typed: typed, errs: errs)
-	if t == ast.noType then return ast.noType
+// with an error, where the for cannot walk it, and whether the element is lent to the variable rather than owned by it.
+function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source ast.NodeID, mutates errs diag.ErrorList) returns (ast.TypeID, bool)
+	let (typed, t) = checkContent(c, p: p, ms: ms, e: source, errs: errs)
+	if t == ast.noType then return (ast.noType, false)
 	let kind = kindOfType(p, ms: ms, t: t)
 	if kind != ast.TypeKind.builtinArray and ast.forStmtIsMutates(ms.tree(), id: s) 'mutates'
 		refuseMutatesSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
-		return ast.noType
+		return (ast.noType, false)
 	end 'mutates'
 	// A run of a table's keys gives each key to the variable, a word; the loop holds no borrow of the table, which the run
 	// does not borrow, so the body may push to it.
-	if ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: t) and not ast.forStmtIsParallel(ms.tree(), id: s) then return ast.keyRangeKeyType(ms.types, reads: p.types, t: t)
+	if ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: t) and not ast.forStmtIsParallel(ms.tree(), id: s) then return (ast.keyRangeKeyType(ms.types, reads: p.types, t: t), false)
 	if ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.sideTableOrigin 'side'
 		failAt(c, p: p, ms: ms, node: source, code: diag.errTypeMismatch, msg: "a side table is read by the keys of its table, and a `for` does not walk one: walk the table's keys, `for k in t.keys()`, and read '{exprText(ms.tree(), e: source)}.get(k)'", errs: errs)
-		return ast.noType
+		return (ast.noType, false)
 	end 'side'
 	if kind != ast.TypeKind.builtinArray and ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		refuseParallelSource(c, p: p, ms: ms, s: s, what: "walks {describeType(p, ms: ms, t: t)}", errs: errs)
-		return ast.noType
+		return (ast.noType, false)
 	end 'parallel'
 	if kind == ast.TypeKind.builtinArray 'inPlace'
 		let elem = typeElemType(p, ms: ms, ownerTy: t)
 		// An element that is no managed value, a view among them, is a copy of its words, whose borrows go by its type.
-		lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
-		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return ast.noType
-		return elem
+		let lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
+		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return (ast.noType, false)
+		return (elem, lent)
 	end 'inPlace'
 	// A view of an array lends each element of its run where it stands, read-only, as an array's loop lends its own.
 	if kind == ast.TypeKind.builtinView 'view'
 		let elem = typeElemType(p, ms: ms, ownerTy: t)
-		lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
-		return elem
+		return (elem, ast.isManagedType(ms.types, reads: p.types, t: elem))
 	end 'view'
 	// Each grapheme cluster of a String is lent to the variable as a view of the String's bytes.
-	if kind == ast.TypeKind.primString 'clusters'
-		lent = true
-		return p.builtins.stringTy
-	end 'clusters'
+	if kind == ast.TypeKind.primString then return (p.builtins.stringTy, true)
 	let elem = checkIteration(c, p: p, ms: ms, s: s, t: t, typed: typed, errs: errs)
-	if elem == ast.noType then return ast.noType
+	if elem == ast.noType then return (ast.noType, false)
 	// A cursor whose current() lends its element lends it to the variable, as an array's loop does.
-	lent = iterationOf(c, s: s).current.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: elem)
-	return walkedElement(c, p: p, ms: ms, source: source, elem: elem)
+	let lent = iterationOf(c, s: s).current.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: elem)
+	return (walkedElement(c, p: p, ms: ms, source: source, elem: elem), lent)
 end 'forElement'
 
 // enumeratedMethod is the call that a for walks a collection through with the index of each element, `for (i, x) in
@@ -875,8 +867,7 @@ let drainMethod = "drain"
 // moved out of its slot. The loop walks xs itself from here on, and the ownership pass holds it for the walk and needs it
 // to be a place the function may change.
 function checkDrain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
-	var typed as ast.TypeID
-	let t = checkContent(c, p: p, ms: ms, e: receiver, typed: typed, errs: errs)
+	let (typed, t) = checkContent(c, p: p, ms: ms, e: receiver, errs: errs)
 	if t == ast.noType then return
 	if ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayOrigin 'notArray'
 		failAt(c, p: p, ms: ms, node: receiver, code: diag.errTypeMismatch, msg: "a `for` over `{drainMethod}()` walks an `Array`, moving each element out, and '{nameOfType(p, ms: ms, t: typed)}' is not one; walk it with `for x in` and the value itself", errs: errs)
@@ -894,8 +885,7 @@ end 'checkDrain'
 // and the lowering gives the index it counts to the variable recorded for the loop, so no pair and no iterator is made.
 function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
-	var lent as bool
-	let elem = forElement(c, p: p, ms: ms, s: s, source: receiver, lent: lent, errs: errs)
+	let (elem, lent) = forElement(c, p: p, ms: ms, s: s, source: receiver, errs: errs)
 	if elem == ast.noType then return
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	if ms.tree().listLen(namesRef) != 2 'notPair'
@@ -1079,8 +1069,9 @@ end 'interfacesReached'
 // extensions give it, as a written call of it is refused (E3114, E3942), and says whether it did.
 function refusesAmbiguous(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
 	if not isDispatched(p, ms: ms, t: t) 'nominal'
-		var method as ast.FuncID
-		return typeIsNominal(ms.types, reads: p.types, t: t) and not requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, method: method, errs: errs)
+		if not typeIsNominal(ms.types, reads: p.types, t: t) then return false
+		_ = try requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, errs: errs) otherwise return true
+		return false
 	end 'nominal'
 	let bounded = ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
 	let found = fittingRequirements(p, ms: ms, ifaces: interfacesReached(c, p: p, ms: ms, t: t), name: name, takesText: takesText)

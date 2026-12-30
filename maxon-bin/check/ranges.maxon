@@ -847,32 +847,28 @@ end 'FollowedPlace'
 // held in a local: the place a guard on 'xs.get(i).count()' narrows is the one a later 'xs.get(i).get(j)' reads, for as
 // long as neither the collection nor the local changes. A get evaluated before its local moved lends no place the code names.
 function rangeElementPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Place throws ast.Miss
-	var slot as Count
-	if not elementIndex(r, ms: ms, e: e, slot: slot) or elementMoved(r, e: e, slot: slot) then throw ast.Miss.notFound
+	let slot = try elementIndex(r, ms: ms, e: e) otherwise throw ast.Miss.notFound
+	if elementMoved(r, e: e, slot: slot) then throw ast.Miss.notFound
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: r.typing.calls.expect(e as Count, what: "get").kind)
 	let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver)
 	return try placeElement(q, slot: slot)
 end 'rangeElementPlace'
 
-// elementIndex is whether the call e is a get of a collection at an index that a local holds, whose slot it sets.
-function elementIndex(r Ranges, ms ast.ModuleState, e ast.NodeID, sets slot Count) returns bool
-	slot = 0
-	var receiver as ast.NodeID
-	var index as ast.NodeID
-	if not intrinsicOperands(r, ms: ms, e: e, a: ast.Intrinsic.intrArrayGet, b: ast.Intrinsic.intrArrayGetProven, receiver: receiver, first: index) then return false
+// elementIndex is the slot of the local that holds the index, where the call e is a get of a collection at such an index.
+function elementIndex(r Ranges, ms ast.ModuleState, e ast.NodeID) returns Count throws Miss
+	let (_, index) = try intrinsicOperands(r, ms: ms, e: e, a: ast.Intrinsic.intrArrayGet, b: ast.Intrinsic.intrArrayGetProven)
 	let held = unwrapNeedless(r, ms: ms, e: index)
-	if ms.tree().kindOf(held) != ast.NodeKind.nameExpr then return false
+	if ms.tree().kindOf(held) != ast.NodeKind.nameExpr then throw Miss.notFound
 	let name = nameInfoOf(r.typing, node: held)
-	if name.kind != ast.NameKind.nameLocal then return false
-	slot = slotOf(r, local: name.local)
-	return true
+	if name.kind != ast.NameKind.nameLocal then throw Miss.notFound
+	return slotOf(r, local: name.local)
 end 'elementIndex'
 
 // rangeNoteElement notes that the walk evaluates the call e here, where it is a get at an index that may move afterwards.
 function rangeNoteElement(mutates r Ranges, ms ast.ModuleState, e ast.NodeID)
 	if r.fn == ast.noFunc then return
-	var slot as Count
-	if not elementIndex(r, ms: ms, e: e, slot: slot) or (try r.mutable.get(slot) otherwise 1) == 0 then return
+	let slot = try elementIndex(r, ms: ms, e: e) otherwise return
+	if (try r.mutable.get(slot) otherwise 1) == 0 then return
 	r.elementReads.insert(e as Count, value: r.written.count())
 	r.readOrder.push(e)
 end 'rangeNoteElement'
@@ -886,17 +882,15 @@ function elementMoved(r Ranges, e ast.NodeID, slot Count) returns bool
 	return false
 end 'elementMoved'
 
-// intrinsicOperands is whether the call e is one of the intrinsic a or b with a receiver and a first argument, which it sets.
-function intrinsicOperands(r Ranges, ms ast.ModuleState, e ast.NodeID, a ast.Intrinsic, b ast.Intrinsic, sets receiver ast.NodeID, sets first ast.NodeID) returns bool
+// intrinsicOperands are the receiver and the first argument of the call e, where it is one of the intrinsic a or b that has
+// both.
+function intrinsicOperands(r Ranges, ms ast.ModuleState, e ast.NodeID, a ast.Intrinsic, b ast.Intrinsic) returns (ast.NodeID, ast.NodeID) throws Miss
 	let call = r.typing.calls.expect(e as Count, what: "call")
-	if call.intrinsic != a and call.intrinsic != b 'other'
-		receiver = 0 as ast.NodeID
-		first = 0 as ast.NodeID
-		return false
-	end 'other'
-	receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
-	first = orderedAt(call.ordered, i: 0)
-	return receiver != 0 and first != 0
+	if call.intrinsic != a and call.intrinsic != b then throw Miss.notFound
+	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
+	let first = orderedAt(call.ordered, i: 0)
+	if receiver == 0 or first == 0 then throw Miss.notFound
+	return (receiver, first)
 end 'intrinsicOperands'
 
 // rangeMeasuredPlace is the count of the collection whose count the call e reads as measure says, if the call is one and

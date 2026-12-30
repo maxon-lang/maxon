@@ -76,15 +76,30 @@ export type ModuleChecked
 	export var entry as ast.FuncID
 	// tests are the module's tests, in order, in a compile of tests, which lowers them with the functions.
 	export var tests as ast.FuncIDList
+	// typing is the module's, which the stages after the check read of its bodies, until its owner takes it.
+	export var typing as HeldTyping
 
 	export static function make(consumes functions ast.FuncIDList, consumes callers ast.FuncIDList, entry ast.FuncID) returns ModuleChecked
-		return ModuleChecked{functions: functions, callers: callers, entry: entry, tests: ast.FuncIDList.create(0)}
+		return ModuleChecked{functions: functions, callers: callers, entry: entry, tests: ast.FuncIDList.create(0), typing: HeldTyping.taken}
 	end 'make'
 
 	export static function none() returns ModuleChecked
 		return ModuleChecked.make(ast.FuncIDList.create(0), callers: ast.FuncIDList.create(0), entry: ast.noFunc)
 	end 'none'
+
+	export function takeTyping(mutates self) returns ast.Typing
+		match consumes exchange(typing, value: HeldTyping.taken) 'typing'
+			held(made) then return made
+			taken then panic("check: the typing of a module's check is taken where none is held")
+		end 'typing'
+	end 'takeTyping'
 end 'ModuleChecked'
+
+// HeldTyping is the typing that a ModuleChecked holds: endModule's until it is taken, and none in one that no check ended.
+export union HeldTyping
+	held(typing ast.Typing)
+	taken
+end 'HeldTyping'
 
 // Checked is what the check of a project gives the generate stage: the entry, and by module the functions the declare stage
 // declared and the ones among them that call a generic or go through a bound.
@@ -156,9 +171,9 @@ end 'withBodies'
 
 // endModule ends the check of a module, whose state its last stage holds: it gives the module's typing, which the stages
 // after the check read of its bodies, and what the generate stage needs of its check.
-export function endModule(mutates state ModuleState, p ast.Project, keepsTests bool, sets typing ast.Typing) returns ModuleChecked
+export function endModule(mutates state ModuleState, p ast.Project, keepsTests bool) returns ModuleChecked
 	let modID = state.checker.modID
-	typing = exchange(state.checker.typing, value: ast.Typing.new(modID))
+	let typing = exchange(state.checker.typing, value: ast.Typing.new(modID))
 	var functions = exchange(state.functions, value: ast.FuncIDList.create(0))
 	var callers = exchange(state.checker.callers, value: ast.FuncIDList.create(0))
 	var tests = ast.FuncIDList.create(0)
@@ -170,6 +185,7 @@ export function endModule(mutates state ModuleState, p ast.Project, keepsTests b
 	end 'program'
 	var checked = ModuleChecked.make(functions, callers: callers, entry: entryOf(state))
 	checked.tests = tests
+	checked.typing = HeldTyping.held(typing)
 	return checked
 end 'endModule'
 
