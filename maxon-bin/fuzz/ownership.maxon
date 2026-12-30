@@ -118,6 +118,7 @@ enum OwnershipDoor
 	nestedDefault
 	droppedDefault
 	partsOrdered
+	tableKeys
 	sortedBoxes
 	replyDropped
 	unendedDropped
@@ -133,12 +134,14 @@ end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
 
-// drawnDoors is every door that the swarm draws its half of, in the order of the enum: those that every seed ends with cases of
-// alone are not among them.
+// endingDoors are the doors that every seed ends with cases of alone.
+let endingDoors = [OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered, OwnershipDoor.tableKeys, OwnershipDoor.heldForm]
+
+// drawnDoors is every door that the swarm draws its half of, in the order of the enum: the ending ones are not among them.
 function drawnDoors() returns OwnershipDoors
 	var out = OwnershipDoors.create(0)
 	for door in OwnershipDoor.allCases 'doors'
-		if door != OwnershipDoor.droppedDefault and door != OwnershipDoor.partsOrdered and door != OwnershipDoor.heldForm then out.push(door)
+		if not endingDoors.contains(door) then out.push(door)
 	end 'doors'
 	for _ in 0 upto manyShapesWeight - 1 'more'
 		out.push(OwnershipDoor.returnedWords)
@@ -234,6 +237,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		nestedDefault gives "a default that leaves out others in turn"
 		droppedDefault gives "a default that makes a value that cannot be dropped"
 		partsOrdered gives "parts computed as they are written"
+		tableKeys gives "a table read by a key out of its owner"
 		sortedBoxes gives "an array of boxed records sorted"
 		replyDropped gives "a message whose reply a statement drops"
 		unendedDropped gives "a value that cannot be dropped, under a try that hands nothing on"
@@ -330,6 +334,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		nestedDefault gives "What the default makes lives as long as an argument written there would: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement only where a binding keeps it, as it keeps a value reached through the fallback of a lent try"
 		droppedDefault gives "An implicit drop needs Droppable ...: the default of a parameter that only reads it is one, as the argument would be"
 		partsOrdered gives "The parts that a call, a literal or an assignment writes are computed as they are written, and then the defaults of those left out ...: a use of a place that an earlier part moved is E3102"
+		tableKeys gives "A key read out of an owner ... is below the count of the nearest owner's table of its key where the analysis follows the owner as a place, so a get by it has no test ... What replaces the table in an arm that gives, or after the match, ends what is known ... a key or a run read out of a copy is known only where nothing computed after the copy may replace the table (E3057)"
 		sortedBoxes gives "An `Array with T` owns its elements."
 		replyDropped gives "`_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`"
 		unendedDropped gives "A type that declares a destructor ... cannot be dropped: each value of it is ended by calling one of its destructors ... Ending a scope, overwriting it or discarding it without either is **E3919**"
@@ -435,6 +440,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
+		tableKeys or
 		replyDropped or
 		unendedDropped or
 		setGiven or
@@ -531,6 +537,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
+		tableKeys or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -718,10 +725,11 @@ type DrawnForm
 	end 'make'
 end 'DrawnForm'
 
-// CaseForm is what a case draws of the tables of forms: a cell for a case of their door, and nothing for any other.
+// CaseForm is the cell of a case whose door takes its cells in turn, and nothing for any other.
 union CaseForm
 	otherDoor
 	ofTables(drawn DrawnForm)
+	ofKeys(cell KeyCell)
 end 'CaseForm'
 
 // CaseDraw is what the generator chose for a case. Every case draws every choice, in one order, so that the draws of the
@@ -777,16 +785,27 @@ type CaseDraw
 		d.replaces = rng.chance(halfTheTime)
 		d.parts = rng.uint64()
 		if door == OwnershipDoor.heldForm then d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(HeldSort.written, turn: d.parts), neighbour: false))
+		if door == OwnershipDoor.tableKeys then d.form = CaseForm.ofKeys(keyCellInTurn(d.parts))
 		return d
 	end 'draw'
 
 	// drawnForm is the cell that a case of the door of the tables of forms writes.
 	function drawnForm() returns DrawnForm
 		return match form 'form'
-			otherDoor gives panic("fuzz: a case of the tables of forms that drew no cell")
 			ofTables(drawn) gives drawn.clone()
+			otherDoor or
+			ofKeys gives panic("fuzz: a case of the tables of forms that drew no cell")
 		end 'form'
 	end 'drawnForm'
+
+	// keyCell is the cell that a case of the door of a table's keys writes.
+	function keyCell() returns KeyCell
+		return match form 'form'
+			ofKeys(cell) gives cell.clone()
+			otherDoor or
+			ofTables gives panic("fuzz: a case of a table's keys that drew no cell")
+		end 'form'
+	end 'keyCell'
 
 	// straightRead is whether the read after the conflict runs after it.
 	function straightRead() returns bool
@@ -1337,6 +1356,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
+		tableKeys or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -1809,6 +1829,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
+		tableKeys or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -2148,6 +2169,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		nestedDefault gives nestedDefaultCase(d, helper: helper)
 		droppedDefault gives droppedDefaultCase(d, helper: helper, calm: calm)
 		partsOrdered gives orderedCase(d, helper: helper, calm: calm)
+		tableKeys gives keyCase(d, helper: helper, calm: calm)
 		sortedBoxes gives sortedCase(d, helper: helper)
 		replyDropped gives replyDroppedCase(d, calm: calm)
 		unendedDropped gives unendedDroppedCase(d, calm: calm)
@@ -2366,9 +2388,12 @@ type OwnershipGen
 		self.takeCells()
 	end 'draw'
 
-	// takeCells adds the cells of the tables of forms that are the seed's, the next written one and the next impossible one,
-	// after every draw of the other doors, which they leave as it is.
+	// takeCells adds the cells that are the seed's, the next one of a table's keys and of the tables of forms the next written one and
+	// the next impossible one, after every draw of the other doors, which they leave as it is.
 	function takeCells(mutates self)
+		var keyed = CaseDraw.draw(rng, door: OwnershipDoor.tableKeys)
+		keyed.form = CaseForm.ofKeys(keyCellInTurn(seed))
+		draws.push(keyed)
 		for sort in HeldSort.allCases 'sorts'
 			var d = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
 			d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(sort, turn: seed), neighbour: false))

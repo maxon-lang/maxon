@@ -9218,6 +9218,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   road out of the function and straight or through a `sets` parameter passed on, and each handler.
   Every program ends with cases of that door and then of defaults that leave out one another, one to three deep, each lent,
   copied, taken or read late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
+  Each program also has one case that reads a table by a key out of the table's owner (`maxon-bin/fuzz/tablekeys.maxon`): what gives the
+  key and where a call stands that puts another owner in its place, or only grows the table, are the cells of a list that the seeds take
+  in turn, so that as many seeds as it has cells write each of them.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the

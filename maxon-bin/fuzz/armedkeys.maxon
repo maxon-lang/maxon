@@ -5,6 +5,18 @@ enum ArmedShape
 	either = "a let of a key that each of two arms gives"
 	walked = "a let of the run that an arm binds"
 	held = "a key in the record that an arm binds"
+
+	// isWritten is whether a case is written of the shape and the place. A key in a record that an arm binds is known only where the
+	// match lends the owner's own part, which lets nothing change the owner in an arm: only a refused case changes it there.
+	function isWritten(place ArmedPlace, replaces bool) returns bool
+		if self != ArmedShape.held then return true
+		return match place 'place'
+			before or
+			after gives true
+			within gives replaces
+			leaves gives false
+		end 'place'
+	end 'isWritten'
 end 'ArmedShape'
 
 // ArmedPlace is where the call that changes the owner stands beside the match.
@@ -18,13 +30,8 @@ end 'ArmedPlace'
 // armedCase reads the table of an owner by a key that a match on a part of the owner gives or binds, and has a call put another owner
 // in its place or grow its table, before the match, in the arm that is run, in one that leaves or after the match. A read that a
 // replacement comes before is E3057, and is past the end of the new owner's table. Calmed, the call grows the table.
-function armedCase(mutates g OrderedGen, calm bool) returns CaseText
-	let shape = chosen(g.rng, from: ArmedShape.allCases)
-	let replaces = g.rng.chance(halfTheTime)
-	var place = chosen(g.rng, from: ArmedPlace.allCases)
-	// A key in a record that an arm binds is known only where the match lends the owner's own part, which lets nothing change the
-	// owner in an arm: only a refused case changes it there, and calmed it has no call.
-	if shape == ArmedShape.held and (place == ArmedPlace.leaves or (place == ArmedPlace.within and not replaces)) then place = ArmedPlace.before
+function armedCase(mutates g OrderedGen, shape ArmedShape, replaces bool, place ArmedPlace, calm bool) returns CaseText
+	// Calmed, a key in a record that an arm binds has no call in the arm (isWritten).
 	let still = shape == ArmedShape.held and calm
 	let copies = not still and (place == ArmedPlace.within or place == ArmedPlace.leaves or (shape != ArmedShape.held and g.rng.chance(halfTheTime)))
 	// The arm that takes the key from elsewhere in the owner is the one run.
@@ -75,7 +82,7 @@ function armedCase(mutates g OrderedGen, calm bool) returns CaseText
 	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}) {kwReturns} Tag", name: changes, body: ["o = {owner}.make({rows})" if replaces and not (refused and calm) else "_ = o.nodes.push(3)", "{kwReturn} 7"]))
 	let fields = ["{kwVar} keys {kwAs} {keys}", "{kwVar} part {kwAs} {part}"]
 	let changing = "puts another in its place" if replaces else "grows its table"
-	return summedOwner(g, owner: owner, fields: fields, makes: makes, sum: body, rows: 1, result: oneRowRead(shape == ArmedShape.walked), facts: "{OrderedTaker.armed.rawValue}, {shape.rawValue}, beside a call that {changing} {place.rawValue}", refused: refused, broken: refused)
+	return summedOwner(g, owner: owner, fields: fields, makes: makes, sum: body, rows: 1, result: oneRowRead(shape == ArmedShape.walked), facts: "{KeyTaker.armed.rawValue}, {shape.rawValue}, beside a call that {changing} {place.rawValue}", refused: refused, broken: refused)
 end 'armedCase'
 
 // matchGiving gives to the target what the match on subject gives: gives in the arm that binds, after the call where that stands

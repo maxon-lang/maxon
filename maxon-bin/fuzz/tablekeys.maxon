@@ -1,0 +1,203 @@
+// The door of the ownership lane whose cases read a table by a key that was read out of the table's owner, beside a call that puts
+// another owner in its place or grows its table: the key is the table's only where nothing replaced the table since it was read. The
+// cells of the door, what gives the key and where the call stands, are taken in turn by the seeds, one by each.
+
+// KeyTaker is what gives the key of a case.
+enum KeyTaker
+	owner = "the literal of a table and keys of it"
+	walked = "a loop over a copy of a part of a table's owner"
+	copied = "a key read out of a copy of a part of a table's owner"
+	armed = "a key that a match on a part of a table's owner gives"
+end 'KeyTaker'
+
+// OwnerField is a field that the literal of an owner writes before the table.
+enum OwnerField
+	key
+	run
+	changed
+end 'OwnerField'
+
+typealias OwnerFields = Array with OwnerField
+
+typealias OwnerOrders = Array with OwnerFields
+
+// LoopCall is where a loop calls what changes the owner whose table it reads.
+enum LoopCall
+	before = "before the read"
+	within = "in the read's own expression"
+	after = "after the read"
+end 'LoopCall'
+
+// mostWalkedLinks is the most elements that a loop walks: after the first one, the call at the end of a lap comes before a read.
+let mostWalkedLinks = 2 as Count
+
+// KeyCell is a cell of the door.
+union KeyCell
+	owner(order OwnerFields, replaces bool)
+	walked(replaces bool, links Count, place LoopCall)
+	copied(door CopiedDoor, change CopiedChange)
+	armed(shape ArmedShape, replaces bool, place ArmedPlace)
+end 'KeyCell'
+
+typealias KeyCells = Array with KeyCell
+
+// ownerOrders are the orders of the fields of an owner's literal, with a run and without.
+function ownerOrders() returns OwnerOrders
+	let key = OwnerField.key
+	let run = OwnerField.run
+	let changed = OwnerField.changed
+	return [[key, run, changed], [key, changed, run], [run, key, changed], [run, changed, key], [changed, key, run], [changed, run, key], [key, changed], [changed, key]]
+end 'ownerOrders'
+
+// keyCells are the cells of the door, those of one taker side by side.
+function keyCells() returns KeyCells
+	var out = KeyCells.create(0)
+	for replaces in [true, false] 'changes'
+		for order in ownerOrders() 'orders'
+			out.push(KeyCell.owner(order.clone(), replaces: replaces))
+		end 'orders'
+		for links in 1 to mostWalkedLinks 'links'
+			for place in LoopCall.allCases 'places'
+				out.push(KeyCell.walked(replaces, links: links, place: place))
+			end 'places'
+		end 'links'
+		for shape in ArmedShape.allCases 'shapes'
+			for place in ArmedPlace.allCases 'armed'
+				if shape.isWritten(place, replaces: replaces) then out.push(KeyCell.armed(shape, replaces: replaces, place: place))
+			end 'armed'
+		end 'shapes'
+	end 'changes'
+	for change in CopiedChange.allCases 'copies'
+		for door in CopiedDoor.allCases 'doors'
+			out.push(KeyCell.copied(door, change: change))
+		end 'doors'
+	end 'copies'
+	return out
+end 'keyCells'
+
+// keyStride is the step by which the cells are taken: coprime to their number, so that every cell comes once before any comes again, and
+// one that brings some cell of any four side by side, as those that differ by the door of a copy alone, within a few dozen turns.
+let keyStride = 11 as Count
+
+// keyCellInTurn is the cell that a turn takes: as many turns one after another as there are cells take each of them once, and turns
+// near each other cells that lie far apart.
+function keyCellInTurn(turn Count) returns KeyCell
+	let cells = keyCells()
+	let count = cells.count()
+	let place = steppedBy(try turn mod count otherwise panic("fuzz: a door of no cell"), stride: keyStride, count: count)
+	return table.itemAt(cells, at: place).clone()
+end 'keyCellInTurn'
+
+function keyCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var g = OrderedGen.new(d.parts, helper: helper)
+	return match d.keyCell() 'cell'
+		owner(order, replaces) gives ownerCase(g, order: order, replaces: replaces, calm: calm)
+		walked(replaces, links, place) gives walkedCase(g, replaces: replaces, links: links, place: place, calm: calm)
+		copied(door, change) gives copiedCase(g, door: door, change: change, calm: calm)
+		armed(shape, replaces, place) gives armedCase(g, shape: shape, replaces: replaces, place: place, calm: calm)
+	end 'cell'
+end 'keyCase'
+
+// ownerCase makes a record that owns a table by a literal, which writes in the order given a key that a push gives, a run of the
+// table's keys where the order has one, and a number whose call puts a new table in its place or grows it. A key or a run that was
+// given before the table was replaced is E3057, and is past the table's end where nothing filled it again; one given after it is the
+// new table's. Calmed, the call grows the table.
+function ownerCase(mutates g OrderedGen, order OwnerFields, replaces bool, calm bool) returns CaseText
+	let runs = order.contains(OwnerField.run)
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	var held = [4] as project.CountList
+	var written = StringList.create(0)
+	var log = ""
+	var key = 0 as Count
+	var runEnd = 0 as Count
+	var given = false
+	var refused = false
+	// past is the first index that no key given may have as the case is drawn, and rows how many rows the table has then.
+	var past = 0 as Count
+	var rows = 1 as Count
+	var names = StringList.create(0)
+	for field in order 'fields'
+		names.push(field.name.clone())
+		if field == OwnerField.key 'key'
+			written.push("key: rows.push(9)")
+			key = held.count()
+			held.push(9)
+			rows = table.successor(rows)
+			past = rows if rows > past else past
+			given = true
+		end 'key' else if field == OwnerField.run 'run'
+			written.push("run: rows.keys()")
+			runEnd = held.count()
+			past = rows if rows > past else past
+			given = true
+		end 'run' else if field == OwnerField.changed 'changed'
+			written.push("n: {changes}(rows)")
+			log = "2;"
+			refused = replaces and given
+			rows = 0 if replaces else table.successor(rows)
+			if replaces and not calm 'replaced'
+				held = project.CountList.create(0)
+			end 'replaced' else 'grown'
+				held.push(3)
+			end 'grown'
+		end 'changed' else 'unknown'
+			panic("fuzz: an owner writes no field {field.name}")
+		end 'unknown'
+	end 'fields'
+	written.push("nodes: rows")
+	let broken = past > rows
+	// A program that breaks runs only alone, to show the violation.
+	let reads = key < held.count() and runEnd <= held.count()
+	var result = 7 as Count
+	if reads then result = mixedOf(result, worth: table.itemAt(held, at: key))
+	for at in 0 upto runEnd 'run'
+		if reads then result = mixedOf(result, worth: table.itemAt(held, at: at))
+	end 'run'
+	let change = "rows = Nodes.create()" if replaces and not calm else "_ = rows.push(3)"
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} rows Nodes) {kwReturns} Tag", name: changes, body: ["{printCall}{quoted("2;")}{printClose}", change, "{kwReturn} 7"]))
+	var fields = ["{kwVar} key {kwAs} NodeKey", "{kwVar} n {kwAs} Tag", "{kwVar} nodes {kwAs} Nodes"]
+	var body = ["{kwVar} got = mixed({kwSelf}.n, worth: {kwSelf}.nodes.get({kwSelf}.key))"]
+	if runs 'runs'
+		fields.push("{kwVar} run {kwAs} KeyRange {kwWith} NodeKey")
+		body.append(labelled("{kwFor} at {kwIn} {kwSelf}.run", label: "run", body: ["got = mixed(got, worth: {kwSelf}.nodes.get(at))"]))
+	end 'runs'
+	body.push("{kwReturn} got")
+	let makes = method("{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", body: ["{kwVar} rows = nodesOf(4)", "{kwReturn} Self{braced(written.joined(separator: ", "))}"])
+	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: fields, methods: [makes, method("{kwFunction} read() {kwReturns} Tag", name: "read", body: body)]))
+	let changing = "puts another in its place" if replaces else "grows it"
+	var out = CaseText.make([printedText("{wantedLine}{log}={result}"), "{printCall}{quoted("={braced("{owner}.make().read()")}\\n")}{printClose}"], facts: "{KeyTaker.owner.rawValue}, written {names.joined(separator: ", ")}, beside a call that {changing}{" after a key was given" if refused else ""}")
+	out.helpers = g.helpers.clone()
+	out.judged(refused, broken: refused and broken, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'ownerCase'
+
+// walkedCase reads the table of an owner by the key of each element that a loop lends from a copy of the owner's array, which holds
+// nothing of the owner: a call, which stands at place, puts another owner in its place or grows its table. A read in a loop that may
+// replace the table is E3057, and past its end where a replacement came first. Calmed, the call grows the table.
+function walkedCase(mutates g OrderedGen, replaces bool, links Count, place LoopCall, calm bool) returns CaseText
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	let link = "{g.helper}Link"
+	let list = "{g.helper}Links"
+	let makes = method("{kwStatic} {kwFunction} make({kwConsumes} up Option {kwWith} NodeKey) {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("up: up")}"])
+	g.helpers.push(typeDeclaration("{kwType} {link}", name: link, fields: ["{kwVar} up {kwAs} Option {kwWith} NodeKey"], methods: [makes]))
+	g.helpers.push([aliased(list, to: "Array {kwWith} {link}")])
+	let filled = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined(["{kwVar} o = Self{braced("links: {list}.create(0), nodes: nodesOf(4)")}"], after: labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: ["{kwLet} k = o.nodes.push(9)", "o.links.push({link}.make(Option.some(k)))"])), after: ["{kwReturn} o"]))
+	var walk = StringList.create(0)
+	if place == LoopCall.before then walk.push("got = mixed(got, worth: {changes}(o))")
+	let before = "mixed(got, worth: {changes}(o))" if place == LoopCall.within else "got"
+	walk.append(labelled("{kwMatch} link.up", label: "up", body: ["some(key) {kwThen} got = mixed({before}, worth: o.nodes.get(key))", "none {kwThen} {panicking("no key")}"]))
+	if place == LoopCall.after then walk.push("got = mixed(got, worth: {changes}(o))")
+	let sum = joined(joined(["{kwVar} got = 1 {kwAs} Tag"], after: labelled("{kwFor} link {kwIn} o.links.clone()", label: "walk", body: walk)), after: ["{kwReturn} got"])
+	let change = "o = {owner}.make(0)" if replaces and not calm else "_ = o.nodes.push(3)"
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}) {kwReturns} Tag", name: changes, body: [change, "{kwReturn} 7"]))
+	var result = 1 as Count
+	for _ in 0 upto links 'read'
+		if place != LoopCall.after then result = mixedOf(result, worth: 7)
+		result = mixedOf(result, worth: 9)
+		if place == LoopCall.after then result = mixedOf(result, worth: 7)
+	end 'read'
+	let broken = replaces and (place != LoopCall.after or links > 1)
+	return summedOwner(g, owner: owner, fields: ["{kwVar} links {kwAs} {list}"], makes: filled, sum: sum, rows: links, result: result, facts: "{KeyTaker.walked.rawValue} beside a call that {"puts another in its place" if replaces else "grows its table"} {place.rawValue}, {links} in all", refused: replaces, broken: broken)
+end 'walkedCase'
