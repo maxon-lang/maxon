@@ -21,6 +21,11 @@ on:
     paths-ignore: [docs/self-compile-times.md]
   pull_request:
   workflow_dispatch:
+    inputs:
+      resume:
+        description: Resume main after deleting a release branch
+        type: boolean
+        default: false
 
 # `main` batches, as the maxon repository's CI does: a run that has started always finishes, and a push replaces only the run
 # that is waiting, so each run covers every commit since the last one and names them in its summary. A run for each commit
@@ -39,6 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      paused: ${{ steps.pause.outputs.paused }}
       main: ${{ steps.matrix.outputs.main }}
       parts: ${{ steps.matrix.outputs.parts }}
       crossbuilt: ${{ steps.matrix.outputs.crossbuilt }}
@@ -58,7 +64,18 @@ jobs:
       - uses: ./.github/actions/seed-tool
         with:
           source: tools/ci
+      - name: Check for release branches
+        id: pause
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.resume))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bin/ci pause "$GITHUB_REPOSITORY"
+      # The re-run decision recognizes a completed pause by this step's name.
+      - name: Main CI paused for release
+        if: steps.pause.outputs.paused == 'true'
+        run: echo "See the run summary for the release holding main's lanes."
       - name: Read the gate lanes from the table
+        if: steps.pause.outputs.paused != 'true'
         id: matrix
         run: |
           fresh="$(bin/ci targets json --columns target,runner native)"
@@ -72,8 +89,10 @@ jobs:
             echo "fresh=$fresh"
           } >> "$GITHUB_OUTPUT"
 
-  # The check that runs once, whatever the lanes: the rule every workflow holds (`bin/ci workflows`).
+  # The check that runs once for all the lanes: the rule every workflow holds (`bin/ci workflows`).
   scripts:
+    needs: lanes
+    if: needs.lanes.outputs.paused != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -90,6 +109,7 @@ jobs:
   gate-main:
     name: gate-main (${{ matrix.target }}, ${{ matrix.part }})
     needs: lanes
+    if: needs.lanes.outputs.paused != 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.main) }}
@@ -209,6 +229,7 @@ jobs:
   gate-parts:
     name: gate-parts (${{ matrix.target }}, ${{ matrix.part }})
     needs: lanes
+    if: needs.lanes.outputs.paused != 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.parts) }}
@@ -272,7 +293,8 @@ jobs:
   # or that never got a runner, skips this job, so that its own conclusion alone decides the verdict; a list that is missing
   # though every lane passed fails it.
   cross-digests:
-    needs: gate-parts
+    needs: [lanes, gate-parts]
+    if: needs.lanes.outputs.paused != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -292,6 +314,7 @@ jobs:
   fresh-clone:
     name: fresh-clone (${{ matrix.target }})
     needs: lanes
+    if: needs.lanes.outputs.paused != 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.fresh) }}
@@ -339,12 +362,15 @@ jobs:
 
   # The cross-build can run alongside the gate. Either failure fails the workflow.
   cross-built-compiler:
+    needs: lanes
+    if: needs.lanes.outputs.paused != 'true'
     uses: ./.github/workflows/cross-built-compiler.yml
 
   # The lanes of the compiler that job cross-built, one job for each part of the gate that the row's `gate-main` and `gate-parts` cells name.
   cross-built-lanes:
     name: cross-built-lanes (${{ matrix.target }}, ${{ matrix.part }})
     needs: [lanes, cross-built-compiler]
+    if: needs.lanes.outputs.paused != 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.lanes.outputs.crossbuilt) }}
@@ -368,17 +394,16 @@ jobs:
       - name: Lanes, the part ${{ matrix.part }}
         run: ./tools/gate.sh suites bin/maxon --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
 
-  # The verdict of this attempt, as every workflow's job `verdict` reports it (`bin/ci verdict`; docs/COMPILER.md,
-  # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
-  # verdict reads; a pull request's run tests a merge, not the commit, and posts none. `needs.*.result` cannot give it, as it reads
-  # a lane that never got a runner as neither failed nor cancelled.
+  # A paused run must leave ci/main-verdict absent so the next run covers its commits. A pull request tests a merge and
+  # posts no status on the commit. `needs.*.result` cannot give the verdict because a lane that never got a runner can
+  # appear neither failed nor cancelled.
   #
   # One issue stands for a red main, so that a run of failures notifies once when main breaks and once when it is green again: a
   # red verdict opens the issue when none is open and a green one closes it. Runs of main go one after another (the concurrency
-  # group above) and a run covers every commit since the last decided one, which its summary and the issue it opens name. A run
+  # group above) and a run with a verdict covers every commit since the last decided one, which its summary and the issue it opens name. A run
   # that was replaced while it waited ran no job, this one included, and an undecided one says nothing about main.
   verdict:
-    if: always()
+    if: always() && needs.lanes.outputs.paused != 'true'
     needs: [lanes, scripts, gate-main, gate-parts, cross-digests, fresh-clone, cross-built-compiler, cross-built-lanes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -411,7 +436,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bin/ci verdict publish "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Open or close the issue of a red main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.resume))
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -451,7 +476,7 @@ jobs:
           fi
       # One issue stands for the lanes near their time limits, whatever the verdict; the commit that restores the margin closes it.
       - name: Open the issue of a lane near its time limit
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verdict.outputs.near-limit != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.resume)) && steps.verdict.outputs.near-limit != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

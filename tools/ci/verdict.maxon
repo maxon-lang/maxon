@@ -443,9 +443,25 @@ type AttemptState
 	end 'judgedAs'
 end 'AttemptState'
 
+union Attempt
+	paused
+	judged(state AttemptState)
+end 'Attempt'
+
+function pausedOnMain(workflow String, branch String, event String, jobs Jobs) returns bool
+	if workflow != ciWorkflow or branch != "main" or (event != "push" and event != "workflow_dispatch") then return false
+	for job in jobs 'jobs'
+		if job.name != "lanes" then continue 'jobs'
+		for step in job.steps 'steps'
+			if step.name == mainPauseStep and step.conclusion.holds("success") then return true
+		end 'steps'
+	end 'jobs'
+	return false
+end 'pausedOnMain'
+
 // A newer run on the run's branch would be displaced by a re-run, which joins the branch's concurrency group, and a newer
 // attempt has already re-run it: either makes an undecided attempt final.
-function attemptState(mutates github G, repository String, id RunId, attempt AttemptNumber) uses G returns AttemptState throws CiFault where G implements GitHub
+function attemptState(mutates github G, repository String, id RunId, attempt AttemptNumber) uses G returns Attempt throws CiFault where G implements GitHub
 	let run = try github.get("repos/{repository}/actions/runs/{id}")
 	let event = try textOf(run, node: run.root, name: "event")
 	let branch = try textOf(run, node: run.root, name: "head_branch")
@@ -466,10 +482,11 @@ function attemptState(mutates github G, repository String, id RunId, attempt Att
 	for page in try github.getPages("repos/{repository}/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100") 'pages'
 		try readJobs(page, jobs: jobs)
 	end 'pages'
+	if pausedOnMain(workflow, branch: branch, event: event, jobs: jobs) then return Attempt.paused
 	let verdict = try classify(jobs, conclusion: conclusion)
 	let superseded = latest > (attempt as AnswerNumber) or try hasNewerRun(github, repository: repository, workflowId: workflowId, branch: branch, than: number)
 	let judgement = decide(verdict, attempt: attempt, eligible: eligible, superseded: superseded)
-	return AttemptState.make(judgement, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs)
+	return Attempt.judged(AttemptState.make(judgement, event: event, sha: sha, runUrl: runUrl, workflow: workflow, jobs: jobs))
 end 'attemptState'
 
 // Whether the run's commits are this repository's own; a fork that is gone has no name and is not.
@@ -507,23 +524,7 @@ function listLanes(judgement Judgement, mutates log L) uses L throws CiFault whe
 	try log.summary("{list}\n\n")
 end 'listLanes'
 
-// The attempt as its own job `verdict` judges it.
-function judgedAttempt(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L returns AttemptState throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
-	let state = cutsApart(try attemptState(github, repository: repository, id: id, attempt: attempt), github: github, workflows: workflows, log: log)
-	return try heldToLanes(state, workflows: workflows)
-end 'judgedAttempt'
-
-function report(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
-	let state = try judgedAttempt(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
-	try announce(state.judgement, log: log)
-	try listLanes(state.judgement, log: log)
-	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
-end 'report'
-
-// The status is posted before the lanes are listed and weighed, so that nothing those meet can keep a verdict from its readers.
-function publish(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
-	let state = try judgedAttempt(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
-	try announce(state.judgement, log: log)
+function publish(state AttemptState, mutates github G, repository String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
 	if state.event == "pull_request" 'merge'
 		log.complain("No {VerdictContext} for a pull request's run")
 	end 'merge' else 'commit'
@@ -532,12 +533,9 @@ function publish(mutates github G, repository String, id RunId, attempt AttemptN
 		_ = try github.post("repos/{repository}/statuses/{state.sha}", body: jsonObjectOf([("state", word.clone()), ("context", VerdictContext.clone()), ("target_url", state.runUrl.clone()), ("description", description.clone())]))
 		log.complain("{VerdictContext} of {state.sha}: {word} ({description})")
 	end 'commit'
-	try listLanes(state.judgement, log: log)
-	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
 end 'publish'
 
-function rerun(mutates github G, repository String, id RunId, attempt AttemptNumber, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
-	let state = try attemptState(github, repository: repository, id: id, attempt: attempt)
+function rerun(state AttemptState, mutates github G, repository String, id RunId, attempt AttemptNumber, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
 	let description = state.judgement.annotation().description.clone()
 	if state.judgement.state() != CommitState.pending 'final'
 		log.say("No re-run of attempt {attempt} of {state.runUrl}: {state.judgement.state().rawValue} ({description})")
@@ -546,6 +544,24 @@ function rerun(mutates github G, repository String, id RunId, attempt AttemptNum
 	_ = try github.post("repos/{repository}/actions/runs/{id}/rerun-failed-jobs", body: "\{\}")
 	log.say("Re-ran the failed jobs of attempt {attempt} of {state.runUrl}: {description}")
 end 'rerun'
+
+function actOnAttempt(consumes judged AttemptState, command String, mutates github G, repository String, id RunId, attempt AttemptNumber, mutates workflows W, mutates log L) uses G, W, L throws CiFault where G implements GitHub, W implements LaneReader, L implements Log
+	if command == "rerun" 'rerunning'
+		try rerun(judged, github: github, repository: repository, id: id, attempt: attempt, log: log)
+		return
+	end 'rerunning'
+	let weighed = cutsApart(judged, github: github, workflows: workflows, log: log)
+	if command == "state" 'stated'
+		log.say("{weighed.judgement.state().rawValue}\t{weighed.judgement.annotation().description}")
+		return
+	end 'stated'
+	let state = try heldToLanes(weighed, workflows: workflows)
+	try announce(state.judgement, log: log)
+	// Post before listing and weighing lanes so a failure there cannot withhold the status.
+	if command == "publish" then try publish(state, github: github, repository: repository, log: log)
+	try listLanes(state.judgement, log: log)
+	try margins(state.workflow, jobs: state.jobs, workflows: workflows, log: log)
+end 'actOnAttempt'
 
 function classifyFile(path String, conclusion String) returns String throws CiFault
 	let fault = CiFault.failed("cannot read {path}")
@@ -601,16 +617,10 @@ function runVerdict(arguments StringArray, mutates github G, mutates workflows W
 		let repository = argumentAt(rest, at: 0)
 		let id = try runIdArgument(argumentAt(rest, at: 1))
 		let attempt = try attemptArgument(argumentAt(rest, at: 2))
-		if command == "state" 'stated'
-			let state = cutsApart(try attemptState(github, repository: repository, id: id, attempt: attempt), github: github, workflows: workflows, log: log)
-			log.say("{state.judgement.state().rawValue}\t{state.judgement.annotation().description}")
-		end 'stated' else if command == "report" 'reported'
-			try report(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
-		end 'reported' else if command == "publish" 'published'
-			try publish(github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
-		end 'published' else 'rerunning'
-			try rerun(github, repository: repository, id: id, attempt: attempt, log: log)
-		end 'rerunning'
+		match consumes try attemptState(github, repository: repository, id: id, attempt: attempt) 'attempt'
+			paused then return
+			judged(found) then try actOnAttempt(found, command: command, github: github, repository: repository, id: id, attempt: attempt, workflows: workflows, log: log)
+		end 'attempt'
 	end 'attempted' else if command == "status" 'status'
 		try expectArguments(rest, count: 2, form: "status <owner/repo> <commit>")
 		for verdict in try commitVerdicts(github, repository: argumentAt(rest, at: 0), commit: argumentAt(rest, at: 1)) 'verdicts'
@@ -625,8 +635,9 @@ function runVerdict(arguments StringArray, mutates github G, mutates workflows W
 		end 'decided'
 	end 'last' else if command == "decided-after" 'after'
 		try expectArguments(rest, count: 2, form: "decided-after <owner/repo> <commit>")
-		let history = try historyVerdicts(github, repository: argumentAt(rest, at: 0), expression: "main")
-		log.say("{decidedAfter(history, commit: argumentAt(rest, at: 1))}")
+		let commit = argumentAt(rest, at: 1)
+		let history = try historyVerdicts(github, repository: argumentAt(rest, at: 0), expression: "main", limit: HistoryLimit.through(commit.clone()))
+		log.say("{decidedAfter(history, commit: commit)}")
 	end 'after' else if command == "covered" 'covered'
 		try expectArguments(rest, count: 2, form: "covered <owner/repo> <commit>")
 		for line in try coveredCommits(github, repository: argumentAt(rest, at: 0), commit: argumentAt(rest, at: 1)) 'lines'

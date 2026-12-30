@@ -86,16 +86,17 @@ arm build from them.
 
 ## Landing a change — `gate land`
 
-Every commit reaches `main` through `.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS), run in the worktree of the
+Development changes reach `main` through `.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS), run in the worktree of the
 branch with its work committed; the `land` skill (`.claude/skills/land`) is the procedure. It rebases onto `origin/main`,
 runs the focused gate on the rebased branch and pushes fast-forward only: origin refuses the push when `main` moved, so that
 agents on several machines land one at a time, and the next round rebases over the new `main` and, when it gained more than
-rows of the self compile times, runs the focused gate again. Nothing
-pushes to `main` around it. There is no landing workflow, no landing App and no bootstrap chain: a tree the pinned seed
+rows of the self compile times, runs the focused gate again. The maintainer's merge of the shipped tag in step 5
+preserves the tag's ancestry. There is no landing workflow, no landing App and no bootstrap chain: a tree the pinned seed
 cannot build waits for a renewed seed, as above.
 
-CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs on every push to `main`; the full gate
-(`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is its job, and `gate land` runs the focused one. `gate selftime --follow`, on one
+CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs the full gate
+(`.\tools\gate.ps1 check`, `./tools/gate.sh check`). A release pauses main's CI lanes while development continues
+through the focused gate in `gate land`. `gate selftime --follow`, on one
 machine set aside for it, times the newest commit on `main` each time it is free and adds its row to
 `docs/self-compile-times.md`.
 
@@ -209,8 +210,7 @@ the other installs a compiler that cannot compile anything.
   the failed jobs or push again). The package jobs then run `release package --skip-tests`,
   which is why packaging takes about a minute and not ten to twenty-five. Run without `--skip-tests` it
   runs the suites, which is what a local run wants.
-- ⛔ **A FIX PUSHED TO `release/X.Y.Z` NEEDS GREEN CI BEFORE (OR WHILE) IT IS TAGGED.** `ci.yml` runs on
-  pushes to `release/**`, so pushing the branch starts it; tagging at once is fine, since `ci` waits for it.
+- ⛔ **Wait for green CI on the exact release tip before tagging.** Pushing the branch starts `ci.yml`.
   A commit CI never ran (for example a `main` commit a batched run skipped) has no verdict to find: dispatch
   a run with `gh workflow run ci.yml --ref <branch>` and tag when its verdict is green.
 
@@ -515,11 +515,35 @@ A release happens on a **release branch**, and the tag is what turns it into one
 
 `/release` is the agent-facing form of this procedure and links back here for every "why".
 
-### 1. Cut the branch
+### 1. Choose the commit, cut the branch and get its CI green
 
 ```bash
-git checkout -b release/0.1.1
+git fetch origin
+git checkout -b release/0.1.1 <commit of main>
+git push -u origin release/0.1.1
 ```
+
+**The commit is a promising one, not a finished one.** Its CI need not be green: choose a recent commit of `main`
+with no known serious fault, or with faults whose fixes are small or already on `main`. What is still wrong is fixed on the
+branch, so `main` is never held for a release, and nothing that lands there afterwards is in it.
+
+**Pushing the branch pauses main's CI lanes** so the release can use the macOS runners. A main run already testing
+the code finishes. On the next push to `main`, `ci.yml` checks for any branch under `release/`. Even an accidental
+branch there pauses the run. The summary names the branches and the run leaves no verdict, changes no issue and
+gets no re-run. If GitHub cannot answer, CI warns and runs. Release and cloud branches, pull requests, ordinary
+manual runs and the nightly workflow continue as usual.
+
+**Fix the branch until its CI is green.** Each release push starts `ci.yml`.
+
+- A fix that `main` already has is cherry-picked (`git cherry-pick -x <commit>`). Any other is written on the branch, under
+  the same rules as on `main` and with its test, checked with `./tools/gate.sh check --focused`, and reaches `main` with the
+  merge of step 5. `gate land` is not used here: it pushes to `main`.
+- Only fixes go on the branch, and what the release itself needs: its notes, its website material, its versions.
+- On a release branch a newer push cancels the run of the one before, so push the fixes that are ready together.
+- A job that got no runner says nothing of the commit: re-run it with `gh run rerun <run> --failed`.
+
+The verdict that counts is the one on the commit that is tagged, so the release notes and the website material (steps 2 and
+3) can be written while CI runs, and their commit gets its own run.
 
 ⭐ **The branch is what makes preparation possible.** A release usually takes more than one commit to
 get right — the release notes entry, a last documentation fix, a version-sensitive correction — and a
@@ -564,6 +588,7 @@ release notes entry and everything else this branch carries, before the prefligh
 
 ```bash
 git add -A && git commit -m 'release notes: 0.1.1'
+git push origin release/0.1.1
 ```
 
 ### 3b. Run the preflight
@@ -592,9 +617,11 @@ again.
 
 ### 4. Tag it
 
+Push any preflight fixes to the release branch and wait for `ci/main-verdict` to be green on the exact commit you will tag.
+
 ```bash
 git tag -a v0.1.1 -m 'Maxon v0.1.1'
-git push origin release/0.1.1 v0.1.1
+git push origin v0.1.1
 ```
 
 ⛔ **The tag goes on the finished branch tip.** Everything downstream reads the repository AT THE TAG:
@@ -650,18 +677,46 @@ release skill's §5b carries the commands; this is why each is shaped as it is.
 
 ### 5. Merge the tag back, then retire the branch
 
+After a clean postflight the maintainer merges the tag in a clean checkout. Start detached at the fetched tip so
+local commits on `main` stay local. Stop on any failed command. If the push loses a race with another push to
+`main`, repeat this block from the start to build and check the new merge. Keep the release branch until the push succeeds.
+
 ```bash
-git fetch origin --tags --prune
-git checkout main && git merge --no-ff v0.1.1 && git push origin main
+changes="$(git status --porcelain)" && test -z "$changes" &&
+git fetch origin --tags --prune &&
+base="$(git rev-parse --verify origin/main)" &&
+git checkout --detach "$base" &&
+git merge --no-ff v0.1.1 &&
+./tools/gate.sh build &&
+./tools/gate.sh check --focused --since="$base" &&
+git push origin HEAD:refs/heads/main
+```
+
+The merge push is itself subject to the pause. Retire the remote branch with your own Git credentials so that GitHub
+delivers the deletion event. The lease refuses to delete a branch that moved after the fetch.
+
+```bash
 tip="$(git rev-parse --verify --quiet origin/release/0.1.1)"
-if [ -z "$tip" ]; then
+if ! git merge-base --is-ancestor 'v0.1.1^{commit}' origin/main; then
+	echo "Keep the branch until origin/main contains the tag"
+elif [ -z "$tip" ]; then
 	echo "origin has no release/0.1.1 to retire"
 elif [ "$tip" = "$(git rev-parse 'v0.1.1^{commit}')" ]; then
-	git push origin --delete release/0.1.1 && git branch -d release/0.1.1
+	git push --force-with-lease="refs/heads/release/0.1.1:$tip" origin --delete release/0.1.1 && git branch -d release/0.1.1
 else
 	echo "release/0.1.1 has commits past v0.1.1: work nothing shipped"
 fi
 ```
+
+Check that `ci-resume.yml` dispatched `ci.yml` on the current `main`. If the deletion event was lost, start that run by hand:
+
+```bash
+gh workflow run ci.yml --ref main -f resume=true
+```
+
+The run checks for remaining release branches and names any that still pause it. After the last one is gone,
+check that the lanes started. The summary lists the commits since the previous decided verdict on main's
+first-parent history, including the pushes that waited through the release.
 
 ⛔ **Only once `release postflight` is clean.** This commits the release's entry in the release notes,
 website material and extension version to `main`; merged ahead of a retry, `main` keeps a spent
@@ -680,8 +735,10 @@ the branch, because the tag is exactly what shipped.
 
 ⚠ **Merge, never rebase.** A merge keeps the tag an ancestor of `main`, so `release notes
 --commits-since` starts after it. Rebased copies carry other ids, and the next release's listing would
-offer this one's changes again as new. If `main` has moved since the branch was cut, build the merge and
-run the suite before pushing it — it combines runtime work nobody has tested together.
+offer this one's changes again as new. `main` has moved since the branch was cut, so build the merge and
+run `./tools/gate.sh check --focused` on it before pushing it. The merge combines work nobody has tested together.
+A fix that was cherry-picked is on both sides: where the two differ, `main`'s
+form stays.
 
 ### 6. The seed stays where it is
 

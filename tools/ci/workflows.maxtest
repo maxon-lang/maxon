@@ -71,6 +71,74 @@ test 'workflows that hold the rule are accepted'
 	removeRoot(root)
 end 'workflows that hold the rule are accepted'
 
+test 'the main CI and its release dispatcher hold the workflow rule'
+	var gathered = Gathered.empty()
+	var findings = Findings.empty()
+	for path in [ciWorkflow.clone(), "{workflowDirectory}/{resumeFile}"] 'paths'
+		try checkWorkflow(checkoutRoot, path: path, runner: "ubuntu-latest", gathered: gathered, findings: findings) otherwise (halt) 'failed'
+			panic("{halt.text()}")
+		end 'failed'
+	end 'paths'
+	Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+	Expect.isTrue(gathered.runNames.equals(["ci"]), message: "only main CI needs a verdict and retry")
+end 'the main CI and its release dispatcher hold the workflow rule'
+
+function refusalAfterChange(mutates ci Workflow, at ElementIndex, consumes change String) returns Findings
+	let original = try ci.lines.get(at).clone() otherwise panic("a CI line being changed")
+	try ci.lines.set(at, value: change) otherwise panic("a CI line being changed")
+	var findings = Findings.empty()
+	checkPause(ci, findings: findings)
+	checkVerdict(ci, path: ciWorkflow, runner: "ubuntu-latest", findings: findings)
+	try ci.lines.set(at, value: original) otherwise panic("a CI line being restored")
+	return findings
+end 'refusalAfterChange'
+
+// Keep the text of each guard as a step, where it cannot keep the job from starting.
+test 'every job after lanes must observe the pause at job level'
+	var ci = try readWorkflow(checkoutRoot, path: ciWorkflow) otherwise panic("cannot read main CI")
+	var guarded = StringArray.create(0)
+	var job = "lanes"
+	for (at, line) in ci.lines.clone().enumerated() 'lines'
+		match jobKeyOf(line) 'key'
+			some(key) then job = key.clone()
+			none then break
+		end 'key'
+		if not line.startsWith("    if: ") or not line.contains("needs.lanes.outputs.paused") then continue 'lines'
+		let findings = refusalAfterChange(ci, at: at, change: "    {line}")
+		Expect.contains(findings.complaints.joined(separator: "\n"), needle: "job {job}", message: "missing pause on {job}")
+		guarded.push(job.clone())
+	end 'lines'
+	for id in ci.jobIds() 'jobs'
+		if id != "lanes" then Expect.isTrue(guarded.contains(id), message: "missing job guard on {id}")
+	end 'jobs'
+end 'every job after lanes must observe the pause at job level'
+
+test 'the release check precedes the matrix and both issue steps include resumes'
+	var ci = try readWorkflow(checkoutRoot, path: ciWorkflow) otherwise panic("cannot read main CI")
+	for needle in ["  push:", "    branches:", "  pull_request:", "  workflow_dispatch:", "    needs: lanes", "    needs: [lanes,", "group: ", "cancel-in-progress:", "default: false", "paused: $", "inputs.resume", "bin/ci pause", "steps.pause.outputs.paused", "Main CI paused for release"] 'changes'
+		var hit = false
+		for (at, line) in ci.lines.clone().enumerated() 'lines'
+			if not line.contains(needle) or line.trim().startsWith("#") then continue 'lines'
+			hit = true
+			let findings = refusalAfterChange(ci, at: at, change: "")
+			Expect.isTrue(findings.failures > 0, message: "accepted the absence of {line}")
+		end 'lines'
+		Expect.isTrue(hit, message: "no line holds {needle}")
+	end 'changes'
+end 'the release check precedes the matrix and both issue steps include resumes'
+
+test 'only release branch deletion dispatches a resume on main'
+	var dispatcher = try readWorkflow(checkoutRoot, path: "{workflowDirectory}/{resumeFile}") otherwise panic("cannot read release dispatcher")
+	for (at, line) in dispatcher.lines.clone().enumerated() 'lines'
+		if line.trim().isEmpty() or line.trim().startsWith("#") then continue 'lines'
+		try dispatcher.lines.set(at, value: "") otherwise panic("the dispatcher has this line")
+		var findings = Findings.empty()
+		checkResume(dispatcher, runner: "ubuntu-latest", findings: findings)
+		Expect.isTrue(findings.failures > 0, message: "dispatcher accepted without {line}")
+		try dispatcher.lines.set(at, value: line.clone()) otherwise panic("the dispatcher has this line")
+	end 'lines'
+end 'only release branch deletion dispatches a resume on main'
+
 test 'a job name that is an expression is refused'
 	try expectWorkflowRefused(["  build:", "    name: Build $\{\{ matrix.os \}\}", "    runs-on: ubuntu-latest"], needs: ["build"], refusal: "the name: of the job build is an expression")
 end 'a job name that is an expression is refused'

@@ -48,19 +48,44 @@ end 'HistoryEntry'
 
 typealias History = Array with HistoryEntry
 
-// Each commit of `expression`'s history, newest first.
-function historyVerdicts(mutates github G, repository String, expression String) uses G returns History throws CiFault where G implements GitHub
-	let answer = try github.history(repository, expression: expression)
+union HistoryLimit
+	previousDecision
+	through(commit String)
+end 'HistoryLimit'
+
+function historyNodes(answer JsonDoc, repository String, expression String) returns JsonNodeIdArray throws CiFault
 	let data = try requiredMember(answer, node: answer.root, name: "data")
 	let found = try requiredMember(answer, node: data, name: "repository")
 	let object = memberOf(answer, node: found, name: "object")
 	if not object.isSome() then throw CiFault.failed("{repository} has no commit '{expression}'")
 	let commits = try requiredMember(answer, node: object.unwrap(), name: "history")
+	return try listOf(answer, node: commits, name: "nodes")
+end 'historyNodes'
+
+// The second parent of a release merge can carry a green verdict without covering any of main's paused pushes.
+// GitHub interleaves both histories, so restart at the first parent whenever it falls outside the page.
+function historyVerdicts(mutates github G, repository String, expression String, limit HistoryLimit = HistoryLimit.previousDecision) uses G returns History throws CiFault where G implements GitHub
 	var history = History.create(0)
-	for node in try listOf(answer, node: commits, name: "nodes") 'nodes'
-		history.push(try historyEntry(answer, node: node))
-	end 'nodes'
-	return history
+	var next = expression.clone()
+	while true 'pages'
+		let before = history.count()
+		let answer = try github.history(repository, expression: next)
+		for node in try historyNodes(answer, repository: repository, expression: next) 'nodes'
+			let entry = try historyEntry(answer, node: node)
+			if history.count() != 0 and entry.commit != next then continue 'nodes'
+			let done = match limit 'limit'
+				previousDecision gives history.count() != 0 and entry.decided().isSome()
+				through(commit) gives entry.commit == commit
+			end 'limit'
+			history.push(entry)
+			if done then return history
+			let parents = try requiredMember(answer, node: node, name: "parents")
+			let first = try listOf(answer, node: parents, name: "nodes")
+			if first.count() == 0 then return history
+			next = try textOf(answer, node: first.first(), name: "oid")
+		end 'nodes'
+		if before == history.count() then throw CiFault.refused("GitHub's history of {next} has no such commit")
+	end 'pages'
 end 'historyVerdicts'
 
 // A commit with no status, or none of `VerdictContext`, has no state.
@@ -122,19 +147,20 @@ function coveredCommits(mutates github G, repository String, commit String) uses
 		some(found) then base = found.commit.clone()
 		none then return ["- `{commit}`"]
 	end 'decided'
-	let comparison = try github.get("repos/{repository}/compare/{base}...{commit}")
+	var pages = try github.getPages("repos/{repository}/compare/{base}...{commit}?per_page=100")
 	var lines = StringArray.create(0)
-	// The comparison lists its commits oldest first.
-	let oldestFirst = try listOf(comparison, node: comparison.root, name: "commits")
-	var left = oldestFirst.count()
-	while left > 0 'commits'
-		left = left - 1
-		let node = try oldestFirst.get(left) otherwise panic("coveredCommits: a commit of the comparison")
-		let sha = try textOf(comparison, node: node, name: "sha")
-		let details = try requiredMember(comparison, node: node, name: "commit")
-		let message = try textOf(comparison, node: details, name: "message")
-		let subject = firstPiece(message, delimiter: "\n")
-		lines.push("- `{firstCharacters(sha, most: shortCommit)}` {subject}")
-	end 'commits'
+	// Both the pages and each page's commits arrive oldest first.
+	while pages.count() > 0 'pages'
+		let comparison = pages.pop()
+		var commits = try listOf(comparison, node: comparison.root, name: "commits")
+		while commits.count() > 0 'commits'
+			let node = commits.pop()
+			let sha = try textOf(comparison, node: node, name: "sha")
+			let details = try requiredMember(comparison, node: node, name: "commit")
+			let message = try textOf(comparison, node: details, name: "message")
+			let subject = firstPiece(message, delimiter: "\n")
+			lines.push("- `{firstCharacters(sha, most: shortCommit)}` {subject}")
+		end 'commits'
+	end 'pages'
 	return lines
 end 'coveredCommits'

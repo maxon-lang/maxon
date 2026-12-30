@@ -22,9 +22,8 @@ nothing.
 
 ## 0 · No rehearsal unless the user asks for one
 
-Go straight to the tag (user ruling): every commit on `main` was already tested by CI, and the tagged
-run checks that CI run (`ci` job) and builds the same four targets before `publish` starts. A fix pushed to
-`release/X.Y.Z` needs green CI there (the branch push starts it) before or while it is tagged. A failed target publishes
+Go straight from a green branch (§1) to the tag (user ruling): the tagged run checks CI's verdict on the tagged commit
+(`ci` job) and builds the same four targets before `publish` starts. A failed target publishes
 nothing and costs a retry at the same version (§5b), not a broken release.
 
 When the user does ask, a `release/X.Y.Z` branch runs the whole pipeline at the real version with no
@@ -35,11 +34,25 @@ gh workflow run release.yml --ref release/X.Y.Z
 ```
 `guard`'s release notes and extension checks run only on a tag, so no rehearsal reaches them.
 
-## 1 · Cut the branch
+## 1 · Choose the commit, cut the branch, get its CI green
 
 ```bash
-git checkout -b release/X.Y.Z
+git fetch origin
+git checkout -b release/X.Y.Z <commit of main>
+git push -u origin release/X.Y.Z
 ```
+
+**The push reserves the macOS runners for release testing.** Development continues on `main`. Its current run
+finishes, but new push runs check for any remote branch under `release/` and pause before the lanes. A paused
+summary names the branches. The run posts no status, changes no issue and gets no re-run. A failed lookup warns
+and lets CI proceed. Release and cloud branches, pull requests, ordinary manual runs and nightly runs continue.
+
+⛔ **THE RELEASE IS MADE ON THE BRANCH, AND `main` IS NEVER HELD FOR IT (user ruling).** Choose a promising recent commit of
+`main`; its CI need not be green. Then fix on the branch until its CI is green, and only then tag. A fix `main` already has is
+cherry-picked (`git cherry-pick -x`); any other is written on the branch with its test, checked with
+`./tools/gate.sh check --focused` and pushed to the branch, never by `gate land`, which pushes to `main`. Nothing but fixes and
+the release's own material goes on it. `docs/RELEASING.md`, step 1, has the rest: which push cancels which run, and a job that
+got no runner.
 
 ⛔ **THEN REBUILD, BEFORE ANYTHING ELSE** — `.\tools\gate.ps1 build` (`./tools/gate.sh build`), which builds
 `maxon-bin/.maxon/maxon` with the version arguments of `gate selfargs`. The version comes from the ref at BUILD time, so a
@@ -65,9 +78,9 @@ has no `## Unreleased`, and add `### Added` / `### Changed` / `### Fixed` / `###
 
 **Do not paste commit subjects in**: nearly every one would need rewriting for an installer.
 
-⛔ **EVERY BREAKING CHANGE CARRIES ITS FIX.** A change that can break an existing project, script or
-workflow — a removed or renamed spelling, command, flag, file name, syntax or stdlib API, or a program
-that is now refused or behaves differently — is a `- ` bullet under `### Breaking changes`, followed by
+⛔ **EVERY BREAKING CHANGE CARRIES ITS FIX.** A change that makes Maxon source accepted by the latest release
+fail to compile or behave differently goes under `### Breaking changes`. Describe command, flag, tool output and
+event stream changes in the relevant documentation and the other release notes sections. Follow each breaking change bullet with
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
 `--commits-since` for any such change no commit recorded. `./tools/gate.sh generate` fails on a
 breaking change without a `Fix:` line, and `bin/release notes --section=X.Y.Z` refuses a file that still
@@ -112,6 +125,7 @@ Then commit everything the branch carries — the release notes entry, the websi
 
 ```bash
 git add -A && git commit -m 'release notes: X.Y.Z'
+git push origin release/X.Y.Z
 ```
 
 ## 3b · Preflight — the checks the tag would otherwise apply
@@ -133,9 +147,11 @@ committed and the preflight run again.
 
 ## 4 · Tag
 
+Push any preflight fixes to the branch. Wait for green `ci/main-verdict` on the exact release tip before tagging.
+
 ```bash
 git tag -a vX.Y.Z -m 'Maxon vX.Y.Z'
-git push origin release/X.Y.Z vX.Y.Z
+git push origin vX.Y.Z
 ```
 
 ⛔ **THE TAG GOES ON THE FINISHED BRANCH TIP.** Everything downstream reads the repository AT THE TAG
@@ -217,18 +233,45 @@ run — it waits for a clean postflight — so `main` holds nothing of the faile
 
 ## 6 · Merge the tag back, then retire the branch
 
+After a clean postflight the maintainer merges the tag in a clean checkout. Start detached at the fetched tip so
+local commits on `main` stay local. Stop on any failed command. If the push loses a race with another push to
+`main`, repeat this block from the start to build and check the new merge. Keep the release branch until the push succeeds.
+
 ```bash
-git fetch origin --tags --prune
-git checkout main && git merge --no-ff vX.Y.Z && git push origin main
+changes="$(git status --porcelain)" && test -z "$changes" &&
+git fetch origin --tags --prune &&
+base="$(git rev-parse --verify origin/main)" &&
+git checkout --detach "$base" &&
+git merge --no-ff vX.Y.Z &&
+./tools/gate.sh build &&
+./tools/gate.sh check --focused --since="$base" &&
+git push origin HEAD:refs/heads/main
+```
+
+The merge push also checks for the pause. The maintainer deletes the branch with personal Git credentials to
+trigger the deletion workflow. The lease protects work pushed since the fetch.
+
+```bash
 tip="$(git rev-parse --verify --quiet origin/release/X.Y.Z)"
-if [ -z "$tip" ]; then
+if ! git merge-base --is-ancestor 'vX.Y.Z^{commit}' origin/main; then
+	echo "Keep the branch until origin/main contains the tag"
+elif [ -z "$tip" ]; then
 	echo "origin has no release/X.Y.Z to retire"
 elif [ "$tip" = "$(git rev-parse 'vX.Y.Z^{commit}')" ]; then
-	git push origin --delete release/X.Y.Z && git branch -d release/X.Y.Z
+	git push --force-with-lease="refs/heads/release/X.Y.Z:$tip" origin --delete release/X.Y.Z && git branch -d release/X.Y.Z
 else
 	echo "release/X.Y.Z has commits past vX.Y.Z: work nothing shipped"
 fi
 ```
+
+Check that `ci-resume.yml` started `ci.yml` on the current `main`. If the delete event was lost, run
+
+```bash
+gh workflow run ci.yml --ref main -f resume=true
+```
+
+Check that the lanes started or that the summary names another release branch holding them. The first resumed
+run covers the commits since the last decided verdict on main's first-parent history.
 
 ⛔ **THE BRANCH IS DELETED HERE AND NOWHERE EARLIER (user ruling).** A clean postflight is the first
 point at which the release has succeeded; until then a failure is retried on the branch (§5b). If the
@@ -238,7 +281,8 @@ last arm prints, the branch holds work nothing shipped — leave it and tell the
 tag until it happens. The TAG is what is merged rather than the branch, because the tag is exactly what
 shipped.
 
-⚠ **Merge, never rebase**, and if `main` moved, build and suite-test the merge before pushing it. A
+⚠ **Merge, never rebase**, and since `main` moved, build the merge and run `./tools/gate.sh check --focused` on it
+before pushing it. A
 merge keeps the tag an ancestor of `main`; rebased copies would reappear in the next release's
 `--commits-since`.
 

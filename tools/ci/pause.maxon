@@ -1,0 +1,37 @@
+let releasePrefix = "release/"
+
+function releaseBranches(repository String, mutates github G) uses G returns StringArray throws CiFault where G implements GitHub
+	let answer = try github.get("repos/{repository}/git/matching-refs/heads/{releasePrefix}")
+	var branches = StringArray.create(0)
+	for node in try elementsOf(answer, node: answer.root, name: "matching refs") 'refs'
+		let ref = try textOf(answer, node: node, name: "ref")
+		let suffix = try ref.cutPrefix("refs/heads/{releasePrefix}") otherwise throw CiFault.refused("GitHub returned a ref outside {releasePrefix}")
+		if suffix.isEmpty() or suffix.endsWith("/") or suffix.contains("\n") or suffix.contains("\r") then throw CiFault.refused("GitHub returned an invalid release branch")
+		branches.push(codeSpan("{releasePrefix}{suffix}"))
+	end 'refs'
+	return branches
+end 'releaseBranches'
+
+function runPause(arguments StringArray, mutates github G, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
+	try expectArguments(arguments, count: 1, form: "<owner/repo>", command: "pause")
+	let branches = try releaseBranches(argumentAt(arguments, at: 0), github: github) otherwise (fault) 'unavailable'
+		let reason = fault.message().replace("%", with: "%25").replace("\r", with: "%0D").replace("\n", with: "%0A")
+		let warning = "Could not check release branches. Main CI is not paused."
+		log.say("::warning::{warning} {reason}")
+		try log.summary("{warning}\n")
+		try log.output("paused=false\n")
+		return
+	end 'unavailable'
+	let paused = branches.count() > 0
+	if paused then try log.summary("Main CI is paused for {branches.joined(separator: ", ")}. No lanes ran. Deleting the last release branch resumes main CI.\n")
+	try log.output("paused={paused}\n")
+end 'runPause'
+
+function pauseCommand(args StringArray) returns ExitCode
+	var github = liveGitHub()
+	var log = ActionsLog.ofEnvironment()
+	try runPause(args, github: github, log: log) otherwise (fault) 'stopped'
+		return stoppedBy("pause", fault: fault, log: log)
+	end 'stopped'
+	return exitOK
+end 'pauseCommand'

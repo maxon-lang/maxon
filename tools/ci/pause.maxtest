@@ -1,0 +1,50 @@
+let releaseQuery = "GET repos/o/r/git/matching-refs/heads/release/"
+
+function pauseLog(mutates github FixtureGitHub) returns RecordedLog
+	var log = RecordedLog.make()
+	try runPause(["o/r"], github: github, log: log) otherwise (fault) 'fault'
+		panic("pause: {fault.message()}")
+	end 'fault'
+	return log
+end 'pauseLog'
+
+test 'main pauses for every release branch still present and names them as code'
+	var github = FixtureGitHub.make()
+	github.stage(releaseQuery, body: "[\{\"ref\":\"refs/heads/release/1.2.3\"\},\{\"ref\":\"refs/heads/release/other/`candidate\"\}]")
+	let log = pauseLog(github)
+	try Expect.equal(log.outputs, expected: "paused=true\n")
+	try Expect.contains(log.summaries, needle: "Main CI is paused")
+	try Expect.contains(log.summaries, needle: "`release/1.2.3`")
+	try Expect.contains(log.summaries, needle: "``release/other/`candidate``")
+	try Expect.equal(github.posts(), expected: "")
+end 'main pauses for every release branch still present and names them as code'
+
+test 'main runs after the last release branch is deleted'
+	var github = FixtureGitHub.make()
+	github.stage(releaseQuery, body: "[]")
+	let log = pauseLog(github)
+	try Expect.equal(log.outputs, expected: "paused=false\n")
+	try Expect.equal(log.summaries, expected: "")
+	try Expect.equal(log.text(), expected: "")
+end 'main runs after the last release branch is deleted'
+
+function expectPauseFailedOpen(mutates github FixtureGitHub) throws TestFailure
+	let log = pauseLog(github)
+	try Expect.equal(log.outputs, expected: "paused=false\n")
+	try Expect.contains(log.text(), needle: "::warning::")
+	try Expect.contains(log.summaries, needle: "Main CI is not paused")
+	try Expect.equal(github.posts(), expected: "")
+end 'expectPauseFailedOpen'
+
+test 'a failed release query cannot pause main'
+	var github = FixtureGitHub.make()
+	try expectPauseFailedOpen(github)
+end 'a failed release query cannot pause main'
+
+test 'a malformed release query cannot pause main'
+	var github = FixtureGitHub.make()
+	for body in ["bad JSON", "\{\}", "[\{\}]", "[\{\"ref\":1\}]", "[\{\"ref\":\"refs/tags/release/1\"\}]", "[\{\"ref\":\"refs/heads/release/\"\}]", "[\{\"ref\":\"refs/heads/release/1\"\},\{\}]"] 'answers'
+		github.stage(releaseQuery, body: body)
+		try expectPauseFailedOpen(github)
+	end 'answers'
+end 'a malformed release query cannot pause main'

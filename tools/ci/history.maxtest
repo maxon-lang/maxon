@@ -1,14 +1,22 @@
 // The verdicts of main's commits.
 
-// A history answer of the commits, newest first, each "<sha> <state>", `NONE` for a commit with no status.
+// Each entry names the commit, its status (NONE for no status) and optionally a first parent other than the next entry.
 function historyJson(commits StringArray) returns String
 	var nodes = StringArray.create(0)
-	for commit in commits 'commits'
+	for (at, commit) in commits.enumerated() 'commits'
 		let parts = commit.split(" ")
 		let sha = try parts.first().clone() otherwise panic("historyJson: a commit")
-		let state = try parts.last().clone() otherwise panic("historyJson: a state")
+		let state = try parts.get(1).clone() otherwise panic("historyJson: a state")
 		let status = "null" if state == "NONE" else "\{\"context\":\{\"state\":\"{state}\"\}\}"
-		nodes.push("\{\"oid\":\"{sha}\",\"status\":{status}\}")
+		var parents = StringArray.create(0)
+		let next = try at + 1 as ElementIndex otherwise panic("historyJson: too many commits")
+		if parts.count() == 3 'explicit'
+			parents.push("\{\"oid\":\"{parts.get(2)}\"\}")
+		end 'explicit' else if next < commits.count() 'following'
+			let parent = firstPiece(commits.get(next), delimiter: " ")
+			parents.push("\{\"oid\":\"{parent}\"\}")
+		end 'following'
+		nodes.push("\{\"oid\":\"{sha}\",\"status\":{status},\"parents\":\{\"nodes\":[{parents.joined(separator: ",")}]\}\}")
 	end 'commits'
 	return "\{\"data\":\{\"repository\":\{\"object\":\{\"history\":\{\"nodes\":[{nodes.joined(separator: ",")}]\}\}\}\}\}"
 end 'historyJson'
@@ -47,13 +55,51 @@ end 'decided-after counts main`s decided commits after one'
 test 'covered lists the commits since the last decided one, newest first'
 	var github = FixtureGitHub.make()
 	github.hold("HISTORY o/r abc123", body: historyJson(["abc123 NONE", "c2 PENDING", "c1 SUCCESS"]))
-	github.hold("GET repos/o/r/compare/c1...abc123", body: "\{\"commits\":[\{\"sha\":\"c2c2c2c2c2c2c2\",\"commit\":\{\"message\":\"The second\\n\\nIts body\"\}\},\{\"sha\":\"abc123abc123abc123\",\"commit\":\{\"message\":\"The third\"\}\}]\}")
+	github.hold("PAGES repos/o/r/compare/c1...abc123?per_page=100", body: "\{\"commits\":[\{\"sha\":\"c2c2c2c2c2c2c2\",\"commit\":\{\"message\":\"The second\\n\\nIts body\"\}\},\{\"sha\":\"abc123abc123abc123\",\"commit\":\{\"message\":\"The third\"\}\}]\}")
 	try Expect.equal(outcomeOn(["covered", "o/r", "abc123"], github: github).text(), expected: "- `abc123abc1` The third\n- `c2c2c2c2c2` The second")
 end 'covered lists the commits since the last decided one, newest first'
 
 test 'with no decided commit before, the run covers its own'
 	try Expect.equal(historySays(["covered", "o/r", "abc123"], expression: "abc123", commits: ["abc123 NONE", "c2 NONE"]), expected: "- `abc123`")
 end 'with no decided commit before, the run covers its own'
+
+test 'a release parent cannot decide the paused commits on main'
+	let merge = ["tip SUCCESS paused", "release SUCCESS", "paused NONE", "old FAILURE"]
+	try Expect.equal(lastDecided(merge), expected: "old failure")
+end 'a release parent cannot decide the paused commits on main'
+
+test 'decided-after ignores paused pushes and the green release parent'
+	let merge = ["tip SUCCESS paused", "release SUCCESS", "paused NONE", "old FAILURE"]
+	try Expect.equal(historySays(["decided-after", "o/r", "old"], expression: "main", commits: merge), expected: "1")
+end 'decided-after ignores paused pushes and the green release parent'
+
+test 'the previous verdict and the count reach past a full page of paused pushes'
+	var github = FixtureGitHub.make()
+	var page = ["tip SUCCESS"]
+	for n in 1 upto 99 'held'
+		page.push("p{n} NONE")
+	end 'held'
+	page.push("p99 NONE p100")
+	github.hold("HISTORY o/r main", body: historyJson(page))
+	github.hold("HISTORY o/r p100", body: historyJson(["p100 NONE", "old FAILURE", "first SUCCESS"]))
+	try Expect.equal(outcomeOn(["last-decided", "o/r", "main"], github: github.clone()).text(), expected: "old failure")
+	try Expect.equal(outcomeOn(["decided-after", "o/r", "first"], github: github).text(), expected: "2")
+end 'the previous verdict and the count reach past a full page of paused pushes'
+
+test 'covered names every held commit across comparison pages in reverse order'
+	var github = FixtureGitHub.make()
+	github.hold("HISTORY o/r tip", body: historyJson(["tip SUCCESS paused", "release SUCCESS", "paused NONE", "base SUCCESS"]))
+	var expected = StringArray.create(0)
+	for page in 0 upto 3 'pages'
+		var entries = StringArray.create(0)
+		for n in 0 upto 100 'commits'
+			entries.push("\{\"sha\":\"p{page}c{n}\",\"commit\":\{\"message\":\"held\"\}\}")
+			expected.push("- `p{2 - page}c{99 - n}` held")
+		end 'commits'
+		github.hold("PAGES repos/o/r/compare/base...tip?per_page=100", body: "\{\"commits\":[{entries.joined(separator: ",")}]\}")
+	end 'pages'
+	try Expect.equal(outcomeOn(["covered", "o/r", "tip"], github: github).text(), expected: expected.joined(separator: "\n"))
+end 'covered names every held commit across comparison pages in reverse order'
 
 test 'a commit the repository has not is a failure'
 	var github = FixtureGitHub.make()

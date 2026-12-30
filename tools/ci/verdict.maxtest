@@ -131,6 +131,35 @@ function stateOf(run StagedRun, jobs String, attempt Count) returns String
 	return outcomeOn(["state", "o/r", "7", "{attempt}"], github: fixtureRun(run, attempt: attempt, jobs: jobs)).text()
 end 'stateOf'
 
+function markedJobs(conclusion String, job String = "lanes") returns String
+	let marker = "\{\"name\":\"{mainPauseStep}\",\"conclusion\":\"{conclusion}\"\}"
+	let lanes = laneJson(job, conclusion: "success", runner: 1, steps: 1).replace("\{\"name\":\"step 0\"\}", with: marker)
+	return jobsJson([lanes, laneJson("gate-main", conclusion: "skipped", runner: 0, steps: 0), laneJson("verdict", conclusion: "skipped", runner: 0, steps: 0)])
+end 'markedJobs'
+
+test 'a release pause on main gives no verdict or re-run on push or resume'
+	for event in ["push", "workflow_dispatch"] 'events'
+		let run = StagedRun.of(event.clone(), branch: "main", head: "o/r")
+		for command in ["publish", "report", "rerun", "state"] 'commands'
+			let outcome = try reported(command, run: run, jobs: markedJobs("success"), attempt: 1)
+			try Expect.equal(outcome.log.outputs, expected: "")
+			try Expect.equal(outcome.posts, expected: "")
+			try Expect.equal(outcome.log.text(), expected: "")
+		end 'commands'
+	end 'events'
+end 'a release pause on main gives no verdict or re-run on push or resume'
+
+test 'a release pause needs the successful step of the main CI lanes job'
+	let marker = markedJobs("success")
+	var nightly = StagedRun.make()
+	nightly.workflow = ".github/workflows/nightly-fuzz.yml"
+	let release = StagedRun.of("push", branch: "release/next", head: "o/r")
+	let pull = StagedRun.of("pull_request", branch: "main", head: "o/r")
+	for state in [stateOf(nightly, jobs: marker, attempt: 1), stateOf(release, jobs: marker, attempt: 1), stateOf(pull, jobs: marker, attempt: 1), stateOf(StagedRun.make(), jobs: markedJobs("skipped"), attempt: 1), stateOf(StagedRun.make(), jobs: markedJobs("success", job: "other"), attempt: 1)] 'states'
+		try Expect.startsWith(state, needle: "success\t")
+	end 'states'
+end 'a release pause needs the successful step of the main CI lanes job'
+
 test 'an attempt never placed is pending while the bounded re-run is due'
 	var run = StagedRun.make()
 	try Expect.equal(stateOf(run, jobs: unplacedJobs(), attempt: 1), expected: "pending\tundecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due")

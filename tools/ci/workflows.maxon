@@ -1,5 +1,5 @@
 // `workflows [<dir>|--fresh-clone]`: the rule of docs/COMPILER.md, "Continuous integration", over every workflow of a directory.
-// Each workflow with runs of its own is in the list of the one workflow_run workflow and ends in the job `verdict`, the same
+// Each workflow with lanes of its own is in the list of the one workflow_run workflow and ends in the job `verdict`, the same
 // lines everywhere; each lane of a run maps to one job, whose limit the verdict weighs it against; every action is pinned at one
 // version; no workflow starts at the publication of a seed, which pushes a tag and is a release; and a script run by its path
 // (`./<path>.sh`) is executable in git, since a runner refuses it otherwise. A workflow
@@ -12,7 +12,17 @@ let workflowsPrefix = "ci workflows: "
 
 let workflowDirectory = ".github/workflows"
 
+let ciFile = "ci.yml"
+
+let resumeFile = "ci-resume.yml"
+
 let ciWorkflow = ".github/workflows/ci.yml"
+
+let mainPauseStep = "Main CI paused for release"
+
+let unpaused = "needs.lanes.outputs.paused != 'true'"
+
+let mainPushOrResume = "github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.resume))"
 
 let actionsDirectory = ".github/actions"
 
@@ -146,7 +156,8 @@ end 'verdictCheckout'
 
 // The job `verdict` as it must read, with `checkout` at whatever version the repository pins it.
 function verdictJobLines(needs StringArray, runner String, pin VerdictPin) returns StringArray
-	var lines = ["  {verdictJob}:", "    if: always()", "    needs: [{needs.joined(separator: ", ")}]", "    runs-on: {runner}", "    timeout-minutes: {verdictJobMinutes}", "    permissions:", "      actions: read", "      contents: read"]
+	let condition = "always() && {unpaused}" if pin.command == "publish" else "always()"
+	var lines = ["  {verdictJob}:", "    if: {condition}", "    needs: [{needs.joined(separator: ", ")}]", "    runs-on: {runner}", "    timeout-minutes: {verdictJobMinutes}", "    permissions:", "      actions: read", "      contents: read"]
 	for permission in pin.permissions 'permissions'
 		lines.push("      {permission}")
 	end 'permissions'
@@ -339,6 +350,48 @@ function checkSeedStarts(workflow Workflow, path String, mutates findings Findin
 	if not filtered then findings.fail("{path} starts at every push, a seed's tag among them: give its push: a filter `{branchesFilter}` or `{versionTagsFilter}`")
 end 'checkSeedStarts'
 
+function significantLines(lines StringArray) returns StringArray
+	var kept = StringArray.create(0)
+	for line in lines 'lines'
+		let text = line.trim()
+		if not text.isEmpty() and not text.startsWith("#") then kept.push(line.clone())
+	end 'lines'
+	return kept
+end 'significantLines'
+
+// Only this dispatch has actions: write without a verdict or a bounded retry.
+function checkResume(workflow Workflow, runner String, mutates findings Findings)
+	let expected = ["name: ci-resume", "on:", "  delete:", "permissions:", "  actions: write", "jobs:", "  resume:", "    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/')", "    runs-on: {runner}", "    timeout-minutes: {verdictJobMinutes}", "    steps:", "      - name: Resume main CI", "        env:", "          GH_TOKEN: $\{\{ github.token \}\}", "          GH_REPO: $\{\{ github.repository \}\}", "          DELETED_BRANCH: $\{\{ github.event.ref \}\}", "        run: |", "          [[ \"$DELETED_BRANCH\" == release/* ]] || exit 0", "          gh workflow run ci.yml --ref main -f resume=true"]
+	if not significantLines(workflow.lines).equals(expected) then findings.fail("{resumeFile} must only dispatch ci.yml with resume=true on main when a release branch is deleted")
+end 'checkResume'
+
+function requireBlock(body StringArray, wanted StringArray, refusal String, mutates findings Findings)
+	let block = wanted.joined(separator: "\n")
+	if not "\n{body.joined(separator: "\n")}\n".contains("\n{block}\n") then findings.fail("{refusal}: expected\n{block}")
+end 'requireBlock'
+
+function checkPause(ci Workflow, mutates findings Findings)
+	let lines = significantLines(ci.lines)
+	let dispatch = ["name: {publishingWorkflow}", "on:", "  push:", "    branches: [main, \"cloud/**\", \"release/**\"]", "    paths-ignore: [docs/self-compile-times.md]", "  pull_request:", "  workflow_dispatch:", "    inputs:", "      resume:", "        description: Resume main after deleting a release branch", "        type: boolean", "        default: false"]
+	let concurrency = ["concurrency:", "  group: $\{\{ github.workflow \}\}-$\{\{ github.ref \}\}", "  cancel-in-progress: $\{\{ github.ref != 'refs/heads/main' \}\}"]
+	requireBlock(lines, wanted: dispatch, refusal: "{ciWorkflow} must opt in to a resume", findings: findings)
+	requireBlock(lines, wanted: concurrency, refusal: "{ciWorkflow} must let a run of main finish", findings: findings)
+	let lanes = significantLines(ci.jobBody("lanes", keepIndent: true))
+	let pause = ["      - name: Check for release branches", "        id: pause", "        if: {mainPushOrResume}", "        env:", "          GH_TOKEN: $\{\{ github.token \}\}", "        run: bin/ci pause \"$GITHUB_REPOSITORY\"", "      - name: {mainPauseStep}", "        if: steps.pause.outputs.paused == 'true'", "        run: echo \"See the run summary for the release holding main's lanes.\"", "      - name: Read the gate lanes from the table", "        if: steps.pause.outputs.paused != 'true'", "        id: matrix"]
+	requireBlock(lanes, wanted: ["    outputs:", "      paused: $\{\{ steps.pause.outputs.paused \}\}"], refusal: "{ciWorkflow} job lanes must publish the pause", findings: findings)
+	requireBlock(lanes, wanted: pause, refusal: "{ciWorkflow} job lanes must check for a release before the matrix", findings: findings)
+	for job in ci.jobs 'jobs'
+		if job.id == "lanes" or job.id == verdictJob then continue 'jobs'
+		var needs = "lanes"
+		if job.id == "cross-digests" then needs = "[lanes, gate-parts]"
+		if job.id == "cross-built-lanes" then needs = "[lanes, cross-built-compiler]"
+		requireLines(ci.jobBody(job.id, keepIndent: true), wanted: ["    needs: {needs}", "    if: {unpaused}"], refusal: "{ciWorkflow} job {job.id} must observe the pause", findings: findings)
+	end 'jobs'
+	let verdict = ci.jobBody(verdictJob, keepIndent: true)
+	requireBlock(verdict, wanted: ["      - name: Open or close the issue of a red main", "        if: {mainPushOrResume}"], refusal: "{ciWorkflow} must update main's issue on resume", findings: findings)
+	requireBlock(verdict, wanted: ["      - name: Open the issue of a lane near its time limit", "        if: $\{\{ !cancelled() && {mainPushOrResume} && steps.verdict.outputs.near-limit != '' \}\}"], refusal: "{ciWorkflow} must check main's time limits on resume", findings: findings)
+end 'checkPause'
+
 function checkWorkflow(root String, path String, runner String, mutates gathered Gathered, mutates findings Findings) throws CheckHalt
 	let workflow = try readWorkflow(root, path: path)
 	for problem in workflow.problems 'problems'
@@ -356,6 +409,11 @@ function checkWorkflow(root String, path String, runner String, mutates gathered
 	for upload in workflow.uploads 'uploads'
 		if not upload.overwrites then findings.fail("{path}:{upload.line}: the upload-artifact step has no 'overwrite: true', so a re-run of its job fails on the artifact its first attempt kept")
 	end 'uploads'
+	if path.endsWith("/{resumeFile}") 'dispatcher'
+		checkResume(workflow, runner: runner, findings: findings)
+		return
+	end 'dispatcher'
+	if path.endsWith("/{ciFile}") then checkPause(workflow, findings: findings)
 	if workflow.triggers.contains(rerunTrigger) 'rerunner'
 		gathered.rerunners.push(path.clone())
 		gathered.listed = workflow.rerunList.clone()
@@ -414,6 +472,7 @@ function checkDirectory(root String, directory String, runner String, mutates fi
 		end 'names'
 	end 'suffixes'
 	if files.count() == 0 then throw CheckHalt.unusable("no workflow in {directory}")
+	if files.contains("{directory}/{ciFile}") and not files.contains("{directory}/{resumeFile}") then findings.fail("{ciFile} needs {resumeFile} to resume main when a release branch is deleted")
 	var gathered = Gathered.empty()
 	for path in files 'files'
 		try checkWorkflow(root, path: path, runner: runner, gathered: gathered, findings: findings)

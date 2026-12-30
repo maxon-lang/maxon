@@ -279,10 +279,24 @@ unset or empty, and keeps its build cache in maxon's cache root as macOS has it 
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs on every push to `main`, `cloud/**` and `release/**`, on every pull request and on demand, in the
-jobs `lanes`, `scripts`, `gate-main`, `gate-parts`, `cross-digests`, `fresh-clone`, `cross-built-compiler`, `cross-built-lanes` and `verdict`. `main` batches, as the maxon repository's CI does: a run that has started always finishes and a push replaces only the run that is
-waiting, so a run covers every commit since the last decided one (below) and its summary names them (as does the issue a red run opens); on any other
-branch a newer push replaces the older run.
+`.github/workflows/ci.yml` runs on pushes to `main`, `cloud/**` and `release/**` except those changing only
+`docs/self-compile-times.md`, on pull requests and on demand. Its jobs are `lanes`, `scripts`, `gate-main`, `gate-parts`,
+`cross-digests`, `fresh-clone`, `cross-built-compiler`, `cross-built-lanes` and `verdict`. On `main` a push replaces only the
+waiting run. A run already testing the code finishes. On any other branch a newer push replaces the older run.
+
+**Release branches pause main's lanes** to leave the macOS runners to the release. On a push to `main` or a dispatch on
+`main` with `resume=true`, the job `lanes` runs `bin/ci pause <owner/repo>` before making the matrices. It asks GitHub for
+refs under `refs/heads/release/`. If the query fails or the answer is malformed, the job warns and CI proceeds. If any
+such branch exists, the summary names the branches and the run stops there. It starts no lane, posts no commit status,
+opens or closes no issue and gets no re-run. A successful pause step says nothing about the code. Pushes to `release/**`
+and `cloud/**`, pull requests, ordinary manual runs and the nightly workflow are unaffected.
+
+Deleting a release branch starts `ci-resume.yml` on the default branch. It dispatches `ci.yml` on the current `main` with
+`resume=true`. Another release branch still pauses that run. A separate workflow keeps unrelated deletions out of main's
+queue. The first run that tests main again names the commits it covers in its summary and in any red issue it opens.
+`bin/ci verdict last-decided`, `covered` and `decided-after` follow first parents across history pages, passing over
+missing and undecided statuses. A release tag merged as the second parent cannot hide the main commits held during the
+pause. The comparison from the previous decision includes every page of commits.
 
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
@@ -399,9 +413,10 @@ compiler finds `runtime/` and `stdlib/` by walking up from its executable, which
 The job `scripts` runs what runs once, whatever the lanes: `bin/ci workflows`.
 A job fails on the step that fails, with the gate's own output.
 
-A run's verdict is not GitHub's conclusion of it. Every workflow but `ci-rerun.yml` (below) ends in the job `verdict`, the same
-lines in each: it runs last whatever ran before it (`if: always()`, `needs:` every other job, on the services runner), reads the record
-of each job of the attempt (`bin/ci verdict report`) and writes the verdict as one annotation on the run. The verdict is:
+Read the verdict independently of GitHub's run conclusion. Each standalone workflow except the dispatchers
+`ci-rerun.yml` and `ci-resume.yml` ends in the job `verdict`. It depends on every other job and runs on the services
+runner even after failures (`always()`). In `ci.yml` it skips a paused run. It reads the record of each job of the
+attempt (`bin/ci verdict report`) and writes the verdict as one annotation on the run. The verdict is:
 
 - **red** (`failure`) when a lane failed, timed out, or was cancelled after a runner took it;
 - **undecided** when the only gaps are lanes GitHub never gave a runner: a job cancelled with no runner and no step. Its arm64
@@ -450,8 +465,9 @@ lanes, or comments on the open one, once for the lanes of a run (`bin/ci verdict
 restores the margin does.
 
 `bin/ci workflows`, in the job `scripts` and as the gate's step `CI workflows`, holds every workflow to this. It reads them with
-the reader the job `verdict` weighs the lanes by (`tools/ci/workflow.maxon`), and fails when a workflow lacks the job
-`verdict` or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
+the reader the job `verdict` weighs the lanes by (`tools/ci/workflow.maxon`). It checks the release pause, the guards
+on the jobs that depend on `lanes` and the dispatch on branch deletion. It fails when a workflow that owes a verdict
+lacks that job or has another shape of it, when one is missing from `ci-rerun.yml`'s list, when a second `workflow_run` workflow
 appears, when the publication of a seed would start a workflow (the event `release` or `create`, or a `push:` with neither `branches:` nor
 `tags: ['v*']`, which the push of the seed's tag starts; `release.yml` starts what follows a version, at its tag), when a line under
 `on:` is no event the reader knows, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
@@ -464,7 +480,8 @@ verdict does, that no other job has a matrix, that no lane's name passes 100 cha
 that sets Go up for the part `fuzz`.
 
 An undecided verdict is `pending` while `.github/workflows/ci-rerun.yml` will still re-run its lanes, and `error` once it will not.
-`ci-rerun.yml` starts when a run of any other workflow ends (`workflow_run`, whose list names each), and re-runs the failed jobs of
+`ci-rerun.yml` starts when a workflow on its `workflow_run` list ends. It recognizes the successful `Main CI paused for release`
+step of `lanes` before judging a paused run's skipped jobs. Otherwise it re-runs the failed jobs of
 an attempt whose verdict is undecided: for a run of this repository's own commits, whatever the event (a push to any branch, a
 schedule, `workflow_dispatch`, a release, a pull request from a branch of this repository), and never for a fork's; at most three
 times, so the fourth attempt is final; and never while a newer run of the branch or a newer attempt exists, since a re-run joins
