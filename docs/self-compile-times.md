@@ -2361,6 +2361,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 21:34:59 | 003dfcb4 | Keep harness processor requirements with the directive reader | 605124 | 11122 | 11017 | 15412 | 29351424 | 2255.1 | 2375.6 | eric-pc x64-windows | busy machine | 6239 | 125457 | 113.1 | 4.9 | 4.7 | 45716 | — | 289447110326 (index 95.383697, 3ca358f7) |
 | 2026-12-30 21:40:13 | 6f552766 | Copy, move, swap, clear and drop values by their layout (#1217) | 605469 | 11031 | 11583 | 10745 | 29365376 | 2259.9 | 2374.3 | eric-pc x64-windows | busy machine | 5838 | 125457 | 8.2 | 1.0 | 1.4 | 34594 | — | 289888231488 (index 95.159193, 3ca358f7) |
 | 2026-12-30 22:04:45 | f5fc8161 | Reserve the compiler's protocol output before serving requests | 605582 | 10770 | 11017 | 10895 | 29370880 | 2259.6 | 2374.9 | eric-pc x64-windows | busy machine | 6292 | 125554 | 5.5 | 9.7 | 2.0 | 34410 | — | 289407318545 (index 95.355108, per 1000 lines) |
+| 2026-12-30 22:17:14 | d081a17f | The fuzzer leaves maxon: fuzz is a command of maxon-dev, in maxon-bin/dev/ | 539994 | 9429 | 9765 | 9717 | 24164800 | 2024.7 | 2123.1 | eric-pc x64-windows | busy machine | 5432 | 125561 | 13.4 | 1.5 | 1.7 | 33347 | — | 251034421439 (index 90.861928, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3890,6 +3891,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 21:34:59 | 003dfcb4 | eric-pc x64-windows | 6 | 49565535 | 11319.1 | 17812 | 1214.7 | 1.998 | 2.44 | 1.85 | — | 30145200 | 2.000 |
 | 2026-12-30 21:40:13 | 6f552766 | eric-pc x64-windows | 6 | 49582511 | 11320.5 | 16625 | 1212.2 | 1.998 | 2.16 | 1.82 | — | 30158161 | 2.000 |
 | 2026-12-30 22:04:45 | f5fc8161 | eric-pc x64-windows | 6 | 49595403 | 11321.9 | 17375 | 1215.2 | 1.998 | 2.65 | 1.88 | — | 30158166 | 2.000 |
+| 2026-12-30 22:17:14 | d081a17f | eric-pc x64-windows | 6 | 49595229 | 11321.8 | 16703 | 1213.7 | 1.998 | 2.11 | 1.81 | — | 30157992 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
