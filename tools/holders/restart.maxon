@@ -1,0 +1,121 @@
+#if os(Windows)
+	let sessionKeyCapacity = 33
+
+	let moreData = 234
+
+	let oneFile = 1
+
+	let highShift = 32
+
+	type Resource
+		export let path as WideText
+
+		static function forPath(path String) returns Self
+			return Self{path: WideText.from(path)}
+		end 'forPath'
+	end 'Resource'
+
+	typealias ApplicationName = FixedArray with 256 CUint16
+
+	typealias ServiceName = FixedArray with 64 CUint16
+
+	// The FILETIME in RM_UNIQUE_PROCESS has DWORD alignment even on 64-bit Windows.
+	type Holder
+		export let pid as CUint32
+		export let low as CUint32
+		export let high as CUint32
+		export let application as ApplicationName
+		export let serviceName as ServiceName
+		export let kind as CInt
+		export let status as CUint32
+		export let session as CUint32
+		export let restartable as CInt
+
+		static function empty() returns Self
+			return Self{pid: 0, low: 0, high: 0, application: ApplicationName.create(), serviceName: ServiceName.create(), kind: 0, status: 0, session: 0, restartable: 0}
+		end 'empty'
+
+		function line(snapshot Snapshot, mutates windows Windows) returns String throws Failure
+			let ticks = ((high as CUint64) shl highShift) or (low as CUint64)
+			let started = try windows.utc(FileTime.of(ticks))
+			var units = WideUnits.create(0)
+			for unit in application 'name'
+				if unit == 0 then break
+				units.push(unit)
+			end 'name'
+			let name = try windows.text(units)
+			return "  restart manager: pid {pid}, started {started}, image {snapshot.imageOf(pid)}, application '{name}'\n"
+		end 'line'
+	end 'Holder'
+
+	typealias Holders = Array with Holder
+
+	foreign type RestartManager has library "rstrtmgr.dll"
+		foreign function RmStartSession(sets session CUint32, flags CUint32, mutates key WideUnits) returns CUint32
+		foreign function RmEndSession(session CUint32) returns CUint32
+		foreign function RmRegisterResources(session CUint32, files CUint32, names Resource, processCount CUint32, processes ForeignPointer, serviceCount CUint32, services ForeignPointer) returns CUint32
+		foreign function RmGetList(session CUint32, sets needed CUint32, mutates count CUint32, mutates holders Holders, mutates reasons CUint32) returns CUint32
+
+		function listed(mutates self, session CUint32, path String) returns Holders throws Failure
+			let registered = try self.RmRegisterResources(session, files: oneFile, names: Resource.forPath(path), processCount: 0, processes: ForeignPointer.none, serviceCount: 0, services: ForeignPointer.none) otherwise throw Failure.call("RmRegisterResources")
+			if registered != 0 then throw Failure.call("RmRegisterResources refused: {registered}")
+			var holders = Holders.create(0)
+			var count = 0 as CUint32
+			var reasons = 0 as CUint32
+			while true 'listing'
+				var needed as CUint32
+				let status = try self.RmGetList(session, needed: needed, count: count, holders: holders, reasons: reasons) otherwise throw Failure.call("RmGetList")
+				if status == 0 'done'
+					holders.truncate(count as Count)
+					return holders
+				end 'done'
+				if status != moreData then throw Failure.call("RmGetList refused: {status}")
+				while holders.count() < (needed as Count) 'grow'
+					holders.push(Holder.empty())
+				end 'grow'
+				count = needed
+			end 'listing'
+		end 'listed'
+
+		function holders(mutates self, path String) returns Holders throws Failure
+			var key = WideUnits.create(sessionKeyCapacity)
+			var session as CUint32
+			let started = try self.RmStartSession(session, flags: 0, key: key) otherwise throw Failure.call("RmStartSession")
+			if started != 0 then throw Failure.call("RmStartSession refused: {started}")
+			let found = try self.listed(session, path: path) otherwise (failure) 'unlisted'
+				try self.endSession(session)
+				throw failure
+			end 'unlisted'
+			try self.endSession(session)
+			return found
+		end 'holders'
+
+		function endSession(mutates self, session CUint32) throws Failure
+			let status = try self.RmEndSession(session) otherwise throw Failure.call("RmEndSession")
+			if status != 0 then throw Failure.call("RmEndSession refused: {status}")
+		end 'endSession'
+	end 'RestartManager'
+
+	function restartReport(path String, snapshot Snapshot, mutates windows Windows) returns String
+		return try ownership(path, snapshot: snapshot, windows: windows) otherwise (failure) 'unlisted'
+			return "  restart manager: could not run ({failure.text()})\n"
+		end 'unlisted'
+	end 'restartReport'
+
+	function ownership(path String, snapshot Snapshot, mutates windows Windows) returns String throws Failure
+		var manager = try RestartManager.open() otherwise (failure) 'unavailable'
+			throw Failure.call("Restart Manager: {failure}")
+		end 'unavailable'
+		let holders = try manager.holders(path) otherwise (failure) 'unlisted'
+			manager.close()
+			throw failure
+		end 'unlisted'
+		manager.close()
+		if holders.isEmpty() then return "  restart manager: lists no process\n"
+		var report = ""
+		for holder in holders 'each'
+			report = "{report}{try holder.line(snapshot, windows: windows)}"
+		end 'each'
+		return report
+	end 'ownership'
+#endif

@@ -1,6 +1,6 @@
 // Count the Linux compiler in WSL, separately from the native builds whose wall times the watch reads. The gate owns the
 // inputs and the comparison. Only the Linux launcher attaches a counter to the child before its exec.
-let instructionScript = "tools/scripts/selftime-instructions.py"
+let instructionLauncher = "linux-instructions"
 
 let instructionDeadline = 90000 as WaitDeadlineMs
 
@@ -9,6 +9,8 @@ let instructionCompiler = "linux-c2"
 let instructionTarget = "--target=x64-linux"
 
 let instructionFallback = "per 1000 lines"
+
+let refusedBuild = 2
 
 union Input
 	counted(instructions Count)
@@ -42,6 +44,21 @@ function linuxPath(path String) returns String throws sys.Failure
 	return try Wsl.path(path) otherwise throw sys.fail("WSL cannot reach {path}")
 end 'linuxPath'
 
+function linuxBuild(tree String, compiler String, args StringArray, what String) throws sys.Failure
+	let built = try sys.ranWithin(tree, env: compilers.cacheOffEnvironment(), name: compiler, args: args, deadline: instructionDeadline)
+	if not built.succeeded then throw sys.fail("{what}: {built.endText()}: {sys.firstLine(built.output)}")
+end 'linuxBuild'
+
+// The measured tree can precede the counter's sources and the language they use. The gate's own seed builds the launcher.
+function buildCounter(root String, work String) throws sys.Failure
+	let seed = try compilers.installedSeed(root)
+	let launcher = FilePath.joinedSpelling(work, name: instructionLauncher)
+	var flags = try programs.seedBuildFlags(root)
+	flags.append([instructionTarget, programs.instructionCounterSource])
+	let args = try compilers.buildArgs(root, compiler: seed, path: launcher, args: flags)
+	try linuxBuild(root, compiler: seed, args: args, what: "instruction counter")
+end 'buildCounter'
+
 // The count is of a cold build of one committed tree, including its own runtime and library. The same arguments on both
 // inputs leave the version defines at their defaults. A failed launch or counter is never a compiler refusal.
 function countedInput(root String, tree String, work String, revision String, spelling hosts.OutputSpelling) returns Input throws sys.Failure
@@ -49,14 +66,16 @@ function countedInput(root String, tree String, work String, revision String, sp
 	let commit = try sys.gitOutput(tree, args: ["rev-parse", "--verify", "--end-of-options", "{revision}^\{commit\}"])
 	_ = try sys.gitOutput(tree, args: ["archive", "--format=tar", "--output={archive}", commit.clone(), "--", "maxon-bin", "runtime", "stdlib"])
 	var args = StringArray.create(0)
-	args.append(["-IB", try linuxPath(try sys.absolute(root, path: instructionScript)), try linuxPath(FilePath.joinedSpelling(work, name: instructionCompiler)), try linuxPath(archive)])
+	let launcher = FilePath.joinedSpelling(work, name: instructionLauncher)
+	args.append(["--self-build", try linuxPath(FilePath.joinedSpelling(work, name: instructionCompiler)), try linuxPath(archive)])
 	args.append(["build", "--hash-env", hosts.noDebugInfoFlag.clone(), "maxon-bin"])
 	args.append(hosts.outputArgs(spelling, path: "self"))
-	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: Wsl.executable().displayName(), args: Wsl.distributionProgram("python3", arguments: args), deadline: instructionDeadline)
-	return try instructionReading(out.standardOutput.trim(), succeeded: out.succeeded, refused: out.exitedWith(2), problem: "{out.endText()}: {sys.firstLine(out.output)}")
+	let run = try Wsl.maxonRun(launcher, launcher: launcher, arguments: args, ends: WslLauncherEnds.atHangup) otherwise throw sys.fail("WSL cannot launch {launcher}")
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: Wsl.executable().displayName(), args: run.arguments, deadline: instructionDeadline)
+	return try instructionReading(out.standardOutput.trim(), succeeded: out.succeeded, refused: out.exitedWith(refusedBuild), problem: "{out.endText()}: {sys.firstLine(out.output)}")
 end 'countedInput'
 
-// Python itself exits 2 when the launcher is missing. Only the launcher can say that the compiler refused this input.
+// Only the launcher's refusal marker together with its exit code can select the fallback comparison.
 function instructionReading(output String, succeeded bool, refused bool, problem String) returns Input throws sys.Failure
 	if refused and output == "build refused" then return Input.refused
 	if not succeeded then throw sys.fail("WSL: {problem}")
@@ -68,11 +87,11 @@ end 'instructionReading'
 function countInstructions(root String, tree String, work String, options Options, record Record) returns InstructionCount throws sys.Failure
 	if hosts.target() != "x64-windows" then throw sys.fail("the counter runs under WSL on x64 Windows")
 	if record.c2 == 0 then throw sys.fail("no self compile")
+	try buildCounter(root, work: work)
 	let c1 = FilePath.joinedSpelling(work, name: "c1{hosts.executableSuffix()}")
 	let linux = FilePath.joinedSpelling(work, name: instructionCompiler)
 	let args = try compilers.Builder.make(tree).selfBuildArgs(c1, path: linux, extra: [instructionTarget])
-	let built = try sys.ranWithin(tree, env: compilers.cacheOffEnvironment(), name: c1, args: args, deadline: instructionDeadline)
-	if not built.succeeded then throw sys.fail("Linux C2: {built.endText()}: {sys.firstLine(built.output)}")
+	try linuxBuild(tree, compiler: c1, args: args, what: "Linux C2")
 	let spelling = try hosts.outputSpelling(tree, compiler: c1)
 	let own = try countedInput(root, tree: tree, work: work, revision: record.commit, spelling: spelling)
 	var raw as Count

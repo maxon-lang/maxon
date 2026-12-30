@@ -1,0 +1,46 @@
+#if os(Windows)
+	test 'relative and dotted image paths compare as full paths even when the image is gone'
+		let here = try Directory.currentPath() otherwise panic("no working directory")
+		var windows = try Windows.open() otherwise panic("cannot open kernel32")
+		for name in ["main.maxon", "missing-image.exe"] 'images'
+			let image = here.join(name)
+			for spelling in [".\\{name}", "{here.path}\\other\\..\\{name}"] 'spellings'
+				let target = try windows.comparable(spelling) otherwise panic("cannot expand {spelling}")
+				let same = try windows.samePath(target, image: image.path) otherwise panic("cannot compare {target}")
+				try Expect.isTrue(same, message: "{spelling} became {target} instead of {image.path}")
+			end 'spellings'
+		end 'images'
+		windows.close()
+	end 'relative and dotted image paths compare as full paths even when the image is gone'
+
+	test 'CIM times with offsets and FILETIME ticks give UTC with seven fractional digits'
+		var windows = try Windows.open() otherwise panic("cannot open kernel32")
+		let west = try windows.creationTime("19991231183000.012345-330") otherwise panic("invalid west time")
+		let east = try windows.creationTime("20000101053000.012345+330") otherwise panic("invalid east time")
+		let ticks = try windows.utc(FileTime.of(125911584000123457)) otherwise panic("invalid FILETIME")
+		windows.close()
+		try Expect.isTrue(west == "2000-01-01T00:00:00.0123450Z" and west == east, message: "CIM times became {west} and {east}")
+		try Expect.isTrue(ticks == "2000-01-01T00:00:00.0123457Z", message: "FILETIME became {ticks}")
+	end 'CIM times with offsets and FILETIME ticks give UTC with seven fractional digits'
+
+	test 'the holder probe finds the running test by its mapped image and by its process entry'
+		let executable = try Process.executablePath() otherwise panic("the test cannot find its own image")
+		var windows = try Windows.open() otherwise panic("cannot open kernel32")
+		let snapshot = Snapshot.read(windows)
+		let holders = restartReport(executable.path, snapshot: snapshot, windows: windows)
+		let images = imageReport(executable.path, snapshot: snapshot, windows: windows)
+		let status = monitoringReport(windows)
+		windows.close()
+		let report = "{holders}{images}{status}"
+		for expected in ["restart manager: pid {Process.id()}, started ", "image: pid {Process.id()}, parent ", "command line ", "defender real-time monitoring: "] 'parts'
+			try Expect.isTrue(report.contains(expected), message: "the holder report lacks {expected:q}: {report}")
+		end 'parts'
+	end 'the holder probe finds the running test by its mapped image and by its process entry'
+#endif
+
+test 'the report distinguishes an inaccessible image from a process absent at the snapshot'
+	let row = [Property.present("17"), Property.present("2"), Property.absent, Property.absent, Property.absent] as Properties
+	let images = [Image.from(row)] as Images
+	try Expect.isTrue(pathOf(images, pid: 17) == "unreadable", message: "the process had no visible image")
+	try Expect.isTrue(pathOf(images, pid: 18) == "not in the process list read before the restart manager was asked", message: "the process was not yet listed")
+end 'the report distinguishes an inaccessible image from a process absent at the snapshot'

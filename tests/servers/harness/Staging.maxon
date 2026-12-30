@@ -6,8 +6,6 @@ public let PortablePathSeparator = "/"
 
 public let WindowsPathSeparator = "\\"
 
-public let SupportFixturesDirName = "tests/support/fixtures"
-
 public function listing(dir FilePath) returns FilePathArray
 	return try Directory.list(dir) otherwise (e) 'unlisted'
 		panic("the gate could not run — could not list {dir.path}: {e.name}")
@@ -190,9 +188,7 @@ let NothingFoundIsNoRefusalReason = "a delete that found nothing at the path is 
 
 	let BusyMeaning = "a sharing violation: a process holds it open without sharing delete"
 
-	let HolderProbeFixtureName = "holders"
-
-	let HolderProbeScriptName = "holders.ps1"
+	let HolderProbeRoot = "tools/holders"
 
 	let HolderProbeDeadlineMs = 30000 as Count
 
@@ -379,16 +375,20 @@ end 'directoryRefusalMeaning'
 		return stillThere
 	end 'entriesStillThere'
 
-	// A probe that cannot run becomes a line of the report, never a panic that would replace it: hence
-	// `runIn` with a deadline over `runSystemTool`, and a missing script left to the probe's own exit.
-	function probeHolders(stillThere FilePathArray, mutates lines StringArray)
-		let script = supportFixtureScript(HolderProbeFixtureName, script: HolderProbeScriptName)
-		var arguments = windowsScriptArguments(script)
+	function holderProbeArguments(stillThere FilePathArray, mutates lines StringArray) returns StringArray
+		let probe = checkoutFile(HolderProbeRoot)
+		var arguments = [ExecuteCommandName, "{probe.path}"] as StringArray
 		for entry in stillThere 'eachEntry'
 			arguments.push("{entry.path}")
 		end 'eachEntry'
-		lines.push("{HolderProbeHeading} ({script.path}):")
-		let ran = try runIn(Executable.name(WindowsShellName), arguments: arguments, staged: checkoutRoot(), deadline: HolderProbeDeadlineMs as WaitDeadlineMs) otherwise (failure) 'probeFailed'
+		lines.push("{HolderProbeHeading} ({probe.path}):")
+		return arguments
+	end 'holderProbeArguments'
+
+	// A probe that cannot run becomes a line of the report, never a panic that would replace it.
+	function probeHolders(stillThere FilePathArray, mutates lines StringArray)
+		let arguments = holderProbeArguments(stillThere, lines: lines)
+		let ran = try runCompiler(arguments, staged: checkoutRoot(), deadline: HolderProbeDeadlineMs as WaitDeadlineMs) otherwise (failure) 'probeFailed'
 			lines.push(probeFailure(failure.displayReason()))
 			pushProbeOutputOf(failure, lines: lines)
 			return

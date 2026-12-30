@@ -1,0 +1,73 @@
+let codeComdat = 0x60501020 as Word32
+
+let tableComdat = 0x40301040 as Word32
+
+let readOnlyData = 0x40300040 as Word32
+
+let overflowData = 0xC1400040 as Word32
+
+let anySelection = 2 as Byte
+
+let associative = 5 as Byte
+
+let address64 = 1 as Word16
+
+let imageRelative32 = 3 as Word16
+
+let textName = ".text$a"
+
+let unwindName = ".xdata$a"
+
+let rowsName = ".pdata$a"
+
+let relocationOverflow = 0xffff as Word16
+
+let shapesSections = 5 as Word16
+
+let textSection = 1 as Word16
+
+let unwindSection = 2 as Word16
+
+let rowsSection = 3 as Word16
+
+let unwindRowBytes = 12
+
+let addressBytes = 8
+
+let rowRelocations = 3 as Word16
+
+let overflowEntries = 3 as Word32
+
+function relocation(mutates table ByteArray, at Word32, index Word32, kind Word16)
+	table.appendWord32(at)
+	table.appendWord32(index)
+	table.appendWord16(kind)
+end 'relocation'
+
+function shapes() returns ByteArray
+	var object = Coff.make(shapesSections)
+	// The section name //AAAAAE encodes the offset of the first string in base 64.
+	if object.addName(".rdata$shapes_long_name") != stringLengthBytes then panic("unexpected first string offset")
+	object.definition(textName, section: textSection, selection: anySelection)
+	let unwindIndex = object.symbolCount()
+	object.definition(unwindName, section: unwindSection, parent: textSection, selection: associative)
+	object.definition(rowsName, section: rowsSection, parent: unwindSection, selection: associative)
+	let functionIndex = object.symbolCount()
+	object.symbol("shapes_function", storage: classExternal, section: textSection)
+	object.alias("shapes_alias", target: functionIndex)
+	object.symbol("shapes_table", storage: classExternal, section: shapesSections)
+	var rows = ByteArray.create(0)
+	relocation(rows, at: 0, index: functionIndex, kind: imageRelative32)
+	relocation(rows, at: 4, index: functionIndex, kind: imageRelative32)
+	relocation(rows, at: 8, index: unwindIndex, kind: imageRelative32)
+	var data = ByteArray.create(0)
+	relocation(data, at: overflowEntries, index: 0, kind: 0)
+	relocation(data, at: 0, index: functionIndex, kind: address64)
+	relocation(data, at: addressBytes, index: functionIndex, kind: address64)
+	object.section(textName, flags: codeComdat, data: b"\xC3")
+	object.section(unwindName, flags: tableComdat, data: b"\x01\x00\x00\x00")
+	object.section(rowsName, flags: tableComdat, data: ByteArray.create(unwindRowBytes), relocations: rows, count: rowRelocations)
+	object.section("//AAAAAE", flags: readOnlyData, data: b"long")
+	object.section(dataName, flags: overflowData, data: ByteArray.create(2 * addressBytes), relocations: data, count: relocationOverflow)
+	return object.bytes()
+end 'shapes'

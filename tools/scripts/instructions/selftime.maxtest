@@ -1,0 +1,57 @@
+test 'the counter stages committed sources and a private executable beside them'
+	let root = try Directory.createTemporary("selftime-archive-*") otherwise panic("no test directory")
+	let source = root.join("sources.tar")
+	var writer = try Archive.create(source, format: ArchiveFormat.tar) otherwise panic("no archive")
+	writer.addBytes(b"sample", at: ArchivePath from "maxon-bin/a.maxon")
+	try writer.finish() otherwise panic("cannot write archive")
+	let binary = root.join("linux-c2")
+	try File.writeText(binary, content: "binary") otherwise panic("cannot write compiler")
+	let staged = try Directory.createTemporary("work-*", parent: root) otherwise panic("no staging directory")
+	try stageCompiler(binary, archive: source, root: staged) otherwise (error) 'failed'
+		panic("{error.text()}")
+	end 'failed'
+	let program = staged.join("compiler")
+	Expect.equal(try File.readText(program) otherwise panic("missing compiler"), expected: "binary")
+	Expect.equal(try File.readText(staged.join("maxon-bin").join("a.maxon")) otherwise panic("missing sources"), expected: "sample")
+	#if os(Linux)
+		let mode = try File.mode(program) otherwise panic("missing compiler mode")
+		if not mode.isExecutableByOwner() then panic("compiler cannot run")
+	#endif
+	if not Directory.removeTree(root).isEmpty() then panic("test directory remains")
+end 'the counter stages committed sources and a private executable beside them'
+
+test 'only an executed compiler that exits unsuccessfully refuses a build'
+	let root = try Directory.createTemporary("selftime-output-*") otherwise panic("no test directory")
+	let failure = TerminationStatus.exited(2)
+	let started = CounterWords.of(10, enabled: 5, running: 5)
+	let unstarted = CounterWords.of(0, enabled: 0, running: 0)
+	Expect.equal(resultOf(root, status: failure, words: started), expected: "refused: refused here")
+	Expect.equal(resultOf(root, status: failure, words: unstarted), expected: "the program exited with 2")
+	let killed = TerminationStatus.signalled(9)
+	Expect.equal(resultOf(root, status: killed, words: started), expected: "the program {killed.description()}")
+	Expect.equal(resultOf(root, status: TerminationStatus.exited(0), words: started), expected: "compiler produced no self build")
+	try File.writeText(root.join("self"), content: "built") otherwise panic("cannot write output")
+	Expect.equal(resultOf(root, status: TerminationStatus.exited(0), words: started), expected: "10")
+	if not Directory.removeTree(root).isEmpty() then panic("test directory remains")
+end 'only an executed compiler that exits unsuccessfully refuses a build'
+
+function resultOf(root FilePath, status TerminationStatus, words CounterWords) returns String
+	let count = try buildResult(root, status: status, words: words, output: b"  refused here \nnext\n") otherwise (error) 'failed'
+		return "refused: {error.text()}" if error.isBuildRefusal() else error.text()
+	end 'failed'
+	return "{count}"
+end 'resultOf'
+
+#if os(Linux)
+	test 'executable text without an interpreter fails to launch before a counter is requested'
+		let root = try Directory.createTemporary("selftime-launch-*") otherwise panic("no test directory")
+		let program = root.join(compilerName)
+		try writeNewFile(program, bytes: b"exit 3\n", mode: FilePermission.executable) otherwise panic("cannot write invalid compiler")
+		if let count = try countedCompiler(program, args: StringArray.create(0), root: root) 'launched'
+			panic("counted {count} instructions of a text file")
+		end 'launched' else (failure) 'failed'
+			if not failure.text().startsWith("cannot launch compiler: ") then panic("expected a launch failure, got {failure.text()}")
+		end 'failed'
+		if not Directory.removeTree(root).isEmpty() then panic("test directory remains")
+	end 'executable text without an interpreter fails to launch before a counter is requested'
+#endif

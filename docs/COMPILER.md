@@ -773,7 +773,7 @@ the one walk-up from the project's scratch directory to the checkout.
 tree that a `#if os` branch can sit in, each a directory and the command that compiles it for a target and runs nothing: `maxon-bin`
 (`selftest --compile-only --verify-ir`: x64's allocator once panicked on a file of tests that arm64 compiled), `runtime` (`check
 runtime`), `stdlib` (`check stdlib --tests --codegen --verify-ir`, its files of tests with it), the tools by the names the host's steps use (`tools/gate`, `tools/gen`, `tools/sitesync`, `tools/ci`, `tools/release`,
-`tools/convert`, `tools/fuzzshards`, `tools/reach`, `tools/wsllauncher`, `tools/benchrun`, `tools/probes`, `tools/scripts/instructions`), the application `apps/maxgrep`, and every project of tests of its own below
+`tools/convert`, `tools/fuzzshards`, `tools/reach`, `tools/wsllauncher`, `tools/benchrun`, `tools/probes`, `tools/objects`, `tools/holders`, `tools/scripts/instructions`), the application `apps/maxgrep`, and every project of tests of its own below
 `tests/` (a directory that holds a project file, `tests/servers` among them, outside `tests/modules/`, whose projects are cases of the
 corpus), which is found and never named, so a new one needs no row. A tool or a project of tests is compiled as `test <dir>
 --compile-only` when it holds a `.maxtest` file and as `check <dir> --codegen --verify-ir` when it holds none. The full gate's
@@ -1007,7 +1007,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files declare no test (helpers that its spec tests compile with, as `stdlib/net/tls/`'s) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all), which meets a branch that only another target compiles |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`): every module's tests built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met, where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it) |
-| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/reach/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/scripts/instructions/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/release/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`, `apps/maxgrep/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
+| a tree of the table of trees (`tools/gate/suites/trees.maxon`: `runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/reach/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/objects/`, `tools/holders/`, `tools/scripts/instructions/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/`, `tools/release/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/probes/`, `tools/stress/`, `apps/maxgrep/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test runs) |
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
 | a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules, and hold the short list of commands to what the compiler prints (a few seconds) |
 | a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
@@ -1147,9 +1147,11 @@ and the runtime and library modules it reaches, each compiled whole. For Instruc
 
 **Instructions.** On x64 Windows, C1 also builds an x64 Linux C2. In the default WSL distribution, this compiler builds
 the commit's `maxon-bin/` with its `runtime/` and `stdlib/`, the build cache off and `MAXON_HASH_SEED=1111111111111111`.
-The final Instructions cell records the user-mode instructions retired during this build. The Python 3 launcher
-(`tools/scripts/selftime-instructions.py`) uses `perf_event_open` to start counting at exec, including the compiler's workers
-and child processes. It needs permission to count user-mode instructions for its own child. It installs nothing and changes
+The final Instructions cell records the user-mode instructions retired during this build. The gate's pinned seed builds
+`tools/scripts/instructions/` for x64 Linux. Its `--self-build` mode unpacks the committed sources into a temporary directory,
+stages the compiler beside them and starts it directly. Linux stops the compiler at exec, before its first instruction.
+The counter attaches with `perf_event_open` and detaches the tracer to let the compiler run, counting its workers and
+child processes too. It needs permission to trace its own child and count its user-mode instructions. It installs nothing and changes
 no system settings. A missing tool, a counter that ran for only part of the build or any other failure to count leaves
 `—` in the cell and one reason in Stage. The native timings stand. Older rows without the column still supply their other figures.
 
@@ -1417,6 +1419,11 @@ what the module may; they are exported source of that module, which the linker l
 call them. The tests (`test` declarations in each module's `.maxtest` files, run by `maxon test maxon-bin/<module>` or all of them by `maxon selftest`) test the compiler's parts on programs and IR built by hand. The tests of `tools/gen/`
 and `tools/gate/` are `.maxtest` files of their modules too (the steps `generators' tests` and `gate's tests`), and `tests/servers/`, the servers' corpus, is a project of its own run by `maxon test tests/servers` (the step `server tests`); the
 encoders are proved against real bytes by `maxon-bin/backend/golden.maxtest`.
+
+On Windows, when the server tests cannot remove staged files, the harness runs `maxon execute tools/holders <path>...`
+with a 30-second deadline. The probe asks Restart Manager which processes hold each file, checks for processes running
+the file as an executable, and reports the status of Defender real-time monitoring. If a query fails, its diagnostic
+accompanies the original cleanup failure.
 
 Each `tests/**/*.maxon` is one program, except under `tests/modules/`, where each directory is a project and its files,
 at any depth, carry the directives: the runner reads its source files as the project loads them, then every other file of Maxon text
@@ -2442,7 +2449,8 @@ the gate builds in the same way (step `nightly fuzz runner`); so is `tools/reach
 seed (step `site pages`, `gate site`); so is `tools/wsllauncher/`, WSL's launcher of a Linux program,
 which the gate builds (step `WSL launcher`); and so is `tools/benchrun/`, the benchmark runner (`docs/benchmarks.md`), which the gate builds in the same way (step `bench runner`); so is `tools/probes/`, the probes of the scheduler and the allocator and of the library's archives (`tools/probes/README.md`), which the gate builds in the same way, to compile the programs of `tools/stress/` (step `stress programs`) and to try the archives (steps `archive probe` and `fuzz archives`); and so is `tools/scripts/instructions/`, which counts a
 program's instructions ("Counting a program's instructions"), which the gate builds in the same way (step `instruction counter`);
-nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
+the gate also builds and tests `tools/objects/` (step `object generator`) and `tools/holders/` (step `holder probe`).
+Nothing in `maxon-bin/` depends on them. A module exports only what another module uses.
 
 ### Generated code
 
@@ -11424,9 +11432,12 @@ checks, the handlers that the unwind tables of a `/GS` function name, the failur
 `_fltused`, `atexit`, `at_quick_exit`, `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through, and clang's helpers for 128-bit
 integers and `_Complex`. It has as another name of something, as a weak external of COFF's alias kind, the old names of
 Microsoft's `oldnames.lib` for functions that `ucrtbase.dll` has with an underscore (`oldnames.txt`, of which
-`aliases.ps1` makes a member for each name and for its import), and `__chkstk` and `_fltused`, whose own symbols have other
+`tools/objects` makes a member for each name and for its import with `objects aliases oldnames.txt`), and `__chkstk` and `_fltused`, whose own symbols have other
 names, so that a library's definition of either is the one that its members use. A link takes what the archive defines
-itself before the archives of the type, and what it has as another name after them. `x64-windows-system-names.txt` is the names
+itself before the archives of the type, and what it has as another name after them. `objects nameless <file.obj>...`
+removes the assembler's path and stamp from the objects in place, keeping the signature of `.debug$S`.
+The same tool writes the COFF reader's fixture with `objects shapes` (`tests/support/objects/static/shapes.txt`).
+`x64-windows-system-names.txt` is the names
 that `ucrtbase.dll`, `kernel32.dll` and `ntdll.dll` export: a part for each DLL under a heading of its file's version and
 SHA-256, one name a line, a variable's followed by ` data`. A name is in the part of the first of the three that has it, a
 name that the support archive defines is in none, and a forwarded export is a function unless its target in one of the

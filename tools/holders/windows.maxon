@@ -1,0 +1,134 @@
+#if os(Windows)
+	typealias WideUnits = Array with CUint16
+
+	typealias Utf8Bytes = Array with CUint8
+
+	let utf8CodePage = 65001
+
+	let bytesPerUnit = 3
+
+	enum Expansion
+		fullPath
+		longName
+	end 'Expansion'
+
+	foreign type Windows has library "kernel32.dll"
+		foreign function GetFullPathNameW(path WideText, capacity CUint32, mutates expanded WideUnits, part ForeignPointer) returns CUint32
+		foreign function GetLongPathNameW(path WideText, mutates expanded WideUnits, capacity CUint32) returns CUint32
+		foreign function CompareStringOrdinal(a WideText, aUnits CInt, b WideText, bUnits CInt, ignoreCase CInt) returns CInt
+		foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns CInt
+		foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns CInt
+		foreign function WideCharToMultiByte(page CUint, flags CUint32, source WideUnits, count CInt, mutates bytes Utf8Bytes, capacity CInt, fallback ForeignPointer, used ForeignPointer) returns CInt
+
+		function text(mutates self, units WideUnits) returns String throws Failure
+			if units.isEmpty() then return ""
+			let capacity = try (units.count() * bytesPerUnit) as CInt otherwise throw Failure.call("wide text too long")
+			var bytes = Utf8Bytes.create(capacity as Count)
+			let count = try units.count() as CInt otherwise panic("the capacity fits")
+			let size = try self.WideCharToMultiByte(utf8CodePage, flags: 0, source: units, count: count, bytes: bytes, capacity: capacity, fallback: ForeignPointer.none, used: ForeignPointer.none) otherwise throw Failure.call("WideCharToMultiByte")
+			if size == 0 then throw Failure.call("WideCharToMultiByte refused the text")
+			var text = ByteArray.create(0)
+			for i in 0 upto (try size as Count otherwise panic("positive size")) 'eachByte'
+				text.push((try bytes.get(i) otherwise panic("more UTF-8 than the given room")) as Byte)
+			end 'eachByte'
+			return String.from(text)
+		end 'text'
+
+		function expand(mutates self, path String, form Expansion) returns String throws Failure
+			let name = WideText.from(path)
+			var capacity = 0 as CUint32
+			while true 'size'
+				var units = WideUnits.create(capacity as Count)
+				let length = match form 'expansion'
+					fullPath gives try self.GetFullPathNameW(name, capacity: capacity, expanded: units, part: ForeignPointer.none) otherwise throw Failure.call("GetFullPathNameW")
+					longName gives try self.GetLongPathNameW(name, expanded: units, capacity: capacity) otherwise throw Failure.call("GetLongPathNameW")
+				end 'expansion'
+				if length == 0 then return path.clone()
+				if length < capacity 'fits'
+					units.truncate(length as Count)
+					return try self.text(units)
+				end 'fits'
+				capacity = length
+			end 'size'
+		end 'expand'
+
+		function comparable(mutates self, path String) returns String throws Failure
+			let full = try self.expand(path, form: Expansion.fullPath)
+			return try self.expand(full, form: Expansion.longName)
+		end 'comparable'
+
+		function samePath(mutates self, target String, image String) returns bool throws Failure
+			let b = try self.comparable(image)
+			let answer = try self.CompareStringOrdinal(WideText.from(target), aUnits: terminated, b: WideText.from(b), bUnits: terminated, ignoreCase: ignoreCase) otherwise throw Failure.call("CompareStringOrdinal")
+			if answer == 0 then throw Failure.call("CompareStringOrdinal refused a path")
+			return answer == equal
+		end 'samePath'
+
+		function utc(mutates self, file FileTime) returns String throws Failure
+			var time as SystemTime
+			let read = try self.FileTimeToSystemTime(file, time: time) otherwise throw Failure.call("FileTimeToSystemTime")
+			if read == 0 then throw Failure.call("invalid FILETIME")
+			let fraction = file.ticks mod ticksPerSecond
+			return "{time.year:04}-{time.month:02}-{time.day:02}T{time.hour:02}:{time.minute:02}:{time.second:02}.{fraction:07}Z"
+		end 'utc'
+
+		function creationTime(mutates self, text String) returns String throws Failure
+			if text.byteLength() != cimTimestampBytes then return "unreadable"
+			let local = try SystemTime.local(text)
+			var file as FileTime
+			let read = try self.SystemTimeToFileTime(local, file: file) otherwise throw Failure.call("SystemTimeToFileTime")
+			if read == 0 then throw Failure.call("invalid CIM time {text}")
+			let fraction = try Microseconds.fromDigits(text.sliceBytes(15, endPos: 21).clone()) otherwise throw Failure.call("invalid CIM fraction {text}")
+			let offset = try OffsetMinutes.fromDigits(text.sliceBytes(22, endPos: cimTimestampBytes).clone()) otherwise throw Failure.call("invalid CIM offset {text}")
+			let minutes = (offset as FullRangeInt) if text.byteAt(21) == '+' else -(offset as FullRangeInt)
+			let ticks = try ((file.ticks as FullRangeInt) + (fraction as FullRangeInt) * ticksPerMicrosecond - minutes * ticksPerMinute) as CUint64 otherwise throw Failure.call("CIM time outside FILETIME {text}")
+			return try self.utc(FileTime.of(ticks))
+		end 'creationTime'
+	end 'Windows'
+
+	let terminated = -1
+
+	let ignoreCase = 1
+
+	let equal = 2
+
+	typealias OffsetMinutes = int(0 to 999)
+
+	typealias Microseconds = int(0 to 999999)
+
+	let ticksPerMicrosecond = 10
+
+	let ticksPerSecond = 10_000_000
+
+	let ticksPerMinute = 60 * ticksPerSecond
+
+	// CIM_DATETIME is yyyymmddHHMMSS.ffffff with a signed offset in minutes.
+	let cimTimestampBytes = 25
+
+	function digits(text String, from Count, past Count) returns CUint16 throws Failure
+		return try CUint16.fromDigits(text.sliceBytes(from, endPos: past).clone()) otherwise throw Failure.call("invalid CIM time {text}")
+	end 'digits'
+
+	type FileTime
+		export let ticks as CUint64
+
+		static function of(ticks CUint64) returns Self
+			return Self{ticks: ticks}
+		end 'of'
+	end 'FileTime'
+
+	type SystemTime
+		export let year as CUint16
+		export let month as CUint16
+		export let weekDay as CUint16
+		export let day as CUint16
+		export let hour as CUint16
+		export let minute as CUint16
+		export let second as CUint16
+		export let milliseconds as CUint16
+
+		static function local(text String) returns Self throws Failure
+			return Self{year: try digits(text, from: 0, past: 4), month: try digits(text, from: 4, past: 6), weekDay: 0, day: try digits(text, from: 6, past: 8), hour: try digits(text, from: 8, past: 10), minute: try digits(text, from: 10, past: 12), second: try digits(text, from: 12, past: 14), milliseconds: 0}
+		end 'local'
+	end 'SystemTime'
+#endif

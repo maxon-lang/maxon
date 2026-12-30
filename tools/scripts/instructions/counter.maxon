@@ -1,6 +1,4 @@
-// The count of one run, by Linux's perf_event_open. The counter is attached to a shell that waits, before the shell becomes the
-// program: the program's exec starts it, and every thread and process that the program makes inherits it. The kernel and the
-// hypervisor are left out.
+// A shell starts counting at exec. A compiler starts already stopped at exec, before its first instruction.
 
 #if os(Linux)
 	#if arch(x64)
@@ -21,8 +19,10 @@
 	// read_format's PERF_FORMAT_TOTAL_TIME_ENABLED and PERF_FORMAT_TOTAL_TIME_RUNNING.
 	let bothTimes = 3 as CUint64
 
-	// The bits of the flags: disabled, inherit, exclude_kernel, exclude_hv and enable_on_exec.
-	let countedAtExec = 0x1063 as CUint64
+	// Inherit, exclude_kernel and exclude_hv. A waiting shell also needs disabled and enable_on_exec.
+	let countNow = 0x62 as CUint64
+
+	let countedAtExec = countNow or 0x1001
 
 	let anyProcessor = -1 as CInt
 
@@ -42,8 +42,8 @@
 		var breakpointType as CUint32
 		var breakpointAddress as CUint64
 
-		static function userInstructions() returns Self
-			return Self{kind: hardwareEvent, size: attributesSize, config: instructionsRetired, samplePeriod: 0, sampleType: 0, readFormat: bothTimes, flags: countedAtExec, wakeupEvents: 0, breakpointType: 0, breakpointAddress: 0}
+		static function userInstructions(flags CUint64) returns Self
+			return Self{kind: hardwareEvent, size: attributesSize, config: instructionsRetired, samplePeriod: 0, sampleType: 0, readFormat: bothTimes, flags: flags, wakeupEvents: 0, breakpointType: 0, breakpointAddress: 0}
 		end 'userInstructions'
 	end 'PerfEventAttributes'
 
@@ -58,8 +58,6 @@
 
 	let waitingScript = "echo; read -r gate && exec \"$0\" \"$@\" </dev/null >/dev/null"
 
-	// countedRun runs program with args once and is its count. Its standard output is discarded and its standard error is this
-	// program's.
 	function countedRun(program String, args StringArray) returns Count throws NoCount
 		var words = StringArray.create(0)
 		words.push("-c")
@@ -70,6 +68,7 @@
 			throw NoCount.notRun("{waitingShell} did not start: {error.displayReason()}")
 		end 'unstarted'
 		var counter = try PerfCounter.open() otherwise (error) 'unopened'
+			child.closeStdin()
 			child.release()
 			throw NoCount.notRun("the worker that opens the counter did not start: {error.name}")
 		end 'unopened'
@@ -94,11 +93,7 @@
 			line(_) then break
 			ended then throw NoCount.notRun("{waitingShell} ended before it was ready")
 		end 'ready'
-		let id = try child.processId() otherwise panic("instructions: a child just started has an id")
-		let pid = try id as CInt otherwise panic("instructions: the id {id} is no pid")
-		let opened = try counter.syscall(perfEventOpenNumber, attributes: PerfEventAttributes.userInstructions(), pid: pid, processor: anyProcessor, group: noGroup, flags: 0) otherwise panic("instructions: perf_event_open was not called")
-		if opened < 0 then throw NoCount.refused(counter.lastError().errno)
-		let descriptor = try opened as CInt otherwise panic("instructions: perf_event_open gave {opened}")
+		let descriptor = try attached(counter, child: child, flags: countedAtExec)
 		try child.writeStdinLine("go") otherwise (error) 'unwritten'
 			throw NoCount.notRun("the waiting shell was not told to go: {error.displayReason()}")
 		end 'unwritten'
@@ -107,11 +102,23 @@
 			throw NoCount.notRun("the program was not waited for: {error.displayReason()}")
 		end 'unwaited'
 		if not status.isSuccess() then throw NoCount.programFailed(status.description())
+		return try countOf(try reading(counter, descriptor: descriptor))
+	end 'countChild'
+
+	function attached(mutates counter PerfCounter, child StreamingSubprocess, flags CUint64) returns CInt throws NoCount
+		let id = try child.processId() otherwise panic("instructions: a child just started has an id")
+		let pid = try id as CInt otherwise panic("instructions: the id {id} is no pid")
+		let opened = try counter.syscall(perfEventOpenNumber, attributes: PerfEventAttributes.userInstructions(flags), pid: pid, processor: anyProcessor, group: noGroup, flags: 0) otherwise panic("instructions: perf_event_open was not called")
+		if opened < 0 then throw NoCount.refused(counter.lastError().errno)
+		return try opened as CInt otherwise panic("instructions: perf_event_open gave {opened}")
+	end 'attached'
+
+	function reading(mutates counter PerfCounter, descriptor CInt) returns CounterWords throws NoCount
 		var words = CounterWords.of(0, enabled: 0, running: 0)
 		let got = try counter.read(descriptor, words: words, bytes: readingBytes) otherwise panic("instructions: read was not called")
 		if got != readingBytes as CLong then throw NoCount.notRun("the counter gave {got} of its {readingBytes} bytes, errno {counter.lastError().errno}")
-		return try countOf(words)
-	end 'countChild'
+		return words
+	end 'reading'
 #else
 	// countedRun is the count of one run, which this system cannot give.
 	function countedRun(program String, args StringArray) returns Count throws NoCount

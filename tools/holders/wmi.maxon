@@ -1,0 +1,255 @@
+#if os(Windows)
+	let locatorClass = "\{4590F811-1D3A-11D0-891F-00AA004B2E24\}"
+
+	let locatorInterface = "\{DC12A687-737F-11CF-884D-00AA004B2E24\}"
+
+	let inProcessServer = 1
+
+	let apartmentThreaded = 2
+
+	let winNtAuthentication = 10
+
+	let callAuthentication = 3
+
+	let impersonate = 3
+
+	let variantBytes = 24
+
+	let pointerBytes = 8
+
+	let variantLong = 3
+
+	let variantBstr = 8
+
+	let variantWord = 21
+
+	let stdcall = 4
+
+	let noMoreObjects = 1
+
+	let infiniteWait = -1
+
+	let oneObject = 1
+
+	// Each index belongs to the interface of the method, including its inherited IUnknown methods.
+	let releaseObject = 2
+
+	let connectServer = 3
+
+	let execQuery = 20
+
+	let nextObject = 4
+
+	let getProperty = 4
+
+	type Guid
+		export let low as CUint64
+		export let high as CUint64
+	end 'Guid'
+
+	type Variant
+		export let tag as CUint64
+		export let value as ForeignPointer
+		export let rest as CUint64
+
+		static function word(value ForeignPointer) returns Self
+			return Self{tag: variantWord, value: value.clone(), rest: 0}
+		end 'word'
+	end 'Variant'
+
+	type CallResult
+		export let tag as CUint64
+		export let status as CInt
+		export let padding as CUint32
+		export let rest as CUint64
+	end 'CallResult'
+
+	typealias Arguments = Array with ForeignPointer
+
+	typealias VariantTypes = Array with CUint16
+
+	foreign type Wmi has library ["ole32.dll", "oleaut32.dll", "ucrtbase.dll"]
+		var parameters as Arguments
+		foreign function CoInitializeEx(reserved ForeignPointer, flags CUint32) returns CInt
+		foreign function CoUninitialize()
+		foreign function CoSetProxyBlanket(proxy ForeignPointer, authentication CUint32, authorization CUint32, principal ForeignPointer, level CUint32, impersonation CUint32, identity ForeignPointer, capabilities CUint32) returns CInt
+		foreign function CLSIDFromString(text WideText, sets id Guid) returns CInt
+		foreign function CoCreateInstance(classId Guid, outer ForeignPointer, context CUint32, interfaceId Guid, sets locator ForeignPointer) returns CInt
+		foreign function CoTaskMemAlloc(bytes CSize) returns ForeignPointer
+		foreign function CoTaskMemFree(memory ForeignPointer)
+		foreign function SysAllocString(text WideText) returns ForeignPointer
+		foreign function SysFreeString(text ForeignPointer)
+		foreign function SysStringLen(text ForeignPointer) returns CUint
+		foreign function VariantClear(value ForeignPointer) returns CInt
+		foreign function VariantChangeType(sets result Variant, source ForeignPointer, flags CUint16, target CUint16) returns CInt
+		foreign function DispCallFunc(instance ForeignPointer, offset CSize, convention CInt, resultType CUint16, count CUint, types VariantTypes, arguments Arguments, sets result CallResult) returns CInt
+		foreign function memcpy(destination ForeignPointer, source Variant, size CSize)
+		foreign function memmove(sets destination ForeignPointer, source ForeignPointer, size CSize)
+
+		// DispCallFunc expects pointers to VARIANTARGs, one pointer per argument. The WMI methods
+		// take only words and pointers in the Windows x64 integer argument slots.
+		function invoke(mutates self, object ForeignPointer, slot Count, arguments Arguments) returns CInt throws Failure
+			var types = VariantTypes.create(0)
+			var words = Arguments.create(0)
+			for (index, argument) in arguments.enumerated() 'args'
+				if parameters.count() == index 'more'
+					let storage = try self.CoTaskMemAlloc(variantBytes) otherwise throw Failure.call("CoTaskMemAlloc")
+					if storage == ForeignPointer.none then throw Failure.call("no memory for a VARIANT")
+					parameters.push(storage)
+				end 'more'
+				let word = (try parameters.get(index) otherwise panic("missing storage for argument {index}")).clone()
+				try self.memcpy(word, source: Variant.word(argument), size: variantBytes) otherwise throw Failure.call("memcpy")
+				words.push(word)
+				types.push(variantWord)
+			end 'args'
+			var result as CallResult
+			let offset = try (slot * pointerBytes) as CSize otherwise panic("the method index fits in a pointer")
+			let count = try words.count() as CUint otherwise panic("the parameter count fits in a UINT")
+			let status = try self.DispCallFunc(object, offset: offset, convention: stdcall, resultType: variantLong, count: count, types: types, arguments: words, result: result) otherwise (failure) 'failed'
+				throw Failure.call("DispCallFunc at slot {slot}: {failure}")
+			end 'failed'
+			try checkStatus(status, what: "DispCallFunc")
+			return result.status
+		end 'invoke'
+
+		function allocated(mutates self, text String) returns ForeignPointer throws Failure
+			let value = try self.SysAllocString(WideText.from(text)) otherwise throw Failure.call("SysAllocString")
+			if value == ForeignPointer.none then throw Failure.call("no memory for a BSTR")
+			return value
+		end 'allocated'
+
+		function objectAt(mutates self, slot ForeignPointer) returns ForeignPointer throws Failure
+			var object as ForeignPointer
+			try self.memmove(object, source: slot, size: pointerBytes) otherwise throw Failure.call("memmove")
+			if object == ForeignPointer.none then throw Failure.call("no WMI object")
+			return object
+		end 'objectAt'
+
+		function locator(mutates self) returns ForeignPointer throws Failure
+			var classId as Guid
+			var interfaceId as Guid
+			var object as ForeignPointer
+			try checkStatus(try self.CoInitializeEx(ForeignPointer.none, flags: apartmentThreaded) otherwise throw Failure.call("CoInitializeEx"), what: "CoInitializeEx")
+			try checkStatus(try self.CLSIDFromString(WideText.from(locatorClass), id: classId) otherwise throw Failure.call("CLSIDFromString"), what: "locator CLSID")
+			try checkStatus(try self.CLSIDFromString(WideText.from(locatorInterface), id: interfaceId) otherwise throw Failure.call("CLSIDFromString"), what: "locator IID")
+			try checkStatus(try self.CoCreateInstance(classId, outer: ForeignPointer.none, context: inProcessServer, interfaceId: interfaceId, locator: object) otherwise throw Failure.call("CoCreateInstance"), what: "CoCreateInstance")
+			return object
+		end 'locator'
+
+		function callWithText(mutates self, object ForeignPointer, slot Count, texts StringArray, consumes tail Arguments, what String) throws Failure
+			var arguments = Arguments.create(0)
+			for text in texts 'allocate'
+				arguments.push(try self.allocated(text))
+			end 'allocate'
+			arguments.append(tail)
+			let status = try self.invoke(object, slot: slot, arguments: arguments)
+			for index in 0 upto texts.count() 'free'
+				let text = try arguments.get(index) otherwise panic("the BSTRs precede the other arguments")
+				try self.SysFreeString(text) otherwise throw Failure.call("SysFreeString")
+			end 'free'
+			try checkStatus(status, what: what)
+		end 'callWithText'
+
+		function query(mutates self, space String, statement String, slot ForeignPointer) returns ForeignPointer throws Failure
+			let locator = try self.locator()
+			let null = ForeignPointer.none
+			try self.callWithText(locator, slot: connectServer, texts: [space.clone()], tail: [null.clone(), null.clone(), null.clone(), null.clone(), null.clone(), null.clone(), slot.clone()], what: "ConnectServer({space})")
+			_ = try self.invoke(locator, slot: releaseObject, arguments: Arguments.create(0))
+			let services = try self.objectAt(slot)
+			let security = try self.CoSetProxyBlanket(services, authentication: winNtAuthentication, authorization: 0, principal: null, level: callAuthentication, impersonation: impersonate, identity: null, capabilities: 0) otherwise throw Failure.call("CoSetProxyBlanket")
+			try checkStatus(security, what: "CoSetProxyBlanket")
+			try self.callWithText(services, slot: execQuery, texts: ["WQL", statement.clone()], tail: [null.clone(), null.clone(), slot.clone()], what: "ExecQuery({statement})")
+			_ = try self.invoke(services, slot: releaseObject, arguments: Arguments.create(0))
+			return try self.objectAt(slot)
+		end 'query'
+
+		function property(mutates self, object ForeignPointer, name String, slot ForeignPointer, mutates windows Windows) returns Property throws Failure
+			let null = ForeignPointer.none
+			try self.callWithText(object, slot: getProperty, texts: [name.clone()], tail: [null.clone(), slot.clone(), null.clone(), null.clone()], what: "Get({name})")
+			let tag = try self.readMemory(slot, count: variantTagBytes) otherwise throw Failure.call("read VARIANT")
+			if (try tag.readWord16(0) otherwise panic("a VARIANT tag is a word")) == variantNull then return Property.absent
+			var converted as Variant
+			let changed = try self.VariantChangeType(converted, source: slot, flags: 0, target: variantBstr) otherwise throw Failure.call("VariantChangeType")
+			let cleared = try self.VariantClear(slot) otherwise throw Failure.call("VariantClear")
+			try checkStatus(cleared, what: "VariantClear")
+			try checkStatus(changed, what: "VariantChangeType({name})")
+			let length = try self.SysStringLen(converted.value) otherwise throw Failure.call("SysStringLen")
+			let bytes = try self.readMemory(converted.value, count: (length as Count) * wideUnitBytes) otherwise throw Failure.call("read BSTR")
+			try self.SysFreeString(converted.value) otherwise throw Failure.call("SysFreeString")
+			var units = WideUnits.create(0)
+			for i in 0 upto (length as Count) 'units'
+				units.push((try bytes.readWord16(i * wideUnitBytes) otherwise panic("the BSTR was read whole")) as CUint16)
+			end 'units'
+			return Property.present(try windows.text(units))
+		end 'property'
+
+		function read(mutates self, space String, className String, fields StringArray, mutates windows Windows) returns Rows throws Failure
+			let slot = try self.CoTaskMemAlloc(variantBytes) otherwise throw Failure.call("CoTaskMemAlloc")
+			let count = try self.CoTaskMemAlloc(pointerBytes) otherwise throw Failure.call("CoTaskMemAlloc")
+			if slot == ForeignPointer.none or count == ForeignPointer.none then throw Failure.call("no memory for WMI results")
+			let objects = try self.query(space, statement: "SELECT {fields.joined(separator: ", ")} FROM {className}", slot: slot)
+			var rows = Rows.create(0)
+			while true 'objects'
+				let status = try self.invoke(objects, slot: nextObject, arguments: [ForeignPointer.constant(infiniteWait), ForeignPointer.constant(oneObject), slot.clone(), count.clone()])
+				if status == noMoreObjects then break
+				try checkStatus(status, what: "Next")
+				let object = try self.objectAt(slot)
+				var row = Properties.create(0)
+				for field in fields 'properties'
+					row.push(try self.property(object, name: field, slot: slot, windows: windows))
+				end 'properties'
+				_ = try self.invoke(object, slot: releaseObject, arguments: Arguments.create(0))
+				rows.push(row)
+			end 'objects'
+			_ = try self.invoke(objects, slot: releaseObject, arguments: Arguments.create(0))
+			try self.CoTaskMemFree(slot) otherwise throw Failure.call("CoTaskMemFree")
+			try self.CoTaskMemFree(count) otherwise throw Failure.call("CoTaskMemFree")
+			for word in exchange(parameters, value: Arguments.create(0)) 'free'
+				try self.CoTaskMemFree(word) otherwise throw Failure.call("CoTaskMemFree")
+			end 'free'
+			try self.CoUninitialize() otherwise throw Failure.call("CoUninitialize")
+			return rows
+		end 'read'
+	end 'Wmi'
+
+	typealias Rows = Array with Properties
+
+	function listing(space String, className String, fields StringArray, mutates windows Windows) returns Rows throws Failure
+		var wmi = try Wmi.open(Arguments.create(0)) otherwise (failure) 'unavailable'
+			throw Failure.call("WMI: {failure}")
+		end 'unavailable'
+		let rows = try wmi.read(space, className: className, fields: fields, windows: windows) otherwise (failure) 'unreadable'
+			wmi.close()
+			throw failure
+		end 'unreadable'
+		wmi.close()
+		return rows
+	end 'listing'
+
+	let variantTagBytes = 2
+
+	let variantNull = 1
+
+	let missingNamespace = -2147217394
+
+	let missingClass = -2147217392
+
+	let wideUnitBytes = 2
+
+	union Failure implements Error
+		call(message String)
+		unavailable(what String)
+
+		function text() returns String
+			return match self 'reason'
+				call(message) gives message.clone()
+				unavailable(what) gives "{what} is unavailable"
+			end 'reason'
+		end 'text'
+	end 'Failure'
+
+	function checkStatus(status CInt, what String) throws Failure
+		if status == missingNamespace or status == missingClass then throw Failure.unavailable(what.clone())
+		if status < 0 then throw Failure.call("{what} failed with HRESULT {status}")
+	end 'checkStatus'
+#endif

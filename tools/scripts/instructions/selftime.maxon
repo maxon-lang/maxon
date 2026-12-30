@@ -1,0 +1,158 @@
+let selfBuildOption = "--self-build"
+
+let buildDeadlineMs = 60_000 as WaitDeadlineMs
+
+let compilerName = "compiler"
+
+let buildHashSeed = "1111111111111111"
+
+let reasonBytes = 300
+
+let exitBuildRefused = 2 as ExitCode
+
+function buildResult(root FilePath, status TerminationStatus, words CounterWords, output ByteArray) returns Count throws NoCount
+	var code as ExitInt
+	match status 'status'
+		signalled then throw NoCount.programFailed(status.description())
+		exited(value) then code = value
+	end 'status'
+	if code == 0 'built'
+		let mode = try File.mode(root.join("self")) otherwise throw NoCount.notRun("compiler produced no self build")
+		if mode.kind != FileKind.regular then throw NoCount.notRun("compiler produced no self build")
+		return try countOf(words)
+	end 'built'
+	if words.enabled == 0 then throw NoCount.programFailed(status.description())
+	let lines = String.from(output.clone()).split("\n")
+	let reason = lines.get(0).trim().clone() if not lines.isEmpty() else ""
+	throw NoCount.buildRefused("compiler exited {code}" if reason == "" else reason)
+end 'buildResult'
+
+#if os(Linux)
+	let trapSignal = 5 as DebuggeeSignal
+
+	let readBlock = 65536 as ReadCapacity
+
+	function compilerOutput(consumes source ChildOutputReader) returns ByteArray throws NoCount
+		var reader = source
+		var prefix = ByteArray.create(0)
+		while true 'drain'
+			let bytes = try reader.readSome(readBlock) otherwise (error) 'failed'
+				throw NoCount.notRun("cannot read compiler output: {error.displayReason()}")
+			end 'failed'
+			if bytes.isEmpty() then return prefix
+			for byte in bytes 'copy'
+				if prefix.count() == reasonBytes then break 'copy'
+				prefix.push(byte)
+			end 'copy'
+		end 'drain'
+	end 'compilerOutput'
+
+	function measureCompiler(trace ProcessTrace, mutates counter PerfCounter, mutates child StreamingSubprocess, root FilePath) returns Count throws NoCount
+		let leader = (try child.processId() otherwise panic("instructions: compiler has no pid")) as DebuggeeThreadId
+		var stoppedAtExec = false
+		match trace.wait(buildDeadlineMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(leader)) 'stop'
+			stopped(thread, signal, event) then stoppedAtExec = thread == leader and signal == trapSignal and event == TraceEvent.otherEvent
+			exited or
+			killed then throw NoCount.notRun("compiler ended before its exec stop")
+			nothing then throw NoCount.notRun("timed out waiting for compiler exec")
+		end 'stop'
+		if not stoppedAtExec then throw NoCount.notRun("compiler missed its exec stop")
+		let descriptor = try attached(counter, child: child, flags: countNow)
+		if not trace.detach(leader, signal: 0) then throw NoCount.notRun("cannot let the compiler run")
+		let reader = try child.takeStdout() otherwise panic("instructions: compiler output is already taken")
+		let draining = async compilerOutput(reader)
+		let status = try child.wait(deadline: WaitDeadline.within(buildDeadlineMs)) otherwise (error) 'failed'
+			_ = child.endTree()
+			_ = try await draining otherwise (read) 'unread'
+				throw NoCount.notRun("{error.displayReason()}: {read.text()}")
+			end 'unread'
+			throw NoCount.notRun("compiler wait: {error.displayReason()}")
+		end 'failed'
+		let output = try await draining
+		return try buildResult(root, status: status, words: try reading(counter, descriptor: descriptor), output: output)
+	end 'measureCompiler'
+
+	// A shell's exec can run an unrecognized binary as a script. Only the kernel's direct exec can establish a compiler launch.
+	function countedCompiler(program FilePath, args StringArray, root FilePath) returns Count throws NoCount
+		var counter = try PerfCounter.open() otherwise (error) 'unopened'
+			throw NoCount.notRun("the worker that opens the counter did not start: {error.name}")
+		end 'unopened'
+		if not Scheduler.pinToMachine() 'unbound'
+			counter.close()
+			throw NoCount.notRun("cannot pin the compiler's tracer")
+		end 'unbound'
+		let trace = ProcessTrace.create()
+		var child = try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: args.clone(), workingDirectory: WorkingDirectory.at(root.clone()), environment: Environment.inherit, traced: true, standardInput: StreamingInput.none, standardError: StreamingErrorOutput.ontoOutput, endsTreeAtExit: true) otherwise (error) 'unstarted'
+			Scheduler.unpinFromMachine()
+			counter.close()
+			throw NoCount.notRun("cannot launch compiler: {error.displayReason()}")
+		end 'unstarted'
+		let counted = try measureCompiler(trace, counter: counter, child: child, root: root) otherwise (failure) 'failed'
+			_ = child.endTree()
+			child.release()
+			Scheduler.unpinFromMachine()
+			counter.close()
+			throw failure
+		end 'failed'
+		child.release()
+		Scheduler.unpinFromMachine()
+		counter.close()
+		return counted
+	end 'countedCompiler'
+#endif
+
+function stageCompiler(binary FilePath, archive FilePath, root FilePath) throws NoCount
+	let info = try File.info(archive) otherwise throw NoCount.notRun("cannot read {archive.path}")
+	// The gate sends an uncompressed git tar, so its headers and contents bound the unpacked names and bytes.
+	try Archive.extract(archive, into: root, limits: ArchiveLimits.create(info.size, entries: info.size as Count)) otherwise (error) 'unpacked'
+		throw NoCount.notRun(error.displayReason())
+	end 'unpacked'
+	let bytes = try File.readBinary(binary) otherwise throw NoCount.notRun("cannot read {binary.path}")
+	try writeNewFile(root.join(compilerName), bytes: bytes, mode: FilePermission.executable) otherwise throw NoCount.notRun("cannot stage {binary.path}")
+end 'stageCompiler'
+
+function pathArgument(mutates args StringArray, name String) returns FilePath throws NoCount
+	let text = try args.remove(0) otherwise throw NoCount.notRun("missing {name}")
+	return try FilePath.from(text) otherwise throw NoCount.notRun("invalid {name} path")
+end 'pathArgument'
+
+function stagedCount(root FilePath, mutates args StringArray) returns Count throws NoCount
+	let binary = try pathArgument(args, name: "compiler")
+	let archive = try pathArgument(args, name: "archive")
+	try stageCompiler(binary, archive: archive, root: root)
+	try Process.setEnvironmentVariable("MAXON_HASH_SEED", value: buildHashSeed) otherwise throw NoCount.notRun("cannot set MAXON_HASH_SEED")
+	try Process.setEnvironmentVariable("MAXON_RUN_CACHE_ROOT", value: "off") otherwise throw NoCount.notRun("cannot disable build cache")
+	for name in ["MAXON_HASH_TIER", "MAXON_MAX_PROCS"] 'unset'
+		try Process.removeEnvironmentVariable(name) otherwise throw NoCount.notRun("cannot unset {name}")
+	end 'unset'
+	#if os(Linux)
+		let program = try root.join(compilerName).resolvedPhysically() otherwise throw NoCount.notRun("cannot resolve staged compiler in {root.path}")
+		return try countedCompiler(program, args: args, root: root)
+	#else
+		throw NoCount.noCounterHere
+	#endif
+end 'stagedCount'
+
+function selfBuild(mutates words StringArray) returns ExitCode
+	_ = try words.remove(0) otherwise panic("instructions: missing self-build option")
+	let root = try Directory.createTemporary("maxon-instructions-*") otherwise 'failed'
+		printError("cannot create build directory\n")
+		return exitNoCount
+	end 'failed'
+	let count = try stagedCount(root, args: words) otherwise (error) 'uncounted'
+		let left = Directory.removeTree(root)
+		printError("{error.text()}\n")
+		if not left.isEmpty() then printError("cannot remove {root.path}\n")
+		if error.isBuildRefusal() 'refused'
+			print("build refused\n")
+			return exitBuildRefused
+		end 'refused'
+		return exitNoCount
+	end 'uncounted'
+	if not Directory.removeTree(root).isEmpty() 'left'
+		printError("cannot remove {root.path}\n")
+		return exitNoCount
+	end 'left'
+	print("{count}\n")
+	return exitCounted
+end 'selfBuild'

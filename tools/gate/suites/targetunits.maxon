@@ -65,10 +65,9 @@ function projectArgs(root String, withTests bool) returns StringArray
 	return words("check {root} --codegen {compilers.verifyIrFlag}")
 end 'projectArgs'
 
-// toolSources are the programs of tools/ and apps/, by the names the host's steps build and test them by.
-function toolSources() returns StringArray
-	return [programs.gateSource, programs.generatorsSource, programs.siteSyncSource, programs.ciSource, programs.releaseSource, programs.converterSource, programs.fuzzShardsSource, programs.reachSource, programs.wslLauncherSource, programs.benchRunnerSource, programs.probesSource, programs.instructionCounterSource, programs.maxgrepSource]
-end 'toolSources'
+let toolsRoot = "tools"
+
+let appsRoot = "apps"
 
 // compilerRoot is the compiler's own source.
 let compilerRoot = "maxon-bin"
@@ -82,14 +81,17 @@ function libraryUnit() returns TargetUnit
 	return TargetUnit.make("stdlib", compile: UnitCompile.library)
 end 'libraryUnit'
 
-// listedUnits are the rows that are named: the compiler, its runtime, its library and the tools of the repository at root.
-function listedUnits(root String) returns TargetUnits throws sys.Failure
+function listedUnits() returns TargetUnits
 	var all = TargetUnits.create(0)
 	all.push(TargetUnit.make(compilerRoot, compile: UnitCompile.selftest))
 	all.push(runtimeUnit())
 	all.push(libraryUnit())
-	for tool in toolSources() 'tools'
-		all.push(try TargetUnit.projectAt(root, dir: tool))
+	for tree in trees() 'tools'
+		// The stress programs are staged separately and form no project together.
+		if tree.root == stressSource then continue 'tools'
+		if isBelow(tree.root, dir: toolsRoot) or isBelow(tree.root, dir: appsRoot) 'project'
+			all.push(TargetUnit.make(tree.root, compile: UnitCompile.project(tree.tests)))
+		end 'project'
 	end 'tools'
 	return all
 end 'listedUnits'
@@ -97,7 +99,7 @@ end 'listedUnits'
 // targetUnits are every row of the repository at root: the named ones, then each project of tests of its own that the corpus's
 // directory holds, which is found and never named, so that a new one needs no row.
 function targetUnits(root String) returns TargetUnits throws sys.Failure
-	var all = try listedUnits(root)
+	var all = listedUnits()
 	var projects = StringArray.create(0)
 	try addTestProjects(root, prefix: corpusDirectory, projects: projects)
 	projects.sort()

@@ -1,0 +1,85 @@
+let aliasSections = 3 as Word16
+
+let textSegment = ".text$mn"
+
+let aliasCode = 0x60500020 as Word32
+
+let aliasData = 0xC0500040 as Word32
+
+let debugFlags = 0x42100040 as Word32
+
+let debugSignature = 4 as Word32
+
+let signatureBytes = 4
+
+let absoluteSection = 0xFFFF as Word16
+
+// @comp.id and @feat.00 match the assembler pinned for the support archive.
+let assemblerId = 0x010390A8 as Word32
+
+let assemblerFeatures = 0x10 as Word32
+
+let oldNamesResponse = "oldnames.rsp"
+
+let importForm = "__imp_"
+
+type OldName
+	var name as String
+	var target as String
+
+	static function make(form String, name String, target String) returns OldName
+		return OldName{name: "{form}{name}", target: "{form}{target}"}
+	end 'make'
+
+	function objectBytes() returns ByteArray
+		var object = Coff.make(aliasSections)
+		var signature = ByteArray.create(0)
+		signature.appendWord32(debugSignature)
+		object.section(textSegment, flags: aliasCode, data: b"")
+		object.section(dataName, flags: aliasData, data: b"")
+		object.section(debugName, flags: debugFlags, data: signature)
+		object.symbol("@comp.id", storage: classStatic, section: absoluteSection, value: assemblerId)
+		object.symbol("@feat.00", storage: classStatic, section: absoluteSection, value: assemblerFeatures)
+		object.definition(textSegment, section: 1)
+		object.definition(dataName, section: 2)
+		object.definition(debugName, section: aliasSections, length: signatureBytes)
+		let index = object.symbolCount()
+		object.symbol(self.target, storage: classExternal)
+		object.alias(self.name, target: index)
+		return object.bytes()
+	end 'objectBytes'
+end 'OldName'
+
+typealias OldNames = Array with OldName
+
+let nameCharacters = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+
+function identifier(word String) returns bool
+	for b in word.bytes() 'letters'
+		if not nameCharacters.contains(b) then return false
+	end 'letters'
+	return not word.isEmpty()
+end 'identifier'
+
+function aliases(text String) returns OldNames throws Failure
+	var names = OldNames.create(0)
+	for line in text.lines() 'lines'
+		let words = line.split(" ")
+		if words.count() != 2 or not identifier(words.get(0)) or not identifier(words.get(1)) then throw Failure.because("expected a name and its target, got {line:q}")
+		for form in ["", importForm.clone()] 'forms'
+			names.push(OldName.make(form, name: words.get(0), target: words.get(1)))
+		end 'forms'
+	end 'lines'
+	return names
+end 'aliases'
+
+function writeAliases(path FilePath) throws Failure
+	let text = try File.readText(path) otherwise throw Failure.because("cannot read {path.path}")
+	var response = ByteArray.create(0)
+	for alias in try aliases(text) 'names'
+		let file = "{alias.name}.obj"
+		try writeObject(FilePath.init(file), bytes: alias.objectBytes())
+		response.appendString("{file}\r\n")
+	end 'names'
+	try writeObject(FilePath.init(oldNamesResponse), bytes: response)
+end 'writeAliases'

@@ -1,0 +1,68 @@
+typealias FilePosition = int(0 to u32.max)
+
+let sectionCountAt = 2
+
+let sizeAt = 16
+
+let rawAt = 20
+
+let sectionAt = 12
+
+let storageAt = 16
+
+let auxAt = 17
+
+let checksumAt = 8
+
+function debugHeader(bytes ByteArray, file String) returns FilePosition throws Failure
+	let count = (try bytes.readWord16(sectionCountAt) otherwise throw Failure.because("{file} lacks a COFF header")) as Count
+	for i in 0 upto count 'sections'
+		let at = headerBytes + i * sectionBytes
+		let name = try bytes.slice(at, endIndex: at + shortNameBytes) otherwise throw Failure.because("{file} has a truncated section table")
+		if name.toArray().equals(debugName.toByteArray()) then return at as FilePosition
+	end 'sections'
+	throw Failure.because("{file} has no {debugName} section")
+end 'debugHeader'
+
+function patchSymbols(mutates bytes ByteArray, start FilePosition, number Count, file String) throws Failure
+	let count = (try bytes.readWord32(symbolCountAt) otherwise throw Failure.because("{file} lacks a symbol count")) as Count
+	let short = "{file} has a truncated COFF symbol table"
+	if (start as Count) + count * symbolBytes > bytes.count() then throw Failure.because(short)
+	var i = 0 as Count
+	while i < count 'symbols'
+		let at = (start as Count) + i * symbolBytes
+		let aux = (try bytes.get(at + auxAt) otherwise throw Failure.because(short)) as Count
+		i = i + 1 + aux
+		if i > count then throw Failure.because(short)
+		if aux == 0 then continue 'symbols'
+		let section = (try bytes.readWord16(at + sectionAt) otherwise throw Failure.because(short)) as Count
+		let storage = try bytes.get(at + storageAt) otherwise throw Failure.because(short)
+		if section == number and storage == classStatic 'length'
+			let definition = at + symbolBytes
+			try bytes.writeWord32(definition, value: signatureBytes) otherwise throw Failure.because(short)
+			try bytes.writeWord32(definition + checksumAt, value: 0) otherwise throw Failure.because(short)
+		end 'length'
+	end 'symbols'
+end 'patchSymbols'
+
+// ml64 embeds the output path in its debug records and in the stamp derived from them.
+function nameless(consumes input ByteArray, file String) returns ByteArray throws Failure
+	var bytes = input
+	let header = try debugHeader(bytes, file: file)
+	let short = "{file} has a truncated {debugName} section"
+	let size = (try bytes.readWord32((header as Count) + sizeAt) otherwise throw Failure.because(short)) as Count
+	let start = (try bytes.readWord32((header as Count) + rawAt) otherwise throw Failure.because(short)) as Count
+	let symbols = (try bytes.readWord32(symbolsAt) otherwise throw Failure.because(short)) as Count
+	if size < signatureBytes or start < (header as Count) + sectionBytes or start + size > bytes.count() then throw Failure.because(short)
+	if start + size != symbols then throw Failure.because("{file} keeps something between {debugName} and its symbols")
+	let number = try ((header as Count) - headerBytes) / sectionBytes + 1 otherwise panic("missing COFF section table")
+	try patchSymbols(bytes, start: symbols as FilePosition, number: number, file: file)
+	let tail = (try bytes.slice(symbols, endIndex: bytes.count()) otherwise throw Failure.because(short)).toArray()
+	bytes.truncate(start + signatureBytes)
+	let next = offsetOf(bytes)
+	try bytes.writeWord32(stampAt, value: 0) otherwise throw Failure.because(short)
+	try bytes.writeWord32((header as Count) + sizeAt, value: signatureBytes) otherwise throw Failure.because(short)
+	try bytes.writeWord32(symbolsAt, value: next) otherwise throw Failure.because(short)
+	bytes.append(tail)
+	return bytes
+end 'nameless'

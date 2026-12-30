@@ -1,0 +1,66 @@
+let supportFolder = "../../runtime/foreign/x64-windows-support"
+
+let shapeArchive = "../../tests/support/objects/static/shapes.lib"
+
+let memberSizeBytes = 10
+
+// The size field before the bytes rules out a match on just a member's prefix.
+function expectMember(archive ByteArray, name String, consumes object ByteArray)
+	var entry = "{object.count()}".toByteArray()
+	for i in entry.count() upto memberSizeBytes 'pad'
+		entry.appendString(" ")
+	end 'pad'
+	entry.appendString("`\n")
+	entry.append(object)
+	if not archive.containsSequence(entry) then panic("{name} differs from the archived member")
+end 'expectMember'
+
+test 'the shapes object matches the archive linked by the COFF tests'
+	let archive = File.readBinary(FilePath.init(shapeArchive))
+	expectMember(archive, name: shapesFile, object: shapes())
+end 'the shapes object matches the archive linked by the COFF tests'
+
+test 'each old name precedes its import in source order'
+	let names = aliases("fstat _fstat32\r\naccess _access\r\n")
+	var rows = StringArray.create(0)
+	for alias in names 'forms'
+		rows.push("{alias.name}={alias.target}")
+	end 'forms'
+	if not rows.equals(["fstat=_fstat32", "__imp_fstat=__imp__fstat32", "access=_access", "__imp_access=__imp__access"]) then panic("unexpected alias order")
+end 'each old name precedes its import in source order'
+
+test 'every old name and its import match the support archive'
+	let archive = File.readBinary(FilePath.init("{supportFolder}.lib"))
+	let text = File.readText(FilePath.init("{supportFolder}/oldnames.txt"))
+	let names = aliases(text)
+	if names.count() == 0 then panic("missing aliases")
+	for alias in names 'objects'
+		expectMember(archive, name: "{alias.name}.obj", object: alias.objectBytes())
+	end 'objects'
+end 'every old name and its import match the support archive'
+
+function debugObject(consumes records ByteArray) returns ByteArray
+	var object = Coff.make(1)
+	var data = ByteArray.create(0)
+	data.appendWord32(debugSignature)
+	data.append(records)
+	let length = offsetOf(data)
+	object.section(debugName, flags: debugFlags, data: data)
+	object.definition(debugName, section: 1, length: length)
+	object.symbol("after_the_cut", storage: classExternal)
+	return object.bytes()
+end 'debugObject'
+
+test 'debug paths stamps lengths and checksums disappear but symbols remain'
+	var object = debugObject(b"path/to/access.obj\x00")
+	let symbols = object.readWord32(symbolsAt) as Count
+	object.writeWord32(stampAt, value: 1234)
+	object.writeWord32(symbols + symbolBytes + checksumAt, value: 5678)
+	if not nameless(object, file: "test.obj").equals(debugObject(b"")) then panic("debug records left in test.obj")
+end 'debug paths stamps lengths and checksums disappear but symbols remain'
+
+test 'an object without debug records is refused'
+	if let image = try nameless(shapes(), file: shapesFile) 'accepted'
+		panic("accepted {image.count()} bytes without debug records")
+	end 'accepted'
+end 'an object without debug records is refused'

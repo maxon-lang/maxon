@@ -1,0 +1,150 @@
+union Property
+	absent
+	present(text String)
+
+	function displayed(missing String) returns String
+		return match self 'property'
+			present(text) gives text.clone()
+			absent gives missing.clone()
+		end 'property'
+	end 'displayed'
+end 'Property'
+
+typealias Properties = Array with Property
+
+typealias Images = Array with Image
+
+type Image
+	let pid as String
+	let parent as String
+	let started as String
+	let command as String
+	let path as Property
+
+	static function from(row Properties) returns Self
+		if row.count() <= pathColumn then panic("missing process properties")
+		return Self{pid: row.get(pidColumn).displayed("unreadable"), parent: row.get(parentColumn).displayed("unreadable"), started: row.get(startColumn).displayed("unreadable"), command: row.get(commandColumn).displayed(""), path: row.get(pathColumn).clone()}
+	end 'from'
+end 'Image'
+
+let pidColumn = 0
+
+let parentColumn = 1
+
+let startColumn = 2
+
+let commandColumn = 3
+
+let pathColumn = 4
+
+function pathOf(images Images, pid CUint32) returns String
+	for image in images 'each'
+		if image.pid != "{pid}" then continue 'each'
+		return image.path.displayed("unreadable")
+	end 'each'
+	return "not in the process list read before the restart manager was asked"
+end 'pathOf'
+
+#if os(Windows)
+	let processFields = ["ProcessId", "ParentProcessId", "CreationDate", "CommandLine", "ExecutablePath"]
+
+	union Snapshot
+		listed(images Images)
+		failed(reason String)
+
+		static function read(mutates windows Windows) returns Self
+			let rows = try listing("ROOT\\CIMV2", className: "Win32_Process", fields: processFields, windows: windows) otherwise (failure) 'unknown'
+				return Self.failed(failure.text())
+			end 'unknown'
+			var images = Images.create(0)
+			for row in rows 'each'
+				images.push(Image.from(row))
+			end 'each'
+			return Self.listed(images)
+		end 'read'
+
+		function imageOf(pid CUint32) returns String
+			match self 'snapshot'
+				failed then return "unreadable"
+				listed(images) then return pathOf(images, pid: pid)
+			end 'snapshot'
+		end 'imageOf'
+
+		function matching(path String, mutates windows Windows) returns String throws Failure
+			match self 'snapshot'
+				failed(reason) then return "  image: could not list the processes ({reason})\n"
+				listed(images) then return try matchingImages(images, path: path, windows: windows)
+			end 'snapshot'
+		end 'matching'
+	end 'Snapshot'
+
+	function matchingImages(images Images, path String, mutates windows Windows) returns String throws Failure
+		let target = try windows.comparable(path)
+		var report = StringArray.create(0)
+		for image in images 'each'
+			let running = match image.path 'available'
+				absent gives false
+				present(name) gives try windows.samePath(target, image: name)
+			end 'available'
+			if not running then continue 'each'
+			let started = try windows.creationTime(image.started)
+			report.push("  image: pid {image.pid}, parent {image.parent}, started {started}, command line {image.command}\n")
+		end 'each'
+		if report.isEmpty() then return "  image: no process runs it\n"
+		return report.joined(separator: "")
+	end 'matchingImages'
+
+	let variantTrue = "-1"
+
+	let variantFalse = "0"
+
+	let noDefender = "this host has no Defender cmdlets"
+
+	function monitoring(mutates windows Windows) returns String
+		let status = try listing("ROOT\\Microsoft\\Windows\\Defender", className: "MSFT_MpComputerStatus", fields: ["RealTimeProtectionEnabled"], windows: windows) otherwise (failure) 'unreadable'
+			return match failure 'reason'
+				unavailable gives noDefender
+				call(message) gives "could not be read ({message})"
+			end 'reason'
+		end 'unreadable'
+		for row in status 'statuses'
+			let enabled = (try row.get(0) otherwise panic("the status query has one field")).displayed("unreadable")
+			if enabled == variantTrue then return "on"
+			if enabled == variantFalse then return "off"
+			return "could not be read (unknown RealTimeProtectionEnabled value '{enabled}')"
+		end 'statuses'
+		return noDefender
+	end 'monitoring'
+
+	function monitoringReport(mutates windows Windows) returns String
+		return "defender real-time monitoring: {monitoring(windows)}\n"
+	end 'monitoringReport'
+
+	function imageReport(path String, snapshot Snapshot, mutates windows Windows) returns String
+		return try snapshot.matching(path, windows: windows) otherwise (failure) 'unmatched'
+			return "  image: could not match the processes ({failure.text()})\n"
+		end 'unmatched'
+	end 'imageReport'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		var windows = try Windows.open() otherwise (failure) 'unavailable'
+			print("cannot open Windows: {failure}\n")
+			return 1
+		end 'unavailable'
+		let snapshot = Snapshot.read(windows)
+		for (index, path) in CommandLine.args().enumerated() 'paths'
+			if index == 0 then continue 'paths'
+			print("{path}\n")
+			print(restartReport(path, snapshot: snapshot, windows: windows))
+			print(imageReport(path, snapshot: snapshot, windows: windows))
+		end 'paths'
+		print(monitoringReport(windows))
+		windows.close()
+		return 0
+	#else
+		print("The holder probe requires Windows.\n")
+		return 1
+	#endif
+end 'main'

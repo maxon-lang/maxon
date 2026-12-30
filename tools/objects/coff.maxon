@@ -1,0 +1,135 @@
+let machineAmd64 = 0x8664 as Word16
+
+let headerBytes = 20
+
+let sectionBytes = 40
+
+let stampAt = 4
+
+let symbolsAt = 8
+
+let symbolCountAt = 12
+
+let symbolBytes = 18
+
+let shortNameBytes = 8
+
+let stringLengthBytes = 4
+
+let classExternal = 2 as Byte
+
+let classStatic = 3 as Byte
+
+let classWeak = 105 as Byte
+
+let weakAlias = 3 as Word32
+
+let debugName = ".debug$S"
+
+let dataName = ".data"
+
+let definitionPadding = 3
+
+let aliasPadding = 10
+
+function offsetOf(bytes ByteArray) returns Word32
+	return try bytes.count() as Word32 otherwise panic("COFF file exceeds a 32-bit offset")
+end 'offsetOf'
+
+function shortName(mutates bytes ByteArray, name String)
+	bytes.appendString(name)
+	bytes.append(ByteArray.create(try shortNameBytes - name.byteLength() otherwise panic("COFF name {name} needs a string table")))
+end 'shortName'
+
+type Coff
+	var image as ByteArray
+	var bodies as ByteArray
+	var symbols as ByteArray
+	var strings as ByteArray
+	var bodyStart as Count
+
+	static function make(sections Word16) returns Coff
+		var image = ByteArray.create(0)
+		image.appendWord16(machineAmd64)
+		image.appendWord16(sections)
+		image.appendWord32(0)
+		image.append(ByteArray.create(headerBytes - symbolsAt))
+		return Coff{image: image, bodies: ByteArray.create(0), symbols: ByteArray.create(0), strings: ByteArray.create(stringLengthBytes), bodyStart: headerBytes + sectionBytes * (sections as Count)}
+	end 'make'
+
+	function nextBody() returns Word32
+		return try (self.bodyStart + self.bodies.count()) as Word32 otherwise panic("COFF section offset too large")
+	end 'nextBody'
+
+	function section(mutates self, name String, flags Word32, consumes data ByteArray, consumes relocations ByteArray = b"", count Word16 = 0)
+		shortName(self.image, name: name)
+		self.image.appendWord64(0)
+		self.image.appendWord32(offsetOf(data))
+		self.image.appendWord32(0 if data.isEmpty() else self.nextBody())
+		self.bodies.append(data)
+		self.image.appendWord32(0 if relocations.isEmpty() else self.nextBody())
+		self.bodies.append(relocations)
+		self.image.appendWord32(0)
+		self.image.appendWord16(count)
+		self.image.appendWord16(0)
+		self.image.appendWord32(flags)
+	end 'section'
+
+	function addName(mutates self, name String) returns Word32
+		let at = offsetOf(self.strings)
+		self.strings.appendString(name)
+		self.strings.push(0)
+		return at
+	end 'addName'
+
+	function symbol(mutates self, name String, storage Byte, section Word16 = 0, value Word32 = 0, aux bool = false)
+		if name.byteLength() <= shortNameBytes 'short'
+			shortName(self.symbols, name: name)
+		end 'short' else 'long'
+			let at = self.addName(name)
+			self.symbols.appendWord32(0)
+			self.symbols.appendWord32(at)
+		end 'long'
+		self.symbols.appendWord32(value)
+		self.symbols.appendWord16(section)
+		self.symbols.appendWord16(0)
+		self.symbols.push(storage)
+		self.symbols.push(1 if aux else 0)
+	end 'symbol'
+
+	function definition(mutates self, name String, section Word16, length Word32 = 0, parent Word16 = 0, selection Byte = 0)
+		self.symbol(name, storage: classStatic, section: section, aux: true)
+		self.symbols.appendWord32(length)
+		self.symbols.appendWord64(0)
+		self.symbols.appendWord16(parent)
+		self.symbols.push(selection)
+		self.symbols.append(ByteArray.create(definitionPadding))
+	end 'definition'
+
+	function alias(mutates self, name String, target Word32)
+		self.symbol(name, storage: classWeak, aux: true)
+		self.symbols.appendWord32(target)
+		self.symbols.appendWord32(weakAlias)
+		self.symbols.append(ByteArray.create(aliasPadding))
+	end 'alias'
+
+	function symbolCount() returns Word32
+		return try (self.symbols.count() / symbolBytes) as Word32 otherwise panic("too many symbols")
+	end 'symbolCount'
+
+	function bytes(consumes self) returns ByteArray
+		let count = self.symbolCount()
+		var file = self.image
+		if file.count() != self.bodyStart then panic("wrong number of COFF sections")
+		file.append(self.bodies)
+		let at = offsetOf(file)
+		try file.writeWord32(symbolsAt, value: at) otherwise panic("missing symbol offset")
+		try file.writeWord32(symbolCountAt, value: count) otherwise panic("missing symbol count")
+		file.append(self.symbols)
+		var names = self.strings
+		let size = offsetOf(names)
+		try names.writeWord32(0, value: size) otherwise panic("missing COFF string table size")
+		file.append(names)
+		return file
+	end 'bytes'
+end 'Coff'
