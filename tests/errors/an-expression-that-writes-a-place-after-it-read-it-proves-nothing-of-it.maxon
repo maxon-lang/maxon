@@ -1,0 +1,281 @@
+// What an expression is of a place, the place itself or the place moved by a constant, is so of the value the place had when the
+// expression read it. Where a part of the same expression writes the place, by a call, a method or a closure, nothing is known of
+// the value and the place as it is afterwards, whatever takes the value: a binding, an assignment, an arm, an index, an argument,
+// a side of a comparison, a bound of a loop or an end of a run of keys. The same shapes where the write is of another place are in
+// tests/run/an-expression-that-writes-another-place-keeps-what-it-says-of-the-one-it-reads.maxon.
+typealias Items = Array with Count
+
+typealias Shrinks = function() returns bool mutates captures
+
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+type Bag
+	export var xs as Items
+
+	function cut(mutates self) returns bool
+		self.xs.clear()
+		return true
+	end 'cut'
+end 'Bag'
+
+function shrink(mutates xs Items) returns bool
+	xs.clear()
+	return true
+end 'shrink'
+
+function set(mutates n Count, to Count) returns bool
+	n = to
+	return true
+end 'set'
+
+function setKey(mutates n NodeKey) returns bool
+	n = 0
+	return true
+end 'setKey'
+
+function cleared(mutates s String) returns bool
+	s = ""
+	return true
+end 'cleared'
+
+function called(mutates f Shrinks) returns bool
+	return f()
+end 'called'
+
+function needs(xs Items, i Count) returns Count requires i < xs.count()
+	return xs.get(i)
+end 'needs'
+
+function bound(mutates xs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if shrink(xs) else 1)
+	return xs.get(last)
+end 'bound'
+
+function summed(mutates xs Items, ys Items) returns Count
+	let past = xs.count() + (0 if shrink(xs) else 0)
+	if xs.count() < ys.count() then return ys.get(past)
+	return 0
+end 'summed'
+
+function writtenFirst(mutates xs Items, ys Items) returns Count
+	let past = (0 if shrink(xs) else 0) + xs.count()
+	if xs.count() < ys.count() then return ys.get(past)
+	return 0
+end 'writtenFirst'
+
+function assigned(mutates xs Items) returns Count
+	var last = 0 as Count
+	if xs.count() < 2 then return 0
+	last = xs.count() - (1 if shrink(xs) else 1)
+	return xs.get(last)
+end 'assigned'
+
+function inAnArm(mutates xs Items, c bool) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if shrink(xs) else 1) if c else xs.count() - 1
+	return xs.get(last)
+end 'inAnArm'
+
+function inAnArmOfAMatch(mutates xs Items, c Count) returns Count
+	if xs.count() < 2 then return 0
+	let last = match c 'c'
+		0 gives xs.count() - (1 if shrink(xs) else 1)
+		default gives xs.count() - 1
+	end 'c'
+	return xs.get(last)
+end 'inAnArmOfAMatch'
+
+function byAMatch(mutates xs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (match shrink(xs) 'm'
+		true gives 1
+		false gives 1
+	end 'm')
+	return xs.get(last)
+end 'byAMatch'
+
+function byAMethod(mutates b Bag) returns Count
+	if b.xs.count() < 2 then return 0
+	let last = b.xs.count() - (1 if b.cut() else 1)
+	return b.xs.get(last)
+end 'byAMethod'
+
+function byABuiltIn(mutates xs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if xs.pop() > 0 else 1)
+	return xs.get(last)
+end 'byABuiltIn'
+
+function byAClosure(mutates xs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if called(function() gives shrink(xs)) else 1)
+	return xs.get(last)
+end 'byAClosure'
+
+function ofBytes(consumes start String) returns Word64
+	var s = start
+	if s.byteLength() < 9 then return 0
+	let last = s.byteLength() - (8 if cleared(s) else 8)
+	return s.readWord64(last)
+end 'ofBytes'
+
+function index(mutates xs Items, ys Items) returns Count
+	if xs.count() > 0 and xs.count() <= ys.count() then return ys.get(xs.count() - (0 if xs.pop() > 0 else 0))
+	return 0
+end 'index'
+
+function indexOfASum(mutates xs Items, ys Items, k Count) returns Count
+	if k < 1 and xs.count() > 0 and xs.count() <= ys.count() then return ys.get(xs.count() + k * (1 if xs.pop() > 0 else 1))
+	return 0
+end 'indexOfASum'
+
+function indexBesideAnArgument(mutates xs Items, start Count)
+	var i = start
+	if i > 100 then return
+	xs.set(i + (0 if set(i, to: 0) else 0), value: (1 if i < xs.count() else panic("few")))
+end 'indexBesideAnArgument'
+
+function runEnd(mutates xs Items, ys Items) returns Count
+	if xs.count() > 0 and xs.count() < ys.count() then return ys.slice(0, endIndex: xs.count() + (1 if xs.pop() > 0 else 1)).count()
+	return 0
+end 'runEnd'
+
+function runStart(mutates xs Items, ys Items, n Count) returns Count
+	if xs.count() > 1 and xs.count() - 1 <= n and n <= ys.count() then return ys.slice(xs.count() - (0 if xs.pop() > 0 else 0), endIndex: n).count()
+	return 0
+end 'runStart'
+
+function forBound(mutates xs Items) returns Count
+	var got = 0 as Count
+	if xs.count() < 2 then return 0
+	for i in 0 upto xs.count() - (1 if shrink(xs) else 1) 'each'
+		got = xs.get(i)
+	end 'each'
+	return got
+end 'forBound'
+
+function forStart(start Count) returns Count
+	if start > 100 then return 0
+	var lo = start
+	var got = 0 as Count
+	for i in lo + (1 if set(lo, to: 1000) else 1) to 1000 'each'
+		got = i - lo
+	end 'each'
+	return got
+end 'forStart'
+
+function forStartByTheBound(start Count) returns Count
+	if start > 100 then return 0
+	var lo = start
+	var got = 0 as Count
+	for i in lo + 1 to (1000 if set(lo, to: 1000) else 1000) 'each'
+		got = i - lo
+	end 'each'
+	return got
+end 'forStartByTheBound'
+
+function whileCondition(mutates xs Items) returns Count
+	var i = 0 as Count
+	while i < xs.count() - (0 if shrink(xs) else 0) 'each'
+		i = xs.get(i)
+	end 'each'
+	return i
+end 'whileCondition'
+
+function compared(mutates xs Items, i Count) returns Count
+	if i < xs.count() + (0 if shrink(xs) else 0) then return xs.get(i)
+	return 0
+end 'compared'
+
+function comparedToAWrite(mutates xs Items, i Count) returns Count
+	if i > xs.count() then return 0
+	if xs.count() - i > (0 if shrink(xs) else 0) then return xs.get(i)
+	return 0
+end 'comparedToAWrite'
+
+function comparedByARemainder(mutates xs Items, i Count) returns Count
+	if xs.count() > i mod (7 if shrink(xs) else 7) and i < 7 then return xs.get(i)
+	return 0
+end 'comparedByARemainder'
+
+function rightOfAnd(mutates xs Items, i Count) returns bool
+	return i < xs.count() + (0 if shrink(xs) else 0) and xs.get(i) > 0
+end 'rightOfAnd'
+
+function rightOfOr(mutates xs Items, i Count) returns bool
+	return i >= xs.count() + (0 if shrink(xs) else 0) or xs.get(i) > 0
+end 'rightOfOr'
+
+function midpoint(mutates xs Items, lo Count) returns Count
+	if lo < 50 and xs.count() < 100 and lo + 1 < xs.count() 'some'
+		let mid = lo + (xs.count() - lo) / (2 if xs.pop() > 0 else 2)
+		return xs.get(mid)
+	end 'some'
+	return 0
+end 'midpoint'
+
+function parallelBound(mutates xs Items) returns Count
+	if xs.count() < 2 then return 0
+	parallel i in 0 upto xs.count() - (1 if shrink(xs) else 1) 'each'
+		if xs.get(i) == 0 then print("zero\n")
+	end 'each'
+	return xs.count()
+end 'parallelBound'
+
+function argument(mutates xs Items, ys Items) returns Count
+	if xs.count() > 0 and xs.count() <= ys.count() then return needs(ys, i: xs.count() - (0 if xs.pop() > 0 else 0))
+	return 0
+end 'argument'
+
+function argumentByAnArm(mutates xs Items, ys Items, c bool) returns Count
+	if xs.count() > 1 and xs.count() <= ys.count() then return needs(ys, i: xs.count() - (0 if xs.pop() > 0 else 0) if c else xs.count() - 1)
+	return 0
+end 'argumentByAnArm'
+
+function keysFrom(t Nodes, start NodeKey, past NodeKey) returns Count
+	var a = start
+	if a > 100 or (past as Count) >= t.count() then return 0
+	var got = 0 as Count
+	for k in t.keys(from: a + (0 if setKey(a) else 0), to: (past if a <= past else panic("order"))) 'each'
+		got = t.get(k)
+	end 'each'
+	return got
+end 'keysFrom'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3057 at 54:15
+// expect-error: E3057 at 59:47
+// expect-error: E3057 at 65:47
+// expect-error: E3057 at 73:15
+// expect-error: E3057 at 79:15
+// expect-error: E3057 at 88:15
+// expect-error: E3057 at 97:15
+// expect-error: E3057 at 103:17
+// expect-error: E3057 at 109:15
+// expect-error: E3057 at 115:15
+// expect-error: E3057 at 122:21
+// expect-error: E3057 at 126:67
+// expect-error: E3057 at 131:77
+// expect-error: E3057 at 138:8
+// expect-error: E3057 at 142:68
+// expect-error: E3057 at 147:84
+// expect-error: E3057 at 155:15
+// expect-error: E3057 at 165:11
+// expect-error: E3057 at 175:11
+// expect-error: E3057 at 183:13
+// expect-error: E3057 at 189:65
+// expect-error: E3057 at 195:65
+// expect-error: E3057 at 200:77
+// expect-error: E3057 at 205:61
+// expect-error: E3057 at 209:61
+// expect-error: E3057 at 215:16
+// expect-error: E3057 at 223:12
+// expect-error: E3976 at 229:66
+// expect-error: E3976 at 234:66
+// expect-error: E3057 at 242:17

@@ -130,14 +130,7 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'if'
 	if k == ast.NodeKind.ifTryStmt then return ifTryStmtOwn(o, p: p, ms: ms, st: st, s: s)
 	if k == ast.NodeKind.whileStmt then return loopOwn(o, p: p, ms: ms, target: st, s: s, walk: PassChange.unchanged, fresh: ast.noLocal, owned: false)
-	if k == ast.NodeKind.forStmt and not ast.forStmtIsRange(ms.tree(), id: st) 'forEach'
-		return forEachOwn(o, p: p, ms: ms, st: st, s: s)
-	end 'forEach'
-	if k == ast.NodeKind.forStmt 'for'
-		let start = expr(o, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: st), s: s)
-		let bound = expr(o, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: st), s: start)
-		return loopOwn(o, p: p, ms: ms, target: st, s: bound, walk: PassChange.unchanged, fresh: ast.noLocal, owned: false)
-	end 'for'
+	if k == ast.NodeKind.forStmt then return forStmtOwn(o, p: p, ms: ms, st: st, s: s)
 	if k == ast.NodeKind.matchStmt 'match'
 		let outer = o.leavingMatch
 		if armsAllLeave(ms.tree(), core: ast.matchStmtMatch(ms.tree(), id: st)) then o.leavingMatch = st
@@ -152,6 +145,18 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if k == ast.NodeKind.continueStmt then return jumpOwn(o, p: p, ms: ms, st: st, s: s, isBreak: false)
 	panic("ownership: the node {st} of kind {k.name} is no statement")
 end 'visitStmtOwn'
+
+// forStmtOwn checks a for, whose settings are evaluated before anything else of it.
+function forStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
+	var start = s
+	for operand in ast.loopSettingValues(ms.tree(), loop: st) 'settings'
+		start = expr(o, p: p, ms: ms, e: operand, s: start)
+	end 'settings'
+	if not ast.forStmtIsRange(ms.tree(), id: st) then return forEachOwn(o, p: p, ms: ms, st: st, s: start)
+	let from = expr(o, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: st), s: start)
+	let bound = expr(o, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: st), s: from)
+	return loopOwn(o, p: p, ms: ms, target: st, s: bound, walk: PassChange.unchanged, fresh: ast.noLocal, owned: false)
+end 'forStmtOwn'
 
 // conditionOwn is the condition of an 'if' or a 'while', a block of its own (ir.condition), which ends what it holds, with a
 // scope inside it, as a statement is, so what a try in it holds outlives the try's handler.

@@ -227,9 +227,9 @@ type Ranges
 	// get lent (elementMoved).
 	export var elementReads as ElementReads
 	export var readOrder as ast.NodeIDList
-	// valueReads says by node how many places were written when the walk last evaluated an end of a run of keys that a call
-	// names, or a push or a check of a table, and when it last began a part of a call, a literal or a conditional that others
-	// ran before (rangeNoteStart): what judges the value later reads the state after whatever ran since.
+	// valueReads says by node how many places were written when the walk last had evaluated a push or a check of a table, and when
+	// it last began an end of a run of keys that a call names, or a part of a call, a literal or a conditional that others ran
+	// before (rangeNoteStart): what judges the value later reads the state after whatever ran since.
 	export var valueReads as ElementReads
 	// copyReads says by the receiver of a call that gives keys how many places were written when the walk last had evaluated the
 	// call, which may copy them out of the receiver. It is apart from valueReads, which says of a part when it began.
@@ -738,12 +738,12 @@ function onlyGrown(r Ranges, write Count, at Place) returns bool
 	return false
 end 'onlyGrown'
 
-// rangeNoteValue notes that the walk has just evaluated the expression e (Ranges.valueReads).
+// rangeNoteValue notes that the walk is where Ranges.valueReads tells of the expression e.
 function rangeNoteValue(mutates r Ranges, e ast.NodeID)
 	r.valueReads.insert(e as Count, value: r.written.count())
 end 'rangeNoteValue'
 
-// valueSince is how many places had been written when the walk last evaluated e, one of those rangeNoteValue notes.
+// valueSince is how many places had been written where the walk last noted e (rangeNoteValue).
 function valueSince(r Ranges, e ast.NodeID) returns Count
 	return r.valueReads.expect(e as Count, what: "a value whose evaluation the walk noted")
 end 'valueSince'
@@ -1062,8 +1062,9 @@ function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, p
 		let given = rangeBranches(r, p: p, ms: ms, e: bare, target: ValueTarget.assigned(place.clone()), t: t)
 		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
 	end 'arms'
+	let since = r.written.count()
 	let v = rangeEval(r, p: p, ms: ms, e: value)
-	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t)
+	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t, since: since)
 	return v
 end 'rangeAssignValue'
 
@@ -1083,14 +1084,14 @@ end 'isBranching'
 // rangeAssignTo gives a place of the type t the value of the expression value, which has the span v. Where the value is a
 // place moved by a constant and the sum is exact, the place is that much above it afterwards: 'n = xs.count()' leaves n equal
 // to the count, and 'i = i + 1' moves what was known of i by one instead of forgetting it. A bit pattern is not followed
-// this way, since its sums wrap.
-function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
+// this way, since its sums wrap. since is how many places had been written when the walk began to evaluate value.
+function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID, since Count)
 	if isSideTable(p, ms: ms, t: t) 'side'
 		rangeAssignSide(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
 		return
 	end 'side'
 	if isKeyRun(p, ms: ms, t: t) 'run'
-		rangeAssignKeyRun(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
+		rangeAssignKeyRun(r, p: p, ms: ms, place: place, value: value, v: v, t: t, since: since)
 		return
 	end 'run'
 	if not ast.isIntType(ms.types, reads: p.types, t: t) or ast.isBitPattern(ms.types, reads: p.types, t: t) 'other'
@@ -1101,23 +1102,23 @@ function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, plac
 		end 'empty'
 		return
 	end 'other'
-	if rangeAssignKey(r, p: p, ms: ms, place: place, value: value, v: v, t: t) then return
-	if let o = try rangeOffsetOf(r, p: p, ms: ms, e: value) 'offset'
+	if rangeAssignKey(r, p: p, ms: ms, place: place, value: value, v: v, t: t, since: since) then return
+	if let o = try rangeOffsetOf(r, p: p, ms: ms, e: value, since: since) 'offset'
 		rangeAssignOffset(r, p: p, ms: ms, place: place, o: o, v: v, t: t)
 	end 'offset' else 'none'
-		rangeAssignComputed(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
+		rangeAssignComputed(r, p: p, ms: ms, place: place, value: value, v: v, t: t, since: since)
 	end 'none'
 end 'rangeAssignTo'
 
 // rangeAssignKey gives a place the key that value gives, where it is a push of a table the analysis follows, which gives the
 // count the table had before it, one below the count after it, or a key below the count of a table: one a check of the table
 // gave, or one read out of the table's owner. It says whether it did.
-function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID) returns bool
+function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID, since Count) returns bool
 	if let pushed = try tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTablePush) 'pushed'
 		rangeAssignOffset(r, p: p, ms: ms, place: place, o: Offset.make(placeCount(pushed), node: value, by: ast.I128.one().neg(), exact: true), v: v, t: t)
 		return true
 	end 'pushed'
-	let table = try tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck) otherwise try storedKeyTable(r, p: p, ms: ms, e: value, since: r.written.count()) otherwise return false
+	let table = try tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck) otherwise try storedKeyTable(r, p: p, ms: ms, e: value, since: since) otherwise return false
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) or place.changes(table) then return true
 	let st = r.st
@@ -1142,8 +1143,8 @@ function isCallOf(r Ranges, ms ast.ModuleState, e ast.NodeID, op ast.Intrinsic) 
 end 'isCallOf'
 
 // rangeAssignComputed gives a place a value computed some other way, which a proven midpoint relates to its two sides.
-function rangeAssignComputed(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
-	let midpoint = try MidpointProof.proven(try rangeMidpointOf(r, p: p, ms: ms, e: value, since: r.written.count())) otherwise MidpointProof.unproven
+function rangeAssignComputed(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID, since Count)
+	let midpoint = try MidpointProof.proven(try rangeMidpointOf(r, p: p, ms: ms, e: value, since: since)) otherwise MidpointProof.unproven
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
 	match midpoint 'midpoint'
@@ -1282,6 +1283,9 @@ function rangePopFrame(mutates r Ranges) returns Count
 end 'rangePopFrame'
 
 function rangeForStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+	for operand in ast.loopSettingValues(ms.tree(), loop: s) 'settings'
+		_ = rangeEval(r, p: p, ms: ms, e: operand)
+	end 'settings'
 	if not ast.forStmtIsRange(ms.tree(), id: s) and isKeyRun(p, ms: ms, t: typeOf(r, e: ast.forStmtFrom(ms.tree(), id: s))) 'keys'
 		rangeKeyLoop(r, p: p, ms: ms, s: s)
 		return
@@ -1290,12 +1294,14 @@ function rangeForStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		rangeForEach(r, p: p, ms: ms, s: s)
 		return
 	end 'forEach'
-	let from = rangeEval(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
 	let sinceFrom = r.written.count()
+	let from = rangeEval(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
+	let sinceTo = r.written.count()
 	let upper = rangeEval(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
 	// Asked before the top of the loop, which writes places of its own.
-	let startKept = holdsOffsetSince(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), since: sinceFrom)
-	let ends = LoopEnds.make(from, upper: upper, startKept: startKept)
+	let start = rangeFollowedOffset(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), since: sinceFrom)
+	let bound = rangeFollowedOffset(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), since: sinceTo)
+	let ends = LoopEnds.make(from, upper: upper, start: start, bound: bound)
 	let trips = tripBound(ends.from, upper: ends.upper, inclusive: ast.forStmtInclusive(ms.tree(), id: s))
 	let times = rangeScaleTimes(r, trips: trips)
 	let bounded = r.bounds.count()
@@ -1385,15 +1391,16 @@ function walksDrain(r Ranges, s ast.NodeID) returns bool
 	return r.typing.drains.has(s as Count)
 end 'walksDrain'
 
-// LoopEnds are the spans of the bounds of a for loop where it evaluated them, and whether the lower bound's place still holds
-// the value it gave, which the upper bound, evaluated after it, may change.
+// LoopEnds are the spans of the bounds of a for loop where it evaluated them, and the offset that each is of a place that still
+// holds the value the bound read: start, the lower one's, and bound, the upper one's.
 type LoopEnds
 	export var from as Span
 	export var upper as Span
-	export var startKept as bool
+	export var start as FollowedOffset
+	export var bound as FollowedOffset
 
-	static function make(consumes from Span, consumes upper Span, startKept bool) returns LoopEnds
-		return LoopEnds{from: from, upper: upper, startKept: startKept}
+	static function make(consumes from Span, consumes upper Span, consumes start FollowedOffset, consumes bound FollowedOffset) returns LoopEnds
+		return LoopEnds{from: from, upper: upper, start: start, bound: bound}
 	end 'make'
 end 'LoopEnds'
 
@@ -1406,12 +1413,7 @@ function rangeLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s as
 	var hi = ends.upper.hi.clone()
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
 	let v = Span.make(ends.from.lo.clone(), hi: hi).clamp(heldSpan(ms.types, reads: p.types, t: ty))
-	let bound = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))) otherwise FollowedOffset.unfollowed
-	var start = FollowedOffset.unfollowed
-	if ends.startKept 'kept'
-		start = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))) otherwise FollowedOffset.unfollowed
-	end 'kept'
-	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: bound, start: start)
+	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: ends.bound, start: ends.start)
 end 'rangeLoopBody'
 
 // loopCounter is the variable of the for loop s, where it has one and the state top at the loop's top is reached.

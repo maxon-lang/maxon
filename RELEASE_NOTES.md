@@ -521,6 +521,16 @@ release's version as its heading when the release is cut.
   `for i in b to raised(b)` with `(i - b) as Count` in the body, where `raised` changes `b`. 0.7.0 then read past the end of
   the table, and gave a `Count` below 0.
   Fix: compute the part that changes the table or the variable into a variable before the literal or the loop.
+- What an expression gives is no longer known by a variable or a count that a part of the same expression changes: in
+  `let last = xs.count() - (1 if emptied(xs) else 1)`, where `emptied` clears `xs`, `xs.get(last)` is `E3057`, and so where an
+  assignment, an arm, an index of another array, an end of a `slice` or a bound of a `for` takes the expression; a `requires` line that
+  needs it is `E3976`. The order of the parts makes no difference, so `(1 if emptied(xs) else 1) + xs.count()` proves nothing of
+  `xs` either. 0.7.0 compiled these, and read past the end of the array with no check.
+  Fix: compute the part that changes the variable or the collection into a variable first, and test the index after it.
+- A step or a test in a `while` loop whose condition is `i + k < n` is bounded by `k` only where the loop leaves `k` as it was:
+  where the body assigns `k`, an `i = i + 1` that needs that bound is `E3057`. 0.7.0 compiled it, and `i` could pass the range
+  of its type.
+  Fix: test `i` itself in the condition, `while i < 15 and i + k < 20`, or handle the failure with `try`.
 - A key read out of the variable of a `for` that walks a copy of an owner's part (`for link in g.links.clone()`, `enumerated()` of
   it too) is a key of the owner's table only where the loop's body never replaces that table: with `g = Graph.make()`, or a call
   that may replace `g` or its table, anywhere in the body, a `g.rows.get` by the key that `link.up` holds and a store of it into `g`
@@ -768,6 +778,11 @@ release's version as its heading when the release is cut.
   an interface value, and a coroutine or a closure given an iterator or a view over values bound to their green thread.
   Fix: make the call without `async`, or read what the coroutine needs before it, `let told = s.told()`, and pass that; pass the
   value to the closure's call as an argument in place of the capture.
+- The operand of a parallel loop's worker setting (`has workers n`) is held to the rules of the code around the loop: an
+  operation in it that can fail needs its `try` (`E3057`), a value it moves is not used afterwards (`E3102`), and what it
+  changes is known no longer. 0.7.0 checked none of it, so `@workers (10 / d)` ended the program with a panic where `d` was 0, with
+  a `try` around the division too.
+  Fix: handle the failure with `try`, or compute the count into a variable before the loop.
 - A `parallel` loop that reads the collection whose elements it changes inside the payload of a generic service's message
   is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
   message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
@@ -1637,6 +1652,9 @@ release's version as its heading when the release is cut.
 - A read proven inside its collection and written in a map literal before a key that empties the collection
   (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
   the end.
+- An index proven from a variable or a count that its own expression then changed was read with no check:
+  `xs.get(last)` after `let last = xs.count() - (1 if emptied(xs) else 1)` gave a value out of an array that was empty. Such a
+  read is now refused ("Breaking changes", `E3057`). 0.7.0 has the fault.
 - An `exchange` whose value takes what its place reads, or changes the index that names its place
   (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
 - A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module

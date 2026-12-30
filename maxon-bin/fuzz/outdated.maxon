@@ -1,0 +1,44 @@
+// The taker of parts in order (ordered.maxon) whose first part is the count of an array and whose second may empty the array: what
+// the expression gives is an index of the array as it was, and of nothing the array holds afterwards.
+
+// OutdatedUse is what takes the expression, before the array is read by it.
+enum OutdatedUse
+	bound = "a let"
+	assigned = "a var assigned later"
+	armed = "an arm of a conditional"
+	looped = "the bound of a loop"
+end 'OutdatedUse'
+
+// outdatedCase reads an array by an index that is its count less one, where a call in the subtraction empties that array or another.
+// A read of the emptied one is E3057, and is past its end. Calmed, the call empties the other.
+function outdatedCase(mutates g OrderedGen, calm bool) returns CaseText
+	let use = chosen(g.rng, from: OutdatedUse.allCases)
+	let refused = g.rng.chance(writtenPercent)
+	let empties = "{g.helper}Empties"
+	let runs = "{g.helper}Runs"
+	g.helpers.push(method("{kwFunction} {empties}({kwMutates} xs Tags) {kwReturns} Tag", name: empties, body: ["xs.clear()", "{kwReturn} 7"]))
+	let last = "xs.count() - (1 {kwIf} {empties}({"xs" if refused and not calm else "other"}) == 7 {kwElse} 1)"
+	var body = ["{kwVar} xs = [11, 12, 13] {kwAs} Tags", "{kwVar} other = xs.clone()", "{kwIf} xs.count() < 2 {kwThen} {kwReturn} 0"]
+	match use 'use'
+		bound then body.append(["{kwLet} last = {last}", "{kwReturn} xs.get(last)"])
+		assigned then body.append(["{kwVar} last = 0 {kwAs} Count", "last = {last}", "{kwReturn} xs.get(last)"])
+		armed then body.append(["{kwLet} last = {last} {kwIf} other.count() == 3 {kwElse} xs.count() - 1", "{kwReturn} xs.get(last)"])
+		looped then body.append(outdatedLoop(last))
+	end 'use'
+	g.helpers.push(method("{kwFunction} {runs}() {kwReturns} Tag", name: runs, body: body))
+	// The loop ends before the last element, which the others read.
+	let result = 12 if use == OutdatedUse.looped else 13
+	let facts = "{OrderedTaker.outdated.rawValue}, taken by {use.rawValue}, beside a call that empties {"that array" if refused else "another"}"
+	var out = CaseText.make([printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{runs}()")}\\n")}{printClose}"], facts: facts)
+	out.helpers = g.helpers.clone()
+	out.judged(refused, broken: refused, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'outdatedCase'
+
+// outdatedLoop reads the array at each index below last, and gives what it read there the last time.
+function outdatedLoop(last String) returns StringList
+	var lines = ["{kwVar} got = 0 {kwAs} Tag"]
+	lines.append(labelled("{kwFor} at {kwIn} 0 {kwUpto} {last}", label: "each", body: ["got = xs.get(at)"]))
+	lines.push("{kwReturn} got")
+	return lines
+end 'outdatedLoop'

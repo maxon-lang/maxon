@@ -642,8 +642,9 @@ and knows:
 What is known where a loop is entered stays known at its top unless the loop's body may falsify it, and a place loses
 what is known of it when it is assigned, passed to a call that may change it, reached by a change of what a call lends of it
 (below), or captured by a closure that borrows it to change it (the closure changes it whenever it is called, and the ownership pass lets nothing read it while the closure
-lives), so no loop is walked twice (but see accumulators, below); a condition says nothing of a place that it changes
-itself, as in `if a > 5 and reset(a)`. Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
+lives), so no loop is walked twice (but see accumulators, below); an expression says nothing of a place that it changes
+itself, whether it is a condition, as in `if a > 5 and reset(a)`, or a value that something takes, as in
+`let last = xs.count() - (1 if emptied(xs) else 1)` (`rangeOffsetOf`, which is told when the expression began). Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
 every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
 `mutates` or `sets` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
 in it), of a written call or of one the code makes with no call syntax (an interpolation's `toString`, and the `current` and
@@ -667,7 +668,7 @@ value, a function value). A change that only grows a table (`t.table().push(v)`)
 lend forgets nothing.
 
 A counter of a `while` loop keeps a bound at the top too (`rangeCountersAtTop`): a local integer that the condition bounds
-from above, `i + k < bound` or `i + k <= bound` (k a constant of 0 or more, the sum under a `try` that panics on a failure,
+from above, `i + k < bound` or `i + k <= bound` (k a constant of 0 or more, or a local known to be one that the loop leaves as it is, the sum under a `try` that panics on a failure,
 or one side of an `and`), and that the body changes only by steps up, `i = i + c` with c a constant of 0 or more (under
 such a `try` or not), outside any loop inside it, in an if or not. A trip runs only where the condition
 held at its top, so at the top of the next the counter lies at most at the bound's highest less k, less one for `<`, plus

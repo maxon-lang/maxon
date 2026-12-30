@@ -1,0 +1,295 @@
+// An expression that reads a place, alone or moved by a constant, and writes another one says what it did of the place it read,
+// whatever takes its value: a binding, an assignment, an arm, an index, an argument, a side of a comparison, a bound of a loop or
+// an end of a run of keys. So none of these accesses needs a try. The same shapes where the write is of the place read are in
+// tests/errors/an-expression-that-writes-a-place-after-it-read-it-proves-nothing-of-it.maxon.
+typealias Items = Array with Count
+
+typealias Shrinks = function() returns bool mutates captures
+
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+type Bag
+	export var xs as Items
+	export var zs as Items
+
+	static function of(consumes xs Items, consumes zs Items) returns Self
+		return Self{xs: xs, zs: zs}
+	end 'of'
+end 'Bag'
+
+function shrink(mutates xs Items) returns bool
+	xs.clear()
+	return true
+end 'shrink'
+
+function set(mutates n Count, to Count) returns bool
+	n = to
+	return true
+end 'set'
+
+function setKey(mutates n NodeKey) returns bool
+	n = 0
+	return true
+end 'setKey'
+
+function cleared(mutates s String) returns bool
+	s = ""
+	return true
+end 'cleared'
+
+function called(mutates f Shrinks) returns bool
+	return f()
+end 'called'
+
+function needs(xs Items, i Count) returns Count requires i < xs.count()
+	return xs.get(i)
+end 'needs'
+
+function bound(xs Items, mutates zs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if shrink(zs) else 1)
+	return xs.get(last)
+end 'bound'
+
+function summed(xs Items, ys Items, mutates zs Items) returns Count
+	let past = xs.count() + (0 if shrink(zs) else 0)
+	if xs.count() < ys.count() then return ys.get(past)
+	return 0
+end 'summed'
+
+function writtenFirst(xs Items, ys Items, mutates zs Items) returns Count
+	let past = (0 if shrink(zs) else 0) + xs.count()
+	if xs.count() < ys.count() then return ys.get(past)
+	return 0
+end 'writtenFirst'
+
+function assigned(xs Items, mutates zs Items) returns Count
+	var last = 0 as Count
+	if xs.count() < 2 then return 0
+	last = xs.count() - (1 if shrink(zs) else 1)
+	return xs.get(last)
+end 'assigned'
+
+// inAnArm reads the count in an arm after the condition wrote the array.
+function inAnArm(mutates xs Items, c bool) returns Count
+	if xs.count() < 3 then return 0
+	let last = xs.count() - 1 if xs.pop() > 0 and c else xs.count() - 2
+	return xs.get(last)
+end 'inAnArm'
+
+function inAnArmOfAMatch(xs Items, mutates zs Items, c Count) returns Count
+	if xs.count() < 2 then return 0
+	let last = match c 'c'
+		0 gives xs.count() - (1 if shrink(zs) else 1)
+		default gives xs.count() - 1
+	end 'c'
+	return xs.get(last)
+end 'inAnArmOfAMatch'
+
+function byAMatch(xs Items, mutates zs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (match shrink(zs) 'm'
+		true gives 1
+		false gives 1
+	end 'm')
+	return xs.get(last)
+end 'byAMatch'
+
+function byAnotherField(mutates b Bag) returns Count
+	if b.xs.count() < 2 then return 0
+	let last = b.xs.count() - (1 if shrink(b.zs) else 1)
+	return b.xs.get(last)
+end 'byAnotherField'
+
+function byAClosure(xs Items, mutates zs Items) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if called(function() gives shrink(zs)) else 1)
+	return xs.get(last)
+end 'byAClosure'
+
+function ofBytes(s String, consumes start String) returns bool
+	var other = start
+	if s.byteLength() < 9 then return false
+	let last = s.byteLength() - (8 if cleared(other) else 8)
+	return s.readWord64(last) != 0
+end 'ofBytes'
+
+function index(xs Items, ys Items, mutates zs Items) returns Count
+	if xs.count() > 0 and xs.count() <= ys.count() then return ys.get(xs.count() - (1 if shrink(zs) else 1))
+	return 0
+end 'index'
+
+function indexOfASum(xs Items, ys Items, mutates zs Items, k Count) returns Count
+	if k < 1 and xs.count() > 0 and xs.count() < ys.count() then return ys.get(xs.count() + k * (1 if shrink(zs) else 1))
+	return 0
+end 'indexOfASum'
+
+function indexBesideAnArgument(mutates xs Items, i Count, mutates j Count) returns Count
+	if i >= xs.count() then return 0
+	xs.set(i + (0 if set(j, to: 0) else 0), value: 41)
+	return xs.get(i)
+end 'indexBesideAnArgument'
+
+function runEnd(xs Items, ys Items, mutates zs Items) returns Count
+	if xs.count() > 0 and xs.count() < ys.count() then return ys.slice(0, endIndex: xs.count() + (1 if shrink(zs) else 1)).count()
+	return 0
+end 'runEnd'
+
+function runStart(xs Items, ys Items, mutates zs Items, n Count) returns Count
+	if xs.count() > 1 and xs.count() - 1 <= n and n <= ys.count() then return ys.slice(xs.count() - (1 if shrink(zs) else 1), endIndex: n).count()
+	return 0
+end 'runStart'
+
+function forBound(xs Items, mutates zs Items) returns Count
+	var got = 0 as Count
+	if xs.count() < 2 then return 0
+	for i in 0 upto xs.count() - (1 if shrink(zs) else 1) 'each'
+		got = xs.get(i)
+	end 'each'
+	return got
+end 'forBound'
+
+function forStart(lo Count, mutates other Count) returns Count
+	if lo > 100 then return 0
+	var got = 0 as Count
+	for i in lo + (1 if set(other, to: 1000) else 1) to 1000 'each'
+		got = i - lo
+	end 'each'
+	return got
+end 'forStart'
+
+// forOfAnElement counts to the count of a row that its body leaves, at an index that it leaves too.
+function forOfAnElement(b Bag, rows Array with Items, r Count) returns Count
+	var got = b.xs.count()
+	if r >= rows.count() then return 0
+	for i in 0 upto rows.get(r).count() 'each'
+		got = rows.get(r).get(i)
+	end 'each'
+	return got
+end 'forOfAnElement'
+
+function whileCondition(xs Items, mutates zs Items) returns Count
+	var i = 0 as Count
+	while i < xs.count() - (0 if shrink(zs) else 0) 'each'
+		i = xs.get(i)
+	end 'each'
+	return i
+end 'whileCondition'
+
+function compared(xs Items, mutates zs Items, i Count) returns Count
+	if i < xs.count() + (0 if shrink(zs) else 0) then return xs.get(i)
+	return 0
+end 'compared'
+
+function comparedToAWrite(xs Items, mutates zs Items, i Count) returns Count
+	if i > xs.count() then return 0
+	if xs.count() - i > (0 if shrink(zs) else 0) then return xs.get(i)
+	return 0
+end 'comparedToAWrite'
+
+function comparedByARemainder(xs Items, mutates zs Items, i Count) returns Count
+	if xs.count() >= 7 and i mod (7 if shrink(zs) else 7) < xs.count() then return xs.get(i mod 7)
+	return 0
+end 'comparedByARemainder'
+
+function rightOfAnd(xs Items, mutates zs Items, i Count) returns bool
+	return i < xs.count() + (0 if shrink(zs) else 0) and xs.get(i) > 0
+end 'rightOfAnd'
+
+function rightOfOr(xs Items, mutates zs Items, i Count) returns bool
+	return i >= xs.count() + (0 if shrink(zs) else 0) or xs.get(i) > 0
+end 'rightOfOr'
+
+function midpoint(xs Items, mutates zs Items, lo Count) returns Count
+	if lo < 50 and xs.count() < 100 and lo + 1 < xs.count() 'some'
+		let mid = lo + (xs.count() - lo) / (2 if shrink(zs) else 2)
+		return xs.get(mid)
+	end 'some'
+	return 0
+end 'midpoint'
+
+function parallelBound(xs Items, mutates zs Items) returns Count
+	if xs.count() < 2 then return 0
+	parallel i in 0 upto xs.count() - (1 if shrink(zs) else 1) 'each'
+		if xs.get(i) == 0 then print("zero\n")
+	end 'each'
+	return xs.count()
+end 'parallelBound'
+
+function argument(xs Items, ys Items, mutates zs Items) returns Count
+	if xs.count() > 0 and xs.count() <= ys.count() then return needs(ys, i: xs.count() - (1 if shrink(zs) else 1))
+	return 0
+end 'argument'
+
+function argumentByAnArm(xs Items, ys Items, mutates zs Items, c bool) returns Count
+	if xs.count() > 1 and xs.count() <= ys.count() then return needs(ys, i: xs.count() - (1 if shrink(zs) else 1) if c else xs.count() - 2)
+	return 0
+end 'argumentByAnArm'
+
+function keysFrom(t Nodes, a NodeKey, past NodeKey, mutates other NodeKey) returns Count
+	if (past as Count) >= t.count() or a > past then return 0
+	var got = 0 as Count
+	for k in t.keys(from: a + (0 if setKey(other) else 0), to: past) 'each'
+		got = t.get(k)
+	end 'each'
+	return got
+end 'keysFrom'
+
+// counted needs no try on its steps: k is the constant that it was where the loop was entered, since the body leaves it.
+function counted(k Count) returns Count
+	var i = 0 as Count
+	if k != 10 then return 0
+	while i + k < 20 'each'
+		i = i + 1
+	end 'each'
+	return i
+end 'counted'
+
+function items(n Count) returns Items
+	var out = Items.create(0)
+	for i in 0 upto n 'fill'
+		out.push(i + 1)
+	end 'fill'
+	return out
+end 'items'
+
+function main() returns ExitCode
+	var xs = items(8)
+	let ys = items(9)
+	var zs = items(3)
+	var other = 5 as Count
+	print("{bound(xs, zs: zs)} {summed(xs, ys: ys, zs: zs)} {writtenFirst(xs, ys: ys, zs: zs)} {assigned(xs, zs: zs)}\n")
+	print("{inAnArmOfAMatch(xs, zs: zs, c: 0)} {byAMatch(xs, zs: zs)} {byAClosure(xs, zs: zs)}\n")
+	print("{ofBytes("a longer text", start: "x")} {index(xs, ys: ys, zs: zs)} {indexOfASum(xs, ys: ys, zs: zs, k: 0)}\n")
+	print("{indexBesideAnArgument(xs, i: 1, j: other)} {other} {runEnd(xs, ys: ys, zs: zs)} {runStart(xs, ys: ys, zs: zs, n: 9)}\n")
+	print("{forBound(xs, zs: zs)} {forStart(3, other: other)} {whileCondition(xs, zs: zs)}\n")
+	print("{compared(xs, zs: zs, i: 2)} {comparedToAWrite(xs, zs: zs, i: 2)} {comparedByARemainder(xs, zs: zs, i: 9)}\n")
+	print("{rightOfAnd(xs, zs: zs, i: 2)} {rightOfOr(xs, zs: zs, i: 2)} {midpoint(xs, zs: zs, lo: 2)}\n")
+	print("{argument(xs, ys: ys, zs: zs)} {argumentByAnArm(xs, ys: ys, zs: zs, c: false)} {counted(10)}\n")
+	print("{parallelBound(xs, zs: zs)}\n")
+	var b = Bag.of(items(4), zs: items(2))
+	print("{forOfAnElement(b, rows: [items(2), items(6)], r: 1)} {byAnotherField(b)} {b.zs.count()}\n")
+	var t = Nodes.create()
+	let first = t.push(7)
+	let second = t.push(8)
+	_ = t.push(9)
+	var key = second
+	print("{keysFrom(t, a: first, past: second, other: key)} {key}\n")
+	print("{inAnArm(xs, c: true)} {xs.count()}\n")
+	return 0
+end 'main'
+
+//> 8 9 9 8
+//> 8 8 8
+//> true 8 9
+//> 41 0 9 2
+//> 7 997 41
+//> 3 3 3
+//> true true 6
+//> 8 7 10
+//> 8
+//> 6 4 0
+//> 7 0
+//> 7 7

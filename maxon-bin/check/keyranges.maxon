@@ -43,7 +43,7 @@ end 'isKeyRun'
 // keyRunOf is what is known of the run the expression e gives: a call of a table's keys() on a table the analysis follows,
 // whose end is the table's count or the argument it names, a copy of a run, or a place that holds one, whose fields are its start
 // and its end. An end whose place changed since the call read it is not known: a later part of the call may change what an earlier read.
-// since is how many places had been written when e was evaluated.
+// since is how many places had been written when the walk began to evaluate e.
 function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns KeyRun
 	var run = KeyRun.unknown()
 	let call = ast.madeCall(ms.tree(), typing: r.typing, e: e)
@@ -80,7 +80,7 @@ end 'keyRunOf'
 
 // runEndGiven is the offset of the start or the end e that a call of keys names, as it was where the call read it.
 function runEndGiven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Offset throws ast.Miss
-	return try rangeOffsetSince(r, p: p, ms: ms, e: e, since: valueSince(r, e: e))
+	return try rangeOffsetOf(r, p: p, ms: ms, e: e, since: valueSince(r, e: e))
 end 'runEndGiven'
 
 // runField is the field of a run held at the place at, as an offset by nothing. A place too deep to follow has none.
@@ -94,8 +94,9 @@ end 'runField'
 // places where they were or only moves the end up and the start down, as a push moves a table's count.
 function rangeKeyLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let source = ast.forStmtFrom(ms.tree(), id: s)
+	let since = r.written.count()
 	_ = rangeEval(r, p: p, ms: ms, e: source)
-	let run = keyRunOf(r, p: p, ms: ms, e: source, since: r.written.count())
+	let run = keyRunOf(r, p: p, ms: ms, e: source, since: since)
 	let times = rangeScaleTimes(r, trips: pastEveryWord())
 	rangeLoopTop(r, p: p, ms: ms, s: s)
 	let top = rangeKeep(r)
@@ -120,8 +121,8 @@ end 'rangeKeyLoopBody'
 
 // rangeAssignKeyRun gives a place the run that value gives, which the walk evaluated already: its start and its end are
 // where value's are, so a run of a table's keys stored in a place stays below the table's count while the table only grows.
-function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
-	let run = keyRunOf(r, p: p, ms: ms, e: value, since: r.written.count())
+function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID, since Count)
+	let run = keyRunOf(r, p: p, ms: ms, e: value, since: since)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
 	if let at = try placeField(place, field: ast.keyRangeStartField) 'start'
