@@ -139,3 +139,81 @@ test 'the range analysis looks into a nest of expressions linearly in its depth'
 	end 'shapes'
 	if superlinear != "" then panic("rangesteps: the range analysis is not linear in the depth of a nest:{superlinear}")
 end 'the range analysis looks into a nest of expressions linearly in its depth'
+
+// CompareShape is how the locals of a function compare, of which each is one of four parameters as the function starts.
+enum CompareShape
+	// ordered is each local at least the one before it, and then assignments of a neighbour, each on a condition of its own.
+	ordered
+	// cyclic is two guards for each local against others that lie anywhere, so that they go round, and then assignments of any to any.
+	cyclic
+end 'CompareShape'
+
+typealias LocalCount = int(2 to 1000)
+
+typealias LocalCounts = Array with LocalCount
+
+// comparedLocals are the rungs of the ladder.
+let comparedLocals = [40, 80, 160] as LocalCounts
+
+// stepsPerPair is more than the searches of either shape look at for each two locals.
+let stepsPerPair = 100 as Count
+
+let noSteps = 0 as Count
+
+// comparesSource is a function of count locals that compare as the shape says.
+function comparesSource(shape CompareShape, locals LocalCount) returns String
+	let count = locals as Count
+	var out = "export function compares(a0 Count, a1 Count, a2 Count, a3 Count) returns Count\n"
+	for i in 0 upto count 'locals'
+		out = "{out}\tvar v{i} = a{i mod 4} xor {i}\n"
+	end 'locals'
+	for i in 0 upto count 'guards'
+		match shape 'shape'
+			ordered then out = "{out}\tif v{i} > v{(i + 1) mod count} then panic(\"order\")\n" if i + 1 < count else out
+			cyclic then out = "{out}\tif v{i} > v{(i * 7 + 3) mod count} then return 0\n\tif v{i} > v{(i * 11 + 5) mod count} then return 0\n"
+		end 'shape'
+	end 'guards'
+	for i in 0 upto count * 3 'writes'
+		let to = i mod count
+		let from = match shape 'from'
+			ordered gives (to + 1) mod count
+			cyclic gives (i * 13 + 7) mod count
+		end 'from'
+		if to != from then out = "{out}\tif a{i mod 4} == {i} then v{to} = v{from}\n"
+	end 'writes'
+	return "{out}\treturn v0\nend 'compares'\n"
+end 'comparesSource'
+
+// compareSteps is how many nodes and relations the range analysis looked at in the shape's function, for each rung.
+function compareSteps(shape CompareShape) returns ShapeSteps
+	var files = nestHost()
+	for count in comparedLocals 'write'
+		addNest(files, name: "locals{count}", source: comparesSource(shape, locals: count))
+	end 'write'
+	var errs = diag.ErrorList.create(0)
+	let p = compiledOnCheckout(files, errs: errs)
+	for e in errs 'errors'
+		panic("rangesteps: unexpected error {e.format()}")
+	end 'errors'
+	var steps = ShapeSteps.create(0)
+	for count in comparedLocals 'read'
+		steps.push(p.typingAt(modulePlace(p, path: "locals{count}")).rangeSteps)
+	end 'read'
+	return steps
+end 'compareSteps'
+
+test 'the range analysis finds what comparisons give in steps that grow no faster than the square of the locals compared'
+	var steep = ""
+	for shape in CompareShape.allCases 'shapes'
+		let steps = compareSteps(shape)
+		var before = noSteps
+		for (i, rung) in comparedLocals.enumerated() 'rungs'
+			let locals = rung as Count
+			let now = try steps.get(i) otherwise panic("rangesteps: no count {i}")
+			// Fewer than one a local is a search the count does not see.
+			if now < locals or now > locals * locals * stepsPerPair or (before != noSteps and now * 2 > before * 9) then steep = "{steep}\n{shape}: {now} steps for {locals} locals, after {before} for half as many"
+			before = now
+		end 'rungs'
+	end 'shapes'
+	if steep != "" then panic("rangesteps: the comparisons of a function take more steps than the square of its locals:{steep}")
+end 'the range analysis finds what comparisons give in steps that grow no faster than the square of the locals compared'

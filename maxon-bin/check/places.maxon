@@ -252,6 +252,17 @@ union Gone
 	// leaves to grow (keepTables).
 	sparing(place Place, tables PlaceList)
 
+	// place is the place that changed.
+	function place() returns Place
+		return match self 'rule'
+			overlapping(q) gives q.clone()
+			within(q, _) gives q.clone()
+			besides(q) gives q.clone()
+			apart(q) gives q.clone()
+			sparing(q, _) gives q.clone()
+		end 'rule'
+	end 'place'
+
 	function isGone(p Place) returns bool
 		return match self 'rule'
 			overlapping(q) gives q.changes(p)
@@ -358,11 +369,7 @@ type RangeState
 			end 'stays'
 		end 'fields'
 		fields.truncate(keptFields)
-		var forgotten = PlaceFlags.create(0)
-		for member in compared.members 'members'
-			forgotten.push(gone.isGone(member.at))
-		end 'members'
-		compared.forget(forgotten)
+		compared.drop(gone)
 	end 'drop'
 
 	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
@@ -766,13 +773,17 @@ type States
 	export var list as RangeStateList
 	export var trie as SpanTrie
 	export var marks as ArenaMarks
+	// forks is how many states were made, whose groups each have ids of their own (Comparisons.fork).
+	var forks as Count
+	// steps are those of the comparisons of the states released.
+	export var steps as Count
 
 	static function new() returns States
 		var trie = SpanTrie.new()
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
 		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, dead: true, kept: true))
-		return States{list: list, trie: trie, marks: ArenaMarks.create(0)}
+		return States{list: list, trie: trie, marks: ArenaMarks.create(0), forks: 0 as Count, steps: 0 as Count}
 	end 'new'
 
 	// mark is where the arena is, which release goes back to.
@@ -787,7 +798,8 @@ type States
 		let top = try marks.pop() otherwise panic("ranges: a release with no mark")
 		if top.states != m then panic("ranges: a release of a mark {m} under the newest one, {top.states}")
 		while list.count() > m 'pop'
-			_ = list.pop()
+			let made = list.pop()
+			steps = try steps + made.compared.steps otherwise panic("ranges: more steps than a count holds")
 		end 'pop'
 		trie.cut(top.chunks, nodeCount: top.nodes)
 		trie.chunkMark = 0 as Count
@@ -803,13 +815,20 @@ type States
 		return s < marks.get(marks.count() - 1).states
 	end 'beforeMark'
 
+	function newFork(mutates self) returns Count
+		forks = table.successor(forks)
+		return forks
+	end 'newFork'
+
 	// state is a new state, unkept and reachable, with n spans of 0, which the caller sets.
 	function state(mutates self, n Count) returns Count
 		let chunkFloor = trie.chunks.count()
 		let nodeFloor = trie.nodes.count()
 		let root = trie.fresh(n)
 		let id = list.count()
-		list.push(RangeState.make(root, slots: n, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false))
+		var made = RangeState.make(root, slots: n, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false)
+		made.compared.fork(self.newFork())
+		list.push(made)
 		return id
 	end 'state'
 
@@ -901,37 +920,37 @@ type States
 		throw ast.Miss.notFound
 	end 'knownSpan'
 
-	// tightened is the span cur of the place p in the state s, cut by each place whose span is known and that one relation compares
-	// with p, or that lies a constant apart from it: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest
-	// plus g.
+	// tightened is the span cur of the place p in the state s, cut by each place whose span is known and that the relations compare with
+	// p, or that lies a constant apart from it: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
 	function tightened(s Count, p Place, cur Span) returns Span
-		let at = try self.listAt(s).compared.indexOf(p) otherwise return cur.clone()
-		let group = self.listAt(s).compared.memberAt(at).group
-		let by = self.listAt(s).compared.memberAt(at).by.clone()
-		var near = RelationList.create(0)
-		for relation in self.listAt(s).compared.relations 'near'
-			if relation.touches(group) then near.push(relation.clone())
-		end 'near'
-		var lo = cur.lo.clone()
-		var hi = cur.hi.clone()
-		for member in self.listAt(s).compared.members 'members'
-			if member.at.same(p) then continue 'members'
-			let known = try self.knownSpan(s, p: member.at) otherwise continue 'members'
-			let apart = by.sub(member.by)
-			if member.group == group 'beside'
-				lo = ast.maxI128(lo, b: known.lo.add(apart))
-				hi = ast.minI128(hi, b: known.hi.add(apart))
-				continue 'members'
-			end 'beside'
-			for relation in near 'relations'
-				if relation.hi == member.group then hi = ast.minI128(hi, b: known.hi.add(apart).sub(relation.gap))
-				if relation.lo == member.group then lo = ast.maxI128(lo, b: known.lo.add(apart).add(relation.gap))
-			end 'relations'
-		end 'members'
-		var out = Span.make(lo, hi: hi)
-		out.nonZero = cur.nonZero
+		let spot = try self.listAt(s).compared.known(p) otherwise return cur.clone()
+		let above = self.listAt(s).compared.gapsFrom(spot.group, down: false)
+		var out = cur.clone()
+		if self.listAt(s).compared.relations.isEmpty() 'apart'
+			self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: above)
+		end 'apart' else 'related'
+			self.cutByOthers(out, s: s, p: p, spot: spot, above: above, below: self.listAt(s).compared.gapsFrom(spot.group, down: true))
+		end 'related'
 		return out
 	end 'tightened'
+
+	// cutByOthers cuts the span out of the place p, which lies at the spot, by what is known of the places at the groups above and below.
+	function cutByOthers(mutates out Span, s Count, p Place, spot Spot, above GroupGaps, below GroupGaps)
+		for (c, chunk) in self.listAt(s).compared.locals.enumerated() 'chunks'
+			let first = chunkedLocal(c as Count, at: 0 as Count).root
+			if first >= self.listAt(s).slots then break 'chunks'
+			let own = p.isLocal() and p.root / chunkSpots == c
+			let spans = trie.chunkOf(self.listAt(s).root, n: self.listAt(s).slots, slot: first)
+			for (i, beside) in chunk.spots.enumerated() 'locals'
+				if beside.isKnown() and (above.has(beside.group) or below.has(beside.group)) and not (own and p.root mod chunkSpots == i) then cutBeside(out, known: trie.chunkSpan(spans, i: i as Count), apart: spot.by.sub(beside.by), above: above, below: below, group: beside.group)
+			end 'locals'
+		end 'chunks'
+		for member in self.listAt(s).compared.others 'others'
+			if member.at.same(p) or not (above.has(member.spot.group) or below.has(member.spot.group)) then continue 'others'
+			let known = try self.knownSpan(s, p: member.at) otherwise continue 'others'
+			cutBeside(out, known: known, apart: spot.by.sub(member.spot.by), above: above, below: below, group: member.spot.group)
+		end 'others'
+	end 'cutByOthers'
 
 	// sideSpan is the span of a side's place in the state s, cut by its relations, or the constant of a side with none.
 	function sideSpan(s Count, side CompareSide) returns Span
@@ -1004,6 +1023,7 @@ type States
 		out.kept = false
 		out.chunkFloor = chunkFloor
 		out.nodeFloor = nodeFloor
+		out.compared.fork(self.newFork())
 		let id = list.count()
 		list.push(out)
 		return id
@@ -1035,7 +1055,8 @@ type States
 				joinField(list, out: out, a: a, i: i, other: other)
 			end 'other'
 		end 'fields'
-		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared)
+		let number = self.newFork()
+		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared, number: number)
 		(try list.get(out) otherwise panic("ranges: a state past the arena's")).compared = compared
 		return out
 	end 'joined'
@@ -1044,6 +1065,19 @@ type States
 		return try list.get(at) otherwise panic("States.list: an index past the end")
 	end 'listAt'
 end 'States'
+
+// cutBeside cuts the span out of a place by the span known of another that lies at the group, where the two values would lie apart if
+// their groups were one.
+function cutBeside(mutates out Span, known Span, apart ast.I128, above GroupGaps, below GroupGaps, group Count)
+	if above.has(group) 'above'
+		let hi = known.hi.add(apart).sub(table.itemAt(above.gaps, at: group))
+		if hi.lt(out.hi) then out.hi = hi
+	end 'above'
+	if below.has(group) 'below'
+		let lo = known.lo.add(apart).add(table.itemAt(below.gaps, at: group))
+		if lo.gt(out.lo) then out.lo = lo
+	end 'below'
+end 'cutBeside'
 
 // joinField gives the joined state out the field i of a, with the span both a and the other state know of it.
 function joinField(mutates list RangeStateList, out Count, a Count, i Count, other Span)
