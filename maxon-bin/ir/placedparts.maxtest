@@ -1,0 +1,191 @@
+// What a copy, a swap and a clear of a value held in place read and write (placedparts.maxon), in the proposed layout, which keeps a number
+// in the bytes that its range takes: each byte of a part once, in the access of the part, and none past the value.
+
+// PlacedTrial is a project that lays its values out narrow, and a lowerer whose function is open.
+type PlacedTrial
+	var p as ast.Project
+	var ms as ast.ModuleState
+	var l as Lowerer
+
+	static function over(consumes project ast.Project) returns PlacedTrial
+		var p = project
+		p.laysNarrow = true
+		let decl = interpFunction(p, name: "copies", convs: convs0())
+		var ms = ast.lendProject(p)
+		let l = loweringOf(p, ms: ms, fn: decl)
+		return PlacedTrial{p: p, ms: ms, l: l}
+	end 'over'
+
+	// address is a register that stands for the address of memory of the value's own.
+	function address(mutates self) returns Reg
+		return konst(l, value: 0 as Word)
+	end 'address'
+
+	function emitted() returns Count
+		return l.b.f.instrs.count()
+	end 'emitted'
+
+	function sized(mutates self, t ast.TypeID) returns PlacedSize
+		return placedSize(l, p: p, ms: ms, t: t)
+	end 'sized'
+
+	// partsText is the bytes of a value of the type t and its parts: where each lies, i where a read extends its sign, and its bytes.
+	function partsText(mutates self, t ast.TypeID) returns String
+		let size = self.sized(t)
+		var told = ast.StringList from ["{size.bytes}:"]
+		for i in 0 upto size.steps() 'steps'
+			let part = l.placed.step(size, index: i as Count)
+			let sign = "i" if accessSigned(part.access) else "u"
+			told.push("{part.offset}{sign}{accessBytes(part.access)}")
+		end 'steps'
+		return told.joined(separator: " ")
+	end 'partsText'
+
+	// stored is each byte that the stores emitted from the instruction first on write at the address a, from the byte 0 to the last one
+	// of bytes, as how many times it is written, and it refuses a store that reaches past them.
+	function stored(first Count, a Reg, bytes Count, label String) returns String
+		var times = Array.filled(bytes, value: 0) as Array with Count
+		for k in first upto l.b.f.instrs.count() 'instrs'
+			let x = l.b.f.instrAt(k as Count)
+			if x.op != Opcode.opStoreField or storeFieldObj(x) != a then continue 'instrs'
+			let at = storeFieldOffset(x)
+			for byte in 0 upto placedBytes(x.placed()) 'bytes'
+				let reached = placedByte(at, offset: byte as Count)
+				if reached >= bytes then panic("{label}: a store of {placedBytes(x.placed())} bytes at {at} goes past the {bytes} bytes")
+				table.setItemAt(times, at: reached, value: table.successor(table.itemAt(times, at: reached)))
+			end 'bytes'
+		end 'instrs'
+		return times.joined(separator: "")
+	end 'stored'
+
+	// problems is what the verifier says of the function, which it ends.
+	function problems(mutates self) returns ast.StringList
+		let last = konst(l, value: 0 as Word)
+		let f = finishReturning(l, p: p, ms: ms, value: last, openScopes: 1)
+		return verifyIr(p, tt: ms.types, reads: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, f: f, optimized: false)
+	end 'problems'
+
+	function expectAccepted(mutates self, label String)
+		let problems = self.problems()
+		if not problems.isEmpty() then panic("{label}: the verifier refuses {problems.get(0)}")
+	end 'expectAccepted'
+end 'PlacedTrial'
+
+// NarrowTypes are records of numbers that are held in place: trio takes 12 bytes, shorts 6, bytes 3 and spot 1; nest holds a trio and a
+// shorts among its own parts; and words is of whole words.
+type NarrowTypes
+	var trio as ast.TypeID
+	var shorts as ast.TypeID
+	var bytes as ast.TypeID
+	var spot as ast.TypeID
+	var nest as ast.TypeID
+	var words as ast.TypeID
+
+	static function of(mutates p ast.Project) returns NarrowTypes
+		let numbers = NarrowNumbers.of(p)
+		let signed = numbers.signed
+		let least = rangeType(p, name: "Least", low: ast.I128.fromInt(-128), high: ast.I128.fromInt(127))
+		let trio = plainRecord(p, name: "Trio", fields: ast.TypeIDList from [numbers.small, numbers.wide, numbers.small])
+		let shorts = plainRecord(p, name: "Shorts", fields: ast.TypeIDList.filled(3, value: signed))
+		let bytes = plainRecord(p, name: "Bytes", fields: ast.TypeIDList.filled(3, value: least))
+		let spot = plainRecord(p, name: "Spot", fields: ast.TypeIDList from [least])
+		let nest = plainRecord(p, name: "Nest", fields: ast.TypeIDList from [numbers.small, shorts, trio, p.builtins.countTy, spot])
+		let words = plainRecord(p, name: "Words", fields: ast.TypeIDList.filled(3, value: p.builtins.countTy))
+		return NarrowTypes{trio: trio, shorts: shorts, bytes: bytes, spot: spot, nest: nest, words: words}
+	end 'of'
+end 'NarrowTypes'
+
+test 'the parts of a value held in place are its numbers at any depth, and the words of one of whole words'
+	var p = irProject(target: ast.Target.linuxX64())
+	let types = NarrowTypes.of(p)
+	var t = PlacedTrial.over(p)
+	table.assertEqStr(t.partsText(types.trio), expected: "12: 0u1 4u4 8u1", label: "a record of 12 bytes")
+	table.assertEqStr(t.partsText(types.shorts), expected: "6: 0i2 2i2 4i2", label: "a record of 6 bytes")
+	table.assertEqStr(t.partsText(types.bytes), expected: "3: 0i1 1i1 2i1", label: "a record of 3 bytes")
+	table.assertEqStr(t.partsText(types.spot), expected: "1: 0i1", label: "a record of 1 byte")
+	table.assertEqStr(t.partsText(types.nest), expected: "40: 0u1 2i2 4i2 6i2 8u1 12u4 16u1 24u8 32i1", label: "a record of records")
+	table.assertEqStr(t.partsText(types.words), expected: "24: 0u8 8u8 16u8", label: "a record of whole words")
+end 'the parts of a value held in place are its numbers at any depth, and the words of one of whole words'
+
+// everyByte is what PlacedTrial.stored gives of bytes bytes that are each written once.
+function everyByte(bytes Count) returns String
+	return "1".repeated(bytes)
+end 'everyByte'
+
+// CopyWant is a copy of a value of the type t to the byte at of bytes bytes, and written says for each of them how often it is written.
+type CopyWant
+	var t as ast.TypeID
+	var at as Count
+	var bytes as Count
+	var written as String
+
+	static function make(t ast.TypeID, at Count, bytes Count, written String) returns CopyWant
+		return CopyWant{t: t, at: at, bytes: bytes, written: written.clone()}
+	end 'make'
+end 'CopyWant'
+
+typealias CopyWants = Array with CopyWant
+
+test 'a copy writes the parts of the value alone, wherever it lies, and the verifier accepts each access of it'
+	var p = irProject(target: ast.Target.linuxX64())
+	let types = NarrowTypes.of(p)
+	var t = PlacedTrial.over(p)
+	let src = t.address()
+	let dst = t.address()
+	var wants = CopyWants from [CopyWant.make(types.trio, at: 0, bytes: 12, written: "100011111000"), CopyWant.make(types.trio, at: 12, bytes: 28, written: "0000000000001000111110000000")]
+	wants.push(CopyWant.make(types.shorts, at: 2, bytes: 8, written: "00111111"))
+	wants.push(CopyWant.make(types.bytes, at: 0, bytes: 3, written: "111"))
+	wants.push(CopyWant.make(types.spot, at: 5, bytes: 6, written: "000001"))
+	wants.push(CopyWant.make(types.words, at: 8, bytes: 32, written: "00000000111111111111111111111111"))
+	for want in wants 'copies'
+		let first = t.emitted()
+		let size = t.sized(want.t)
+		copyPlaced(t.l, dst: dst, src: src, size: size, at: want.at)
+		table.assertEqStr(t.stored(first, a: dst, bytes: want.bytes, label: "a copy of {size.bytes} bytes to {want.at}"), expected: want.written, label: "the bytes that a copy of {size.bytes} to {want.at} writes")
+	end 'copies'
+	t.expectAccepted("the copies")
+end 'a copy writes the parts of the value alone, wherever it lies, and the verifier accepts each access of it'
+
+test 'a swap and a clear write each byte of their elements once and none past them'
+	var p = irProject(target: ast.Target.linuxX64())
+	var t = PlacedTrial.over(p)
+	let a = t.address()
+	let b = t.address()
+	for size in [1, 2, 3, 4, 6, 8, 12, 24, 40, 47] 'sizes'
+		let bytes = size as Count
+		var first = t.emitted()
+		swapPlaced(t.l, a: a, b: b, bytes: bytes)
+		table.assertEqStr(t.stored(first, a: a, bytes: bytes, label: "a swap"), expected: everyByte(bytes), label: "a swap's first element of {bytes} bytes")
+		table.assertEqStr(t.stored(first, a: b, bytes: bytes, label: "a swap"), expected: everyByte(bytes), label: "a swap's second element of {bytes} bytes")
+		first = t.emitted()
+		clearPlaced(t.l, at: a, bytes: bytes)
+		table.assertEqStr(t.stored(first, a: a, bytes: bytes, label: "a clear"), expected: everyByte(bytes), label: "a clear of {bytes} bytes")
+	end 'sizes'
+	t.expectAccepted("the swaps and the clears")
+end 'a swap and a clear write each byte of their elements once and none past them'
+
+test 'a type that is moved again takes the parts that the first move wrote down'
+	var p = irProject(target: ast.Target.linuxX64())
+	let types = NarrowTypes.of(p)
+	var t = PlacedTrial.over(p)
+	let first = t.sized(types.nest)
+	_ = t.sized(types.trio)
+	let again = t.sized(types.nest)
+	if first.first != again.first or t.l.placed.types.count() != 2 then panic("placedparts: the parts of a type are written down again")
+end 'a type that is moved again takes the parts that the first move wrote down'
+
+test 'a part of a value among other bytes is held to the offset that it has in the value or a multiple past it'
+	var p = irProject(target: ast.Target.linuxX64())
+	let types = NarrowTypes.of(p)
+	for (offset, fragment) in [(0, "goes to offset 0 for"), (5, "goes to offset 5 for"), (4, ""), (16, "")] 'offsets'
+		var t = PlacedTrial.over(p.clone())
+		let size = t.sized(types.trio)
+		// The word of 32 bits of the record, 4 bytes from its start.
+		let nested = t.l.placed.step(size, index: 1).placed(t.l, at: 12)
+		let src = t.address()
+		_ = readField(t.l, obj: src, offset: offset as Count, kind: IrKind.kindScalar, place: nested)
+		let problems = t.problems()
+		if fragment.isEmpty() and problems.isEmpty() then continue 'offsets'
+		expectProblem(problems, label: "a part at {offset}", fragment: fragment)
+	end 'offsets'
+end 'a part of a value among other bytes is held to the offset that it has in the value or a multiple past it'

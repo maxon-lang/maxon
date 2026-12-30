@@ -219,10 +219,7 @@ extension Asm
 
 	// arm64LoadNarrow loads as many bits as width says at base plus disp into the whole of dst, by their sign where signed says so.
 	function arm64LoadNarrow(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt, width ir.RawWidth, signed bool)
-		let isNear = arm64NarrowOffsetWay(disp, width: width) == Arm64OffsetWay.scaled
-		if not isNear then self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
-		let from = base if isNear else arm64AddressScratch
-		let field = arm64Field32(disp) if isNear else 0 as Imm32
+		let (from, field) = self.arm64NarrowPlace(base, disp: disp, width: width)
 		if signed 'signed'
 			match width 'signedWidth'
 				width8 then encodeArm64LdrsbOff(code, dest: dst, base: from, disp: field)
@@ -239,6 +236,25 @@ extension Asm
 			width64 then panic("backend: a load of a word among those of fewer bytes")
 		end 'width'
 	end 'arm64LoadNarrow'
+
+	// arm64StoreNarrow stores as many of the low bits of src as width says at base plus disp.
+	function arm64StoreNarrow(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register, width ir.RawWidth)
+		let (to, field) = self.arm64NarrowPlace(base, disp: disp, width: width)
+		match width 'width'
+			width8 then encodeArm64StrbOff(code, src: src, base: to, disp: field)
+			width16 then encodeArm64StrhOff(code, src: src, base: to, disp: field)
+			width32 then encodeArm64Str32Off(code, src: src, base: to, disp: field)
+			width64 then panic("backend: a store of a word among those of fewer bytes")
+		end 'width'
+	end 'arm64StoreNarrow'
+
+	// arm64NarrowPlace is the register and the offset by which an access of width reaches base plus disp: the base itself where the scaled
+	// offset holds disp, and otherwise the address that the address scratch register is given.
+	function arm64NarrowPlace(mutates self, base target.Arm64Register, disp FullRangeInt, width ir.RawWidth) returns (target.Arm64Register, Imm32)
+		if arm64NarrowOffsetWay(disp, width: width) == Arm64OffsetWay.scaled then return (base, arm64Field32(disp))
+		self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
+		return (arm64AddressScratch, 0)
+	end 'arm64NarrowPlace'
 
 	function arm64Store(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register)
 		let way = self.arm64Reach(base, disp: disp)

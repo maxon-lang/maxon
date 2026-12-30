@@ -976,24 +976,43 @@ export type Selector
 		end 'arch'
 	end 'stackPointer'
 
-	// strideAddress is the address of the element at an index of the buffer at base, whose elements are bytes bytes each, a
-	// whole number of words: a shift where that number is a power of two, and a multiply of the index otherwise.
+	// strideAddress is the address of the element at an index of the buffer at base, whose elements are bytes bytes each: a shift
+	// where that number is a power of two, and otherwise a multiply of the index, which leaves the powers of two that an address
+	// scales by to it.
 	function strideAddress(mutates self, base MReg, index MReg, bytes Count) returns MReg
-		let words = bytes / wordBytes
-		var power = 1 as Count
-		var shift = wordElementShift as Count
-		while power < words 'power'
-			power = power + power
+		var odd = bytes
+		var shift = 0 as Count
+		while odd > 1 and odd mod 2 == 0 'even'
+			odd = odd / 2
 			shift = table.successor(shift)
-		end 'power'
-		if power == words then return self.elementAddress(base, index: index, shift: shift)
+		end 'even'
+		if odd == 1 then return self.elementAddress(base, index: index, shift: shift)
+		let scale = shift if shift < wordElementShift else wordElementShift
+		let factor = bytes shr scale
 		let scaled = match arch 'arch'
-			x64 gives self.x64MulImm(index, value: words)
-			arm64 gives self.arm64MulImm(index, value: words)
+			x64 gives self.x64MulImm(index, value: factor)
+			arm64 gives self.arm64MulImm(index, value: factor)
 			wasm32 gives panic("backend: wasm32 has no strideAddress")
 		end 'arch'
-		return self.elementAddress(base, index: scaled, shift: wordElementShift)
+		return self.elementAddress(base, index: scaled, shift: scale)
 	end 'strideAddress'
+
+	// zeroBytes writes zeros over the bytes bytes at base plus start, which is a multiple of a word, and over none past them.
+	function zeroBytes(mutates self, base MReg, start Imm32, bytes Count)
+		var zero = noMReg
+		var at = 0 as Count
+		while at < bytes 'pieces'
+			let piece = ir.pieceAt(at, past: bytes)
+			let disp = frameByteDisp(start, at: at)
+			at = addCounts(at, b: piece)
+			if piece == wordBytes 'word'
+				self.storeImm(base, disp: disp, value: 0)
+				continue 'pieces'
+			end 'word'
+			if zero == noMReg then zero = self.constant(0)
+			self.storeNarrow(zero, address: NarrowAddress.offset(base, disp: disp as FullRangeInt), width: ir.rawWidthOfBytes(piece))
+		end 'pieces'
+	end 'zeroBytes'
 
 	// elementAddress is the address of the element at an index of the buffer at base, whose elements are 1 shl shift bytes
 	// each.
@@ -1574,24 +1593,12 @@ function emitFrameArea(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.frameAddressInto(vregOf(ins.dst), disp: disp)
 end 'emitFrameArea'
 
-// emitFrameWipe writes zeros over the bytes of a frame area, a word at a time and then what is left, and over none past them.
+// emitFrameWipe writes zeros over the bytes of a frame area.
 function emitFrameWipe(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let bytes = ir.frameWipeBytes(ins)
 	let start = sel.frameAreaAt(ir.frameWipeBox(ins), bytes: bytes)
 	let base = sel.frameBase()
-	var zero = noMReg
-	var at = 0 as Count
-	while at < bytes 'pieces'
-		let piece = storePieceBytes(bytes - at)
-		let disp = frameByteDisp(start, at: at)
-		at = addCounts(at, b: piece)
-		if piece == wordBytes 'word'
-			sel.storeImm(base, disp: disp, value: 0)
-			continue 'pieces'
-		end 'word'
-		if zero == noMReg then zero = sel.constant(0)
-		sel.storeNarrow(zero, address: NarrowAddress.offset(base, disp: disp as FullRangeInt), width: ir.rawWidthOfBytes(piece))
-	end 'pieces'
+	sel.zeroBytes(base, start: start, bytes: bytes)
 end 'emitFrameWipe'
 
 function emitDropSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -2131,16 +2138,12 @@ function emitStringsOpen(mutates sel Selector, fn ir.IrFunction, start Count, bo
 	sel.reach(done, value: at, keeps: keeps)
 end 'emitStringsOpen'
 
-// emitRecordsOpen opens the room past the length for a record, whose words may be an element's that a shrink left: they are
+// emitRecordsOpen opens the room past the length for a record, whose bytes may be an element's that a shrink left: they are
 // zeroed, as the entry does.
 function emitRecordsOpen(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID, keeps bool, bytes Count)
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	let at = sel.strideAddress(data, index: index, bytes: bytes)
-	var offset = 0 as Count
-	while offset < bytes 'words'
-		sel.storeImm(at, disp: imm32Of(offset), value: 0)
-		offset = try offset + wordBytes otherwise panic("backend: an element past memory")
-	end 'words'
+	sel.zeroBytes(at, start: 0, bytes: bytes)
 	sel.reach(done, value: at, keeps: keeps)
 end 'emitRecordsOpen'
 

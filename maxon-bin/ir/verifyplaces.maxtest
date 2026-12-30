@@ -77,6 +77,10 @@ test 'an access of a place as its layout keeps it is accepted'
 	let flag = byte.into
 	let lent = byte.truth(p, signed: false)
 	byte.accepted(p, label: "a byte", x: newLoadByteAt(flag, addr: byte.address, place: lent))
+	for bytes in [1, 2, 4] 'pieces'
+		var piece = PlaceTrial.of(p)
+		piece.accepted(p, label: "{bytes} bytes of raw memory", x: newStoreAt(piece.address, src: piece.address, place: rawPiece(bytes as Count)))
+	end 'pieces'
 end 'an access of a place as its layout keeps it is accepted'
 
 // slotTrial is a trial with a slot that is read as bits says, whose address is its address.
@@ -115,7 +119,8 @@ test 'an access that says nothing, or other bytes than its operation moves, is r
 	var wide = PlaceTrial.of(p)
 	wide.refused(p, label: "a word read as a String", x: newLoadAt(wide.into, addr: wide.address, filled: false, place: rawAccess(IrKind.kindString)), fragment: "moves 8 bytes, and its access says of 16 bytes as string")
 	var narrow = PlaceTrial.of(p)
-	narrow.refused(p, label: "a word stored as a halfword", x: newStoreAt(narrow.address, src: narrow.address, place: placedAt(rawPlace, access: accessWith(2, signed: false, what: Representation.word))), fragment: "moves 8 bytes, and its access says of 2 bytes as word")
+	let reference = narrow.fn.b.f.newReg(IrKind.kindManaged)
+	narrow.refused(p, label: "a reference read as a halfword", x: newLoadAt(reference, addr: narrow.address, filled: false, place: rawPiece(2)), fragment: "moves 8 bytes, and its access says of 2 bytes as word")
 	var byte = PlaceTrial.of(p)
 	byte.refused(p, label: "a byte stored as a word", x: newStoreByteAt(byte.address, src: byte.address, place: rawAccess()), fragment: "moves 1 bytes, and its access says of 8 bytes as word")
 	var held = PlaceTrial.of(p)
@@ -173,24 +178,19 @@ enum BoxOrder
 	swapped
 end 'BoxOrder'
 
-// GivenTypes are the numbers of the box, of 1 byte, 2 with a sign, and 4.
+// GivenTypes are the numbers of the box.
 type GivenTypes
-	var u8 as ast.TypeID
-	var i16 as ast.TypeID
-	var u32 as ast.TypeID
+	var numbers as NarrowNumbers
 
 	static function of(mutates p ast.Project) returns GivenTypes
-		let u8 = rangeType(p, name: "Small", low: ast.I128.zero(), high: ast.I128.fromCount(255))
-		let i16 = rangeType(p, name: "Signed", low: ast.I128.fromInt(-32768), high: ast.I128.fromInt(32767))
-		let u32 = rangeType(p, name: "Wide", low: ast.I128.zero(), high: ast.I128.fromCount(4294967295))
-		return GivenTypes{u8: u8, i16: i16, u32: u32}
+		return GivenTypes{numbers: NarrowNumbers.of(p)}
 	end 'of'
 
 	function held(order BoxOrder) returns ast.HeldPartList
-		let byte = ast.HeldPart.make(u8, holding: ast.HoldingKind.word)
-		let half = ast.HeldPart.make(i16, holding: ast.HoldingKind.word)
+		let byte = ast.HeldPart.make(numbers.small, holding: ast.HoldingKind.word)
+		let half = ast.HeldPart.make(numbers.signed, holding: ast.HoldingKind.word)
 		let reference = kindPart(IrKind.kindManaged)
-		let wide = ast.HeldPart.make(u32, holding: ast.HoldingKind.word)
+		let wide = ast.HeldPart.make(numbers.wide, holding: ast.HoldingKind.word)
 		return match order 'order'
 			written gives ast.HeldPartList from [byte, half, reference, wide]
 			swapped gives ast.HeldPartList from [half, byte, reference, wide]

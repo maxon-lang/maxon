@@ -125,8 +125,8 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	if not isAccess(access) then throw PlaceFault.broken("says nothing of how it reads or writes")
 	let number = x.place()
 	let moved = try movedBytes(f, x: x) otherwise accessBytes(access)
-	// The layout of a typed place says how many bytes of a number's register go there.
-	let isNumber = number != rawPlace and isNarrow(x.placed()) and movesNumber(f, x: x)
+	// The layout of a typed place says how many bytes of a number's register go there, and a step over raw memory moves what it says.
+	let isNumber = isNarrow(x.placed()) and movesNumber(f, x: x)
 	if accessBytes(access) != moved and not isNumber then throw PlaceFault.broken("moves {moved} bytes, and its access says {accessWords(access)}")
 	if number == rawPlace then return
 	if (number as Count) > f.places.count() then throw PlaceFault.broken("names place {number} of {f.places.count()}")
@@ -151,6 +151,10 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	if x.op == Opcode.opLoadByteAt and accessSigned(access) then throw PlaceFault.broken("extends its byte with zeros, and its access says {accessWords(access)}")
 	let offset = try accessOffset(x) otherwise return
 	let at = laidOffset(p, tt: tt, place: place, offsets: offsets)
+	if place.kind == StoragePlaceKind.nested 'nested'
+		if offset < at or offset - at != table.alignUp(offset - at, alignment: accessBytes(access)) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at} of a value held in place there")
+		return
+	end 'nested'
 	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
 end 'holdAccess'
 
@@ -198,13 +202,14 @@ end 'accessOffset'
 
 // inRecord is whether the place is a field, and not a part of a box of the runtime's, whose parts have no type of the program's.
 function inRecord(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns bool
-	return place.kind == StoragePlaceKind.part and ast.typeKind(tt, reads: p.types, t: place.owner) == ast.TypeKind.record
+	return (place.kind == StoragePlaceKind.part or place.kind == StoragePlaceKind.nested) and ast.typeKind(tt, reads: p.types, t: place.owner) == ast.TypeKind.record
 end 'inRecord'
 
 // placedType is the type of the value at place, a whole number for a part of a box of the runtime's.
 function placedType(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns ast.TypeID
 	return match place.kind 'kind'
-		part gives ast.fieldTypeIn(tt, reads: p.types, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else p.builtins.countTy
+		part or
+		nested gives ast.fieldTypeIn(tt, reads: p.types, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else p.builtins.countTy
 		payload gives ast.payloadTypeIn(tt, reads: p.types, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
 		caseTag gives p.builtins.countTy
 		capture or
@@ -219,7 +224,8 @@ function laidAccess(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns 
 	if place.kind == StoragePlaceKind.caseTag then return tagAccess()
 	let t = placedType(p, tt: tt, place: place)
 	let holding = match place.kind 'kind'
-		part gives ast.fieldKind(tt, reads: p.types, t: t, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else place.holding
+		part or
+		nested gives ast.fieldKind(tt, reads: p.types, t: t, owner: place.owner, index: place.index) if inRecord(p, tt: tt, place: place) else place.holding
 		payload gives ast.payloadKind(tt, reads: p.types, owner: place.owner, caseIndex: place.caseIndex, index: place.index)
 		caseTag or
 		capture or
@@ -233,7 +239,8 @@ end 'laidAccess'
 // laidOffset is where the layout has place from the address of the box that it is in, or of the value itself.
 function laidOffset(p ast.Project, tt ast.TypeSlot, place StoragePlace, mutates offsets ast.LayoutOffsets) returns Count
 	return match place.kind 'kind'
-		part gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.parts, offsets: offsets)
+		part or
+		nested gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.parts, offsets: offsets)
 		payload gives runOffset(p, tt: tt, place: place, run: ast.ContentRun.payloads(place.caseIndex), offsets: offsets)
 		caseTag gives ast.tagOffset
 		capture or
@@ -258,7 +265,8 @@ end 'accessWords'
 function placeWords(p ast.Project, tt ast.TypeSlot, place StoragePlace) returns String
 	let owner = "a variable" if place.owner == ast.noType else ast.typeName(tt, reads: p.types, t: place.owner)
 	return match place.kind 'kind'
-		part gives "part {place.index} of {owner}"
+		part or
+		nested gives "part {place.index} of {owner}"
 		payload gives "payload {place.index} of case {place.caseIndex} of {owner}"
 		caseTag gives "the case index of {owner}"
 		capture gives "capture {place.index}, {owner}"

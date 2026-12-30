@@ -78,6 +78,8 @@ export enum StoragePlaceKind
 	content
 	// whole is a value of the type owner that nothing around it is said of: an element, a variable, a place that is lent.
 	whole
+	// nested is a part as part says, of contents that lie in place among other bytes, which the access goes from the start of.
+	nested
 end 'StoragePlaceKind'
 
 // StoragePlace is where a value lies by the type or the box (IrFunction.received) that lays it out, and holding is how it is kept there. The
@@ -322,10 +324,26 @@ export function bytesOfKind(kind IrKind) returns Count
 	return placedBytes(rawAccess(kind))
 end 'bytesOfKind'
 
-// rawByte is the access of a byte of raw memory.
+// rawPiece is the access of bytes bytes of raw memory, 1, 2, 4 or 8, and rawByte that of one.
+function rawPiece(bytes Count) returns Placed
+	return placedAt(rawPlace, access: accessWith(bytes, signed: false, what: Representation.word))
+end 'rawPiece'
+
 export function rawByte() returns Placed
-	return placedAt(rawPlace, access: accessWith(1, signed: false, what: Representation.word))
+	return rawPiece(1)
 end 'rawByte'
+
+// pieceAt is how many bytes from the offset at on, 8, 4, 2 or 1 of them, one access moves that goes to a multiple of them and to no byte
+// from past on.
+export function pieceAt(at Count, past Count) returns Count
+	if at >= past then panic("ir: a piece of no bytes")
+	let left = past - at
+	var bytes = wordBytes
+	while bytes > left or (try at mod bytes otherwise panic("ir: a piece of no bytes")) != 0 'narrower'
+		bytes = bytes / 2
+	end 'narrower'
+	return bytes
+end 'pieceAt'
 
 // rawArea is what a FieldAddr says of raw memory that is read in no one way: the elements after an array's header, or an address given
 // a second register.
@@ -419,22 +437,29 @@ function placed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place Stor
 	return placedAt(l.b.placeNumber(place), access: access)
 end 'placed'
 
-// partPlace is the field at index, of the type t, that a box of the record or the tuple owner keeps as holding.
-function partPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, holding ast.HoldingKind) returns Placed
+// partPlace is the field at index that a box of the record or the tuple owner keeps as holding. The record says its type: a value that
+// goes there may be of another, as a literal is of its own number alone.
+function partPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count, holding ast.HoldingKind) returns Placed
+	let t = ast.fieldTypeIn(ms.types, reads: p.types, owner: owner, index: index)
 	return placed(l, p: p, ms: ms, place: StoragePlace.make(StoragePlaceKind.part, owner: owner, holding: holding, index: index), t: t)
 end 'partPlace'
 
-// fieldOf is partPlace for code that knows the field by its owner alone.
+// fieldOf is partPlace for code that knows how the field is held by its owner alone.
 function fieldOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count) returns Placed
-	let (_, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index, t: ast.fieldTypeIn(ms.types, reads: p.types, owner: owner, index: index))
+	let (_, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index)
 	return place
 end 'fieldOf'
 
-// heldPart is how the record or the tuple owner keeps its part at index, of the type t, and the place of it.
-function heldPart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID) returns (ast.HoldingKind, Placed)
-	let holding = ast.fieldKind(ms.types, reads: p.types, t: t, owner: owner, index: index)
-	return (holding, partPlace(l, p: p, ms: ms, owner: owner, index: index, t: t, holding: holding))
+// heldPart is how the record or the tuple owner keeps its part at index, and the place of it.
+function heldPart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count) returns (ast.HoldingKind, Placed)
+	let holding = partHolding(p, ms: ms, owner: owner, index: index)
+	return (holding, partPlace(l, p: p, ms: ms, owner: owner, index: index, holding: holding))
 end 'heldPart'
+
+// partHolding is how the record or the tuple owner keeps its part at index.
+function partHolding(p ast.Project, ms ast.ModuleState, owner ast.TypeID, index Count) returns ast.HoldingKind
+	return ast.fieldKind(ms.types, reads: p.types, t: ast.fieldTypeIn(ms.types, reads: p.types, owner: owner, index: index), owner: owner, index: index)
+end 'partHolding'
 
 // payloadPlace is the payload at index of the case caseIndex in the box of the union owner.
 function payloadPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Placed

@@ -1,0 +1,401 @@
+// Records and tuples of numbers of every width keep each part and what lies beside it when they are copied, moved, swapped,
+// cleared, sorted and compared, and what they hold beside a reference is freed once, also when what makes them throws half way.
+typealias Byte8 = int(0 to 255)
+
+typealias Signed8 = int(-128 to 127)
+
+typealias Half = int(-32768 to 32767)
+
+typealias Word32 = int(0 to 4294967295)
+
+typealias Wide = int(0 to 1000000000000)
+
+typealias Trios = Array with Trio
+
+typealias Names = Array with String
+
+typealias Holders = Array with Holder
+
+typealias Spots = Array with Spot
+
+typealias Halves = Array with Half
+
+// 12 bytes: at 0, 4 and 8.
+type Trio implements Hashable, Comparable, Equatable
+	export var a as Byte8
+	export var b as Word32
+	export var c as Byte8
+
+	static function make(a Byte8, b Word32, c Byte8) returns Trio
+		return Trio{a: a, b: b, c: c}
+	end 'make'
+
+	function text() returns String
+		return "{a}/{b}/{c}"
+	end 'text'
+
+	function equals(other Trio) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+
+	function hash() returns HashValue
+		return a.hash() xor b.hash() xor c.hash()
+	end 'hash'
+
+	function compare(other Trio) returns Ordering
+		if b != other.b then return b.compare(other.b)
+		return a.compare(other.a)
+	end 'compare'
+end 'Trio'
+
+// 6 bytes, 3 bytes and 1 byte.
+type Shorts
+	export var x as Half
+	export var y as Half
+	export var z as Half
+
+	static function make(x Half, y Half, z Half) returns Shorts
+		return Shorts{x: x, y: y, z: z}
+	end 'make'
+end 'Shorts'
+
+type Bytes3
+	export var p as Signed8
+	export var q as Signed8
+	export var r as Signed8
+
+	static function make(p Signed8, q Signed8, r Signed8) returns Bytes3
+		return Bytes3{p: p, q: q, r: r}
+	end 'make'
+end 'Bytes3'
+
+type Spot
+	export var only as Signed8
+
+	static function make(only Signed8) returns Spot
+		return Spot{only: only}
+	end 'make'
+end 'Spot'
+
+// A trio among other parts, beside a String and an array.
+type Holder
+	export var tag as Byte8
+	export var trio as Trio
+	export var name as String
+	export var shorts as Shorts
+	export var list as Halves
+	export var last as Signed8
+
+	static function make(i Byte8) returns Holder
+		return Holder{tag: i, trio: trioOf(i), name: "a name of more than fifteen bytes {i}", shorts: Shorts.make(-3, y: i as Half, z: 5), list: [i as Half, -300, 300], last: -7}
+	end 'make'
+end 'Holder'
+
+// Held in place, with two values held in place in it.
+type Nest
+	export var first as Byte8
+	export var shorts as Shorts
+	export var trio as Trio
+	export var bytes as Bytes3
+	export var wide as Wide
+	export var flag as bool
+
+	static function make(i Byte8) returns Nest
+		return Nest{first: i, shorts: Shorts.make(-1, y: 32767, z: -32768), trio: trioOf(i), bytes: Bytes3.make(-128, q: 127, r: -1), wide: 1000000000000, flag: true}
+	end 'make'
+
+	function text() returns String
+		return "{first} {shorts.x},{shorts.y},{shorts.z} {trio.text()} {bytes.p},{bytes.q},{bytes.r} {wide} {flag}"
+	end 'text'
+end 'Nest'
+
+union Piece
+	none
+	trio(value Trio, tag Signed8)
+	named(name String, half Half, text String)
+	small(at Half)
+end 'Piece'
+
+function trioOf(i Byte8) returns Trio
+	return Trio.make(255 - i, b: 4294967295 - i as Word32, c: i)
+end 'trioOf'
+
+function textOf(trios Trios) returns String
+	var told = Names.create(0)
+	for t in trios 'each'
+		told.push(t.text())
+	end 'each'
+	return told.joined(separator: " ")
+end 'textOf'
+
+function halvesOf(i Half) returns (Half, Byte8, bool)
+	return (-7 if i > 3 else i, 200, i > 3)
+end 'halvesOf'
+
+function ends(i Signed8) returns (Signed8, Word32)
+	return (i, 4000000000)
+end 'ends'
+
+function pairOf(t Trio, mutates into Trio) returns (Trio, Half)
+	into.b = 77
+	return (t.clone(), -5)
+end 'pairOf'
+
+function pieceText(p Piece) returns String
+	return match p 'p'
+		none gives "none"
+		trio(value, tag) gives "trio {value.text()} {tag}"
+		named(name, half, text) gives "named {name} {half} {text}"
+		small(at) gives "small {at}"
+	end 'p'
+end 'pieceText'
+
+function replaced(mutates into Trio, consumes by Trio)
+	into = by
+end 'replaced'
+
+function sameTrios(trios Trios, other Trios) returns bool
+	if trios.count() != other.count() then return false
+	for (i, t) in trios.enumerated() 'each'
+		if t != (try other.get(i) otherwise return false) then return false
+	end 'each'
+	return true
+end 'sameTrios'
+
+typealias Count = int(0 to u64.max)
+
+function arrays()
+	var trios = Trios.create(0)
+	for i in 0 upto 5 'fill'
+		trios.push(trioOf(i as Byte8))
+	end 'fill'
+	print("{textOf(trios)}\n")
+	let copy = trios.clone()
+	trios.insert(1, value: Trio.make(1, b: 2, c: 3))
+	trios.swap(0, j: 5)
+	print("{textOf(trios)}\n")
+	let gone = try trios.remove(2) otherwise panic("a trio past the end")
+	print("{gone.text()} {trios.count()}\n")
+	trios.append((try copy.slice(1, endIndex: 4) otherwise panic("a slice past the end")).toArray())
+	print("{textOf(trios)}\n")
+	trios.sort()
+	print("{textOf(trios)}\n")
+	trios.sortUnstableBy(function(x Trio, y Trio) returns Ordering gives y.compare(x))
+	print("{textOf(trios)}\n")
+	let last = try trios.pop() otherwise panic("no trio")
+	print("{last.text()} {sameTrios(copy, other: trios)} {sameTrios(copy, other: copy.clone())}\n")
+	try trios.set(1, value: Trio.make(9, b: 8, c: 7)) otherwise panic("a trio past the end")
+	if trios.count() < 3 then return
+	replaced(trios.get(0), by: Trio.make(6, b: 5, c: 4))
+	let old = exchange(trios.get(2), value: Trio.make(3, b: 3, c: 3))
+	print("{old.text()} {textOf(trios)}\n")
+	print("{textOf(copy)}\n")
+end 'arrays'
+
+function holders()
+	var held = Holders.create(0)
+	for i in 0 upto 3 'fill'
+		held.push(Holder.make(i as Byte8))
+	end 'fill'
+	var copy = held.clone()
+	if copy.count() < 3 then return
+	copy.get(1).trio = Trio.make(1, b: 1, c: 1)
+	copy.get(1).shorts.y = -9
+	copy.get(2).name = "short"
+	copy.swap(0, j: 2)
+	for list in [held, copy] 'lists'
+		for h in list 'each'
+			print("{h.tag} {h.trio.text()} {h.name} {h.shorts.x},{h.shorts.y},{h.shorts.z} {h.list.joined(separator: ",")} {h.last}\n")
+		end 'each'
+	end 'lists'
+end 'holders'
+
+function nests()
+	var nest = Nest.make(3)
+	let copy = nest.clone()
+	nest.trio = Trio.make(1, b: 2, c: 3)
+	nest.shorts.y = 11
+	nest.bytes = Bytes3.make(1, q: 2, r: 3)
+	print("{nest.text()}\n{copy.text()}\n")
+	let shorts = exchange(nest.shorts, value: Shorts.make(9, y: 9, z: 9))
+	print("{shorts.y} {nest.text()}\n")
+	var spots = Spots from [Spot.make(-1), Spot.make(2), Spot.make(-128)]
+	spots.swap(0, j: 2)
+	spots.insert(0, value: Spot.make(127))
+	var told = Names.create(0)
+	for s in spots 'spots'
+		told.push("{s.only}")
+	end 'spots'
+	print("{told.joined(separator: " ")}\n")
+end 'nests'
+
+function tuples()
+	let (a, b, c) = halvesOf(7)
+	let (d, e) = ends(-3)
+	var into = Trio.make(1, b: 10, c: 1)
+	let (t, h) = pairOf(trioOf(2), into: into)
+	print("{a} {b} {c} {d} {e} {t.text()} {h} {into.text()}\n")
+	let pair = halvesOf(-300)
+	let kept = [pair, halvesOf(1), (5 as Half, 6 as Byte8, true)]
+	for (x, y, z) in kept 'each'
+		print("{x} {y} {z}\n")
+	end 'each'
+end 'tuples'
+
+function pieces()
+	let made = [Piece.none, Piece.trio(trioOf(9), tag: -2), Piece.named("a name of more than fifteen bytes", half: -4, text: "b"), Piece.small(-32768)]
+	let copy = made.clone()
+	for p in copy 'each'
+		print("{pieceText(p)}\n")
+	end 'each'
+end 'pieces'
+
+typealias Pool = SlotMap with Trio
+
+// 16 bytes: a number of 2 and a reference beside it.
+type Tagged
+	export var half as Half
+	export var text as String
+
+	static function make(half Half) returns Tagged throws Refused
+		if half == -3 then throw Refused.third
+		return Tagged{half: half, text: "tagged with more than fifteen bytes {half}"}
+	end 'make'
+end 'Tagged'
+
+typealias HalfPair = (Half, Half)
+
+typealias HalfPairs = Array with HalfPair
+
+typealias TaggedArray = Array with Tagged
+
+enum Refused implements Error
+	third
+end 'Refused'
+
+type Both
+	export var first as Tagged
+	export var trio as Trio
+	export var second as Tagged
+
+	static function make(first Half, second Half) returns Both throws Refused
+		return Both{first: try Tagged.make(first), trio: trioOf(1), second: try Tagged.make(second)}
+	end 'make'
+end 'Both'
+
+function listTo(last Half, added Half) returns TaggedArray throws Refused
+	var made = TaggedArray from [try Tagged.make(1), try Tagged.make(2), try Tagged.make(last)]
+	made.insert(1, value: try Tagged.make(added))
+	return made
+end 'listTo'
+
+function halfWay()
+	for (last, added) in HalfPairs from [(-3, 1), (-4, -3), (-5, -4), (-6, 7)] 'lasts'
+		let list = try listTo(last, added: added) otherwise 'refused'
+			print("no list to {last}\n")
+			continue 'lasts'
+		end 'refused'
+		let copy = list.clone()
+		for t in copy 'each'
+			print("{t.half} {t.text}\n")
+		end 'each'
+		let both = try Both.make(9, second: -3 if last == -5 else last) otherwise 'neither'
+			print("no pair to {last}\n")
+			continue 'lasts'
+		end 'neither'
+		let again = both.clone()
+		print("{again.first.half} {again.trio.text()} {again.second.half} {again.second.text}\n")
+	end 'lasts'
+end 'halfWay'
+
+function slots()
+	var pool = Pool.create()
+	let first = pool.insert(trioOf(1))
+	let second = pool.insert(trioOf(2))
+	let third = pool.insert(trioOf(3))
+	let gone = try pool.remove(second) otherwise panic("the slot key names no trio")
+	let kept = (try pool.get(third) otherwise panic("the slot key names no trio")).clone()
+	let missing = try pool.remove(second) otherwise Trio.make(0, b: 0, c: 0)
+	print("{gone.text()} {kept.text()} {missing.text()}\n")
+	let reused = pool.insert(trioOf(4))
+	for t in pool 'each'
+		print("{t.text()}\n")
+	end 'each'
+end 'slots'
+
+function summed(trio Trio, half Half, text String) returns (Half, Byte8, Trio)
+	print("{trio.text()} {half} {text}\n")
+	return (half, trio.a, trio.clone())
+end 'summed'
+
+// given has a closure and a coroutine take values of every width.
+function given()
+	let trio = trioOf(6)
+	let half = -9 as Half
+	let shorts = Shorts.make(-1, y: -2, z: -3)
+	let told = function(at Byte8) returns String gives "{at} {trio.text()} {half} {shorts.x},{shorts.y},{shorts.z}"
+	print("{told(200)}\n")
+	let later = async summed(trioOf(7), half: half, text: "a text of more than fifteen bytes")
+	let (h, b, t) = await later
+	print("{h} {b} {t.text()}\n")
+end 'given'
+
+function main() returns ExitCode
+	given()
+	arrays()
+	holders()
+	nests()
+	tuples()
+	pieces()
+	slots()
+	halfWay()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+//> 200 249/4294967289/6 -9 -1,-2,-3
+//> 248/4294967288/7 -9 a text of more than fifteen bytes
+//> -9 248 248/4294967288/7
+//> 255/4294967295/0 254/4294967294/1 253/4294967293/2 252/4294967292/3 251/4294967291/4
+//> 251/4294967291/4 1/2/3 254/4294967294/1 253/4294967293/2 252/4294967292/3 255/4294967295/0
+//> 254/4294967294/1 5
+//> 251/4294967291/4 1/2/3 253/4294967293/2 252/4294967292/3 255/4294967295/0 254/4294967294/1 253/4294967293/2 252/4294967292/3
+//> 1/2/3 251/4294967291/4 252/4294967292/3 252/4294967292/3 253/4294967293/2 253/4294967293/2 254/4294967294/1 255/4294967295/0
+//> 255/4294967295/0 254/4294967294/1 253/4294967293/2 253/4294967293/2 252/4294967292/3 252/4294967292/3 251/4294967291/4 1/2/3
+//> 1/2/3 false true
+//> 253/4294967293/2 6/5/4 9/8/7 3/3/3 253/4294967293/2 252/4294967292/3 252/4294967292/3 251/4294967291/4
+//> 255/4294967295/0 254/4294967294/1 253/4294967293/2 252/4294967292/3 251/4294967291/4
+//> 0 255/4294967295/0 a name of more than fifteen bytes 0 -3,0,5 0,-300,300 -7
+//> 1 254/4294967294/1 a name of more than fifteen bytes 1 -3,1,5 1,-300,300 -7
+//> 2 253/4294967293/2 a name of more than fifteen bytes 2 -3,2,5 2,-300,300 -7
+//> 2 253/4294967293/2 short -3,2,5 2,-300,300 -7
+//> 1 1/1/1 a name of more than fifteen bytes 1 -3,-9,5 1,-300,300 -7
+//> 0 255/4294967295/0 a name of more than fifteen bytes 0 -3,0,5 0,-300,300 -7
+//> 3 -1,11,-32768 1/2/3 1,2,3 1000000000000 true
+//> 3 -1,32767,-32768 252/4294967292/3 -128,127,-1 1000000000000 true
+//> 11 3 9,9,9 1/2/3 1,2,3 1000000000000 true
+//> 127 -128 2 -1
+//> -7 200 true -3 4000000000 253/4294967293/2 -5 1/77/1
+//> -300 200 false
+//> 1 200 false
+//> 5 6 true
+//> none
+//> trio 246/4294967286/9 -2
+//> named a name of more than fifteen bytes -4 b
+//> small -32768
+//> 253/4294967293/2 252/4294967292/3 0/0/0
+//> 254/4294967294/1
+//> 251/4294967291/4
+//> 252/4294967292/3
+//> no list to -3
+//> no list to -4
+//> 1 tagged with more than fifteen bytes 1
+//> -4 tagged with more than fifteen bytes -4
+//> 2 tagged with more than fifteen bytes 2
+//> -5 tagged with more than fifteen bytes -5
+//> no pair to -5
+//> 1 tagged with more than fifteen bytes 1
+//> 7 tagged with more than fifteen bytes 7
+//> 2 tagged with more than fifteen bytes 2
+//> -6 tagged with more than fifteen bytes -6
+//> 9 254/4294967294/1 -6 tagged with more than fifteen bytes -6

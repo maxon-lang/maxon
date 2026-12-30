@@ -851,7 +851,8 @@ end 'entryRecsElem'
 // the box.
 function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
-	let e = try openRecord(vm, a: a, i: i, bytes: recordBytes(vm, f: f, x: x), what: "an insert")
+	let bytes = try openedBytes(vm, f: f, x: x, what: "an insert")
+	let e = try openRecord(vm, a: a, i: i, bytes: bytes, what: "an insert")
 	growCapacity(vm, a: a)
 	try giveCell(vm, f: f, x: x, c: e, through: argNum(vm, f: f, x: x, i: 0), what: "an insert")
 end 'entryRecsOpen'
@@ -860,6 +861,16 @@ end 'entryRecsOpen'
 function recordBytes(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
 	return ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
 end 'recordBytes'
+
+// openedBytes is recordBytes of the elements that an entry makes. The entries for records of whole words write whole words, so they are
+// given no other.
+function openedBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns Count throws Halt
+	let bytes = recordBytes(vm, f: f, x: x)
+	let symbol = ir.callRuntimeSymbol(x)
+	let writesWords = symbol == ir.Rt.rtRecsOpen or symbol == ir.Rt.rtRecsFill
+	if writesWords and bytes mod ir.wordBytes != 0 then throw violation(vm, kind: mistypedPlace, message: "{what} by {ir.rtSymbol(symbol)}, which writes whole words, is of elements of {bytes} bytes")
+	return bytes
+end 'openedBytes'
 
 // openRecord puts a cell at an index of the array a, which may be the length, that owns a new box of bytes bytes, 0, and
 // gives the cell.
@@ -875,7 +886,7 @@ end 'openRecord'
 // would (openRecord): the model holds an element of an array of records as a box of its own, so each is made.
 function entryRecsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, count) = try fillTarget(vm, f: f, x: x, kind: kindArray, elementBytes: recordBytes(vm, f: f, x: x))
-	let bytes = recordBytes(vm, f: f, x: x)
+	let bytes = try openedBytes(vm, f: f, x: x, what: "a fill")
 	for _ in 0 upto count 'records'
 		_ = try openRecord(vm, a: a, i: collectionCount(vm, o: a), bytes: bytes, what: "a fill")
 	end 'records'

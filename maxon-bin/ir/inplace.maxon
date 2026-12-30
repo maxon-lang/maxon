@@ -21,12 +21,6 @@ function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(record, index: index))
 end 'fieldHeld'
 
-// inPlaceWords is how many words a value of the type t, an instance's, takes where it is held in place, which is how lowering
-// copies one.
-export function inPlaceWords(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns Count
-	return ast.emittedStride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace) / wordBytes
-end 'inPlaceWords'
-
 // placedArea is a new frame area for a value of the type t, an instance's, held in place.
 function placedArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
 	return newArea(l, bytes: ast.emittedStride(p, tt: ms.types, t: t, holding: ast.HoldingKind.inPlace))
@@ -40,42 +34,14 @@ function newArea(mutates l Lowerer, bytes Count, kind IrKind = IrKind.kindScalar
 	return area
 end 'newArea'
 
-// copyWords copies words words from the address src to the address dst, two at a time: the loads of a pair of words
-// before their stores, which arm64 makes one ldp and one stp. dst and src are one place or places that do not overlap,
-// so the order of a pair's accesses leaves what is copied as it was. lends is whether dst only borrows what the words hold,
-// which the unroller weighs at nothing (opt.sizeToCopy).
-function copyWords(mutates l Lowerer, dst Reg, src Reg, words Count, lends bool = false)
-	copyWordsAt(l, dst: dst, at: 0, src: src, words: words, lends: lends)
-end 'copyWords'
-
-// copyWordsAt copies words words from the address src to the bytes at offset at of the address dst: a record's field whose
-// words are its own. It copies them two at a time, as copyWords says.
-function copyWordsAt(mutates l Lowerer, dst Reg, at Count, src Reg, words Count, lends bool = false)
-	var i = 0 as Count
-	while i < words 'words'
-		let pair = words - i >= copyPairWords
-		let after = table.successor(i)
-		let w = readField(l, obj: src, offset: wordOffset(i), kind: IrKind.kindScalar, place: rawAccess())
-		if pair 'pairLoad'
-			let v = readField(l, obj: src, offset: wordOffset(after), kind: IrKind.kindScalar, place: rawAccess())
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: lends, place: rawAccess()))
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: after), src: v, borrow: lends, place: rawAccess()))
-			i = table.successor(after)
-		end 'pairLoad' else 'single'
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: lends, place: rawAccess()))
-			i = after
-		end 'single'
-	end 'words'
-end 'copyWordsAt'
-
 // placeField writes v to the field at index, of the type t, of the record owner at obj that is still being filled, as the
 // record holds it: a field whose words are the record's own is given a copy of v's words, and any other v's word or
 // String, a borrow where borrow says so. layout is the contents of owner.
 function placeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, t ast.TypeID, v Reg, borrow bool)
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
-	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index, t: t)
+	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index)
 	match holding 'field'
-		inPlace then copyWordsAt(l, dst: obj, at: offset, src: v, words: inPlaceWords(p, tt: ms.types, t: t), lends: borrow)
+		inPlace then placeInline(l, p: p, ms: ms, obj: obj, at: offset, v: v, t: t, lends: borrow)
 		word or
 		text or
 		box or
@@ -85,6 +51,12 @@ function placeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'field'
 end 'placeField'
 
+// placeInline copies the value v of the type t, an instance's, held in place, to the byte at of the address obj, a borrow where lends says so.
+function placeInline(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, at Count, v Reg, t ast.TypeID, lends bool = false)
+	let size = placedSize(l, p: p, ms: ms, t: t)
+	copyPlaced(l, dst: obj, src: v, size: size, at: at, lends: lends)
+end 'placeInline'
+
 // heldPlace is the place of a value that stays where it is, as a callee given its address takes it: a slot of the kind kind that
 // holds v, the address of the words of a value held in place, as a local's slot holds its frame area's, or a box that the code
 // only borrows, for a callee that changes what the box holds and never which box it is. Nothing is written back.
@@ -93,14 +65,6 @@ function heldPlace(mutates l Lowerer, v Reg, kind IrKind) returns Reg
 	emit(l, i: newStoreSlot(held, src: v, borrow: kind == IrKind.kindManaged))
 	return slotAddr(l, slot: held)
 end 'heldPlace'
-
-// fieldWordOffset is the offset of word i of a field at offset at.
-function fieldWordOffset(at Count, i Count) returns Count
-	return try at + wordOffset(i) otherwise panic("ir: a field past memory")
-end 'fieldWordOffset'
-
-// copyPairWords is how many words copyWords loads before it stores them.
-let copyPairWords = 2 as Count
 
 // pushResultArea gives the arguments args of a call whose result, of the type t that is an instance's, is not lent, the
 // frame area the callee writes the result to where it is held in place.
@@ -116,11 +80,17 @@ function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'holding'
 end 'pushResultArea'
 
-// placedCopy is a copy of the words words at v in a frame area of its own.
-function placedCopy(mutates l Lowerer, words Count, v Reg) returns Reg
-	let area = newArea(l, bytes: wordOffset(words))
-	copyWords(l, dst: area, src: v, words: words)
+// copyOfWords is a copy of the value of the size size at v in a frame area of its own, and placedCopy one of a value of the type t, an
+// instance's, held in place.
+function copyOfWords(mutates l Lowerer, size PlacedSize, v Reg) returns Reg
+	let area = newArea(l, bytes: size.bytes)
+	copyPlaced(l, dst: area, src: v, size: size)
 	return area
+end 'copyOfWords'
+
+function placedCopy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let size = placedSize(l, p: p, ms: ms, t: t)
+	return copyOfWords(l, size: size, v: v)
 end 'placedCopy'
 
 // ownWords is v, the value of e, as it is kept past the end of what e reads: a view that e reads out of a holder is the address of
@@ -129,14 +99,14 @@ function ownWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinView) then return v
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) then return v
-	return placedCopy(l, words: viewWords, v: v)
+	return copyOfWords(l, size: PlacedSize.ofWords(ast.arrayViewBytes), v: v)
 end 'ownWords'
 
 // ownDefaultWords is ownWords of v, the default of a parameter of the type t, whatever its expression reads.
 function ownDefaultWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let ty = applyType(l, p: p, ms: ms, t: t)
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: ty, kind: ast.TypeKind.builtinView) then return v
-	return placedCopy(l, words: viewWords, v: v)
+	return copyOfWords(l, size: PlacedSize.ofWords(ast.arrayViewBytes), v: v)
 end 'ownDefaultWords'
 
 // boxed is the value v of the type t as a holder other than a local or a result keeps it: for a value held in place, a new
@@ -157,17 +127,17 @@ end 'boxed'
 // boxOfWords is a new box of the words at v, a value held in place of the type t that the body names.
 function boxOfWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let ty = applyType(l, p: p, ms: ms, t: t)
-	let words = inPlaceWords(p, tt: ms.types, t: ty)
-	let d = unfilledBox(l, words: words, ty: ty)
-	copyWords(l, dst: d, src: v, words: words)
+	let size = placedSize(l, p: p, ms: ms, t: ty)
+	let d = unfilledBox(l, bytes: size.bytes, ty: ty)
+	copyPlaced(l, dst: d, src: v, size: size)
 	return d
 end 'boxOfWords'
 
-// unfilledBox is a new box of words words that holds a value of the type ty (ast.noType where no type owns the words), still to be
+// unfilledBox is a new box of bytes bytes that holds a value of the type ty (ast.noType where no type owns the words), still to be
 // written, whose address is the address of its words.
-function unfilledBox(mutates l Lowerer, words Count, ty ast.TypeID) returns Reg
+function unfilledBox(mutates l Lowerer, bytes Count, ty ast.TypeID) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
-	emitAlloc(l, dst: d, bytes: wordOffset(words), ty: ty, drop: 0)
+	emitAlloc(l, dst: d, bytes: bytes, ty: ty, drop: 0)
 	return d
 end 'unfilledBox'
 
@@ -189,7 +159,7 @@ end 'unboxed'
 // dropped.
 function unboxWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: t)
-	let area = placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: applied), v: v)
+	let area = placedCopy(l, p: p, ms: ms, v: v, t: applied)
 	let ty = dropType(l, p: p, ms: ms, t: t)
 	emitDropReg(l, p: p, ms: ms, src: v, ty: ty)
 	return area
@@ -239,21 +209,26 @@ end 'holderOwns'
 // noArea is the frame area of a local slot that has not been given one.
 let noArea = -1 as Index
 
-// placeLocal makes the slot slot one of a local held in place of words words, which storeLocal gives its values, or with 0 words of
+// placeLocal makes the slot slot one of a local held in place of the size size, which storeLocal gives its values, or with none of
 // one that is not held in place.
-function placeLocal(mutates l Lowerer, slot Count, words Count)
-	while l.slotWords.count() <= slot 'grow'
-		l.slotWords.push(0)
+function placeLocal(mutates l Lowerer, slot Count, size PlacedSize)
+	while l.slotSizes.count() <= slot 'grow'
+		l.slotSizes.push(PlacedSize.none())
 		l.slotLent.push(LentContent.plainWord)
 		l.slotAreas.push(noArea)
 	end 'grow'
-	l.slotWords.set(slot, value: words)
+	l.slotSizes.set(slot, value: size.clone())
 end 'placeLocal'
 
-// localArea is the frame area of the local slot slot, which holds a value held in place of words words: the same words at
+// placeLocalOf is placeLocal of a local of the type t, an instance's, held in place.
+function placeLocalOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, t ast.TypeID)
+	let size = placedSize(l, p: p, ms: ms, t: t)
+	placeLocal(l, slot: slot, size: size)
+end 'placeLocalOf'
+
+// localArea is the frame area of the local slot slot, which holds a value held in place of bytes bytes: the same bytes at
 // every store to the slot, so that the slot holds their address.
-function localArea(mutates l Lowerer, slot Count, words Count) returns Reg
-	let bytes = wordOffset(words)
+function localArea(mutates l Lowerer, slot Count, bytes Count) returns Reg
 	let box = slotBoxes(l, slot: slot, count: frameBoxesOf(bytes))
 	let area = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newFrameArea(area, bytes: bytes, box: box))
@@ -266,37 +241,37 @@ function slotBoxes(mutates l Lowerer, slot Count, count Count) returns Count
 	return slotIndex(l.slotAreaAt(slot))
 end 'slotBoxes'
 
-// storeLocal gives a local slot that holds a value held in place of words words the value v: its words are copied to the
-// slot's frame area, whose address the slot then holds. lends is copyWords'.
-function storeLocal(mutates l Lowerer, slot Count, words Count, v Reg, lends bool = false)
-	let area = localArea(l, slot: slot, words: words)
-	copyWords(l, dst: area, src: v, words: words, lends: lends)
+// storeLocal gives a local slot that holds a value held in place of the size size the value v: it is copied to the
+// slot's frame area, whose address the slot then holds. lends is copyPlaced's.
+function storeLocal(mutates l Lowerer, slot Count, size PlacedSize, v Reg, lends bool = false)
+	let area = localArea(l, slot: slot, bytes: size.bytes)
+	copyPlaced(l, dst: area, src: v, size: size, lends: lends)
 	l.b.emit(l.cur, i: newStoreSlot(slot, src: area, borrow: false))
 end 'storeLocal'
 
-// resultWords is how many words the result result, of the type t, of a function takes where it is held in place and not lent
-// (ast.resultInPlace), so that its area holds the function's own words, and 0 otherwise. An instance has its types substituted,
-// so every call of it and its own body read the same count; the body of a closure has the type that the closure's declaration
+// resultSize is what the result result, of the type t, of a function takes where it is held in place and not lent
+// (ast.resultInPlace), so that its area holds the function's own words, and none otherwise. An instance has its types substituted,
+// so every call of it and its own body read the same size; the body of a closure has the type that the closure's declaration
 // writes, which the instance around it types (begin).
-function resultWords(p ast.Project, mutates tt ast.TypeSlot, result ast.ResultConv, t ast.TypeID) returns Count
-	if not ast.resultInPlace(tt, reads: p.types, result: result, t: t) then return 0
-	return inPlaceWords(p, tt: tt, t: t)
-end 'resultWords'
+function resultSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, t ast.TypeID) returns PlacedSize
+	if not ast.resultInPlace(ms.types, reads: p.types, result: result, t: t) then return PlacedSize.none()
+	return placedSize(l, p: p, ms: ms, t: t)
+end 'resultSize'
 
-// lentWords is how many words a lent view or interface value of the type t takes in the area that the caller of a function
+// lentBytes is how many bytes a lent view or interface value of the type t takes in the area that the caller of a function
 // passes (ast.takesResultArea), and 0 for every other result: a lent tuple's area has the tuple's shape (lentTupleArea).
-function lentWords(p ast.Project, mutates tt ast.TypeSlot, result ast.ResultConv, t ast.TypeID) returns Count
+function lentBytes(p ast.Project, mutates tt ast.TypeSlot, result ast.ResultConv, t ast.TypeID) returns Count
 	if result != ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: p.types, result: result, t: t) or ast.isTupleType(tt, reads: p.types, t: t) then return 0
-	return inPlaceWords(p, tt: tt, t: t)
-end 'lentWords'
+	return ast.emittedContents(p, tt: tt, t: t).bytes
+end 'lentBytes'
 
 // callArea is a new frame area for the result, of the type t, of a call of a function that takes one (ast.takesResultArea) by
 // the convention result. A lent result's is in a register of the kind kind, the result's own, which the inlined callee
 // returns in its place; an owned one's words are the address of a record.
 function callArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, t ast.TypeID, kind IrKind) returns Reg
 	if ast.lentTupleElements(ms.types, reads: p.types, result: result, t: t) > 0 then return lentTupleArea(l, shape: tupleShape(p, ms: ms, t: t), kind: kind)
-	if result == ast.ResultConv.resultBorrowed then return newArea(l, bytes: wordOffset(lentWords(p, tt: ms.types, result: result, t: t)), kind: kind)
-	return newArea(l, bytes: wordOffset(resultWords(p, tt: ms.types, result: result, t: t)))
+	if result == ast.ResultConv.resultBorrowed then return newArea(l, bytes: lentBytes(p, tt: ms.types, result: result, t: t), kind: kind)
+	return placedArea(l, p: p, ms: ms, t: t)
 end 'callArea'
 
 // resultAreaWord is the parameter word of the function fid that holds the address of the area its caller passes for the result,

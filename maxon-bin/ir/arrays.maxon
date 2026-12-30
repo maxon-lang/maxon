@@ -4,7 +4,7 @@
 // buffer that has to grow; a word of a constant width appended to a byte array in the little-endian order calls the entry
 // only for a buffer that has to grow.
 export function writtenInPlace(symbol Rt) returns bool
-	return symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen
+	return symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen or symbol == Rt.rtRecsOpenSized
 end 'writtenInPlace'
 
 // readsElementInPlace is whether an entry written in place gives an element, its address or a byte's value, which a call
@@ -48,11 +48,17 @@ function elementWay(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast
 	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box), holder: ast.Holder.inElement)
 end 'elementWay'
 
-// elementWords is how many words an element of an array held in place takes.
-function elementWords(p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns Count
+// elementSize is what an element of an array held in place takes.
+function elementSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns PlacedSize
 	let elem = arrayElem(p, ms: ms, box: box)
-	return inPlaceWords(p, tt: ms.types, t: elem)
-end 'elementWords'
+	return placedSize(l, p: p, ms: ms, t: elem)
+end 'elementSize'
+
+// placedElement is where the element at index of an array held in place is, and what it takes.
+function placedElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool = false) returns (Reg, PlacedSize)
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	return (at, elementSize(l, p: p, ms: ms, box: box))
+end 'placedElement'
 
 // elementBytes is the size of an element in the array's buffer, as the entries that take it do.
 function elementBytes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns Reg
@@ -90,14 +96,6 @@ function roomOf(p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns
 	let stride = ast.elementStride(p, tt: ms.types, t: arrayElem(p, ms: ms, box: box), targetReads: unrecorded)
 	return elementRoom(elementWay(p, ms: ms, box: box), stride: stride)
 end 'roomOf'
-
-// zeroWords writes 0 to words words at the address at.
-function zeroWords(mutates l Lowerer, at Reg, words Count)
-	let zero = konst(l, value: 0 as Word)
-	for i in 0 upto words 'words'
-		emit(l, i: newStoreField(at, offset: wordOffset(i), src: zero, borrow: false, place: rawAccess()))
-	end 'words'
-end 'zeroWords'
 
 function arrayElem(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast.TypeID
 	return ast.typeArgAt(ms.types, reads: p.types, t: box.ty, index: 0)
@@ -255,7 +253,7 @@ function removeFound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		let elem = arrayElem(p, ms: ms, box: box)
 		d = lentForm(l, p: p, ms: ms, elem: elem, addr: at)
 	end 'value' else 'words'
-		d = placedCopy(l, words: elementWords(p, ms: ms, box: box), v: at)
+		d = placedCopy(l, p: p, ms: ms, v: at, t: arrayElem(p, ms: ms, box: box))
 	end 'words'
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtRecsClose, args: argsOf3(arr, b: index, c: bytes))
 	return d
@@ -558,10 +556,9 @@ end 'takeByte'
 // takeWords copies the words of the element at index of an array held in place to a frame area of their own and
 // leaves them 0.
 function takeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
-	let words = elementWords(p, ms: ms, box: box)
-	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-	let taken = placedCopy(l, words: words, v: at)
-	zeroWords(l, at: at, words: words)
+	let (at, size) = placedElement(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	let taken = copyOfWords(l, size: size, v: at)
+	clearPlaced(l, at: at, bytes: size.bytes)
 	return taken
 end 'takeWords'
 
@@ -609,16 +606,11 @@ function swapBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box Arr
 	byteWrite(l, p: p, ms: ms, box: box, arr: arr, index: j, v: first, checked: false)
 end 'swapBytes'
 
-// swapWords exchanges the words of the elements at two indexes of an array held in place, word by word.
+// swapWords exchanges the elements at two indexes of an array held in place, whose every byte the swap owns.
 function swapWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
-	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
+	let (addrI, size) = placedElement(l, p: p, ms: ms, box: box, arr: arr, index: i)
 	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
-	for w in 0 upto elementWords(p, ms: ms, box: box) 'words'
-		let first = readField(l, obj: addrI, offset: wordOffset(w), kind: IrKind.kindScalar, place: rawAccess())
-		let second = readField(l, obj: addrJ, offset: wordOffset(w), kind: IrKind.kindScalar, place: rawAccess())
-		emit(l, i: newStoreField(addrI, offset: wordOffset(w), src: second, borrow: false, place: rawAccess()))
-		emit(l, i: newStoreField(addrJ, offset: wordOffset(w), src: first, borrow: false, place: rawAccess()))
-	end 'words'
+	swapPlaced(l, a: addrI, b: addrJ, bytes: size.bytes)
 end 'swapWords'
 
 // swapForms exchanges the words or Strings at two indexes.
@@ -1159,7 +1151,8 @@ end 'recordsCall'
 function insertWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, symbol Rt, arr Reg, index Reg, v Reg)
 	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	let at = entry(l, p: p, site: box.site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes))
-	copyWords(l, dst: at, src: v, words: elementWords(p, ms: ms, box: box))
+	let size = elementSize(l, p: p, ms: ms, box: box)
+	copyPlaced(l, dst: at, src: v, size: size)
 end 'insertWords'
 
 // insertString moves the String v into a new element at index of an array of Strings.
@@ -1169,10 +1162,10 @@ function insertString(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box 
 	emit(l, i: newStoreAt(at, src: v, place: place))
 end 'insertString'
 
-// zeroElement writes 0 to the words of the element at index of an array held in place.
+// zeroElement writes 0 to the bytes of the element at index of an array held in place.
 function zeroElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
-	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-	zeroWords(l, at: at, words: elementWords(p, ms: ms, box: box))
+	let (at, size) = placedElement(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	clearPlaced(l, at: at, bytes: size.bytes)
 end 'zeroElement'
 
 // clearByte writes 0 to the byte at index of an array of bytes.
@@ -1184,8 +1177,8 @@ end 'clearByte'
 // writeWords copies the words at v over the element at index of an array held in place, through a proven address
 // where the index is proved inside the array (not checked).
 function writeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
-	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-	copyWords(l, dst: at, src: v, words: elementWords(p, ms: ms, box: box))
+	let (at, size) = placedElement(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+	copyPlaced(l, dst: at, src: v, size: size)
 end 'writeWords'
 
 // recordAddress is where the element at index of an array held in place is.

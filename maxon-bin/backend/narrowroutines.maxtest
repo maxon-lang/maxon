@@ -1,0 +1,75 @@
+// The routines that copy and drop values of the proposed layout, which keeps a number in the bytes that its range takes: a copy moves each
+// byte of the parts and none past the box, and a drop goes to the references alone, where the layout has them.
+
+// NarrowOwners are the types of the routines: a record of a number of 2 bytes, a String and three of 1, one of a reference between two
+// numbers, and a union of a case with each number.
+type NarrowOwners
+	var p as ast.Project
+	var beside as ast.TypeID
+	var around as ast.TypeID
+	var choice as ast.TypeID
+
+	static function of(arch ast.TargetArch) returns NarrowOwners
+		var p = ir.irProject(target: ast.Target.make(arch, system: ast.TargetSystem.linux))
+		p.laysNarrow = true
+		let numbers = ir.NarrowNumbers.of(p)
+		let byte = numbers.small
+		let half = numbers.signed
+		let beside = ir.plainRecord(p, name: "Beside", fields: ast.TypeIDList from [half, p.builtins.stringTy, byte, byte, byte])
+		let around = ir.plainRecord(p, name: "Around", fields: ast.TypeIDList from [byte, beside, half])
+		var cases = ast.CaseInfoList.create(0)
+		cases.push(ir.caseOf("bare", payload: ast.TypeIDList from [byte, half]))
+		cases.push(ir.caseOf("held", payload: ast.TypeIDList from [half, beside, byte]))
+		let choice = ir.unionOf(p, name: "Choice", cases: cases, noncopyable: false)
+		return NarrowOwners{p: p, beside: beside, around: around, choice: choice}
+	end 'of'
+
+	// moved is what the routine of kind of the type ty does to boxes, in order: each store as its offset and its bytes, and each copy or
+	// drop of a part with the offset that the part was read at.
+	function moved(mutates self, kind RoutineKind, ty ast.TypeID) returns String
+		var told = ast.StringList.create(0)
+		var read = 0 as FullRangeInt
+		for step in emittedRoutine(p, kind: kind, ty: ty).steps 'steps'
+			let op = keptOpOf(step.op)
+			let ofFrame = op.second == rFrame
+			if (op.tag == RoutineOpTag.load or op.tag == RoutineOpTag.loadNarrow) and not ofFrame then read = op.signed
+			if op.tag == RoutineOpTag.store and not ofFrame then told.push("{op.signed}:8")
+			if op.tag == RoutineOpTag.storeNarrow then told.push("{op.signed}:{op.count}")
+			if op.tag == RoutineOpTag.callSymbol and (op.symbol.startsWith("copy ") or op.symbol.startsWith("drop ")) then told.push("{op.symbol}@{read}")
+		end 'steps'
+		return told.joined(separator: ", ")
+	end 'moved'
+end 'NarrowOwners'
+
+test 'a copy moves the parts of a narrow box and calls the copy of each reference, and its drop drops each reference once'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		var o = NarrowOwners.of(a)
+		let beside = o.beside
+		let around = o.around
+		let choice = o.choice
+		table.assertEqStr(o.moved(RoutineKind.copyRoutine, ty: beside), expected: "0:2, copy String@8, 8:8, 16:8, 24:2, 26:1", label: "the copy of a String among numbers")
+		table.assertEqStr(o.moved(RoutineKind.dropRoutine, ty: beside), expected: "drop String@8", label: "the drop of a String among numbers")
+		table.assertEqStr(o.moved(RoutineKind.copyRoutine, ty: around), expected: "0:1, copy export::Beside@8, 8:8, 16:2", label: "the copy of a reference among numbers")
+		table.assertEqStr(o.moved(RoutineKind.dropRoutine, ty: around), expected: "drop export::Beside@8", label: "the drop of a reference among numbers")
+		// The first case has numbers alone, at 8 and 10, and its drop is of the box alone.
+		table.assertEqStr(o.moved(RoutineKind.copyRoutine, ty: choice), expected: "0:8, 8:4, 0:8, 8:2, copy export::Beside@16, 16:8, 24:1", label: "the copy of a union")
+		table.assertEqStr(o.moved(RoutineKind.dropRoutine, ty: choice), expected: "drop export::Beside@16", label: "the drop of a union")
+	end 'targets'
+end 'a copy moves the parts of a narrow box and calls the copy of each reference, and its drop drops each reference once'
+
+// narrowStores is the code of a routine that stores a byte, a halfword and a word of 32 bits.
+function narrowStores(a ast.TargetArch) returns String
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.routine)
+	u.defineCode("narrow stores")
+	for (width, disp) in [(ir.RawWidth.width8, 3 as Imm32), (ir.RawWidth.width16, 6 as Imm32), (ir.RawWidth.width32, 12 as Imm32)] 'widths'
+		RoutineOp.storeNarrow(rThunkBase, disp: disp, src: rThunkWord, width: width).emit(u, a: a)
+	end 'widths'
+	return Hex.encode(u.asm.code)
+end 'narrowStores'
+
+// mov of r10b, r10w and r10d at r11; strb, strh and str of w14 at x13.
+test 'a routine stores as many of the low bits of a register as its width says'
+	table.assertEqStr(narrowStores(ast.TargetArch.x64), expected: "4588530366458953064589530c", label: "x64")
+	table.assertEqStr(narrowStores(ast.TargetArch.arm64), expected: "ae0d0039ae0d0079ae0d00b9", label: "arm64")
+end 'a routine stores as many of the low bits of a register as its width says'

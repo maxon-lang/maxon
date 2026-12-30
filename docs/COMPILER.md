@@ -6837,7 +6837,9 @@ holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target a
 a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, and `proposedLanguage` the measure
 of that one, the same on every target: a union held as a value measures that value's bytes, an integer by its bounds over every
 system, and an address a word. No program sees the two proposed ones. Lowering and the back end ask for the emitted code by the
-project, which gives the target compiled for, in the purpose that `ast.emittedPurpose` names: `ast.emittedContents` of a type's
+project, which gives the target compiled for and the purpose (`Project.layoutPurpose`): `ast.emittedPurpose`, or the proposed layout
+where a test sets `Options.laysNarrow`, which no command line does and no cache keeps, so that the test runs a program as the narrow
+layout would have it (`driver/narrowcopies.maxtest`). `ast.emittedContents` is of a type's
 contents and `ast.emittedStride` of the distance from one value to the next. No record of a module's reads of the target holds such a question
 (`Project.layoutTarget`); a stride that the program sees is `ast.elementStride`'s, which records what decides it. The answer is an `ast.StorageLayout`: what the bytes are, how many and what
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
@@ -6962,8 +6964,8 @@ so every HeapStats entry halts an interpreted run with the reason `heapCounts` (
 A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
 every element is a word of nothing to drop, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
 that returns such a tuple, as ChaCha20's quarter round its four words, gives it to its caller with no box, in registers where
-it is a few numbers ("A returned tuple of numbers comes back in registers") and otherwise in the caller's area: a register holds the address of its words, a scalar of the IR that nothing drops, and every
-holder that keeps the value copies the words. A literal and a `.clone()` are a frame area of their own (`framearea`, the
+it is a few numbers ("A returned tuple of numbers comes back in registers") and otherwise in the caller's area: a register holds the address of its bytes, a scalar of the IR that nothing drops, and every
+holder that keeps the value copies its parts (`ir.copyPlaced`, "Accesses and places"). A literal and a `.clone()` are a frame area of their own (`framearea`, the
 same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
 the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
@@ -6983,11 +6985,11 @@ an area (`IrFunction.takesArea`). A returned literal is written straight into th
 area, each word read before any is stored (`placedRecordAt`); any other result is copied there. A call passes an area of
 its frame; an async call passes a box it makes (`unfilledBox`), which the promise owns once the function returns it, and
 which the coroutine frees where the function throws or never starts (`emitAsyncThunk`).
-An array keeps the words of each element in its buffer, the element's size apart (`arrayInPlace`, the `rt.recs` entries,
-which take that size): an element read is the address of its words, an insert opens a zeroed room and copies the words in,
-a remove copies them out to a frame area and closes the room, a swap, a store and an `exchange` copy words, and the
-array's drop and copy routines move its buffer's words and nothing else. The element's place, which a `mutates` argument
-is given, is a slot that holds the address of the words; the array's primitives take what they consume as its address,
+An array keeps the parts of each element in its buffer, the element's size apart (`arrayInPlace`, the `rt.recs` entries,
+which take that size): an element read is the address of its first byte, an insert opens a zeroed room and copies the parts in,
+a remove copies them out to a frame area and closes the room, a store and an `exchange` copy the parts, a swap moves the bytes, and the
+array's drop and copy routines move its buffer's bytes and nothing else. The element's place, which a `mutates` argument
+is given, is a slot that holds the address of the element; the array's primitives take what they consume as its address,
 with no box, and the backend writes an element's address in place, an index shifted or multiplied by the size, which
 lowering gives as a constant. An array literal of such records is built where it is read, not laid out as data.
 An element whose copy is its bytes (`ir.plainElementBytes`: a byte, a word of nothing to drop, or such a record's words) is
@@ -7005,7 +7007,7 @@ A record of any kind but a tuple keeps the words of a field held in place among 
 declaration order, so records nest at any depth up to
 `deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment
 and a literal copy the words in, the field's place is a slot that holds their address, the record's drop routine skips
-them and its copy routine copies them as words, and a constant record with such a field is laid out with the field's words
+them and its copy routine copies them with the numbers beside them, and a constant record with such a field is laid out with the field's words
 among its own (see "Constants in the data section"). A field
 declared as an instance over its record's type parameters (`Wrapper with T`) is a box in every instance. `ast.holdingKind`
 answers, in one place built from these predicates, how a holder (`ast.Holder`) keeps a value of a type, and lowering and the debug
@@ -7031,15 +7033,25 @@ take the word last and have no default, so no code makes such an instruction wit
   moves. The printer writes the access of fewer bytes than a word (` as u16`), and nothing for any other.
 - The **place** (`ir.StoragePlace`) is what lies there by the type that lays it out: a part of a box (a field of a record or
   tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, a value of a parallel loop's
-  environment, the value in an interface value's box, or a whole value at an address of its own (an element, a variable, a place that is lent). A function holds each of
+  environment, the value in an interface value's box, a whole value at an address of its own (an element, a variable, a place that is lent), or
+  a part of a value that lies among other bytes, which the access goes from the start of (`nested`). A function holds each of
   its places once, in `IrFunction.places`, and an instruction holds its number there (`Instr.place`), counted from 1.
 
 Lowering makes both from the answers of the layout's owner (`ast.emittedBytes`, `ast.holdingKind`), through `ir.partPlace`,
 `payloadPlace`, `wholePlace` and the others beside them, and those of a capture and of a value of an environment (`capturePlace`,
 `environmentPlace`) from the layout of the body's box, never from a number written at the site. Memory that no
-type lays out as one value has the place 0 (`ir.rawPlace`, made by `ir.rawAccess`, `rawByte` and `rawArea`): the words of a value
-held in place that are copied, cleared or swapped one by one, the areas that hold the parts of a parallel loop and that a start body hands
+type lays out as one value has the place 0 (`ir.rawPlace`, made by `ir.rawAccess`, `rawPiece`, `rawByte` and `rawArea`): the bytes of a value
+held in place that are cleared or swapped, the words of one that is copied word by word, the areas that hold the parts of a parallel loop and that a start body hands
 its code, and the words before the fields of a foreign type.
+
+**A value held in place is moved** by `maxon-bin/ir/placedparts.maxon` alone. `ir.placedSize` says of a type how many bytes it takes and, where
+some part of it at any depth is no whole word (`StorageLayout.wholeWords`), what its parts are, which the lowerer writes down once for each
+type that a function moves (`ir.PlacedRuns`). A copy (`copyPlaced`) moves such a value part by part, each in the access that its
+record keeps it with, a part of a record inside another too: it writes no padding and nothing past the value, and `opt.Parts` still finds
+each part whole. A value of whole words is copied word by word. A swap and a clear (`swapPlaced`, `clearPlaced`), which own every byte of the
+elements they are given, move the widest pieces of 8, 4, 2 and 1 bytes that lie at a multiple of their own bytes and end where the element does (`ir.pieceAt`).
+The copy routine of a box moves the numbers between two references as one run in such pieces (`ScalarRun`, `maxon-bin/backend/routines.maxon`): the
+new box is its own, padding and all.
 
 A pass that copies or moves an instruction keeps its word; one that makes an access of another keeps that one's. A copied call
 brings the callee's places behind the caller's own, so two numbers may name one place: `ir.sameStorage` compares two places, not
@@ -7091,7 +7103,8 @@ area beside the stack, so each part of it lies as aligned as its layout has it i
 
 The verifier (`ir.placeFaults`) refuses an operation with a place whose access says nothing, or other bytes than the operation
 moves, a number past the function's places, an access that is not the one the place's layout gives, and an offset from a box that
-is not the layout's. A register of a number may move fewer bytes than its word where the place has a type, whose layout says how many.
+is not the layout's; a `nested` part lies at its layout's offset or some multiple of its bytes past it. A register of a number may move fewer
+bytes than its word, as many as the layout of the place says where the place has a type.
 A capture and a value of an environment are held to the layout that is kept with the body, which one that was given another's fails. Whoever
 makes a body's box (`ir.boxFaults`) gives it as many values as its layout has, each with the bytes of its part and a number alone in fewer than a word, and
 that layout has its values one after another, each narrow one at a multiple of its bytes, inside the box.
@@ -7186,7 +7199,7 @@ initializer is (`specs/static-variables.md`); one made from a literal (`Names fr
 A datum is one piece of the data, its boxes laid out as lowering would build them on the heap, followed by its strings, named
 `const <module>::<name>` or `raw <type>.<case>`. It holds only the boxes its value reaches. Each value of a box (`ir.DatumWord`)
 says how many bytes it takes, and `ir.placeValue` gives it those of the layout owner's place for it, in the layout
-`ast.emittedPurpose`: a record's or a case's values at its offsets, a field held in place among them, and an array's elements a
+of the project (`Project.layoutPurpose`): a record's or a case's values at its offsets, a field held in place among them, and an array's elements a
 stride apart after its header. A number is written in its place's bytes, little-endian in two's complement, and one that does not
 fit them stops the compile; the padding between values and after the last is zero, a box ends where its layout does, and the
 next starts on a word. A reference takes the word that the link fills in, and the back end stops on a place that is narrower
@@ -8379,7 +8392,7 @@ nothing.
   nothing) and drops each managed word of it by the routine of its type, then frees the box: a record drops its managed fields,
   a union held in a box switches on its case index and drops the managed words of that payload, a union held as one tagged word switches on the key and drops the payload at the word less the key, with no box of its own, an array drops each element, then frees the
   element buffer and the header, a string frees its bytes when its word says it owns them. A copy routine allocates the box the way
-  lowering sizes it, and copies each word, a managed one by the copy routine of its type. A routine calls the routines of its
+  lowering sizes it, and copies each part, a managed one by the copy routine of its type and the numbers between two of these together. A routine calls the routines of its
   parts and nothing is inlined, so the routine of a type that contains itself (a tree) calls itself. A drop
   of a record or a union with nothing managed in it is `runtime::free` itself, with no routine; a scalar, an enum and a `SlotKey`
   have none and are never dropped. The routines are named by their type's link name and ordered by where the modules first ask
@@ -8684,13 +8697,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   other is a mistyped place whose message says what the access moves and what lies at the byte. The scalar that a write gives must come
   back from the bytes as it is, and a part that nothing wrote since its `alloc` is read by no typed access. A write gives its own cells and no
   neighbour's, so ownership, races, seals and versions are those of a part.
-  A copy of a value held in place names no part (`ir.rawPlace`): it moves a word or less at a time, and so the bytes of several parts in one
+  A swap of values held in place names no part (`ir.rawPlace`), nor does a copy routine: it moves a word or less at a time, and so the bytes of several parts in one
   register, which then holds a number of those bits and the pieces they are of (`Pieces`): of each byte, the access of the part that begins there, padding, or
   that nothing wrote it. Its write gives each part to a place of the same bytes and extension, or, in a box of no type, says what lies there; a
   piece that meets another part, a padding or half a part is a mistyped place, and so is an instruction that takes the register for a number. A
   reference and a String's word are copied alone, in a register of their own.
   The entries of the runtime for elements of given bytes (`rt.array.insertSized` and the others) hold an array to the bytes that the first
-  such entry gave, or that its type has, and the word that each puts in to what those bytes hold. A read of an element (`ElemLoad`) is held to
+  such entry gave, or that its type has, and the word that each puts in to what those bytes hold; `rt.recs.open` and `rt.recs.fill`, which
+  write whole words, are refused elements of any other bytes. A read of an element (`ElemLoad`) is held to
   those bytes and to the sign that it says. An element of several parts, a record held in place or a union that is its case index and then a
   payload, is a box of its own that the array's cell owns, whose address is the element's; a read of it whole moves the bytes of its parts.
   The trials of `ir/parttrials.maxon` run here before the optimizer's passes and after them, and in the tests of those passes.

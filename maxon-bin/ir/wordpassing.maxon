@@ -243,7 +243,8 @@ function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes
 			continue 'elements'
 		end 'nothing'
 		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
-		elements.push(readField(l, obj: retValue(term), offset: wordOffset(i), kind: IrKind.kindScalar, place: place))
+		let offset = l.placed.step(l.resultSize, index: i).offset
+		elements.push(readField(l, obj: retValue(term), offset: offset, kind: IrKind.kindScalar, place: place))
 	end 'elements'
 	var held = RegList.create(0)
 	for i in 0 upto l.words.count() 'words'
@@ -275,13 +276,14 @@ end 'takeElements'
 
 // placeElements makes area the address of a new frame area that holds elements, those of the type tuple, where there are any and area
 // is a register.
-function placeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, area Reg, tuple ast.TypeID, elements RegList)
+function placeElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, tuple ast.TypeID, elements RegList)
 	if area == noReg or elements.count() == 0 then return
-	let made = l.b.frameArea(area, bytes: wordOffset(elements.count()))
+	let layout = ast.emittedContents(p, tt: ms.types, t: tuple)
+	let made = l.b.frameArea(area, bytes: layout.bytes)
 	emit(l, i: made)
 	for i in 0 upto elements.count() 'stores'
 		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
-		emit(l, i: newStoreField(area, offset: wordOffset(i), src: argAt(elements, index: i), borrow: false, place: place))
+		emit(l, i: newStoreField(area, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i), src: argAt(elements, index: i), borrow: false, place: place))
 	end 'stores'
 	l.b.f.passesTupleWords = true
 end 'placeElements'

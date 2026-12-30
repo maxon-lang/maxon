@@ -1,0 +1,53 @@
+// Programs that keep their values in the proposed layout (Options.laysNarrow), with the runtime's own code in the layout of today, print
+// what the corpus says that they print.
+
+// corpusText is the text of the program name of tests/run, and corpusPrints what its `//> ` lines say that it prints.
+function corpusText(name String) returns String
+	return readText(treeAt("tests/run/{name}{sourceExtension}"))
+end 'corpusText'
+
+function corpusPrints(text String) returns String
+	var printed = ast.StringList.create(0)
+	for line in text.lines() 'lines'
+		let said = try line.cutPrefix("//> ") otherwise continue 'lines'
+		printed.push("{said}\n")
+	end 'lines'
+	if printed.isEmpty() then panic("narrowcopies: a program of the corpus that prints nothing")
+	return printed.joined(separator: "")
+end 'corpusPrints'
+
+// narrowBuild is the program text in the proposed layout, built as name in made on shared, with its IR as lowered.
+function narrowBuild(shared SharedRuntime, made TestDirectory, name String, text String) returns CompiledProgram
+	var options = testOptions(shared.blankOptions())
+	options.laysNarrow = true
+	options.verifyIr = true
+	options.keepsLowered = true
+	let compiled = plantedBuildWith(shared, made: made, name: name, source: text, plant: TestPlant.clean, options: options)
+	if compiled.p.layoutPurpose() != ast.LayoutPurpose.proposed then panic("narrowcopies: {name} is not compiled in the proposed layout")
+	return compiled
+end 'narrowBuild'
+
+// narrowBuilds holds what the program name of the corpus prints, built plainly and with --sanitize, to what the corpus says, and is the
+// plain build.
+function narrowBuilds(made TestDirectory, name String) returns CompiledProgram
+	let text = corpusText(name)
+	let compiled = narrowBuild(runtimeSanitizing(made, sanitizes: false), made: made, name: "{name}-plain", text: text)
+	table.assertEqStr(cleanRun(made, name: "{name}-plain"), expected: corpusPrints(text), label: "what {name} prints in the proposed layout")
+	_ = narrowBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "{name}-sanitized", text: text)
+	table.assertEqStr(cleanRun(made, name: "{name}-sanitized"), expected: corpusPrints(text), label: "what {name} prints in the proposed layout under --sanitize")
+	return compiled
+end 'narrowBuilds'
+
+test 'values held in place in the proposed layout keep their parts and their neighbours, and what they hold is dropped once, in a build and in the interpreter'
+	var made = TestDirectory.make("narrow", of: "in-place")
+	let name = "records-of-mixed-widths-held-in-place-keep-their-parts-and-their-neighbours"
+	let compiled = narrowBuilds(made, name: name)
+	if interpretedVerdict(compiled, printed: corpusPrints(corpusText(name))) != LeakVerdict.clean then panic("narrowcopies: the interpreter finds a leak in {name}")
+	made.ended()
+end 'values held in place in the proposed layout keep their parts and their neighbours, and what they hold is dropped once, in a build and in the interpreter'
+
+test 'keys and boxed unions of the proposed layout go by the bytes of their parts, never by what lies beside them'
+	var made = TestDirectory.make("narrow", of: "keys")
+	_ = narrowBuilds(made, name: "keys-of-mixed-widths-are-told-apart-by-their-parts-alone")
+	made.ended()
+end 'keys and boxed unions of the proposed layout go by the bytes of their parts, never by what lies beside them'

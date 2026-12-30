@@ -1,0 +1,134 @@
+// A record of numbers of several widths, and arrays of them, are keys by the parts of each alone, whatever lay where they are
+// built. A union that is changed through an interface it is boxed for tells what it was changed to.
+typealias Level = int(-5 to 5)
+
+typealias Byte8 = int(0 to 255)
+
+interface Stepper extends Copyable
+	function step(mutates self)
+	function told() returns String
+end 'Stepper'
+
+union MaybeLevel implements Stepper
+	none
+	some(level Level)
+
+	function step(mutates self)
+		match self 's'
+			none then break
+			some(mutates level) then level = 3 if level < 0 else -2
+		end 's'
+	end 'step'
+
+	function told() returns String
+		return match self 's'
+			none gives "none"
+			some(level) gives "some {level}"
+		end 's'
+	end 'told'
+end 'MaybeLevel'
+
+typealias Steppers = Array with Stepper
+
+function walk(mutates s Stepper)
+	print("{s.told()} ")
+	s.step()
+	print("{s.told()} ")
+	s.step()
+	print("{s.told()}\n")
+end 'walk'
+
+typealias Word32 = int(0 to 4294967295)
+
+typealias Half = int(-32768 to 32767)
+
+// 12 bytes: at 0, 4 and 8.
+type Trio implements Equatable, Hashable
+	export let a as Byte8
+	export let b as Word32
+	export let c as Byte8
+
+	static function make(i Byte8) returns Trio
+		return Trio{a: 255 - i, b: 4294967295 - i as Word32, c: i}
+	end 'make'
+
+	function equals(other Trio) returns bool
+		return a == other.a and b == other.b and c == other.c
+	end 'equals'
+
+	function hash() returns HashValue
+		return a.hash() xor b.hash() xor c.hash()
+	end 'hash'
+end 'Trio'
+
+typealias TrioSet = Set with Trio
+
+typealias Halves = Array with Half
+
+typealias HalvesTold = Map with Halves, Trio
+
+typealias NumbersTold = Map with Word32, Trio
+
+typealias Places = int(0 to u64.max)
+
+typealias Filled = Array with Places
+
+// dirtied leaves the frame's slots below its caller's holding every bit.
+function dirtied(i Byte8) returns Places
+	var words = Filled from [18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615]
+	words.swap(0, j: 5)
+	return (try words.get(i as ElementIndex) otherwise 0) / 2
+end 'dirtied'
+
+function keys()
+	var seen = TrioSet.create()
+	var halves = HalvesTold.create()
+	var numbers = NumbersTold.create()
+	for round in 0 upto 2 'rounds'
+		for i in 0 upto 9 'each'
+			let dirt = dirtied(i as Byte8 mod 3)
+			if dirt == round then continue 'each'
+			seen.insert(Trio.make(i as Byte8))
+			let half = (i as Half - 4) as Half
+			halves.upsert([half, -32768, (32767 - i) as Half], value: Trio.make(i as Byte8))
+			numbers.upsert(4294967295 - (i as Word32), value: Trio.make(i as Byte8))
+		end 'each'
+	end 'rounds'
+	print("{seen.count()} {halves.count()} {numbers.count()}\n")
+	print("{seen.contains(Trio.make(4))} {seen.contains(Trio.make(9))}\n")
+	let found = try halves.get([-1, -32768, 32764]) otherwise panic("no such halves")
+	print("{found.a} {found.b} {found.c}\n")
+	let seven = try numbers.get(4294967288) otherwise panic("no such number")
+	print("{seven.a} {seven.b} {seven.c}\n")
+	let gone = seen.remove(Trio.make(4))
+	print("{seen.contains(Trio.make(4))} {seen.count()}\n")
+end 'keys'
+
+function main() returns ExitCode
+	keys()
+	var all = Steppers.create(0)
+	all.push(MaybeLevel.some(-1))
+	all.push(MaybeLevel.some(4))
+	all.push(MaybeLevel.none)
+	var copy = Steppers.create(0)
+	for i in 0 upto all.count() 'each'
+		walk(all.get(i))
+		copy.push(all.get(i).clone())
+	end 'each'
+	for s in copy 'copies'
+		print("{s.told()}\n")
+	end 'copies'
+	return 0
+end 'main'
+
+//> 9 9 9
+//> true false
+//> 252 4294967292 3
+//> 248 4294967288 7
+//> false 8
+//> some -1 some 3 some -2
+//> some 4 some -2 some 3
+//> none none none
+//> some -2
+//> some 3
+//> none

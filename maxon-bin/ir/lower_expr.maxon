@@ -631,7 +631,7 @@ function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
 	let kind = kindOf(l, p: p, ms: ms, t: t)
 	if not owning(kind) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, layout: layout, index: index, t: t)
-	let holding = ast.fieldKind(ms.types, reads: p.types, t: t, owner: owner, index: index)
+	let holding = partHolding(p, ms: ms, owner: owner, index: index)
 	match holding 'holding'
 		inPlace then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, layout: layout, index: index, t: t)
 		word or
@@ -642,7 +642,7 @@ function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		packed panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	let place = partPlace(l, p: p, ms: ms, owner: owner, index: index, t: t, holding: holding)
+	let place = partPlace(l, p: p, ms: ms, owner: owner, index: index, holding: holding)
 	emit(l, i: newFieldAddr(addr, obj: obj, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: index), place: place))
 	let x = newReg(l, kind: kind)
 	emit(l, i: newMoveAt(x, addr: addr, place: place))
@@ -715,7 +715,7 @@ end 'literalElement'
 function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, t ast.TypeID) returns Reg
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
 	let x = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
-	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index, t: t)
+	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index)
 	match holding 'holding'
 		inPlace then emit(l, i: newFieldAddr(x, obj: obj, offset: offset, place: place))
 		word or
@@ -732,9 +732,9 @@ end 'elementOf'
 function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, v Reg)
 	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
-	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index, t: t)
+	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index)
 	match holding 'holding'
-		inPlace then copyWordsAt(l, dst: obj, at: offset, src: v, words: inPlaceWords(p, tt: ms.types, t: t))
+		inPlace then placeInline(l, p: p, ms: ms, obj: obj, at: offset, v: v, t: t)
 		word or
 		text or
 		box or
@@ -954,8 +954,7 @@ end 'storeRefit'
 function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, moves bool) returns Reg
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
 	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
-	let ty = applyType(l, p: p, ms: ms, t: t)
-	let (holding, place) = heldPart(l, p: p, ms: ms, owner: record, index: index, t: ty)
+	let (holding, place) = heldPart(l, p: p, ms: ms, owner: record, index: index)
 	match holding 'holding'
 		inPlace then emit(l, i: newFieldAddr(d, obj: obj, offset: offset, place: place))
 		word or
@@ -1923,25 +1922,28 @@ function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
 	let named = exprRefType(l, p: p, ms: ms, e: value)
 	let given = applyType(l, p: p, ms: ms, t: named)
-	let holding = ast.fieldKind(ms.types, reads: p.types, t: given, owner: t, index: index)
+	let holding = partHolding(p, ms: ms, owner: t, index: index)
 	match holding 'holding'
 		inPlace then readNewWords(l, p: p, ms: ms, value: value, at: offset, t: given, words: words)
 		word or
 		text or
 		box or
-		tagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset, place: partPlace(l, p: p, ms: ms, owner: t, index: index, t: given, holding: holding))
+		tagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset, place: partPlace(l, p: p, ms: ms, owner: t, index: index, holding: holding))
 		address or
 		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'newFieldWords'
 
-// readNewWords loads into words the words of the value of the expression value, which is held in place and of the type t, an
+// readNewWords loads into words the parts of the value of the expression value, which is held in place and of the type t, an
 // instance's, to go to the offsets from at on.
 function readNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ExprRef, at Count, t ast.TypeID, mutates words FieldWords)
 	let src = exprIn(l, p: p, ms: ms, e: value)
-	for i in 0 upto inPlaceWords(p, tt: ms.types, t: t) 'words'
-		words.push(readField(l, obj: src, offset: wordOffset(i), kind: IrKind.kindScalar, place: rawAccess()), at: fieldWordOffset(at, i: i), place: rawAccess())
-	end 'words'
+	let size = placedSize(l, p: p, ms: ms, t: t)
+	for i in 0 upto size.steps() 'parts'
+		let part = l.placed.step(size, index: i)
+		let v = readPart(l, src: src, part: part)
+		words.push(v, at: placedByte(at, offset: part.offset), place: part.placed(l, at: at))
+	end 'parts'
 end 'readNewWords'
 
 // FieldWord is a word of a new record that is read and not yet stored: the offset it is stored at, and the place that is.
@@ -2003,7 +2005,7 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		panic("{fault.message()}")
 	end 'uncopyable'
 	match heldAs(p, ms: ms, t: ty) 'holding'
-		address then return placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: ty), v: v)
+		address then return placedCopy(l, p: p, ms: ms, v: v, t: ty)
 		word or
 		text or
 		box or
@@ -2242,7 +2244,7 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let applied = applyType(l, p: p, ms: ms, t: ft)
 		// A value held in place is the address of words the record holds, which leave with it.
 		let value = match fieldHeld(l, p: p, ms: ms, owner: recordTy, index: field, t: ft) 'copied'
-			inPlace gives placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: applied), v: d)
+			inPlace gives placedCopy(l, p: p, ms: ms, v: d, t: applied)
 			word or
 			text or
 			box or

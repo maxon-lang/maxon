@@ -636,10 +636,11 @@ type Lowerer
 	// (takesSelfByAddress); enclosingSelfByAddress is that of the function a closure's body is made in.
 	var selfByAddress as bool
 	var enclosingSelfByAddress as bool
-	// slotWords are, for each slot of a local that holds a value held in place, how many words it takes, and 0 for any other
-	// slot; slotLent what the slot of a local bound to a lent tuple, view or interface value holds, and a plain word for any other;
+	// placed are the parts of the values held in place that the function moves (placedSize).
+	var placed as PlacedRuns
+	// slotSizes are, for each slot of a local that holds a value held in place, what it takes, and none for any other slot; slotLent what the slot of a local bound to a lent tuple, view or interface value holds, and a plain word for any other;
 	// slotAreas the first of the frame boxes of each slot of either, or noArea before its first store.
-	var slotWords as Array with Count
+	var slotSizes as PlacedSizes
 	var slotLent as LentContents
 	var slotAreas as Array with Index
 	// settledLent is the latest lent value that a local may be bound to where it lies (settleLent).
@@ -664,12 +665,12 @@ type Lowerer
 	var writtenElsewhere as bool
 	// slotBindings are, when the function keeps spans, the binding of the debug info each slot holds (slotNames).
 	var slotBindings as SlotNames
-	// resultWords is how many words the result of the function takes where it writes it to the area its caller passes as its
-	// last parameter, and 0 otherwise (resultWords).
-	var resultWords as Count
-	// lentWords is how many words a view or an interface value that the function lends takes in the area its caller passes,
-	// and 0 otherwise (lentWords).
-	var lentWords as Count
+	// resultSize is what the result of the function takes where it writes it to the area its caller passes as its last parameter,
+	// and none otherwise (resultSize).
+	var resultSize as PlacedSize
+	// lentBytes is how many bytes a view or an interface value that the function lends takes in the area its caller passes,
+	// and 0 otherwise (lentBytes).
+	var lentBytes as Count
 	// captured is where the closure whose code is lowered holds what it captured: its body's, and that of a parallel loop or an async call
 	// in the body.
 	var captured as ast.GivenBox
@@ -714,7 +715,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, placed: PlacedRuns.none(), slotSizes: PlacedSizes.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultSize: PlacedSize.none(), lentBytes: 0, captured: ast.GivenBox.none, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -968,9 +969,9 @@ function emit(mutates l Lowerer, consumes i Instr)
 	end 'lent'
 	if i.op == Opcode.opStoreSlot and not storeSlotBorrow(i) 'store'
 		let slot = storeSlotSlot(i)
-		if slot < l.slotWords.count() and l.slotWords.get(slot) > 0 'inPlace'
-			let words = l.slotWords.get(slot)
-			storeLocal(l, slot: slot, words: words, v: storeSlotSrc(i))
+		if slot < l.slotSizes.count() and not l.slotSizes.get(slot).isNone() 'inPlace'
+			let size = l.slotSizes.get(slot).clone()
+			storeLocal(l, slot: slot, size: size, v: storeSlotSrc(i))
 			return
 		end 'inPlace'
 	end 'store'
@@ -1140,7 +1141,7 @@ end 'paramReg'
 function areaReg(mutates l Lowerer, kind IrKind) returns Reg
 	if l.words.elementCount() > 0 'own'
 		let area = newReg(l, kind: kind)
-		emit(l, i: newFrameArea(area, bytes: wordOffset(l.words.elementCount()), box: l.elementBox))
+		emit(l, i: newFrameArea(area, bytes: l.resultSize.bytes, box: l.elementBox))
 		return area
 	end 'own'
 	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kind)

@@ -1,0 +1,208 @@
+// How lowering moves the bytes of a value held in place (ast.heldInPlace) from one place to another. A copy goes part by part, each in the
+// access that its record keeps it with, so that it writes no byte past the value, and so that the optimizer still finds each part whole
+// (opt.Parts). Where every part is whole words it goes word by word, whatever the parts are. A swap and a clear, which own every byte of
+// their elements, go in the widest steps that end where the element does.
+
+// PlacedPart is a part of a value held in place that a copy moves at once: where it lies from the value's first byte, and how it is read
+// and written.
+type PlacedPart
+	let offset as Count
+	let access as AccessCode
+	// place is the part of the record that lays it out, which begins at the byte within of the value; its owner is ast.noType for a word that
+	// is no part of a record.
+	let place as StoragePlace
+	let within as Count
+
+	static function make(offset Count, access AccessCode, place StoragePlace, within Count) returns PlacedPart
+		return PlacedPart{offset: offset, access: access, place: place.clone(), within: within}
+	end 'make'
+
+	static function raw(offset Count, bytes Count) returns PlacedPart
+		let nowhere = StoragePlace.make(StoragePlaceKind.part, owner: ast.noType, holding: ast.HoldingKind.word)
+		return PlacedPart.make(offset, access: accessIn(rawPiece(bytes)), place: nowhere, within: offset)
+	end 'raw'
+
+	// placed is the part of a value that lies at the byte at of the address that an access goes from.
+	function placed(mutates l Lowerer, at Count) returns Placed
+		if place.owner == ast.noType then return placedAt(rawPlace, access: access)
+		if at == 0 and within == 0 then return placedAt(l.b.placeNumber(place), access: access)
+		let nested = StoragePlace.make(StoragePlaceKind.nested, owner: place.owner, holding: place.holding, index: place.index)
+		return placedAt(l.b.placeNumber(nested), access: access)
+	end 'placed'
+end 'PlacedPart'
+
+typealias PlacedParts = Array with PlacedPart
+
+// PlacedSize is what a value held in place takes: its bytes, its padding among them, and the run of Lowerer.placedRuns that its parts are,
+// or 0 parts where it is moved word by word.
+type PlacedSize
+	let bytes as Count
+	let first as Count
+	let parts as Count
+
+	// ofWords is a value of bytes bytes every part of which is whole words.
+	static function ofWords(bytes Count) returns PlacedSize
+		return PlacedSize{bytes: bytes, first: 0, parts: 0}
+	end 'ofWords'
+
+	static function ofRun(bytes Count, first Count, parts Count) returns PlacedSize
+		return PlacedSize{bytes: bytes, first: first, parts: parts}
+	end 'ofRun'
+
+	// none is the size of a value that is not held in place.
+	static function none() returns PlacedSize
+		return PlacedSize.ofWords(0)
+	end 'none'
+
+	function isNone() returns bool
+		return bytes == 0
+	end 'isNone'
+
+	// steps is how many parts or words a copy moves.
+	function steps() returns Count
+		return bytes / wordBytes if parts == 0 else parts
+	end 'steps'
+end 'PlacedSize'
+
+typealias PlacedSizes = Array with PlacedSize
+
+// PlacedRuns are the parts of the types held in place, with a part that is no whole word, that the function being lowered moves a value of:
+// each type's once, sizes their runs in the order of types.
+type PlacedRuns
+	var parts as PlacedParts
+	var types as ast.TypeIDList
+	var sizes as PlacedSizes
+
+	static function none() returns PlacedRuns
+		return PlacedRuns{parts: PlacedParts.create(0), types: ast.TypeIDList.create(0), sizes: PlacedSizes.create(0)}
+	end 'none'
+
+	function sizeOf(t ast.TypeID) returns PlacedSize throws Miss
+		for (i, known) in types.enumerated() 'types'
+			if known == t then return table.itemAt(sizes, at: i as Count).clone()
+		end 'types'
+		throw Miss.notFound
+	end 'sizeOf'
+
+	// take adds the run of made, which has bytes bytes, for the type t.
+	function take(mutates self, t ast.TypeID, bytes Count, made PlacedParts) returns PlacedSize
+		let size = PlacedSize.ofRun(bytes, first: parts.count(), parts: made.count())
+		parts.append(made.clone())
+		types.push(t)
+		sizes.push(size.clone())
+		return size
+	end 'take'
+
+	// step is the part or the word at index that a copy of a value of the size size moves.
+	function step(size PlacedSize, index Count) returns PlacedPart
+		if size.parts == 0 then return PlacedPart.raw(wordOffset(index), bytes: wordBytes)
+		return table.itemAt(parts, at: placedByte(size.first, offset: index)).clone()
+	end 'step'
+end 'PlacedRuns'
+
+// placedByte is the byte at offset from at of a box or an area.
+function placedByte(at Count, offset Count) returns Count
+	return try at + offset otherwise panic("ir: a value held in place past memory")
+end 'placedByte'
+
+// placedSize is what a value of the type t, an instance's, takes where it is held in place.
+function placedSize(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns PlacedSize
+	let contents = ast.emittedContents(p, tt: ms.types, t: t)
+	if contents.wholeWords then return PlacedSize.ofWords(contents.bytes)
+	return try l.placed.sizeOf(t) otherwise 'unseen'
+		var made = PlacedParts.create(0)
+		addParts(p, ms: ms, t: t, at: 0, made: made)
+		return l.placed.take(t, bytes: contents.bytes, made: made)
+	end 'unseen'
+end 'placedSize'
+
+// addParts adds to made the parts of a value of the type t, held in place, that lies at the byte at.
+function addParts(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, at Count, mutates made PlacedParts)
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinView 'view'
+		addWords(at, bytes: ast.arrayViewBytes, made: made)
+		return
+	end 'view'
+	addWords(at, bytes: wordOffset(ast.foreignWords(ms.types, reads: p.types, owner: t)), made: made)
+	let contents = ast.emittedContents(p, tt: ms.types, t: t)
+	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
+		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
+		let offset = placedByte(at, offset: ast.partOffset(ms.types, reads: p.types, layout: contents, index: i))
+		let holding = ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i)
+		match holding 'holding'
+			inPlace then addParts(p, ms: ms, t: field, at: offset, made: made)
+			word then made.push(PlacedPart.make(offset, access: accessOf(p, tt: ms.types, t: field, holding: holding, within: t), place: StoragePlace.make(StoragePlaceKind.part, owner: t, holding: holding, index: i), within: at))
+			text or
+			box or
+			tagged or
+			address or
+			packed panic("ir: a value held in place whose field {i} is a {holding.name}")
+		end 'holding'
+	end 'fields'
+end 'addParts'
+
+// addWords adds to made the words of bytes bytes from the byte at on.
+function addWords(at Count, bytes Count, mutates made PlacedParts)
+	for word in 0 upto bytes / wordBytes 'words'
+		made.push(PlacedPart.raw(placedByte(at, offset: wordOffset(word)), bytes: wordBytes))
+	end 'words'
+end 'addWords'
+
+// copyPlaced copies the value of the size size at the address src to the byte at of the address dst: a record's field whose bytes are its
+// own, or with at 0 the whole of a place. It reads two parts before it writes them, which arm64 makes one ldp and one stp of two words.
+// dst and src are one place or places that do not overlap, so the order of a pair's accesses leaves what is copied as it was. lends is
+// whether dst only borrows what the parts hold, which the unroller weighs at nothing (opt.sizeToCopy).
+function copyPlaced(mutates l Lowerer, dst Reg, src Reg, size PlacedSize, at Count = 0, lends bool = false)
+	let steps = size.steps()
+	var i = 0 as Count
+	while i < steps 'pairs'
+		let first = l.placed.step(size, index: i)
+		let a = readPart(l, src: src, part: first)
+		i = table.successor(i)
+		if i == steps 'last'
+			storePart(l, dst: dst, at: at, part: first, v: a, lends: lends)
+			return
+		end 'last'
+		let second = l.placed.step(size, index: i)
+		let b = readPart(l, src: src, part: second)
+		storePart(l, dst: dst, at: at, part: first, v: a, lends: lends)
+		storePart(l, dst: dst, at: at, part: second, v: b, lends: lends)
+		i = table.successor(i)
+	end 'pairs'
+end 'copyPlaced'
+
+// readPart is the part part of the value held in place at src.
+function readPart(mutates l Lowerer, src Reg, part PlacedPart) returns Reg
+	let place = part.placed(l, at: 0)
+	return readField(l, obj: src, offset: part.offset, kind: IrKind.kindScalar, place: place)
+end 'readPart'
+
+// storePart gives the part part of the value that lies at the byte at of dst the value v.
+function storePart(mutates l Lowerer, dst Reg, at Count, part PlacedPart, v Reg, lends bool)
+	let place = part.placed(l, at: at)
+	emit(l, i: newStoreField(dst, offset: placedByte(at, offset: part.offset), src: v, borrow: lends, place: place))
+end 'storePart'
+
+// swapPlaced exchanges the bytes bytes at a with those at b, which are the same or do not overlap.
+function swapPlaced(mutates l Lowerer, a Reg, b Reg, bytes Count)
+	var at = 0 as Count
+	while at < bytes 'steps'
+		let piece = pieceAt(at, past: bytes)
+		let place = rawPiece(piece)
+		let first = readField(l, obj: a, offset: at, kind: IrKind.kindScalar, place: place)
+		let second = readField(l, obj: b, offset: at, kind: IrKind.kindScalar, place: place)
+		emit(l, i: newStoreField(a, offset: at, src: second, borrow: false, place: place))
+		emit(l, i: newStoreField(b, offset: at, src: first, borrow: false, place: place))
+		at = placedByte(at, offset: piece)
+	end 'steps'
+end 'swapPlaced'
+
+// clearPlaced writes 0 to the bytes bytes at at.
+function clearPlaced(mutates l Lowerer, at Reg, bytes Count)
+	let zero = konst(l, value: 0 as Word)
+	var offset = 0 as Count
+	while offset < bytes 'steps'
+		let piece = pieceAt(offset, past: bytes)
+		emit(l, i: newStoreField(at, offset: offset, src: zero, borrow: false, place: rawPiece(piece)))
+		offset = placedByte(offset, offset: piece)
+	end 'steps'
+end 'clearPlaced'

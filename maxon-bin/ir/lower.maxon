@@ -43,12 +43,13 @@ end 'begin'
 // givesResult says how the function being lowered gives its result, of the type given by the convention result.
 function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, given ast.TypeID)
 	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
-	l.resultWords = resultWords(p, tt: ms.types, result: result, t: given)
-	l.lentWords = lentWords(p, tt: ms.types, result: result, t: given)
+	let size = resultSize(l, p: p, ms: ms, result: result, t: given)
+	l.resultSize = size
+	l.lentBytes = lentBytes(p, tt: ms.types, result: result, t: given)
 	l.b.f.takesArea = l.words.elementCount() == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
 	if l.words.elementCount() == 0 then return
-	if l.resultWords != l.words.elementCount() then panic("lower: a tuple in registers whose elements are not its words")
-	l.elementBox = l.b.f.newFrameBoxes(frameBoxesOf(wordOffset(l.resultWords)))
+	if l.resultSize.steps() != l.words.elementCount() then panic("lower: a tuple in registers whose elements are not its parts")
+	l.elementBox = l.b.f.newFrameBoxes(frameBoxesOf(l.resultSize.bytes))
 	l.b.f.passesTupleWords = true
 end 'givesResult'
 
@@ -119,12 +120,12 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			if loc.projected 'borrows'
 				if not bindsToChange(l, p: p, loc: loc) 'kept'
 					let slot = slotOf(l, e: loc)
-					if ast.givenByWords(ms.types, reads: p.types, t: t) then placeLocal(l, slot: slot, words: viewWords)
+					if ast.givenByWords(ms.types, reads: p.types, t: t) then placeLocal(l, slot: slot, size: PlacedSize.ofWords(ast.arrayViewBytes))
 					placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
 				end 'kept'
 			end 'borrows' else 'owns'
 				match heldAs(p, ms: ms, t: t) 'holding'
-					address then placeLocal(l, slot: slotOf(l, e: loc), words: inPlaceWords(p, tt: ms.types, t: t))
+					address then placeLocalOf(l, p: p, ms: ms, slot: slotOf(l, e: loc), t: t)
 					word or
 					text or
 					box or
@@ -214,7 +215,7 @@ end 'lowerHeldValue'
 // leaveGiving ends the function being lowered with its result v, of the type t.
 function leaveGiving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
 	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
-	leaveReturn(l, p: p, ms: ms, returned: Returned.result(result), storeSlot: l.resultWords == 0)
+	leaveReturn(l, p: p, ms: ms, returned: Returned.result(result), storeSlot: l.resultSize.isNone())
 end 'leaveGiving'
 
 // heldDefault is the default at node, of the type t, as its stub gives it.
@@ -829,7 +830,7 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		end 'holding'
 	end 'changing' else if l.lentElements > 0 'lentTuple'
 		v = lentTuple(l, p: p, ms: ms, value: value)
-	end 'lentTuple' else if l.resultWords > 0 'inPlace'
+	end 'lentTuple' else if not l.resultSize.isNone() 'inPlace'
 		returnPlaced(l, p: p, ms: ms, s: s, value: value)
 		return
 	end 'inPlace' else 'some'
@@ -839,7 +840,7 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 			let want = applyType(l, p: p, ms: ms, t: declared)
 			v = contentsLent(l, p: p, ms: ms, e: value, v: v, have: have, want: want)
-			if l.lentWords > 0 then v = lentToArea(l, p: p, ms: ms, v: v, t: want)
+			if l.lentBytes > 0 then v = lentToArea(l, p: p, ms: ms, v: v, t: want)
 		end 'lent'
 	end 'some'
 	leaveReturn(l, p: p, ms: ms, returned: Returned.result(v), storeSlot: true)
@@ -850,11 +851,11 @@ end 'returnValue'
 // gives the area: whatever v lies in, the caller reads the value there until its call site runs again.
 function lentToArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let area = areaReg(l, kind: kindOfType(p, ms: ms, t: t))
-	copyWords(l, dst: area, src: v, words: l.lentWords, lends: true)
+	copyPlaced(l, dst: area, src: v, size: PlacedSize.ofWords(l.lentBytes), lends: true)
 	return area
 end 'lentToArea'
 
-// returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultWords): its
+// returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultSize): its
 // words go to the area the caller passed, every caller passing one, and the function returns the area. A literal of the
 // record writes its words there itself (placedRecordAt); any other value is made where lowering makes it and copied. The
 // words are written before the scopes end, whose drops may free the box they are read from.
@@ -864,7 +865,7 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		writeLiteral(l, p: p, ms: ms, e: value, area: area)
 	end 'literal' else 'made'
 		let v = lowerReturned(l, p: p, ms: ms, s: s, value: value)
-		copyWords(l, dst: area, src: v, words: l.resultWords)
+		copyPlaced(l, dst: area, src: v, size: l.resultSize.clone())
 	end 'made'
 	leaveReturn(l, p: p, ms: ms, returned: Returned.result(area), storeSlot: false)
 	l.cur = l.b.newBlock()
@@ -904,7 +905,7 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		end 'tuple'
 		if ast.isInterfaceValue(ms.types, reads: p.types, t: element) 'interface'
 			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, layout: layout, index: i, t: element)
-			copyWords(l, dst: inner, src: v, words: ifaceBoxWords, lends: true)
+			copyPlaced(l, dst: inner, src: v, size: PlacedSize.ofWords(ast.ifaceBoxBytes), lends: true)
 			continue 'stores'
 		end 'interface'
 		placeField(l, p: p, ms: ms, obj: area, owner: tuple, layout: layout, index: i, t: element, v: v, borrow: true)
@@ -1014,7 +1015,7 @@ end 'assignTo'
 function copyToPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
 	let place = variablePlace(l, p: p, ms: ms, t: t)
 	let at = lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: place)
-	copyWords(l, dst: at, src: v, words: inPlaceWords(p, tt: ms.types, t: t))
+	placeInline(l, p: p, ms: ms, obj: at, at: 0, v: v, t: t)
 end 'copyToPlace'
 
 // replaceAtPlace gives the caller's place at addr of a value of the type t held in its form v, dropping its old value first.
@@ -1372,20 +1373,20 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
 	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
 	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
-	var words = 0 as Count
+	var size = PlacedSize.none()
 	if info.hasFactory 'factory'
 		let cursorTy = applyType(l, p: p, ms: ms, t: info.cursorTy)
-		words = match heldAs(p, ms: ms, t: cursorTy) 'holding'
-			address gives inPlaceWords(p, tt: ms.types, t: cursorTy)
+		size = match heldAs(p, ms: ms, t: cursorTy) 'holding'
+			address gives placedSize(l, p: p, ms: ms, t: cursorTy)
 			word or
 			text or
 			box or
-			tagged gives 0
+			tagged gives PlacedSize.none()
 			inPlace or
 			packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'factory'
-	let placed = words > 0
+	let placed = not size.isNone()
 	let currentByAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info.current)
 	let advanceByAddress = protocolByAddress(l, p: p, ms: ms, s: s, info: info.advance)
 	// A cursor that is no value of the loop's own and is replaced as it moves on is walked where it lies, the slot holding
@@ -1430,7 +1431,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		// The factory has a collection it consumes now, and drops it itself.
 		popPending(l, n: mark)
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
-		if placed then placeLocal(l, slot: cursor, words: words)
+		if placed then placeLocal(l, slot: cursor, size: size)
 		let made = protocolValue(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, places: l.writeBacks.count(), t: info.cursorTy, exit: exit)
 		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
 	end 'factory' else 'itself'

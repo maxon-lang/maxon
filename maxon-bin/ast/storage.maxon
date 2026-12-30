@@ -51,14 +51,17 @@ export enum HeldPointers
 	end 'with'
 end 'HeldPointers'
 
-// Room is the bytes that a value takes among others: how many, and what they are aligned to.
+// Room is the bytes that a value takes among others: how many, what they are aligned to, and whether they are whole words
+// (StorageLayout.wholeWords).
 type Room
 	let bytes as Count
 	let alignment as Count
 	let pointers as HeldPointers
+	let wholeWords as bool
 
-	static function make(bytes Count, alignment Count, pointers HeldPointers) returns Room
-		return Room{bytes: bytes, alignment: alignment, pointers: pointers}
+	// make is the room of one value, and of several where wholeWords says what each of them is.
+	static function make(bytes Count, alignment Count, pointers HeldPointers, wholeWords bool = true) returns Room
+		return Room{bytes: bytes, alignment: alignment, pointers: pointers, wholeWords: wholeWords and bytes mod wordBytes == 0}
 	end 'make'
 
 	// wordOf is the room of a whole word, and of any value that is laid out in words.
@@ -81,6 +84,9 @@ export type StorageLayout
 	export let bytes as Count
 	export let alignment as Count
 	export let pointers as HeldPointers
+	// wholeWords is whether the value, or each of its parts at any depth, is a whole number of words, so that a copy of it word by word
+	// splits none.
+	export let wholeWords as bool
 	// niche is the spare pattern of the value, which no value of the type has; of a union held as its payload, the one that
 	// stands for its empty case. What a union may use is unionForm's to say.
 	export let niche as Niche
@@ -94,12 +100,12 @@ export type StorageLayout
 	let owner as TypeID
 
 	static function scalar(kind StorageKind, signed bool, bytes Count, spare Spare) returns StorageLayout
-		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, niche: spare.niche, nicheWord: spare.word, indexBytes: 0, view: 0, first: 0, owner: noType}
+		return StorageLayout{kind: kind, signed: signed, bytes: bytes, alignment: scalarAlignment(bytes), pointers: HeldPointers.none, wholeWords: bytes mod wordBytes == 0, niche: spare.niche, nicheWord: spare.word, indexBytes: 0, view: 0, first: 0, owner: noType}
 	end 'scalar'
 
 	// held is the layout of a value that is no scalar, and of its parts where it is of the type owner.
 	static function held(kind StorageKind, room Room, niche Niche = Niche.nicheNone, indexBytes Count = 0, owner TypeID = noType, view Count = 0, first Count = 0) returns StorageLayout
-		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, niche: niche, nicheWord: 0, indexBytes: indexBytes, view: view, first: first, owner: owner}
+		return StorageLayout{kind: kind, signed: false, bytes: room.bytes, alignment: room.alignment, pointers: room.pointers, wholeWords: room.wholeWords, niche: niche, nicheWord: 0, indexBytes: indexBytes, view: view, first: first, owner: owner}
 	end 'held'
 
 	// spareWord is the word that a read of the spare pattern gives, extended as any value of the type is.
@@ -113,7 +119,7 @@ export type StorageLayout
 	end 'payloadStart'
 
 	function room() returns Room
-		return Room.make(bytes, alignment: alignment, pointers: pointers)
+		return Room.make(bytes, alignment: alignment, pointers: pointers, wholeWords: wholeWords)
 	end 'room'
 end 'StorageLayout'
 
@@ -225,9 +231,10 @@ type PartReach
 	var filled as Count
 	var alignment as Count
 	var pointers as HeldPointers
+	var wholeWords as bool
 
 	static function from(start Count) returns PartReach
-		return PartReach{filled: start, alignment: scalarAlignment(start), pointers: HeldPointers.none}
+		return PartReach{filled: start, alignment: scalarAlignment(start), pointers: HeldPointers.none, wholeWords: start mod wordBytes == 0}
 	end 'from'
 
 	// place adds a part of the room taken and gives where it lies.
@@ -236,13 +243,14 @@ type PartReach
 		filled = try at + taken.bytes otherwise panic("ast: a layout past memory")
 		if taken.alignment > alignment then alignment = taken.alignment
 		pointers = pointers.with(taken.pointers)
+		wholeWords = wholeWords and taken.wholeWords
 		return at
 	end 'place'
 
 	// room is the parts together, padded to their alignment, so that one value after another keeps it. No parts take a word.
 	function room() returns Room
 		if filled == 0 then return Room.wordOf(wordBytes, pointers: HeldPointers.none)
-		return Room.make(table.alignUp(filled, alignment: alignment), alignment: alignment, pointers: pointers)
+		return Room.make(table.alignUp(filled, alignment: alignment), alignment: alignment, pointers: pointers, wholeWords: wholeWords)
 	end 'room'
 end 'PartReach'
 
@@ -301,8 +309,8 @@ export function storageLayout(mutates tt TypeSlot, reads TypeTable, t TypeID, ho
 	return wordLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
 end 'storageLayout'
 
-// emittedPurpose is the layout that the code a project is compiled to keeps values in.
-export let emittedPurpose = LayoutPurpose.current
+// emittedPurpose is the layout that the compiler's code keeps values in (Project.layoutPurpose).
+let emittedPurpose = LayoutPurpose.current
 
 // storageStride is the bytes from one value to the next in a run of them, as an array's buffer holds its elements. It lays out no
 // more than that takes: of the current layout, nothing but the contents of a value held in place.
@@ -313,27 +321,27 @@ end 'storageStride'
 
 // emittedContents is the layout of the contents of a value of the type t as the code that p is compiled to keeps them.
 export function emittedContents(p Project, mutates tt TypeSlot, t TypeID) returns StorageLayout
-	return keptContents(tt, reads: p.types, t: t, target: p.layoutTarget(), purpose: emittedPurpose)
+	return keptContents(tt, reads: p.types, t: t, target: p.layoutTarget(), purpose: p.layoutPurpose())
 end 'emittedContents'
 
 // emittedStride is storageStride in the code that p is compiled to.
 export function emittedStride(p Project, mutates tt TypeSlot, t TypeID, holding HoldingKind) returns Count
-	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose)
+	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: p.layoutPurpose())
 end 'emittedStride'
 
 // emittedWordStride is emittedStride of a value that is not held in place, which takes no walk, for a holder that may not write
 // the slot.
 function emittedWordStride(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns Count
-	return wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).stride()
+	return wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: p.layoutPurpose()).stride()
 end 'emittedWordStride'
 
 // emittedBytes is how the code that p is compiled to reads and writes a value of the type t that its holder keeps as holding, any way
 // but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign. within is as unionForm
 // takes it.
 export function emittedBytes(p Project, tt TypeSlot, t TypeID, holding HoldingKind, within TypeID) returns (Count, bool)
-	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose, within: within).bytes
+	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: p.layoutPurpose(), within: within).bytes
 	if bytes >= wordBytes then return (bytes, false)
-	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose, within: within).signed)
+	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: p.layoutPurpose(), within: within).signed)
 end 'emittedBytes'
 
 // ContentRun is the parts of a box that lie one after another: all of those of a record or a tuple, or the payloads of a case of a
@@ -348,13 +356,13 @@ end 'ContentRun'
 // not laid out yet is laid out for this answer alone.
 export function emittedPlaces(p Project, tt TypeSlot, t TypeID, run ContentRun, mutates places LayoutOffsets)
 	let target = p.layoutTarget()
-	if let at = try viewFor(tt.layouts, target: target, purpose: emittedPurpose) 'asked'
+	if let at = try viewFor(tt.layouts, target: target, purpose: p.layoutPurpose()) 'asked'
 		if let layout = try tt.layoutView(at).kept(t) 'kept'
 			addPlaces(tt.layoutView(at), layout: layout, run: run, places: places)
 			return
 		end 'kept'
 	end 'asked'
-	var view = LayoutView.make(0, target: target, purpose: emittedPurpose)
+	var view = LayoutView.make(0, target: target, purpose: p.layoutPurpose())
 	let laid = contentsIn(view, tt: tt, reads: p.types, t: t)
 	addPlaces(view, layout: laid, run: run, places: places)
 end 'emittedPlaces'
@@ -363,12 +371,12 @@ end 'emittedPlaces'
 // emittedCaseBytes those of a box of the case caseIndex of the union t. Both are for a holder that may not write the slot,
 // as emittedPlaces is.
 function emittedBoxBytes(p Project, tt TypeSlot, t TypeID) returns Count
-	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: emittedPurpose)
+	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: p.layoutPurpose())
 	return contentsIn(view, tt: tt, reads: p.types, t: t).bytes
 end 'emittedBoxBytes'
 
 function emittedCaseBytes(p Project, tt TypeSlot, t TypeID, caseIndex Count) returns Count
-	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: emittedPurpose)
+	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: p.layoutPurpose())
 	let laid = contentsIn(view, tt: tt, reads: p.types, t: t)
 	return try view.offsetAt(laid.first, at: caseEntryAt(caseIndex, entry: caseBytesEntry)) otherwise panic("ast: {typeName(tt, reads: p.types, t: t)} has no case {caseIndex}")
 end 'emittedCaseBytes'
@@ -1063,7 +1071,7 @@ end 'bodyLayout'
 
 // emittedBodyLayout is bodyLayout in the code that p is compiled to.
 export function emittedBodyLayout(p Project, tt TypeSlot, box BodyBox, held HeldPartList) returns BodyLayout
-	return bodyLayout(tt, reads: p.types, box: box, held: held, target: p.layoutTarget(), purpose: emittedPurpose)
+	return bodyLayout(tt, reads: p.types, box: box, held: held, target: p.layoutTarget(), purpose: p.layoutPurpose())
 end 'emittedBodyLayout'
 
 // heldPartRoom is the room of part, and whether a read of it extends its sign.
