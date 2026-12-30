@@ -4,7 +4,8 @@
 // components, a row of the second has a signature and neither Windows' nor a component function's has fixed words, a
 // workerImport row is of a system whose programs make system calls and has at most one result, a row a debugger, the tool
 // child's layout, the target's or the sidecar's format reads is one value on every target, no two bits of a
-// word share a place, and no two rows of a record in ownWordRecords share a word.
+// word share a place, no two rows of a record in ownWordRecords share a word, and each record's fields lie one after
+// another, each at its alignment, and fill the size that the record names.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -57,6 +58,23 @@ export union CheckError implements Error
 	bitsetWord(line Count, word String)
 	bitsetOverlap(line Count, word String, words Count, other String, offset Count)
 	wordTwice(name String, other String, word Count)
+	recordTwice(line Count, record String)
+	recordAlignment(line Count, record String, alignment Count)
+	recordSize(line Count, record String, size String)
+	unknownRecord(line Count, name String, record String)
+	noWidth(line Count, name String)
+	widthStated(line Count, name String, kind String)
+	noStringWidth(line Count, name String)
+	unknownStride(line Count, name String, stride String)
+	strideAlignment(line Count, name String, stride String, record String, alignment Count)
+	areaRepeats(line Count, name String)
+	pastArea(line Count, name String, record String)
+	overAligned(line Count, name String, alignment Count, record String, recordAlignment Count)
+	misalignedField(line Count, name String, offset Count, alignment Count)
+	fieldOverlap(line Count, name String, offset Count, before Count)
+	fixedOffset(line Count, name String, offset Count, computed Count)
+	pastSize(line Count, name String, past Count, record String, size Count)
+	unfilled(line Count, record String, filled Count, size String, bytes Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -98,6 +116,23 @@ export union CheckError implements Error
 			bitsetWord(line, word) gives "{at(line)}the set of words is from {word}, which no const row of the runtime counted in words declares: name the offset of its first word"
 			bitsetOverlap(line, word, words, other, offset) gives "{at(line)}{other} is at word {offset}, among the {words} words of the set from {word}: move it past the set"
 			wordTwice(name, other, word) gives "{tablePath}: {name} and {other} are both word {word} of one record: give each a word of its own"
+			recordTwice(line, record) gives "{at(line)}the record {record} is declared twice"
+			recordAlignment(line, record, alignment) gives "{at(line)}the record {record} has the alignment {alignment}: write a power of two"
+			recordSize(line, record, size) gives "{at(line)}the record {record} has the size {size}, which no const row declares"
+			unknownRecord(line, name, record) gives "{at(line)}the field {name} is of {record}, which no record row above declares"
+			noWidth(line, name) gives "{at(line)}the field {name} has no width: a wide value writes the bytes it takes, an area the const row of its stride, and a repeat is at least 1"
+			widthStated(line, name, kind) gives "{at(line)}the field {name} states a width, which its kind {kind} decides: write - for its extent"
+			noStringWidth(line, name) gives "{at(line)}the field {name} is a string, and no const row {stringValueBytesName} gives its width"
+			unknownStride(line, name, stride) gives "{at(line)}the area {name} has the stride {stride}, which no const row declares"
+			strideAlignment(line, name, stride, record, alignment) gives "{at(line)}the area {name} is misaligned after its first element: its stride {stride} is no multiple of the {alignment} bytes of {record}'s alignment"
+			areaRepeats(line, name) gives "{at(line)}the area {name} has no end to repeat: write - for its repeat"
+			pastArea(line, name, record) gives "{at(line)}the field {name} follows the area of {record}, which has no end: put the field before the area"
+			overAligned(line, name, alignment, record, recordAlignment) gives "{at(line)}the field {name} is misaligned: it takes an alignment of {alignment} bytes, more than the {recordAlignment} of {record}"
+			misalignedField(line, name, offset, alignment) gives "{at(line)}the field {name} is misaligned at byte {offset}: its alignment is {alignment} bytes"
+			fieldOverlap(line, name, offset, before) gives "{at(line)}the field {name} at byte {offset} overlaps the fields before it, which end at byte {before}"
+			fixedOffset(line, name, offset, computed) gives "{at(line)}the field {name} has the fixed offset {offset}, and the fields before it put it at byte {computed}"
+			pastSize(line, name, past, record, size) gives "{at(line)}the field {name} ends at byte {past}, past the {size} bytes of {record}"
+			unfilled(line, record, filled, size, bytes) gives "{at(line)}the fields of {record} end at byte {filled}, and {size} says {bytes}: a field is missing, or the size is wrong"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -132,7 +167,99 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkBitsets(table)
 	try checkBits(table)
 	try checkOwnWords(table)
+	try checkRecords(table)
 end 'checkTable'
+
+// checkRecords refuses a record declared twice or of no alignment, a field that its record cannot hold where it lies, and a
+// record whose fields do not fill the size it names.
+function checkRecords(table Table) throws CheckError
+	var declared = NameSet.create()
+	for r in table.records 'records'
+		if declared.contains(r.name) then throw CheckError.recordTwice(r.line, record: r.name.clone())
+		declared.insert(r.name.clone())
+		if r.alignment == 0 or alignmentOf(r.alignment, wordBytes: r.alignment) != r.alignment then throw CheckError.recordAlignment(r.line, record: r.name.clone(), alignment: r.alignment)
+	end 'records'
+	for i in 0 upto table.fields.count() 'fields'
+		try checkField(table, at: i)
+	end 'fields'
+	for r in table.records 'sized'
+		if not r.size.isWritten() then continue 'sized'
+		let size = r.size.held("a size")
+		let bytes = try constBytes(table, name: size) otherwise throw CheckError.recordSize(r.line, record: r.name.clone(), size: size.clone())
+		var filled = 0 as Count
+		for f in table.fields 'last'
+			if f.record == r.name then filled = f.past()
+		end 'last'
+		filled = alignedUp(filled, alignment: r.alignment)
+		if filled != bytes then throw CheckError.unfilled(r.line, record: r.name.clone(), filled: filled, size: size.clone(), bytes: bytes)
+	end 'sized'
+end 'checkRecords'
+
+// checkField refuses the field at at where its record is unknown or ends before it, its width is wrong, its alignment or the
+// offset it asserts does not fit where the fields before it put it, or it ends past its record's size.
+function checkField(table Table, at Count) throws CheckError
+	let f = (try table.fields.get(at) otherwise panic("abi: a field past the fields")).clone()
+	let record = try recordAbove(table, f: f) otherwise throw CheckError.unknownRecord(f.line, name: f.name.clone(), record: f.record.clone())
+	for j in 0 upto at 'above'
+		let above = try table.fields.get(j) otherwise panic("abi: a field past the fields")
+		if above.record == f.record and above.kind == FieldKind.area then throw CheckError.pastArea(f.line, name: f.name.clone(), record: f.record.clone())
+	end 'above'
+	try checkWidth(table, f: f, record: record)
+	if f.alignment > record.alignment then throw CheckError.overAligned(f.line, name: f.name.clone(), alignment: f.alignment, record: record.name.clone(), recordAlignment: record.alignment)
+	if f.fixed.isWritten() and not f.fixed.holds(f.offset) 'fixed'
+		let fixed = f.fixed.held("a fixed offset")
+		if alignedUp(fixed, alignment: f.alignment) != fixed then throw CheckError.misalignedField(f.line, name: f.name.clone(), offset: fixed, alignment: f.alignment)
+		if fixed < f.before then throw CheckError.fieldOverlap(f.line, name: f.name.clone(), offset: fixed, before: f.before)
+		throw CheckError.fixedOffset(f.line, name: f.name.clone(), offset: fixed, computed: f.offset)
+	end 'fixed'
+	if not record.size.isWritten() then return
+	let size = try constBytes(table, name: record.size.held("a size")) otherwise return
+	if f.past() > size then throw CheckError.pastSize(f.line, name: f.name.clone(), past: f.past(), record: record.name.clone(), size: size)
+end 'checkField'
+
+// checkWidth refuses a field that states a width its kind decides, one that nothing gives a width, and an area of a stride
+// that would leave an element of it off its record's alignment.
+function checkWidth(table Table, f FieldRow, record RecordRow) throws CheckError
+	let rule = f.kind.widthRule()
+	let stated = match f.extent 'extent'
+		absent gives false
+		bytes(_) gives true
+		stride(_) gives true
+	end 'extent'
+	let decided = rule == WidthRule.word or rule == WidthRule.stringValue
+	if decided and stated then throw CheckError.widthStated(f.line, name: f.name.clone(), kind: f.kind.name)
+	if not decided and not stated then throw CheckError.noWidth(f.line, name: f.name.clone())
+	if rule == WidthRule.strideRow 'area'
+		try checkStride(table, f: f, record: record)
+		return
+	end 'area'
+	if rule == WidthRule.stringValue and f.width == 0 then throw CheckError.noStringWidth(f.line, name: f.name.clone())
+	if f.room() == 0 then throw CheckError.noWidth(f.line, name: f.name.clone())
+end 'checkWidth'
+
+function checkStride(table Table, f FieldRow, record RecordRow) throws CheckError
+	let row = try f.strideRow() otherwise panic("abi: an area whose extent is no stride")
+	if f.repeat.isWritten() then throw CheckError.areaRepeats(f.line, name: f.name.clone())
+	let stride = try constBytes(table, name: row) otherwise throw CheckError.unknownStride(f.line, name: f.name.clone(), stride: row.clone())
+	if stride == 0 then throw CheckError.noWidth(f.line, name: f.name.clone())
+	if alignedUp(stride, alignment: record.alignment) != stride then throw CheckError.strideAlignment(f.line, name: f.name.clone(), stride: row.clone(), record: record.name.clone(), alignment: record.alignment)
+end 'checkStride'
+
+// recordAbove is the record that a field names, a miss where no record row above the field declares it.
+function recordAbove(table Table, f FieldRow) returns RecordRow throws Miss
+	for r in table.records 'records'
+		if r.name == f.record and r.line < f.line then return r.clone()
+	end 'records'
+	throw Miss.notFound
+end 'recordAbove'
+
+// constBytes is the value in bytes of the const row of a name, a miss where there is none.
+function constBytes(table Table, name String) returns Count throws Miss
+	for c in table.consts 'consts'
+		if c.name == name then return c.bytes(table.wordBytes)
+	end 'consts'
+	throw Miss.notFound
+end 'constBytes'
 
 // ownWordRecords are the records that have no word which two rows name, each by what the names of its rows begin with (recordOf). The
 // others have some: a word that each system has a use of its own for, or one record that lies over another.

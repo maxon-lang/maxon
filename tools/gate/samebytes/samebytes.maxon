@@ -1,0 +1,366 @@
+// gate samebytes shows whether two revisions of the compiler write the same bytes: A, the base, and B, the working tree. It
+// builds the compiler of each through C1 and has both build maxon-bin/ and a list of programs from one staged copy of the
+// working tree, then, where the two revisions' runtime/ and stdlib/ differ, has A build them again with its own in that copy's
+// place. Executables and debug info sidecars are compared whole (docs/COMPILER.md, "Comparing the bytes of two revisions").
+
+let stageDirectory = "stage"
+
+// outDirectory holds what a side's builds write, in the staged tree, so that both sides are given the same paths.
+let outDirectory = "out"
+
+// compilerDirectory holds the compiler of the side that is building, in the staged tree, whose runtime/ and stdlib/ it
+// therefore finds.
+let compilerDirectory = "compiler"
+
+// programOutput is the file name of every listed program's executable: short, its directory being named for the program.
+let programOutput = "program"
+
+let compilerName = "maxon"
+
+let baseCompilerName = "samebytes-base"
+
+// compilerSubject names the build of the compiler in a report.
+let compilerSubject = "maxon-bin"
+
+let targetFlag = "--target="
+
+let rebuildFlag = "--rebuild"
+
+let baseFlag = "--base="
+
+let usageText = "usage: gate samebytes [--base=<git revision>]"
+
+let worktreePrefix = "samebytes-"
+
+let exitOK = 0 as ExitCode
+
+let exitDiffers = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+// listedPrograms are the programs that both sides build besides the compiler, each a path from the repository's root. A target
+// that a program lists as unsupported is not built for it.
+function listedPrograms() returns StringArray
+	var programs = StringArray.create(0)
+	programs.push("tests/run/a-closure-that-mutates-its-captures-borrows-what-it-only-reads-to-be-read.maxon")
+	programs.push("tests/run/a-declared-lender-lends-a-place-of-every-kind.maxon")
+	programs.push("tests/run/a-string-search-reads-words-and-finds-every-place.maxon")
+	programs.push("tests/run/a-table-of-a-generic-instance-grows-through-its-lend-and-keeps-its-keys.maxon")
+	programs.push("tests/run/a-union-of-cases-or-in-a-box-reads-back-from-every-place-a-constant-holds-it.maxon")
+	programs.push("tests/run/an-array-view-is-walked-sliced-compared-and-read-by-words.maxon")
+	programs.push("tests/run/an-interface-value-is-frozen-and-read-by-a-parallel-loop.maxon")
+	programs.push("tests/run/async-coroutines-overlap-their-waits.maxon")
+	programs.push("tests/run/fixed-arrays.maxon")
+	programs.push("tests/run/frozen-values.maxon")
+	programs.push("tests/run/lent-tuples.maxon")
+	programs.push("tests/run/map-values.maxon")
+	programs.push("tests/run/parallel-loop-fills-a-large-array-and-stops-at-the-lowest-failure.maxon")
+	programs.push("tests/run/records-held-in-place-nest-in-generic-records.maxon")
+	programs.push("tests/run/slices-proven-in-range-need-no-try.maxon")
+	programs.push("tests/run/static-lets-of-a-generic-type-one-per-instance.maxon")
+	programs.push("tests/run/the-niche-form-s-empty-case-reads-back-from-every-place-a-constant-holds-it.maxon")
+	programs.push("examples/binary-trees.maxon")
+	return programs
+end 'listedPrograms'
+
+// compilerTargets are those that maxon-bin/ is built for. wasm32-wasi is not among them: the compiler is made of services,
+// which that target refuses (E3104).
+function compilerTargets(table hosts.Targets) returns StringArray
+	return table.all.clone()
+end 'compilerTargets'
+
+function programTargets(table hosts.Targets) returns StringArray
+	var targets = table.all.clone()
+	targets.push(suites.wasmTarget.clone())
+	return targets
+end 'programTargets'
+
+// Subject is what one build builds.
+union Subject
+	compiler
+	program(path String)
+
+	// name is the subject's name in a line of a report, and the directory of its build.
+	function name() returns String
+		return match self 'subject'
+			compiler gives compilerSubject
+			program(path) gives programName(path)
+		end 'subject'
+	end 'name'
+end 'Subject'
+
+// programName is the file's name without its suffix.
+function programName(path String) returns String
+	let file = (try sys.baseName(path) otherwise panic("samebytes: a listed program has no name")).clone()
+	return try file.cutSuffix(splitter.sourceSuffix).clone() otherwise panic("samebytes: {path} is no source file")
+end 'programName'
+
+type Build
+	export var target as String
+	export var subject as Subject
+
+	static function make(target String, consumes subject Subject) returns Build
+		return Build{target: target.clone(), subject: subject}
+	end 'make'
+end 'Build'
+
+typealias Builds = Array with Build
+
+// builds are what each side builds, in one order for both. sources holds the text of each listed program.
+function builds(table hosts.Targets, sources sys.Files) returns Builds
+	var all = Builds.create(0)
+	for target in compilerTargets(table) 'compilerTargets'
+		all.push(Build.make(target, subject: Subject.compiler))
+	end 'compilerTargets'
+	for target in programTargets(table) 'programTargets'
+		for (i, path) in sources.paths.enumerated() 'programs'
+			let text = String.from(sources.dataAt(i as Count))
+			if not suites.unsupportedOn(text, target: target) then all.push(Build.make(target, subject: Subject.program(path.clone())))
+		end 'programs'
+	end 'programTargets'
+	return all
+end 'builds'
+
+// Side is one of the two compilers: the name a report gives it and its executable.
+type Side
+	export var name as String
+	export var compiler as String
+
+	static function make(name String, compiler String) returns Side
+		return Side{name: name.clone(), compiler: compiler.clone()}
+	end 'make'
+end 'Side'
+
+// Stage is the copy of the working tree that both sides build, with the builder that spells a build of maxon-bin/ there.
+type Stage
+	export var tree as String
+	export var builder as compilers.Builder
+
+	static function make(tree String, consumes builder compilers.Builder) returns Stage
+		return Stage{tree: tree.clone(), builder: builder}
+	end 'make'
+
+	// argsFor are the arguments of the build whose outputs go to the directory out. A build of maxon-bin/ is what every build
+	// of the compiler is, but with its sidecar.
+	function argsFor(compiler String, job Build, out String) returns StringArray throws sys.Failure
+		let flags = ["{targetFlag}{job.target}", rebuildFlag.clone()]
+		return match job.subject 'subject'
+			compiler gives try builder.selfBuildArgs(compiler, path: "{out}/{compilerName}", extra: flags, debugInfo: true)
+			program(path) gives try compilers.buildArgs(tree, compiler: compiler, path: "{out}/{programOutput}", args: [path.clone(), "{targetFlag}{job.target}", rebuildFlag.clone()])
+		end 'subject'
+	end 'argsFor'
+
+	// built has the compiler, the one in the stage, do the build, its outputs going to a directory of its own.
+	function built(compiler String, job Build, env EnvMap) throws sys.Failure
+		let name = job.subject.name()
+		let out = "{outDirectory}/{job.target}/{name}"
+		try sys.makeDirectories(sys.inRoot(tree, path: out))
+		_ = try compilers.succeededBuild(tree, env: env, compiler: compiler, args: try self.argsFor(compiler, job: job, out: out), what: "the build of {name} for {job.target}")
+		if (try sys.filesBelowRoot(tree, dir: out)).count() == 0 then throw sys.fail("the build of {name} for {job.target} wrote no file")
+	end 'built'
+
+	function outcomeOf(compiler String, job Build, env EnvMap) returns sys.StepVerdict
+		try self.built(compiler, job: job, env: env) otherwise (error) 'failed'
+			return sys.StepVerdict.failed(error.text())
+		end 'failed'
+		return sys.StepVerdict.passed
+	end 'outcomeOf'
+
+	// buildSide has the side's compiler do every build, and moves what they wrote to the directory kept. It fails naming the side
+	// and each build that failed.
+	function buildSide(side Side, jobs Builds, kept String) throws sys.Failure
+		let compiler = FilePath.joinedSpelling(FilePath.joinedSpelling(tree, name: compilerDirectory), name: "{compilerName}{hosts.executableSuffix()}")
+		try sys.makeDirectories(try sys.directoryOf(compiler))
+		try sys.copyFile(side.compiler, to: compiler)
+		let written = sys.inRoot(tree, path: outDirectory)
+		sys.removeTree(written)
+		printError("samebytes: {jobs.count()} builds by {side.name}\n")
+		var large = Builds.create(0)
+		var small = Builds.create(0)
+		for job in jobs 'jobs'
+			match job.subject 'subject'
+				compiler then large.push(job.clone())
+				program then small.push(job.clone())
+			end 'subject'
+		end 'jobs'
+		let env = compilers.cacheOffEnvironment()
+		// The loop uses the processors, so each of its compiles has one.
+		var alone = env.clone()
+		alone.upsert(compilers.maxProcsVariable.clone(), value: "1")
+		var outcomes = Outcomes.filled(small.count(), value: sys.StepVerdict.passed)
+		parallel (i, outcome) in outcomes.enumerated() 'programs'
+			let job = try small.get(i) otherwise panic("samebytes: an outcome has no build")
+			outcome = self.outcomeOf(compiler, job: job, env: alone)
+		end 'programs'
+		// A build of the compiler takes gigabytes and runs on every processor, so those run one at a time.
+		for job in large 'compilerBuilds'
+			outcomes.push(self.outcomeOf(compiler, job: job, env: env))
+		end 'compilerBuilds'
+		var failures = StringArray.create(0)
+		for outcome in outcomes 'outcomes'
+			match outcome 'outcome'
+				passed then continue 'outcomes'
+				failed(why) then failures.push("{side.name}: {why}")
+			end 'outcome'
+		end 'outcomes'
+		if failures.count() > 0 then throw sys.fail("{failures.joined(separator: "\n")}\n{failures.count()} of the builds by {side.name} failed")
+		let from = try sys.pathOf(written)
+		let to = try sys.pathOf(kept)
+		try File.rename(from, to: to) otherwise (e) 'unmoved'
+			throw sys.fail("cannot move {written} to {kept} ({e.name})")
+		end 'unmoved'
+	end 'buildSide'
+end 'Stage'
+
+typealias Outcomes = Array with sys.StepVerdict
+
+// Parsed is the base that a command line names, or that the line is refused.
+union Parsed
+	mergeBase
+	revision(name String)
+	refused
+end 'Parsed'
+
+function parseBase(args StringArray) returns Parsed
+	if args.count() == 0 then return Parsed.mergeBase
+	if args.count() != 1 then return Parsed.refused
+	let name = try args.get(0).cutPrefix(baseFlag).clone() otherwise return Parsed.refused
+	if name == "" then return Parsed.refused
+	return Parsed.revision(name)
+end 'parseBase'
+
+// run is the command. It exits 1 where the two differ and where it cannot say.
+export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
+	var named = ""
+	var refusedLine = false
+	match parseBase(args) 'base'
+		mergeBase then break
+		revision(name) then named = name.clone()
+		refused then refusedLine = true
+	end 'base'
+	if refusedLine 'usage'
+		printError("{usageText}\n")
+		return exitUsage
+	end 'usage'
+	let start = sys.now()
+	let found = try compared(root, named: named, table: table) otherwise (error) 'failed'
+		printError("samebytes: {error.text()}\n")
+		return exitDiffers
+	end 'failed'
+	print("samebytes: {found.pairs} pairs compared, {found.differences.count()} differences, in {compilers.sinceText(start)}\n")
+	return exitOK if found.differences.count() == 0 else exitDiffers
+end 'run'
+
+function printDifferences(found Comparison)
+	for line in found.differences 'differences'
+		print("{line}\n")
+	end 'differences'
+end 'printDifferences'
+
+// baseRevision is the short name of the commit named, or of the merge base with origin/main where none is.
+function baseRevision(root String, named String) returns String throws sys.Failure
+	var commit = named.clone()
+	if commit == "" then commit = try sys.gitOutput(root, args: ["merge-base", "HEAD", sys.mainTrackingRef.clone()])
+	return try sys.gitOutput(root, args: ["rev-parse", "--short", "--verify", "{commit}^\{commit\}"])
+end 'baseRevision'
+
+// compared builds the compiler of the working tree and the base's in a worktree, which it removes, and compares what they write.
+function compared(root String, named String, table hosts.Targets) returns Comparison throws sys.Failure
+	let revision = try baseRevision(root, named: named)
+	let builder = compilers.Builder.make(root)
+	let current = try builder.current(table) otherwise (error) 'unbuilt'
+		throw sys.fail("the compiler of B (working tree) was not built: {error.text()}")
+	end 'unbuilt'
+	let worktree = try sys.Worktree.add(root, revision: revision, prefix: worktreePrefix)
+	let found = try comparedWith(root, revision: revision, baseTree: worktree.tree, builder: builder, current: current, table: table) otherwise (error) 'failed'
+		worktree.remove()
+		throw error
+	end 'failed'
+	worktree.remove()
+	return found
+end 'compared'
+
+// baseCompiler builds the compiler of the tree of the base through C1, in that tree's bin/, and gives its absolute path.
+function baseCompiler(root String, baseTree String, builder compilers.Builder, table hosts.Targets) returns String throws sys.Failure
+	let atBase = builder.at(baseTree)
+	let c1 = try atBase.seedBuiltC1(try compilers.seedFor(root, tree: baseTree, table: table))
+	let path = compilers.named(baseCompilerName)
+	_ = try compilers.succeededBuild(baseTree, env: compilers.cacheOffEnvironment(), compiler: c1, args: try atBase.selfBuildArgs(c1, path: path, extra: StringArray.create(0)), what: "C1's build of the compiler")
+	return try sys.absolute(baseTree, path: path)
+end 'baseCompiler'
+
+// listedBelow are the files that git lists below the trees of the directory's working tree.
+function listedBelow(listed StringArray, trees StringArray) returns StringArray
+	var below = StringArray.create(0)
+	for path in listed 'paths'
+		for tree in trees 'trees'
+			if path.startsWith("{tree}/") then below.push(path.clone())
+		end 'trees'
+	end 'paths'
+	return below
+end 'listedBelow'
+
+// sameFiles is whether the two directories hold the same bytes at each of the paths, the paths being the same for both.
+function sameFiles(a String, ofA StringArray, b String, ofB StringArray) returns bool throws sys.Failure
+	if ofA.joined(separator: "\0") != ofB.joined(separator: "\0") then return false
+	for path in ofA 'paths'
+		if (try sys.readBytes(sys.inRoot(a, path: path))) != (try sys.readBytes(sys.inRoot(b, path: path))) then return false
+	end 'paths'
+	return true
+end 'sameFiles'
+
+// programSources are the listed programs of the repository at root with their text.
+function programSources(root String) returns sys.Files throws sys.Failure
+	var sources = sys.Files.create()
+	for path in listedPrograms() 'programs'
+		let at = sys.inRoot(root, path: path)
+		if not File.exists(try sys.pathOf(at)) then throw sys.fail("the listed program {path} is not in the tree: name another in tools/gate/samebytes")
+		sources.add(path, data: try sys.readBytes(at))
+	end 'programs'
+	return sources
+end 'programSources'
+
+function comparedWith(root String, revision String, baseTree String, builder compilers.Builder, current String, table hosts.Targets) returns Comparison throws sys.Failure
+	let sources = try programSources(root)
+	let built = try baseCompiler(root, baseTree: baseTree, builder: builder, table: table) otherwise (error) 'unbuilt'
+		throw sys.fail("the compiler of A ({revision}) was not built: {error.text()}")
+	end 'unbuilt'
+	let a = Side.make("A ({revision})", compiler: built)
+	let b = Side.make("B (working tree)", compiler: current)
+	let work = try sys.absolute(root, path: FilePath.joinedSpelling(compilers.binDirectory, name: bindir.sameBytesDirectory))
+	sys.removeTree(work)
+	let tree = FilePath.joinedSpelling(work, name: stageDirectory)
+	var stage = Stage.make(tree, builder: builder.at(tree))
+	let listed = try sys.gitListed(root)
+	try sys.copyFiles(root, to: tree, paths: listedBelow(listed, trees: compilers.compilerTrees()))
+	try sys.copyFiles(root, to: tree, paths: sources.paths)
+	let jobs = builds(table, sources: sources)
+	let keptA = FilePath.joinedSpelling(work, name: "A")
+	let keptB = FilePath.joinedSpelling(work, name: "B")
+	try stage.buildSide(a, jobs: jobs, kept: keptA)
+	try stage.buildSide(b, jobs: jobs, kept: keptB)
+	var found = try comparedTrees("same source", a: keptA, b: keptB)
+	// Said at once, so that a build that fails in the pass after this one does not lose them.
+	printDifferences(found)
+	// B's runtime/ and stdlib/ are the stage's own, so what B wrote above is what it writes with its own.
+	let libraries = compilers.libraryTrees()
+	let ofA = listedBelow(try sys.gitListed(baseTree), trees: libraries)
+	let ofB = listedBelow(listed, trees: libraries)
+	let sameLibrary = try sameFiles(baseTree, ofA: ofA, b: root, ofB: ofB)
+	if sameLibrary 'sameLibrary'
+		print("samebytes: A and B hold the same runtime/ and stdlib/, so no pass with each side's own\n")
+	end 'sameLibrary' else 'ownLibrary'
+		for library in libraries 'libraries'
+			sys.removeTree(sys.inRoot(tree, path: library))
+		end 'libraries'
+		try sys.copyFiles(baseTree, to: tree, paths: ofA)
+		let keptOwn = FilePath.joinedSpelling(work, name: "A-own-runtime")
+		try stage.buildSide(Side.make("{a.name} with its own runtime/ and stdlib/", compiler: a.compiler), jobs: jobs, kept: keptOwn)
+		let own = try comparedTrees("own runtime", a: keptOwn, b: keptB)
+		printDifferences(own)
+		found.add(own)
+	end 'ownLibrary'
+	if found.differences.count() == 0 then sys.removeTree(work)
+	if found.differences.count() > 0 then print("samebytes: what each side wrote is below {work}\n")
+	return found
+end 'comparedWith'

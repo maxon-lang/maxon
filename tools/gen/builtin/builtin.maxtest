@@ -832,19 +832,38 @@ test 'a row that is one call of its entry says how the lowering calls it'
 	changed("Builtins", name: "fileDelete", column: "reaches", value: "OsDelete").expectRefused("Reaches names OsDelete, and Entry the same call, which is the row's whole lowering and so reaches it already")
 end 'a row that is one call of its entry says how the lowering calls it'
 
+// functionAt is the place among the runtime's functions of the tables of the one that defines the entry.
+function functionAt(t Tables, entry String) returns Count
+	for (i, f) in t.runtime.functions.enumerated() 'functions'
+		if f.entry == entry then return i as Count
+	end 'functions'
+	panic("no function of the runtime defines {entry}")
+end 'functionAt'
+
+// signedAs is the tables of the repository with the signature of the runtime's function of the entry written as signature.
+function signedAs(entry String, signature String) returns Tables
+	var t = Tables.read()
+	let at = functionAt(t, entry: entry)
+	var f = (try t.runtime.functions.get(at) otherwise panic("no function at {at}")).clone()
+	f.signature = signature.clone()
+	try t.runtime.functions.set(at, value: f) otherwise panic("no function at {at}")
+	return t
+end 'signedAs'
+
 // declaring is the tables of the repository with the runtime's function of the entry declaring the result in place of its own.
 function declaring(entry String, result String) returns Tables
-	var t = Tables.read()
-	var found = false
-	for mutates f in t.runtime.functions 'functions'
-		if f.entry != entry then continue 'functions'
-		let close = (try f.signature.findLast(")") otherwise panic("the signature of {entry} has no parameters")).bytePos()
-		f.signature = "{f.signature.sliceBytes(0, endPos: close)}) {result}"
-		found = true
-	end 'functions'
-	if not found then panic("no function of the runtime defines {entry}")
-	return t
+	let t = Tables.read()
+	let signature = (try t.runtime.functions.get(functionAt(t, entry: entry)) otherwise panic("no function of {entry}")).signature.clone()
+	let close = (try signature.findLast(")") otherwise panic("the signature of {entry} has no parameters")).bytePos()
+	return signedAs(entry, signature: "{signature.sliceBytes(0, endPos: close)}) {result}")
 end 'declaring'
+
+test 'a row that is one call of its entry gives it the words that the function of the runtime takes, and takes its result'
+	signedAs("StrLen", signature: "strLen(s String, extra Count) Count").expectRefused("String.byteLength: the call of its entry StrLen gives 1 words, and the runtime's function of it takes 2")
+	signedAs("BytesToStringSpan", signature: "bytesToStringSpan(array Count, at Count, count Count, extra Count) String").expectRefused("the call of its entry BytesToStringSpan gives 3 words, and the runtime's function of it takes 4")
+	signedAs("FileSync", signature: "fileSync(handle Count)").expectRefused("Builtins.fileSync: the call of its entry FileSync gives 2 words, and the runtime's function of it takes 1")
+	signedAs("StrLen", signature: "strLen(s String)").expectRefused("String.byteLength: the row has a result, and the runtime's function of its entry StrLen gives none")
+end 'a row that is one call of its entry gives it the words that the function of the runtime takes, and takes its result'
 
 test 'a built-in gives no type narrower than the one that the function of the runtime declares for it'
 	declaring("CharCodepoint", result: "Count").expectRefused("Character.codepoint gives Codepoint, narrower than the Count that charCodepoint, the runtime's function of its entry CharCodepoint, declares")

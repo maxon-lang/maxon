@@ -394,10 +394,14 @@ export union FnError implements Error
 	synthesized(name String)
 	results(refused StringArray)
 	recordField(record String, error EmitError)
+	entryWords(key String, entry String, given Count, taken Count)
+	entryNoResult(key String, entry String)
 
 	export function text() returns String
 		return match self 'error'
 			typeCell(error) gives error.text()
+			entryWords(key, entry, given, taken) gives "{key}: the call of its entry {entry} gives {given} words, and the runtime's function of it takes {taken}"
+			entryNoResult(key, entry) gives "{key}: the row has a result, and the runtime's function of its entry {entry} gives none"
 			messageName(source, key) gives "{source}: only Service.post and Service.notifyStopped take a message parameter and both must give it the same name ({key})"
 			help(source, key, required) gives "{source}: {key} needs help text" if required else "{source}: {key} is internal or a proof twin and takes no help text"
 			throwsNoEnum(name, thrown) gives "{name} throws {thrown}, which is no enum row of the table"
@@ -556,6 +560,9 @@ function loadAll(types Types, rows Functions, unprovided Unprovideds, families F
 	try checkResults(types, built: built) otherwise (error) 'results'
 		throw BuiltinError.functions(error)
 	end 'results'
+	try checkEntryArguments(built) otherwise (error) 'words'
+		throw BuiltinError.functions(error)
+	end 'words'
 	built.interpRuns = try interpRuns(runtime, funcs: built.rtFuncs) otherwise (error) 'interp'
 		throw BuiltinError.entries(error)
 	end 'interp'
@@ -890,6 +897,43 @@ function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	if row.receiver.isWritten() and not mutableArray then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.held("a receiver"))
 	if not isCallEntry(runtime, name: entry) then throw FnError.entryNoEntry(key.clone(), entry: entry)
 end 'checkEntry'
+
+// viewWords is how many words a call gives its entry for a view: the array, the start and the count.
+let viewWords = 3 as Count
+
+// checkEntryArguments holds each row that is one call of its entry to the parameters and the result of the runtime's function
+// of it, where the runtime's source defines the entry: the call gives the receiver where the row has one, each argument, a
+// view in place of one that the entry takes as a span, and where the row throws the address of the error word.
+function checkEntryArguments(built Built) throws FnError
+	for f in built.fns 'fns'
+		if not f.row.entry.isWritten() then continue 'fns'
+		let entry = f.row.entry.held("an entry")
+		for called in built.rtFuncs 'functions'
+			if called.entry.name == entry then try checkEntryCall(f, called: called, views: entryViews(built, entry: entry))
+		end 'functions'
+	end 'fns'
+end 'checkEntryArguments'
+
+// entryViews are the arguments that a span entry takes as views, as spanReads has them: those of the first row that names it
+// as its span entry. An entry that no row so names takes none.
+function entryViews(built Built, entry String) returns ParamIndices
+	for f in built.fns 'fns'
+		if f.row.spans.holds(entry) then return viewIndices(f)
+	end 'fns'
+	return ParamIndices.create(0)
+end 'entryViews'
+
+function checkEntryCall(f Fn, called RtFunc, views ParamIndices) throws FnError
+	let call = EntryCall.ofRow(f)
+	var given = f.params.count()
+	if call.receives then given = given + 1
+	if call.fails then given = given + 1
+	for _ in views 'views'
+		given = try given + viewWords - 1 otherwise panic("builtin: a call of more words than a Count")
+	end 'views'
+	if given != called.params.count() then throw FnError.entryWords(f.row.key(), entry: called.entry.name.clone(), given: given, taken: called.params.count())
+	if call.hasResult and called.result.name == voidType then throw FnError.entryNoResult(f.row.key(), entry: called.entry.name.clone())
+end 'checkEntryCall'
 
 // checkReaches holds a row's reaches to an entry the IR calls that the row is not the call of: a row that is one call of its entry
 // reaches it by Entry.

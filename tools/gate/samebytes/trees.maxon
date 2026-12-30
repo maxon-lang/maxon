@@ -1,0 +1,65 @@
+// Two directories of what two compilers wrote, A's and B's, compared file by file, each file whole.
+
+// Comparison is what comparisons found: how many files they compared, those of either side, and a line for each that differs.
+type Comparison
+	export var pairs as Count
+	export var differences as StringArray
+
+	static function none() returns Comparison
+		return Comparison{pairs: 0, differences: StringArray.create(0)}
+	end 'none'
+
+	function add(mutates self, other Comparison)
+		pairs = try pairs + other.pairs otherwise panic("samebytes: more pairs than a count holds")
+		differences.append(other.differences.clone())
+	end 'add'
+end 'Comparison'
+
+// comparedTrees compares each file below the directory a with the file at the same place below b. A file that one side alone
+// has is a difference. pass begins each line, before the file's place with a space for each separator.
+function comparedTrees(pass String, a String, b String) returns Comparison throws sys.Failure
+	let ofA = try sys.filesBelowRoot(a, dir: "")
+	let ofB = try sys.filesBelowRoot(b, dir: "")
+	var files = ofA.clone()
+	for file in ofB 'ofB'
+		if not ofA.contains(file) then files.push(file.clone())
+	end 'ofB'
+	files.sort()
+	var found = Comparison.none()
+	found.pairs = files.count()
+	for file in files 'files'
+		let named = "{pass}: {file.replace("\\", with: "/").replace("/", with: " ")}"
+		if not ofB.contains(file) 'alone'
+			found.differences.push("{named}: written by A alone, {factsOf(try sys.readBytes(sys.inRoot(a, path: file)))}")
+			continue 'files'
+		end 'alone'
+		if not ofA.contains(file) 'other'
+			found.differences.push("{named}: written by B alone, {factsOf(try sys.readBytes(sys.inRoot(b, path: file)))}")
+			continue 'files'
+		end 'other'
+		let one = try sys.readBytes(sys.inRoot(a, path: file))
+		let other = try sys.readBytes(sys.inRoot(b, path: file))
+		let offset = try differingOffset(one, other: other) otherwise continue 'files'
+		found.differences.push("{named}: A {factsOf(one)}, B {factsOf(other)}, first differing at offset {offset}")
+	end 'files'
+	return found
+end 'comparedTrees'
+
+// factsOf are the length and the digest of a file's bytes.
+function factsOf(bytes ByteArray) returns String
+	return "{bytes.count()} bytes sha256 {digests.digestOf(bytes)}"
+end 'factsOf'
+
+// differingOffset is the offset of the first byte at which one and other differ: the length of the shorter where it is the
+// start of the longer. It throws where they are equal.
+function differingOffset(one ByteArray, other ByteArray) returns Count throws Miss
+	if one == other then throw Miss.notFound
+	var shorter = one.count()
+	if other.count() < shorter then shorter = other.count()
+	for at in 0 upto shorter 'bytes'
+		let left = one.get(at)
+		let right = other.get(at)
+		if left != right then return at
+	end 'bytes'
+	return shorter
+end 'differingOffset'

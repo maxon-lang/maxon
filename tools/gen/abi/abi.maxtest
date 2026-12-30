@@ -462,3 +462,96 @@ test 'a record that every target lays out alike has every word of its own'
 	_ = accepted("{smallTable()}{first}const\tgreenBytes\t5\twords\truntime\t-\tx.\nconst\tprocFirstOffset\t5\twords\truntime\t-\tx.\n", what: "the word of another record, and a size")
 	_ = accepted("{smallTable()}const\tcontextFirstOffset\t5\twords\truntime\t-\tx.\nconst\tcontextSecondOffset\t5\twords\truntime\t-\tx.\n", what: "a word of a record that a system reads as its own")
 end 'a record that every target lays out alike has every word of its own'
+
+// The rows of the small records: a box of a count and a wide value, and a run of a length and as many elements as it has.
+let smallBoxRecord = "record\tbox\tboxBytes\t8\ta box.\n"
+
+let smallBoxCount = "field\tbox\tboxCountOffset\tcount\t-\t-\t-\truntime ir\tthe count of owners.\n"
+
+let smallBoxValue = "field\tbox\tboxValueOffset\twide\t16\t-\t8\tir\tthe value.\n"
+
+let smallBoxSize = "const\tboxBytes\t3\twords\truntime\t-\tthe size of a box.\n"
+
+let smallRunFields = "record\trun\t-\t8\ta run.\nfield\trun\trunLengthOffset\tword\t-\t-\t-\truntime\tthe length.\n"
+
+let smallRunArea = "field\trun\trunAreaOffset\tarea\trunStrideBytes\t-\t-\truntime\tthe elements.\n"
+
+let smallRunStride = "const\trunStrideBytes\t2\twords\truntime\t-\tthe room of an element.\n"
+
+// halvesRows are a record whose fields are wide values of half a word, two of them one row, and a word.
+let halvesRows = "record\tpair\tpairBytes\t8\ta pair.\nfield\tpair\tpairLowOffset\twide\t4\t-\t-\truntime\tthe low half.\nfield\tpair\tpairMidOffset\twide\t4\t2\t-\truntime\ttwo more halves.\nfield\tpair\tpairHighOffset\tword\t-\t-\t-\truntime\tthe last.\nconst\tpairBytes\t3\twords\truntime\t-\tthe size of a pair.\n"
+
+// smallRecords is the small table with the small records after it, the box from line 12 and the run from line 16.
+function smallRecords() returns String
+	return "{smallTable()}{smallBoxRecord}{smallBoxCount}{smallBoxValue}{smallBoxSize}{smallRunFields}{smallRunArea}{smallRunStride}"
+end 'smallRecords'
+
+// recordProblem is the refusal of the small records with the first place of old written as new.
+function recordProblem(old String, new String) returns String
+	return tableProblem(fixture.replacedOnce(smallRecords(), old: old, new: new))
+end 'recordProblem'
+
+test 'a field of a record is a const row of its offset, and the size and the stride stay const rows'
+	let outs = accepted(smallRecords(), what: "the small records")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	Expect.contains(runtimeCode, needle: "// boxCountOffset is the count of owners.\nlet boxCountOffset = 0 as Count\n", message: "the first field")
+	Expect.contains(runtimeCode, needle: "let boxBytes = 24 as Count\n", message: "the size")
+	Expect.contains(runtimeCode, needle: "let runAreaOffset = 8 as Count\n", message: "an area, after the fields before it")
+	Expect.contains(runtimeCode, needle: "let runStrideBytes = 16 as Count\n", message: "its stride")
+	if runtimeCode.contains("boxValueOffset") then panic("a field goes to a file its row does not name: {runtimeCode}")
+	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: "let boxValueOffset = 8 as Count\n", message: "the second field, at its fixed offset")
+end 'a field of a record is a const row of its offset, and the size and the stride stay const rows'
+
+test 'a field lies past the fields before it at the alignment of its extent, each repeat of it taking room'
+	let outs = accepted("{smallTable()}{halvesRows}", what: "a record of halves of a word")
+	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
+	Expect.contains(runtimeCode, needle: "let pairLowOffset = 0 as Count\n", message: "the first half")
+	Expect.contains(runtimeCode, needle: "let pairMidOffset = 4 as Count\n", message: "a field that is no whole number of words from its record")
+	Expect.contains(runtimeCode, needle: "let pairHighOffset = 16 as Count\n", message: "a word after the three halves")
+end 'a field lies past the fields before it at the alignment of its extent, each repeat of it taking room'
+
+// recordRefusals are places of the small records, each written over by another, and the refusal.
+let recordRefusals = [["-\t8\tir", "-\t0\tir", ":14: the field boxValueOffset at byte 0 overlaps the fields before it, which end at byte 8"], ["-\t8\tir", "-\t12\tir", ":14: the field boxValueOffset is misaligned at byte 12: its alignment is 8 bytes"], ["-\t8\tir", "-\t16\tir", ":14: the field boxValueOffset has the fixed offset 16, and the fields before it put it at byte 8"], ["boxBytes\t8", "boxBytes\t4", ":13: the field boxCountOffset is misaligned: it takes an alignment of 8 bytes, more than the 4 of box"], ["wide\t16", "wide\t24", ":14: the field boxValueOffset ends at byte 32, past the 24 bytes of box"], ["field\tbox\tboxValueOffset\twide\t16\t-\t8\tir\tthe value.\n", "", ":12: the fields of box end at byte 8, and boxBytes says 24: a field is missing, or the size is wrong"], ["boxBytes\t3", "boxBytes\t4", "boxBytes says 32: a field is missing, or the size is wrong"], ["wide\t16", "wide\t-", ":14: the field boxValueOffset has no width"], ["count\t-\t-", "count\t-\t0", ":13: the field boxCountOffset has no width"], ["field\tbox\tboxCountOffset", "field\tbix\tboxCountOffset", ":13: the field boxCountOffset is of bix, which no record row above declares"], ["count\t-", "counter\t-", ":13: \"counter\" is none of its column's words: write count, word, dataAddress, codeReference, taggedReference, string, wide or area"], ["boxBytes\t8", "boxBytes\t3", ":12: the record box has the alignment 3: write a power of two"], ["box\tboxBytes", "box\tboxSize", ":12: the record box has the size boxSize, which no const row declares"]]
+
+test 'a field or a record row that does not hold together is refused at its line'
+	for r in recordRefusals 'records'
+		let old = try r.get(0) otherwise panic("a record refusal's place")
+		let written = try r.get(1) otherwise panic("a record refusal's text")
+		let refusal = try r.get(2) otherwise panic("a record refusal's refusal")
+		Expect.contains(recordProblem(old, new: written), needle: refusal, message: refusal)
+	end 'records'
+end 'a field or a record row that does not hold together is refused at its line'
+
+test 'a field twice, a record twice and a field above its record are each refused'
+	Expect.contains(recordProblem(smallBoxCount, new: "{smallBoxCount}{smallBoxCount}"), needle: ":14: boxCountOffset is declared twice", message: "a duplicate field")
+	Expect.contains(recordProblem(smallBoxRecord, new: "{smallBoxRecord}{smallBoxRecord}"), needle: ":13: the record box is declared twice", message: "a record twice")
+	Expect.contains(recordProblem("{smallBoxRecord}{smallBoxCount}", new: "{smallBoxCount}{smallBoxRecord}"), needle: ":12: the field boxCountOffset is of box, which no record row above declares", message: "a record below its field")
+end 'a field twice, a record twice and a field above its record are each refused'
+
+// decidedKinds are the kinds that decide the width of a field.
+let decidedKinds = ["count", "word", "dataAddress", "codeReference", "taggedReference", "string"]
+
+test 'the kind of a field decides its width, a word or a String, and no row states it'
+	for kind in decidedKinds 'kinds'
+		Expect.contains(recordProblem("count\t-", new: "{kind}\t4"), needle: ":13: the field boxCountOffset states a width, which its kind {kind} decides: write - for its extent", message: kind)
+	end 'kinds'
+	Expect.contains(recordProblem("count\t-", new: "string\t-"), needle: ":13: the field boxCountOffset is a string, and no const row stringValueBytes gives its width", message: "a string of no width")
+	let stringWidth = "const\tstringValueBytes\t2\twords\truntime\t-\tthe size of a String.\n"
+	let outs = accepted("{fixture.replacedOnce(smallRecords(), old: "wide\t16\t-\t8", new: "string\t-\t-\t8")}{stringWidth}", what: "a record with a string")
+	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: "let boxValueOffset = 8 as Count\n", message: "a string after a count, filling its record")
+end 'the kind of a field decides its width, a word or a String, and no row states it'
+
+test 'an area lies at its record\'s alignment'
+	let short = "record\ttail\t-\t8\ta tail.\nfield\ttail\ttailKeyOffset\twide\t4\t-\t-\truntime\ta key.\nfield\ttail\ttailAreaOffset\tarea\trunStrideBytes\t-\t-\truntime\tthe elements.\n"
+	let outs = accepted("{smallRecords()}{short}", what: "an area after half a word")
+	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "let tailAreaOffset = 8 as Count\n", message: "the area, past the padding")
+	Expect.contains(tableProblem("{smallRecords()}{short.replace("runStrideBytes\t-\t-", with: "runStrideBytes\t-\t4")}"), needle: ":22: the field tailAreaOffset is misaligned at byte 4: its alignment is 8 bytes", message: "an area off its alignment")
+end 'an area lies at its record\'s alignment'
+
+test 'an area ends its record, and its stride is a const row'
+	Expect.contains(recordProblem("area\trunStrideBytes", new: "area\trunStride"), needle: ":18: the area runAreaOffset has the stride runStride, which no const row declares", message: "an unknown stride")
+	Expect.contains(recordProblem("area\trunStrideBytes", new: "area\t-"), needle: ":18: the field runAreaOffset has no width", message: "no stride")
+	Expect.contains(recordProblem("runStrideBytes\t-", new: "runStrideBytes\t2"), needle: ":18: the area runAreaOffset has no end to repeat", message: "a repeated area")
+	Expect.contains(recordProblem("runStrideBytes\t2\twords", new: "runStrideBytes\t12\tplain"), needle: ":18: the area runAreaOffset is misaligned after its first element: its stride runStrideBytes is no multiple of the 8 bytes", message: "a stride off the alignment")
+	Expect.contains(tableProblem("{smallRecords()}field\trun\trunPastOffset\tword\t-\t-\t-\truntime\tpast the end.\n"), needle: ":20: the field runPastOffset follows the area of run", message: "a field past an area")
+end 'an area ends its record, and its stride is a const row'

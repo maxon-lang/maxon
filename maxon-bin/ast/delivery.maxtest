@@ -252,7 +252,7 @@ function noPause(pauseMs DurationMs)
 end 'noPause'
 
 // refusedWhileHeld is the refusal of the delivery of contents while holder holds a file of the earlier set through every pause.
-function refusedWhileHeld(delivery Delivery, consumes contents DeliveredBytes, mutates holder Holder) returns DeliveryRefusal
+function refusedWhileHeld(delivery Delivery, consumes contents DeliveredBytes, mutates holder FileHolder) returns DeliveryRefusal
 	let refusal = refusalOfDelivery(delivery, contents: contents, pausing: noPause)
 	holder.letGo()
 	holder.ended()
@@ -266,7 +266,7 @@ test 'a delivery with no debug info that cannot take away the earlier debug info
 	let dir = deliveryScratch("supersededheld")
 	let delivery = bareDeliveryOverDebugInfo(dir)
 	let sidecar = mxdbg.sidecarPathOf(delivery.executable)
-	var holder = Holder.over(FilePath.init(sidecar), sharing: "Read")
+	var holder = FileHolder.over(FilePath.init(sidecar), sharing: "Read")
 	let refusal = refusedWhileHeld(delivery, contents: bareBytes("new"), holder: holder)
 	expectRefused(refusal, step: "removing the earlier")
 	expectText(delivery.executable, expected: "old program")
@@ -346,12 +346,12 @@ function holdingScript(path FilePath, sharing String) returns String
 	return "$held = [IO.File]::Open('{path.path}', 'Open', 'Read', '{sharing}'); [Console]::Out.WriteLine('{heldWord}'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine(); $held.Dispose()"
 end 'holdingScript'
 
-// Holder is a PowerShell that holds a file open until letGo.
-type Holder
+// FileHolder is a PowerShell that holds a file open until letGo.
+type FileHolder
 	var child as StreamingSubprocess
 
 	// over starts the holder of path, once it holds it; sharing is the FileShare that it opens the file with.
-	static function over(path FilePath, sharing String) returns Holder
+	static function over(path FilePath, sharing String) returns FileHolder
 		var arguments = StringArray.create(0)
 		arguments.push("-NoProfile")
 		arguments.push("-NonInteractive")
@@ -361,7 +361,7 @@ type Holder
 		var output = try child.takeStdout() otherwise panic("the holder of {path.path} has no output")
 		let line = said(output)
 		if line != heldWord then panic("the holder of {path.path} said \"{line}\", not that it holds the file")
-		return Holder{child: child}
+		return FileHolder{child: child}
 	end 'over'
 
 	// letGo closes the held file, returning once the holder has ended.
@@ -373,7 +373,7 @@ type Holder
 	function ended(mutates self)
 		self.child.release()
 	end 'ended'
-end 'Holder'
+end 'FileHolder'
 
 // said is the next line the holder writes, without its line end.
 function said(mutates output ChildOutputReader) returns String
@@ -384,23 +384,23 @@ function said(mutates output ChildOutputReader) returns String
 end 'said'
 
 // deliveredHeld delivers with a wait whose first pause lets holder go.
-function deliveredHeld(delivery Delivery, consumes contents DeliveredBytes, holder Holder)
+function deliveredHeld(delivery Delivery, consumes contents DeliveredBytes, holder FileHolder)
 	delivered(delivery, contents: contents, pausing: function(pauseMs) gives holder.letGo())
 end 'deliveredHeld'
 
 // renamedHeld renames the file at from into place with a wait whose first pause lets holder go.
-function renamedHeld(from FilePath, to FilePath, aside FilePath, holder Holder)
+function renamedHeld(from FilePath, to FilePath, aside FilePath, holder FileHolder)
 	_ = try renameInto(from.clone(), to: to.clone(), aside: aside.clone(), keepsEarlier: false, pausing: function(pauseMs) gives holder.letGo()) otherwise (e) 'refused'
 		panic("the rename of {from.path} was refused: {e}")
 	end 'refused'
 end 'renamedHeld'
 
 // heldSidecarOfEarlier plants an earlier set of delivery and holds its sidecar open without sharing its deletion.
-function heldSidecarOfEarlier(delivery Delivery) returns Holder
+function heldSidecarOfEarlier(delivery Delivery) returns FileHolder
 	for path in delivery.files() 'earlier'
 		plant(path, text: "old")
 	end 'earlier'
-	return Holder.over(FilePath.init(besideAt(delivery.sidecar)), sharing: "Read")
+	return FileHolder.over(FilePath.init(besideAt(delivery.sidecar)), sharing: "Read")
 end 'heldSidecarOfEarlier'
 
 function neverPaused(pauseMs DurationMs)
@@ -414,7 +414,7 @@ test 'a new file that another program holds without sharing its rename is rename
 	let staged = dir.join("staged")
 	let target = dir.join("target")
 	plant(staged.path, text: "new")
-	var holder = Holder.over(staged, sharing: "ReadWrite")
+	var holder = FileHolder.over(staged, sharing: "ReadWrite")
 	renamedHeld(staged, to: target, aside: dir.join("aside"), holder: holder)
 	holder.ended()
 	expectText(target.path, expected: "new")
@@ -440,7 +440,7 @@ test 'an earlier executable that another program holds without sharing its renam
 	let dir = deliveryScratch("heldexecutable")
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	plant(delivery.executable, text: "old")
-	var holder = Holder.over(FilePath.init(delivery.executable), sharing: "Read")
+	var holder = FileHolder.over(FilePath.init(delivery.executable), sharing: "Read")
 	deliveredHeld(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted), holder: holder)
 	holder.ended()
 	expectText(delivery.executable, expected: "new")

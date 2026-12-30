@@ -4,7 +4,7 @@
 # maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
 # maxon-bin/toolchild/layout_gen.maxon, maxon-bin/mxdbg/contract_gen.maxon and
 # maxon-bin/mxdbg/format_gen.maxon from its
-# const, arm64, entry, signal and bit rows, maxon-bin/interp/park_gen.maxon from its waitReason rows, and maxon-bin/ast/imports_gen.maxon from its
+# const, field, arm64, entry, signal and bit rows, maxon-bin/interp/park_gen.maxon from its waitReason rows, and maxon-bin/ast/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
@@ -24,6 +24,19 @@
 #   compiled for one target, so it gets a row of a different or no value on arm64 under `#if arch(arm64)` with its arm64
 #   value and under the `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value of such a
 #   row by the row's name after arm64 (linuxSysRead and arm64LinuxSysRead).
+# record	name	size	alignment	doc
+#   a record that the table lays out from its field rows: the const row that holds its size (- for a record whose length
+#   varies, which ends in an area), and the alignment of its box in bytes, a power of two. A record of a size is filled by its
+#   fields: one that ends short of it, past it or off its alignment is refused.
+# field	record	name	kind	extent	repeat	fixed	to	doc
+#   a field of a record that a record row above declares, in the order of the record's memory: the files of to get name as a
+#   const row's, its value the offset of the field, the end of the fields before it rounded up to the field's alignment (the
+#   largest power of two up to a word that divides its width; an area's is its record's). kind is what it holds, and decides
+#   the width of one: count, word, dataAddress, codeReference and taggedReference, a word; string, stringValueBytes; wide, a
+#   value of any of the program's types, the bytes that extent declares; area, the record's tail, elements of one stride, as
+#   many as each box has, which no field follows, extent naming the const row of the stride. extent is - for a kind that
+#   decides the width; repeat is how many lie one after another (- for one, and for an area); fixed an offset in bytes that
+#   the field is asserted to have (- for none), which is refused where the fields before it give another.
 # arm64	name	value	scale	to	doc
 #   a number that only the arm64 kernel has: a call the runtime makes there in place of one it lacks (each the one relative
 #   to a directory fd of the call it lacks, or the one with a signal mask), the runtime's under `#if arch(arm64)` and the
@@ -161,29 +174,31 @@ const	stringElementShift	4	plain	ir backend model	-	how far the index of a Strin
 const	byteElementShift	0	plain	ir backend	-	how far the index of a byte of a byte array's buffer is shifted to its offset: none, a byte being 1 byte.
 
 # A byte array's box is an array's box, so its routines read the same offsets; only its buffer differs.
-const	arrayLengthOffset	0	words	runtime ir backend model	-	where the box of an array, and of a byte array, holds its length, a count of elements.
-const	arrayCapacityOffset	1	words	runtime ir backend model	-	where the box of an array, and of a byte array, holds its capacity, a count of elements.
-const	arrayDataOffset	2	words	runtime ir backend model	-	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
-const	arrayHeaderBytes	3	words	runtime ast ir backend model	-	the size of the box of an array and of a byte array.
+record	array	arrayHeaderBytes	8	the box of an array and of a byte array.
+field	array	arrayLengthOffset	count	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds its length, a count of elements.
+field	array	arrayCapacityOffset	count	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds its capacity, a count of elements.
+field	array	arrayDataOffset	dataAddress	-	-	-	runtime ast backend model	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
+const	arrayHeaderBytes	3	words	runtime ast backend model	-	the size of the box of an array and of a byte array.
 const	waitNameCodeOffset	0	words	runtime backend	-	where a row of the link's table of wait names (rt.waitNames) holds its code: as how far below the table the code is, so the table is the same wherever the image is loaded.
 const	waitNameTextOffset	1	words	runtime backend	-	where a row of the table of wait names holds where its name's bytes are: as how far above the table.
 const	waitNameLengthOffset	2	words	runtime backend	-	where a row of the table of wait names holds the length of its name in bytes.
 const	waitNameRowBytes	3	words	runtime backend	-	the size of a row of the table of wait names, which follows its count.
-const	traceFactsListingOffset	0	words	runtime backend	-	where the link's record of the trace facts (g.traceFacts) holds how far below the record the listing is that the fatal door calls: fatalTraceback, or its form for a program of one thread.
-const	traceFactsBuildIdOffset	1	words	runtime backend	-	where the record of the trace facts holds the build ID of the code, the sidecar's word.
-const	traceFactsPreemptStartOffset	2	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.asyncPreempt starts, 0 in a link without it.
-const	traceFactsPreemptEndOffset	3	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.asyncPreempt's last is, 0 in a link without it.
-const	traceFactsReturnStartOffset	4	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.returnPreempt starts, 0 in a link without it.
-const	traceFactsReturnEndOffset	5	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.returnPreempt's last is, 0 in a link without it.
-const	traceFactsSwitchStartOffset	6	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.stackSwitch starts, 0 in a link without it.
-const	traceFactsSwitchEndOffset	7	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.stackSwitch's last is, 0 in a link without it.
-const	traceFactsGreenStartOffset	8	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.greenStart's first instruction is, 0 in a link without it.
-const	traceFactsHostCallStartOffset	9	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.hostCall starts, 0 in a link without it.
-const	traceFactsHostCallEndOffset	10	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.hostCall's last is, 0 in a link without it.
-const	traceFactsOnWorkerStackStartOffset	11	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.onWorkerStack starts, 0 in a link without it.
-const	traceFactsOnWorkerStackEndOffset	12	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.onWorkerStack's last is, 0 in a link without it.
-const	traceFactsMoveStackStartOffset	13	words	runtime backend	-	where the record of the trace facts holds how far below the record rt.moveStack starts, 0 in a link without it.
-const	traceFactsMoveStackEndOffset	14	words	runtime backend	-	where the record of the trace facts holds how far below the record the byte past rt.moveStack's last is, 0 in a link without it.
+record	traceFacts	traceFactsBytes	8	the link's record of the trace facts, g.traceFacts.
+field	traceFacts	traceFactsListingOffset	word	-	-	-	runtime backend	where the link's record of the trace facts (g.traceFacts) holds how far below the record the listing is that the fatal door calls: fatalTraceback, or its form for a program of one thread.
+field	traceFacts	traceFactsBuildIdOffset	word	-	-	-	runtime backend	where the record of the trace facts holds the build ID of the code, the sidecar's word.
+field	traceFacts	traceFactsPreemptStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.asyncPreempt starts, 0 in a link without it.
+field	traceFacts	traceFactsPreemptEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.asyncPreempt's last is, 0 in a link without it.
+field	traceFacts	traceFactsReturnStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.returnPreempt starts, 0 in a link without it.
+field	traceFacts	traceFactsReturnEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.returnPreempt's last is, 0 in a link without it.
+field	traceFacts	traceFactsSwitchStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.stackSwitch starts, 0 in a link without it.
+field	traceFacts	traceFactsSwitchEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.stackSwitch's last is, 0 in a link without it.
+field	traceFacts	traceFactsGreenStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.greenStart's first instruction is, 0 in a link without it.
+field	traceFacts	traceFactsHostCallStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.hostCall starts, 0 in a link without it.
+field	traceFacts	traceFactsHostCallEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.hostCall's last is, 0 in a link without it.
+field	traceFacts	traceFactsOnWorkerStackStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.onWorkerStack starts, 0 in a link without it.
+field	traceFacts	traceFactsOnWorkerStackEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.onWorkerStack's last is, 0 in a link without it.
+field	traceFacts	traceFactsMoveStackStartOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record rt.moveStack starts, 0 in a link without it.
+field	traceFacts	traceFactsMoveStackEndOffset	word	-	-	-	runtime backend	where the record of the trace facts holds how far below the record the byte past rt.moveStack's last is, 0 in a link without it.
 const	traceFactsBytes	15	words	backend	-	the size of the record of the trace facts.
 const	x64LeafReturnWords	6	plain	runtime backend	-	how many words from an x64 stack pointer may hold the return address of a leaf that has made no frame: the callee-saved general registers it may have pushed, then that address.
 const	arrayInlineBytes	232	plain	runtime	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
@@ -200,19 +215,21 @@ const	largeBoxPadBytes	64	plain	runtime ir model	-	what a large box's run holds 
 
 # A closure is a box: a function value is one word, the address of it, and copying the value shares the box, which counts the
 # values that share it but where nothing does (closureNeverCounted).
-const	closureCountOffset	0	words	backend model runtime	-	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
+record	closure	-	8	the box of a closure.
+field	closure	closureCountOffset	count	-	-	-	backend model runtime	where the box of a closure holds how many function values share it, which it is freed with when that reaches 0.
 const	closureNeverCounted	0x8000000000000000	plain	backend runtime	-	the count of a box that no one counts, writes or frees, that of a function value that captures nothing, which lies in the executable's data: the word with its top bit set alone, which no count of owners reaches.
-const	closureCodeOffset	1	words	backend model runtime	-	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
-const	closureDropOffset	2	words	backend runtime	-	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
-const	closureCapturesOffset	3	words	ir backend runtime	-	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
-const	closureCaptureBytes	2	words	ir backend runtime	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
+field	closure	closureCodeOffset	codeReference	-	-	-	backend model runtime	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
+field	closure	closureDropOffset	codeReference	-	-	-	backend runtime	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
+field	closure	closureCapturesOffset	area	closureCaptureBytes	-	-	ast backend runtime	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
+const	closureCaptureBytes	2	words	ast backend runtime	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
 
 # An interface value is the box of a value of a type that implements the interface, and the address of the table of
 # that type's code for the interface, the box owned like a record's: the address a word, and the value as many as it
 # takes, a String's two.
-const	ifaceTableOffset	0	words	ir backend model	-	where the box of an interface value holds the address of its table.
-const	ifaceValueOffset	1	words	ir backend model	-	where the box of an interface value holds the value, which it owns unless it lends it to a call.
-const	ifaceBoxBytes	3	words	ir backend model	-	the size of the box of an interface value: the table's address and the widest value, a String's two words.
+record	interface	ifaceBoxBytes	8	the box of an interface value.
+field	interface	ifaceTableOffset	codeReference	-	-	-	ir backend model	where the box of an interface value holds the address of its table.
+field	interface	ifaceValueOffset	wide	16	-	-	ast backend model	where the box of an interface value holds the value, which it owns unless it lends it to a call.
+const	ifaceBoxBytes	3	words	ast backend model	-	the size of the box of an interface value: the table's address and the widest value, a String's two words.
 # A table is code: an entry is a jump to the routine or the method, padded to a word, so calling an entry is calling
 # what it jumps to, with the arguments as they are.
 const	tableEntryBytes	1	words	backend	-	the size of an entry of the table of an interface value.
@@ -223,8 +240,9 @@ const	tableTypeEntry	2	plain	backend	-	the entry of a table that gives the addre
 const	tableFirstMethod	3	plain	backend	-	the entry of the first method of a table, the methods following in the order the interface requires them.
 
 # A frozen value is a counted box that holds the value, read in place by every owner and borrow.
-const	frozenCountOffset	0	words	runtime backend	-	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
-const	frozenValueOffset	1	words	runtime ir backend	-	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
+record	frozen	frozenBoxBytes	8	the box of a frozen value.
+field	frozen	frozenCountOffset	count	-	-	-	runtime backend	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
+field	frozen	frozenValueOffset	wide	16	-	-	runtime ast backend	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
 const	frozenBoxBytes	3	words	runtime	-	the size of the box of a frozen value.
 
 # A cown has no lock word: the behaviours waiting on it are a chain of their request slots, the newest at tail.

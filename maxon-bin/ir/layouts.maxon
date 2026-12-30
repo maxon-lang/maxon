@@ -52,39 +52,12 @@ let viewStartWord = 1 as Count
 let viewCountWord = 2 as Count
 
 // ifaceBoxWords is how many words the box of an interface value is.
-let ifaceBoxWords = ifaceBoxBytes / wordBytes
-
-// Holder is where a value is held, which decides the way (holding): a variable (a local, a parameter or a result), the field
-// at index of the record owner, an element of an array's buffer, a payload of a union, or a capture of a closure or a
-// behaviour.
-export union Holder
-	inVariable
-	inField(owner ast.TypeID, index Count)
-	inElement
-	inPayload
-	inCapture
-end 'Holder'
-
-// Holding is the way a holder keeps a value of a type, the one answer that the code a function lowers to and the debug
-// info both take, each matching on every case: a word of nothing to drop (heldWord); a String's two words (heldString);
-// the address of a box the holder owns (heldBox); the address of words kept somewhere else, a frame area or the
-// caller's place, which is what a variable holds of a value held in place (heldAddress, with its words); the words of a
-// value held in place among the holder's own (heldInline, with its words); a byte of an array's buffer (heldPacked); a
-// union's tagged word (heldTagged), which owns its case's payload but is no address.
-export union Holding
-	heldWord
-	heldString
-	heldBox
-	heldAddress(words Count)
-	heldInline(words Count)
-	heldPacked
-	heldTagged
-end 'Holding'
+let ifaceBoxWords = ast.ifaceBoxBytes / wordBytes
 
 // holding is how the holder keeps a value of the type t, an instance's types as it is bound. It is built from the predicates
 // of the forms (ast.heldInPlace, ast.packsByte) in this one place, and every part of the compiler that depends on the way a
 // value is held matches on its answer, every case named, so that a new way fails the build wherever it is not decided.
-export function holding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, holder Holder) returns Holding
+export function holding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, holder ast.Holder) returns ast.Holding
 	return match holder 'holder'
 		inVariable gives addressOrForm(tt, reads: reads, t: t)
 		inField(owner, index) gives fieldHolding(tt, reads: reads, t: t, owner: owner, index: index)
@@ -95,7 +68,7 @@ export function holding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t 
 end 'holding'
 
 // holdingBytes is the bytes a value takes where it is held as h: an array's stride when h is how its buffer keeps an element.
-export function holdingBytes(h Holding) returns Count
+export function holdingBytes(h ast.Holding) returns Count
 	return match h 'holding'
 		heldWord or
 		heldBox or
@@ -110,12 +83,12 @@ end 'holdingBytes'
 // formHolding is how a holder with no way of its own keeps a value: in the form of its type, and one held in place, which such
 // a holder has no room for, as the address of a box of its words (ast.heldInPlace), though the form of a view is a word of
 // nothing to drop. A variable, a field and an element of a view are settled before it is asked.
-function formHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Holding
+function formHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.Holding
 	return match ast.valueForm(tt, reads: reads, t: t) 'form'
-		formScalar gives Holding.heldBox if ast.heldInPlace(tt, reads: reads, t: t) else Holding.heldWord
-		formManaged gives Holding.heldBox
-		formString gives Holding.heldString
-		formTagged gives Holding.heldTagged
+		formScalar gives ast.Holding.heldBox if ast.heldInPlace(tt, reads: reads, t: t) else ast.Holding.heldWord
+		formManaged gives ast.Holding.heldBox
+		formString gives ast.Holding.heldString
+		formTagged gives ast.Holding.heldTagged
 	end 'form'
 end 'formHolding'
 
@@ -133,32 +106,32 @@ export function holderDrops(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) 
 	end 'holding'
 end 'holderDrops'
 
-function addressOrForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Holding
-	if ast.heldInPlace(tt, reads: reads, t: t) then return Holding.heldAddress(inPlaceWords(tt, reads: reads, t: t))
+function addressOrForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.Holding
+	if ast.heldInPlace(tt, reads: reads, t: t) then return ast.Holding.heldAddress(inPlaceWords(tt, reads: reads, t: t))
 	return formHolding(tt, reads: reads, t: t)
 end 'addressOrForm'
 
 // fieldHolding is how the record owner keeps its field at index, of the type t: among the record's own words where the
 // field is one it keeps that way (inlinedRecord), and otherwise in its form.
-function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, index Count) returns Holding
+function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, index Count) returns ast.Holding
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
-	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
+	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return ast.Holding.heldInline(viewWords)
 	let field = try ast.inlinedRecord(tt, reads: reads, owner: owner, index: index) otherwise return formHolding(tt, reads: reads, t: t) if ast.isTupleType(tt, reads: reads, t: owner) else memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
-	return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
+	return ast.Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
 end 'fieldHolding'
 
 // memberHolding is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
 // form. The layout of owner asks it with t as far as boundType binds it, and the code that reads and writes the member with t
 // whole, so a String's two words are told by owner and declared alone (ast.memberHeldAsString), and the two answers agree on
 // every member's room.
-function memberHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, declared ast.TypeID) returns Holding
-	if ast.memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return Holding.heldString
+function memberHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, declared ast.TypeID) returns ast.Holding
+	if ast.memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return ast.Holding.heldString
 	return formHolding(tt, reads: reads, t: t)
 end 'memberHolding'
 
 // holdingWords is how many words a value takes where it is held as h among a box's words or a frame area's.
-function holdingWords(h Holding) returns Count
+function holdingWords(h ast.Holding) returns Count
 	return match h 'holding'
 		heldWord or
 		heldBox or
@@ -170,12 +143,12 @@ function holdingWords(h Holding) returns Count
 	end 'holding'
 end 'holdingWords'
 
-function elementHolding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns Holding
-	if ast.heldInPlace(tt, reads: reads, t: t) then return Holding.heldInline(inPlaceWords(tt, reads: reads, t: t))
+function elementHolding(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns ast.Holding
+	if ast.heldInPlace(tt, reads: reads, t: t) then return ast.Holding.heldInline(inPlaceWords(tt, reads: reads, t: t))
 	// A layout is how the target compiled for keeps a value: no diagnostic depends on it, and a program that reads an element's
 	// size does so through lowerArrayElementSize, which records the read.
 	var unrecorded = ast.TargetReads.none()
-	if ast.packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded) then return Holding.heldPacked
+	if ast.packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded) then return ast.Holding.heldPacked
 	return formHolding(tt, reads: reads, t: t)
 end 'elementHolding'
 
@@ -468,7 +441,7 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 			return false
 		end 'instance'
 		let fieldTy = ast.boundType(tt, reads: reads, owner: t, declared: declared)
-		let held = holding(tt, reads: reads, b: b, t: fieldTy, holder: Holder.inField(t, index: i))
+		let held = holding(tt, reads: reads, b: b, t: fieldTy, holder: ast.Holder.inField(t, index: i))
 		let managed = match held 'holding'
 			heldInline(_) gives false
 			heldWord gives false

@@ -1,0 +1,85 @@
+// repositoryRoot is the root of the repository from the directory of this module's tests, which run in it.
+let repositoryRoot = "../../.."
+
+let executableName = "x64-linux/program/program"
+
+let sidecarName = "x64-linux/program/program.mxdbg"
+
+function scratch() returns String
+	return try sys.scratchDirectory("samebytes-test-") otherwise panic("no scratch directory")
+end 'scratch'
+
+function plant(dir String, name String, text String)
+	try sys.writeBelow(dir, path: name, text: text) otherwise panic("cannot write {name}")
+end 'plant'
+
+// planted plants an executable and a sidecar as A and as B and compares them; a sidecar of the empty text is not written.
+function planted(executableA String, sidecarA String, executableB String, sidecarB String) returns Comparison
+	let dir = scratch()
+	let a = FilePath.joinedSpelling(dir, name: "A")
+	let b = FilePath.joinedSpelling(dir, name: "B")
+	plant(a, name: executableName, text: executableA)
+	plant(b, name: executableName, text: executableB)
+	if sidecarA != "" then plant(a, name: sidecarName, text: sidecarA)
+	if sidecarB != "" then plant(b, name: sidecarName, text: sidecarB)
+	let found = try comparedTrees("same source", a: a, b: b) otherwise (error) 'uncompared'
+		panic("{error.text()}")
+	end 'uncompared'
+	sys.removeTree(dir)
+	return found
+end 'planted'
+
+// requireOne refuses a comparison that does not name exactly one difference, one that holds each of the words.
+function requireOne(found Comparison, words StringArray)
+	let said = found.differences.joined(separator: "\n")
+	if found.differences.count() != 1 then panic("{found.differences.count()} differences, not one: {said}")
+	for word in words 'words'
+		if not said.contains(word) then panic("no {word} in: {said}")
+	end 'words'
+end 'requireOne'
+
+test 'equal trees hold no difference'
+	let found = planted("executable", sidecarA: "sidecar", executableB: "executable", sidecarB: "sidecar")
+	if found.pairs != 2 then panic("{found.pairs} pairs, not two")
+	if found.differences.count() != 0 then panic("equal trees differ: {found.differences.joined(separator: "\n")}")
+end 'equal trees hold no difference'
+
+test 'one byte that differs is named with its file and offset'
+	let found = planted("executable", sidecarA: "sidecar", executableB: "exeCutable", sidecarB: "sidecar")
+	requireOne(found, words: ["same source: x64-linux program program: A 10 bytes sha256 ", ", B 10 bytes sha256 ", "first differing at offset 3"])
+end 'one byte that differs is named with its file and offset'
+
+test 'a longer file differs at the length of the shorter'
+	let found = planted("executable", sidecarA: "sidecar", executableB: "executable", sidecarB: "sidecars")
+	requireOne(found, words: ["x64-linux program program.mxdbg: A 7 bytes", "B 8 bytes", "first differing at offset 7"])
+end 'a longer file differs at the length of the shorter'
+
+test 'a sidecar on one side alone is a difference'
+	let onA = planted("executable", sidecarA: "sidecar", executableB: "executable", sidecarB: "")
+	requireOne(onA, words: ["x64-linux program program.mxdbg: written by A alone, 7 bytes sha256 "])
+	let onB = planted("executable", sidecarA: "", executableB: "executable", sidecarB: "sidecar")
+	requireOne(onB, words: ["x64-linux program program.mxdbg: written by B alone, 7 bytes sha256 "])
+	if onB.pairs != 2 then panic("{onB.pairs} pairs, not two")
+end 'a sidecar on one side alone is a difference'
+
+test 'every listed program is in the repository'
+	_ = try programSources(repositoryRoot) otherwise (error) 'missing'
+		panic("{error.text()}")
+	end 'missing'
+end 'every listed program is in the repository'
+
+test 'a command line names one base or none'
+	if requireBase(StringArray.create(0)) != "merge base" then panic("no base is not the merge base")
+	if requireBase(["--base=abc"]) != "abc" then panic("the base named is not taken")
+	for line in ["--base=", "--base", "abc"] 'lines'
+		if requireBase([line.clone()]) != "refused" then panic("{line} is taken")
+	end 'lines'
+end 'a command line names one base or none'
+
+function requireBase(args StringArray) returns String
+	return match parseBase(args) 'base'
+		mergeBase gives "merge base"
+		revision(name) gives name.clone()
+		refused gives "refused"
+	end 'base'
+end 'requireBase'

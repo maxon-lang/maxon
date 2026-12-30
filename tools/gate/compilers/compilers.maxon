@@ -415,6 +415,9 @@ end 'recordText'
 // stdlib.crypto.chacha::chaChaBlock broke one that no run could show).
 export let verifyIrFlag = "--verify-ir"
 
+// maxProcsVariable is the environment variable that bounds the processors a program of maxon runs on, a compiler included.
+export let maxProcsVariable = "MAXON_MAX_PROCS"
+
 // debugInfoFlag is the corpus runner's flag that builds its programs with debug info, so that verifyIrFlag holds their source
 // positions too.
 export let debugInfoFlag = "--debug-info"
@@ -625,9 +628,7 @@ export type Builder
 		let before = try self.compilerStamp(table, producer: chainStampLine)
 		let recording = try selfcompile.Recording.begin(root, subject: selfcompile.Subject.mainHead(selfCompileInputs()))
 		let compiler = compilerPath()
-		let c1 = named("c1")
-		let c1Program = try sys.absolute(root, path: c1)
-		try self.buildBySeed(try seedFor(root, tree: repositoryTree, table: table), path: c1)
+		let c1Program = try self.seedBuiltC1(try seedFor(root, tree: repositoryTree, table: table))
 		// Only C1's build writes the compiler, so sources that the seed refuses leave the one that is there with its stamp.
 		sys.remove(sys.inRoot(root, path: compilerStampPath()))
 		var figure = Measurement.untimed
@@ -709,13 +710,19 @@ export type Builder
 		return try sys.absolute(root, path: compilerPath())
 	end 'current'
 
+	// at is this builder for the tree at other, with the same flags: compilers built by the two differ by their sources alone,
+	// not by the commit that each would stamp into itself.
+	export function at(other String) returns Builder
+		return Builder{root: other.clone(), defines: defines.clone()}
+	end 'at'
+
 	// selfBuildArgs are the arguments that have the compiler, a program that is absolute or found on PATH, build maxon-bin/ of the
 	// repository at root to the executable at path, with the flags every build of the compiler takes and then extra. A program that
-	// runs them runs in root, so path is spelled from it.
-	export function selfBuildArgs(compiler String, path String, extra StringArray) returns StringArray throws sys.Failure
+	// runs them runs in root, so path is spelled from it. The executable gets no debug info sidecar unless debugInfo asks for one.
+	export function selfBuildArgs(compiler String, path String, extra StringArray, debugInfo bool = false) returns StringArray throws sys.Failure
 		var args = StringArray.create(0)
 		args.push(hashEnvFlag.clone())
-		args.push(hosts.noDebugInfoFlag.clone())
+		if not debugInfo then args.push(hosts.noDebugInfoFlag.clone())
 		args.push("maxon-bin")
 		args.append(defines.clone())
 		args.append(extra.clone())
@@ -727,15 +734,18 @@ export type Builder
 		return try self.selfBuildArgs(seed, path: path, extra: [bootstrapFlag])
 	end 'seedBuildArgs'
 
-	// buildBySeed has the seed build maxon-bin/ to the executable at path, in cacheOffEnvironment: it is frozen at an older commit,
-	// so its cache keys can miss a change that a later compiler's cover, and a shared cache could restore a state that does not
-	// belong to the compile. A compiler built from the tree takes the cache.
-	function buildBySeed(seed String, path String) throws sys.Failure
-		_ = try succeededBuild(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: path), what: "the seed's build of C1")
-	end 'buildBySeed'
+	// seedBuiltC1 has the seed build C1 into the tree's bin/, and gives its absolute path. The build is in cacheOffEnvironment:
+	// the seed is frozen at an older commit, so its cache keys can miss a change that a later compiler's cover, and a shared
+	// cache could restore a state that does not belong to the compile. A compiler built from the tree takes the cache.
+	export function seedBuiltC1(seed String) returns String throws sys.Failure
+		try sys.makeDirectories(sys.inRoot(root, path: binDirectory))
+		let c1 = named("c1")
+		_ = try succeededBuild(root, env: cacheOffEnvironment(), compiler: seed, args: try self.seedBuildArgs(seed, path: c1), what: "the seed's build of C1")
+		return try sys.absolute(root, path: c1)
+	end 'seedBuiltC1'
 end 'Builder'
 
-function sinceText(start sys.Nanos) returns String
+export function sinceText(start sys.Nanos) returns String
 	return sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
 end 'sinceText'
 

@@ -13,6 +13,9 @@ let plainWord = "plain"
 // wordBytesName is the row that every other row's words are counted in.
 let wordBytesName = "wordBytes"
 
+// stringValueBytesName is the row that holds the width of a field that is a String.
+let stringValueBytesName = "stringValueBytes"
+
 // RowKind is a kind of row of the table, with its shape.
 enum RowKind
 	const = tsv.Shape.of(7)
@@ -30,6 +33,8 @@ enum RowKind
 	waitReason = tsv.Shape.of(5)
 	bitset = tsv.Shape.of(6)
 	bit = tsv.Shape.of(6)
+	record = tsv.Shape.of(5)
+	field = tsv.Shape.of(9)
 
 	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of,
 	// a miss for a kind whose names checkTable holds to its own rule.
@@ -37,10 +42,12 @@ enum RowKind
 		return match self 'kind'
 			import or
 			workerImport or
-			signal throws Miss.notFound
+			signal or
+			record throws Miss.notFound
 			variableWord or
 			bitset or
-			bit gives ownerNamedColumn
+			bit or
+			field gives ownerNamedColumn
 			const or
 			arm64 or
 			entry or
@@ -57,7 +64,7 @@ end 'RowKind'
 let firstNamedColumn = 1 as Count
 
 // ownerNamedColumn is the column of a row that holds its name after the column that names what it belongs to: the variables a
-// variableWord is a value of, the word a bit or a set of words is of.
+// variableWord is a value of, the word a bit or a set of words is of, the record a field is of.
 let ownerNamedColumn = 2 as Count
 
 // everyNamedColumn is the column of a bitset row that holds the name of the value of every bit of every word of the set.
@@ -209,6 +216,14 @@ type Const
 	static function derived(consumes name String, value Count, consumes to Dests, consumes doc String) returns Const
 		return Const{name: name, value: value, plain: true, to: to, arm64: Arm64.same, doc: doc}
 	end 'derived'
+
+	// placed is the offset of a field of a record, counted in words where it is a whole number of them.
+	static function placed(f FieldRow, wordBytes Count) returns Const
+		let plain = (try f.offset mod wordBytes otherwise panic("abi: a word of no bytes")) != 0
+		var value = f.offset
+		if not plain then value = try f.offset / wordBytes otherwise panic("abi: a word of no bytes")
+		return Const{name: f.name.clone(), value: value, plain: plain, to: f.to.clone(), arm64: Arm64.same, doc: f.doc.clone()}
+	end 'placed'
 
 	// made is a row of the event entry's layout as the runtime's file writes it.
 	static function made(consumes name String, words Count, consumes doc String) returns Const
@@ -722,6 +737,157 @@ end 'BitsetRow'
 
 typealias BitsetRows = Array with BitsetRow
 
+// RecordRow is a record laid out from its field rows: its name, the const row that holds its size, unwritten for a record
+// whose length varies, and the alignment in bytes of its box.
+type RecordRow
+	var line as Count
+	var name as String
+	var size as tsv.CellText
+	var alignment as Count
+
+	static function fromRow(row tsv.Row) returns RecordRow throws tsv.CellError
+		return RecordRow{line: row.line, name: row.column(1), size: row.cell(2), alignment: try row.number(3)}
+	end 'fromRow'
+end 'RecordRow'
+
+typealias RecordRows = Array with RecordRow
+
+// WidthRule is where the width of a field comes from: its kind, as a word or as a String's words, or its extent cell, as the
+// bytes it declares or as the const row of the stride of an area.
+enum WidthRule
+	word
+	stringValue
+	declared
+	strideRow
+end 'WidthRule'
+
+// FieldKind is what a field of a record holds. An area is the tail of a record: elements of one stride, as many as each box
+// has.
+enum FieldKind
+	count
+	word
+	dataAddress
+	codeReference
+	taggedReference
+	string
+	wide
+	area
+
+	function widthRule() returns WidthRule
+		return match self 'kind'
+			count or
+			word or
+			dataAddress or
+			codeReference or
+			taggedReference gives WidthRule.word
+			string gives WidthRule.stringValue
+			wide gives WidthRule.declared
+			area gives WidthRule.strideRow
+		end 'kind'
+	end 'widthRule'
+end 'FieldKind'
+
+// FieldExtent is what a field's extent cell writes, for a kind that does not decide the width: the bytes it takes, or for
+// an area the const row that holds its stride.
+union FieldExtent
+	absent
+	bytes(count Count)
+	stride(row String)
+end 'FieldExtent'
+
+// FieldRow is a field of a record, in the order of its record's memory, whose offset goes to the files of its row under its
+// name. fixed is the offset that the row asserts, and offset the one that the fields before it give it, past those
+// fields (before) at its alignment. width is the bytes of one of what it holds, 0 for an area and where nothing gives it,
+// which the check refuses. placeFields works out all four.
+type FieldRow
+	var line as Count
+	var record as String
+	var name as String
+	var kind as FieldKind
+	var extent as FieldExtent
+	var repeat as AbiCount
+	var fixed as AbiCount
+	var to as Dests
+	var doc as String
+	var width as Count
+	var alignment as Count
+	var before as Count
+	var offset as Count
+	// constAt is the place of the field's const row among the table's.
+	var constAt as Count
+
+	static function fromRow(row tsv.Row, constAt Count) returns FieldRow throws tsv.CellError
+		let kind = try FieldKind.fromName(row.column(3)) otherwise throw row.notWord(3, words: FieldKind.allCaseNames)
+		var extent = FieldExtent.absent
+		if row.writes(4) 'width'
+			match kind.widthRule() 'rule'
+				strideRow then extent = FieldExtent.stride(row.column(4))
+				word or
+				stringValue or
+				declared then extent = FieldExtent.bytes(try row.number(4))
+			end 'rule'
+		end 'width'
+		var repeat = AbiCount.uncounted
+		if row.writes(5) then repeat = AbiCount.counted(try row.number(5))
+		var fixed = AbiCount.uncounted
+		if row.writes(6) then fixed = AbiCount.counted(try row.number(6))
+		return FieldRow{line: row.line, record: row.column(1), name: row.column(ownerNamedColumn), kind: kind, extent: extent, repeat: repeat, fixed: fixed, to: try Dests.fromRow(row, at: 7), doc: row.column(8), width: 0, alignment: 0, before: 0, offset: 0, constAt: constAt}
+	end 'fromRow'
+
+	// declaredBytes is the bytes that the field's extent cell writes, 0 where it writes none.
+	function declaredBytes() returns Count
+		return match extent 'extent'
+			bytes(count) gives count
+			stride(_) gives 0 as Count
+			absent gives 0 as Count
+		end 'extent'
+	end 'declaredBytes'
+
+	// strideRow is the const row that holds an area's stride, a miss for a field that writes none.
+	function strideRow() returns String throws Miss
+		return match extent 'extent'
+			stride(row) gives row.clone()
+			bytes(_) throws Miss.notFound
+			absent throws Miss.notFound
+		end 'extent'
+	end 'strideRow'
+
+	// room is the bytes that the field takes of its record: none for an area, whose length is the box's own.
+	function room() returns Count
+		var times = 1 as Count
+		if repeat.isWritten() then times = repeat.held("a repeat")
+		return try width * times otherwise panic("abi: the field {name} past a Count in bytes")
+	end 'room'
+
+	// past is the byte after the field.
+	function past() returns Count
+		return try offset + room() otherwise panic("abi: the field {name} past a Count in bytes")
+	end 'past'
+end 'FieldRow'
+
+typealias FieldRows = Array with FieldRow
+
+// alignmentOf is the alignment of a field of the bytes: the largest power of two up to a word that divides them.
+function alignmentOf(bytes Count, wordBytes Count) returns Count
+	var alignment = 1 as Count
+	while alignment < wordBytes 'wider'
+		let wider = try alignment * 2 otherwise break 'wider'
+		if (try bytes mod wider otherwise panic("abi: an alignment of 0")) != 0 then break 'wider'
+		alignment = wider
+	end 'wider'
+	return alignment
+end 'alignmentOf'
+
+// alignedUp is the first multiple of alignment at or past bytes; an alignment of 0, which the check refuses, moves nothing.
+function alignedUp(bytes Count, alignment Count) returns Count
+	if alignment == 0 then return bytes
+	let past = bytes mod alignment
+	if past == 0 then return bytes
+	return try bytes + (alignment - past) otherwise panic("abi: a field past a Count in bytes")
+end 'alignedUp'
+
+typealias EndByRecord = Map with (String, Count)
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
@@ -739,11 +905,13 @@ type Table
 	var waitReasons as WaitReasonRows
 	var bitsets as BitsetRows
 	var bits as BitRows
+	var records as RecordRows
+	var fields as FieldRows
 	// wordBytes is the size of a word, which parseTable has found.
 	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), workerImports: WorkerImports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bitsets: BitsetRows.create(0), bits: BitRows.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), workerImports: WorkerImports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bitsets: BitsetRows.create(0), bits: BitRows.create(0), records: RecordRows.create(0), fields: FieldRows.create(0), wordBytes: 0}
 	end 'empty'
 
 	// add reads a row of a kind the table has into the rows of its kind.
@@ -764,8 +932,52 @@ type Table
 			waitReason then waitReasons.push(try WaitReasonRow.fromRow(row))
 			bitset then bitsets.push(try BitsetRow.fromRow(row))
 			bit then bits.push(try BitRow.fromRow(row))
+			record then records.push(try RecordRow.fromRow(row))
+			field then self.addField(try FieldRow.fromRow(row, constAt: consts.count()))
 		end 'kind'
 	end 'add'
+
+	// addField adds a field, holding its place among the const rows until the size of a word is known (placeFields).
+	function addField(mutates self, consumes f FieldRow)
+		consts.push(Const.derived(f.name.clone(), value: 0, to: f.to.clone(), doc: f.doc.clone()))
+		fields.push(f)
+	end 'addField'
+
+	// placeFields gives each field its width, its alignment, an area's being its record's, and its offset, the end of the
+	// fields before it in its record at that alignment, and writes its const row.
+	function placeFields(mutates self)
+		var ends = EndByRecord.create()
+		for i in 0 upto fields.count() 'fields'
+			var f = fields.get(i).clone()
+			f.width = self.widthOf(f)
+			f.alignment = alignmentOf(f.width, wordBytes: wordBytes)
+			if f.kind == FieldKind.area then f.alignment = self.alignmentOfRecord(f.record)
+			f.before = try ends.get(f.record) otherwise 0
+			f.offset = alignedUp(f.before, alignment: f.alignment)
+			ends.upsert(f.record.clone(), value: f.past())
+			try consts.set(f.constAt, value: Const.placed(f, wordBytes: wordBytes)) otherwise panic("abi: a field with no const row")
+			fields.set(i, value: f)
+		end 'fields'
+	end 'placeFields'
+
+	// widthOf is the bytes of one of what a field holds, by the rule of its kind.
+	function widthOf(f FieldRow) returns Count
+		return match f.kind.widthRule() 'rule'
+			word gives wordBytes
+			stringValue gives try constBytes(self, name: stringValueBytesName) otherwise 0
+			declared gives f.declaredBytes()
+			strideRow gives 0 as Count
+		end 'rule'
+	end 'widthOf'
+
+	// alignmentOfRecord is the alignment of the record of a name, a word for one that no record row declares, which the check
+	// refuses.
+	function alignmentOfRecord(name String) returns Count
+		for r in records 'records'
+			if r.name == name then return r.alignment
+		end 'records'
+		return wordBytes
+	end 'alignmentOfRecord'
 end 'Table'
 
 // TableError is a row of the table that it cannot read, at its line.
@@ -786,7 +998,7 @@ export union TableError implements Error
 end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
-// variableWord, kind, waitReason, bitset and bit rows, whose names the generated files' constants and cases are made of
+// variableWord, kind, waitReason, bitset, bit and field rows, whose names the generated files' constants and cases are made of
 // (RowKind.declaredColumn, and a bitset row's second name), and once among a system's import rows and its workerImport rows, as
 // checkTable holds them. A signal's name may have two rows, one for each system whose flags differ, which checkTable holds to
 // one number of a system each.
@@ -807,6 +1019,7 @@ function parseTable(src String) returns Table throws TableError
 		end 'cell'
 	end 'rows'
 	table.wordBytes = try wordBytesOf(table.consts)
+	table.placeFields()
 	return table
 end 'parseTable'
 
