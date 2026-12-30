@@ -93,21 +93,26 @@ end 'keyOfCase'
 // keyFieldNames are the fields of CompileKeyInputs as its declaration lists them, in order, so that a field added fails until
 // KeyField has its case.
 function keyFieldNames() returns ast.StringList
-	let source = try File.readText(FilePath.init(treeAt("maxon-bin/driver/cache.maxon"))) otherwise panic("sharedalone: cache.maxon cannot be read")
-	var names = ast.StringList.create(0)
-	var declaring = false
-	for line in source.split("\n") 'lines'
-		if line == "type CompileKeyInputs" 'opens'
-			declaring = true
-			continue 'lines'
-		end 'opens'
-		if not declaring then continue 'lines'
-		if line == "end 'CompileKeyInputs'" then break 'lines'
-		let declared = try line.cutPrefix("\tvar ") otherwise continue 'lines'
-		names.push((try declared.split(" ").get(0) otherwise panic("sharedalone: a field with no name: {line}")).clone())
-	end 'lines'
-	if names.isEmpty() then panic("sharedalone: cache.maxon declares no field of CompileKeyInputs")
-	return names
+	let source = parsedSource(treeAt("maxon-bin/driver/cache.maxon"))
+	for decl in source.decls 'decls'
+		if decl.name() != "CompileKeyInputs" then continue 'decls'
+		let fields = match decl 'kind'
+			typeDecl(declared) gives declared.fields.clone()
+			funcDecl or
+			constDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl or
+			extensionDecl gives panic("sharedalone: CompileKeyInputs of cache.maxon is no type")
+		end 'kind'
+		var names = ast.StringList.create(0)
+		for field in fields 'fields'
+			names.push(field.name.clone())
+		end 'fields'
+		return names
+	end 'decls'
+	panic("sharedalone: cache.maxon declares no CompileKeyInputs")
 end 'keyFieldNames'
 
 test 'a program whose compile key differs from the shared build in any field compiles on none'
