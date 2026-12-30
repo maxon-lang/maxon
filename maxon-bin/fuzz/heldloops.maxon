@@ -1,0 +1,785 @@
+// The loops that every proof program runs beside its scenarios, in `heldLoops`. A loop of the first kind reads and writes
+// arrays of words at constant indexes and in no other way, so the optimizer keeps their elements in registers across it, or
+// finds why it must not. A loop of the second kind has few turns and steps its counter from constants that a copied helper
+// gives, so the unroller counts them. The generator runs each loop itself and writes what it must print before the program
+// prints it (wantedLine).
+
+let heldLoopsName = "heldLoops"
+
+// heldLoopsSeedOffset keeps the draws of these loops apart from those of the seed's other parts.
+let heldLoopsSeedOffset = 961748927 as Count
+
+// heldArraysEach and heldCountersEach are how many loops of each kind a program has. Each takes the next cells of its kind by
+// the seed, so as many seeds in a row as a kind has cells meet every one of them.
+let heldArraysEach = 3 as Count
+
+let heldCountersEach = 2 as Count
+
+// A loop whose turns are a constant has more of them than the unroller copies in full, and one that counts them by an array
+// may have fewer.
+let heldConstantLeast = 17 as Count
+
+let heldCountedLeast = 8 as Count
+
+let heldTurnsMost = 32 as Count
+
+let heldConstantPercent = 50 as Count
+
+let heldElementsLeast = 2 as Count
+
+let heldElementsExtra = 5 as Count
+
+// heldManyLeast is more elements than the optimizer keeps in the registers of one loop.
+let heldManyLeast = 33 as Count
+
+let heldManyExtra = 6 as Count
+
+let heldFewExtra = 2 as Count
+
+// heldMix is what a sum of the words read is multiplied by before the next is added.
+let heldMix = 31 as LoopWord
+
+// A turned word is turned within its low half, whose bits heldLowMask keeps.
+let heldHalfBits = 32 as Count
+
+let heldLowMask = 0xFFFFFFFF as LoopWord
+
+let heldTurnedPlaces = 31 as Count
+
+// heldHighBit is set in every word that a turned loop starts with, so that no word of it fits its low half before a turn.
+let heldHighBit = 0x8000000000000000 as LoopWord
+
+// A product, and a loop that ends at a division by zero, have about this many turns at most, few enough for the unroller to
+// copy.
+let heldCounterExtra = 9 as Count
+
+// heldLeadTurns is how many turns the loop before a counted one has.
+let heldLeadTurns = 2 as Count
+
+let heldDividend = 1000 as LoopWord
+
+// heldByZero is what a division by zero in a counted loop's body gives.
+let heldByZero = 999 as LoopWord
+
+// A counter is multiplied or divided by heldFactorLeast at least: one of 1 would leave it where it is.
+let heldFactorLeast = 2 as Count
+
+let heldFactorExtra = 2 as Count
+
+let heldProductStartExtra = 5 as Count
+
+let heldDivisorExtra = 3 as Count
+
+// A counter that a division takes down starts far above the bound that it stops at, which it takes a few turns to reach.
+let heldQuotientStartLeast = 100 as Count
+
+let heldQuotientStartExtra = 100000 as Count
+
+let heldQuotientBoundExtra = 4 as Count
+
+let heldShiftLeast = 2 as Count
+
+let heldShiftExtra = 3 as Count
+
+let heldShiftStartExtra = 1000000 as Count
+
+// The moduli of a stepped remainder are primes, so that every step below one meets every number below it.
+let heldModulus = 13 as LoopWord
+
+let heldOtherModulus = 11 as LoopWord
+
+let heldModulusPercent = 50 as Count
+
+let heldStrideExtra = 10 as Count
+
+// A counter that a product takes past the end of the word starts within heldWrapShiftExtra shifts below the high bit.
+let heldWrapShiftExtra = 5 as Count
+
+let heldWrapAddExtra = 1000 as Count
+
+typealias LoopWord = bits(64)
+
+typealias LoopWords = Array with LoopWord
+
+// HeldLoopVariant is what a loop over arrays does beside reading and writing elements at constant indexes.
+enum HeldLoopVariant
+	plain
+	// twice reads one element twice for one write.
+	twice
+	// many has more elements than are held.
+	many
+	// second works on a second array of the same words, and mixed on one of words of another width.
+	second
+	mixed
+	// readOnly has an element that no turn writes.
+	readOnly
+	// exit leaves in the middle of a turn, after which its caller prints the arrays.
+	exit
+	// turned turns words in their low half, which fit there from the second turn on. It is for whole words alone.
+	turned
+end 'HeldLoopVariant'
+
+// HeldLoopWidth is the element of an array of a loop, by the name of its alias.
+enum HeldLoopWidth
+	wide = "HeldWide"
+	half = "HeldHalf"
+	byte = "HeldByte"
+
+	function array() returns String
+		return "{self.rawValue}Array"
+	end 'array'
+
+	function bits() returns Count
+		return match self 'width'
+			wide gives 64
+			half gives 32
+			byte gives 8
+		end 'width'
+	end 'bits'
+
+	function mask() returns LoopWord
+		return match self 'width'
+			wide gives u64.max as LoopWord
+			half gives heldLowMask
+			byte gives 0xFF as LoopWord
+		end 'width'
+	end 'mask'
+
+	function another() returns HeldLoopWidth
+		return match self 'width'
+			wide gives HeldLoopWidth.half
+			half gives HeldLoopWidth.byte
+			byte gives HeldLoopWidth.wide
+		end 'width'
+	end 'another'
+
+	// widened is value, a word of this width, as a whole word of the program.
+	function widened(value String) returns String
+		if self == HeldLoopWidth.wide then return value.clone()
+		return "({value} {kwAs} {HeldLoopWidth.wide.rawValue})"
+	end 'widened'
+end 'HeldLoopWidth'
+
+type HeldLoopCell
+	var variant as HeldLoopVariant
+	var width as HeldLoopWidth
+
+	static function make(variant HeldLoopVariant, width HeldLoopWidth) returns HeldLoopCell
+		return HeldLoopCell{variant: variant, width: width}
+	end 'make'
+end 'HeldLoopCell'
+
+typealias HeldLoopCells = Array with HeldLoopCell
+
+// heldLoopCells are every variant at every width, and turned at the one it is for.
+function heldLoopCells() returns HeldLoopCells
+	var cells = HeldLoopCells.create(0)
+	for variant in HeldLoopVariant.allCases 'variants'
+		for width in HeldLoopWidth.allCases 'widths'
+			if variant != HeldLoopVariant.turned or width == HeldLoopWidth.wide then cells.push(HeldLoopCell.make(variant, width: width))
+		end 'widths'
+	end 'variants'
+	return cells
+end 'heldLoopCells'
+
+enum HeldOperator
+	plus
+	minus
+	differ
+	either
+	times
+
+	function text() returns String
+		return match self 'op'
+			plus gives "+"
+			minus gives "-"
+			differ gives kwXor.clone()
+			either gives kwOr.clone()
+			times gives "*"
+		end 'op'
+	end 'text'
+
+	function apply(left LoopWord, right LoopWord) returns LoopWord
+		return match self 'op'
+			plus gives left + right
+			minus gives left - right
+			differ gives left xor right
+			either gives left or right
+			times gives left * right
+		end 'op'
+	end 'apply'
+end 'HeldOperator'
+
+// HeldPlace is one element: of the first or the second array of its loop, at a constant index.
+type HeldPlace
+	var second as bool
+	var at as Count
+
+	static function make(second bool, at Count) returns HeldPlace
+		return HeldPlace{second: second, at: at}
+	end 'make'
+
+	function arrayName() returns String
+		return "v" if self.second else "w"
+	end 'arrayName'
+
+	function read() returns String
+		return "{kwTry} {self.arrayName()}.get({self.at}) {kwOtherwise} panic(\"held\")"
+	end 'read'
+
+	function write(value String) returns String
+		return "{kwTry} {self.arrayName()}.set({self.at}, value: {value}) {kwOtherwise} panic(\"held\")"
+	end 'write'
+end 'HeldPlace'
+
+// HeldStep is one step of a turn of a loop over arrays.
+union HeldStep
+	combine(into HeldPlace, left HeldPlace, right HeldPlace, op HeldOperator)
+	turn(place HeldPlace, by Count)
+	// tally adds the element to what the function returns.
+	tally(place HeldPlace)
+	// leave ends the loop, or the function where ends, in the turn numbered at.
+	leave(at Count, ends bool)
+end 'HeldStep'
+
+typealias HeldSteps = Array with HeldStep
+
+// HeldAfter is where a step of a run leaves it.
+enum HeldAfter
+	next
+	outOfLoop
+end 'HeldAfter'
+
+// HeldLoop is one loop over arrays: its cell, the words that its arrays hold, the second none where the loop has one array,
+// its turns and what a turn does.
+type HeldLoop
+	var cell as HeldLoopCell
+	var first as LoopWords
+	var other as LoopWords
+	var turns as Count
+	var steps as HeldSteps
+	// sum is what the loop returns, once it has run.
+	var sum as LoopWord
+
+	static function make(cell HeldLoopCell, turns Count) returns HeldLoop
+		return HeldLoop{cell: cell.clone(), first: LoopWords.create(0), other: LoopWords.create(0), turns: turns, steps: HeldSteps.create(0), sum: 0}
+	end 'make'
+
+	function hasSecond() returns bool
+		return not self.other.isEmpty()
+	end 'hasSecond'
+
+	function widthOf(second bool) returns HeldLoopWidth
+		if second and self.cell.variant == HeldLoopVariant.mixed then return self.cell.width.another()
+		return self.cell.width
+	end 'widthOf'
+
+	function valueOf(place HeldPlace) returns LoopWord
+		if place.second then return try self.other.get(place.at) otherwise panic("fuzz: a held element past its array")
+		return try self.first.get(place.at) otherwise panic("fuzz: a held element past its array")
+	end 'valueOf'
+
+	function setValue(mutates self, place HeldPlace, value LoopWord)
+		let kept = value and self.widthOf(place.second).mask()
+		if place.second 'second'
+			try self.other.set(place.at, value: kept) otherwise panic("fuzz: a held element past its array")
+			return
+		end 'second'
+		try self.first.set(place.at, value: kept) otherwise panic("fuzz: a held element past its array")
+	end 'setValue'
+
+	function runStep(mutates self, step HeldStep, number Count) returns HeldAfter
+		match step 'step'
+			combine(into, left, right, op) then self.setValue(into, value: op.apply(self.valueOf(left), right: self.valueOf(right)))
+			turn(place, by) then self.setValue(place, value: turnedLow(self.valueOf(place), by: by))
+			tally(place) then self.sum = self.sum * heldMix + self.valueOf(place)
+			leave(at, _) then return HeldAfter.outOfLoop if number == at else HeldAfter.next
+		end 'step'
+		return HeldAfter.next
+	end 'runStep'
+
+	// run makes the arrays and sum what the loop leaves. A loop left in the middle of a turn runs nothing more, whether
+	// its break or its return took it out.
+	function run(mutates self)
+		for number in 0 upto self.turns 'turns'
+			for step in self.steps.clone() 'steps'
+				if self.runStep(step, number: number) == HeldAfter.outOfLoop then return
+			end 'steps'
+		end 'turns'
+	end 'run'
+
+	function combineLines(into HeldPlace, left HeldPlace, right HeldPlace, op HeldOperator, index Count, mutates out StringList)
+		out.push("{tabs(2)}{kwLet} l{index} = {left.read()}")
+		out.push("{tabs(2)}{kwLet} r{index} = {right.read()}")
+		out.push("{tabs(2)}{into.write("l{index} {op.text()} r{index}")}")
+	end 'combineLines'
+
+	function turnLines(place HeldPlace, by Count, index Count, mutates out StringList)
+		let back = try heldHalfBits - by otherwise panic("fuzz: a turn past a half")
+		out.push("{tabs(2)}{kwLet} l{index} = {place.read()}")
+		out.push("{tabs(2)}{place.write("((l{index} shl {by}) {kwOr} (l{index} shr {back})) {kwAnd} {heldLowMask}")}")
+	end 'turnLines'
+
+	function tallyLines(place HeldPlace, index Count, mutates out StringList)
+		out.push("{tabs(2)}{kwLet} l{index} = {place.read()}")
+		out.push("{tabs(2)}acc = acc * {heldMix} + {self.widthOf(place.second).widened("l{index}")}")
+	end 'tallyLines'
+
+	function leaveLine(at Count, ends bool) returns String
+		let how = "{kwReturn} acc" if ends else "{kwBreak} 'round'"
+		return "{tabs(2)}{kwIf} turn == {at} {kwThen} {how}"
+	end 'leaveLine'
+
+	function functionLines(number Count, mutates out StringList)
+		let second = ", {kwMutates} v {self.widthOf(true).array()}" if self.hasSecond() else ""
+		let word = HeldLoopWidth.wide.rawValue.clone()
+		out.push("{kwFunction} heldLoop{number}({kwMutates} w {self.cell.width.array()}{second}, turns Count) {kwReturns} {word}")
+		out.push("{tabs(1)}{kwVar} acc = 0 {kwAs} {word}")
+		out.push("{tabs(1)}{kwFor} turn {kwIn} 0 {kwUpto} turns 'round'")
+		for index in 0 upto self.steps.count() 'steps'
+			match self.steps.get(index) 'step'
+				combine(into, left, right, op) then self.combineLines(into, left: left, right: right, op: op, index: index, out: out)
+				turn(place, by) then self.turnLines(place, by: by, index: index, out: out)
+				tally(place) then self.tallyLines(place, index: index, out: out)
+				leave(at, ends) then out.push(self.leaveLine(at, ends: ends))
+			end 'step'
+		end 'steps'
+		out.push("{tabs(1)}{kwEnd} 'round'")
+		out.push("{tabs(1)}{kwReturn} acc")
+		out.push("{kwEnd} 'heldLoop{number}'")
+		out.push("")
+	end 'functionLines'
+end 'HeldLoop'
+
+// turnedLow is value turned by by places within its low half.
+function turnedLow(value LoopWord, by Count) returns LoopWord
+	let back = try heldHalfBits - by otherwise panic("fuzz: a turn past a half")
+	return ((value shl by) or (value shr back)) and heldLowMask
+end 'turnedLow'
+
+function heldWordsText(words LoopWords) returns String
+	var written = StringList.create(0)
+	for word in words 'words'
+		written.push("{word}")
+	end 'words'
+	return written.joined(separator: ", ")
+end 'heldWordsText'
+
+// HeldCounter is how a counted loop steps its counter.
+enum HeldCounter
+	product
+	quotient
+	shifted
+	remainder
+	// wrapped is a product that stops where it passes the end of the word.
+	wrapped
+	// bodyByZero divides by zero in the body on the last turn, and stepByZero in the step of the counter.
+	bodyByZero
+	stepByZero
+end 'HeldCounter'
+
+// HeldCounted is one counted loop: the declarations before it, the condition that it turns on, what each turn adds, its step
+// and what it returns, which the generator ran it to find.
+type HeldCounted
+	var head as StringList
+	var turnsOn as String
+	var adds as String
+	var steps as StringList
+	var sum as LoopWord
+
+	static function make(consumes head StringList, consumes turnsOn String, consumes adds String, consumes steps StringList, sum LoopWord) returns HeldCounted
+		return HeldCounted{head: head, turnsOn: turnsOn, adds: adds, steps: steps, sum: sum}
+	end 'make'
+end 'HeldCounted'
+
+// HeldBound is the condition on which a counted loop turns.
+union HeldBound
+	below(limit LoopWord)
+	above(limit LoopWord)
+	atLeast(limit LoopWord)
+	other(limit LoopWord)
+
+	function holds(i LoopWord) returns bool
+		return match self 'bound'
+			below(limit) gives i < limit
+			above(limit) gives i > limit
+			atLeast(limit) gives i >= limit
+			other(limit) gives i != limit
+		end 'bound'
+	end 'holds'
+
+	function text() returns String
+		return match self 'bound'
+			below(limit) gives "i < {limit}"
+			above(limit) gives "i > {limit}"
+			atLeast(limit) gives "i >= {limit}"
+			other(limit) gives "i != {limit}"
+		end 'bound'
+	end 'text'
+end 'HeldBound'
+
+// HeldStride is how a turn of a counted loop steps its counter.
+union HeldStride
+	times(by LoopWord)
+	divided(by LoopWord)
+	shifted(by Count)
+	remaindered(by LoopWord, modulus LoopWord)
+
+	function after(i LoopWord) returns LoopWord
+		return match self 'stride'
+			times(by) gives i * by
+			divided(by) gives try i / by otherwise panic("fuzz: a step of a counter by 0")
+			shifted(by) gives i shr by
+			remaindered(by, modulus) gives try (i + by) mod modulus otherwise panic("fuzz: a modulus of 0")
+		end 'stride'
+	end 'after'
+
+	function text() returns String
+		return match self 'stride'
+			times(by) gives "i = i * {by}"
+			divided(by) gives "i = i / {by}"
+			shifted(by) gives "i = i shr {by}"
+			remaindered(by, modulus) gives "i = (i + {by}) {kwMod} {modulus}"
+		end 'stride'
+	end 'text'
+end 'HeldStride'
+
+// heldAdded is what a counted loop's sum is once a turn added value.
+function heldAdded(sum LoopWord, value LoopWord) returns LoopWord
+	return sum * heldMix + value
+end 'heldAdded'
+
+// heldLedSum is a counted loop's sum as the loop before it leaves it.
+function heldLedSum() returns LoopWord
+	var sum = 0 as LoopWord
+	for lead in 0 upto heldLeadTurns 'lead'
+		sum = heldAdded(sum, value: lead as LoopWord)
+	end 'lead'
+	return sum
+end 'heldLedSum'
+
+// steppedCounted is the loop whose counter goes from start by stride while bound holds, and adds itself in each turn.
+function steppedCounted(start LoopWord, bound HeldBound, stride HeldStride) returns HeldCounted
+	var sum = heldLedSum()
+	var i = start
+	while bound.holds(i) 'run'
+		sum = heldAdded(sum, value: i)
+		i = stride.after(i)
+	end 'run'
+	return HeldCounted.make(["{kwVar} i = heldSeed({start})"], turnsOn: bound.text(), adds: "i", steps: [stride.text()], sum: sum)
+end 'steppedCounted'
+
+type HeldGen
+	var rng as Rand
+	var out as StringList
+	// calls is the body of heldLoops, which calls each loop and prints what it leaves.
+	var calls as StringList
+
+	static function new(seed Count) returns HeldGen
+		return HeldGen{rng: Rand.new((seed mod maxWord) + heldLoopsSeedOffset), out: StringList.create(0), calls: StringList.create(0)}
+	end 'new'
+
+	function word(mutates self) returns LoopWord
+		return self.rng.uint64() as LoopWord
+	end 'word'
+
+	function smallWord(mutates self, least Count, extra Count) returns LoopWord
+		return self.rng.atLeast(least, extra: extra) as LoopWord
+	end 'smallWord'
+
+	function fill(mutates self, mutates words LoopWords, count Count, width HeldLoopWidth, set LoopWord)
+		for _ in 0 upto count 'words'
+			words.push((self.word() and width.mask()) or set)
+		end 'words'
+	end 'fill'
+
+	function operator(mutates self) returns HeldOperator
+		let at = self.rng.pick(HeldOperator.allCases.count())
+		return try HeldOperator.allCases.get(at) otherwise panic("fuzz: an operator past the last")
+	end 'operator'
+
+	// combined writes into from itself and another of the first count elements of its array.
+	function combined(mutates self, mutates loop HeldLoop, into HeldPlace, count Count)
+		let right = HeldPlace.make(into.second, at: self.rng.pick(count))
+		loop.steps.push(HeldStep.combine(into.clone(), left: into.clone(), right: right, op: self.operator()))
+	end 'combined'
+
+	// pass writes each of the first count elements of an array once.
+	function pass(mutates self, mutates loop HeldLoop, second bool, count Count)
+		for at in 0 upto count 'elements'
+			self.combined(loop, into: HeldPlace.make(second, at: at), count: count)
+		end 'elements'
+	end 'pass'
+
+	function tallied(mutates self, mutates loop HeldLoop, second bool, count Count)
+		loop.steps.push(HeldStep.tally(HeldPlace.make(second, at: self.rng.pick(count))))
+	end 'tallied'
+
+	// elements is how many elements an array of a loop of the variant has.
+	function elements(mutates self, variant HeldLoopVariant) returns Count
+		return match variant 'variant'
+			many gives self.rng.atLeast(heldManyLeast, extra: heldManyExtra)
+			second or
+			mixed or
+			turned gives self.rng.atLeast(heldElementsLeast, extra: heldFewExtra)
+			plain or
+			twice or
+			readOnly or
+			exit gives self.rng.atLeast(heldElementsLeast, extra: heldElementsExtra)
+		end 'variant'
+	end 'elements'
+
+	function twiceBody(mutates self, mutates loop HeldLoop, count Count)
+		self.pass(loop, second: false, count: count)
+		let read = HeldPlace.make(false, at: self.rng.pick(count))
+		loop.steps.push(HeldStep.combine(HeldPlace.make(false, at: self.rng.pick(count)), left: read.clone(), right: read.clone(), op: HeldOperator.plus))
+	end 'twiceBody'
+
+	// twoArraysBody writes each element of both arrays. Words of one width go from the second into the first too.
+	function twoArraysBody(mutates self, mutates loop HeldLoop, count Count)
+		let others = self.elements(loop.cell.variant)
+		self.fill(loop.other, count: others, width: loop.widthOf(true), set: 0)
+		self.pass(loop, second: false, count: count)
+		self.pass(loop, second: true, count: others)
+		if loop.cell.variant == HeldLoopVariant.second 'across'
+			let into = HeldPlace.make(false, at: self.rng.pick(count))
+			loop.steps.push(HeldStep.combine(into.clone(), left: into.clone(), right: HeldPlace.make(true, at: self.rng.pick(others)), op: self.operator()))
+		end 'across'
+		self.tallied(loop, second: true, count: others)
+	end 'twoArraysBody'
+
+	// readOnlyBody writes each element but the last, one of them from the last.
+	function readOnlyBody(mutates self, mutates loop HeldLoop, count Count)
+		let written = try count - 1 otherwise panic("fuzz: a loop over no element")
+		for at in 0 upto written 'elements'
+			self.combined(loop, into: HeldPlace.make(false, at: at), count: count)
+		end 'elements'
+		let into = HeldPlace.make(false, at: self.rng.pick(written))
+		loop.steps.push(HeldStep.combine(into.clone(), left: into.clone(), right: HeldPlace.make(false, at: written), op: self.operator()))
+	end 'readOnlyBody'
+
+	// exitBody writes every element, leaves in a turn that is neither the first nor the last, and writes every element again.
+	function exitBody(mutates self, mutates loop HeldLoop, count Count)
+		self.pass(loop, second: false, count: count)
+		let at = self.rng.atLeast(1, extra: try loop.turns - 2 otherwise panic("fuzz: a loop of too few turns to leave"))
+		loop.steps.push(HeldStep.leave(at, ends: loop.cell.width == HeldLoopWidth.half))
+		self.pass(loop, second: false, count: count)
+	end 'exitBody'
+
+	function turnedBody(mutates self, mutates loop HeldLoop, count Count)
+		for at in 0 upto count 'elements'
+			loop.steps.push(HeldStep.turn(HeldPlace.make(false, at: at), by: self.rng.atLeast(1, extra: heldTurnedPlaces)))
+		end 'elements'
+	end 'turnedBody'
+
+	// body writes a turn of the loop, whose first array has count elements.
+	function body(mutates self, mutates loop HeldLoop, count Count)
+		match loop.cell.variant 'variant'
+			plain or
+			many then self.pass(loop, second: false, count: count)
+			twice then self.twiceBody(loop, count: count)
+			second or
+			mixed then self.twoArraysBody(loop, count: count)
+			readOnly then self.readOnlyBody(loop, count: count)
+			exit then self.exitBody(loop, count: count)
+			turned then self.turnedBody(loop, count: count)
+		end 'variant'
+		self.tallied(loop, second: false, count: count)
+	end 'body'
+
+	// shown adds each element of the array name of the loop numbered number to the text that it prints.
+	function shown(mutates self, number Count, name String)
+		let label = "'shown{name}{number}'"
+		self.calls.push("{tabs(1)}{kwFor} element {kwIn} {name}{number} {label}")
+		self.calls.push("{tabs(2)}s{number} = \"{braced("s{number}")} {braced("element")}\"")
+		self.calls.push("{tabs(1)}{kwEnd} {label}")
+	end 'shown'
+
+	// arrayLoop writes the loop of the cell numbered number, and its call with what it must print.
+	function arrayLoop(mutates self, number Count, cell HeldLoopCell)
+		let constant = self.rng.chance(heldConstantPercent)
+		let least = heldConstantLeast if constant else heldCountedLeast
+		let turns = self.rng.atLeast(least, extra: heldTurnsMost + 1 - least)
+		var loop = HeldLoop.make(cell, turns: turns)
+		let count = self.elements(cell.variant)
+		self.fill(loop.first, count: count, width: cell.width, set: heldHighBit if cell.variant == HeldLoopVariant.turned else 0)
+		self.calls.push("{tabs(1)}{kwVar} w{number} = [{heldWordsText(loop.first)}] {kwAs} {cell.width.array()}")
+		self.body(loop, count: count)
+		var second = ""
+		if loop.hasSecond() 'two'
+			self.calls.push("{tabs(1)}{kwVar} v{number} = [{heldWordsText(loop.other)}] {kwAs} {loop.widthOf(true).array()}")
+			second = ", v: v{number}"
+		end 'two'
+		loop.functionLines(number, out: self.out)
+		loop.run()
+		// Read from an array's count, the turns are no constant.
+		let given = "{turns}" if constant else "heldCounted({turns}).count()"
+		self.calls.push("{tabs(1)}{kwLet} r{number} = heldLoop{number}(w{number}{second}, turns: {given})")
+		self.calls.push("{tabs(1)}{kwVar} s{number} = \"held{number}={braced("r{number}")}\"")
+		var wanted = "held{number}={loop.sum}"
+		self.shown(number, name: "w")
+		for word in loop.first 'first'
+			wanted = "{wanted} {word}"
+		end 'first'
+		if loop.hasSecond() 'twoShown'
+			self.shown(number, name: "v")
+			for word in loop.other 'other'
+				wanted = "{wanted} {word}"
+			end 'other'
+		end 'twoShown'
+		self.calls.push("{tabs(1)}{printedText("{wantedLine}{wanted}")}")
+		self.calls.push("{tabs(1)}{printed("s{number}")}")
+	end 'arrayLoop'
+
+	function productCounted(mutates self) returns HeldCounted
+		let by = self.smallWord(heldFactorLeast, extra: heldFactorExtra)
+		let start = self.smallWord(1, extra: heldProductStartExtra)
+		var bound = start
+		for _ in 0 upto self.rng.atLeast(1, extra: heldCounterExtra) 'turns'
+			bound = bound * by
+		end 'turns'
+		return steppedCounted(start, bound: HeldBound.below(bound + 1), stride: HeldStride.times(by))
+	end 'productCounted'
+
+	function quotientCounted(mutates self) returns HeldCounted
+		let by = self.smallWord(heldFactorLeast, extra: heldDivisorExtra)
+		let start = self.smallWord(heldQuotientStartLeast, extra: heldQuotientStartExtra)
+		let low = self.smallWord(0, extra: heldQuotientBoundExtra)
+		return steppedCounted(start, bound: HeldBound.above(low), stride: HeldStride.divided(by))
+	end 'quotientCounted'
+
+	function shiftedCounted(mutates self) returns HeldCounted
+		let by = self.rng.atLeast(heldShiftLeast, extra: heldShiftExtra)
+		let start = self.smallWord(1, extra: heldShiftStartExtra)
+		return steppedCounted(start, bound: HeldBound.other(0), stride: HeldStride.shifted(by))
+	end 'shiftedCounted'
+
+	function remainderCounted(mutates self) returns HeldCounted
+		let modulus = heldModulus if self.rng.chance(heldModulusPercent) else heldOtherModulus
+		let by = self.smallWord(1, extra: heldStrideExtra)
+		let start = self.smallWord(0, extra: heldStrideExtra)
+		let stop = (start + self.smallWord(1, extra: heldStrideExtra)) mod modulus
+		return steppedCounted(start, bound: HeldBound.other(stop), stride: HeldStride.remaindered(by, modulus: modulus))
+	end 'remainderCounted'
+
+	function wrappedCounted(mutates self) returns HeldCounted
+		let by = self.smallWord(heldFactorLeast, extra: heldFactorExtra)
+		let start = (heldHighBit shr self.rng.atLeast(1, extra: heldWrapShiftExtra)) + self.smallWord(1, extra: heldWrapAddExtra)
+		return steppedCounted(start, bound: HeldBound.atLeast(start), stride: HeldStride.times(by))
+	end 'wrappedCounted'
+
+	function bodyByZeroCounted(mutates self) returns HeldCounted
+		let last = self.smallWord(1, extra: heldCounterExtra)
+		var sum = heldLedSum()
+		var k = 0 as LoopWord
+		while k <= last 'run'
+			var quotient = heldByZero
+			if k != last then quotient = try heldDividend / (last - k) otherwise panic("fuzz: a division by 0")
+			sum = heldAdded(sum, value: quotient)
+			k = k + 1
+		end 'run'
+		let head = ["{kwLet} last = heldSeed({last})", "{kwVar} k = 0 {kwAs} {HeldLoopWidth.wide.rawValue}"]
+		return HeldCounted.make(head, turnsOn: "k <= last", adds: "({kwTry} {heldDividend} / (last - k) {kwOtherwise} {heldByZero})", steps: ["k = k + 1"], sum: sum)
+	end 'bodyByZeroCounted'
+
+	// stepByZeroCounted divides by a number that each turn takes one from, and ends by the 0 that the division by it gives.
+	function stepByZeroCounted(mutates self) returns HeldCounted
+		let last = self.smallWord(1, extra: heldCounterExtra)
+		var sum = heldLedSum()
+		var d = last
+		var i = 1 as LoopWord
+		while i != 0 'run'
+			sum = heldAdded(sum, value: i)
+			var following = 0 as LoopWord
+			if d != 0 then following = heldDividend / d
+			i = following
+			d = d - 1
+		end 'run'
+		let head = ["{kwVar} d = heldSeed({last})", "{kwVar} i = heldSeed(1)"]
+		return HeldCounted.make(head, turnsOn: "i != 0", adds: "i", steps: ["i = {kwTry} {heldDividend} / d {kwOtherwise} 0", "d = d - 1"], sum: sum)
+	end 'stepByZeroCounted'
+
+	// countedLoop writes the loop numbered number that steps as counter says, and its call with what it must print.
+	function countedLoop(mutates self, number Count, counter HeldCounter)
+		let loop = match counter 'counter'
+			product gives self.productCounted()
+			quotient gives self.quotientCounted()
+			shifted gives self.shiftedCounted()
+			remainder gives self.remainderCounted()
+			wrapped gives self.wrappedCounted()
+			bodyByZero gives self.bodyByZeroCounted()
+			stepByZero gives self.stepByZeroCounted()
+		end 'counter'
+		let word = HeldLoopWidth.wide.rawValue.clone()
+		self.out.push("{kwFunction} heldCount{number}() {kwReturns} {word}")
+		for line in loop.head 'head'
+			self.out.push("{tabs(1)}{line}")
+		end 'head'
+		self.out.push("{tabs(1)}{kwVar} acc = 0 {kwAs} {word}")
+		// The unroller counts a `while` from a constant start only once the fold has run on its function again, as it does
+		// after a round that copied some loop.
+		self.out.push("{tabs(1)}{kwFor} lead {kwIn} 0 {kwUpto} {heldLeadTurns} 'lead'")
+		self.out.push("{tabs(2)}acc = acc * {heldMix} + lead")
+		self.out.push("{tabs(1)}{kwEnd} 'lead'")
+		self.out.push("{tabs(1)}{kwWhile} {loop.turnsOn} 'turns'")
+		self.out.push("{tabs(2)}acc = acc * {heldMix} + {loop.adds}")
+		for line in loop.steps 'steps'
+			self.out.push("{tabs(2)}{line}")
+		end 'steps'
+		self.out.push("{tabs(1)}{kwEnd} 'turns'")
+		self.out.push("{tabs(1)}{kwReturn} acc")
+		self.out.push("{kwEnd} 'heldCount{number}'")
+		self.out.push("")
+		self.calls.push("{tabs(1)}{printedText("{wantedLine}count{number}={loop.sum}")}")
+		self.calls.push("{tabs(1)}{printedText("count{number}={braced("heldCount{number}()")}")}")
+	end 'countedLoop'
+
+	// declarations writes the types of the loops' arrays and the two helpers: heldSeed, which is copied where it is called, so
+	// that what it is given is a constant there, and heldCounted, whose array's count is none.
+	function declarations(mutates self)
+		for width in HeldLoopWidth.allCases 'widths'
+			self.out.push("{kwTypealias} {width.rawValue} = bits({width.bits()})")
+			self.out.push("")
+			self.out.push("{kwTypealias} {width.array()} = Array {kwWith} {width.rawValue}")
+			self.out.push("")
+		end 'widths'
+		let word = HeldLoopWidth.wide.rawValue.clone()
+		let words = HeldLoopWidth.wide.array()
+		self.out.push("{kwFunction} heldSeed(n {word}) {kwReturns} {word}")
+		self.out.push("{tabs(1)}{kwReturn} n")
+		self.out.push("{kwEnd} 'heldSeed'")
+		self.out.push("")
+		self.out.push("{kwFunction} heldCounted(n Count) {kwReturns} {words}")
+		self.out.push("{tabs(1)}{kwVar} out = {words}.create(0)")
+		self.out.push("{tabs(1)}{kwFor} i {kwIn} 0 {kwUpto} n 'each'")
+		self.out.push("{tabs(2)}out.push(i {kwAs} {word})")
+		self.out.push("{tabs(1)}{kwEnd} 'each'")
+		self.out.push("{tabs(1)}{kwReturn} out")
+		self.out.push("{kwEnd} 'heldCounted'")
+		self.out.push("")
+	end 'declarations'
+end 'HeldGen'
+
+// heldLoopCellAt is the place, among count cells, of the loop numbered number of the each that the seed's program has.
+function heldLoopCellAt(seed Count, each Count, number Count, count Count) returns Count
+	return try ((seed mod count) * each + number) mod count otherwise panic("fuzz: no cell of a held loop")
+end 'heldLoopCellAt'
+
+// heldLoopsText declares the loops of the seed's program and `heldLoops`, which runs each and prints what it leaves.
+function heldLoopsText(seed Count) returns String
+	var g = HeldGen.new(seed)
+	g.declarations()
+	let cells = heldLoopCells()
+	for number in 0 upto heldArraysEach 'arrays'
+		let at = heldLoopCellAt(seed, each: heldArraysEach, number: number, count: cells.count())
+		g.arrayLoop(number, cell: try cells.get(at) otherwise panic("fuzz: a cell past the last"))
+	end 'arrays'
+	for number in 0 upto heldCountersEach 'counters'
+		let at = heldLoopCellAt(seed, each: heldCountersEach, number: number, count: HeldCounter.allCases.count())
+		g.countedLoop(number, counter: try HeldCounter.allCases.get(at) otherwise panic("fuzz: a counter past the last"))
+	end 'counters'
+	g.out.push("{kwFunction} {heldLoopsName}()")
+	g.out.append(g.calls.clone())
+	g.out.push("{kwEnd} '{heldLoopsName}'")
+	return g.out.joined(separator: "\n")
+end 'heldLoopsText'
