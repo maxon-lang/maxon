@@ -2338,6 +2338,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 17:27:13 | f14f4f76 | A default that leaves an empty array of Replies behind is read by its stub again | 601640 | 10558 | 10902 | 10561 | 29222848 | 2245.2 | 2359.9 | eric-pc x64-windows | Lint +4.0% since 5a26dad4, Instructions +0.72% since 8e481f52 | — | 125461 | 5.1 | — | 0.2 | 33162 | — | 287022580700 (index 95.260670, 4b8f42d0) |
 | 2026-12-30 17:33:04 | ac4daa85 | A store by a low row of the cache table refuses a bit it would drop unsaid | 601641 | 11240 | 11059 | 11226 | 29222208 | 2233.6 | 2349.3 | eric-pc x64-windows | busy machine | 5758 | 125461 | 4.7 | 2.3 | 1.3 | 33707 | — | 287158298489 (index 95.306424, 4b8f42d0) |
 | 2026-12-30 17:35:55 | 72de2e0b | Fetch the pinned WebAssembly tools with the seed-built release program | 601644 | 10663 | 10740 | 10287 | 29222336 | 2233.1 | 2352.0 | eric-pc x64-windows | Lint +6.0% since 5a26dad4, Instructions +0.80% since 8e481f52 | 5727 | 125461 | 2.5 | 2.6 | 0.7 | 33818 | — | 287924264793 (index 95.331942, 4b8f42d0) |
+| 2026-12-30 18:05:25 | 58e87562 | Pack and read release archives with the seed's Archive | 601644 | 10243 | 10069 | 10138 | 29222336 | 2248.0 | 2362.3 | eric-pc x64-windows | Lint +3.7% since 5a26dad4, Instructions +0.70% since 8e481f52 | 5695 | 125461 | 1.7 | 1.9 | 0.6 | 33060 | — | 287125206234 (index 95.244560, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3845,6 +3846,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 17:27:13 | f14f4f76 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 28578 | 4708.3 | 2.001 | 3.06 | 2.41 | — | 28457217 | 2.004 |
 | 2026-12-30 17:33:04 | ac4daa85 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 30953 | 4641.8 | 2.001 | 3.14 | 2.52 | — | 28457217 | 2.004 |
 | 2026-12-30 17:35:55 | 72de2e0b | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 34781 | 4576.3 | 2.001 | 3.09 | 2.57 | — | 28457217 | 2.004 |
+| 2026-12-30 18:05:25 | 58e87562 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 31687 | 3983.1 | 2.001 | 3.31 | 2.62 | — | 28457217 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
