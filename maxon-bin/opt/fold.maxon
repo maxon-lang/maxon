@@ -685,16 +685,18 @@ export type Fold
 		let l = ir.binLeft(f.instrAt(k))
 		let r = ir.binRight(f.instrAt(k))
 		if not self.isKnown(l) or not self.isKnown(r) then return false
-		var result as ir.Word
-		let outcome = ir.evalBin(ir.binOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r), unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k)), value: result)
-		return self.settle(f, k: k, outcome: outcome, result: result)
+		let result = try ir.evalBin(ir.binOp(f.instrAt(k)), a: self.valueOf(l), b: self.valueOf(r), unsigned: ir.binUnsigned(f.instrAt(k)), checked: ir.binHasFail(f.instrAt(k))) otherwise (fault) 'faulted'
+			return self.settle(f, k: k, fault: fault)
+		end 'faulted'
+		return self.fold(f, k: k, v: result)
 	end 'evaluateBin'
 
 	function evaluateCheckedUnary(mutates self, mutates f ir.IrFunction, k Count, src ir.Reg) returns bool
 		if not self.isKnown(src) then return false
-		var result as ir.Word
-		let outcome = ir.evalCheckedUnary(f.instrAt(k), a: self.valueOf(src), value: result)
-		return self.settle(f, k: k, outcome: outcome, result: result)
+		let result = try ir.evalCheckedUnary(f.instrAt(k), a: self.valueOf(src)) otherwise (fault) 'faulted'
+			return self.settle(f, k: k, fault: fault)
+		end 'faulted'
+		return self.fold(f, k: k, v: result)
 	end 'evaluateCheckedUnary'
 
 	function evaluateGuard(mutates self, mutates f ir.IrFunction, k Count) returns bool
@@ -764,14 +766,13 @@ export type Fold
 		return true
 	end 'evaluateVector'
 
-	// settle folds an operation that can fail by what it does on its constants: its value, its failure taken here, or, for a
-	// division by 0, nothing, which leaves it to its guard.
-	function settle(mutates self, mutates f ir.IrFunction, k Count, outcome ir.Outcome, result ir.Word) returns bool
-		return match outcome 'outcome'
-			outcomeValue gives self.fold(f, k: k, v: result)
+	// settle folds an operation that gives no value on its constants: its failure taken here, or, for a division by 0,
+	// nothing, which leaves it to its guard.
+	function settle(mutates self, mutates f ir.IrFunction, k Count, fault ir.Outcome) returns bool
+		return match fault 'fault'
 			outcomeFails gives self.failHere(f, k: k)
 			outcomeDividesByZero gives false
-		end 'outcome'
+		end 'fault'
 	end 'settle'
 
 	// evaluateStrNiche folds the test of the String niche of the words that the niche itself or a literal made.
@@ -1426,18 +1427,16 @@ export type Fold
 		return not (try blockDead.get(b) otherwise panic("blockDead: index out of range")) and not (try absorbed.get(b) otherwise panic("absorbed: index out of range"))
 	end 'laysOut'
 
-	// joinsNext is whether block b ends in a jump to a block it absorbs, which it sets next to. That block has one edge in, so
-	// visitParam made each of its parameters the value the jump passes.
-	function joinsNext(f ir.IrFunction, b Count, sets next Count) returns bool
-		next = 0
-		if f.blockAt(b).term.kind != ir.TermKind.termJump then return false
+	// joinsNext is the block that block b absorbs and ends in a jump to. That block has one edge in, so visitParam made each
+	// of its parameters the value the jump passes.
+	function joinsNext(f ir.IrFunction, b Count) returns Count throws Miss
+		if f.blockAt(b).term.kind != ir.TermKind.termJump then throw Miss.notFound
 		let target = ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
-		if not (try absorbed.get(target) otherwise panic("absorbed: index out of range")) then return false
+		if not (try absorbed.get(target) otherwise panic("absorbed: index out of range")) then throw Miss.notFound
 		for i in 0 upto f.blockAt(target).paramCount 'params'
 			if self.keeps(f, e: sum(f.blockAt(target).params, b: i)) then panic("opt: b{target} of {ir.panicName(f)} keeps a parameter where b{b} absorbs it")
 		end 'params'
-		next = target
-		return true
+		return target
 	end 'joinsNext'
 
 	// layInstrs appends to source the instructions of block b that stay, in their order, and their spans.
@@ -1513,8 +1512,8 @@ export type Fold
 			end 'params'
 			self.layInstrs(f, b: b, block: blockList.count(), first: first)
 			var last = b
-			var next as Count
-			while self.joinsNext(f, b: last, next: next) 'run'
+			while true 'run'
+				let next = try self.joinsNext(f, b: last) otherwise break 'run'
 				if f.keepsSpans then moves.dropJump(last)
 				self.layInstrs(f, b: next, block: blockList.count(), first: first)
 				absorbedLaid = table.successor(absorbedLaid)

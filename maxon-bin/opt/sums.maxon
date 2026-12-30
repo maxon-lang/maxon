@@ -87,6 +87,12 @@ type PassedSums
 		unsignedSeen.push(anyUnsigned)
 	end 'learn'
 
+	// learnCheck records the sum that the check x makes, where it is one of a register and a constant.
+	function learnCheck(mutates self, f ir.IrFunction, defOf Array with ir.Index, x ir.Instr)
+		let (base, by) = try constantSum(f, defOf: defOf, x: x) otherwise return
+		self.learn(base, by: by, isUnsigned: ir.binUnsigned(x))
+	end 'learnCheck'
+
 	// covers is whether base + by, unsigned where isUnsigned says so, cannot wrap: a passed sum of the same register and
 	// signedness covers by.
 	function covers(mutates self, base ir.Reg, by ir.Word, isUnsigned bool) returns bool
@@ -101,49 +107,50 @@ type PassedSums
 	end 'covers'
 end 'PassedSums'
 
-// orderedByWords is whether the comparison how of base + a with base + b, of the signedness unsigned says, is decided by a
-// and b alone, and sets holds to what it says. It is where the larger word, K, is that of a sum that cannot wrap
-// (leftCannotWrap, rightCannotWrap), so that no base + c with c between 0 and K wraps, and the smaller word is at least 0.
-function orderedByWords(how ir.CmpOp, unsigned bool, a ir.Word, b ir.Word, leftCannotWrap bool, rightCannotWrap bool, sets holds bool) returns bool
-	holds = false
+// orderedByWords is what the comparison how of base + a with base + b, of the signedness unsigned says, says where a and b
+// alone decide it. They do where the larger word, K, is that of a sum that cannot wrap (leftCannotWrap, rightCannotWrap),
+// so that no base + c with c between 0 and K wraps, and the smaller word is at least 0.
+function orderedByWords(how ir.CmpOp, unsigned bool, a ir.Word, b ir.Word, leftCannotWrap bool, rightCannotWrap bool) returns bool throws Miss
 	let leftAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: a, b: b, unsigned: unsigned)
 	let rightAtMost = ir.evalCmp(ir.CmpOp.cmpLe, a: b, b: a, unsigned: unsigned)
-	if not ir.evalCmp(ir.CmpOp.cmpGe, a: a if leftAtMost else b, b: 0, unsigned: unsigned) then return false
-	if not ((leftAtMost and rightCannotWrap) or (rightAtMost and leftCannotWrap)) then return false
-	holds = ir.evalCmp(how, a: a, b: b, unsigned: unsigned)
-	return true
+	if not ir.evalCmp(ir.CmpOp.cmpGe, a: a if leftAtMost else b, b: 0, unsigned: unsigned) then throw Miss.notFound
+	if not ((leftAtMost and rightCannotWrap) or (rightAtMost and leftCannotWrap)) then throw Miss.notFound
+	return ir.evalCmp(how, a: a, b: b, unsigned: unsigned)
 end 'orderedByWords'
 
-// constantSum sets base and by where x adds the constant by to the register base, on either side, and gives whether it does;
-// defOf is the instruction that defines each register of f, or ir.noDef.
-function constantSum(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr, sets base ir.Reg, sets by ir.Word) returns bool
-	base = ir.noReg
-	by = 0
-	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then return false
-	var left as ir.Word
-	var right as ir.Word
-	let leftConstant = constantOf(f, defOf: defOf, r: ir.binLeft(x), value: left)
-	if leftConstant == constantOf(f, defOf: defOf, r: ir.binRight(x), value: right) then return false
-	base = ir.binRight(x) if leftConstant else ir.binLeft(x)
-	by = left if leftConstant else right
-	return true
+// constantSum is the register base and the constant by of x, which adds by to base, on either side; defOf is the
+// instruction that defines each register of f, or ir.noDef.
+function constantSum(f ir.IrFunction, defOf Array with ir.Index, x ir.Instr) returns (ir.Reg, ir.Word) throws Miss
+	if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then throw Miss.notFound
+	let left = ir.binLeft(x)
+	let right = ir.binRight(x)
+	if let by = try constantOf(f, defOf: defOf, r: right) 'right'
+		if isConstantDef(f, defOf: defOf, r: left) then throw Miss.notFound
+		return (left, by)
+	end 'right'
+	let by = try constantOf(f, defOf: defOf, r: left)
+	return (right, by)
 end 'constantSum'
 
-// constantOf is whether a constant defines r, a register of f, and sets value to it.
-function constantOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg, sets value ir.Word) returns bool
-	value = 0
-	if ir.regIndex(r) >= defOf.count() then return false
-	let at = table.itemAt(defOf, at: ir.regIndex(r))
-	if at == ir.noDef or f.instrAt(at as Count).op != ir.Opcode.opConst then return false
-	value = ir.constValue(f.instrAt(at as Count))
-	return true
+// constantOf is the constant that defines r, a register of f.
+function constantOf(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg) returns ir.Word throws Miss
+	if not isConstantDef(f, defOf: defOf, r: r) then throw Miss.notFound
+	let at = try table.itemAt(defOf, at: ir.regIndex(r)) as Count otherwise panic("opt: a constant that no instruction defines")
+	return ir.constValue(f.instrAt(at))
 end 'constantOf'
 
-// passedCheck is whether segment s of f's flow starts past a check in its block, the instruction that can fail and ends the
-// segment before it, which every path into s passed, and sets k to that instruction.
-function passedCheck(f ir.IrFunction, flow ir.Flow, s Count, sets k Count) returns bool
-	k = 0
-	if s == flow.segBaseAt(flow.segBlockAt(s)) then return false
-	k = table.predecessor(flow.segEndAt(table.predecessor(s)))
-	return ir.instrCanFail(f.instrAt(k))
+// isConstantDef is whether a constant defines r, a register of f.
+function isConstantDef(f ir.IrFunction, defOf Array with ir.Index, r ir.Reg) returns bool
+	if ir.regIndex(r) >= defOf.count() then return false
+	let at = table.itemAt(defOf, at: ir.regIndex(r))
+	return at != ir.noDef and f.instrAt(at as Count).op == ir.Opcode.opConst
+end 'isConstantDef'
+
+// passedCheck is the check that segment s of f's flow starts past in its block, the instruction that can fail and ends the
+// segment before it, which every path into s passed.
+function passedCheck(f ir.IrFunction, flow ir.Flow, s Count) returns Count throws Miss
+	if s == flow.segBaseAt(flow.segBlockAt(s)) then throw Miss.notFound
+	let k = table.predecessor(flow.segEndAt(table.predecessor(s)))
+	if not ir.instrCanFail(f.instrAt(k)) then throw Miss.notFound
+	return k
 end 'passedCheck'

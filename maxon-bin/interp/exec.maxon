@@ -291,13 +291,14 @@ function execBin(mutates vm Vm, x ir.Instr) throws Halt
 	if ir.binProven(x) and ir.isPastWord(vm.num(x.b)) 'wrongProof'
 		throw violation(vm, kind: provenShift, message: "{ir.provenShiftSubject}{ir.bitsOfWord(vm.num(x.b))}{ir.provenShiftViolationTail}")
 	end 'wrongProof'
-	var result as ir.Word
-	let outcome = ir.evalBin(ir.binOp(x), a: vm.num(x.a), b: vm.num(x.b), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x), value: result)
-	match outcome 'outcome'
-		outcomeValue then vm.setNum(x.dst, n: result)
-		outcomeFails then vm.failTo = x.c as ir.Word
-		outcomeDividesByZero then panic("interp: {ir.binOpText(ir.binOp(x))} of operands that no guard checked")
-	end 'outcome'
+	let result = try ir.evalBin(ir.binOp(x), a: vm.num(x.a), b: vm.num(x.b), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x)) otherwise (fault) 'faulted'
+		match fault 'fault'
+			outcomeFails then vm.failTo = x.c as ir.Word
+			outcomeDividesByZero then panic("interp: {ir.binOpText(ir.binOp(x))} of operands that no guard checked")
+		end 'fault'
+		return
+	end 'faulted'
+	vm.setNum(x.dst, n: result)
 end 'execBin'
 
 function execCmp(mutates vm Vm, x ir.Instr)
@@ -313,13 +314,14 @@ function execCmp(mutates vm Vm, x ir.Instr)
 end 'execCmp'
 
 function execCheckedUnary(mutates vm Vm, x ir.Instr)
-	var result as ir.Word
-	let outcome = ir.evalCheckedUnary(x, a: vm.num(x.a), value: result)
-	match outcome 'outcome'
-		outcomeValue then vm.setNum(x.dst, n: result)
-		outcomeFails then vm.failTo = x.c as ir.Word
-		outcomeDividesByZero then panic("interp: division in a unary operation")
-	end 'outcome'
+	let result = try ir.evalCheckedUnary(x, a: vm.num(x.a)) otherwise (fault) 'faulted'
+		match fault 'fault'
+			outcomeFails then vm.failTo = x.c as ir.Word
+			outcomeDividesByZero then panic("interp: division in a unary operation")
+		end 'fault'
+		return
+	end 'faulted'
+	vm.setNum(x.dst, n: result)
 end 'execCheckedUnary'
 
 // execCarry is a carry instruction of its three words, by ir.evalCarry.

@@ -17,7 +17,7 @@ typealias EvalParams = Array with EvalParam
 
 // Shape is what an evaluator gives.
 enum Shape
-	// an Outcome, and the value in a `sets` parameter
+	// a word, where an Outcome is thrown instead of one that there is not
 	outcome
 	// whether something holds
 	flag
@@ -28,8 +28,6 @@ enum Shape
 end 'Shape'
 
 let maxonOutcome = "Outcome"
-
-let outcomeValue = "Outcome.outcomeValue"
 
 let outcomeFails = "Outcome.outcomeFails"
 
@@ -337,16 +335,16 @@ function emitEvaluator(mutates w String, t Table, o Op) throws Problem
 	end 'params'
 	let sh = try shapeOf(t, o: o)
 	var answer = "Word"
+	var failure = ""
 	if sh == Shape.outcome 'outcome'
-		sig = "sets value Word" if sig == "" else "{sig}, sets value Word"
-		answer = maxonOutcome.clone()
+		failure = " throws {maxonOutcome}"
 	end 'outcome' else if sh == Shape.flag 'flag'
 		answer = "bool"
 	end 'flag' else if sh == Shape.lanes 'lanes'
 		answer = "Lanes"
 	end 'lanes'
 	let name = "eval{o.name}"
-	w = "{w}{evaluatorDoc(o, name: name)}function {name}({sig}) returns {answer}\n"
+	w = "{w}{evaluatorDoc(o, name: name)}function {name}({sig}) returns {answer}{failure}\n"
 	match o.eval 'body'
 		none then panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
 		call(func, fits) then emitCallBody(w, func: func, fits: fits, params: params)
@@ -380,7 +378,7 @@ function emitCallBody(mutates w String, func String, fits tsv.CellText, params E
 	let args = callArgs(params)
 	match fits 'fits'
 		unwritten then w = "{w}\treturn {func}({args})\n"
-		written(f) then w = "{w}\tif checked and not {f}({args}) 'failed'\n\t\tvalue = 0\n\t\treturn {outcomeFails}\n\tend 'failed'\n\tvalue = {func}({args})\n\treturn {outcomeValue}\n"
+		written(f) then w = "{w}\tif checked and not {f}({args}) 'failed'\n\t\tthrow {outcomeFails}\n\tend 'failed'\n\treturn {func}({args})\n"
 	end 'fits'
 end 'emitCallBody'
 
@@ -407,15 +405,14 @@ function emitOutcomeCases(mutates w String, e Enum, sel String)
 	w = "{w}\tpanic(\"ir: no meaning for a {e.name}\")\n"
 end 'emitOutcomeCases'
 
-// emitOutcomeCase writes what one case computes, which sets value before it returns; the check leaves no other case to
-// write.
+// emitOutcomeCase writes what one case computes, which returns or throws; the check leaves no other case to write.
 function emitOutcomeCase(mutates w String, c EnumCase)
 	match c.eval 'eval'
 		wrap(fn, fitsUnsigned, fitsSigned) then emitWrap(w, fn: fn, fitsUnsigned: fitsUnsigned, fitsSigned: fitsSigned)
 		divide(remainder) then emitDivide(w, remainder: remainder)
-		bitwise(bits) then w = "{w}\t\tvalue = wordOfBits(bitsOfWord(a) {bitKeyword(bits)} bitsOfWord(b))\n\t\treturn {outcomeValue}\n"
+		bitwise(bits) then w = "{w}\t\treturn wordOfBits(bitsOfWord(a) {bitKeyword(bits)} bitsOfWord(b))\n"
 		shift(left) then emitShift(w, left: left)
-		high(call) then w = "{w}\t\tvalue = {caseCall(call, args: highArguments)}\n\t\treturn {outcomeValue}\n"
+		high(call) then w = "{w}\t\treturn {caseCall(call, args: highArguments)}\n"
 		none or
 		order or
 		double or
@@ -426,12 +423,12 @@ end 'emitOutcomeCase'
 // emitWrap writes a result modulo 2^64 by the function fn, which a checked operation fails where the exact result does not
 // fit, as the fits functions say.
 function emitWrap(mutates w String, fn String, fitsUnsigned String, fitsSigned String)
-	w = "{w}\t\tvalue = wordOfBits({fn}(bitsOfWord(a), b: bitsOfWord(b)))\n"
+	w = "{w}\t\tlet value = wordOfBits({fn}(bitsOfWord(a), b: bitsOfWord(b)))\n"
 	w = "{w}\t\tif checked 'checked'\n"
 	w = "{w}\t\t\tlet fits = {fitsUnsigned}(a, b: b, result: value) if unsigned else {fitsSigned}(a, b: b, result: value)\n"
-	w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\treturn {outcomeFails}\n\t\t\tend 'failed'\n"
+	w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\tthrow {outcomeFails}\n\t\t\tend 'failed'\n"
 	w = "{w}\t\tend 'checked'\n"
-	w = "{w}\t\treturn {outcomeValue}\n"
+	w = "{w}\t\treturn value\n"
 end 'emitWrap'
 
 // emitDivide writes a quotient or a remainder, truncated toward zero. A division by 0 faults the processor, and a checked
@@ -439,40 +436,42 @@ end 'emitWrap'
 function emitDivide(mutates w String, remainder bool)
 	let operator = "mod" if remainder else "/"
 	let what = "a signed remainder that fails past its tests" if remainder else "a signed division that overflows past its tests"
-	w = "{w}\t\tvalue = 0\n"
-	w = "{w}\t\tif b == 0 'zero'\n\t\t\treturn {outcomeDividesByZero}\n\t\tend 'zero'\n"
+	w = "{w}\t\tif b == 0 'zero'\n\t\t\tthrow {outcomeDividesByZero}\n\t\tend 'zero'\n"
 	w = "{w}\t\tif unsigned 'unsigned'\n"
-	w = "{w}\t\t\tvalue = wordOfBits(try bitsOfWord(a) {operator} bitsOfWord(b) otherwise panic(\"ir: a division by 0 past its test\"))\n"
-	w = "{w}\t\t\treturn {outcomeValue}\n\t\tend 'unsigned'\n"
+	w = "{w}\t\t\treturn wordOfBits(try bitsOfWord(a) {operator} bitsOfWord(b) otherwise panic(\"ir: a division by 0 past its test\"))\n"
+	w = "{w}\t\tend 'unsigned'\n"
 	w = "{w}\t\tif b == -1 'minusOne'\n"
 	if remainder 'remainder'
-		w = "{w}\t\t\treturn {outcomeValue}\n"
+		w = "{w}\t\t\treturn 0\n"
 	end 'remainder' else 'quotient'
 		w = "{w}\t\t\tif a == minWord 'overflow'\n"
-		w = "{w}\t\t\t\tif not checked 'unchecked'\n\t\t\t\t\tvalue = a\n\t\t\t\t\treturn {outcomeValue}\n\t\t\t\tend 'unchecked'\n"
-		w = "{w}\t\t\t\treturn {outcomeFails}\n\t\t\tend 'overflow'\n"
-		w = "{w}\t\t\tvalue = 0 - a\n\t\t\treturn {outcomeValue}\n"
+		w = "{w}\t\t\t\tif not checked 'unchecked'\n\t\t\t\t\treturn a\n\t\t\t\tend 'unchecked'\n"
+		w = "{w}\t\t\t\tthrow {outcomeFails}\n\t\t\tend 'overflow'\n"
+		w = "{w}\t\t\treturn 0 - a\n"
 	end 'quotient'
 	w = "{w}\t\tend 'minusOne'\n"
 	if remainder 'last'
 		// b is neither 0 nor -1 here, the one remainder that fails.
-		w = "{w}\t\tvalue = a mod b\n\t\treturn {outcomeValue}\n"
+		w = "{w}\t\treturn a mod b\n"
 		return
 	end 'last'
-	w = "{w}\t\tvalue = try a {operator} b otherwise panic({output.quoted("ir: {what}")})\n\t\treturn {outcomeValue}\n"
+	w = "{w}\t\treturn try a {operator} b otherwise panic({output.quoted("ir: {what}")})\n"
 end 'emitDivide'
 
 // emitShift writes a shift by a count read as unsigned (isPastWord). A checked shift left fails where the
 // bits shifted out are not the ones shifted back in.
 function emitShift(mutates w String, left bool)
-	w = "{w}\t\tvalue = shiftWord({"true" if left else "false"}, unsigned: unsigned, x: a, count: b)\n"
-	if left 'checked'
-		w = "{w}\t\tif checked 'checked'\n"
-		w = "{w}\t\t\tlet fits = a == 0 if isPastWord(b) else shiftWord(false, unsigned: unsigned, x: value, count: b) == a\n"
-		w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\treturn {outcomeFails}\n\t\t\tend 'failed'\n"
-		w = "{w}\t\tend 'checked'\n"
-	end 'checked'
-	w = "{w}\t\treturn {outcomeValue}\n"
+	let shifted = "shiftWord({"true" if left else "false"}, unsigned: unsigned, x: a, count: b)"
+	if not left 'right'
+		w = "{w}\t\treturn {shifted}\n"
+		return
+	end 'right'
+	w = "{w}\t\tlet value = {shifted}\n"
+	w = "{w}\t\tif checked 'checked'\n"
+	w = "{w}\t\t\tlet fits = a == 0 if isPastWord(b) else shiftWord(false, unsigned: unsigned, x: value, count: b) == a\n"
+	w = "{w}\t\t\tif not fits 'failed'\n\t\t\t\tthrow {outcomeFails}\n\t\t\tend 'failed'\n"
+	w = "{w}\t\tend 'checked'\n"
+	w = "{w}\t\treturn value\n"
 end 'emitShift'
 
 // Test is how an order case of a flag match compares: the order of two doubles, or two words, signed or unsigned. A range

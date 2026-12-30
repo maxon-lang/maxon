@@ -137,21 +137,18 @@ type Reach
 		end 'edges'
 	end 'reachFrom'
 
-	// take sets b to the next block reached, whose own successors it reaches, and gives whether there was one.
-	function take(mutates self, f ir.IrFunction, sets b Count) returns bool
-		b = 0
-		if taken == found.count() then return false
-		b = table.itemAt(found, at: taken)
+	// take is the next block reached, whose own successors it reaches.
+	function take(mutates self, f ir.IrFunction) returns Count throws Miss
+		if taken == found.count() then throw Miss.notFound
+		let b = table.itemAt(found, at: taken)
 		taken = table.successor(taken)
 		self.reachFrom(f, b: b, from: f.blockAt(b).first)
-		return true
+		return b
 	end 'take'
 
 	function takeRest(mutates self, f ir.IrFunction)
-		var b as Count
-		var more = true
-		while more 'rest'
-			more = self.take(f, b: b)
+		while true 'rest'
+			_ = try self.take(f) otherwise break 'rest'
 		end 'rest'
 	end 'takeRest'
 end 'Reach'
@@ -225,8 +222,7 @@ type CallExpander
 		live.start()
 		live.reach(ir.blockOf(0))
 		while true 'blocks'
-			var b as Count
-			if not live.take(f, b: b) then break 'blocks'
+			let b = try live.take(f) otherwise break 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'calls'
 				let callee = copiedCallee(f, x: f.instrAt(k), copies: copies)
 				if callee == noPlace then continue 'calls'
@@ -273,9 +269,7 @@ type CallExpander
 			var entry = f.lazyRegionAt(r).release
 			var exit = f.lazyRegionAt(r).releaseExit
 			if table.itemAt(released, at: read) 'again'
-				var copiedExit as ir.BlockID
-				entry = self.copyRelease(f, r: r, exit: copiedExit)
-				exit = copiedExit
+				(entry, exit) = self.copyRelease(f, r: r)
 			end 'again'
 			table.setItemAt(released, at: read, value: true)
 			entries.insert(k, value: LazyEntry.make(entry, exit: exit, value: ir.noReg))
@@ -296,8 +290,8 @@ type CallExpander
 		walk.start()
 		walk.reachFrom(callee, b: holds, from: table.successor(read))
 		claimIn(callee, from: table.successor(read), upto: callee.blockAt(holds).endAt, param: param, number: number, readOf: readOf, p: p, ms: ms)
-		var b as Count
-		while walk.take(callee, b: b) 'reached'
+		while true 'reached'
+			let b = try walk.take(callee) otherwise break 'reached'
 			claimIn(callee, from: callee.blockAt(b).first, upto: callee.blockAt(b).endAt, param: param, number: number, readOf: readOf, p: p, ms: ms)
 		end 'reached'
 	end 'claimReleases'
@@ -312,8 +306,8 @@ type CallExpander
 		var args = ir.RegList.create(0)
 		walk.start()
 		self.walkRegion(f, r: r)
-		var b as Count
-		while walk.take(f, b: b) 'blocks'
+		while true 'blocks'
+			let b = try walk.take(f) otherwise break 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				if f.instrAt(k).op != ir.Opcode.opLazyArg then continue 'instrs'
 				let arg = f.instrAt(k).dst
@@ -347,18 +341,18 @@ type CallExpander
 		walk.reach(f.lazyRegionAt(r).release)
 	end 'walkRegion'
 
-	// copyRelease appends to f a copy of the release of the region r, gives the copy's first block and sets exit to its last.
-	function copyRelease(mutates self, mutates f ir.IrFunction, r Count, sets exit ir.BlockID) returns ir.BlockID
+	// copyRelease appends to f a copy of the release of the region r, and gives the copy's first block and its last.
+	function copyRelease(mutates self, mutates f ir.IrFunction, r Count) returns (ir.BlockID, ir.BlockID)
 		walk.start()
 		walk.stopAt(f.lazyRegionAt(r).releaseExit)
 		walk.reach(f.lazyRegionAt(r).release)
 		walk.takeRest(f)
 		copyBlocks(f, found: walk.found, anchors: anchors, map: copyMap)
 		regionOf.resize(f.regs.count())
-		exit = movedBlock(copyMap.at, b: f.lazyRegionAt(r).releaseExit)
+		let exit = movedBlock(copyMap.at, b: f.lazyRegionAt(r).releaseExit)
 		let entry = movedBlock(copyMap.at, b: f.lazyRegionAt(r).release)
 		copyMap.forget()
-		return entry
+		return (entry, exit)
 	end 'copyRelease'
 
 	// setTerm makes t the terminator of the own block b, wherever its terminator is now.

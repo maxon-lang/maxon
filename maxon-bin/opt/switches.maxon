@@ -739,16 +739,14 @@ export type Switches
 				values.push(y.value)
 			end 'cases'
 		end 'runs'
-		var step as ir.Word
-		let progression = formsProgression(values, gaps: gaps, step: step)
+		let progression = formsProgression(values, gaps: gaps)
 		if not progression and not self.tableFits() then return false
 		let block = self.decidingBlock(f, head: head)
-		var index as ir.Reg
-		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: values.count() as ir.Word, index: index)
+		let (inside, index) = self.rangeTest(f, block: block, tested: tested, low: low, length: values.count() as ir.Word)
 		let body = self.newBlock(f)
 		var result as ir.Reg
 		if progression 'affine'
-			result = self.affineOf(f, body: body, index: index, step: step, first: table.itemAt(values, at: 0))
+			result = self.affineOf(f, body: body, index: index, values: values)
 		end 'affine' else 'table'
 			result = self.tableAt(f, body: body, index: index, values: values)
 		end 'table'
@@ -788,8 +786,7 @@ export type Switches
 	function emitMasks(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
 		let low = table.itemAt(runs, at: 0).lo
 		let span = table.successor(distanceOf(low, toward: table.itemAt(runs, at: table.predecessor(runs.count())).hi))
-		var index as ir.Reg
-		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: try span as ir.Word otherwise panic("opt: a span past the word"), index: index)
+		let (inside, index) = self.rangeTest(f, block: block, tested: tested, low: low, length: try span as ir.Word otherwise panic("opt: a span past the word"))
 		var cur = self.newBlock(f)
 		self.branchTo(f, block: block, cond: inside, yes: plainEdge(cur), no: fb)
 		var covered = 0 as Count
@@ -840,8 +837,11 @@ export type Switches
 		return gap < top
 	end 'within'
 
-	// affineOf is the step times index, plus first, made by instructions appended to block body.
-	function affineOf(mutates self, mutates f ir.IrFunction, body Count, index ir.Reg, step ir.Word, first ir.Word) returns ir.Reg
+	// affineOf is index times the step of values, which form a progression (formsProgression), plus their first, made by
+	// instructions appended to block body.
+	function affineOf(mutates self, mutates f ir.IrFunction, body Count, index ir.Reg, values ir.WordList) returns ir.Reg
+		let first = table.itemAt(values, at: 0)
+		let step = try table.itemAt(values, at: 1) - first otherwise panic("opt: a progression whose step is past the word")
 		var result = index
 		if step != 1 then result = editor.appendBinConst(f, b: body, op: ir.BinOp.binMul, left: index, v: step, unsigned: false)
 		if first != 0 then result = editor.appendBinConst(f, b: body, op: ir.BinOp.binAdd, left: result, v: first, unsigned: false)
@@ -869,11 +869,12 @@ export type Switches
 		return editor.appendBinConst(f, b: block, op: ir.BinOp.binSub, left: tested, v: low, unsigned: true)
 	end 'offsetBy'
 
-	// rangeTest is whether the register is one of the length values from low up, in block `block`: the register less low,
-	// which index is set to, below length as an unsigned number.
-	function rangeTest(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, low ir.Word, length ir.Word, sets index ir.Reg) returns ir.Reg
-		index = self.offsetBy(f, block: block, tested: tested, low: low)
-		return editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: index, v: length, unsigned: true)
+	// rangeTest is whether the register is one of the length values from low up, in block `block`, and the register less
+	// low, which the test holds below length as an unsigned number.
+	function rangeTest(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, low ir.Word, length ir.Word) returns (ir.Reg, ir.Reg)
+		let index = self.offsetBy(f, block: block, tested: tested, low: low)
+		let inside = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpLt, left: index, v: length, unsigned: true)
+		return (inside, index)
 	end 'rangeTest'
 
 	// yieldTo ends block `block` with what the arms end with, given the register v: a return of it, or a jump to the block
@@ -958,8 +959,7 @@ export type Switches
 		if run.lo == run.hi 'single'
 			cond = editor.appendCmpConst(f, b: block, op: ir.CmpOp.cmpEq, left: tested, v: run.lo, unsigned: false)
 		end 'single' else 'range'
-			var offset as ir.Reg
-			cond = self.rangeTest(f, block: block, tested: tested, low: run.lo, length: try (run.hi - run.lo) + 1 otherwise panic("opt: a run longer than the word"), index: offset)
+			(cond, _) = self.rangeTest(f, block: block, tested: tested, low: run.lo, length: try (run.hi - run.lo) + 1 otherwise panic("opt: a run longer than the word"))
 		end 'range'
 		self.branchTo(f, block: block, cond: cond, yes: yes, no: no)
 	end 'testRun'
@@ -1087,11 +1087,10 @@ function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
 	return SwitchYield.none()
 end 'yieldOf'
 
-function formsProgression(values ir.WordList, gaps bool, sets step ir.Word) returns bool
-	step = 0
+function formsProgression(values ir.WordList, gaps bool) returns bool
 	if gaps then return false
 	var expected = table.itemAt(values, at: 1)
-	step = try expected - table.itemAt(values, at: 0) otherwise return false
+	let step = try expected - table.itemAt(values, at: 0) otherwise return false
 	if step == 0 then return false
 	for i in 2 upto values.count() 'terms'
 		expected = try expected + step otherwise return false

@@ -77,8 +77,9 @@ end 'functionLocals'
 // back in a register (isWord).
 function slotOf(l Lowerer, e ast.LocalEntry) returns Count
 	if e.isParam 'param'
-		var word as Count
-		if l.words.holds(e.paramIndex, at: word) then return wordSlot(l, i: word)
+		if let word = try l.words.wordOf(e.paramIndex) 'given'
+			return wordSlot(l, i: word)
+		end 'given'
 	end 'param'
 	return try l.slotBase + slotIndexOf(e) otherwise panic("lower: a local past the slots of a function")
 end 'slotOf'
@@ -164,13 +165,16 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			l.b.f.debug.push(DebugEntry.capturedLocal(loc.name.clone(), ty: ty, past: ast.currentCaptureOffset(loc.paramIndex), byAddress: byAddress, body: ownBody))
 		end 'captured' else if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
-			var word as Count
-			let given = l.words.holds(loc.paramIndex, at: word)
-			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: wordSlot(l, i: word) if given else noBinding, byRef: isByRef(l, local: loc), body: ownBody)
-			if given then local.given = table.successor(word)
-			l.b.f.debug.push(local)
+			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(l, local: loc), body: ownBody)
+			if let word = try l.words.wordOf(loc.paramIndex) 'given'
+				local.slot = wordSlot(l, i: word)
+				local.given = table.successor(word)
+				l.b.f.debug.push(local)
+				if not initialises(loc) then l.b.f.debug.push(DebugEntry.entered(binding, reg: heldFirst(l, i: word), param: loc.paramIndex))
+			end 'given' else 'passed'
+				l.b.f.debug.push(local)
+			end 'passed'
 			if initialises(loc) then l.b.f.debug.push(DebugEntry.awaited(binding, block: 0, offset: 0))
-			if given and not initialises(loc) then l.b.f.debug.push(DebugEntry.entered(binding, reg: heldFirst(l, i: word), param: loc.paramIndex))
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody))
 		end 'slotted'
@@ -1727,7 +1731,8 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 	var lowers as ast.FuncIDList
 	var instances as InstanceSet
 	if soundOnly 'sound'
-		instances = findSoundInstances(p, ms: ms, functions: functions, callers: callers, lowers: lowers)
+		instances = findSoundInstances(p, ms: ms, functions: functions, callers: callers)
+		lowers = instances.lowers.clone()
 	end 'sound' else 'all'
 		instances = findInstances(p, ms: ms, callers: callers, errs: errs)
 		lowers = functions.clone()

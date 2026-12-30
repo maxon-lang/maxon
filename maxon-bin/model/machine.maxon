@@ -1187,11 +1187,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.goTo(f, target: block, start: 0, count: 0)
 	end 'fail'
 
-	// outcomeOf sets dst to what an evaluator gave: its value, its failure block where it fails, and the SIGFPE that
-	// the processor raises where it divides by 0.
-	function outcomeOf(mutates self, f ir.IrFunction, x ir.Instr, outcome ir.Outcome, value ir.Word)
+	// outcomeOf does what an evaluator that gave no value did: its failure block where it fails, and the SIGFPE that the
+	// processor raises where it divides by 0.
+	function outcomeOf(mutates self, f ir.IrFunction, x ir.Instr, outcome ir.Outcome)
 		match outcome 'outcome'
-			outcomeValue then self.setSigned(x.dst, value: value)
 			outcomeFails then self.fail(f, block: try ir.instrFail(x) otherwise panic("model: a checked operation has no failure block"))
 			outcomeDividesByZero then self.raise(Raised.make(target.linuxSignalNumber("SIGFPE"), code: linuxFpeIntegerDivide, address: self.stoppedPc()))
 		end 'outcome'
@@ -1560,9 +1559,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitBodyAddress'
 
 	function visitBin(mutates self, f ir.IrFunction, x ir.Instr)
-		var value as ir.Word
-		let outcome = ir.evalBin(ir.binOp(x), a: self.signed(ir.binLeft(x)), b: self.signed(ir.binRight(x)), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x), value: value)
-		self.outcomeOf(f, x: x, outcome: outcome, value: value)
+		let value = try ir.evalBin(ir.binOp(x), a: self.signed(ir.binLeft(x)), b: self.signed(ir.binRight(x)), unsigned: ir.binUnsigned(x), checked: ir.binHasFail(x)) otherwise (fault) 'faulted'
+			self.outcomeOf(f, x: x, outcome: fault)
+			return
+		end 'faulted'
+		self.setSigned(x.dst, value: value)
 	end 'visitBin'
 
 	function visitCmp(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1594,9 +1595,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitNeg'
 
 	function checkedUnary(mutates self, f ir.IrFunction, x ir.Instr, src ir.Reg)
-		var value as ir.Word
-		let outcome = ir.evalCheckedUnary(x, a: self.signed(src), value: value)
-		self.outcomeOf(f, x: x, outcome: outcome, value: value)
+		let value = try ir.evalCheckedUnary(x, a: self.signed(src)) otherwise (fault) 'faulted'
+			self.outcomeOf(f, x: x, outcome: fault)
+			return
+		end 'faulted'
+		self.setSigned(x.dst, value: value)
 	end 'checkedUnary'
 
 	function visitComplement(mutates self, f ir.IrFunction, x ir.Instr)

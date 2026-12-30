@@ -70,6 +70,8 @@ export type InstanceSet
 	// soundOnly is whether the search refuses a body the check did not find clean (hasSoundBody), as it does past a failure of
 	// the check, where such a body may have no type recorded (findSoundInstances).
 	export var soundOnly as bool
+	// lowers are, of a search of sound bodies (findSoundInstances), the module's functions that are sound to lower.
+	export var lowers as ast.FuncIDList
 	// discarding are the statements of the module, by node, that take none of a call's result (recordsStatement), each with the
 	// handle of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
@@ -108,7 +110,7 @@ export type InstanceSet
 	var bodyVerdicts as ast.FuncFlagMap
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), copies: 0, frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: OuterFrame.unframed, reading: SearchedCode.nowhere, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none(), foundByName: SymbolsFound.unasked, reach: RefusedReach.new(), bodyVerdicts: ast.FuncFlagMap.new()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, lowers: ast.FuncIDList.create(0), discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), copies: 0, frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: OuterFrame.unframed, reading: SearchedCode.nowhere, asks: ast.FuncIDList.create(0), askSteps: table.Places.create(0), readings: ReadingList.create(0), stubs: ast.FuncIDList.create(0), every: EveryUse.new(), refusals: Refusals.new(false), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none(), foundByName: SymbolsFound.unasked, reach: RefusedReach.new(), bodyVerdicts: ast.FuncFlagMap.new()}
 	end 'new'
 
 	// isFoundByName is whether the runtime function of a link symbol is one that the link of p's build or a tool finds by name
@@ -1721,9 +1723,10 @@ end 'refuseCopy'
 
 // findSoundInstances is findInstances for a lint past a failure of the check, which lowers bodies for their facts alone: it
 // searches from one of callers at a time, and leaves out a caller whose search fails or reaches a body the check did not find
-// clean, with what that search found and the errors it made, which are consequences of an error the check reported. lowers
-// gets those of functions that are sound to lower: each whose body the check found clean (hasSoundBody), but a caller left out.
-function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, sets lowers ast.FuncIDList) returns InstanceSet
+// clean, with what that search found and the errors it made, which are consequences of an error the check reported. The set's
+// lowers gets those of functions that are sound to lower: each whose body the check found clean (hasSoundBody), but a caller
+// left out.
+function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList) returns InstanceSet
 	var found = InstanceSet.new()
 	found.soundOnly = true
 	var left = ast.FuncFlagMap.new()
@@ -1739,9 +1742,8 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 	// A search can discover a refused implementation behind a bound. Every body that calls such a root
 	// must see that verdict, even if its own search ran first.
 	if left.count() > 0 then found.bodyVerdicts = left
-	lowers = ast.FuncIDList.create(0)
 	for f in functions 'functions'
-		if hasSoundBody(p, ms: ms, f: f, known: found.bodyVerdicts, reach: found.reach) then lowers.push(f)
+		if hasSoundBody(p, ms: ms, f: f, known: found.bodyVerdicts, reach: found.reach) then found.lowers.push(f)
 	end 'functions'
 	for site in p.typingAt(ast.modIndex(ms.module)).discards 'discards'
 		var walk = BodyWalk.new()

@@ -35,13 +35,14 @@ test 'isCalledFromLoop walks each caller of a module once a level however long i
 	if large > bound * 2 then panic("isCalledFromLoop took {large} steps for a chain of {chainFunctions * 2} functions")
 end 'isCalledFromLoop walks each caller of a module once a level however long its chains'
 
-// startGiven starts the function of handle decl in b and gives its entry block, which sets given to a constant.
-function startGiven(mutates b ir.Builder, decl ast.FuncID, consumes name String, sets given ir.Reg) returns ir.BlockID
+// startGiven starts the function of handle decl in b and gives its entry block and the register that the block sets to a
+// constant.
+function startGiven(mutates b ir.Builder, decl ast.FuncID, consumes name String) returns (ir.BlockID, ir.Reg)
 	b.start(decl, name: name, paramCount: 0)
 	let entry = b.newBlock()
-	given = b.f.newReg(ir.IrKind.kindScalar)
+	let given = b.f.newReg(ir.IrKind.kindScalar)
 	b.emit(entry, i: ir.newConst(given, value: 1))
-	return entry
+	return (entry, given)
 end 'startGiven'
 
 // emitCalls has block call each of callees with given.
@@ -57,8 +58,7 @@ end 'emitCalls'
 // end of the process.
 function branchingCaller(decl ast.FuncID, callees ast.FuncIDList, loops bool) returns ir.IrFunction
 	var b = ir.Builder.new()
-	var c as ir.Reg
-	let entry = startGiven(b, decl: decl, name: "f{decl}", given: c)
+	let (entry, c) = startGiven(b, decl: decl, name: "f{decl}")
 	let header = b.newBlock()
 	let body = b.newBlock()
 	let exit = b.newBlock()
@@ -121,10 +121,8 @@ end 'entryLeaf'
 
 // copyable is whether measure takes a function as one a copy may be made of.
 function copyable(f ir.IrFunction) returns bool
-	var hot as Count
-	var cold as Count
-	var calls as bool
-	return measure(f, hot: hot, cold: cold, calls: calls)
+	let (_, _, _, fits) = measure(f)
+	return fits
 end 'copyable'
 
 // leafMeasured is whether frameLeaf(op) is a function a copy may be made of.
@@ -167,8 +165,7 @@ end 'bufferLeaf'
 // kindJudged is what judge makes of a function, as one of the runtime's or of a program's.
 function kindJudged(f ir.IrFunction, inRuntime bool) returns InlineKind
 	var o = Optimizer.new(false, arch: ast.TargetArch.x64)
-	var kind as InlineKind
-	_ = judge(o, f: f, inRuntime: inRuntime, kind: kind)
+	let (_, kind) = judge(o, f: f, inRuntime: inRuntime)
 	return kind
 end 'kindJudged'
 
@@ -225,8 +222,7 @@ end 'a leaf that does nothing is copied into a cold block and one that does some
 // sum of the two.
 function readsForCall(decl ast.FuncID, callee ast.FuncID, ordered bool) returns ir.IrFunction
 	var b = ir.Builder.new()
-	var given as ir.Reg
-	let entry = startGiven(b, decl: decl, name: "reads", given: given)
+	let (entry, given) = startGiven(b, decl: decl, name: "reads")
 	let read = b.f.newReg(ir.IrKind.kindScalar)
 	b.emit(entry, i: ir.newLoadAcquire(read, addr: given) if ordered else ir.newLoadRaw(read, addr: given, width: ir.RawWidth.width64))
 	let sum = b.f.newReg(ir.IrKind.kindScalar)
@@ -269,8 +265,7 @@ end 'DepthRead'
 // depthReader is a function of handle decl that calls each of callees and then does what read says.
 function depthReader(decl ast.FuncID, callees ast.FuncIDList, read DepthRead) returns ir.IrFunction
 	var b = ir.Builder.new()
-	var given as ir.Reg
-	let entry = startGiven(b, decl: decl, name: "reader", given: given)
+	let (entry, given) = startGiven(b, decl: decl, name: "reader")
 	emitCalls(b, block: entry, callees: callees, given: given)
 	let value = b.f.newReg(ir.IrKind.kindScalar)
 	if read == DepthRead.none 'context'

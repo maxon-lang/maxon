@@ -204,36 +204,34 @@ test 'a test of a comparison is the comparison or its opposite'
 	expectTested(f, defs: flow.defs, at: negatedXXorOne, rewrites: false, want: ir.noReg, label: "(not x) xor 1, whose not has no opposite comparison")
 end 'a test of a comparison is the comparison or its opposite'
 
-// negationOfParam loads the parameter of the function b builds in block into param and gives the negation of it.
-function negationOfParam(mutates b ir.BpFn, block ir.BlockID, sets param ir.Reg) returns ir.Reg
-	param = b.loadedParam(block, param: 0)
+// negationOfParam loads the parameter of the function b builds in block and gives the negation of it, then the parameter.
+function negationOfParam(mutates b ir.BpFn, block ir.BlockID) returns (ir.Reg, ir.Reg)
+	let param = b.loadedParam(block, param: 0)
 	let negated = b.b.f.newReg(ir.IrKind.kindScalar)
 	b.b.emit(block, i: ir.newNot(negated, src: param))
-	return negated
+	return (negated, param)
 end 'negationOfParam'
 
 // negatedBothWays is a function of two blocks: a branch on the negation of its parameter both sides of which enter the
-// second, which returns what they pass it: ten on the negation, else twenty.
-function negatedBothWays(mutates p ast.Project, sets param ir.Reg, sets ten ir.Reg, sets twenty ir.Reg) returns ir.IrFunction
+// second, which returns what they pass it: ten on the negation, else twenty. It is given with the registers of the
+// parameter, ten and twenty.
+function negatedBothWays(mutates p ast.Project) returns (ir.IrFunction, ir.Reg, ir.Reg, ir.Reg)
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let join = b.block()
-	let negated = negationOfParam(b, block: entry, param: param)
-	ten = b.konst(entry, value: 10)
-	twenty = b.konst(entry, value: 20)
+	let (negated, param) = negationOfParam(b, block: entry)
+	let ten = b.konst(entry, value: 10)
+	let twenty = b.konst(entry, value: 20)
 	b.branchWith(entry, cond: negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
 	_ = b.returnsParam(join)
-	return b.b.finish()
+	return (b.b.finish(), param, ten, twenty)
 end 'negatedBothWays'
 
 // A branch on the negation of a bool that only it reads branches on the bool with its sides swapped, each passing what it
 // passed; where another instruction reads the negation too, the branch is kept, since the swap would hold the bool beside it.
 test 'a branch on a negation that only it reads branches on the bool with its sides swapped'
 	var p = ir.irProject()
-	var x as ir.Reg
-	var ten as ir.Reg
-	var twenty as ir.Reg
-	let built = negatedBothWays(p, param: x, ten: ten, twenty: twenty)
+	let (built, x, ten, twenty) = negatedBothWays(p)
 	let f = foldedBlocks(p, f: built, count: 2, label: "only reader")
 	let swapped = f.blockAt(0).term.clone()
 	if ir.branchCond(swapped) != x then panic("only reader: the branch is on %{ir.branchCond(swapped)}, not %{x}")
@@ -244,8 +242,7 @@ test 'a branch on a negation that only it reads branches on the bool with its si
 	let start = c.block()
 	let onTrue = c.block()
 	let onFalse = c.block()
-	var y as ir.Reg
-	let read = negationOfParam(c, block: start, param: y)
+	let (read, _) = negationOfParam(c, block: start)
 	c.b.terminate(start, t: ir.newBranch(read, ifTrue: onTrue, ifFalse: onFalse))
 	c.b.terminate(onTrue, t: ir.newRet(read))
 	c.returnsConstant(onFalse, value: 2)
@@ -397,13 +394,14 @@ function expectCompare(f ir.IrFunction, op ir.CmpOp, label String)
 	end 'instrs'
 end 'expectCompare'
 
-// slotLocalFunction is a function that keeps spans, whose first binding is the local x, held in its first slot: slot.
-function slotLocalFunction(name String, paramCount Count, sets slot Count) returns ir.IrFunction
+// slotLocalFunction is a function that keeps spans, whose first binding is the local x, held in its first slot, with that
+// slot.
+function slotLocalFunction(name String, paramCount Count) returns (ir.IrFunction, Count)
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: paramCount)
 	f.keepsSpans = true
-	slot = f.newSlot(ir.IrKind.kindScalar)
+	let slot = f.newSlot(ir.IrKind.kindScalar)
 	_ = ir.declaredLocal(f, name: "x", slot: slot)
-	return f
+	return (f, slot)
 end 'slotLocalFunction'
 
 // addressedSlotFunction is a function of one parameter whose one slot of kind has its address taken, the parameter written
@@ -470,10 +468,8 @@ test 'every value of a slot that takes a word a call gives back is lengthened, a
 	let head = b.block()
 	let body = b.block()
 	let done = b.block()
-	var lentFirst as ir.Reg
-	let lent = emitStoredSlot(b, blk: entry, value: 1, stored: lentFirst)
-	var keptFirst as ir.Reg
-	let kept = emitStoredSlot(b, blk: entry, value: 2, stored: keptFirst)
+	let (lent, lentFirst) = emitStoredSlot(b, blk: entry, value: 1)
+	let (kept, keptFirst) = emitStoredSlot(b, blk: entry, value: 2)
 	let cond = b.loadedParam(entry, param: 0)
 	b.b.terminate(entry, t: ir.newJump(head))
 	b.b.terminate(head, t: ir.newBranch(cond, ifTrue: body, ifFalse: done))
@@ -505,8 +501,7 @@ end 'every value of a slot that takes a word a call gives back is lengthened, an
 // Where no slot is promoted, renaming does not run, and the store of a slot that stays is still its binding's definition:
 // a binding without one would be shown over the whole function, before its declaration as well.
 test 'a slot that stays is defined at its store where no slot is promoted'
-	var slot as Count
-	var f = slotLocalFunction("stays", paramCount: 1, slot: slot)
+	(var f, let slot) = slotLocalFunction("stays", paramCount: 1)
 	let text = loadedParam(f, param: 0, kind: ir.IrKind.kindString)
 	let store = emitTo(f, x: ir.newStoreSlot(slot, src: text, borrow: false))
 	endInOneBlock(f, ret: text)
@@ -521,8 +516,7 @@ test 'a slot that stays is defined at its store where no slot is promoted'
 end 'a slot that stays is defined at its store where no slot is promoted'
 
 test 'a promoted slot declared with no value has none from its declaration'
-	var slot as Count
-	var f = slotLocalFunction("declared", paramCount: 0, slot: slot)
+	(var f, let slot) = slotLocalFunction("declared", paramCount: 0)
 	// Lowering defines a local declared with no value at its declaration, to its slot.
 	f.debug.push(ir.DebugEntry.value(0, reg: ir.noReg, block: 0, offset: 0))
 	let read = loadedSlot(f, slot: slot, kind: ir.IrKind.kindScalar)
@@ -543,8 +537,7 @@ test 'a definition at a block parameter of a promoted slot joins, and one at a s
 	let taken = b.block()
 	let join = b.block()
 	let cond = b.loadedParam(entry, param: 0)
-	var first as ir.Reg
-	let s = emitStoredSlot(b, blk: entry, value: 1, stored: first)
+	let (s, first) = emitStoredSlot(b, blk: entry, value: 1)
 	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: taken, ifFalse: join))
 	let second = b.konst(taken, value: 2)
 	b.b.emit(taken, i: ir.newStoreSlot(s, src: second, borrow: false))
@@ -1433,13 +1426,13 @@ test 'a read of memory or of the depth of the calls whose value nothing reads st
 end 'a read of memory or of the depth of the calls whose value nothing reads stays'
 
 // loopsFound finishes b's function, analyzes it and finds its loops.
-function loopsFound(mutates b ir.BpFn, sets analysis Analysis, sets facts LoopFacts) returns ir.IrFunction
+function loopsFound(mutates b ir.BpFn) returns (ir.IrFunction, Analysis, LoopFacts)
 	var f = b.b.clone().finish()
-	analysis = Analysis.new()
+	var analysis = Analysis.new()
 	analysis.dominance(f)
-	facts = LoopFacts.new()
+	var facts = LoopFacts.new()
 	facts.find(f, flow: analysis.flow)
-	return f
+	return (f, analysis, facts)
 end 'loopsFound'
 
 // unrolledTrips is how many times the loop of the unroll case runs, which the unroller copies whole.
@@ -1483,9 +1476,7 @@ type TwiceLoop
 		let more = self.bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
 		self.bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
 		self.bp.b.terminate(last, t: ir.newRet(returned))
-		var analysis as Analysis
-		var facts as LoopFacts
-		var f = loopsFound(self.bp, analysis: analysis, facts: facts)
+		var (f, analysis, facts) = loopsFound(self.bp)
 		ir.markOrigins(f)
 		var unroller = Unroller.new()
 		unroller.beginFunction()

@@ -1009,14 +1009,19 @@ end 'present'
 // emitMaxonPools writes instrPool, the range of args an instruction reads its registers from, which a pass that compares
 // two instructions by their operands compares too, since their fields hold only where the range starts and how long it is.
 function emitMaxonPools(mutates w String, t Table)
-	w = "{w}// instrPool sets start and count to the range of args that x reads registers from, and gives whether it reads any\n// there. An operation's ranges follow one another in args, so they are one range.\nfunction instrPool(x Instr, sets start Count, sets count Count) returns bool\n\tstart = 0\n\tcount = 0\n"
+	w = "{w}// instrPool is the range of args that x reads registers from, as its start and its count. An operation's ranges follow\n// one another in args, so they are one range.\nfunction instrPool(x Instr) returns (Count, Count) throws Miss\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		let listed = runsOf(o)
 		if listed.count() == 0 then continue 'ops'
-		w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tstart = {listed.get(0)}Start(x)\n\t\tcount = {runsCount(listed, v: "x", start: "start")}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
+		let first = "{listed.get(0)}Start(x)"
+		if listed.count() == 1 'one'
+			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn ({first}, {runsCount(listed, v: "x", start: first)})\n\tend '{maxonCase(o)}'\n"
+			continue 'ops'
+		end 'one'
+		w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tlet start = {first}\n\t\treturn (start, {runsCount(listed, v: "x", start: "start")})\n\tend '{maxonCase(o)}'\n"
 	end 'ops'
-	w = "{w}\treturn false\nend 'instrPool'\n\n"
+	w = "{w}\tthrow Miss.notFound\nend 'instrPool'\n\n"
 	emitMaxonPoolMoves(w, t: t)
 end 'emitMaxonPools'
 
@@ -1116,16 +1121,16 @@ end 'boxWords'
 // emitMaxonFrameBoxes writes what a pass that lays out the frame boxes again asks of each operation: the boxes it names,
 // one or as many as the words of the operand its count names fill, and their first box replaced.
 function emitMaxonFrameBoxes(mutates w String, t Table)
-	w = "{w}// instrFrameBoxes sets first and count to the frame boxes an instruction names, from its box on, and gives whether it\n// names any.\nfunction instrFrameBoxes(x Instr, sets first Count, sets count Count) returns bool\n\tfirst = 0\n\tcount = 0\n"
+	w = "{w}// instrFrameBoxes is the frame boxes an instruction names, as the first and how many there are from it on.\nfunction instrFrameBoxes(x Instr) returns (Count, Count) throws Miss\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		for x in o.operands 'operands'
 			if x.kind != Kind.frameBox then continue 'operands'
 			let count = "frameAreaBoxes({boxWords(o, x: x)})" if x.count.isWritten() else "1"
-			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tfirst = {maxonGetter(o, x: x)}(x)\n\t\tcount = {count}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
+			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn ({maxonGetter(o, x: x)}(x), {count})\n\tend '{maxonCase(o)}'\n"
 		end 'operands'
 	end 'ops'
-	w = "{w}\treturn false\nend 'instrFrameBoxes'\n\n"
+	w = "{w}\tthrow Miss.notFound\nend 'instrFrameBoxes'\n\n"
 	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.\nfunction setInstrFrameBox(mutates x Instr, first Count)\n"
 	emitMaxonOperandSets(w, t: t, kind: Kind.frameBox, fn: "setInstrFrameBox", param: "first", named: "frame box")
 end 'emitMaxonFrameBoxes'

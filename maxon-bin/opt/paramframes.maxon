@@ -64,9 +64,7 @@ type ParamFrames
 		var wide = table.WideArgs.none
 		var any = false
 		for i in 0 upto fns.count() 'candidates'
-			var byAddress as table.ArgSet
-			var viewed as table.ArgSet
-			let found = candidateParams(functionAt(fns, i: i), slot: own.slot, tt: tt, types: types, ft: ft, funcReads: funcReads, wide: wide, byAddress: byAddress, views: viewed)
+			let (found, byAddress, viewed) = candidateParams(functionAt(fns, i: i), slot: own.slot, tt: tt, types: types, ft: ft, funcReads: funcReads, wide: wide)
 			candidates.push(found)
 			places.push(byAddress)
 			views.push(viewed)
@@ -256,23 +254,22 @@ end 'functionAt'
 // module's own functions, or by those of the named module that holds it.
 function framedAt(callee ast.FuncID, param Count, own Leaves, named NamedModules, mutates looks Looks) returns bool
 	if ast.funcSlotOf(callee) == own.slot then return own.framesArg(callee, place: param)
-	var at as Count
-	if not named.readsAt(callee, at: at) then return false
+	let at = try named.readsAt(callee) otherwise return false
 	looks.note(callee)
 	return named.leavesAt(at).framesArg(callee, place: param)
 end 'framedAt'
 
 // candidateParams is the set of the parameters of f, a function of the module of the slot slot, that may leave an array
-// where it is, by their place among its IR's parameters, and sets byAddress to those of them that are the address of the
-// caller's place and views to those that are a view's words: an array that a declared function only reads or changes in the
-// caller's place, and a view it only reads. All three are sets of wide.
-function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, mutates wide table.WideArgs, sets byAddress table.ArgSet, sets views table.ArgSet) returns table.ArgSet
-	byAddress = table.noArgs
-	views = table.noArgs
-	if ast.funcSlotOf(f.decl) != slot or f.foundByName or f.refusals.count() > 0 then return table.noArgs
+// where it is, by their place among its IR's parameters, with those of them that are the address of the caller's place and
+// then those that are a view's words: an array that a declared function only reads or changes in the caller's place, and a
+// view it only reads. All three are sets of wide.
+function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, mutates wide table.WideArgs) returns (table.ArgSet, table.ArgSet, table.ArgSet)
+	if ast.funcSlotOf(f.decl) != slot or f.foundByName or f.refusals.count() > 0 then return (table.noArgs, table.noArgs, table.noArgs)
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: f.decl)
-	if entry.isClosure or entry.genericOrigin != ast.noFunc or entry.generics.count() > 0 or entry.typeArgs.count() > 0 then return table.noArgs
+	if entry.isClosure or entry.genericOrigin != ast.noFunc or entry.generics.count() > 0 or entry.typeArgs.count() > 0 then return (table.noArgs, table.noArgs, table.noArgs)
 	var candidates = table.noArgs
+	var byAddress = table.noArgs
+	var views = table.noArgs
 	let words = f.paramCount
 	for word in 0 upto words 'words'
 		let param = try ir.paramWordParam(tt, reads: types, ft: ft, funcReads: funcReads, f: f.decl, word: word) otherwise continue 'words'
@@ -283,7 +280,7 @@ function candidateParams(f ir.IrFunction, slot Count, tt ast.TypeSlot, types ast
 		if role == ParamRole.place then byAddress = table.withArg(byAddress, place: word, places: words, wide: wide)
 		if role == ParamRole.view then views = table.withArg(views, place: word, places: words, wide: wide)
 	end 'words'
-	return candidates
+	return (candidates, byAddress, views)
 end 'candidateParams'
 
 // candidateRole is what the IR parameter word `word` of the declared function f, whose declared parameter is spec, may be a

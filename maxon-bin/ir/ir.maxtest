@@ -489,17 +489,22 @@ test 'a string and an import name are written as Go quotes them'
 	expectIrOf("quoted", p: p, f: b.f, want: want)
 end 'a string and an import name are written as Go quotes them'
 
+// binFault is why evalBin gives no value on the operands.
+function binFault(op BinOp, a Word, b Word, unsigned bool, checked bool) returns Outcome
+	let value = try evalBin(op, a: a, b: b, unsigned: unsigned, checked: checked) otherwise (fault) 'faulted'
+		return fault
+	end 'faulted'
+	panic("ir: {a} and {b} have the value {value}")
+end 'binFault'
+
 test 'a division that the processor would fault on, and the one that wraps, are what the native code does'
-	var v1 as Word
-	if evalBin(BinOp.binDiv, a: 7, b: 0, unsigned: false, checked: false, value: v1) != Outcome.outcomeDividesByZero then panic("ir: a signed division by 0 is no fault")
-	var v2 as Word
-	if evalBin(BinOp.binMod, a: 7, b: 0, unsigned: true, checked: true, value: v2) != Outcome.outcomeDividesByZero then panic("ir: an unsigned remainder by 0 is no fault")
-	var v3 as Word
-	if evalBin(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: false, value: v3) != Outcome.outcomeValue or v3 != minWord then panic("ir: an unchecked i64.min / -1 is not the negation that wraps")
-	var v4 as Word
-	if evalBin(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: true, value: v4) != Outcome.outcomeFails then panic("ir: a checked i64.min / -1 does not fail")
-	var v5 as Word
-	if evalBin(BinOp.binMod, a: minWord, b: -1, unsigned: false, checked: false, value: v5) != Outcome.outcomeValue or v5 != 0 then panic("ir: i64.min mod -1 is not 0")
+	if binFault(BinOp.binDiv, a: 7, b: 0, unsigned: false, checked: false) != Outcome.outcomeDividesByZero then panic("ir: a signed division by 0 is no fault")
+	if binFault(BinOp.binMod, a: 7, b: 0, unsigned: true, checked: true) != Outcome.outcomeDividesByZero then panic("ir: an unsigned remainder by 0 is no fault")
+	let wrapped = try evalBin(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: false) otherwise panic("ir: an unchecked i64.min / -1 gives no value")
+	if wrapped != minWord then panic("ir: an unchecked i64.min / -1 is not the negation that wraps")
+	if binFault(BinOp.binDiv, a: minWord, b: -1, unsigned: false, checked: true) != Outcome.outcomeFails then panic("ir: a checked i64.min / -1 does not fail")
+	let remainder = try evalBin(BinOp.binMod, a: minWord, b: -1, unsigned: false, checked: false) otherwise panic("ir: i64.min mod -1 gives no value")
+	if remainder != 0 then panic("ir: i64.min mod -1 is not 0")
 end 'a division that the processor would fault on, and the one that wraps, are what the native code does'
 
 test 'the word of a String says its length and, where it holds its bytes in its words, each of them'

@@ -4,91 +4,66 @@
 // evaluate.maxon.
 
 // evalBin is what the operation Bin computes: the case of its Op says how.
-export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome
+export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool) returns Word throws Outcome
 	if op == BinOp.binAdd 'add'
-		value = wordOfBits(wrapAdd(bitsOfWord(a), b: bitsOfWord(b)))
+		let value = wordOfBits(wrapAdd(bitsOfWord(a), b: bitsOfWord(b)))
 		if checked 'checked'
 			let fits = addFitsUnsigned(a, b: b, result: value) if unsigned else addFitsSigned(a, b: b, result: value)
-			if not fits then return Outcome.outcomeFails
+			if not fits then throw Outcome.outcomeFails
 		end 'checked'
-		return Outcome.outcomeValue
+		return value
 	end 'add'
 	if op == BinOp.binSub 'sub'
-		value = wordOfBits(wrapSub(bitsOfWord(a), b: bitsOfWord(b)))
+		let value = wordOfBits(wrapSub(bitsOfWord(a), b: bitsOfWord(b)))
 		if checked 'checked'
 			let fits = subFitsUnsigned(a, b: b, result: value) if unsigned else subFitsSigned(a, b: b, result: value)
-			if not fits then return Outcome.outcomeFails
+			if not fits then throw Outcome.outcomeFails
 		end 'checked'
-		return Outcome.outcomeValue
+		return value
 	end 'sub'
 	if op == BinOp.binMul 'mul'
-		value = wordOfBits(wrapMul(bitsOfWord(a), b: bitsOfWord(b)))
+		let value = wordOfBits(wrapMul(bitsOfWord(a), b: bitsOfWord(b)))
 		if checked 'checked'
 			let fits = mulFitsUnsigned(a, b: b, result: value) if unsigned else mulFitsSigned(a, b: b, result: value)
-			if not fits then return Outcome.outcomeFails
+			if not fits then throw Outcome.outcomeFails
 		end 'checked'
-		return Outcome.outcomeValue
+		return value
 	end 'mul'
 	if op == BinOp.binDiv 'div'
-		value = 0
-		if b == 0 then return Outcome.outcomeDividesByZero
+		if b == 0 then throw Outcome.outcomeDividesByZero
 		if unsigned 'unsigned'
-			value = wordOfBits(try bitsOfWord(a) / bitsOfWord(b) otherwise panic("ir: a division by 0 past its test"))
-			return Outcome.outcomeValue
+			return wordOfBits(try bitsOfWord(a) / bitsOfWord(b) otherwise panic("ir: a division by 0 past its test"))
 		end 'unsigned'
 		if b == -1 'minusOne'
 			if a == minWord 'overflow'
-				if not checked 'unchecked'
-					value = a
-					return Outcome.outcomeValue
-				end 'unchecked'
-				return Outcome.outcomeFails
+				if not checked then return a
+				throw Outcome.outcomeFails
 			end 'overflow'
-			value = 0 - a
-			return Outcome.outcomeValue
+			return 0 - a
 		end 'minusOne'
-		value = try a / b otherwise panic("ir: a signed division that overflows past its tests")
-		return Outcome.outcomeValue
+		return try a / b otherwise panic("ir: a signed division that overflows past its tests")
 	end 'div'
 	if op == BinOp.binMod 'mod'
-		value = 0
-		if b == 0 then return Outcome.outcomeDividesByZero
+		if b == 0 then throw Outcome.outcomeDividesByZero
 		if unsigned 'unsigned'
-			value = wordOfBits(try bitsOfWord(a) mod bitsOfWord(b) otherwise panic("ir: a division by 0 past its test"))
-			return Outcome.outcomeValue
+			return wordOfBits(try bitsOfWord(a) mod bitsOfWord(b) otherwise panic("ir: a division by 0 past its test"))
 		end 'unsigned'
-		if b == -1 then return Outcome.outcomeValue
-		value = a mod b
-		return Outcome.outcomeValue
+		if b == -1 then return 0
+		return a mod b
 	end 'mod'
-	if op == BinOp.binAnd 'and'
-		value = wordOfBits(bitsOfWord(a) and bitsOfWord(b))
-		return Outcome.outcomeValue
-	end 'and'
-	if op == BinOp.binOr 'or'
-		value = wordOfBits(bitsOfWord(a) or bitsOfWord(b))
-		return Outcome.outcomeValue
-	end 'or'
-	if op == BinOp.binXor 'xor'
-		value = wordOfBits(bitsOfWord(a) xor bitsOfWord(b))
-		return Outcome.outcomeValue
-	end 'xor'
+	if op == BinOp.binAnd then return wordOfBits(bitsOfWord(a) and bitsOfWord(b))
+	if op == BinOp.binOr then return wordOfBits(bitsOfWord(a) or bitsOfWord(b))
+	if op == BinOp.binXor then return wordOfBits(bitsOfWord(a) xor bitsOfWord(b))
 	if op == BinOp.binShl 'shl'
-		value = shiftWord(true, unsigned: unsigned, x: a, count: b)
+		let value = shiftWord(true, unsigned: unsigned, x: a, count: b)
 		if checked 'checked'
 			let fits = a == 0 if isPastWord(b) else shiftWord(false, unsigned: unsigned, x: value, count: b) == a
-			if not fits then return Outcome.outcomeFails
+			if not fits then throw Outcome.outcomeFails
 		end 'checked'
-		return Outcome.outcomeValue
+		return value
 	end 'shl'
-	if op == BinOp.binShr 'shr'
-		value = shiftWord(false, unsigned: unsigned, x: a, count: b)
-		return Outcome.outcomeValue
-	end 'shr'
-	if op == BinOp.binMulHi 'mulHi'
-		value = mulHigh(a, b: b, unsigned: unsigned)
-		return Outcome.outcomeValue
-	end 'mulHi'
+	if op == BinOp.binShr then return shiftWord(false, unsigned: unsigned, x: a, count: b)
+	if op == BinOp.binMulHi then return mulHigh(a, b: b, unsigned: unsigned)
 	panic("ir: no meaning for a BinOp")
 end 'evalBin'
 
@@ -160,23 +135,15 @@ export function evalIntToFloat(a Word, unsigned bool) returns Word
 end 'evalIntToFloat'
 
 // evalFloatToInt is what the operation FloatToInt computes, by floatToInt.
-function evalFloatToInt(a Word, checked bool, sets value Word) returns Outcome
-	if checked and not floatToIntFits(a) 'failed'
-		value = 0
-		return Outcome.outcomeFails
-	end 'failed'
-	value = floatToInt(a)
-	return Outcome.outcomeValue
+function evalFloatToInt(a Word, checked bool) returns Word throws Outcome
+	if checked and not floatToIntFits(a) then throw Outcome.outcomeFails
+	return floatToInt(a)
 end 'evalFloatToInt'
 
 // evalNeg is what the operation Neg computes, by negateWord.
-function evalNeg(a Word, checked bool, sets value Word) returns Outcome
-	if checked and not negateFits(a) 'failed'
-		value = 0
-		return Outcome.outcomeFails
-	end 'failed'
-	value = negateWord(a)
-	return Outcome.outcomeValue
+function evalNeg(a Word, checked bool) returns Word throws Outcome
+	if checked and not negateFits(a) then throw Outcome.outcomeFails
+	return negateWord(a)
 end 'evalNeg'
 
 // evalComplement is what the operation Complement computes, by complementWord.

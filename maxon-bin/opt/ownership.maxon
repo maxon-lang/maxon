@@ -472,15 +472,9 @@ function reduced(f ir.IrFunction, defs ir.Defs, r ir.Reg, value ir.Word, equal b
 		if x.op == ir.Opcode.opCmp 'compared'
 			let truth = (wanted == 1) == same
 			let op = ir.cmpOp(x) if truth else negatedCmp(ir.cmpOp(x))
-			var right as ir.Word
-			var left as ir.Word
-			let toRight = constantOf(f, defOf: defs.instr, r: ir.cmpRight(x), value: right)
-			let toLeft = constantOf(f, defOf: defs.instr, r: ir.cmpLeft(x), value: left)
-			if (not toRight and not toLeft) or (op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe) 'unlearned'
-				return Reduced.open(leafOf(at, aspect: Aspect.word), value: 1, equal: truth)
-			end 'unlearned'
-			at = ir.cmpLeft(x) if toRight else ir.cmpRight(x)
-			wanted = right if toRight else left
+			let (other, number) = try equatedWithConstant(f, defs: defs, x: x, op: op) otherwise return Reduced.open(leafOf(at, aspect: Aspect.word), value: 1, equal: truth)
+			at = other
+			wanted = number
 			same = op == ir.CmpOp.cmpEq
 			continue 'back'
 		end 'compared'
@@ -492,9 +486,8 @@ function reduced(f ir.IrFunction, defs ir.Defs, r ir.Reg, value ir.Word, equal b
 					return reducedString(f, defs: defs, text: text, aspect: Aspect.blank, equal: same)
 				end 'text'
 			end 'or'
-			var number as ir.Word
-			let isNumber = constantOf(f, defOf: defs.instr, r: ir.binRight(x), value: number)
-			if isNumber and ir.binOp(x) == ir.BinOp.binSub 'less'
+			if ir.binOp(x) == ir.BinOp.binSub 'less'
+				let number = try constantOf(f, defOf: defs.instr, r: ir.binRight(x)) otherwise break 'back'
 				at = ir.binLeft(x)
 				wanted = ir.wordOfBits(ir.wrapAdd(ir.bitsOfWord(wanted), b: ir.bitsOfWord(number)))
 				continue 'back'
@@ -504,6 +497,17 @@ function reduced(f ir.IrFunction, defs ir.Defs, r ir.Reg, value ir.Word, equal b
 	end 'back'
 	return Reduced.open(leafOf(at, aspect: Aspect.word), value: wanted, equal: same)
 end 'reduced'
+
+// equatedWithConstant is what the comparison x, of the op that holds, says is or is not equal to a constant, with that
+// constant: its right operand where that is one, and else its left.
+function equatedWithConstant(f ir.IrFunction, defs ir.Defs, x ir.Instr, op ir.CmpOp) returns (ir.Reg, ir.Word) throws Miss
+	if op != ir.CmpOp.cmpEq and op != ir.CmpOp.cmpNe then throw Miss.notFound
+	if let value = try constantOf(f, defOf: defs.instr, r: ir.cmpRight(x)) 'right'
+		return (ir.cmpLeft(x), value)
+	end 'right'
+	let value = try constantOf(f, defOf: defs.instr, r: ir.cmpLeft(x))
+	return (ir.cmpRight(x), value)
+end 'equatedWithConstant'
 
 // reducedTag is reduced of the key of the tagged word.
 function reducedTag(f ir.IrFunction, defs ir.Defs, word ir.Reg, value ir.Word, equal bool) returns Reduced
@@ -1926,8 +1930,9 @@ type OwnershipVerifier
 	end 'numberOf'
 
 	function wordOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
-		var value as ir.Word
-		if constantOf(f, defOf: flow.defs.instr, r: r, value: value) then return value
+		if let value = try constantOf(f, defOf: flow.defs.instr, r: r) 'constant'
+			return value
+		end 'constant'
 		if definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opCmp) or definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opNot) or definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opIsStrNiche) 'truth'
 			return try truthOf(self.decided(reduced(f, defs: flow.defs, r: r, value: 1, equal: true)))
 		end 'truth'
