@@ -2310,6 +2310,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 13:43:24 | 967781fb | fuzz's standard lane gains loops that count where a float comparison fails | 592987 | 9981 | 9915 | 9977 | 28661568 | 2149.1 | 2289.5 | eric-pc x64-windows |  | 5444 | 124757 | 1.4 | 0.1 | 1.8 | 31406 | — | 280062642308 (index 94.644214, 7525614d) |
 | 2026-12-30 13:46:13 | 49129fba | A case that waits for a whole compile gives it the bound of a child that ends | 592987 | 9780 | 10683 | 10253 | 28661568 | 2178.8 | 2291.8 | eric-pc x64-windows |  | 5459 | 124757 | 9.2 | 1.4 | 0.3 | 31585 | — | 280498441452 (index 94.549470, 7525614d) |
 | 2026-12-30 13:55:27 | b8f58d9b | fuzz writes expressions of integers whose constants show only after inlining, with near misses | 594527 | 9712 | 10107 | 9791 | 28782528 | 2189.5 | 2302.7 | eric-pc x64-windows |  | 5454 | 124757 | 0.7 | 0.4 | 0.8 | 31418 | — | 281369701074 (index 94.682839, 7525614d) |
+| 2026-12-30 13:56:29 | a1c9d3bb | A value bound through a `try` keeps what the range analysis knows of it (#1197) | 594602 | 10128 | 10410 | 9812 | 28779968 | 2191.0 | 2305.0 | eric-pc x64-windows |  | 5447 | 124760 | 6.3 | 0.9 | 1.8 | 31541 | — | 281198837884 (index 94.615082, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2331,6 +2332,7 @@ its row by hand.
 | 2026-12-29 16:30:48 | 39d5486c | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 09:39:04 | 7525614d | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 11:13:14 | 06b35b53 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-30 13:56:29 | a1c9d3bb | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3788,6 +3790,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 13:43:24 | 967781fb | eric-pc x64-windows | 6 | 46923960 | 11364.5 | 15828 | 1203.5 | 1.998 | 2.41 | 1.86 | — | 27647266 | 2.000 |
 | 2026-12-30 13:46:13 | 49129fba | eric-pc x64-windows | 6 | 46923960 | 11364.5 | 15640 | 1196.9 | 1.998 | 2.09 | 1.79 | — | 27647266 | 2.000 |
 | 2026-12-30 13:55:27 | b8f58d9b | eric-pc x64-windows | 6 | 46923960 | 11364.5 | 15687 | 1203.8 | 1.998 | 2.27 | 1.83 | — | 27647266 | 2.000 |
+| 2026-12-30 13:56:29 | a1c9d3bb | eric-pc x64-windows | 6 | 47584978 | 11605.2 | 16062 | 1289.1 | 1.998 | 2.24 | 1.83 | — | 28307419 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
