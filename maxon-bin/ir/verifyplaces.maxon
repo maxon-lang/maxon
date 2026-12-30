@@ -40,7 +40,7 @@ function holdLayout(layout ast.BodyLayout) throws PlaceFault
 	var past = 0 as Count
 	for (i, part) in layout.parts.enumerated() 'parts'
 		if part.offset < past then throw PlaceFault.broken("has value {i} at {part.offset}, before {past}, where the one before it ends")
-		if part.isNarrow() and part.offset != table.alignUp(part.offset, alignment: part.bytes) then throw PlaceFault.broken("has value {i} at {part.offset}, which is no multiple of its {part.bytes} bytes")
+		if part.isNarrow() and part.offset != table.alignUp(part.offset, alignment: part.alignment) then throw PlaceFault.broken("has value {i} at {part.offset}, which is no multiple of its alignment, {part.alignment}")
 		past = try part.offset + part.bytes otherwise panic("ir: a box past memory")
 	end 'parts'
 	if past > layout.bytes then throw PlaceFault.broken("has {layout.bytes} bytes, and its values reach {past}")
@@ -152,11 +152,18 @@ function holdAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, captured ast.G
 	let offset = try accessOffset(x) otherwise return
 	let at = laidOffset(p, tt: tt, place: place, offsets: offsets)
 	if place.kind == StoragePlaceKind.nested 'nested'
-		if offset < at or offset - at != table.alignUp(offset - at, alignment: accessBytes(access)) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at} of a value held in place there")
+		if offset < at or offset - at != table.alignUp(offset - at, alignment: alignmentOf(p, tt: tt, place: place, access: access)) then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at} of a value held in place there")
 		return
 	end 'nested'
 	if offset != at then throw PlaceFault.broken("goes to offset {offset} for {placeWords(p, tt: tt, place: place)}, which its layout has at {at}")
 end 'holdAccess'
+
+// alignmentOf is what the bytes that access moves of place are aligned to: as many, but of a case index and a payload, which one access moves,
+// the payload's.
+function alignmentOf(p ast.Project, tt ast.TypeSlot, place StoragePlace, access AccessCode) returns Count
+	let image = try ast.emittedCaseImage(p, tt: tt, t: placedType(p, tt: tt, place: place)) otherwise return accessBytes(access)
+	return image.payloadBytes()
+end 'alignmentOf'
 
 // holdGiven holds the access x of place, a value of the box box of a body, to the layout of the box.
 function holdGiven(p ast.Project, tt ast.TypeSlot, box ast.GivenBox, place StoragePlace, x Instr) throws PlaceFault

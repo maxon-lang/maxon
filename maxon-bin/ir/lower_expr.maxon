@@ -316,7 +316,7 @@ function visitTypeQueryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let written = exprType(p, module: l.module, node: ast.typeQueryExprType(p.moduleAt(l.mi).tree, id: e))
 	if ast.typeQueryExprOp(p.moduleAt(l.mi).tree, id: e) == "countof" then return countAt(l, p: p, ms: ms, node: e)
 	let applied = applyType(l, p: p, ms: ms, t: written)
-	let size = try ast.byteSize(ms.types, reads: p.types, t: applied) as Word otherwise panic("lower: a size is a word")
+	let size = try ast.valueSize(ms.types, reads: p.types, t: applied) as Word otherwise panic("lower: a size is a word")
 	return konst(l, value: size)
 end 'visitTypeQueryExpr'
 
@@ -2106,9 +2106,34 @@ function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t 
 end 'emptyCaseValue'
 
 function nicheCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
-	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) then return exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))
-	return konst(l, value: emptyMarker(ms.types, reads: p.types, t: t))
+	if caseIndex != payloadCase(ms.types, reads: p.types, t: t) then return konst(l, value: emptyMarker(p, tt: ms.types, t: t))
+	let payload = exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))
+	return carriedWord(l, p: p, ms: ms, t: t, payload: payload)
 end 'nicheCaseWord'
+
+// carriedWord is the union t of the payload payload, held as its payload's number: the payload itself, or the image that a register holds of
+// it with its case index (ast.CaseImage), of which carriedPayload is the payload again.
+function carriedWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, payload Reg) returns Reg
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise return payload
+	var kept = payload
+	if image.signed then kept = binConst(l, op: BinOp.binAnd, a: payload, value: wordAt(image.mask()), unsigned: true)
+	let placed = binConst(l, op: BinOp.binShl, a: kept, value: payloadBits(image.shift), unsigned: true)
+	if image.carrier == 0 then return placed
+	return binConst(l, op: BinOp.binOr, a: placed, value: wordAt(image.carrier), unsigned: true)
+end 'carriedWord'
+
+function carriedPayload(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, word Reg) returns Reg
+	let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) otherwise return word
+	if not image.signed then return binConst(l, op: BinOp.binShr, a: word, value: payloadBits(image.shift), unsigned: true)
+	let past = try wordBits - payloadBits(image.shift) - payloadBits(image.bits) otherwise panic("ir: a payload past a word")
+	let spare = try wordBits - payloadBits(image.bits) otherwise panic("ir: a payload past a word")
+	let high = binConst(l, op: BinOp.binShl, a: word, value: past, unsigned: true)
+	return binConst(l, op: BinOp.binShr, a: high, value: spare, unsigned: false)
+end 'carriedPayload'
+
+function payloadBits(bits Count) returns Word
+	return try bits as Word otherwise panic("ir: a payload past a word")
+end 'payloadBits'
 
 // tagReg is the case index of v, a value of the union t: read from its box, the word itself, or whether the word is the
 // niche.
@@ -2139,7 +2164,7 @@ end 'enumErrorWord'
 // lent from its box or its tagged word, or v itself where the union is held as its payload.
 function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, index Count, kind IrKind) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: t)
-	if ast.heldAsPayload(ms.types, reads: p.types, t: applied) then return v
+	if ast.heldAsPayload(ms.types, reads: p.types, t: applied) then return carriedPayload(l, p: p, ms: ms, t: applied, word: v)
 	if ast.heldAsTagged(ms.types, reads: p.types, t: applied) then return untaggedPayload(l, word: v, caseIndex: caseIndex)
 	let place = payloadPlace(l, p: p, ms: ms, owner: applied, caseIndex: caseIndex, index: index)
 	return readField(l, obj: v, offset: payloadOffset(p, tt: ms.types, owner: applied, caseIndex: caseIndex, index: index), kind: kind, place: place)

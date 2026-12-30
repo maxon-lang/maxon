@@ -89,9 +89,11 @@ end 'staticCase'
 
 // leastWord is the least word a scalar of the type, or its niche, can be: what a thrown error's word is counted from
 // (errorBias).
-function leastWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
-	if ast.scalarNiche(tt, reads: reads, t: t) == ast.Niche.nicheBelow then return spareWord(tt, reads: reads, t: t)
-	return 0 as Word
+function leastWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
+	if ast.scalarNiche(tt, reads: p.types, t: t) != ast.Niche.nicheBelow then return 0 as Word
+	let spare = spareWord(p, tt: tt, t: t)
+	let least = ast.typeEntry(tt, reads: p.types, t: t).minVal.toSigned() as Word
+	return spare if spare < least else least
 end 'leastWord'
 
 // nichePayload is the type of the one payload of the case caseIndex of the union owner, as ast.boundType gives it.
@@ -112,17 +114,17 @@ export function emptyCase(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) re
 end 'emptyCase'
 
 // spareWord is the word that no value of the type t is, held as one word that has such a pattern.
-function spareWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
-	return (try ast.currentSpareWord(tt, reads: reads, t: t) otherwise panic("ir: a niche of a type that has none")) as Word
+function spareWord(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
+	return (try ast.emittedSpareWord(p, tt: tt, t: t) otherwise panic("ir: a niche of a type that has none")) as Word
 end 'spareWord'
 
 // emptyMarker is the word that stands for the empty case of a union held as its payload (ast.heldAsPayload): its payload's
 // niche, or 0 in the null form. A union held as its payload's String words has none: its empty case is two words, which
 // IsStrNiche tests.
-export function emptyMarker(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
-	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+export function emptyMarker(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
+	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionNiche or
-		unionNull gives spareWord(tt, reads: reads, t: t)
+		unionNull gives spareWord(p, tt: tt, t: t)
 		unionString gives panic("ir: a union held as String words has no empty marker, but the String niche")
 		unionBoxed or
 		unionCases or
@@ -167,17 +169,31 @@ end 'staticErrorBox'
 // never 0, which says no failure: 1 for a case index, and past the least word of a union held as a word. It is 0 for a
 // union held in a box, one an error box wraps (errorWrapped), whose address is never 0, and one held as a tagged word,
 // whose key is never 0.
-function errorBias(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Word
-	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.unionTy then return 1
-	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+function errorBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
+	if ast.typeKind(tt, reads: p.types, t: t) != ast.TypeKind.unionTy then return 1
+	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
 		unionCases gives 1 as Word
-		unionNiche gives try 1 - leastWord(tt, reads: reads, t: nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t))) otherwise panic("ir: an error bias past a word")
+		unionNiche gives nicheBias(p, tt: tt, t: t)
 		unionBoxed or
 		unionNull or
 		unionString or
 		unionTagged gives 0 as Word
 	end 'form'
 end 'errorBias'
+
+// nicheBias is errorBias of a union held as its payload's number: past the least word that it is, or 1 where its word is an image of its case
+// index and its payload, which is no word below 0.
+function nicheBias(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Word
+	if holdsImage(p, tt: tt, t: t) then return 1
+	let payload = nichePayload(tt, reads: p.types, owner: t, caseIndex: payloadCase(tt, reads: p.types, t: t))
+	return try 1 - leastWord(p, tt: tt, t: payload) otherwise panic("ir: an error bias past a word")
+end 'nicheBias'
+
+// holdsImage is whether a register holds of the union t the image of its case index and its payload (ast.CaseImage).
+function holdsImage(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns bool
+	_ = try ast.emittedCaseImage(p, tt: tt, t: t) otherwise return false
+	return true
+end 'holdsImage'
 
 // fieldsOf is how many fields the record owner has, an instance's as its origin declares them.
 export function fieldsOf(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count

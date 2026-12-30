@@ -312,7 +312,7 @@ type DebugTypes
 			primVoid or
 			primNever then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, flag: 0)
 			intRange or
-			constInt then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindIntRanged, size: wordSize, align: wordSize, flag: mxdbg.MxdbgTypeFlagSigned if ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg() else 0)
+			constInt then self.describeInteger(p, ms: ms, ref: ref, name: name)
 			floatRange or
 			constFloat then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindFloatRanged, size: wordSize, align: wordSize, flag: mxdbg.MxdbgTypeFlagSigned)
 			record then self.describeRecord(p, ms: ms, ref: ref, name: name)
@@ -337,6 +337,13 @@ type DebugTypes
 			funcTy then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindFunction, size: wordSize, align: wordSize, flag: 0)
 		end 'kind'
 	end 'describe'
+
+	// describeInteger is an integer, by the bytes that a place keeps it in.
+	function describeInteger(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String)
+		let t = typeOfRef(ref)
+		let size = ast.emittedStride(p, tt: ms.types, t: t, holding: ast.HoldingKind.word)
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: mxdbg.MxdbgTypeKindIntRanged, size: size, align: size, flag: mxdbg.MxdbgTypeFlagSigned if ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg() else 0)
+	end 'describeInteger'
 
 	// describeArray is an array: the address of its box, its elements' entry as its buffer holds them, and their stride as its
 	// size.
@@ -383,7 +390,15 @@ type DebugTypes
 		let t = typeOfRef(ref)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
-		var size = ast.currentStride(ast.formKind(ms.types, reads: p.types, t: t))
+		let form = ast.formKind(ms.types, reads: p.types, t: t)
+		var size = ast.emittedStride(p, tt: ms.types, t: t, holding: form)
+		var align = size if size < wordSize else wordSize
+		// The word of a union held as its payload is read by the payload's sign.
+		var flag = mxdbg.MxdbgTypeFlagSigned if kind == mxdbg.MxdbgTypeKindUnionWord and form == ast.HoldingKind.word and ast.emittedBytes(p, tt: ms.types, t: t, holding: form, within: ast.noType).1 else 0
+		if let image = try ast.emittedCaseImage(p, tt: ms.types, t: t) 'indexed'
+			flag = mxdbg.MxdbgTypeFlagIndexed
+			align = image.payloadBytes()
+		end 'indexed'
 		var payloads = project.CountList.create(0)
 		var several = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
@@ -402,7 +417,7 @@ type DebugTypes
 				payloads.push(0)
 			end 'several'
 		end 'cases'
-		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: size, align: wordSize, flag: 0)
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: size, align: align, flag: flag)
 		let first = described.fields.count()
 		for c in 0 upto cases 'fields'
 			let caseName = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).name.clone()
@@ -574,7 +589,7 @@ function caseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind mxdbg.Mx
 	end 'index'
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionNiche or
-		unionNull gives markerOffset(ir.emptyMarker(ms.types, reads: p.types, t: t))
+		unionNull gives markerOffset(ir.emptyMarker(p, tt: ms.types, t: t))
 		unionBoxed or
 		unionCases or
 		unionString gives caseIndex

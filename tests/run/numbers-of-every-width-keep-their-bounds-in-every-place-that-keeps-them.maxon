@@ -1,0 +1,288 @@
+// The least and the greatest number of a range, and the absence of one, come back as they went from a field, an element, a tuple, a
+// payload, a capture, an argument, a map and a place that is lent, and leave what lies beside them as it was.
+typealias Small = int(0 to 255)
+
+typealias Signed = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+typealias SignedHalf = int(-32768 to 32767)
+
+typealias Long = int(0 to 4294967295)
+
+typealias Percent = int(0 to 200)
+
+typealias Many = int(0 to 1000000)
+
+typealias Total = int(0 to 1000000000)
+
+typealias Index = int(0 to 2147483647)
+
+typealias Smalls = Array with Small
+
+typealias Halves = Array with SignedHalf
+
+typealias Flags = Array with bool
+
+typealias Readings = Array with Reading
+
+typealias Besides = Array with Beside
+
+typealias SignedAbsences = Array with (Maybe with Signed)
+
+typealias Tally = Map with (Small, SignedHalf)
+
+typealias HalfSource = function() returns SignedHalf
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+union Shape
+	dot(size Small)
+	square(side SignedHalf, deep Long)
+	none
+end 'Shape'
+
+type Reading implements Stringable
+	export var low as Small
+	export var middle as SignedHalf
+	export var high as Long
+	export var isSet as bool
+	export var sign as Signed
+	export var last as Half
+
+	static function make(low Small, middle SignedHalf) returns Self
+		return Self{low: low, middle: middle, high: 4294967295, isSet: true, sign: -128, last: 65535}
+	end 'make'
+
+	function toString() returns String
+		return "{low} {middle} {high} {isSet} {sign} {last}"
+	end 'toString'
+end 'Reading'
+
+union Fault implements Error
+	past(value Small)
+	unread
+end 'Fault'
+
+// Beside keeps an absence and a number in three bytes at the least, so that every second one of an array begins at an odd byte.
+type Beside implements Stringable
+	export var held as Maybe with Small
+	export var past as Small
+
+	static function make(consumes held Maybe with Small, past Small) returns Self
+		return Self{held: held, past: past}
+	end 'make'
+
+	function toString() returns String
+		return "{said(held)} {past}"
+	end 'toString'
+end 'Beside'
+
+type Absences
+	export var small as Maybe with Small
+	export var none as Maybe with Small
+	export var signed as Maybe with Signed
+	export var percent as Maybe with Percent
+	export var many as Maybe with Many
+	export var long as Maybe with Long
+	export var index as Maybe with Index
+
+	static function full() returns Self
+		return Self{small: Maybe.some(255), none: Maybe.none, signed: Maybe.some(-128), percent: Maybe.some(200), many: Maybe.some(1000000), long: Maybe.some(4294967295), index: Maybe.some(2147483647)}
+	end 'full'
+
+	static function empty() returns Self
+		return Self{small: Maybe.none, none: Maybe.some(0), signed: Maybe.none, percent: Maybe.none, many: Maybe.none, long: Maybe.none, index: Maybe.none}
+	end 'empty'
+
+	function text() returns String
+		return "{said(small)} {said(none)} {said(signed)} {said(percent)} {said(many)} {said(long)} {said(index)}"
+	end 'text'
+end 'Absences'
+
+// Kept keeps absences in a record inside its own.
+type Kept
+	export var before as Small
+	export var absences as Absences
+	export var past as Small
+
+	static function around(consumes absences Absences) returns Self
+		return Self{before: 255, absences: absences, past: 254}
+	end 'around'
+
+	// place is where the index leads, and the end where there is none.
+	function place() returns Index
+		return match absences.index 'index'
+			some(at) gives at
+			none gives 7
+		end 'index'
+	end 'place'
+end 'Kept'
+
+function said(held Maybe with T) uses T returns String where T implements Stringable
+	return match held 'held'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'held'
+end 'said'
+
+function raise(mutates n SignedHalf)
+	n = try n + 1 otherwise -32768
+end 'raise'
+
+function lower(mutates n Signed)
+	n = try n - 1 otherwise 127
+end 'lower'
+
+// raiseEither lends a place of two bytes on one way and a place of one on the other, and gives what lies past both.
+function raiseEither(mutates reading Reading, halves bool) returns Half
+	if halves 'half'
+		raise(reading.middle)
+	end 'half' else 'byte'
+		lower(reading.sign)
+	end 'byte'
+	return reading.last
+end 'raiseEither'
+
+function flipped(consumes held Maybe with Signed) returns Maybe with Signed
+	var changed = held
+	match changed 'changed'
+		some(mutates value) then lower(value)
+		none then changed = Maybe.some(0)
+	end 'changed'
+	return changed
+end 'flipped'
+
+// replaced gives the payload of held another value where it lies, and nothing to an absence.
+function replaced(consumes held Maybe with Small, by Small) returns Maybe with Small
+	var changed = held
+	match changed 'changed'
+		some(mutates value) then value = by
+		none then break
+	end 'changed'
+	return changed
+end 'replaced'
+
+function refused(value Small, isRead bool) throws Fault
+	if isRead then throw Fault.past(value)
+	throw Fault.unread
+end 'refused'
+
+function faultOf(value Small, isRead bool) returns String
+	try refused(value, isRead: isRead) otherwise (fault) 'failed'
+		return match fault 'fault'
+			past(past) gives "past {past}"
+			unread gives "unread"
+		end 'fault'
+	end 'failed'
+	return "no fault"
+end 'faultOf'
+
+function heldBeside() returns String
+	var each = [Beside.make(Maybe.some(255), past: 1), Beside.make(Maybe.none, past: 254), Beside.make(Maybe.some(0), past: 3)] as Besides
+	each.swap(0, j: 1)
+	for mutates beside in each 'besides'
+		beside.held = replaced(beside.held.clone(), by: beside.past)
+	end 'besides'
+	var held = [Maybe.some(-1), Maybe.none, Maybe.some(-128)] as SignedAbsences
+	held.push(Maybe.some(127))
+	held.swap(1, j: 2)
+	var texts = ""
+	for one in held 'held'
+		texts = "{texts}[{said(one)}]"
+	end 'held'
+	return "{listed(each)} {texts}"
+end 'heldBeside'
+
+function areaOf(shape Shape) returns String
+	return match shape 'shape'
+		dot(size) gives "dot {size}"
+		square(side, deep) gives "square {side} {deep}"
+		none gives "none"
+	end 'shape'
+end 'areaOf'
+
+function later(low Small, middle SignedHalf, high Long, isSet bool) returns String
+	return "{low} {middle} {high} {isSet}"
+end 'later'
+
+// everySmall counts the numbers of a byte, one past the last of which ends the loop.
+function everySmall() returns Total
+	var sum = 0 as Total
+	for n in 0 upto 256 'every'
+		let small = n as Small
+		sum = try sum + small as Total otherwise panic("a sum past its range")
+	end 'every'
+	return sum
+end 'everySmall'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+function elements() returns String
+	var halves = [32767, -32768, 0] as Halves
+	for mutates half in halves 'each'
+		raise(half)
+	end 'each'
+	halves.swap(0, j: 2)
+	halves.push(-1)
+	var smalls = [0, 255, 7] as Smalls
+	smalls.sort()
+	let flags = [true, false, true] as Flags
+	var readings = [Reading.make(1, middle: 2), Reading.make(255, middle: -32768)] as Readings
+	for mutates reading in readings 'readings'
+		raise(reading.middle)
+	end 'readings'
+	return "{listed(halves)} {listed(smalls)} {listed(flags)} {listed(readings)}"
+end 'elements'
+
+function main() returns ExitCode
+	var reading = Reading.make(255, middle: 32767)
+	let last = (raiseEither(reading, halves: true), raiseEither(reading, halves: false))
+	print("{reading} {last.0} {last.1}\n")
+	print("{Absences.full().text()}\n{Absences.empty().text()}\n")
+	let kept = Kept.around(Absences.empty())
+	print("{kept.before} {kept.absences.text()} {kept.past} {kept.place()} {Kept.around(Absences.full()).place()}\n")
+	print("{said(flipped(Maybe.some(-127)))} {said(flipped(Maybe.some(-128)))} {said(flipped(Maybe.none))}\n")
+	print("{faultOf(255, isRead: true)}, {faultOf(0, isRead: true)}, {faultOf(7, isRead: false)}\n")
+	print("{heldBeside()}\n")
+	print("{areaOf(Shape.dot(255))}, {areaOf(Shape.square(-32768, deep: 4294967295))}, {areaOf(Shape.none)}\n")
+	print("{everySmall()}\n")
+	print("{elements()}\n")
+	let pair = (reading.low, reading.middle, reading.isSet, "beside")
+	print("{pair.0} {pair.1} {pair.2} {pair.3}\n")
+	let least = -32768 as SignedHalf
+	let greatest = 255 as Small
+	let source = (function() gives try least + greatest as SignedHalf otherwise 0) as HalfSource
+	print("{source()}\n")
+	let answer = later(greatest, middle: least, high: 4294967295, isSet: false)
+	print("{answer}\n")
+	var tally = Tally.create()
+	try tally.insert(255, value: -32768) otherwise panic("a map with no room")
+	try tally.insert(0, value: 32767) otherwise panic("a map with no room")
+	print("{try tally.get(255) otherwise 0} {try tally.get(0) otherwise 0} {tally.count()}\n")
+	return 0
+end 'main'
+
+//> 255 -32768 4294967295 true 127 65535 65535 65535
+//> 255 none -128 200 1000000 4294967295 2147483647
+//> none 0 none none none none none
+//> 255 none 0 none none none none none 254 7 2147483647
+//> -128 127 0
+//> past 255, past 0, unread
+//> [none 254][1 1][3 3] [-1][-128][none][127]
+//> dot 255, square -32768 4294967295, none
+//> 32640
+//> [1][-32767][-32768][-1] [0][7][255] [true][false][true] [1 3 4294967295 true -128 65535][255 -32767 4294967295 true -128 65535]
+//> 255 -32768 true beside
+//> -32513
+//> 255 -32768 4294967295 false
+//> -32768 32767 2

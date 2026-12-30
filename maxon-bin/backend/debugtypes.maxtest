@@ -1,11 +1,8 @@
 // eitherOf is the union Either: a case that carries nothing, one that carries a record's box, and another that carries nothing.
 function eitherOf(mutates p ast.Project) returns ast.TypeID
 	let cell = ir.allocRootType(p, entry: ir.countRecordEntry(p, name: "Cell"))
-	var entry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Either")
-	entry.addCase(ir.caseOf("empty", payload: ast.TypeIDList.create(0)))
-	entry.addCase(ir.caseOf("full", payload: ast.TypeIDList from [cell]))
-	entry.addCase(ir.caseOf("spare", payload: ast.TypeIDList.create(0)))
-	return ir.allocRootType(p, entry: entry)
+	let none = ast.TypeIDList.create(0)
+	return ir.unionOf(p, name: "Either", cases: ast.CaseInfoList from [ir.caseOf("empty", payload: none.clone()), ir.caseOf("full", payload: ast.TypeIDList from [cell]), ir.caseOf("spare", payload: none.clone())], noncopyable: false)
 end 'eitherOf'
 
 test 'a union held as a tagged word is described by one word with each case at its key'
@@ -36,6 +33,48 @@ test 'a view of an array held in place is described with the bytes it takes amon
 	let entry = types.described.entryAt(0)
 	if entry.kind != mxdbg.MxdbgTypeKindInPlaceStruct or entry.size != 24 then panic("a view held in place is described as kind {entry.kind}, {entry.size} bytes")
 end 'a view of an array held in place is described with the bytes it takes among its holders words'
+
+// saidFields is where each field of the entry at at lies, with the bytes of its type and i for a sign that a read extends or u for zeros.
+function saidFields(types UnitDebugTypes, at Count) returns String
+	var said = ast.StringList.create(0)
+	for k in types.entryAt(at).fieldFirst upto types.fieldEnd(at) 'fields'
+		let field = types.fieldAt(k).clone()
+		let held = types.entryAt(field.ref).clone()
+		said.push("{field.offset} {"i" if (held.flag and mxdbg.MxdbgTypeFlagSigned) != 0 else "u"}{held.size}")
+	end 'fields'
+	return said.joined(separator: ", ")
+end 'saidFields'
+
+// optionalOf is a union of a value of the type t and nothing.
+function optionalOf(mutates p ast.Project, consumes name String, t ast.TypeID) returns ast.TypeID
+	return ir.unionOf(p, name: name, cases: ast.CaseInfoList from [ir.caseOf("some", payload: ast.TypeIDList from [t]), ir.caseOf("none", payload: ast.TypeIDList.create(0))], noncopyable: false)
+end 'optionalOf'
+
+test 'the parts of a record of the narrow layout are described where they lie, in the bytes that they take'
+	var p = ir.irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	var parts = ast.TypeIDList.create(0)
+	for name in ["u8", "i16", "u32", "bool", "i8"] 'names'
+		parts.push(ir.partTypeNamed(p, name: name))
+	end 'names'
+	let full = parts.get(0)
+	let long = parts.get(2)
+	parts.push(optionalOf(p, name: "MaybeByte", t: full))
+	parts.push(optionalOf(p, name: "MaybeLong", t: long))
+	let record = ir.plainRecord(p, name: "Mixed", fields: parts)
+	var ms = ast.lendProject(p)
+	var types = DebugTypes.new()
+	types.describeRoot(p, ms: ms, ref: refOf(record, inPlace: true))
+	let void = refOf(p.builtins.voidTy, inPlace: false)
+	types.closeRef(p, ms: ms, ref: void)
+	let described = types.finish(void)
+	ast.giveBack(p, ms: ms)
+	let entry = described.entryAt(0)
+	table.assertEqStr("{saidFields(described, at: 0)} of {entry.size} by {entry.align}", expected: "0 u1, 2 i2, 4 u4, 8 u1, 9 i1, 10 u2, 12 u8 of 20 by 8", label: "the parts")
+	let byte = described.fieldAt(entry.fieldFirst + 5).ref
+	table.assertEqStr("{described.fieldAt(described.entryAt(byte).fieldFirst + 1).offset} by {described.entryAt(byte).align}", expected: "1 by 1", label: "the word of an absent byte and its alignment")
+	if described.entryAt(byte).flag != mxdbg.MxdbgTypeFlagIndexed then panic("a byte or nothing is not described as its case index and its payload")
+end 'the parts of a record of the narrow layout are described where they lie, in the bytes that they take'
 
 test 'every form of a union has its own debug kind but the word forms, which share one'
 	for (form, kind) in [(ast.UnionForm.unionBoxed, mxdbg.MxdbgTypeKindUnion), (ast.UnionForm.unionCases, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionNiche, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionNull, mxdbg.MxdbgTypeKindUnionWord), (ast.UnionForm.unionString, mxdbg.MxdbgTypeKindUnionString), (ast.UnionForm.unionTagged, mxdbg.MxdbgTypeKindUnionTagged)] 'forms'

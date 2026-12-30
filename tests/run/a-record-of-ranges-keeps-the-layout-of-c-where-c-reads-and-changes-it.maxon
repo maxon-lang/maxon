@@ -1,0 +1,80 @@
+// The fields of a record that crosses lie where C has them, in the bytes of the C types that their ranges implement, however few bytes the
+// ranges take, both where C reads the record and where it changes it.
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> 951868800 for the day 60, a weekday 3: 2000-3-1 0:0:0
+//> beside: 200 7
+#if os(macOS)
+	let clockLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let clockLibrary = "libc.so.6"
+#endif
+
+typealias Sixtieth = int(0 to 60) implements CInt
+
+typealias Hour = int(0 to 23) implements CInt
+
+typealias Day = int(1 to 31) implements CInt
+
+typealias Month = int(0 to 11) implements CInt
+
+typealias YearsPast1900 = int(-1900 to 8000) implements CInt
+
+typealias Weekday = int(0 to 6) implements CInt
+
+typealias DayOfYear = int(0 to 365) implements CInt
+
+typealias Beside = int(0 to 255)
+
+// Moment is C's `struct tm` with the two fields that glibc and macOS add at its end.
+type Moment
+	export var second as Sixtieth
+	export var minute as Sixtieth
+	export var hour as Hour
+	export var day as Day
+	export var month as Month
+	export var year as YearsPast1900
+	export var weekday as Weekday
+	export var dayOfYear as DayOfYear
+	export var isSummer as CInt
+	export var offset as CInt64
+	export var zone as CInt64
+
+	static function of(year YearsPast1900, month Month, day Day) returns Self
+		return Self{second: 0, minute: 0, hour: 0, day: day, month: month, year: year, weekday: 0, dayOfYear: 0, isSummer: 0, offset: 0, zone: 0}
+	end 'of'
+end 'Moment'
+
+type Held
+	export var before as Beside
+	export var moment as Moment
+	export var past as Beside
+
+	static function around(consumes moment Moment) returns Self
+		return Self{before: 200, moment: moment, past: 7}
+	end 'around'
+end 'Held'
+
+foreign type Clock has library clockLibrary
+	foreign function timegm(mutates moment Moment) returns CInt64
+end 'Clock'
+
+// tellDay has C make the 30th of a February the day that it is.
+function tellDay(mutates clock Clock) throws ForeignError
+	var held = Held.around(Moment.of(100, month: 1, day: 30))
+	let seconds = try clock.timegm(held.moment)
+	let at = held.moment.clone()
+	print("{seconds} for the day {at.dayOfYear}, a weekday {at.weekday}: {at.year as CInt64 + 1900}-{at.month as CInt64 + 1}-{at.day} {at.hour}:{at.minute}:{at.second}\n")
+	print("beside: {held.before} {held.past}\n")
+end 'tellDay'
+
+function main() returns ExitCode
+	var clock = try Clock.open() otherwise panic("the library does not open")
+	var code = 0 as ExitCode
+	try tellDay(clock) otherwise (error) 'failed'
+		print("{error}\n")
+		code = 1
+	end 'failed'
+	clock.close()
+	return code
+end 'main'

@@ -289,6 +289,13 @@ type GivenTrial
 	end 'expectFilled'
 end 'GivenTrial'
 
+// withValue is laid with the value at, of bytes bytes that are held as holding, at offset.
+function withValue(laid ast.BodyLayout, at Count, offset Count, bytes Count, holding ast.HoldingKind) returns ast.BodyLayout
+	var changed = laid.clone()
+	table.setItemAt(changed.parts, at: at, value: ast.LaidPart.make(offset, bytes: bytes, alignment: bytes, signed: false, holding: holding))
+	return changed
+end 'withValue'
+
 test 'a body that reads its box by the layout that it is filled by is accepted, and by another is refused'
 	for kind in [StoragePlaceKind.capture, StoragePlaceKind.environment] 'kinds'
 		var t = GivenTrial.of(kind)
@@ -305,8 +312,7 @@ test 'a body that reads its box by the layout that it is filled by is accepted, 
 	let narrow = t.narrow.clone()
 	let held = t.held.clone()
 	// The bytes and the extension of each are right, and the first alone lies elsewhere.
-	var moved = narrow.clone()
-	try moved.parts.set(0, value: ast.LaidPart.make(25, bytes: 1, signed: false, holding: ast.HoldingKind.word)) otherwise panic("a box of no values")
+	let moved = withValue(narrow, at: 0, offset: 25, bytes: 1, holding: ast.HoldingKind.word)
 	t.expectReads("a capture read beside its place", reads: moved, laid: narrow, fragment: "goes to offset 25 for capture 0, Small, which its layout has at 24", values: held)
 	let fewer = boxOf(t.p, box: t.box, held: ast.HeldPartList from [table.itemAt(held, at: 0).clone()], purpose: ast.LayoutPurpose.proposed)
 	t.expectReads("a capture past the box", reads: narrow, laid: fewer, fragment: "goes to capture 1, Signed, and its box holds 1", values: held, kinds: IrKindList from [IrKind.kindScalar])
@@ -318,8 +324,7 @@ test 'the box of a body whose values overlap, or that is given others than it ho
 	t.expectFilled("too few values", laid: narrow, fragment: "gives 1 values to a box of 4", kinds: IrKindList from [IrKind.kindScalar])
 	let crossed = IrKindList from [IrKind.kindManaged, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
 	t.expectFilled("a reference in a byte", laid: narrow, fragment: "gives the managed %0 for value 0 of its body's box, which has 1 bytes for it", kinds: crossed)
-	var over = narrow.clone()
-	try over.parts.set(2, value: ast.LaidPart.make(24, bytes: wordBytes, signed: false, holding: ast.HoldingKind.box)) otherwise panic("a box of too few values")
+	var over = withValue(narrow, at: 2, offset: 24, bytes: wordBytes, holding: ast.HoldingKind.box)
 	t.expectFilled("values that overlap", laid: over, fragment: "the box of its body 0 has value 2 at 24, before 28, where the one before it ends")
 	over = narrow.clone()
 	over.bytes = 40

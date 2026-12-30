@@ -28,6 +28,7 @@ type Laid
 
 	static function start() returns Laid
 		var p = ir.irProject()
+		p.switches.emittedLayout = ast.LayoutPurpose.proposed
 		let u8 = whole(p, name: "U8", low: 0, high: u8Most)
 		let i8 = whole(p, name: "I8", low: -128, high: 127)
 		let i16 = whole(p, name: "I16", low: i16Least, high: i16Most)
@@ -171,7 +172,7 @@ end 'writeWhole'
 
 // runLaid runs main with the other functions given as a program that was lowered for the narrow layout.
 function runLaid(p ast.Project, main ir.IrFunction, others ir.IrFunctionList) returns Outcome
-	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, purpose: ast.LayoutPurpose.proposed)
+	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
 end 'runLaid'
 
 // optimizedFunctions is main and the other functions as the optimizer leaves them for native code.
@@ -292,11 +293,11 @@ test 'a closure holds each capture in the bytes of its type'
 	writePart(body, obj: own, offset: 24, bytes: 1, signed: false)
 	writePart(body, obj: own, offset: 26, bytes: 2, signed: true)
 	var made = body.idle()
-	ir.giveCaptures(made, p: t.p, captured: ast.TypeIDList from [t.u8, t.i16], owned: false, purpose: ast.LayoutPurpose.proposed)
-	let at = t.b.b.body(made)
-	let closure = t.b.reg(ir.IrKind.kindManaged)
+	ir.giveCaptures(made, p: t.p, captured: ast.TypeIDList from [t.u8, t.i16], owned: false)
 	let first = t.b.konst(250)
 	let second = t.b.konst(-250)
+	let closure = t.b.reg(ir.IrKind.kindManaged)
+	let at = t.b.b.body(made)
 	let instr = t.b.b.closureInstr(closure, body: at, captures: ir.regs2(first, b: second))
 	t.b.emit(instr)
 	let argument = t.b.konst(0)
@@ -553,86 +554,93 @@ test 'a read of an element extends its bytes as it says, which must give what th
 end 'a read of an element extends its bytes as it says, which must give what the element holds'
 
 // option is a union of a case that carries a payload of the type ty, and one that carries nothing: where no pattern of the payload's bytes
-// is spare, a byte of the case, 0 for the first, and then the payload.
+// is spare, a byte of the case, 0 for the first, and then the payload, both moved as one word (ast.CaseImage).
 function option(mutates t Laid, ty ast.TypeID) returns ast.TypeID
 	let some = ir.caseOf("some", payload: ast.TypeIDList from [ty])
 	let none = ir.caseOf("none", payload: ast.TypeIDList.create(0))
 	return ir.unionOf(t.p, name: "Option", cases: ast.CaseInfoList from [some, none], noncopyable: false)
 end 'option'
 
-// options is an array of two elements of bytes bytes of an option of the type ty, in a box of its own, which holds it.
+// options is an array of two options of no value of the type ty, in bytes bytes each, in a box of its own, which holds it.
 function options(mutates t Laid, ty ast.TypeID, bytes ir.Word) returns (ir.Reg, ir.Reg)
 	let element = option(t, ty: ty)
 	let list = ir.arrayType(t.p, element: element)
 	let holder = t.record("Holder", fields: ast.TypeIDList from [list])
 	let box = t.box(holder, bytes: 8)
-	let a = t.b.newArray()
-	fillRun(t.b, symbol: ir.Rt.rtRecsFillSized, a: a, count: 2, word: bytes)
+	let a = filledElements(t, count: 2, word: 1, bytes: bytes)
 	t.put(box, offset: 0, v: a, place: ir.rawAccess(ir.IrKind.kindManaged))
 	return (box, a)
 end 'options'
 
-test 'an element that is a case index and a payload keeps each in its bytes, and a copy of its bytes moves both'
-	var t = Laid.start()
-	let (box, a) = options(t, ty: t.u32, bytes: 8)
-	let first = laidElement(t, a: a, index: 0, bytes: 8)
-	let second = laidElement(t, a: a, index: 1, bytes: 8)
-	t.fill(first, parts: [(0, 1, false, 0), (4, 4, false, u32Most)])
-	t.fill(second, parts: [(0, 1, false, 1)])
-	let one = readElement(t, a: a, index: 0, shift: 3)
-	let two = t.take(second, offset: 0, place: ir.rawAccess())
-	t.put(first, offset: 0, v: two, place: ir.rawAccess())
-	t.put(second, offset: 0, v: one, place: ir.rawAccess())
-	t.write(first, offset: 0, bytes: 1)
-	t.write(second, offset: 0, bytes: 1)
-	t.write(second, offset: 4, bytes: 4)
-	t.expect("options of a u32", obj: box, wanted: "0 4294967295 1 1 0 4294967295 ")
-	var small = Laid.start()
-	let (held, bytes) = options(small, ty: small.u8, bytes: 2)
-	let zero = small.b.konst(0)
-	let at = small.b.reg(ir.IrKind.kindScalar)
-	small.b.emit(ir.newElemAddr(at, arr: bytes, index: zero, shift: 1))
-	small.fill(at, parts: [(0, 1, false, 0), (1, 1, false, u8Most)])
-	let area = small.area(8)
-	let whole = readElement(small, a: bytes, index: 0, shift: 1)
-	small.put(area, offset: 0, v: whole, place: ir.rawScalar(2))
-	small.write(area, offset: 1, bytes: 1)
-	small.expect("options of a u8", obj: held, wanted: "0 255 255 ")
-end 'an element that is a case index and a payload keeps each in its bytes, and a copy of its bytes moves both'
+// longMost is the option of the greatest number of four bytes as a register holds it, and byteMost that of a byte.
+let longMost = -4294967296 as ir.Word
 
-// expectOptionRefused requires that a store of n in bytes bytes at the byte offset of an element of options of a u8 is refused.
-function expectOptionRefused(offset Count, n ir.Word, bytes Count, does String, holds String)
+let byteMost = 65280 as ir.Word
+
+// storeElement stores n in bytes bytes at the address at of an element, and writeElement writes what lies there.
+function storeElement(mutates t Laid, at ir.Reg, n ir.Word, bytes Count)
+	let v = t.b.konst(n)
+	t.b.emit(ir.newStoreAt(at, src: v, place: ir.scalarPlaced(bytes)))
+end 'storeElement'
+
+function writeElement(mutates t Laid, at ir.Reg, bytes Count)
+	let v = t.b.reg(ir.IrKind.kindScalar)
+	t.b.emit(ir.newLoadAt(v, addr: at, filled: false, place: ir.scalarPlaced(bytes)))
+	writeWhole(t.b, v: v)
+end 'writeElement'
+
+test 'an element that is a case index and a payload moves as the one word of its bytes'
+	for (bytes, shift, most) in [(8, 3, longMost), (2, 1, byteMost)] 'widths'
+		var t = Laid.start()
+		let (box, a) = options(t, ty: t.u32 if bytes == 8 else t.u8, bytes: bytes as ir.Word)
+		let first = laidElement(t, a: a, index: 0, bytes: bytes as ir.Word)
+		let second = laidElement(t, a: a, index: 1, bytes: bytes as ir.Word)
+		writeElement(t, at: first, bytes: bytes as Count)
+		storeElement(t, at: first, n: most, bytes: bytes as Count)
+		writeElement(t, at: first, bytes: bytes as Count)
+		let one = readElement(t, a: a, index: 0, shift: shift as Count)
+		t.b.emit(ir.newStoreAt(second, src: one, place: ir.scalarPlaced(bytes as Count)))
+		storeElement(t, at: first, n: 0, bytes: bytes as Count)
+		writeElement(t, at: first, bytes: bytes as Count)
+		writeElement(t, at: second, bytes: bytes as Count)
+		t.expect("options of {bytes} bytes", obj: box, wanted: "1 {most} 0 {most} ")
+	end 'widths'
+end 'an element that is a case index and a payload moves as the one word of its bytes'
+
+// expectOptionRefused requires that a store of n in bytes bytes to an element of options of a u8 is refused.
+function expectOptionRefused(n ir.Word, bytes Count, does String, holds String)
 	var t = Laid.start()
 	let (_, a) = options(t, ty: t.u8, bytes: 2)
 	let element = laidElement(t, a: a, index: 1, bytes: 2)
-	t.store(element, offset: offset, n: n, bytes: bytes)
+	storeElement(t, at: element, n: n, bytes: bytes)
 	t.expectRefused(does, holds: holds)
 end 'expectOptionRefused'
 
-test 'a part of an element that is a case index and a payload takes what its type has there, and the element no read of other bytes'
-	expectOptionRefused(0, n: 2, bytes: 1, does: "writes 2 at byte 0 of record", holds: "a case index from 0 to 1")
-	expectOptionRefused(0, n: 1, bytes: 2, does: "a field write writes 2 unsigned bytes at byte 0 of record", holds: "a case index from 0 to 1 in 1 unsigned byte")
-	expectOptionRefused(1, n: 1, bytes: 2, does: "a field write writes 2 unsigned bytes at byte 2 of record", holds: "2 bytes")
+test 'an element that is a case index and a payload takes the word of a case and a value of its type, and no access of other bytes'
+	let held = "an integer from 0 to 255 past the case index 0, or 1"
+	expectOptionRefused(2, bytes: 2, does: "the store writes 2 at an element of array", holds: held)
+	expectOptionRefused(257, bytes: 2, does: "the store writes 257 at an element of array", holds: held)
+	expectOptionRefused(1, bytes: 1, does: "a write through an address moves 1 unsigned byte at an element of array", holds: "take 2")
 	var t = Laid.start()
 	let (_, a) = options(t, ty: t.u8, bytes: 2)
 	_ = readElement(t, a: a, index: 0, shift: 2)
-	t.expectRefused("moves 4 unsigned bytes of an element of 2 bytes", holds: "")
-end 'a part of an element that is a case index and a payload takes what its type has there, and the element no read of other bytes'
+	t.expectRefused("a read of an element moves 4 unsigned bytes at an element of array", holds: "take 2")
+end 'an element that is a case index and a payload takes the word of a case and a value of its type, and no access of other bytes'
 
-test 'a constant array of a case index and a payload to each element has the parts of each'
+test 'a constant array of a case index and a payload to each element has the word of each'
 	var t = Laid.start()
 	var values = ir.DatumWordList.create(0)
-	// The first element is of a payload of 255, the second of none, whose payload byte is padding, and the third of a payload of 0.
-	for n in [0, u8Most, 1, 0, 0, 0] 'values'
-		values.push(ir.DatumWord.number(n, bytes: 1, signed: false))
+	// The first element is of a payload of 255, the second of none, and the third of a payload of 0.
+	for n in [byteMost, 1, 0] 'values'
+		values.push(ir.DatumWord.number(n, bytes: 2, signed: false))
 	end 'values'
 	let a = constantElements(t, length: 3, values: values)
-	for (index, offset) in [(0, 0), (0, 1), (1, 0), (2, 0), (2, 1)] 'parts'
+	for index in [0, 1, 2] 'elements'
 		let element = laidElement(t, a: a, index: index as ir.Word, bytes: 2)
-		t.write(element, offset: offset as Count, bytes: 1)
-	end 'parts'
-	expectOutput("a constant of options", out: t.out(), wanted: "0 255 1 0 0 ")
-end 'a constant array of a case index and a payload to each element has the parts of each'
+		writeElement(t, at: element, bytes: 2)
+	end 'elements'
+	expectOutput("a constant of options", out: t.out(), wanted: "65280 1 0 ")
+end 'a constant array of a case index and a payload to each element has the word of each'
 
 // expectUnread requires that a read of a trio at the byte offset is refused.
 function expectUnread(offset Count, place ir.Placed, does String, holds String)
@@ -823,7 +831,7 @@ function expectNeighbours(offset Count, races bool)
 	t.writeTrio(trio)
 	t.b.drop(trio)
 	let main = t.b.idle()
-	let out = runChecked(t.p, modules: modulesOf(main, others: others1(writer)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, purpose: ast.LayoutPurpose.proposed)
+	let out = runChecked(t.p, modules: modulesOf(main, others: others1(writer)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
 	if races 'race'
 		expectOracle("one part", out: out, oracle: Oracle.dataRace, fragment: "a part of record")
 	end 'race' else 'none'
@@ -902,6 +910,7 @@ test 'the trials of the passes that make slots give here what they give there, b
 			if not (case.ofBox if isBox else case.ofArea) then continue 'holders'
 			let label = "{case.label}, of {"a box" if isBox else "a frame area"}"
 			var trial = case.trial(isBox)
+			trial.p.switches.emittedLayout = ast.LayoutPurpose.proposed
 			let main = trialFunction(trial)
 			var others = ir.IrFunctionList.create(0)
 			if trial.lendee != ast.noFunc 'lent'

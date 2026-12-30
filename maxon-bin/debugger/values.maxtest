@@ -498,7 +498,7 @@ end 'a split struct reads register, constant, string, nested in-place and dead f
 function narrowSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	for (name, size, flags) in [("Small", 1 as mxdbg.MxdbgIndex, 0 as mxdbg.MxdbgIndex), ("Half", 2, mxdbg.MxdbgTypeFlagSigned), ("Wide", 4, 0)] 'types'
-		w.addType(name, kind: mxdbg.MxdbgTypeKindIntRanged, size: size, align: size, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
+		addNumberType(w, name: name, size: size, flags: flags)
 	end 'types'
 	addStructType(w, name: "Ragged", size: 12, inPlace: false)
 	w.addField("first", offset: 0, typeId: 1)
@@ -524,6 +524,60 @@ test 'a value of fewer bytes than a word is read from its own, whatever lies bes
 	expectSplitPaths(host, reader: narrowSidecar(), reading: reading, paths: ["half", "rec.wide"], wanted: ["-5|", "4000000000|"])
 	if splitVerdict(host, reader: narrowSidecar(), reading: reading, spelled: "small == 200") != ConditionVerdict.holds then panic("a condition on a byte beside other values does not hold")
 end 'a value of fewer bytes than a word is read from its own, whatever lies beside it'
+
+// addNumberType adds an integer of size bytes, whose sign a read extends where flags says so.
+function addNumberType(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)
+	w.addType(name, kind: mxdbg.MxdbgTypeKindIntRanged, size: size, align: size, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
+end 'addNumberType'
+
+// addWordUnion adds a union held as a word of size bytes, whose case some carries a value of the type carried and whose case none is the
+// word empty.
+function addWordUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, carried mxdbg.MxdbgIndex, empty mxdbg.MxdbgIndex)
+	w.addType(name, kind: mxdbg.MxdbgTypeKindUnionWord, size: size, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: flags)
+	w.addField("some", offset: 1, typeId: carried)
+	w.addField("none", offset: empty, typeId: 1)
+end 'addWordUnion'
+
+// absentSidecar is the sidecar of main with the locals absent and present, unions held as four bytes whose case with no value is the word of
+// their every bit, nothing and least, the case index and the payload of one of a signed byte, and ones, an array of records of one byte in
+// register 0.
+function absentSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addType(voidPayloadName, kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	addNumberType(w, name: "Small", size: 1, flags: 0)
+	addNumberType(w, name: "Wide", size: 4, flags: 0)
+	addNumberType(w, name: "Signed", size: 1, flags: mxdbg.MxdbgTypeFlagSigned)
+	addWordUnion(w, name: "MaybeWide", size: 4, flags: 0, carried: 3, empty: 4294967295)
+	addWordUnion(w, name: "MaybeSigned", size: 2, flags: mxdbg.MxdbgTypeFlagIndexed, carried: 4, empty: 0)
+	addStructType(w, name: "One", size: 1, inPlace: true)
+	w.addField("only", offset: 0, typeId: 2)
+	w.addType("Array with One", kind: mxdbg.MxdbgTypeKindArray, size: 1, align: 8, elementTypeId: 7, flags: 0)
+	for (name, disp, typeId) in [("absent", -8 as mxdbg.MxdbgRecordFigure, 5 as mxdbg.MxdbgIndex), ("present", -4, 5), ("least", -10, 6), ("nothing", -12, 6)] 'slots'
+		w.addLocal(name, locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: disp, typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: mxdbg.MxdbgWholeLocal)
+	end 'slots'
+	addOverMain(w, name: "ones", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 8, flags: 0)
+	return readSidecar(w)
+end 'absentSidecar'
+
+// The word below the frame pointer holds, from its low end, the absence of a number of four bytes and the number 7, and the one below it, in its
+// upper half, a union that is its case index alone and one whose payload is -128. The box of the array follows them, and then its elements, 9 and
+// 200.
+test 'the absence of a value in under a word is told by its own bytes, and a record of one byte in an array is a record'
+	let host = WordMemory.of(splitFramePointer - 16, words: [0x8001000011111111, 0x7FFFFFFFF, 2, 2, splitFramePointer + 24, 0xFFFFFFFFFFFFC809])
+	let reading = readingOf(FrameRegisters.held(splitRegisters(splitFramePointer)))
+	var tree = ValueTree.new()
+	let ones = renderParent(tree, reader: absentSidecar(), host: host, reading: reading, name: "ones", display: "[2]", children: 2)
+	expectStruct(tree, node: childAt(tree, parent: ones, index: 0), fields: ["9"])
+	expectStruct(tree, node: childAt(tree, parent: ones, index: 1), fields: ["200"])
+	for name in ["absent", "nothing"] 'empty'
+		_ = renderSplitLocal(tree, reader: absentSidecar(), host: host, reading: reading, name: name, display: "none")
+	end 'empty'
+	for (name, payload) in [("present", "7"), ("least", "-128")] 'carried'
+		let held = renderParent(tree, reader: absentSidecar(), host: host, reading: reading, name: name, display: "some", children: 1)
+		expectNode(tree, index: childAt(tree, parent: held, index: 0), display: payload, unavailable: "")
+	end 'carried'
+	expectSplitPaths(host, reader: absentSidecar(), reading: reading, paths: ["ones.[1].only", "least.some"], wanted: ["200|", "-128|"])
+end 'the absence of a value in under a word is told by its own bytes, and a record of one byte in an array is a record'
 
 test 'a local is optimized out where a record says so, and is not live where none holds'
 	var w = mainSidecarWriter()

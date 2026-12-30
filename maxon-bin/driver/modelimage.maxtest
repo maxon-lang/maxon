@@ -18,13 +18,16 @@ function modelProgramOf(name String) returns ModelProgram
 	return modelProgramAt(runtimeTestFile(name))
 end 'modelProgramOf'
 
-// modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile, to be held where isHeld says so.
-function modelProgramAt(file String, isHeld bool = false) returns ModelProgram
+// modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile, to be held where isHeld says so,
+// with its values in the layout layout.
+function modelProgramAt(file String, isHeld bool = false, layout ast.LayoutPurpose = ast.LayoutPurpose.current) returns ModelProgram
 	let home = project.findHome()
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
-	let compiled = try compileForModel(file, options: modelOptions(process.options(home, cache: TestCache.cold), expect: expect), reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs) otherwise 'failed'
+	var options = modelOptions(process.options(home, cache: TestCache.cold), expect: expect)
+	options.runtimeSwitches.emittedLayout = layout
+	let compiled = try compileForModel(file, options: options, reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs) otherwise 'failed'
 		process.ended()
 		if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
 		panic("model image: {file} compiled to no image")
@@ -261,12 +264,12 @@ end 'assertRunsAsNative'
 
 // assertRunsAsNativeUnder is assertRunsAsNative under the schedule the search draws for seed 0 over the program's calibration run
 // where searched holds, as maxon interp --model runs it, and under round robin otherwise.
-function assertRunsAsNativeUnder(name String, searched bool)
+function assertRunsAsNativeUnder(name String, searched bool, layout ast.LayoutPurpose = ast.LayoutPurpose.current)
 	let file = runtimeTestFile(name)
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
 	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {joinErrors(errs)}")
-	let program = modelProgramAt(file)
+	let program = modelProgramAt(file, layout: layout)
 	var schedule = model.Schedule.roundRobin
 	if searched then schedule = model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound).switchPoints, processors: casewords.ProcessorChoices.every(), start: model.SearchStart.wholeRun)
 	let outcome = runOnModel(program, file: file, schedule: schedule, steps: model.stepBound, races: model.RaceMode.ends)

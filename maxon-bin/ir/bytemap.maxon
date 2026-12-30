@@ -39,6 +39,33 @@ export enum PlaceKind
 	end 'text'
 end 'PlaceKind'
 
+// PlaceImage is whether a place holds a value itself, or a union as its case index and its payload in one word (ast.CaseImage).
+export union PlaceImage
+	none
+	of(image ast.CaseImage)
+
+	function same(other PlaceImage) returns bool
+		return match self 'image'
+			none gives other.isNone()
+			of(image) gives other.isOf(image)
+		end 'image'
+	end 'same'
+
+	function isNone() returns bool
+		return match self 'image'
+			none gives true
+			of(_) gives false
+		end 'image'
+	end 'isNone'
+
+	function isOf(wanted ast.CaseImage) returns bool
+		return match self 'image'
+			none gives false
+			of(image) gives image.same(wanted)
+		end 'image'
+	end 'isOf'
+end 'PlaceImage'
+
 // Place is the bytes from at on that hold one value of the type ty, which is ast.noType for a part that is the layout's own (a
 // union's case index).
 export type Place
@@ -53,6 +80,8 @@ export type Place
 	export var high as Word
 	export var spare as Word
 	export var unsigned as bool
+	// images are the image that the place holds of a union's case index and its payload, which the bounds are of, and none for any other.
+	export var images as PlaceImage
 	// inByte is whether a call that is lent the place reads and writes it one byte at a time (lentInByte).
 	export var inByte as bool
 	export var ty as ast.TypeID
@@ -67,7 +96,7 @@ export type Place
 	end 'make'
 
 	static function movedIn(moved AccessCode, kind PlaceKind, at Count, bytes Count, ty ast.TypeID) returns Place
-		return Place{at: at, bytes: bytes, moved: moved, kind: kind, low: 0 as Word, high: 0 as Word, spare: 0 as Word, unsigned: false, inByte: false, ty: ty}
+		return Place{at: at, bytes: bytes, moved: moved, kind: kind, low: 0 as Word, high: 0 as Word, spare: 0 as Word, unsigned: false, images: PlaceImage.none, inByte: false, ty: ty}
 	end 'movedIn'
 
 	// record is the words of a value held in place, which no access moves whole.
@@ -120,9 +149,17 @@ export type Place
 	end 'admits'
 
 	function inBounds(n Word) returns bool
+		return match images 'image'
+			none gives self.bounds(n)
+			of(image) gives (try self.bounds(image.payloadOf(n as FullRangeInt) as Word) otherwise false)
+		end 'image'
+	end 'inBounds'
+
+	// bounds is whether the value n lies between low and high.
+	function bounds(n Word) returns bool
 		if unsigned then return bitsOfWord(n) >= bitsOfWord(low) and bitsOfWord(n) <= bitsOfWord(high)
 		return n >= low and n <= high
-	end 'inBounds'
+	end 'bounds'
 
 	function isBounded() returns bool
 		return kind == PlaceKind.placeNumber or kind == PlaceKind.placeBool or kind == PlaceKind.placeCase
@@ -136,27 +173,34 @@ export type Place
 
 	// holdsAlike is whether other holds what the place does in as many bytes, whatever the names of their types.
 	export function holdsAlike(other Place) returns bool
-		return kind == other.kind and self.movesAlike(other) and low == other.low and high == other.high and spare == other.spare and unsigned == other.unsigned and inByte == other.inByte
+		return kind == other.kind and self.movesAlike(other) and images.same(other.images) and low == other.low and high == other.high and spare == other.spare and unsigned == other.unsigned and inByte == other.inByte
 	end 'holdsAlike'
 
 	// liesWithin is whether every value that the place may hold is one that other may, held in one way: what a reader of other's type may
 	// be lent.
 	export function liesWithin(other Place) returns bool
-		if kind != other.kind or not self.movesAlike(other) then return false
+		if kind != other.kind or not self.movesAlike(other) or not images.same(other.images) then return false
 		if not self.isBounded() then return true
 		if not other.admits(spare) then return false
-		if unsigned == other.unsigned then return other.inBounds(low) and other.inBounds(high)
+		if unsigned == other.unsigned then return other.bounds(low) and other.bounds(high)
 		// Of an unsigned range and a signed one, only the unsigned reaches past a signed word.
-		return other.unsigned and low >= 0 and other.inBounds(low) and other.inBounds(high)
+		return other.unsigned and low >= 0 and other.bounds(low) and other.bounds(high)
 	end 'liesWithin'
 
 	// valueText is what the place holds, for a report.
 	export function valueText() returns String
 		if not self.isBounded() then return kind.text()
+		return match images 'image'
+			none gives self.boundsText()
+			of(image) gives "{kind.text()} from {low} to {high} past the case index {image.carrier}, or {spare}"
+		end 'image'
+	end 'valueText'
+
+	function boundsText() returns String
 		if unsigned then return "{kind.text()} from {bitsOfWord(low)} to {bitsOfWord(high)}"
 		let bounds = "{kind.text()} from {low} to {high}"
 		return bounds if self.inBounds(spare) else "{bounds} or {spare}"
-	end 'valueText'
+	end 'boundsText'
 end 'Place'
 
 let leastWordValue = -9223372036854775808 as Word
@@ -182,8 +226,7 @@ export type ByteMap
 		return ByteMap{places: PlaceList from [index.clone()], bytes: index.bytes, faults: ast.StringList.create(0)}
 	end 'ofCaseIndex'
 
-	// holdsParts is whether the map is of one value of parts: a record held in place, a view, or a union that is its case index and a
-	// payload.
+	// holdsParts is whether the map is of one value of parts: a record held in place or a view.
 	export function holdsParts() returns bool
 		return places.count() > 1
 	end 'holdsParts'
@@ -209,8 +252,8 @@ export type ByteMap
 		self.places.push(place)
 	end 'holdLaid'
 
-	// holdScalar adds the place of a value held as a word of nothing to drop, and those of the case index and the payload of a union
-	// held as both.
+	// holdScalar adds the place of a value held as a word of nothing to drop, one that holds an image where it is a union held as its case
+	// index and its payload.
 	function holdScalar(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, at Count, purpose ast.LayoutPurpose)
 		var place = scalarPlace(p, tt: tt, t: t, at: at)
 		if place.kind == PlaceKind.placeOpaque 'opaque'
@@ -218,13 +261,13 @@ export type ByteMap
 			return
 		end 'opaque'
 		let layout = layoutOf(p, tt: tt, t: t, held: held, purpose: purpose)
-		if layout.kind == ast.StorageKind.cases 'indexed'
-			self.holdIndex(at, taken: layout.indexBytes, ty: t, cases: casesOf(tt, reads: p.types, owner: t))
-			let payload = nichePayload(tt, reads: p.types, owner: t, caseIndex: payloadCase(tt, reads: p.types, t: t))
-			self.holdScalar(p, tt: tt, t: payload, held: held, at: bytesPast(at, bytes: layout.payloadStart()), purpose: purpose)
+		place.laid(layout)
+		if let image = try ast.caseImage(tt, reads: p.types, t: t, layout: layout, target: p.layoutTarget()) 'indexed'
+			place.images = PlaceImage.of(image)
+			place.spare = wordAt(emptyCase(tt, reads: p.types, t: t))
+			self.places.push(place)
 			return
 		end 'indexed'
-		place.laid(layout)
 		if ast.typeKind(tt, reads: p.types, t: t) == ast.TypeKind.unionTy and ast.unionForm(tt, reads: p.types, t: t) == ast.UnionForm.unionNiche 'niche'
 			place.admitSpare((try layout.spareWord() otherwise panic("ir: a union held as its payload with no spare pattern")) as Word)
 		end 'niche'

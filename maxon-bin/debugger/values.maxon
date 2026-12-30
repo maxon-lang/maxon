@@ -724,12 +724,18 @@ function scalarWord(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId 
 		split or
 		unavailable gives firstWord(host, reader: reader, held: held, source: source)
 	end 'source'
-	let signed = (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagSigned) != 0
 	return match consumes read 'read'
-		known(raw) gives ProgramWord.known(narrowed(raw, bytes: size, signed: signed))
+		known(raw) gives ProgramWord.known(typedWord(reader, typeId: typeId, raw: raw))
 		unread(reason) gives ProgramWord.unread(reason)
 	end 'read'
 end 'scalarWord'
+
+// typedWord is what a read of a value of the type typeId, which takes fewer bytes than a word, gives of its bytes, the low ones of raw.
+function typedWord(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns Count
+	let size = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
+	let signed = (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagSigned) != 0
+	return narrowed(raw, bytes: size, signed: signed)
+end 'typedWord'
 
 // takesFewerBytes is whether a value of a type is a number, a bool, an enum or a union's word that memory keeps in fewer bytes than a
 // word.
@@ -1053,7 +1059,7 @@ function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReade
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	return match wordCase(reader, typeId: typeId, raw: raw) 'case'
 		bare(k) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k))
-		carried(k) gives renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), parts: [casePart(reader, field: k, source: Source.words(raw, second: 0))], depth: depth)
+		carried(k) gives renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), parts: [casePart(reader, field: k, source: carriedSource(reader, typeId: typeId, field: k, raw: raw))], depth: depth)
 		unnamed gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {raw}>")
 	end 'case'
 end 'renderUnionWord'
@@ -1076,6 +1082,16 @@ function payloadOfWord(raw Count) returns Source
 	return Source.words(minus(raw, by: keyOfWord(raw)), second: 0)
 end 'payloadOfWord'
 
+// carriedSource is the payload that the word raw of the union typeId holds for the case at field: the word itself, or the bytes of it past
+// the case index (MxdbgTypeFlagIndexed), read as the payload's type is.
+function carriedSource(reader mxdbg.MxdbgReader, typeId Count, field Count, raw Count) returns Source
+	let isIndexed = (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagIndexed) != 0
+	if not isIndexed then return Source.words(raw, second: 0)
+	let payload = fieldType(reader, field: field)
+	let bytes = reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeSize) as Count
+	return Source.words(typedWord(reader, typeId: payload, raw: raw shr bitsOf(bytes)), second: 0)
+end 'carriedSource'
+
 // WordCase is the case a union held as a word holds: a case with no payload, the case whose payload the word is, or none the
 // debug info names, each by its field.
 union WordCase
@@ -1089,7 +1105,7 @@ end 'WordCase'
 function wordCase(reader mxdbg.MxdbgReader, typeId Count, raw Count) returns WordCase
 	let cases = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in cases.first upto cases.stop 'cases'
-		if isVoidCase(reader, field: k) and caseWord(reader, field: k) == raw then return WordCase.bare(k)
+		if isVoidCase(reader, field: k) and caseWord(reader, typeId: typeId, field: k) == raw then return WordCase.bare(k)
 	end 'cases'
 	if let k = try wordCarrier(reader, typeId: typeId) 'carrier'
 		return WordCase.carried(k)
@@ -1113,9 +1129,11 @@ function isVoidCase(reader mxdbg.MxdbgReader, field Count) returns bool
 	return reader.nameOf(reader.types, i: fieldType(reader, field: field)) == voidPayloadName
 end 'isVoidCase'
 
-// caseWord is the word that stands for the case at a field of a union held as a word, its offset with the sign carried.
-function caseWord(reader mxdbg.MxdbgReader, field Count) returns Count
+// caseWord is the word that stands for the case at a field of the type typeId, a union held as a word: its offset with the sign carried, or
+// what a read of the bytes that the union takes gives of it where those are fewer.
+function caseWord(reader mxdbg.MxdbgReader, typeId Count, field Count) returns Count
 	let word = reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count
+	if takesFewerBytes(reader, typeId: typeId) then return typedWord(reader, typeId: typeId, raw: word)
 	return (word or highOffsetBits) if word >= offsetSignBit else word
 end 'caseWord'
 
@@ -1130,12 +1148,18 @@ function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 	end 'read'
 	let e = try elementType(reader, typeId: typeId) otherwise return missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
 	let stride = strideOf(reader, typeId: typeId)
+	let inPlace = isInPlaceType(reader, typeId: e)
 	var parts = Array.create(0) as Array with Part
 	for i in 0 upto buffer.shown() 'elements'
-		parts.push(Part.make(elementName(i), typeId: e, source: buffer.element(i, stride: stride, held: held)))
+		parts.push(Part.make(elementName(i), typeId: e, source: buffer.element(i, stride: stride, inPlace: inPlace, held: held)))
 	end 'elements'
 	return renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", parts: parts, depth: depth)
 end 'renderArray'
+
+// isInPlaceType is whether a value of the type typeId is a record held among the bytes of its holder.
+function isInPlaceType(reader mxdbg.MxdbgReader, typeId Count) returns bool
+	return mxdbg.mxdbgTypeKindIsInPlace(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
+end 'isInPlaceType'
 
 // strideOf is the bytes between an array's elements: its type's size, from the layout owner.
 function strideOf(reader mxdbg.MxdbgReader, typeId Count) returns Count
@@ -1157,13 +1181,14 @@ type ArrayBuffer
 	end 'shown'
 
 	// element is where the element at an index is: the byte a packed buffer holds in place of a word, or its place in a buffer
-	// that keeps each element's words. It is nowhere where the view holds a word at its offset of a buffer it cannot name.
-	function element(index Count, stride Count, held HeldElements) returns Source
+	// that keeps each element's words, or a record held in place, which inPlace says. It is nowhere where the view holds a word at its
+	// offset of a buffer it cannot name.
+	function element(index Count, stride Count, inPlace bool, held HeldElements) returns Source
 		let offset = scaled(index, by: stride)
 		if held.hides(offset) then return Source.unavailable(optimizedOutReason.clone())
 		let at = plus(data, by: offset)
 		// A packed array's stride, its type's size, says that it packs.
-		return Source.byte(at) if stride == ast.packedElementBytes else Source.memory(at)
+		return Source.byte(at) if stride == ast.packedElementBytes and not inPlace else Source.memory(at)
 	end 'element'
 end 'ArrayBuffer'
 
@@ -1478,7 +1503,7 @@ function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, type
 	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind != mxdbg.MxdbgTypeKindUnionWord then panic("debugger: a step into a case of a type that is no union")
 	return match scalarWord(host, reader: reader, held: held, typeId: typeId, source: source) 'word'
-		known(raw) gives (PathPlace.placed(Place.value(Source.words(raw, second: 0))) if isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) else PathPlace.nowhere)
+		known(raw) gives (PathPlace.placed(Place.value(carriedSource(reader, typeId: typeId, field: field, raw: raw))) if isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) else PathPlace.nowhere)
 		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
 	end 'word'
 end 'heldCasePlace'
@@ -1531,7 +1556,8 @@ function elementAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId C
 		unread(reason) then return PathPlace.unread(reason, typed: true)
 	end 'read'
 	if index >= buffer.shown() then return PathPlace.nowhere
-	return PathPlace.placed(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId), held: held)))
+	let e = try elementType(reader, typeId: typeId) otherwise return PathPlace.unread(layoutNotDescribedReason.clone(), typed: true)
+	return PathPlace.placed(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId), inPlace: isInPlaceType(reader, typeId: e), held: held)))
 end 'elementAt'
 
 let dotByte = 46 as Byte

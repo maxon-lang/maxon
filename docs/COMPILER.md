@@ -5245,11 +5245,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type; a case that
   holds several values is typed by an `inPlaceStruct` named `<values>`, of that union and case alone, its fields the values
   under their names at their offsets from the first), a union held as a word
-  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), a union
+  that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche; one that is the image of
+  a case index and a payload says so by a flag, and a reader takes the payload from as many bytes up as its type has), a union
   held as its payload's String words those words (`unionString`, this compiler's, its cases at their case indexes, which a reader
   tells apart by the String niche), a union held as a tagged word that word (`unionTagged`, this compiler's, each case at its key, the
   low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), an enum
-  its case index (its cases' offsets), an integer alias 8 bytes and signed when its range is, a bool one byte. **The layout
+  its case index (its cases' offsets), an integer alias signed when its range is, both in the bytes that the emitted layout gives them, a bool one byte. **The layout
   owner is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
   table asks `ast.holdingKind` for a value of a type in a holder (`ast.Holder`: a variable, a field, an
   element, a payload, a capture) and matches on every `ast.HoldingKind` it answers (a word, a String's two words, the address of
@@ -6834,19 +6835,28 @@ size and each offset is the layout owner's.
 **The layout owner** (`ast.storageLayout`, `maxon-bin/ast/storage.maxon`) answers for one value: a concrete type, the way its
 holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target and a purpose
 (`ast.LayoutPurpose`). `language` is what `sizeof` gives, `current` what the emitted code keeps, `proposed` the narrow layout, where
-a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, and `proposedLanguage` the measure
-of that one, the same on every target: a union held as a value measures that value's bytes, an integer by its bounds over every
-system, and an address a word. No program sees the two proposed ones. Lowering and the back end ask for the emitted code by the
-project, which gives the target compiled for and the purpose (`Project.layoutPurpose`): `ast.emittedPurpose`, or the proposed layout
-where a test sets `Options.laysNarrow`, which no command line does and no cache keeps, so that the test runs a program as the narrow
-layout would have it (`driver/narrowcopies.maxtest`). `ast.emittedContents` is of a type's
+a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, `numeric` that one with an address of
+8 bytes on every target, and `proposedLanguage` the measure of `proposed`, the same on every target: a union held as a value measures that
+value's bytes, an integer by its bounds over every system, and an address a word. The three narrow ones share one descriptor: a purpose
+changes the room of an address and the bounds of an integer, and nothing else. A union of a scalar and nothing whose scalar has no pattern to
+spare in its bytes, as a full byte has none, is the index of its case in one byte and then the scalar at its own alignment. One access moves
+both, at whatever byte they lie, and a register holds the little-endian word of their bytes (`ast.CaseImage`): lowering puts a payload into
+it and takes it out (`ir.carriedWord`, `carriedPayload`), and the empty case is the word of its index. No program sees the narrow ones. Lowering and
+the back end ask for the emitted code by the project, which gives the target compiled for and the purpose (`Project.layoutPurpose`):
+the constant `ast.emittedPurpose`, which decides what `sizeof` measures too (`ast.valueSize`), or what a test sets in
+`ast.RuntimeSwitches.emittedLayout`. No command line sets it. As every switch
+of the runtime's it is a part of each key of the build cache, and the runtime and the library that a program is linked with are compiled
+in the program's layout, so that no value crosses from one layout to the other. `driver/narrowlayout.maxtest` and
+`driver/narrowcopies.maxtest` hold programs of the corpus to it, natively, in the interpreter, for wasm32 and on the machine model.
+`ast.emittedContents` is of a type's
 contents and `ast.emittedStride` of the distance from one value to the next. No record of a module's reads of the target holds such a question
 (`Project.layoutTarget`); a stride that the program sees is `ast.elementStride`'s, which records what decides it. The answer is an `ast.StorageLayout`: what the bytes are, how many and what
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
-them are the holder's to drop. Where the way alone decides the emitted distance it is `ast.currentStride`, and the word that no
-value of a type is `ast.currentSpareWord`. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
+them are the holder's to drop. The word that a register holds for the value that a type spares is `ast.emittedSpareWord`: what a read of
+the pattern gives, so that it goes to a place and comes back as it is. A holder that may not write the slot asks for a distance by
+`ast.emittedStrideRead`. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
 compile on a part that the type has not. The boxes of the runtime's that a type names (an
-array's, a view's, a cursor's, an interface value's, a frozen value's) keep their parts where `maxon-bin/backend/abi.tsv` says. `ast.byteSize` is what `sizeof` gives. A place of `maxon-bin/`
+array's, a view's, a cursor's, an interface value's, a frozen value's) keep their parts where `maxon-bin/backend/abi.tsv` says. `ast.valueSize` is what `sizeof` gives. A place of `maxon-bin/`
 that keeps a number of its own for such a size has a row of `maxon-bin/resolve/wordsizes.tsv`, with what removes it, which
 `resolve/wordsizes.maxtest` holds. A scalar's or an address's
 layout is computed as it is asked for, which costs less than finding it. That of a type's contents is walked once in a task and
@@ -7107,7 +7117,12 @@ is not the layout's; a `nested` part lies at its layout's offset or some multipl
 bytes than its word, as many as the layout of the place says where the place has a type.
 A capture and a value of an environment are held to the layout that is kept with the body, which one that was given another's fails. Whoever
 makes a body's box (`ir.boxFaults`) gives it as many values as its layout has, each with the bytes of its part and a number alone in fewer than a word, and
-that layout has its values one after another, each narrow one at a multiple of its bytes, inside the box.
+that layout has its values one after another, each narrow one at a multiple of its alignment, inside the box.
+It also follows the addresses (`ir.addressFaults`, `maxon-bin/ir/verifyaddresses.maxon`). The address of a typed place or of a slot of a number is
+read and written in the bytes and the extension of what lies there, a raw access of it staying inside, and an element that is found by a
+number of bytes (`rt.recs.elem`, `ElemAddr`) is accessed as a type whose layout takes as many. The addresses that edges join in a block's parameter
+say together what each says, so an access through a parameter that is on one way the address of two bytes and on another of one is refused.
+An element found by its word says nothing of a whole value, since a half of a pair in a buffer of groups is found so whatever it takes.
 `ir.slotFaults` refuses a narrow slot of a kind that owns a value or is a vector, one that an operation other than a
 load, a store or an `addr` names, and an access through a slot's address that goes past the slot's bytes.
 

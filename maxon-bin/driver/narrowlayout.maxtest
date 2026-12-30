@@ -1,0 +1,210 @@
+// The narrow layout (ast.LayoutPurpose.numeric) held by each part of the compiler that reads what it laid out: the verifier of the IR, the
+// interpreter, the machine model, the debugger's tables and what C is given, on a program of the corpus that keeps numbers of every width in
+// every place that keeps one. narrowcopies.maxtest has the values held in place.
+
+let boundsProgram = "numbers-of-every-width-keep-their-bounds-in-every-place-that-keeps-them"
+
+// LaidFault is a fault of the layout that a test writes into the IR of a program as lowered.
+enum LaidFault
+	// storedWord stores a word where a field of two bytes lies.
+	storedWord
+	// staleStride finds an element of two bytes by the words of today's.
+	staleStride
+	// signedReload reads a field that holds no number below 0 as one that does.
+	signedReload
+	// movedCapture reads a capture where another one begins.
+	movedCapture
+	// joinedPlaces reads two bytes through an address that is on one way that of a place of two and on the other of one.
+	joinedPlaces
+end 'LaidFault'
+
+// reachedAs is the place that x goes to, moved in bytes bytes whose sign a read extends where signed says so.
+function reachedAs(x ir.Instr, bytes Count, signed bool) returns ir.Placed
+	let held = (x.placed() and 0x70) as ir.AccessCode
+	return ir.placedAt(ir.placeOf(x.placed()), access: held or ir.movedAs(bytes, signed: signed))
+end 'reachedAs'
+
+// placeKindOf is the kind of the place that the access x of f names, where it names one.
+function placeKindOf(f ir.IrFunction, x ir.Instr) returns ir.StoragePlaceKind throws Miss
+	if not ir.hasPlace(x.op) or ir.placeOf(x.placed()) == ir.rawPlace then throw Miss.notFound
+	return f.placeAt(ir.placeOf(x.placed())).kind
+end 'placeKindOf'
+
+// fieldAccess is the first access of f by op of a field of bytes bytes whose reads extend a sign where signed says so.
+function fieldAccess(f ir.IrFunction, op ir.Opcode, bytes Count, signed bool) returns Count throws Miss
+	for (k, x) in f.instrs.enumerated() 'instrs'
+		if x.op != op or ir.bitsMoved(x.placed()) != ir.movedAs(bytes, signed: signed) then continue 'instrs'
+		let kind = try placeKindOf(f, x: x) otherwise continue 'instrs'
+		if kind == ir.StoragePlaceKind.part then return k as Count
+	end 'instrs'
+	throw Miss.notFound
+end 'fieldAccess'
+
+// plantLayoutFault writes fault into f, and throws where f has no place for it.
+function plantLayoutFault(mutates f ir.IrFunction, fault LaidFault) throws Miss
+	match fault 'fault'
+		storedWord then try plantAccess(f, op: ir.Opcode.opStoreField, signed: true, bytes: 8)
+		staleStride then try plantStride(f)
+		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, signed: false, bytes: 2)
+		movedCapture then try plantCapture(f)
+		joinedPlaces then try plantJoin(f)
+	end 'fault'
+end 'plantLayoutFault'
+
+// plantAccess has the first access by op of a field of two bytes, whose reads extend a sign where signed says so, move bytes bytes, whose
+// sign a read extends where that was not so.
+function plantAccess(mutates f ir.IrFunction, op ir.Opcode, signed bool, bytes Count) throws Miss
+	let k = try fieldAccess(f, op: op, bytes: 2, signed: signed)
+	var x = f.instrAt(k).clone()
+	x.setPlaced(reachedAs(x, bytes: bytes, signed: not signed))
+	ir.putInstr(f, k: k, x: x)
+end 'plantAccess'
+
+function plantStride(mutates f ir.IrFunction) throws Miss
+	for x in f.instrs.clone() 'calls'
+		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem then continue 'calls'
+		let bytes = ir.callRuntimeArg(f, x: x, i: 2)
+		for (k, made) in f.instrs.clone().enumerated() 'makers'
+			if made.dst != bytes or made.op != ir.Opcode.opConst or ir.constValue(made) != 2 then continue 'makers'
+			ir.putInstr(f, k: k as Count, x: ir.newConst(bytes, value: 8))
+			return
+		end 'makers'
+	end 'calls'
+	throw Miss.notFound
+end 'plantStride'
+
+function plantCapture(mutates f ir.IrFunction) throws Miss
+	for mutates body in f.bodies 'bodies'
+		for (k, x) in body.instrs.clone().enumerated() 'instrs'
+			if x.op != ir.Opcode.opLoadField then continue 'instrs'
+			let kind = try placeKindOf(body, x: x) otherwise continue 'instrs'
+			if kind != ir.StoragePlaceKind.capture then continue 'instrs'
+			let past = try ir.loadFieldOffset(x) + 2 otherwise panic("narrowlayout: a capture past memory")
+			ir.putInstr(body, k: k as Count, x: ir.newLoadField(x.dst, obj: ir.loadFieldObj(x), offset: past, place: x.placed()))
+			return
+		end 'instrs'
+	end 'bodies'
+	throw Miss.notFound
+end 'plantCapture'
+
+// plantJoin has the two ways of a branch that each lend a field of their own pass its address to the block that they meet in, whose first
+// read of a field reads the wider of them through that address.
+function plantJoin(mutates f ir.IrFunction) throws Miss
+	let wide = try blockOf(f, k: try fieldAccess(f, op: ir.Opcode.opFieldAddr, bytes: 2, signed: true))
+	let narrow = try blockOf(f, k: try fieldAccess(f, op: ir.Opcode.opFieldAddr, bytes: 1, signed: true))
+	let target = ir.jumpTarget(f.blockAt(wide.block).term)
+	let into = ir.blockIndex(target)
+	for k in f.blockAt(into).first upto f.blockAt(into).endAt 'reads'
+		if f.instrAt(k).op != ir.Opcode.opLoadField then continue 'reads'
+		let joined = f.newReg(ir.IrKind.kindScalar)
+		let read = f.instrAt(k).clone()
+		let place = f.instrAt(wide.at).placed()
+		ir.putInstr(f, k: k, x: ir.newLoadAt(read.dst, addr: joined, filled: false, place: place))
+		var block = f.blockAt(into).clone()
+		block.params = f.blockParams.count()
+		block.paramCount = 1
+		f.blockParams.push(joined)
+		table.setItemAt(f.blocks, at: into, value: block)
+		for way in [wide, narrow] 'ways'
+			var from = f.blockAt(way.block).clone()
+			from.term = ir.newJumpWith(target, argsStart: ir.indexOf(f.args.count()), argsCount: ir.indexOf(1))
+			f.args.push(f.instrAt(way.at).dst)
+			table.setItemAt(f.blocks, at: way.block, value: from)
+		end 'ways'
+		return
+	end 'reads'
+	throw Miss.notFound
+end 'plantJoin'
+
+// LentIn is an instruction and the block that it is in.
+type LentIn
+	let at as Count
+	let block as Count
+
+	static function make(at Count, block Count) returns Self
+		return Self{at: at, block: block}
+	end 'make'
+end 'LentIn'
+
+function blockOf(f ir.IrFunction, k Count) returns LentIn throws Miss
+	for b in 0 upto f.blocks.count() 'blocks'
+		if k >= f.blockAt(b).first and k < f.blockAt(b).endAt then return LentIn.make(k, block: b)
+	end 'blocks'
+	throw Miss.notFound
+end 'blockOf'
+
+// layoutProblems is what the verifier says of f, a function of compiled as lowered.
+function layoutProblems(compiled CompiledProgram, f ir.IrFunction) returns String
+	return ir.verifyIr(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, b: compiled.p.builtins, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, f: f, optimized: false).joined(separator: "\n")
+end 'layoutProblems'
+
+// plantedProgram is compiled with fault in the first of its functions that has a place for it, which the verifier must keep without it and
+// refuse with it, saying said.
+function plantedProgram(compiled CompiledProgram, fault LaidFault, said String) returns CompiledProgram
+	var broken = compiled.clone()
+	for (m, functions) in compiled.generated.modules.enumerated() 'modules'
+		for (i, whole) in functions.enumerated() 'functions'
+			var f = whole.clone()
+			if layoutProblems(compiled, f: f) != "" then panic("narrowlayout: the verifier refuses the program: {layoutProblems(compiled, f: f)}")
+			try plantLayoutFault(f, fault: fault) otherwise continue 'functions'
+			let problems = layoutProblems(compiled, f: f)
+			if not problems.contains(said) then panic("narrowlayout: the verifier says of {fault.name} `{problems}`, which holds no `{said}`")
+			var changed = thaw(functions)
+			table.setItemAt(changed, at: i as Count, value: f)
+			table.setItemAt(broken.generated.modules, at: m as Count, value: freeze(changed))
+			return broken
+		end 'functions'
+	end 'modules'
+	panic("narrowlayout: no function has a place for {fault.name}")
+end 'plantedProgram'
+
+test 'a program in the narrow layout prints what it prints in today s, and each fault of the layout in its IR is refused'
+	var made = TestDirectory.make("narrow", of: "bounds")
+	let compiled = narrowRuns(made, name: boundsProgram)
+	let stored = plantedProgram(compiled, fault: LaidFault.storedWord, said: "has the access of 8 bytes as word of part 1 of Reading, which its layout keeps as of 2 bytes as word, its sign extended")
+	let reloaded = plantedProgram(compiled, fault: LaidFault.signedReload, said: "has the access of 2 bytes as word, its sign extended of part 5 of Reading, which its layout keeps as of 2 bytes as word")
+	_ = plantedProgram(compiled, fault: LaidFault.staleStride, said: "goes through the address of an element of 8 bytes to a whole Maybe with Signed, of which one takes 2")
+	_ = plantedProgram(compiled, fault: LaidFault.movedCapture, said: "goes to offset")
+	_ = plantedProgram(compiled, fault: LaidFault.joinedPlaces, said: "goes through an address that is one of places read in two ways")
+	// The box of a record that is being made is of no type yet, so the word stored there is found by the read that follows.
+	for (broken, said) in [(stored, "reaches a part of"), (reloaded, "mistyped place")] 'interpreted'
+		let found = interpretedViolationOf(broken, name: boundsProgram)
+		if not found.contains(said) then panic("narrowlayout: the interpreter says `{found}`, which holds no `{said}`")
+	end 'interpreted'
+	made.ended()
+end 'a program in the narrow layout prints what it prints in today s, and each fault of the layout in its IR is refused'
+
+// narrowComponent is the path of the program, built for wasm32 in the narrow layout in made with the IR of it and of its runtime verified.
+function narrowComponent(made TestDirectory) returns String
+	var switches = ast.RuntimeSwitches.none()
+	switches.emittedLayout = ast.LayoutPurpose.numeric
+	let wasm = targetOrPanic("wasm32-wasi")
+	let given = made.process.options(project.findHome(), cache: TestCache.cold)
+	let shared = prepareCachedRuntime(wasm, cacheDir: given.cacheDir, sharesLibrary: false, verifies: true, tier: diag.CodeTier.build, switches: switches, given: given)
+	var options = testOptions(shared.blankOptions())
+	options.verifyIr = true
+	let exe = stagedExecutable(made.path, name: "bounds", target: wasm)
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileOn(shared, source: ProgramSource.held("bounds{sourceExtension}", text: corpusText(boundsProgram)), output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("narrowlayout: the program does not compile for wasm32: {joinErrors(errs)}")
+	if compiled.p.layoutPurpose() != ast.LayoutPurpose.numeric then panic("narrowlayout: the component is not in the narrow layout")
+	return exe
+end 'narrowComponent'
+
+test 'a program in the narrow layout is built for wasm32 with every access as the layout keeps it'
+	var made = TestDirectory.make("narrow", of: "wasm")
+	_ = narrowComponent(made)
+	made.ended()
+end 'a program in the narrow layout is built for wasm32 with every access as the layout keeps it'
+
+test 'the machine model runs a program and a runtime in the narrow layout as native code does'
+	assertRunsAsNativeUnder("a-string-reply-and-a-coroutine-with-more-than-eight-words-run-on-the-scheduler.maxon", searched: true, layout: ast.LayoutPurpose.numeric)
+end 'the machine model runs a program and a runtime in the narrow layout as native code does'
+
+test 'a record whose ranges take fewer bytes than the types of C that they stand for crosses to C in the layout of C'
+	// The clock that the program asks is one of the C libraries of Linux and macOS.
+	if hostTarget().system == ast.TargetSystem.windows then return
+	var made = TestDirectory.make("narrow", of: "foreign")
+	_ = narrowBuilds(made, name: "a-record-of-ranges-keeps-the-layout-of-c-where-c-reads-and-changes-it")
+	made.ended()
+end 'a record whose ranges take fewer bytes than the types of C that they stand for crosses to C in the layout of C'

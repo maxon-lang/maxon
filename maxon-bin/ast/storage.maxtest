@@ -74,6 +74,17 @@ type LaidTypes
 		self.add(name, t: t)
 	end 'addUnion'
 
+	// addEnums adds, for each of the counts, an enum of so many cases.
+	function addEnums(mutates self, counts Array with Count)
+		for cases in counts 'enums'
+			let t = declared(ms, kind: TypeKind.enumTy, name: "Of{cases}")
+			for _ in 0 upto cases 'cases'
+				addCaseOf(ms, owner: t, payloads: TypeIDList.create(0))
+			end 'cases'
+			self.add("of{cases}", t: t)
+		end 'enums'
+	end 'addEnums'
+
 	// addOptionalUnions adds the unions of a byte or a halfword and a case of nothing: one whose byte has a spare pattern, and
 	// those whose payload has none.
 	function addOptionalUnions(mutates self)
@@ -206,11 +217,12 @@ type LaidTypes
 	end 'contents'
 
 	// expect holds the contents of a type to a row: its name, after which a colon and fields declare it, and then its contents
-	// for the language, the emitted code, the narrow layout on a native target and on wasm32, and the measure of that one.
+	// for the language, the emitted code, the narrow layout on a native target and on wasm32, and the measure of that one. The narrow
+	// layout of the numbers alone is on every target the native one.
 	function expect(mutates self, row String)
 		let cells = row.split(" | ")
 		if cells.count() != 6 then panic("storage: a row of {cells.count()} cells: {row}")
-		let head = cells.get(0).split(":")
+		let head = table.itemAt(cells, at: 0).split(":")
 		let name = (try head.get(0) otherwise panic("storage: a row of no type")).clone()
 		if head.count() > 1 then self.addRecord(name.clone(), fields: head.get(1))
 		for target in knownTargets() 'targets'
@@ -218,10 +230,11 @@ type LaidTypes
 				let cell = match purpose 'purpose'
 					language gives 1 as Count
 					current gives 2
+					numeric gives 3
 					proposed gives 4 if target.isWasm() else 3
 					proposedLanguage gives 5
 				end 'purpose'
-				let want = cells.get(cell)
+				let want = table.itemAt(cells, at: cell)
 				table.assertEqStr(self.contents(name, target: target, purpose: purpose), expected: want, label: "{name} on {target.name()} for {purpose.name}")
 			end 'purposes'
 		end 'targets'
@@ -277,7 +290,7 @@ test 'a range takes the bytes, the extension and the spare pattern that the desi
 		laid.addRange("range", low: I128.fromInt(low), high: I128.fromInt(high))
 		table.assertEqStr(saidNarrow(laid, name: "range"), expected: want, label: "{low} to {high}")
 		let bytes = laid.word("range", purpose: LayoutPurpose.proposed).bytes
-		table.assertEqStr(bytesForEach(laid, name: "range"), expected: "8 8 {bytes} {bytes}", label: "{low} to {high} for each purpose")
+		table.assertEqStr(bytesForEach(laid, name: "range"), expected: "8 8 {bytes} {bytes} {bytes}", label: "{low} to {high} for each purpose")
 	end 'rows'
 	laid.addRange("everyCount", low: I128.zero(), high: I128.u64Max())
 	laid.addRange("everySigned", low: I128.i64Min(), high: I128.i64Max())
@@ -286,7 +299,7 @@ end 'a range takes the bytes, the extension and the spare pattern that the desig
 
 test 'a bool is one byte of the language and of the narrow layout, and a word where the emitted code holds it'
 	var laid = LaidTypes.make()
-	table.assertEqStr(bytesForEach(laid, name: "bool"), expected: "1 8 1 1", label: "a bool for the language, the emitted code, the narrow layout and its measure")
+	table.assertEqStr(bytesForEach(laid, name: "bool"), expected: "1 8 1 1 1", label: "a bool for the language, the emitted code, the narrow layouts and their measure")
 	table.assertEqStr(saidNarrow(laid, name: "bool"), expected: "1 by 1 unsigned spare 2", label: "the narrow bool")
 	table.assertEqStr(saidWhole(laid, name: "bool"), expected: "8 by 8 unsigned spare 2", label: "the word of a bool")
 	if elementKind(laid.ms.types, reads: laid.p.types, b: laid.p.builtins, t: laid.typeOf("bool")) != HoldingKind.word then panic("an array packs a bool")
@@ -294,14 +307,8 @@ end 'a bool is one byte of the language and of the narrow layout, and a word whe
 
 test 'a bit pattern, a float and a case take the bytes that hold them'
 	var laid = LaidTypes.make()
-	for cases in [1 as Count, 255, 256, 257] 'enums'
-		let t = declared(laid.ms, kind: TypeKind.enumTy, name: "Of{cases}")
-		for _ in 0 upto cases 'cases'
-			addCaseOf(laid.ms, owner: t, payloads: TypeIDList.create(0))
-		end 'cases'
-		laid.add("of{cases}", t: t)
-	end 'enums'
-	table.assertEqStr(across(laid, names: "bits16 bits64 float vector of1 of255 of256 of257", say: bytesForEach), expected: "bits16 8 8 2 2, bits64 8 8 8 8, float 8 8 8 8, vector 16 8 16 16, of1 8 8 1 1, of255 8 8 1 1, of256 8 8 1 1, of257 8 8 2 2", label: "the bytes for each purpose")
+	laid.addEnums([1, 255, 256, 257])
+	table.assertEqStr(across(laid, names: "bits16 bits64 float vector of1 of255 of256 of257", say: bytesForEach), expected: "bits16 8 8 2 2 2, bits64 8 8 8 8 8, float 8 8 8 8 8, vector 16 8 16 16 16, of1 8 8 1 1 1, of255 8 8 1 1 1, of256 8 8 1 1 1, of257 8 8 2 2 2", label: "the bytes for each purpose")
 	table.assertEqStr(across(laid, names: "of1 of255 of256 of257", say: saidNarrow), expected: "of1 1 by 1 unsigned spare 1, of255 1 by 1 unsigned spare 255, of256 1 by 1 unsigned spare none, of257 2 by 2 unsigned spare 257", label: "the narrow enums")
 	if laid.word("bits16", purpose: LayoutPurpose.proposed).kind != StorageKind.pattern then panic("a bit pattern is laid out as another kind")
 end 'a bit pattern, a float and a case take the bytes that hold them'
@@ -322,6 +329,44 @@ test 'an absent byte is its spare pattern where it has one, and otherwise a case
 	if full.kind != StorageKind.cases or full.pointers != HeldPointers.none then panic("a byte or nothing is no case index and its payload")
 end 'an absent byte is its spare pattern where it has one, and otherwise a case index beside the byte'
 
+// saidImage is the union name as a register holds it in the narrow layout of the numbers: its bytes and their alignment, the image of each of the
+// payloads, and the word of the case that has none.
+function saidImage(mutates laid LaidTypes, name String, payloads Array with FullRangeInt) returns String
+	laid.p.switches.emittedLayout = LayoutPurpose.numeric
+	let t = laid.typeOf(name)
+	let layout = laid.word(name, purpose: LayoutPurpose.numeric)
+	let image = try emittedCaseImage(laid.p, tt: laid.ms.types, t: t) otherwise return "no image"
+	var texts = StringList.create(0)
+	for payload in payloads 'payloads'
+		let word = image.carried(payload)
+		if (try image.payloadOf(word) otherwise panic("storage: the image {word} carries nothing")) != payload then panic("storage: the image {word} of {payload} carries another payload")
+		texts.push("{word}")
+	end 'payloads'
+	let empty = try emittedSpareWord(laid.p, tt: laid.ms.types, t: t) otherwise panic("storage: a union held as its payload has no word for its empty case")
+	if let carried = try image.payloadOf(empty) 'carries'
+		panic("storage: the empty case of {name} carries {carried}")
+	end 'carries'
+	return "{layout.bytes} by {layout.alignment}: {texts.joined(separator: " ")} or {empty}"
+end 'saidImage'
+
+test 'a register holds a case index and the payload beside it as the word of their bytes'
+	var laid = LaidTypes.make()
+	laid.addOptionalUnions()
+	laid.addRange("i8", low: I128.fromInt(-128), high: I128.fromInt(127))
+	laid.addUnion("signed", cases: "i8,")
+	laid.addUnion("lastSigned", cases: ",i16")
+	laid.addUnion("long", cases: "u32,")
+	laid.addEnums([256])
+	laid.addUnion("everyCase", cases: "of256,")
+	table.assertEqStr(saidImage(laid, name: "fullByte", payloads: [0, 1, 255]), expected: "2 by 1: 0 256 65280 or 1", label: "a byte or nothing")
+	table.assertEqStr(saidImage(laid, name: "fullHalf", payloads: [0, 1, 65535]), expected: "4 by 2: 1 65537 4294901761 or 0", label: "nothing or a halfword")
+	table.assertEqStr(saidImage(laid, name: "signed", payloads: [-128, -1, 127]), expected: "2 by 1: 32768 65280 32512 or 1", label: "a signed byte or nothing")
+	table.assertEqStr(saidImage(laid, name: "lastSigned", payloads: [-32768, -1, 0]), expected: "4 by 2: 2147483649 4294901761 1 or 0", label: "nothing or a signed halfword")
+	table.assertEqStr(saidImage(laid, name: "long", payloads: [0, 1, 4294967295]), expected: "8 by 4: 0 4294967296 -4294967296 or 1", label: "four bytes or nothing")
+	table.assertEqStr(saidImage(laid, name: "everyCase", payloads: [0, 255]), expected: "2 by 1: 0 65280 or 1", label: "a case of 256 or nothing")
+	table.assertEqStr(saidImage(laid, name: "sparedByte", payloads: [0]), expected: "no image", label: "a byte with a pattern to spare, or nothing")
+end 'a register holds a case index and the payload beside it as the word of their bytes'
+
 // narrowMeasure is the bytes that a value of a type takes in the measure of the narrow layout, on each known target.
 function narrowMeasure(mutates laid LaidTypes, name String) returns String
 	let holding = measuredKind(laid.ms.types, reads: laid.p.types, t: laid.typeOf(name))
@@ -331,6 +376,7 @@ function narrowMeasure(mutates laid LaidTypes, name String) returns String
 		if said != "" and said != bytes then panic("storage: {name} measures {said} and, on {target.name()}, {bytes}")
 		said = bytes
 	end 'targets'
+	table.assertEqStr("{narrowSize(laid.ms.types, reads: laid.p.types, t: laid.typeOf(name))}", expected: said, label: "the size of {name}")
 	return said
 end 'narrowMeasure'
 
@@ -345,8 +391,8 @@ test 'the measure of a union is that of the value it is held as, a word where th
 	laid.addUnion("boxed", cases: "u8 u8,")
 	laid.addUnion("maybeText", cases: "text,")
 	table.assertEqStr(across(laid, names: "colour sparedByte fullByte fullHalf maybeArray maybePoint either boxed maybeText", say: narrowMeasure), expected: "colour 1, sparedByte 1, fullByte 2, fullHalf 4, maybeArray 8, maybePoint 8, either 8, boxed 8, maybeText 8", label: "the measures")
-	table.assertEqStr(bytesForEach(laid, name: "colour"), expected: "8 8 1 1", label: "a union of no payload for each purpose")
-	table.assertEqStr(bytesForEach(laid, name: "fullByte"), expected: "8 8 2 2", label: "a byte or nothing for each purpose")
+	table.assertEqStr(bytesForEach(laid, name: "colour"), expected: "8 8 1 1 1", label: "a union of no payload for each purpose")
+	table.assertEqStr(bytesForEach(laid, name: "fullByte"), expected: "8 8 2 2 2", label: "a byte or nothing for each purpose")
 	laid.expect("Holds:u8 fullByte colour u8 | 0 8 16 24 of 32 by 8 | 0 8 16 24 of 32 by 8 | 0 1 3 4 of 5 by 1 | 0 1 3 4 of 5 by 1 | 0 1 3 4 of 5 by 1")
 end 'the measure of a union is that of the value it is held as, a word where that is a reference'
 
@@ -457,12 +503,13 @@ test 'the payloads of a case follow the case index, and the union is as large as
 	laid.expect("Cases | a word | 8 of 16, 8 16 24 of 32, of 16, 8 16 of 24, of 32 by 8 | 8 of 16, 8 12 16 of 24, of 8, 8 16 of 24, of 24 by 8 | 8 of 16, 8 12 16 of 24, of 8, 8 12 of 16, of 24 by 8 | a word")
 end 'the payloads of a case follow the case index, and the union is as large as its largest case'
 
-// strides are those of an element of a type, in the emitted code and in the narrow layout on a native target and on wasm32.
+// strides are those of an element of a type, in the emitted code, in the narrow layout on a native target and on wasm32, and on wasm32 in
+// that of the numbers alone.
 function strides(mutates laid LaidTypes, name String) returns String
 	let t = laid.typeOf(name)
 	let holding = elementKind(laid.ms.types, reads: laid.p.types, b: laid.p.builtins, t: t)
 	var texts = StringList.create(0)
-	for (target, purpose) in [(native, LayoutPurpose.current), (native, LayoutPurpose.proposed), (wasm, LayoutPurpose.proposed)] 'layouts'
+	for (target, purpose) in [(native, LayoutPurpose.current), (native, LayoutPurpose.proposed), (wasm, LayoutPurpose.proposed), (wasm, LayoutPurpose.numeric)] 'layouts'
 		texts.push("{storageStride(laid.ms.types, reads: laid.p.types, t: t, holding: holding, target: target, purpose: purpose)}")
 	end 'layouts'
 	return texts.joined(separator: " ")
@@ -480,13 +527,13 @@ test 'an element takes its layout with its padding, and one of a constant array 
 	laid.addRecord("Mixed", fields: "u8 u32 u8")
 	laid.addRecord("Owning", fields: "array u8")
 	laid.addUnion("MaybeText", cases: "text,")
-	table.assertEqStr(across(laid, names: "u8 bool i16 u32 u64 text MaybeText array Owning Mixed", say: strides), expected: "u8 1 1 1, bool 8 1 1, i16 8 2 2, u32 8 4 4, u64 8 8 8, text 16 16 16, MaybeText 16 16 16, array 8 8 4, Owning 8 8 4, Mixed 24 12 12", label: "the strides")
+	table.assertEqStr(across(laid, names: "u8 bool i16 u32 u64 text MaybeText array Owning Mixed", say: strides), expected: "u8 1 1 1 1, bool 8 1 1 1, i16 8 2 2 2, u32 8 4 4 4, u64 8 8 8 8, text 16 16 16 16, MaybeText 16 16 16 16, array 8 8 4 8, Owning 8 8 4 8, Mixed 24 12 12 12", label: "the strides")
 	let ofConstants = across(laid, names: "u8 bool i16 text MaybeText array Owning", say: constantStride)
 	table.assertEqStr(ofConstants, expected: "u8 1, bool 8, i16 8, text 16, MaybeText 16, array 8, Owning 8", label: "the strides of constants")
 end 'an element takes its layout with its padding, and one of a constant array what the emitted code gives it'
 
 // givenIn is where the box box keeps the values of types, a word of the runtime's for `raw` and the address of a variable for `address`,
-// and its bytes: in the emitted code, and in the narrow layout on a native target and on wasm32. A value whose sign a read extends has a
+// and its bytes: in the emitted code, in the narrow layout on a native target and on wasm32, and on wasm32 in that of the numbers alone. A value whose sign a read extends has a
 // `-` after its place.
 function givenIn(mutates laid LaidTypes, box BodyBox, types String) returns String
 	var held = HeldPartList.create(0)
@@ -504,7 +551,7 @@ function givenIn(mutates laid LaidTypes, box BodyBox, types String) returns Stri
 		held.push(HeldPart.make(t, holding: formKind(laid.ms.types, reads: laid.p.types, t: t)))
 	end 'types'
 	var text = ""
-	for (target, purpose) in [(wasm, LayoutPurpose.current), (native, LayoutPurpose.proposed), (wasm, LayoutPurpose.proposed)] 'layouts'
+	for (target, purpose) in [(wasm, LayoutPurpose.current), (native, LayoutPurpose.proposed), (wasm, LayoutPurpose.proposed), (wasm, LayoutPurpose.numeric)] 'layouts'
 		let layout = bodyLayout(laid.ms.types, reads: laid.p.types, box: box, held: held, target: target, purpose: purpose)
 		for part in layout.parts 'parts'
 			text = "{text}{part.offset}{"-" if part.signed else ""} "
@@ -516,28 +563,28 @@ end 'givenIn'
 
 test 'a closure keeps what it captured after its count and its code'
 	var laid = LaidTypes.make()
-	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: ""), expected: "of 24, of 24, of 16, ", label: "a closure of nothing")
-	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 i16 u32 bool"), expected: "24 40 56 72 of 88, 24 26- 28 32 of 40, 16 18- 20 24 of 32, ", label: "a closure of numbers")
-	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "address text"), expected: "24 40 of 56, 24 32 of 48, 16 24 of 40, ", label: "a closure of an address and a String")
-	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 text i16 array u32 bool"), expected: "24 40 56 72 88 104 of 120, 24 32 48- 56 64 68 of 72, 16 24 40- 44 48 52 of 56, ", label: "a closure of numbers around a String and a reference")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: ""), expected: "of 24, of 24, of 16, of 24, ", label: "a closure of nothing")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 i16 u32 bool"), expected: "24 40 56 72 of 88, 24 26- 28 32 of 40, 16 18- 20 24 of 32, 24 26- 28 32 of 40, ", label: "a closure of numbers")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "address text"), expected: "24 40 of 56, 24 32 of 48, 16 24 of 40, 24 32 of 48, ", label: "a closure of an address and a String")
+	table.assertEqStr(givenIn(laid, box: BodyBox.closure, types: "u8 text i16 array u32 bool"), expected: "24 40 56 72 88 104 of 120, 24 32 48- 56 64 68 of 72, 16 24 40- 44 48 52 of 56, 24 32 48- 56 64 68 of 72, ", label: "a closure of numbers around a String and a reference")
 end 'a closure keeps what it captured after its count and its code'
 
 test 'the environment of a parallel loop begins with its first value'
 	var laid = LaidTypes.make()
-	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 i16 u32 bool"), expected: "0 16 32 48 of 64, 0 2- 4 8 of 12, 0 2- 4 8 of 12, ", label: "numbers")
-	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 raw text"), expected: "0 16 32 of 48, 0 8 16 of 32, 0 8 16 of 32, ", label: "a number, a word and a String")
+	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 i16 u32 bool"), expected: "0 16 32 48 of 64, 0 2- 4 8 of 12, 0 2- 4 8 of 12, 0 2- 4 8 of 12, ", label: "numbers")
+	table.assertEqStr(givenIn(laid, box: BodyBox.environment, types: "u8 raw text"), expected: "0 16 32 of 48, 0 8 16 of 32, 0 8 16 of 32, 0 8 16 of 32, ", label: "a number, a word and a String")
 end 'the environment of a parallel loop begins with its first value'
 
 test 'a message s record keeps its service past the runtime s words, and then what the message carries'
 	var laid = LaidTypes.make()
-	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw u8 i16 u32 text bool"), expected: "40 48 56 64 72 88 of 96, 40 48 50- 52 56 72 of 80, 40 48 50- 52 56 72 of 80, ", label: "a message")
-	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw"), expected: "40 of 48, 40 of 48, 40 of 48, ", label: "a message of nothing")
+	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw u8 i16 u32 text bool"), expected: "40 48 56 64 72 88 of 96, 40 48 50- 52 56 72 of 80, 40 48 50- 52 56 72 of 80, 40 48 50- 52 56 72 of 80, ", label: "a message")
+	table.assertEqStr(givenIn(laid, box: BodyBox.message, types: "raw"), expected: "40 of 48, 40 of 48, 40 of 48, 40 of 48, ", label: "a message of nothing")
 end 'a message s record keeps its service past the runtime s words, and then what the message carries'
 
 test 'a coroutine s arguments follow one another from the first'
 	var laid = LaidTypes.make()
-	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "u8 i16 u32 bool address"), expected: "0 8 16 24 32 of 40, 0 2- 4 8 16 of 24, 0 2- 4 8 12 of 16, ", label: "numbers and an address")
-	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "bool text"), expected: "0 8 of 24, 0 8 of 24, 0 8 of 24, ", label: "a bool and a String")
+	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "u8 i16 u32 bool address"), expected: "0 8 16 24 32 of 40, 0 2- 4 8 16 of 24, 0 2- 4 8 12 of 16, 0 2- 4 8 16 of 24, ", label: "numbers and an address")
+	table.assertEqStr(givenIn(laid, box: BodyBox.arguments, types: "bool text"), expected: "0 8 of 24, 0 8 of 24, 0 8 of 24, 0 8 of 24, ", label: "a bool and a String")
 end 'a coroutine s arguments follow one another from the first'
 
 // A view of the queued messages lends a policy the words of a record from the case on as a value of the message union (ir.addMark).
@@ -550,7 +597,7 @@ test 'a message that carries its case holds its arguments where a box of the mes
 		let t = typeEntry(laid.ms.types, reads: laid.p.types, t: messages).caseAt(0).payloadAt(i).ty
 		held.push(HeldPart.make(t, holding: payloadKind(laid.ms.types, reads: laid.p.types, owner: messages, caseIndex: 0, index: i)))
 	end 'payloads'
-	for purpose in [LayoutPurpose.current, LayoutPurpose.proposed] 'purposes'
+	for purpose in [LayoutPurpose.current, LayoutPurpose.numeric, LayoutPurpose.proposed] 'purposes'
 		let record = bodyLayout(laid.ms.types, reads: laid.p.types, box: BodyBox.message, held: held, target: native, purpose: purpose)
 		let box = storageLayout(laid.ms.types, reads: laid.p.types, t: messages, holding: HoldingKind.inPlace, target: native, purpose: purpose)
 		for i in 0 upto 4 'payloads'
@@ -717,3 +764,95 @@ test 'the layout of one binding never answers for another, in either order'
 		end 'rows'
 	end 'orders'
 end 'the layout of one binding never answers for another, in either order'
+
+// samplesOf are types of the kind kind whose values hold no reference, and none where every value of the kind is one or it has no value.
+function samplesOf(kind TypeKind) returns StringList
+	return match kind 'kind'
+		primBool gives ["bool"]
+		intRange gives ["u8", "u16", "i16", "u32", "u64", "bits16", "bits64", "i8", "most"]
+		constInt gives ["seven", "below"]
+		floatRange gives ["float"]
+		constFloat gives ["half"]
+		record gives ["Mixed", "Small", "Around", "Empty"]
+		enumTy gives ["of1", "of256", "of257"]
+		unionTy gives ["colour", "sparedByte", "fullByte", "fullHalf", "maybeI8", "maybeLong", "maybeBool", "maybeCase"]
+		builtinSlotKey gives ["slotKey"]
+		builtinVector128 gives ["vector"]
+		builtinVector256 gives ["vector256"]
+		invalid or
+		primVoid or
+		primNever or
+		typeParam or
+		primString or
+		primCharacter or
+		primCString or
+		builtinArray or
+		builtinLogSink or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		interfaceTy or
+		funcTy gives StringList.create(0)
+	end 'kind'
+end 'samplesOf'
+
+// addSamples adds the types of samplesOf that LaidTypes has not.
+function addSamples(mutates laid LaidTypes)
+	laid.addOptionalUnions()
+	laid.addEnums([1, 256, 257])
+	laid.addRange("i8", low: I128.fromInt(-128), high: I128.fromInt(127))
+	let seven = internConstInt(laid.ms.types, reads: laid.p.types, val: I128.fromInt(7))
+	let below = internConstInt(laid.ms.types, reads: laid.p.types, val: I128.fromInt(-300))
+	let half = internConstFloat(laid.ms.types, reads: laid.p.types, bits: 4602678819172646912)
+	laid.add("seven", t: seven)
+	laid.add("below", t: below)
+	laid.add("half", t: half)
+	laid.add("vector256", t: laid.p.builtins.vector256Ty)
+	laid.addInstance("slotKey", origin: laid.p.builtins.slotKeyOrigin, argument: "u8")
+	laid.addRecord("Small", fields: "u8 fullByte")
+	laid.addRecord("Mixed", fields: "u8 u32 i16")
+	laid.addRecord("Around", fields: "u8 Small u16")
+	laid.addRecord("Empty", fields: "")
+	laid.addUnion("colour", cases: ",,")
+	laid.addUnion("maybeI8", cases: ",i8")
+	laid.addUnion("maybeLong", cases: "u32,")
+	laid.addUnion("maybeBool", cases: "bool,")
+	laid.addUnion("maybeCase", cases: "of256,")
+end 'addSamples'
+
+test 'the measure of the language and the narrow layouts of the emitted code agree on every kind of value that holds no reference'
+	var laid = LaidTypes.make()
+	addSamples(laid)
+	for kind in TypeKind.allCases 'kinds'
+		for name in samplesOf(kind) 'samples'
+			let t = laid.typeOf(name)
+			if typeKind(laid.ms.types, reads: laid.p.types, t: t) != kind then panic("storage: {name} is no {kind.name}")
+			laid.addRecord("Holds {name}", fields: "u8 {name} u8")
+			let elements = laid.typesOf("u8 {name} u8")
+			let tuple = tupleType(laid.ms.types, reads: laid.p.types, elems: elements)
+			laid.add("tuple of {name}", t: tuple)
+			let alone = measuredKind(laid.ms.types, reads: laid.p.types, t: t)
+			let element = elementKind(laid.ms.types, reads: laid.p.types, b: laid.p.builtins, t: t)
+			for target in knownTargets() 'targets'
+				for purpose in [LayoutPurpose.numeric, LayoutPurpose.proposed] 'purposes'
+					let label = "{name} on {target.name()} for {purpose.name}"
+					let measured = laid.layout(name, holding: alone, target: target, purpose: LayoutPurpose.proposedLanguage)
+					let emitted = laid.layout(name, holding: alone, target: target, purpose: purpose)
+					table.assertEqStr("{emitted.bytes} by {emitted.alignment}", expected: "{measured.bytes} by {measured.alignment}", label: label)
+					for holder in ["Holds {name}", "tuple of {name}"] 'holders'
+						// A tuple holds a record in a box of its own.
+						if kind == TypeKind.record and holder.startsWith("tuple") then continue 'holders'
+						table.assertEqStr(laid.contents(holder, target: target, purpose: purpose), expected: laid.contents(holder, target: target, purpose: LayoutPurpose.proposedLanguage), label: "{holder}, {label}")
+					end 'holders'
+					let stride = storageStride(laid.ms.types, reads: laid.p.types, t: t, holding: element, target: target, purpose: purpose)
+					expectCount(stride, expected: measured.room().stride(), label: "an element, {label}")
+				end 'purposes'
+			end 'targets'
+		end 'samples'
+	end 'kinds'
+end 'the measure of the language and the narrow layouts of the emitted code agree on every kind of value that holds no reference'
