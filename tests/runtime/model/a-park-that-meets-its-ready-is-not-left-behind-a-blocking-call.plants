@@ -1,8 +1,10 @@
 # The faults that a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call.maxon must find.
 # docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
 
-# A green thread whose park met its ready is not run on at once and is put as the next to run of its processor with no
-# thread woken for it, so it can stay behind a blocking call there.
+# A green thread whose park met its ready is not run on at once and is put as the next to run of its processor. A turn that looks at
+# the global queue first then takes the green thread of there and wakes no thread for the one behind it, so that one can stay behind a
+# blocking call. The turn of the scheduler itself wakes one (findRunnable, takenFirst) and heals the first half of the fault alone, so the
+# row takes that turn at the park.
 row a-park-that-met-its-ready-goes-through-the-run-queue
 file runtime/green.maxon
 red a green thread is the next to run of a processor in a blocking call
@@ -11,4 +13,14 @@ seeds 2000
 -			inherits = true
 -			continue 'runs'
 +			runqPut(held, g: g, next: true)
-+			return
++			if not globalsTurn(held) or not globalQueued(scheduler) then return
++			lock(scheduler, offset: schedLockOffset)
++			next = globalGet(scheduler, proc: held, most: 1)
++			unlock(scheduler, offset: schedLockOffset)
++			if next == noGreen then return
++			if not isBehaviourEntry(next) and __Raw.loadWord(next, offset: greenLockedOffset) != noThread 'elsewhere'
++				startPinned(thread, g: next)
++				return
++			end 'elsewhere'
++			inherits = false
++			continue 'runs'
