@@ -61,14 +61,104 @@ function slotHandle(slot Count) returns Count
 	return __Raw.loadWord(slot, offset: slotHandleOffset)
 end 'slotHandle'
 
-// standardSlot is the slot of standard output (0) or standard error (1).
+// Resolve before choosing either the lock or the slot. After takeover, print and a logger on either standard
+// stream share the error stream's lock and console carry. Only a frame can use the output lock.
+function standardWriter(stream Count) returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.loadAcquire(__Raw.stdoutAddress(), offset: outputTakenOffset) == set 'taken'
+			return standardErrorStream if stream == standardOutputStream else stream
+		end 'taken'
+	#endif
+	return standardOutputStream if stream == standardFrameStream else stream
+end 'standardWriter'
+
 function standardSlot(stream Count) returns Count
 	if stream == standardErrorStream then return __Raw.stderrAddress()
 	if stream == standardOutputStream then return __Raw.stdoutAddress()
+	#if os(Windows) or os(Linux) or os(macOS)
+		if stream == standardFrameStream then return frameSlot()
+	#endif
 	panic("standardSlot: no standard stream {stream}")
 end 'standardSlot'
 
+#if os(Windows) or os(Linux) or os(macOS)
+	function frameSlot() returns Count
+		return __Raw.wrappingAdd(__Raw.stdoutAddress(), right: frameSlotOffset)
+	end 'frameSlot'
+
+	// The compiler takes the stream at entry, before any writer or child can see the handles part way through the change.
+	function takeStandardOutput()
+		let output = __Raw.stdoutAddress()
+		if __Raw.loadAcquire(output, offset: outputTakenOffset) == set then panic("standard output already taken")
+		let saved = redirectOutput()
+		initSlot(frameSlot(), handle: saved)
+		initSlot(output, handle: slotHandle(__Raw.stderrAddress()))
+		__Raw.storeRelease(output, offset: outputTakenOffset, value: set)
+	end 'takeStandardOutput'
+#endif
+
+#if os(Linux) or os(macOS)
+	function redirectOutput() returns Count
+		// A program without a scheduler may still have a closed descriptor. Go's checkfds fills each hole in order.
+		reopenStandardFds()
+		var saved = fdCopiedFrom(stdoutFd, lowest: standardStreams)
+		while interrupted(saved) 'copy'
+			saved = fdCopiedFrom(stdoutFd, lowest: standardStreams)
+		end 'copy'
+		if failed(saved) then panic("cannot keep standard output for frames")
+		#if os(Linux)
+			let result = syscallRetrying(linuxSysDup3, arg1: stderrFd, arg2: stdoutFd, arg3: noFlags)
+		#else
+			var result = checkedInt(__Raw.callImport2("dup2", arg1: stderrFd, arg2: stdoutFd))
+			while interrupted(result) 'replace'
+				result = checkedInt(__Raw.callImport2("dup2", arg1: stderrFd, arg2: stdoutFd))
+			end 'replace'
+		#endif
+		if failed(result) then panic("cannot redirect standard output to standard error")
+		return saved
+	end 'redirectOutput'
+#endif
+
 #if os(Windows)
+	function nullOutputHandle() returns Count
+		let (handle, code) = openNullStream()
+		if code != 0 then panic("cannot open the null device for a missing standard stream")
+		return handle
+	end 'nullOutputHandle'
+
+	function setStandardHandle(stream StandardStream, handle Count)
+		if dword(__Raw.callImport2("SetStdHandle", arg1: standardHandleName(stream), arg2: handle)) == 0 'failed'
+			panic("cannot replace a standard handle")
+		end 'failed'
+	end 'setStandardHandle'
+
+	function redirectOutput() returns Count
+		// A replacement can reuse a closed handle's number. Check every stream before opening one.
+		let original = slotHandle(__Raw.stdoutAddress())
+		let errors = slotHandle(__Raw.stderrAddress())
+		let input = slotHandle(__Raw.stdinAddress())
+		let outputMissing = standardStreamKind(outputStream as Count) == streamClosed
+		let errorMissing = errors == original or standardStreamKind(errorStream as Count) == streamClosed
+		if input != 0 and standardStreamKind(inputStream as Count) == streamClosed 'closed'
+			setStandardHandle(inputStream, handle: 0)
+			initSlot(__Raw.stdinAddress(), handle: 0)
+		end 'closed' else if input == original and not outputMissing 'duplex'
+			let reader = try privateHandleOf(input) otherwise panic("cannot keep duplex standard input")
+			setStandardHandle(inputStream, handle: reader)
+			initSlot(__Raw.stdinAddress(), handle: reader)
+		end 'duplex'
+		let output = nullOutputHandle() if outputMissing else original
+		if errorMissing 'missing'
+			let sink = nullOutputHandle()
+			setStandardHandle(errorStream, handle: sink)
+			initSlot(__Raw.stderrAddress(), handle: sink)
+		end 'missing'
+		let saved = try privateHandleOf(output) otherwise panic("cannot keep standard output for frames")
+		setStandardHandle(outputStream, handle: slotHandle(__Raw.stderrAddress()))
+		if dword(__Raw.callImport1("CloseHandle", arg1: output)) == 0 then panic("cannot close old standard output")
+		return saved
+	end 'redirectOutput'
+
 	// noOverlapped is WriteFile's lpOverlapped for a handle that is written in order.
 	let noOverlapped = 0 as Count
 
@@ -376,7 +466,7 @@ end 'standardSlot'
 
 	// Go's os/file_unix.go epipecheck uses the identity of the output stream. An ordinary file can reuse its fd.
 	function writeProgramSlot(slot Count, data Count, length Count) returns Count
-		let standard = slot == __Raw.stdoutAddress() or slot == __Raw.stderrAddress()
+		let standard = slot == __Raw.stdoutAddress() or slot == __Raw.stderrAddress() or slot == frameSlot()
 		let result = writeAll(slotHandle(slot), data: data, length: length, standard: slot if standard else 0)
 		if standard and result == epipe then dieOfSignal(brokenPipeSignal, exitCode: brokenPipeExitCode)
 		return result
@@ -405,15 +495,16 @@ function writeStandardBytes(stream Count, data Count, length Count)
 		writeStandardAlone(stream, data: data, length: length)
 		return
 	end 'alone'
-	let record = logStreamRecord(logTable(), stream: stream)
+	let writer = standardWriter(stream)
+	let record = logStreamRecord(logTable(), stream: writer)
 	logLock(record)
-	_ = writeSlotBlocking(standardSlot(stream), data: data, length: length)
+	_ = writeSlotBlocking(standardSlot(writer), data: data, length: length)
 	mutexUnlock(record, offset: logMutexOffset)
 end 'writeStandardBytes'
 
 // writeStandardAlone is writeStandardBytes in a program without the scheduler, whose one thread needs no lock.
 function writeStandardAlone(stream Count, data Count, length Count)
-	_ = writeSlotBlocking(standardSlot(stream), data: data, length: length)
+	_ = writeSlotBlocking(standardSlot(standardWriter(stream)), data: data, length: length)
 end 'writeStandardAlone'
 
 #if os(Windows) or os(Linux) or os(macOS)
@@ -1033,6 +1124,9 @@ end 'systemExit'
 function lastActs(scheduler Count)
 	flushSlot(__Raw.stdoutAddress())
 	flushSlot(__Raw.stderrAddress())
+	#if os(Windows)
+		flushSlot(frameSlot())
+	#endif
 	#if os(macOS)
 		lendsLeft(scheduler)
 	#endif

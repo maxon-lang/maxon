@@ -1,4 +1,5 @@
 union WinObject
+	stream(index Count)
 	worker(index ThreadIndex)
 	event(id Count)
 	timer(id Count)
@@ -7,6 +8,7 @@ union WinObject
 end 'WinObject'
 
 enum WinObjectKind
+	stream
 	worker
 	event
 	timer
@@ -21,6 +23,7 @@ end 'waitableKind'
 extension WinObject
 	function identity() returns (WinObjectKind, Count)
 		return match self 'object'
+			stream(index) gives (WinObjectKind.stream, index)
 			worker(index) gives (WinObjectKind.worker, index as Count)
 			event(id) gives (WinObjectKind.event, id)
 			timer(id) gives (WinObjectKind.timer, id)
@@ -72,7 +75,7 @@ end 'WinSlot'
 
 typealias WinSlots = Array with WinSlot
 
-let firstWinHandle = windowsHandleBase + standardStreams * windowsHandleStride
+let winNullStream = standardStreams
 
 let winCurrentThread = 0xfffffffffffffffe as Count
 
@@ -84,6 +87,7 @@ let winAccessDenied = 5 as Count
 type WindowsHandles
 	var slots as WinSlots
 	var free as Words
+	var standard as Words
 
 	function idOfKind(handle Count, kind WinObjectKind) returns Count throws Miss
 		let found = try self.lookup(handle)
@@ -93,7 +97,12 @@ type WindowsHandles
 	end 'idOfKind'
 
 	static function new() returns WindowsHandles
-		return WindowsHandles{slots: WinSlots.create(0), free: Words.create(0)}
+		var handles = WindowsHandles{slots: WinSlots.create(0), free: Words.create(0), standard: Words.create(0)}
+		for stream in 0 upto standardStreams 'streams'
+			let handle = handles.open(WinObject.stream(stream))
+			handles.standard.push(handle)
+		end 'streams'
+		return handles
 	end 'new'
 
 	function open(mutates self, consumes object WinObject, canWait bool = true) returns Count
@@ -105,11 +114,11 @@ type WindowsHandles
 			at = free.pop()
 			table.setItemAt(slots, at: at, value: slot)
 		end 'reuse'
-		return windowsHandleAt(ir.wrapAdd(standardStreams, b: at))
+		return windowsHandleAt(at)
 	end 'open'
 
 	function slotOf(handle Count) returns Count throws Miss
-		let offset = try handle - firstWinHandle otherwise throw Miss.notFound
+		let offset = try handle - windowsHandleBase otherwise throw Miss.notFound
 		if offset mod windowsHandleStride != 0 then throw Miss.notFound
 		let at = offset / windowsHandleStride
 		if at >= slots.count() then throw Miss.notFound

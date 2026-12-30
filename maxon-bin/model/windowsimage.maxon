@@ -2,6 +2,8 @@ let windowsProgramPath = "C:\\maxon\\program.exe"
 
 let winGenericRead = 0x80000000 as Count
 
+let winGenericWrite = 0x40000000 as Count
+
 let winShareAll = 7 as Count
 
 let winOpenExisting = 3 as Count
@@ -25,14 +27,21 @@ extension Machine
 		return 1
 	end 'winQueryFullProcessImageNameW'
 
-	function winCreateFileW(mutates self, args Words) returns Count
-		if (argumentAt(args, at: 1) and cIntMask) != winGenericRead or (argumentAt(args, at: 2) and cIntMask) != winShareAll or argumentAt(args, at: 3) != 0 or (argumentAt(args, at: 4) and cIntMask) != winOpenExisting or (argumentAt(args, at: 5) and cIntMask) != winFileAttributeNormal or argumentAt(args, at: 6) != 0 then return self.importGap("CreateFileW outside a shared read of an existing file", kind: casewords.GapKind.files)
-		let name = argumentAt(args, at: 0)
-		let path = "\\\\?\\{windowsProgramPath}.mxdbg"
+	function windowsPathIs(mutates self, name Count, path String) returns bool
 		for i in 0 upto path.byteLength() 'units'
-			if self.load(wideAt(name, index: i), width: ir.RawWidth.width16) != path.byteAt(i) as Count then return self.importGap("CreateFileW on a path other than the trace sidecar", kind: casewords.GapKind.files)
+			if self.load(wideAt(name, index: i), width: ir.RawWidth.width16) != path.byteAt(i) as Count then return false
 		end 'units'
-		if self.load(wideAt(name, index: path.byteLength()), width: ir.RawWidth.width16) != 0 then return self.importGap("CreateFileW past the trace sidecar name", kind: casewords.GapKind.files)
+		return self.load(wideAt(name, index: path.byteLength()), width: ir.RawWidth.width16) == 0
+	end 'windowsPathIs'
+
+	function winCreateFileW(mutates self, args Words) returns Count
+		if (argumentAt(args, at: 2) and cIntMask) != winShareAll or (argumentAt(args, at: 4) and cIntMask) != winOpenExisting or (argumentAt(args, at: 5) and cIntMask) != winFileAttributeNormal or argumentAt(args, at: 6) != 0 then return self.importGap("CreateFileW outside a shared open of an existing file", kind: casewords.GapKind.files)
+		let name = argumentAt(args, at: 0)
+		let access = argumentAt(args, at: 1) and cIntMask
+		if access == (winGenericRead or winGenericWrite) and self.windowsPathIs(name, path: "NUL") 'null'
+			return process.windows.handles.open(WinObject.stream(winNullStream))
+		end 'null'
+		if access != winGenericRead or argumentAt(args, at: 3) != 0 or not self.windowsPathIs(name, path: "\\\\?\\{windowsProgramPath}.mxdbg") then return self.importGap("CreateFileW outside the trace sidecar or NUL", kind: casewords.GapKind.files)
 		thread.lastError = winFileNotFound
 		return not (0 as Count)
 	end 'winCreateFileW'

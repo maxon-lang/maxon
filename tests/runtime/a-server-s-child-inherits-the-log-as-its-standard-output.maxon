@@ -1,0 +1,27 @@
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: wasm32-wasi
+// expect-stderr: server's ordinary output
+// expect-stderr: child's ordinary output
+//> server response
+
+let childMode = "inherited"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: childMode) 'child'
+		print("child's ordinary output\n")
+		return 0
+	end 'child'
+	takeStandardOutput()
+	print("server's ordinary output\n")
+	#if os(Linux) or os(macOS)
+		if fdExecFlags(slotHandle(frameSlot())) != fdCloseOnExec then panic("a child can inherit the protocol")
+		if fdExecFlags(stdoutFd) != 0 then panic("the redirected output is not inherited")
+	#endif
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: childMode)
+	_ = runOutput(runStarted(argv, argc: 2, output: spawnOutputInherit, flags: 0), ms: memberWithinMs)
+	write(standardFrameStream, text: "server response\n")
+	return 0
+end 'main'

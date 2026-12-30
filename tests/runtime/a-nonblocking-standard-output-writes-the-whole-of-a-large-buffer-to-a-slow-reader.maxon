@@ -3,17 +3,41 @@
 // with: runtime/drains
 // unsupported-targets: x64-windows, wasm32-wasi
 //> the reader got every byte of the write in order
+//> the reader got every byte of the frame in order
 
 let payloadBytes = 1048576 as Count
 
 let readChunk = 4096 as Count
 
 function main() returns ExitCode
+	drainWrite(standardOutputStream)
+	write(standardOutputStream, text: "the reader got every byte of the write in order\n")
+	closeFd(stderrFd)
+	takeStandardOutput()
+	let path = cStringOf(nullDeviceName)
+	let device = __Raw.frameBuffer(fileIdentityBytes)
+	let actual = __Raw.frameBuffer(fileIdentityBytes)
+	if not fileIdentityAt(path, identity: device) then panic("cannot identify the null device")
+	freeUncounted(path)
+	for fd in [stdoutFd, stderrFd] 'redirected'
+		if logFileIdentity(fd, identity: actual) != 0 then panic("cannot identify descriptor {fd}")
+		if not sameIdentity(actual, second: device) then panic("descriptor {fd} is not the null device")
+		let line = "discarded\n"
+		let error = writeAll(fd, data: __Raw.stringBytes(line), length: __Raw.stringLength(line))
+		if error != 0 then panic("the null device refused a write on descriptor {fd} with errno {error}")
+	end 'redirected'
+	print("discarded\n")
+	drainWrite(standardFrameStream)
+	write(standardFrameStream, text: "the reader got every byte of the frame in order\n")
+	return 0
+end 'main'
+
+function drainWrite(stream Count)
 	let ends = __Raw.frameBuffer(pipeEndBytes)
 	if eventChildPipe(ends, childWrites: false) != 0 then panic("cannot make the output pipe")
 	let reader = endOf(ends, writeEnd: false)
 	let writer = endOf(ends, writeEnd: true)
-	let output = __Raw.stdoutAddress()
+	let output = standardSlot(stream)
 	let saved = slotHandle(output)
 	initSlot(output, handle: writer)
 	let data = alloc(payloadBytes)
@@ -23,7 +47,7 @@ function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
 	claimQueue(scheduler)
-	let writing = startParty(__Raw.codeAddress("writePayload"), argument: data)
+	let writing = startParty(__Raw.codeAddress("writePayload"), argument: data, second: stream)
 	awaitPlaced(scheduler, watching: 1)
 	giveClaimBack(scheduler)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -44,12 +68,10 @@ function main() returns ExitCode
 	closeFd(reader)
 	free(chunk)
 	free(data)
-	write(standardOutputStream, text: "the reader got every byte of the write in order\n")
-	return 0
-end 'main'
+end 'drainWrite'
 
 function writePayload(g Count) returns Count
-	let slot = standardSlot(standardOutputStream)
+	let slot = standardSlot(greenArgument(g, index: 1))
 	if writeSlotBlocking(slot, data: greenArgument(g, index: 0), length: payloadBytes) != 0 then panic("standard output failed on a full pipe")
 	closeFd(slotHandle(slot))
 	return 0

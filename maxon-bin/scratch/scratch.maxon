@@ -83,17 +83,12 @@ export service Registry has stopPolicy Drain
 	// every end of the process that runs Maxon code removes once its settler has written (exitSettled), and removeAll. A
 	// hold that a killed process leaves is swept by a later one, which finds its process ended.
 	var holds as StringArray
-	// settler is the writer that every exit of the process waits for (settleThenExit), which the command gives first (settleBy).
+	// settler is the writer that every exit of the process waits for (settleThenExit).
 	var settler as ExitSettler
 
-	export static function create() returns Self
-		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: PendingExit.noExit, placements: 0, settledExit: PendingExit.noExit, exiting: false, stopHold: ExitHold.unheld, takenHold: ExitHold.unheld, holds: StringArray.create(0), settler: ExitSettler.unnamed}
+	export static function create(consumes settler ExitSettler = ExitSettler.unnamed) returns Self
+		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: PendingExit.noExit, placements: 0, settledExit: PendingExit.noExit, exiting: false, stopHold: ExitHold.unheld, takenHold: ExitHold.unheld, holds: StringArray.create(0), settler: settler}
 	end 'create'
-
-	// settleBy gives the registry the writer that the process's exit waits for, before the process runs its command.
-	export function settleBy(mutates self, writer Settler.handle)
-		self.settler = ExitSettler.given(writer.clone())
-	end 'settleBy'
 
 	// keepHold keeps path, the file of a hold, until the process ends or its maker drops it (dropHold). Its maker sends it before
 	// it makes the file, or once it has while the registry counts it as placing.
@@ -136,7 +131,7 @@ export service Registry has stopPolicy Drain
 	function settleThenExit(registry Registry.handle, ending ProcessEnd, lead String)
 		match settler 'settler'
 			given(writer) then try writer.settle(registry.clone(), ending: ending.clone(), lead: lead.clone()) otherwise panic("scratch.Registry: the settler ended before the process")
-			unnamed then panic("scratch.Registry: the process ends with no settler, which the command gives first (settleBy)")
+			unnamed then panic("scratch.Registry: the process ends with no settler")
 		end 'settler'
 	end 'settleThenExit'
 
@@ -461,8 +456,8 @@ union ExitHold
 	held(order OrderHold)
 end 'ExitHold'
 
-// ExitSettler is the writer that the process's exit waits for, once the command has given one.
-union ExitSettler
+// Only the registry that ends the process needs its writer.
+export union ExitSettler
 	unnamed
 	given(writer Settler.handle)
 end 'ExitSettler'

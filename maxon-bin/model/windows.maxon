@@ -58,6 +58,10 @@ end 'WindowsProcess'
 
 let windowsInvalidHandle = 6 as Count
 
+let winFileTypeChar = 2 as Count
+
+let winFileTypePipe = 3 as Count
+
 let windowsHandleBase = 0x100 as Count
 
 let windowsHandleStride = 4 as Count
@@ -65,6 +69,14 @@ let windowsHandleStride = 4 as Count
 function windowsHandleAt(index Count) returns Count
 	return try windowsHandleBase + index * windowsHandleStride otherwise panic("model: a Windows handle past a word")
 end 'windowsHandleAt'
+
+function standardHandleIndex(args Words) returns Count throws Miss
+	let which = argumentAt(args, at: 0) and cIntMask
+	if which == (ir.bitsOfWord(backend.stdInputHandle) and cIntMask) then return 0
+	if which == (ir.bitsOfWord(backend.stdOutputHandle) and cIntMask) then return backend.linuxStdoutFd
+	if which == (ir.bitsOfWord(backend.stdErrorHandle) and cIntMask) then return backend.linuxStderrFd
+	throw Miss.notFound
+end 'standardHandleIndex'
 
 extension Machine
 	function winSetLastError(mutates self, args Words) returns Count
@@ -77,24 +89,24 @@ extension Machine
 	end 'winGetLastError'
 
 	function winGetStdHandle(mutates self, args Words) returns Count
-		let which = argumentAt(args, at: 0) and cIntMask
-		if which == (ir.bitsOfWord(backend.stdInputHandle) and cIntMask) then return windowsHandleAt(0)
-		if which == (ir.bitsOfWord(backend.stdOutputHandle) and cIntMask) then return windowsHandleAt(backend.linuxStdoutFd)
-		if which == (ir.bitsOfWord(backend.stdErrorHandle) and cIntMask) then return windowsHandleAt(backend.linuxStderrFd)
-		self.gap(casewords.GapKind.unmodelled, what: "GetStdHandle selector {which}")
-		return 0
+		let at = try standardHandleIndex(args) otherwise return self.winFailure(winInvalidParameter, result: not (0 as Count))
+		return table.itemAt(process.windows.handles.standard, at: at)
 	end 'winGetStdHandle'
 
+	function winSetStdHandle(mutates self, args Words) returns Count
+		let at = try standardHandleIndex(args) otherwise return self.winFailure(winInvalidParameter)
+		table.setItemAt(process.windows.handles.standard, at: at, value: argumentAt(args, at: 1))
+		return 1
+	end 'winSetStdHandle'
+
+	function winGetFileType(mutates self, args Words) returns Count
+		let stream = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.stream) otherwise return self.winFailure(windowsInvalidHandle)
+		return winFileTypeChar if stream == winNullStream else winFileTypePipe
+	end 'winGetFileType'
+
 	function winGetConsoleMode(mutates self, args Words) returns Count
-		let handle = argumentAt(args, at: 0)
-		for stream in 0 upto standardStreams 'streams'
-			if handle == windowsHandleAt(stream) 'redirected'
-				thread.lastError = windowsInvalidHandle
-				return 0
-			end 'redirected'
-		end 'streams'
-		self.gap(casewords.GapKind.unmodelled, what: "GetConsoleMode handle {handle}")
-		return 0
+		// The model's standard streams are redirected pipes, and NUL has no console mode either.
+		return self.winFailure(windowsInvalidHandle)
 	end 'winGetConsoleMode'
 
 	function winWriteFile(mutates self, args Words) returns Count
@@ -104,22 +116,20 @@ extension Machine
 			self.gap(casewords.GapKind.unmodelled, what: "WriteFile with OVERLAPPED or no byte count")
 			return 0
 		end 'unsupported'
-		for stream in backend.linuxStdoutFd upto standardStreams 'outputs'
-			if handle != windowsHandleAt(stream) then continue 'outputs'
-			let length = argumentAt(args, at: 2) and cIntMask
-			let bytes = try memory.readBytes(argumentAt(args, at: 1), count: length) otherwise 'fault'
-				self.gap(casewords.GapKind.unmodelled, what: "WriteFile with an unreadable buffer")
-				return 0
-			end 'fault'
+		let stream = try process.windows.handles.idOfKind(handle, kind: WinObjectKind.stream) otherwise return self.winFailure(windowsInvalidHandle)
+		if stream < backend.linuxStdoutFd then return self.winFailure(winAccessDenied)
+		let length = argumentAt(args, at: 2) and cIntMask
+		let bytes = try memory.readBytes(argumentAt(args, at: 1), count: length) otherwise 'fault'
+			return self.importGap("WriteFile with an unreadable buffer", kind: casewords.GapKind.unmodelled)
+		end 'fault'
+		if stream != winNullStream 'output'
 			let at = objectPlace(stream)
 			var output = try system.files.taken(at) as StandardOutput otherwise panic("model: redirected output has no stream")
 			output.bytes.append(bytes)
 			system.files.put(at, object: output)
-			self.store(written, value: length, width: ir.RawWidth.width32)
-			return 1
-		end 'outputs'
-		self.gap(casewords.GapKind.files, what: "WriteFile handle {handle}")
-		return 0
+		end 'output'
+		self.store(written, value: length, width: ir.RawWidth.width32)
+		return 1
 	end 'winWriteFile'
 
 	function winExitProcess(mutates self, args Words) returns Count

@@ -189,8 +189,8 @@ entry	StrUtf16Count	rt.str.utf16Count	Runtime	call	read	-	pure	-	-	-	-	(String) 
 entry	PanicIndex	rt.panicIndex	Arrays	internal	change	-	other	-	-	-	-	panics with an index out of range
 entry	Heap	g.heap	Runtime	global	change	-	other	-	-	-	-	the process heap
 entry	Stdin	g.stdin	Runtime	global	change	-	other	-	-	-	-	the slot of standard input: its handle first, then what the runtime's readSlot keeps of it
-entry	Stdout	g.stdout	Runtime	global	change	-	other	-	-	-	-	the slot of standard output: its handle first, then what the runtime's writeSlot keeps of it
-entry	Stderr	g.stderr	Runtime	global	change	-	other	-	-	-	-	the slot of standard error, as g.stdout
+entry	Stdout	g.stdout	Runtime	global	change	-	other	-	-	-	-	the slot of standard output followed by the frame slot and the word that says whether the server has taken it
+entry	Stderr	g.stderr	Runtime	global	change	-	other	-	-	-	-	the slot of standard error: its handle first, then what the runtime's writeSlot keeps of it
 entry	ReportBoundsTests	rt.reportBoundsTests	Source	internal	change	-	other	-	-	-	-	(exit code, count) -> exit code: what main's green thread of a build given --count-bounds-tests calls after main with the word of g.boundsTests, which writes the count to standard error
 entry	BoundsTestsAtExit	rt.boundsTestsAtExit	Source	internal	change	-	other	-	-	-	-	(exit code) -> exit code: what the exit door calls for Process.exit before it ends the process, which does nothing; a build given --count-bounds-tests settles it as the stub's rt.reportBoundsAtExit, which writes the count of g.boundsTests as rt.reportBoundsTests does
 entry	CoverageAtExit	rt.coverageAtExit	Source	internal	change	-	other	-	-	-	-	(status): what the exit door calls for every end of the program with the .mxcov status, which does nothing; a build given --coverage settles it as the stub's rt.dumpCoverageAtExit, which passes the image and its path to rt.dumpCoverage
@@ -962,7 +962,8 @@ entry	SubprocessLastErrorCode	rt.subprocess.lastErrorCode	Os	call	change	-	other
 entry	SubprocessLastErrorMessage	rt.subprocess.lastErrorMessage	Os	call	change	-	other	fresh	-	-	wasi	() -> ByteArray: 'os error N' for the code of the last failure, empty when nothing has failed
 entry	SubprocessResolveOnPath	rt.subprocess.resolveOnPath	Os	call	change	-	other	fresh	-	-	wasi	(name cstring, directory cstring) -> ByteArray: the answer of the lookup of the program that the name asks a child in the directory for, the caller's own where it is empty: a byte of its kind (none, found, or found only through the working directory), then the absolute path of the file
 entry	OsReadStdin	rt.os.readStdin	Os	call	change	-	other	fresh	-	-	wasi	(most) -> ByteArray: up to most bytes of standard input, parking until one arrives; empty only at its end or a failure
-entry	OsWriteStandard	rt.os.writeStandard	Os	call	change	-	other	-	-	-	-	(stream, bytes ByteArray): the bytes written whole to standard output (0) or standard error (1), in the blocking bracket; a failure is dropped
+entry	TakeStandardOutput	rt.os.takeStandardOutput	Os	call	change	-	other	-	-	-	wasi	(): reserves the original output for frames and redirects ordinary output to standard error
+entry	OsWriteStandard	rt.os.writeStandard	Os	call	change	-	other	-	-	-	-	(stream, bytes ByteArray): the bytes written whole to standard output (0), standard error (1) or the frame stream (2), in the blocking bracket; a failure is dropped
 entry	LogStream	rt.log.stream	Os	call	change	-	other	-	-	-	-	(stream) -> id: the log sink of standard output (0) or standard error (1), whose lock print and writeStandard take from then on
 entry	LogOpenFile	rt.log.openFile	Os	call	change	-	other	-	-	-	wasi	(path ByteArray, error) -> id: the log sink of the file opened to append, shared by every open of the same file (device and inode, or volume and file index), never ended
 entry	LogOpenRootFile	rt.log.openRootFile	Os	call	change	-	other	-	-	-	wasi	(path ByteArray, error) -> id: the log sink of the file opened to append, a record of its own, which rt.log.end closes
@@ -987,7 +988,7 @@ entry	LogLeave	rt.log.leave	Os	call	change	-	other	-	-	-	-	(id): the lock that r
 entry	LogTurn	rt.log.turn	Os	call	change	-	other	-	-	-	-	() -> turn: a new turn of a log record, for a task, or 0 where the running code works for a service or there is no green thread
 entry	LogWritten	rt.log.written	Os	call	change	-	other	-	-	-	-	(turn): the turn given, its record written or dropped; its waiter may free it at once
 entry	LogAwaitWritten	rt.log.awaitWritten	Os	call	change	-	other	-	-	-	-	(turn): parks until the turn is given, and frees it; a fatal error in a service's code
-entry	StandardWrite	rt.standardWrite	Source	internal	change	-	other	-	-	-	-	(stream, data, length): a write to standard output or standard error, whole, under the lock of the stream's log sink; the link puts rt.standardWriteAlone in its place in a program without the scheduler
+entry	StandardWrite	rt.standardWrite	Source	internal	change	-	other	-	-	-	-	(stream, data, length): a write to standard output, standard error or the frame stream, whole, under the lock of the stream's log sink; the link puts rt.standardWriteAlone in its place in a program without the scheduler
 entry	StandardWriteAlone	rt.standardWriteAlone	Source	internal	change	-	other	-	-	-	-	(stream, data, length): rt.standardWrite on a program's one thread, which takes no lock
 entry	GreenSemAcquire	rt.sem.acquire	Source	internal	change	-	other	-	-	-	-	(address, lifo, greenThread, reason, subject): takes a unit of the semaphore whose word is at an address, waiting for one where none is there, as the running green thread or as the thread itself; the link puts rt.sem.acquireAlone in its place in a program without the scheduler
 entry	GreenSemAcquireUntil	rt.sem.acquireUntil	Source	internal	change	-	other	-	-	-	-	(address, deadline, greenThread, reason, subject) -> bool: rt.sem.acquire for at most until a deadline, which says whether it took a unit; the link puts rt.sem.acquireUntilAlone in its place in a program without the scheduler
@@ -1763,6 +1764,7 @@ function	SubprocessLastErrorCode	subprocessLastErrorCode() Count
 function	SubprocessLastErrorMessage	subprocessLastErrorMessage() Count
 function	SubprocessResolveOnPath	subprocessResolveOnPath(name String, directory String) Count
 function	OsReadStdin	osReadStdin(most Count) Count
+function	TakeStandardOutput	takeStandardOutput()
 function	OsWriteStandard	osWriteStandard(stream Count, bytes Count)
 function	LogStream	logStream(stream Count) Count
 function	LogOpenFile	logOpenFile(path Count, errorAddress Count) Count

@@ -1,0 +1,139 @@
+let StrayPrint = "a print while answering"
+
+let ShutdownPanic = "a panic during shutdown"
+
+let ProtocolBuildBound = 600000 as WaitDeadlineMs
+
+let PanicRequestId = 7
+
+let RelayedRequestId = 5
+
+let ExitNotification = "\{\"jsonrpc\":\"2.0\",\"method\":\"exit\"\}"
+
+let DapInitializeRequest = "\{\"seq\":1,\"type\":\"request\",\"command\":\"initialize\",\"arguments\":\{\"adapterID\":\"maxon\"\}\}"
+
+function plantProtocolStatement(root FilePath, file String, signature String, statement String)
+	let path = root.join(FilePath.fromSlash(file))
+	let text = harness.fileText(path)
+	if not text.contains(signature) then panic("{file} does not declare {signature}")
+	harness.writeStagedFile(path, content: text.replaceFirst(signature, with: "{signature}\n\t{statement}"))
+end 'plantProtocolStatement'
+
+// The builder must stand in the staged checkout to give its compiler sources the compiler's tier.
+function noisyCompiler(staged harness.CommandCase) returns FilePath
+	let builder = harness.stagedScriptlibInstall(staged.root, packages: harness.TreeFileArray.create(0))
+	let checkout = harness.checkoutIn(staged.root)
+	let sources = harness.compilerDirIn(checkout)
+	harness.stageStoredTree(harness.compilerDirIn(harness.checkoutRoot()), into: sources, compilerSources: true)
+	let marker = "print(\"{StrayPrint}\\n\")"
+	plantProtocolStatement(harness.stdlibTierIn(checkout), file: "system/stream/contentLengthFrame.maxon", signature: "public function writeLineFrame(body String)", statement: marker)
+	plantProtocolStatement(sources, file: "driver/dap.maxon", signature: "function initialize(mutates self, request DapRequest)", statement: "\t{marker}")
+	plantProtocolStatement(sources, file: "lsp/relay.maxon", signature: "function openingInitialize(mutates opening Opening, call jsonrpc.Call) returns jsonrpc.Reply", statement: marker)
+	// The relay tells the editor its child's stderr in window/logMessage. Make this print in the directly tested child alone.
+	plantProtocolStatement(sources, file: "lsp/server.maxon", signature: "function answerInitialize(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply", statement: "if call.id.written() == \"{RelayedRequestId}\" then {marker}")
+	plantProtocolStatement(sources, file: "lsp/server.maxon", signature: "function answerShutdown(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply", statement: "if call.id.written() == \"{PanicRequestId}\" then panic(\"{ShutdownPanic}\")")
+	let compiler = harness.executableIn(checkout, stem: "noisy")
+	let built = staged.run(harness.buildArguments(sources, output: compiler, extraArguments: ["--no-debug-info"]), binary: builder, deadline: ProtocolBuildBound)
+	harness.requireBuiltOrPanic(built, output: compiler, what: "the compiler with a print in each protocol")
+	return compiler
+end 'noisyCompiler'
+
+union ProtocolBody
+	framed(count Count)
+	line
+	events
+end 'ProtocolBody'
+
+function initializeRequest(id Count) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"initialize\",\"params\":\{\"capabilities\":\{\}\}\}"
+end 'initializeRequest'
+
+function shutdownRequest(id Count) returns String
+	return contentLengthFrame("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"shutdown\",\"params\":\{\}\}")
+end 'shutdownRequest'
+
+function protocolDocument(written String, detail String) returns JsonDoc
+	return try Json.parse(written) otherwise (e) 'invalid'
+		panic("invalid JSON message ({e}): {detail}")
+	end 'invalid'
+end 'protocolDocument'
+
+function expectProtocolObject(written String, detail String) throws TestFailure
+	let doc = protocolDocument(written, detail: detail)
+	try Expect.isTrue(doc.get(doc.root).kind == JsonKind.jsonObject, message: detail)
+end 'expectProtocolObject'
+
+function expectProtocolFrames(written String, count Count, detail String) throws TestFailure
+	var reader = StreamReader.over(BytesSource.over(written.toByteArray()))
+	for _ in 0 upto count 'replies'
+		let frame = try reader.readContentLengthFrame() otherwise (e) 'unframed'
+			panic("{e.displayReason()}: {detail}")
+		end 'unframed'
+		try expectProtocolObject(frame, detail: detail)
+	end 'replies'
+	let tail = try reader.readToEnd() otherwise (e) 'unread'
+		panic("{e.displayReason()}: {detail}")
+	end 'unread'
+	try Expect.equal(tail.count(), expected: 0, message: detail)
+end 'expectProtocolFrames'
+
+function expectProtocolLine(written String, detail String) throws TestFailure
+	try expectProtocolObject(written, detail: detail)
+	try Expect.equal(written.split("\n").count(), expected: 2, message: detail)
+	try Expect.endsWith(written, needle: "\n", message: detail)
+end 'expectProtocolLine'
+
+function expectDebugEvents(written String, detail String) throws TestFailure
+	var output = ""
+	for event in written.lines() 'events'
+		let doc = protocolDocument(event, detail: detail)
+		let kind = try doc.getString(doc.root, key: "event") otherwise (e) 'unnamed'
+			panic("unnamed event ({e}): {detail}")
+		end 'unnamed'
+		if kind == "output" 'output'
+			let text = try doc.getString(doc.root, key: "text") otherwise (e) 'missingText'
+				panic("output without text ({e}): {detail}")
+			end 'missingText'
+			output = "{output}{text}"
+		end 'output'
+	end 'events'
+	try Expect.contains(output, needle: harness.HelloGreeting, message: detail)
+end 'expectDebugEvents'
+
+function expectProtocol(staged harness.CommandCase, compiler FilePath, arguments StringArray, input String, body ProtocolBody, panics bool = false) throws TestFailure
+	let ran = staged.run(arguments, standardInput: InputSource.bytes(input.clone()), binary: compiler)
+	let detail = "maxon {arguments.joined(separator: " ")} {ran.status.description()}\nstdout: {ran.stdout}\nstderr: {ran.stderr}"
+	try Expect.equal(ran.succeeded(), expected: not panics, message: detail)
+	try Expect.contains(ran.stderr, needle: StrayPrint, message: detail)
+	try Expect.isFalse(ran.stdout.contains(StrayPrint), message: detail)
+	if panics then try Expect.contains(ran.stderr, needle: ShutdownPanic, message: detail)
+	match body 'body'
+		framed(count) then try expectProtocolFrames(ran.stdout, count: count, detail: detail)
+		line then try expectProtocolLine(ran.stdout, detail: detail)
+		events then try expectDebugEvents(ran.stdout, detail: detail)
+	end 'body'
+end 'expectProtocol'
+
+test 'only whole protocol messages reach the client through a print and a panic'
+	let staged = harness.CommandCase.stagedProgram("cli-protocol-output", program: harness.helloProgram())
+	let compiler = noisyCompiler(staged)
+	let initialize = contentLengthFrame(initializeRequest(RelayedRequestId))
+	let close = "{shutdownRequest(2)}{contentLengthFrame(ExitNotification)}"
+	let relayed = ["lsp", "--relayed"]
+	try expectProtocol(staged, compiler: compiler, arguments: ["lsp"], input: "{contentLengthFrame(initializeRequest(1))}{close}", body: ProtocolBody.framed(2))
+	try expectProtocol(staged, compiler: compiler, arguments: relayed, input: "{initialize}{close}", body: ProtocolBody.framed(2))
+	try expectProtocol(staged, compiler: compiler, arguments: relayed, input: "{initialize}{shutdownRequest(PanicRequestId)}", body: ProtocolBody.framed(1), panics: true)
+	try expectProtocol(staged, compiler: compiler, arguments: ["dap"], input: contentLengthFrame(DapInitializeRequest), body: ProtocolBody.framed(1))
+	try expectProtocol(staged, compiler: compiler, arguments: ["mcp"], input: "{initializeRequest(1)}\n", body: ProtocolBody.line)
+	try expectProtocol(staged, compiler: compiler, arguments: ["mcp", "--http", "--exit-on-stdin-eof"], input: "", body: ProtocolBody.line)
+	let source = staged.tree.join(harness.StagedProgramFileName)
+	let question = "\{\"question\":\"workspaceSymbols\",\"path\":{harness.quotedText(source.path)},\"query\":\"main\"\}"
+	try expectProtocol(staged, compiler: compiler, arguments: ["lsp", "--question={question}"], input: "", body: ProtocolBody.line)
+	let call = "\{\"tool\":\"spec_search\",\"deadlineMs\":{harness.ChildRunDeadlineMs},\"arguments\":\{\}\}"
+	try expectProtocol(staged, compiler: compiler, arguments: ["spec", "--call={call}"], input: "", body: ProtocolBody.line)
+	let debuggee = harness.buildStagedSource(source, staged: staged.tree)
+	for commands in ["-", "run"] 'commands'
+		try expectProtocol(staged, compiler: compiler, arguments: [harness.DebugCommandName, "--batch", "--commands={commands}", debuggee.path.clone()], input: "run\n", body: ProtocolBody.events)
+	end 'commands'
+	staged.discard()
+end 'only whole protocol messages reach the client through a print and a panic'

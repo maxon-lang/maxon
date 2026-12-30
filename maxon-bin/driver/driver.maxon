@@ -571,8 +571,8 @@ end 'ProgramCommands'
 // runProgram is the whole `main` of a program of the compiler: it takes the command line under the program's name, with the
 // compiler's commands and the program's own, and ends the process with the code of the one it runs.
 export function runProgram(name String, commands ProgramCommands)
-	let scratches = spawn scratch.Registry.create()
 	let store = spawn SegmentStore.create()
+	let scratches = spawn scratch.Registry.create(scratch.ExitSettler.given(store.handle))
 	let signals = spawn toolchild.CommandSignals.create(scratches.handle)
 	let roster = commandline.Roster.with(name, rows: commands.rows(false))
 	let code = run(CommandLine.args(), roster: roster, commands: commands, scratches: scratches.handle, store: store.handle, signals: signals.handle)
@@ -584,7 +584,6 @@ end 'runProgram'
 // word execute, or commandline.programArgumentsMark, is a program's. A line with an option that the command does not take, or
 // that no command takes, is refused before anything runs (commandline.Roster.refuseCommandLine).
 function run(args Array with String, roster commandline.Roster, commands ProgramCommands, scratches scratch.Registry.handle, store SegmentStore.handle, signals toolchild.CommandSignals.handle) returns ExitCode
-	try scratches.settleBy(store.clone()) otherwise panic("driver: the registry ended before the command")
 	let firstArgument = try args.get(1) otherwise ""
 	if firstArgument.startsWith(replay.seedPrefix) then return runWithHashSeed(firstArgument, args: args, signals: signals)
 	var options = Options.new(project.findHome(), scratches: scratches)
@@ -717,6 +716,13 @@ function run(args Array with String, roster commandline.Roster, commands Program
 			end 'commandOption'
 		end 'option'
 	end 'arguments'
+	var rest = StringArray.create(0)
+	rest.push(command.clone())
+	rest.append(words.clone())
+	#if not bootstrap(true)
+		// Take the stream before the first service message or a child could inherit the protocol.
+		if writesProtocol(command, rest: rest, roster: roster) then __Builtins.takeStandardOutput()
+	#endif
 	try roster.refuseCommandLine(command, options: seen, words: positionals) otherwise (refused) 'refused'
 		return refused.exitCode()
 	end 'refused'
@@ -752,9 +758,6 @@ function run(args Array with String, roster commandline.Roster, commands Program
 			return exit.code()
 		end 'refused'
 	end 'wasm'
-	var rest = StringArray.create(0)
-	rest.push(command.clone())
-	rest.append(words.clone())
 	options.buildsFor(command, asked: askedDebugInfo, roster: roster)
 	if not options.debugInfo 'withoutSidecar'
 		match options.sidecarFlag 'flag'
@@ -906,6 +909,16 @@ function takesSignals(command String, rest StringArray, ordered bool) returns bo
 	if readsInputAsData(command, rest: rest) then return command == commandline.debugCommandName or command == commandline.dapCommandName
 	return ordered or command == commandline.executeCommandName or command == commandline.profileCommandName or command == commandline.monitorCommandName or command == commandline.specTestCommandName
 end 'takesSignals'
+
+function writesProtocol(command String, rest StringArray, roster commandline.Roster) returns bool
+	if command.isEmpty() then return false
+	return match roster.outputOf(command) 'output'
+		ordinary gives false
+		protocol gives true
+		debug gives debugFormOf(rest) == DebugForm.batch
+		spec gives rest.containsWhere(isSpecCall)
+	end 'output'
+end 'writesProtocol'
 
 // readsInputAsData is whether the command line rest, the command and its words, reads standard input as its own data, so that
 // with the order's flag the end of that input is its own end, after which it exits by the order (toolchild.exitOnOrder) with its

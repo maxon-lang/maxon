@@ -1264,11 +1264,27 @@ type `--type=` or changed while the command ran, a file of tests that `--tests` 
 the one that it would add to is the file of `--output=` or the header or cannot be read, or a file cannot be written; or
 the command line lacks `--library=`, `--type=` or `--output=`, or gives an option that only `check` takes.
 
+## Protocol output
+
+Give standard output and standard error separate destinations. `maxon lsp`, `maxon dap`, `maxon mcp` and
+`maxon debug --batch` reserve the original standard output for protocol messages. For `maxon mcp --http` this is
+the single line announcing the endpoint. The language server's session process and the MCP server's `maxon lsp`
+and `maxon spec` children each reserve their own output in the same way.
+
+At startup each process keeps a private handle for those messages and redirects ordinary output to standard error.
+Compiler prints and the output of children that inherit standard output go to that log. The debugger captures the
+program's output separately and sends it as events.
+
+With standard error missing, the process discards diagnostics. With standard output closed, it processes requests
+and discards protocol output. On Windows, if both streams share one handle, the process reserves it for messages
+and discards diagnostics.
+
 ## The language server
 
 `maxon lsp` speaks the Language Server Protocol over standard input and standard output: JSON-RPC messages with `Content-Length`
-headers. It takes no option but the unlisted `--relayed`, which the server passes to the compiler it starts for the session (below),
-and an editor starts it; the Claude Code plugin does too. The server answers from the compiler's checked state of the open texts,
+headers. An editor or the Claude Code plugin starts it. The server passes `--relayed` to the compiler it starts for the
+session (below). The MCP server uses `--question=` to ask a child one question. Both options are unlisted. The server
+answers from the compiler's checked state of the open texts,
 never from tokens: its diagnostics are what `maxon lint` prints for the same texts, and hover, definition, references, rename, completion and
 semantic tokens read what the check resolved and typed. A workspace symbol search lists what the checked modules declare.
 
@@ -1723,9 +1739,10 @@ of a main file and answers that `skill`. `resources/list` lists every file of ev
 `text` of one, as `text/markdown`. A URI that names none is `-32602`.
 
 **Stdio framing.** Without `--http`, a message is one JSON object on one line, ended by a line feed, in both directions; a message
-holds no line feed (JSON escapes one inside a string), and a blank line is ignored. A line over 64 MiB ends the session. What the
-server writes to standard error is a line that starts `maxon mcp: `. The server exits 0 when standard input ends or when it
-receives an `interrupt` or `terminate` signal, and 1 when a read of standard input fails or a line passes the cap.
+holds no line feed (JSON escapes one inside a string), and a blank line is ignored. A line over 64 MiB ends the session. The
+server prefixes its own diagnostics on [standard error](#protocol-output) with `maxon mcp: `. The server exits 0 when
+standard input ends or when it receives an `interrupt` or `terminate` signal, and 1 when a read of standard input fails
+or a line passes the cap.
 
 **HTTP transport.** With `--http`, the server binds `127.0.0.1` only (exiting 1 naming `127.0.0.1:<port>` and the reason if binding
 fails) and writes one flushed JSON line on standard output: `{"endpoint":"http://127.0.0.1:<port>/mcp"}`. Repeating `--http`
