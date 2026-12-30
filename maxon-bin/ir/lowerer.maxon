@@ -694,6 +694,8 @@ type Lowerer
 	var words as WordPlan
 	var firstWordSlot as Count
 	var callWords as WordPlan
+	// elementBox is the first frame box of the area that the function fills with the tuple it returns in registers.
+	var elementBox as Count
 	// setPlaces are the sets parameters of a function that throws whose values own something, which a failure that leaves the
 	// function drops (throwTerminal): the caller finds the place empty then, as it lent it.
 	var setPlaces as SetPlaces
@@ -724,7 +726,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), elementBox: 0 as Count, setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -1151,8 +1153,14 @@ function paramReg(mutates l Lowerer, index Count, kind IrKind) returns Reg
 	return d
 end 'paramReg'
 
-// areaReg is the address of the area that the caller passed for the result, the last parameter, in a register of the kind kind.
+// areaReg is the address of the area that the result is written to, in a register of the kind kind: the one the caller passed, the
+// last parameter, or the function's own where the elements of its tuple come back in registers.
 function areaReg(mutates l Lowerer, kind IrKind) returns Reg
+	if l.words.elementCount() > 0 'own'
+		let area = newReg(l, kind: kind)
+		emit(l, i: newFrameArea(area, words: l.words.elementCount(), box: l.elementBox))
+		return area
+	end 'own'
 	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kind)
 	if l.chunk.areaSlot == noSlot then l.chunk.areaSlot = indexOf(l.b.f.newSlot(kind))
 	return load(l, slot: slotIndex(l.chunk.areaSlot))
@@ -1254,28 +1262,28 @@ end 'emitStr'
 
 // emitCall calls the function target, by the float signature of its declaration, which the function's own is; it throws
 // into err unless that is noReg. A function that takes the area of its result (ast.takesResultArea) is given a frame area of
-// the call's own after the arguments. args have the address of the place of each word that comes back in a register (WordPlan).
+// the call's own after the arguments, but one that returns its tuple's elements in registers (WordPlan) is given none: they are
+// taken into an area of the call's own, whose address dst then has. args have the address of the place of each word of a
+// parameter that comes back in a register.
 function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
 	let callee = settledTarget(p, ms: ms, target: target)
-	var area = noReg
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
-	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'area'
+	l.callWords.findIn(entry, p: p, tt: ms.types, reads: p.types)
+	let elements = l.callWords.elementCount()
+	var area = noReg
+	if elements == 0 and ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'area'
 		area = callArea(l, p: p, ms: ms, result: entry.result, t: entry.retTy, kind: kindOfType(p, ms: ms, t: entry.retTy))
 	end 'area'
 	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
-	l.callWords.findIn(entry, p: p, tt: ms.types, reads: p.types)
-	if l.callWords.count() == 0 'addresses'
-		let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: sig)
-		emit(l, i: instr)
-		markCopies(l)
-		return
-	end 'addresses'
+	let first = newReg(l, kind: IrKind.kindScalar) if elements > 0 and dst != noReg else dst
 	let passed = wordArgs(l, args: args)
 	let held = holdLent(l, p: p, ms: ms, args: args, passed: passed)
-	let instr = l.b.call(dst, target: callee, args: passed, area: area, err: err, sig: sig)
+	let instr = l.b.call(first, target: callee, args: passed, area: area, err: err, sig: sig)
 	emit(l, i: instr)
+	let taken = takeElements(l, first: first, count: elements)
 	takeWordsBack(l, args: args, held: held, mayFail: err != noReg)
+	placeElements(l, area: dst, elements: taken)
 end 'emitCall'
 
 // lendsInArea is whether a call of the function callee lends its result in the area of the call's site, whose words nothing

@@ -1,0 +1,394 @@
+// The functions that return a tuple of numbers, which the seeds that take them declare and `tupled` runs. A tuple of few enough
+// elements comes back in registers, beside the words of mutates parameters that are left a register, and a longer one in the
+// caller's frame. Each element and word has a value of its own, which the program knows and says where another arrives: the
+// interpreter and the executable run the same IR, so a value that the lowering put in the wrong place is the same in both.
+
+// tupledName is the function that runs the code.
+let tupledName = "tupled"
+
+// tupledWrong starts the line that a program prints where an element or a word is not the value it was given.
+let tupledWrong = "tuple-wrong"
+
+let tupledSeedOffset = 837941051 as Count
+
+// tupledSeedsIn is how many seeds take one such code.
+let tupledSeedsIn = 3 as Count
+
+let tupledFunctionsLeast = 2 as Count
+
+let tupledFunctionsExtra = 2 as Count
+
+let tupledElementsLeast = 2 as Count
+
+// One element more than a tuple in registers has.
+let tupledElementsExtra = 3 as Count
+
+// As many words as go in registers beside a result that takes none.
+let tupledWordsMost = 3 as Count
+
+let tupledDeepest = 3 as Count
+
+let tupledBases = 1000000 as Count
+
+let tupledNarrowest = 100 as Count
+
+enum TupledTurn
+	left
+	right
+	back
+end 'TupledTurn'
+
+// TupledElement is what an element of a tuple is: a whole word, a narrow integer, a bool or an enum.
+enum TupledElement
+	word
+	narrow
+	flag
+	turn
+
+	function typeName() returns String
+		return match self 'element'
+			word gives "TupledWord"
+			narrow gives "TupledNarrow"
+			flag gives "bool"
+			turn gives "TupledTurn"
+		end 'element'
+	end 'typeName'
+
+	// written is the value of the element that the number value stands for.
+	function written(value Count) returns String
+		return match self 'element'
+			word gives "{value}"
+			narrow gives "{value}" if value mod 2 == 0 else "-{value}"
+			flag gives kwTrue.clone() if value mod 2 == 1 else kwFalse.clone()
+			turn gives "TupledTurn.{turnOf(value)}"
+		end 'element'
+	end 'written'
+
+	// stepped is what a level of the recursion makes of the element name, and steppedBy the number that stands for what levels of
+	// them make of value.
+	function stepped(name String) returns String
+		return match self 'element'
+			word gives "{kwTry} {name} + 1 {kwOtherwise} panic(\"tupled\")"
+			narrow gives name.clone()
+			flag gives "{kwNot} {name}"
+			turn gives "tupledNext({name})"
+		end 'element'
+	end 'stepped'
+
+	function steppedBy(value Count, levels Count) returns Count
+		return match self 'element'
+			word or
+			flag or
+			turn gives try value + levels otherwise panic("fuzz: a value past a word")
+			narrow gives value
+		end 'element'
+	end 'steppedBy'
+
+	// differs is the condition that the element name is not the value that value stands for.
+	function differs(name String, value Count) returns String
+		return match self 'element'
+			word or
+			narrow gives "{name} != {self.written(value)}"
+			flag gives "{kwNot} {name}" if value mod 2 == 1 else name.clone()
+			turn gives "tupledTurnName({name}) != \"{turnOf(value)}\""
+		end 'element'
+	end 'differs'
+
+	function shown(name String) returns String
+		return match self 'element'
+			word or
+			narrow or
+			flag gives braced(name)
+			turn gives braced("tupledTurnName({name})")
+		end 'element'
+	end 'shown'
+end 'TupledElement'
+
+function turnOf(value Count) returns String
+	let at = try value mod TupledTurn.allCases.count() otherwise panic("fuzz: no turns")
+	let turn = try TupledTurn.allCases.get(at) otherwise panic("fuzz: a turn past the last")
+	return turn.name.clone()
+end 'turnOf'
+
+// TupledPath is how a function is called: by its name, through a function that returns what it returns, through a function
+// value or through an interface.
+enum TupledPath
+	named
+	handedOn
+	value
+	table
+end 'TupledPath'
+
+typealias TupledElements = Array with TupledElement
+
+typealias TupledNumbers = Array with Count
+
+// TupledFunction is one function that returns a tuple: the elements it returns and the numbers that stand for those it returns
+// where the recursion ends, the words it changes and their first values, whether it calls itself, whether it throws there,
+// and how it is called.
+type TupledFunction
+	var number as Count
+	var elements as TupledElements
+	var bases as TupledNumbers
+	var words as TupledNumbers
+	var recurses as bool
+	var throwing as bool
+	var path as TupledPath
+
+	static function draw(mutates rng Rand, number Count) returns Self
+		var elements = TupledElements.create(0)
+		var bases = TupledNumbers.create(0)
+		for _ in 0 upto rng.atLeast(tupledElementsLeast, extra: tupledElementsExtra) 'elements'
+			let element = try TupledElement.allCases.get(rng.pick(TupledElement.allCases.count())) otherwise panic("fuzz: an element past the last")
+			elements.push(element)
+			bases.push(rng.pick(tupledNarrowest if element == TupledElement.narrow else tupledBases))
+		end 'elements'
+		var words = TupledNumbers.create(0)
+		for _ in 0 upto rng.pick(tupledWordsMost + 1) 'words'
+			words.push(rng.pick(tupledBases))
+		end 'words'
+		let recurses = rng.chance(60)
+		let throwing = rng.chance(30)
+		var path = try TupledPath.allCases.get(rng.pick(TupledPath.allCases.count())) otherwise panic("fuzz: a path past the last")
+		// A function type has no 'throws'.
+		if path == TupledPath.value and throwing then path = TupledPath.handedOn
+		return Self{number: number, elements: elements, bases: bases, words: words, recurses: recurses, throwing: throwing, path: path}
+	end 'draw'
+
+	function name() returns String
+		return "tupled{self.number}"
+	end 'name'
+
+	function result() returns String
+		var names = StringList.create(0)
+		for element in elements 'elements'
+			names.push(element.typeName())
+		end 'elements'
+		return "({names.joined(separator: ", ")})"
+	end 'result'
+
+	// parameters are the parameters of the function, and arguments what a call passes it where depth and fails are the texts given,
+	// the depth with its label where another argument comes before it.
+	function parameters() returns String
+		var out = "depth TupledDepth, fails bool"
+		for i in 0 upto words.count() 'words'
+			out = "{out}, {kwMutates} s{i} TupledWord"
+		end 'words'
+		return out
+	end 'parameters'
+
+	function arguments(depth String, fails String, first bool = true) returns String
+		var out = "{depth}, fails: {fails}" if first else "depth: {depth}, fails: {fails}"
+		for i in 0 upto words.count() 'words'
+			out = "{out}, s{i}: s{i}"
+		end 'words'
+		return out
+	end 'arguments'
+
+	function header(name String, parameters String) returns String
+		let thrown = " {kwThrows} TupledFault" if self.throwing else ""
+		return "{kwFunction} {name}({parameters}) {kwReturns} {self.result()}{thrown}"
+	end 'header'
+
+	// handingOn is the statement that returns what a call of the function returns.
+	function handingOn() returns String
+		let tried = "{kwTry} " if self.throwing else ""
+		return "{kwReturn} {tried}{self.name()}({self.arguments("depth", fails: "fails")})"
+	end 'handingOn'
+
+	function names() returns String
+		var names = StringList.create(0)
+		for i in 0 upto elements.count() 'elements'
+			names.push("e{i}")
+		end 'elements'
+		return names.joined(separator: ", ")
+	end 'names'
+
+	function tuple(values StringList) returns String
+		return "({values.joined(separator: ", ")})"
+	end 'tuple'
+
+	// written is the tuple of the values that the numbers stand for.
+	function written(numbers TupledNumbers) returns String
+		var values = StringList.create(0)
+		for (i, element) in elements.enumerated() 'elements'
+			values.push(element.written(table.itemAt(numbers, at: i as Count)))
+		end 'elements'
+		return self.tuple(values)
+	end 'written'
+
+	function declared() returns StringList
+		var body = StringList.create(0)
+		for i in 0 upto words.count() 'words'
+			body.push("s{i} = {kwTry} s{i} + {i + 1} {kwOtherwise} panic(\"tupled\")")
+		end 'words'
+		var ended = StringList.create(0)
+		if self.throwing then ended.push("{kwIf} fails {kwThen} {kwThrow} TupledFault.odd")
+		ended.push("{kwReturn} {self.written(bases)}")
+		if self.recurses 'deeper'
+			body.append(labelled("{kwIf} depth == 0", label: "base", body: ended))
+			let tried = "{kwTry} " if self.throwing else ""
+			body.push("{kwLet} ({self.names()}) = {tried}{self.name()}({self.arguments("depth - 1", fails: "fails")})")
+			var stepped = StringList.create(0)
+			for (i, element) in elements.enumerated() 'elements'
+				stepped.push(element.stepped("e{i}"))
+			end 'elements'
+			body.push("{kwReturn} {self.tuple(stepped)}")
+		end 'deeper' else 'flat'
+			body.append(ended)
+		end 'flat'
+		var out = block(self.header(self.name(), parameters: self.parameters()), label: self.name(), body: body)
+		out.push("")
+		return out
+	end 'declared'
+
+	// through is what a path of its own declares, and the function that the check calls.
+	function through(mutates out StringList) returns String
+		return match self.path 'path'
+			named gives self.name()
+			handedOn gives self.declareHandedOn(out)
+			value gives self.declareValue(out)
+			table gives self.declareTable(out)
+		end 'path'
+	end 'through'
+
+	function declareHandedOn(mutates out StringList) returns String
+		let name = "tupledOn{self.number}"
+		out.append(block(self.header(name, parameters: self.parameters()), label: name, body: [self.handingOn()]))
+		out.push("")
+		return name
+	end 'declareHandedOn'
+
+	function declareValue(mutates out StringList) returns String
+		var types = "TupledDepth, bool"
+		var passed = "depth, fails"
+		for i in 0 upto words.count() 'words'
+			types = "{types}, {kwMutates} TupledWord"
+			passed = "{passed}, s{i}"
+		end 'words'
+		out.push("{kwTypealias} TupledFn{self.number} = {kwFunction}({types}) {kwReturns} {self.result()}")
+		out.push("")
+		let name = "tupledBy{self.number}"
+		let body = ["{kwReturn} f({passed})"]
+		out.append(block(self.header(name, parameters: "f TupledFn{self.number}, {self.parameters()}"), label: name, body: body))
+		out.push("")
+		return name
+	end 'declareValue'
+
+	function declareTable(mutates out StringList) returns String
+		let face = "TupledFace{self.number}"
+		let impl = "TupledImpl{self.number}"
+		out.append(block("{kwInterface} {face}", label: face, body: [self.header("run", parameters: self.parameters())]))
+		out.push("")
+		var members = ["{kwVar} pad {kwAs} TupledWord", ""] as StringList
+		members.append(block("{kwStatic} {kwFunction} make() {kwReturns} {impl}", label: "make", body: ["{kwReturn} {impl}{openBrace}pad: 0{closeBrace}"]))
+		members.push("")
+		members.append(block(self.header("run", parameters: self.parameters()), label: "run", body: [self.handingOn()]))
+		out.append(block("{kwType} {impl} {kwImplements} {face}", label: impl, body: members))
+		out.push("")
+		let name = "tupledThrough{self.number}"
+		let tried = "{kwTry} " if self.throwing else ""
+		out.append(block(self.header(name, parameters: "face {face}, {self.parameters()}"), label: name, body: ["{kwReturn} {tried}face.run({self.arguments("depth", fails: "fails")})"]))
+		out.push("")
+		return name
+	end 'declareTable'
+
+	// called is the call of the path's function name with the depth and fails given.
+	function called(name String, depth Count, fails bool) returns String
+		let failing = kwTrue.clone() if fails else kwFalse.clone()
+		return match self.path 'path'
+			named or
+			handedOn gives "{name}({self.arguments("{depth}", fails: failing)})"
+			value gives "{name}({self.name()}, {self.arguments("{depth}", fails: failing, first: false)})"
+			table gives "{name}(TupledImpl{self.number}.make(), {self.arguments("{depth}", fails: failing, first: false)})"
+		end 'path'
+	end 'called'
+
+	// check is the function that calls through the path, prints what it got and says where that is not what was given.
+	function check(mutates rng Rand, target String, fails bool) returns StringList
+		let label = "tupledCheck{self.number}" if not fails else "tupledFailed{self.number}"
+		let depth = rng.pick(tupledDeepest + 1)
+		let levels = depth if self.recurses else 0
+		var body = StringList.create(0)
+		for (i, word) in words.enumerated() 'words'
+			body.push("{kwVar} s{i} = {word} {kwAs} TupledWord")
+		end 'words'
+		var fallback = TupledNumbers.create(0)
+		for _ in elements 'elements'
+			fallback.push(rng.pick(tupledNarrowest))
+		end 'elements'
+		let call = self.called(target, depth: depth, fails: fails)
+		var got = call.clone()
+		if self.throwing then got = "{kwTry} {call} {kwOtherwise} {self.written(fallback) if fails else "panic(\"tupled\")"}"
+		body.push("{kwLet} ({self.names()}) = {got}")
+		var shown = StringList.create(0)
+		var wrong = StringList.create(0)
+		for (i, element) in elements.enumerated() 'elements'
+			let base = table.itemAt(bases, at: i as Count)
+			let want = table.itemAt(fallback, at: i as Count) if fails else element.steppedBy(base, levels: levels)
+			shown.push(element.shown("e{i}"))
+			wrong.push(element.differs("e{i}", value: want))
+		end 'elements'
+		let entered = try levels + 1 otherwise panic("fuzz: a depth past a word")
+		for (i, word) in words.enumerated() 'words'
+			let want = try word + entered * (i as Count + 1) otherwise panic("fuzz: a value past a word")
+			shown.push(braced("s{i}"))
+			wrong.push("s{i} != {want}")
+		end 'words'
+		body.push(printedText(shown.joined(separator: " ")))
+		body.append(labelled("{kwIf} {wrong.joined(separator: " {kwOr} ")}", label: "wrong", body: [printedText("{tupledWrong} {label}")]))
+		var out = block("{kwFunction} {label}()", label: label, body: body)
+		out.push("")
+		return out
+	end 'check'
+end 'TupledFunction'
+
+// drawTupled is the declarations of the code, `tupled` among them, on the seeds that take one.
+function drawTupled(seed Count) returns StringList throws Miss
+	var rng = Rand.new((seed mod maxWord) + tupledSeedOffset)
+	if rng.pick(tupledSeedsIn) != 0 then throw Miss.notFound
+	var out = tupledDeclarations()
+	var runs = StringList.create(0)
+	for number in 0 upto rng.atLeast(tupledFunctionsLeast, extra: tupledFunctionsExtra) 'functions'
+		var drawn = TupledFunction.draw(rng, number: number)
+		out.append(drawn.declared())
+		let called = drawn.through(out)
+		out.append(drawn.check(rng, target: called, fails: false))
+		runs.push("tupledCheck{number}()")
+		if drawn.throwing 'thrown'
+			out.append(drawn.check(rng, target: called, fails: true))
+			runs.push("tupledFailed{number}()")
+		end 'thrown'
+	end 'functions'
+	out.append(block("{kwFunction} {tupledName}()", label: tupledName, body: runs))
+	out.push("")
+	return out
+end 'drawTupled'
+
+// tupledDeclarations are what every such function uses.
+function tupledDeclarations() returns StringList
+	var turns = StringList.create(0)
+	var next = StringList.create(0)
+	var named = StringList.create(0)
+	for (i, turn) in TupledTurn.allCases.enumerated() 'turns'
+		turns.push(turn.name.clone())
+		next.push("{turn.name} {kwGives} TupledTurn.{turnOf(table.successor(i as Count))}")
+		named.push("{turn.name} {kwGives} \"{turn.name}\"")
+	end 'turns'
+	var out = ["{kwTypealias} TupledWord = int(i64.min {kwTo} i64.max)", "{kwTypealias} TupledNarrow = int(-{tupledNarrowest} {kwTo} {tupledNarrowest})", "{kwTypealias} TupledDepth = int(0 {kwTo} {tupledDeepest})", ""] as StringList
+	out.append(block("{kwEnum} TupledTurn", label: "TupledTurn", body: turns))
+	out.push("")
+	out.append(block("{kwEnum} TupledFault {kwImplements} Error", label: "TupledFault", body: ["odd"]))
+	out.push("")
+	out.append(block("{kwFunction} tupledNext(turn TupledTurn) {kwReturns} TupledTurn", label: "tupledNext", body: block("{kwReturn} {kwMatch} turn 'turn'", label: "turn", body: next)))
+	out.push("")
+	out.append(block("{kwFunction} tupledTurnName(turn TupledTurn) {kwReturns} String", label: "tupledTurnName", body: block("{kwReturn} {kwMatch} turn 'turn'", label: "turn", body: named)))
+	out.push("")
+	return out
+end 'tupledDeclarations'
+
+// tupledDiffers is whether output says that an element of a returned tuple or a word of a parameter is another value than the one
+// the program gave it.
+export function tupledDiffers(output String) returns bool
+	return containsText(output, needle: tupledWrong)
+end 'tupledDiffers'

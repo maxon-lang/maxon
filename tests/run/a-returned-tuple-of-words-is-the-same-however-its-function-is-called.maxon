@@ -1,0 +1,255 @@
+// A tuple of numbers reads the same however the function that returns it is called: by its name, through a function value or an
+// interface, and past a failure, for two, four and five elements, whether it comes back in registers or in the caller's
+// frame, beside parameters that the call changes, and for values that are negative or as wide as a word.
+//> direct 7-true 11-4 1-right-false--3 2,3,4,5,1
+//> value 7-true 1-right-false--3 2,3,4,5,1
+//> interface 107-true 101-right-false--3 101,102,103,104,101
+//> thrown odd,0-false,8-true,9-false,odd,1-left
+//> thrown through an interface odd,108-true
+//> beside 15-true-6-3 10-right-true--7-4 6-false-left-9-12
+//> wide 18446744073709551615-18446744073709551614-0-1
+//> held 3-true 4-false 9-true 7-true 2
+//> closure 12-true generic 5-true 6-false
+
+typealias Whole = int(0 to 1000000)
+
+typealias Signed = int(-100 to 100)
+
+typealias Word = bits(64)
+
+typealias Pairs = Array with Pair
+
+typealias Pair = (Whole, bool)
+
+typealias Giving = function(Whole) returns (Whole, bool)
+
+typealias GivingFour = function(Whole) returns (Whole, Turn, bool, Signed)
+
+typealias GivingFive = function(Whole) returns (Whole, Whole, Whole, Whole, Whole)
+
+enum Turn
+	left
+	right
+end 'Turn'
+
+enum Fault implements Error
+	odd
+end 'Fault'
+
+function two(n Whole) returns (Whole, bool)
+	return (n, n mod 2 == 1)
+end 'two'
+
+// mixed calls itself, so no call of it is copied.
+function mixed(n Whole, depth Whole) returns (Whole, Turn, bool, Signed)
+	if depth == 0 then return (n, Turn.left, true, -3)
+	let (count, turn, even, rest) = mixed(n, depth: depth - 1)
+	return (count, Turn.right if turn == Turn.left else Turn.left, not even, rest)
+end 'mixed'
+
+function four(n Whole) returns (Whole, Turn, bool, Signed)
+	return mixed(n, depth: 1)
+end 'four'
+
+function five(n Whole) returns (Whole, Whole, Whole, Whole, Whole)
+	if n == 0 then return (1, 2, 3, 4, 5)
+	let (a, b, c, d, e) = five(n - 1)
+	return (b, c, d, e, a)
+end 'five'
+
+function evened(n Whole) returns (Whole, bool) throws Fault
+	if n mod 2 == 1 then throw Fault.odd
+	if n == 0 then return (0, false)
+	let (less, _) = try evened(try n - 2 otherwise 0)
+	return (try less + 2 otherwise 0, true)
+end 'evened'
+
+function forwards(n Whole) returns (Whole, bool) throws Fault
+	return try evened(n)
+end 'forwards'
+
+function turned(n Whole) returns (Whole, Turn) throws Fault
+	if n == 0 then throw Fault.odd
+	return (n, Turn.left)
+end 'turned'
+
+interface Source
+	function two(n Whole) returns (Whole, bool)
+	function four(n Whole) returns (Whole, Turn, bool, Signed)
+	function five(n Whole) returns (Whole, Whole, Whole, Whole, Whole)
+	function checked(n Whole) returns (Whole, bool) throws Fault
+end 'Source'
+
+type Offset implements Source
+	var by as Whole
+
+	static function make(by Whole) returns Offset
+		return Offset{by: by}
+	end 'make'
+
+	function two(n Whole) returns (Whole, bool)
+		return (try n + by otherwise 0, n mod 2 == 1)
+	end 'two'
+
+	function four(n Whole) returns (Whole, Turn, bool, Signed)
+		let (count, turn, even, rest) = mixed(n, depth: 1)
+		return (try count + by otherwise 0, turn, even, rest)
+	end 'four'
+
+	function five(n Whole) returns (Whole, Whole, Whole, Whole, Whole)
+		return (try n + by otherwise 0, try by + 2 otherwise 0, try by + 3 otherwise 0, try by + 4 otherwise 0, try by + 1 otherwise 0)
+	end 'five'
+
+	function checked(n Whole) returns (Whole, bool) throws Fault
+		let (value, even) = try evened(n)
+		return (try value + by otherwise 0, even)
+	end 'checked'
+end 'Offset'
+
+function shown(t (Whole, bool)) returns String
+	let (n, flag) = t
+	return "{n}-{flag}"
+end 'shown'
+
+function spelled(turn Turn) returns String
+	return match turn 'turn'
+		left gives "left"
+		right gives "right"
+	end 'turn'
+end 'spelled'
+
+function shownFour(n Whole, turn Turn, even bool, rest Signed) returns String
+	return "{n}-{spelled(turn)}-{even}-{rest}"
+end 'shownFour'
+
+function direct(n Whole)
+	let (count, odd) = two(n)
+	let (a, turn, even, rest) = four(1)
+	let (v, w, x, y, z) = five(1)
+	print("direct {count}-{odd} {count + 4}-{a + 3} {shownFour(a, turn: turn, even: even, rest: rest)} {v},{w},{x},{y},{z}\n")
+end 'direct'
+
+function byValue(g Giving, h GivingFour, k GivingFive)
+	let (count, odd) = g(7)
+	let (a, turn, even, rest) = h(1)
+	let (v, w, x, y, z) = k(1)
+	print("value {count}-{odd} {shownFour(a, turn: turn, even: even, rest: rest)} {v},{w},{x},{y},{z}\n")
+end 'byValue'
+
+function byInterface(s Source)
+	let (count, odd) = s.two(7)
+	let (a, turn, even, rest) = s.four(1)
+	let (v, w, x, y, z) = s.five(1)
+	print("interface {count}-{odd} {shownFour(a, turn: turn, even: even, rest: rest)} {v},{w},{x},{y},{z}\n")
+end 'byInterface'
+
+function outcome(n Whole) returns String
+	let (value, even) = try evened(n) otherwise return "odd"
+	return "{value}-{even}"
+end 'outcome'
+
+function thrown()
+	let (none, never) = try evened(3) otherwise (0, false)
+	let (more, again) = try forwards(9) otherwise (9, false)
+	let (left, turn) = try turned(0) otherwise (1, Turn.left)
+	print("thrown {outcome(5)},{none}-{never},{outcome(8)},{more}-{again},{outcome(1)},{left}-{spelled(turn)}\n")
+end 'thrown'
+
+function asked(s Source, n Whole) returns String
+	let (value, even) = try s.checked(n) otherwise return "odd"
+	return "{value}-{even}"
+end 'asked'
+
+function elsewhere(s Source)
+	print("thrown through an interface {asked(s, n: 1)},{asked(s, n: 8)}\n")
+end 'elsewhere'
+
+// Each of these calls itself, so its words are in registers wherever it is called.
+function both(n Whole, mutates sum Whole, mutates steps Whole) returns (Whole, bool)
+	if n == 0 then return (sum, true)
+	sum = try sum + n otherwise 0
+	steps = try steps + 1 otherwise 0
+	return both(n - 1, sum: sum, steps: steps)
+end 'both'
+
+function one(n Whole, mutates steps Whole) returns (Whole, Turn, bool, Signed)
+	if n == 0 then return (10, Turn.right, true, -7)
+	steps = try steps + 1 otherwise 0
+	return one(n - 1, steps: steps)
+end 'one'
+
+function short(n Whole, mutates sum Whole, mutates steps Whole) returns (Whole, bool, Turn)
+	if n == 0 then return (6, false, Turn.left)
+	sum = try sum + n + 4 otherwise 0
+	steps = try steps + n + 7 otherwise 0
+	return short(n - 1, sum: sum, steps: steps)
+end 'short'
+
+function beside()
+	var sum = 0 as Whole
+	var steps = 0 as Whole
+	let (total, done) = both(5, sum: sum, steps: steps)
+	var walked = 0 as Whole
+	let (ten, turn, even, rest) = one(4, steps: walked)
+	var a = 0 as Whole
+	var b = 0 as Whole
+	let (six, no, way) = short(1, sum: a, steps: b)
+	print("beside {total}-{done}-{steps + 1}-{steps - 2} {ten}-{spelled(turn)}-{even}-{rest}-{walked} {six}-{no}-{spelled(way)}-{a + 4}-{b + 4}\n")
+end 'beside'
+
+function words(n Word) returns (Word, Word, Word, Word)
+	if n == 0 then return (u64.max as Word, (u64.max - 1) as Word, 0 as Word, 1 as Word)
+	return words(n - 1)
+end 'words'
+
+function wide()
+	let (a, b, c, d) = words(3 as Word)
+	print("wide {a}-{b}-{c}-{d}\n")
+end 'wide'
+
+function either(n Whole) returns (Whole, bool)
+	return two(3) if n == 0 else two(n)
+end 'either'
+
+function held()
+	var pairs = Pairs.create(0)
+	let first = two(3)
+	pairs.push(first)
+	pairs.push(either(4))
+	pairs.push(two(9) if pairs.count() == 2 else two(10))
+	var kept = two(1)
+	kept = either(7)
+	var shownAll = ""
+	for pair in pairs 'pairs'
+		shownAll = "{shownAll} {shown(pair)}"
+	end 'pairs'
+	let (seven, _) = kept
+	print("held{shownAll} {shown(kept)} {seven - 5}\n")
+end 'held'
+
+function twinned(consumes value T, flag bool) uses T returns (T, bool)
+	return (value, flag)
+end 'twinned'
+
+function closed()
+	let offset = 5 as Whole
+	let add = function(n Whole) gives two(try n + offset otherwise 0)
+	let (twelve, _) = add(7)
+	let (five, yes) = twinned(5 as Whole, flag: true)
+	let (six, no) = twinned(6 as Whole, flag: false)
+	let (also, _) = two(twelve)
+	print("closure {also}-{true} generic {five}-{yes} {six}-{no}\n")
+end 'closed'
+
+function main() returns ExitCode
+	direct(7)
+	byValue(two, h: four, k: five)
+	byInterface(Offset.make(100))
+	thrown()
+	elsewhere(Offset.make(100))
+	beside()
+	wide()
+	held()
+	closed()
+	return 0
+end 'main'

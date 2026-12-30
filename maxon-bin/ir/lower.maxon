@@ -4,7 +4,10 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	if l.fn != ast.noFunc then panic("lower: a lowerer begins a second function")
 	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result
 	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: l.bindParams, args: l.bindArgs)
-	let paramCount = paramWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
+	l.words.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn)
+	// paramWords counts the area a call passes, which none passes where the elements come back in registers.
+	let counted = paramWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
+	let paramCount = table.predecessor(counted) if l.words.elementCount() > 0 else counted
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
 	givesResult(l, p: p, ms: ms, result: result, given: given)
@@ -33,7 +36,6 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
-	l.words.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn)
 	if l.words.count() > 0 then holdWords(l)
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 end 'begin'
@@ -43,7 +45,11 @@ function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
 	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
 	l.lentWords = lentWords(ms.types, reads: p.types, result: result, t: given)
-	l.b.f.takesArea = ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
+	l.b.f.takesArea = l.words.elementCount() == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
+	if l.words.elementCount() == 0 then return
+	if l.resultWords != l.words.elementCount() then panic("lower: a tuple in registers whose elements are not its words")
+	l.elementBox = l.b.f.newFrameBoxes(frameAreaBoxes(l.resultWords))
+	l.b.f.passesTupleWords = true
 end 'givesResult'
 
 // declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
@@ -183,9 +189,10 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'function'
 	popScope(l, p: p, ms: ms)
 	if not l.b.terminated(l.cur) 'open'
-		let zero = konst(l, value: 0 as Word)
-		giveBack(l, throws: false)
-		l.b.terminate(l.cur, t: newRet(zero))
+		// Nothing reaches this end where the function returns a value, so a tuple's words are read from an area nothing wrote.
+		let none = areaReg(l, kind: IrKind.kindScalar) if l.words.elementCount() > 0 else konst(l, value: 0 as Word)
+		let last = giveBack(l, term: newRet(none))
+		l.b.terminate(l.cur, t: last)
 	end 'open'
 end 'lowerBody'
 
@@ -1656,9 +1663,9 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	var wide = table.WideArgs.none
 	if not funcSignature(p, ms: ms, fid: fid, wide: wide).passesWordsOnly() then return ast.noFunc
+	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return ast.noFunc
 	// Another module's call of the entry names its symbol alone, so no caller could take the words back.
 	if givesWords(p, ms: ms, f: fid) then panic("lower: the runtime's entry {link} has a sets or mutates parameter whose word comes back in a register (ir.WordPlan)")
-	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return ast.noFunc
 	return fid
 end 'ownEntryFunction'
 

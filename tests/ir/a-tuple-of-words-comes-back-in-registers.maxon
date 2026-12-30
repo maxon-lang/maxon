@@ -1,0 +1,151 @@
+// A tuple of up to four numbers that a call of a function which is not copied returns comes back in registers: the caller passes
+// no area for it and takes each element behind the call, and neither side keeps an area or takes an address, for an int range, a
+// bool, an enum and a narrow integer, past a failure and beside words of parameters, which take the registers that the elements
+// leave. A tuple of five is written to an area of its caller's frame.
+// expect-ir: halves calls halves
+// expect-ir: halves has no framearea
+// expect-ir: halves has no addr
+// expect-ir: halves has 1 takeelement
+// expect-ir: halves has some giveelement
+// expect-ir: pair has no framearea
+// expect-ir: pair has no addr
+// expect-ir: four has no framearea
+// expect-ir: four has no addr
+// expect-ir: quad has no framearea
+// expect-ir: quad has no addr
+// expect-ir: five has some framearea
+// expect-ir: five has no takeelement
+// expect-ir: beside has no framearea
+// expect-ir: beside has no addr
+// expect-ir: both has no framearea
+// expect-ir: both has no addr
+// expect-ir: crowded has no framearea
+// expect-ir: crowded has 1 addr
+// expect-ir: room has 1 addr
+// expect-ir: caught has no addr
+// expect-ir: checked has no framearea
+// expect-ir: checked has no addr
+// unsupported-targets: wasm32-wasi
+
+typealias Whole = int(0 to 1000000)
+
+typealias Small = int(0 to 100)
+
+enum Turn
+	left
+	right
+end 'Turn'
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+// halves calls itself, so no call of it is copied, and neither is one of the functions below that does.
+function halves(n Whole) returns (Whole, bool)
+	if n < 2 then return (0, n == 1)
+	let (steps, odd) = halves(n / 2)
+	return (try steps + 1 otherwise 0, odd)
+end 'halves'
+
+function pair(n Whole) returns Whole
+	let (steps, odd) = halves(n)
+	if odd then return steps
+	return n
+end 'pair'
+
+function four(n Whole) returns (Whole, bool, Turn, Small)
+	if n == 0 then return (0, false, Turn.left, 7)
+	let (count, even, turn, rest) = four(n / 2)
+	let next = Turn.right if turn == Turn.left else Turn.left
+	return (try count + n mod 7 otherwise 0, not even, next, rest)
+end 'four'
+
+function quad(n Whole) returns Whole
+	let (count, even, turn, rest) = four(n)
+	if even and turn == Turn.right then return count
+	return rest
+end 'quad'
+
+function fiveOf(n Whole) returns (Whole, Whole, Whole, Whole, Whole)
+	if n == 0 then return (1, 2, 3, 4, 5)
+	let (a, b, c, d, e) = fiveOf(n - 1)
+	return (b, c, d, e, a)
+end 'fiveOf'
+
+function five(n Whole) returns Whole
+	let (a, b, c, d, e) = fiveOf(n)
+	return a if b > c else d if d > e else e
+end 'five'
+
+function split(n Whole, mutates sum Whole, mutates count Whole) returns (Whole, bool)
+	if n == 0 then return (sum, false)
+	sum = try sum + n otherwise 0
+	count = try count + 1 otherwise 0
+	let (last, odd) = split(n / 2, sum: sum, count: count)
+	return (last, not odd)
+end 'split'
+
+function beside(n Whole) returns Whole
+	var sum = 0 as Whole
+	var count = 0 as Whole
+	let (last, odd) = split(n, sum: sum, count: count)
+	if odd then return try last + count otherwise 0
+	return sum
+end 'beside'
+
+function both(n Whole) returns Whole
+	let first = beside(n)
+	return try first + pair(n) otherwise 0
+end 'both'
+
+function crowd(n Whole, mutates seen Whole) returns (Whole, bool, Turn, Small)
+	seen = try seen + 1 otherwise 0
+	if n == 0 then return (seen, false, Turn.left, 3)
+	return crowd(n / 2, seen: seen)
+end 'crowd'
+
+function crowded(n Whole) returns Whole
+	var seen = 0 as Whole
+	let (count, even, turn, rest) = crowd(n, seen: seen)
+	if even or turn == Turn.right then return count
+	return try seen + rest as Whole otherwise 0
+end 'crowded'
+
+function crowd3(n Whole, mutates seen Whole, mutates other Whole) returns (Whole, bool, Turn)
+	seen = try seen + 1 otherwise 0
+	other = try other + 2 otherwise 0
+	if n == 0 then return (seen, false, Turn.left)
+	return crowd3(n / 2, seen: seen, other: other)
+end 'crowd3'
+
+// Three elements leave one word register: the second of the two words goes by its address.
+function room(n Whole) returns Whole
+	var seen = 0 as Whole
+	var other = 0 as Whole
+	let (count, even, turn) = crowd3(n, seen: seen, other: other)
+	if even or turn == Turn.right then return count
+	return try seen + other otherwise 0
+end 'room'
+
+function search(n Whole) returns (Whole, Small) throws Fault
+	if n == 0 then throw Fault.past
+	if n < 10 then return (n, 1)
+	let (found, depth) = try search(n / 10)
+	return (found, try depth + 1 otherwise 0)
+end 'search'
+
+function caught(n Whole) returns Whole
+	let (found, depth) = try search(n) otherwise (0, 0)
+	return try found + depth as Whole otherwise 0
+end 'caught'
+
+function checked(n Whole) returns Whole
+	let (found, depth) = try search(n) otherwise return n
+	return try found + depth as Whole otherwise 0
+end 'checked'
+
+function main() returns ExitCode
+	print("{pair(1000)} {quad(1000)} {five(3)} {beside(100)} {both(9)}\n")
+	print("{crowded(100)} {room(100)} {caught(12345)} {caught(0)} {checked(0)}\n")
+	return 0
+end 'main'

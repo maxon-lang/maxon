@@ -1,0 +1,52 @@
+// A tuple of numbers that an async call's function returns reads the same at the await, for two, four and five elements and past
+// a failure: the coroutine calls the function by its name, takes the elements where they come back in registers, and keeps them
+// for the await.
+//> 7-true 9-false--3-4 2,3,4,5,1
+//> odd,8-true
+// unsupported-targets: wasm32-wasi
+
+typealias Whole = int(0 to 1000000)
+
+typealias Signed = int(-100 to 100)
+
+enum Fault implements Error
+	odd
+end 'Fault'
+
+function two(n Whole) returns (Whole, bool)
+	return (n, n mod 2 == 1)
+end 'two'
+
+function four(n Whole) returns (Whole, bool, Signed, Whole)
+	if n == 0 then return (9, false, -3, 4)
+	return four(n - 1)
+end 'four'
+
+function five(n Whole) returns (Whole, Whole, Whole, Whole, Whole)
+	if n == 0 then return (1, 2, 3, 4, 5)
+	let (a, b, c, d, e) = five(n - 1)
+	return (b, c, d, e, a)
+end 'five'
+
+function evened(n Whole) returns (Whole, bool) throws Fault
+	if n mod 2 == 1 then throw Fault.odd
+	return (n, true)
+end 'evened'
+
+function awaited(n Whole) returns String
+	let started = async evened(n)
+	let (value, even) = try await started otherwise return "odd"
+	return "{value}-{even}"
+end 'awaited'
+
+function main() returns ExitCode
+	let first = async two(7)
+	let second = async four(2)
+	let third = async five(1)
+	let (count, odd) = await first
+	let (a, even, rest, last) = await second
+	let (v, w, x, y, z) = await third
+	print("{count}-{odd} {a}-{even}-{rest}-{last} {v},{w},{x},{y},{z}\n")
+	print("{awaited(1)},{awaited(8)}\n")
+	return 0
+end 'main'

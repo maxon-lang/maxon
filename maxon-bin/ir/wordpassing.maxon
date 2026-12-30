@@ -1,22 +1,46 @@
-// The words that a function gives back beside its result, in registers, or on wasm32 as further results: those its sets and mutates parameters of an integer, a
-// bool or an enum end with. Of such a parameter a call passes the word, and nothing where the function only sets it, and takes it
-// back behind the call (TakeWord); the function holds it in a slot of its own and gives it back at each return and throw
-// (GiveWord). A WordPlan says which parameters those are, by the declaration alone, so that a caller, the function and the back
-// end each ask it and agree. What calls a function otherwise than by its name passes addresses: a function value, a table and
-// __Raw.codeAddress hold a stub that calls it (ast.addressStub), and an async call starts a body that does (needsStartBody).
+// The words that a function gives back beside its result, in registers, or on wasm32 as further results: the elements past the first
+// of a tuple of numbers that it returns (registerElements), and those its sets and mutates parameters of an integer, a bool or an
+// enum end with. Registers are assigned as Go's ABIInternal assigns results: the first element in the result register, then each
+// word in the word registers in this order, the tuple's elements before any parameter's word.
+//
+// Of such a tuple a call passes no area: it takes each element behind the call (TakeElement) into an area of its own, and the
+// function gives the words of its own area at each return and throw (GiveElement). Of such a parameter a call passes the word, and
+// nothing where the function only sets it, and takes it back behind the call (TakeWord); the function holds it in a slot of its own
+// and gives it back at each return and throw (GiveWord). A WordPlan says which these are, by the declaration alone, so that a
+// caller, the function and the back end each ask it and agree. What calls a function otherwise than by its name passes addresses: a
+// function value, a table and __Raw.codeAddress hold a stub that calls it (ast.addressStub), and an async call starts a body that
+// does (needsStartBody).
 
 export type WordPlan
-	// By word that comes back, in order: twice the place of its parameter among the function's parameter words, and 1 more where the
-	// function only sets it.
+	// The elements of the tuple the function returns where they come back in registers (registerElements), and otherwise 0.
+	var elements as Count
+	// By parameter word that comes back, in order: twice the place of its parameter among the function's parameter words, and 1
+	// more where the function only sets it.
 	var words as Array with Count
 
 	export static function new() returns WordPlan
-		return WordPlan{words: Array.create(0)}
+		return WordPlan{elements: 0, words: Array.create(0)}
 	end 'new'
 
+	// count is how many parameter words come back.
 	export function count() returns Count
 		return words.count()
 	end 'count'
+
+	// elementCount is how many elements the returned tuple has where they come back in registers, and 0 otherwise.
+	export function elementCount() returns Count
+		return elements
+	end 'elementCount'
+
+	// elementRegisters is how many of the word registers the tuple's elements take.
+	export function elementRegisters() returns Count
+		return wordRegistersOfElements(elements)
+	end 'elementRegisters'
+
+	// registers is how many words come back beside the result.
+	export function registers() returns Count
+		return try self.elementRegisters() + words.count() otherwise panic("ir: more words than memory")
+	end 'registers'
 
 	export function placeAt(i Count) returns Count
 		return table.itemAt(words, at: i) / 2
@@ -49,14 +73,17 @@ export type WordPlan
 	end 'find'
 
 	// findIn finds the words of the function of the declaration entry: of its first parameters that may come back, as many as the
-	// target has registers for. Every call lowered asks it, and few functions take a parameter by address, so that is asked first.
+	// target has registers for beside those of its tuple. Every call lowered asks it, and few functions return such a tuple or take
+	// a parameter by address, so those are asked first.
 	function findIn(mutates self, entry ast.FuncEntry, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable)
 		self.clear()
+		let tuple = registerElements(p, tt: tt, reads: reads, result: entry.result, t: entry.retTy)
+		if tuple > 0 and mayGiveWords(tt, reads: reads, entry: entry, givesElements: true) then elements = tuple
 		var i = 0 as Count
 		for param in entry.params 'params'
 			if ast.isByAddress(param.conv) and isOneNumber(tt, reads: reads, t: entry.paramTypeAt(i)) 'number'
-				if words.count() == 0 and not mayGiveWords(tt, reads: reads, entry: entry) then return
-				if words.count() == p.wordResults() then return
+				if self.registers() == 0 and not mayGiveWords(tt, reads: reads, entry: entry, givesElements: false) then return
+				if self.registers() == p.wordResults() then return
 				let place = try ast.leadingParams(entry) + i otherwise panic("ir: too many parameters")
 				words.push(try place * 2 + (1 if param.conv == ast.Convention.convSets else 0) otherwise panic("ir: too many parameters"))
 			end 'number'
@@ -65,6 +92,7 @@ export type WordPlan
 	end 'findIn'
 
 	function clear(mutates self)
+		elements = 0
 		if words.count() > 0 then words.clear()
 	end 'clear'
 
@@ -77,13 +105,33 @@ export type WordPlan
 	end 'findOwn'
 end 'WordPlan'
 
+// wordRegistersOfElements is how many word registers a tuple of count elements in registers takes: one for each but the first,
+// which the result register has, and none for a count of 0.
+function wordRegistersOfElements(count Count) returns Count
+	return try count - 1 otherwise 0
+end 'wordRegistersOfElements'
+
+// registerElements is how many elements a result of the type t, given by the convention result, has where they come back in
+// registers, and 0 where it does not: a tuple that is not lent, each element one number, with no more elements than the result
+// register and the word registers hold.
+function registerElements(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, result ast.ResultConv, t ast.TypeID) returns Count
+	if result == ast.ResultConv.resultBorrowed or t == ast.noType or not ast.isTupleType(tt, reads: reads, t: t) then return 0
+	let count = ast.typeEntry(tt, reads: reads, t: t).typeArgs.count()
+	if count > table.successor(p.wordResults()) then return 0
+	for i in 0 upto count 'elements'
+		if not isOneNumber(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: t).typeArgAt(i)) then return 0
+	end 'elements'
+	return count
+end 'registerElements'
+
 // mayGiveWords is whether a function of the declaration entry may give words back: one whose own code a call by its name runs. A
 // stub takes what a call that knows no declaration passes, a place that a function lends may be its parameter's, and C takes an
-// address.
-function mayGiveWords(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry) returns bool
+// address. One whose result takes an area gives none, but where givesElements says its words are those of the result.
+function mayGiveWords(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry, givesElements bool) returns bool
 	if entry.intrinsic != ast.Intrinsic.intrNone or entry.isClosure or entry.isStub() then return false
 	if entry.isForeign() or entry.result == ast.ResultConv.resultBorrowed then return false
-	if ast.takesResultArea(tt, reads: reads, result: entry.result, t: entry.retTy) or ast.defers(entry) then return false
+	if not givesElements and ast.takesResultArea(tt, reads: reads, result: entry.result, t: entry.retTy) then return false
+	if ast.defers(entry) then return false
 	return ast.expandedBy(entry, tt: tt, reads: reads) == ast.Expansion.notExpanded
 end 'mayGiveWords'
 
@@ -92,15 +140,15 @@ function isOneNumber(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns
 	return kind == ast.TypeKind.intRange or kind == ast.TypeKind.primBool or kind == ast.TypeKind.enumTy
 end 'isOneNumber'
 
-// givesWords is whether the function f gives any word back in a register.
+// givesWords is whether the function f gives any word back beside its result.
 function givesWords(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
 	var plan = WordPlan.new()
 	plan.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
-	return plan.count() > 0
+	return plan.registers() > 0
 end 'givesWords'
 
 // lastOfCall is the last instruction of what k of f is a part of: where k is a call, or takes a word of one back, the last of
-// the takewords that stand with the call, and k itself otherwise. What goes behind k goes behind that one.
+// the takes that stand with the call, and k itself otherwise. What goes behind k goes behind that one.
 export function lastOfCall(f IrFunction, k Count) returns Count
 	var last = k
 	while table.successor(last) < f.instrs.count() and standsWithCall(f.instrAt(table.successor(last)).op) 'taken'
@@ -109,12 +157,12 @@ export function lastOfCall(f IrFunction, k Count) returns Count
 	return last
 end 'lastOfCall'
 
-// takenAfter is how many words the call at k of f takes back: the takewords that come right behind it.
+// takenAfter is how many words the call at k of f takes back: the takes that come right behind it.
 export function takenAfter(f IrFunction, k Count) returns Count
 	return try lastOfCall(f, k: k) - k otherwise panic("ir: a call that ends before it starts")
 end 'takenAfter'
 
-// firstGiven is where the way out of the block b of f starts: the first of the givewords that stand with it, or the block's end
+// firstGiven is where the way out of the block b of f starts: the first of the gives that stand with it, or the block's end
 // where it gives nothing back. What goes before the way out goes before that one.
 export function firstGiven(f IrFunction, b Count) returns Count
 	var first = f.blockAt(b).endAt
@@ -124,7 +172,22 @@ export function firstGiven(f IrFunction, b Count) returns Count
 	return first
 end 'firstGiven'
 
-// partedWords says of each giveword and takeword of f that something parts it from the way out or the call it stands with. A pass
+// elementsTaken is how many elements of a tuple the call at k of f takes: the first of its takes.
+export function elementsTaken(f IrFunction, k Count) returns Count
+	let first = table.successor(k)
+	var past = first
+	while past < f.instrs.count() and f.instrAt(past).op == Opcode.opTakeElement 'elements'
+		past = table.successor(past)
+	end 'elements'
+	return try past - first otherwise panic("ir: a call that ends before it starts")
+end 'elementsTaken'
+
+// givenSrc is the register that the giveword or giveelement x gives.
+export function givenSrc(x Instr) returns Reg
+	return giveElementSrc(x) if x.op == Opcode.opGiveElement else giveWordSrc(x)
+end 'givenSrc'
+
+// partedWords says of each give and take of f that something parts it from the way out or the call it stands with. A pass
 // may leave none: selection finds them there alone (firstGiven, lastOfCall).
 export function partedWords(f IrFunction) returns ast.StringList
 	var said = ast.StringList.create(0)
@@ -170,19 +233,56 @@ function wordSlot(l Lowerer, i Count) returns Count
 	return try l.firstWordSlot + i otherwise panic("lower: a slot past memory")
 end 'wordSlot'
 
-// giveBack gives the function's words back at the end of the block being lowered, which leaves the function next, by a throw where
-// throws says so. A throw gives what a mutates parameter holds, as a caller that passed its address would find it, and 0 for one
-// that is only set, which has no value after a failure.
-function giveBack(mutates l Lowerer, throws bool)
-	if l.words.count() == 0 then return
+// giveBack gives what the function gives beside its result at the end of the block being lowered, which the way out term leaves
+// the function by next: the elements of its tuple past the first and then its parameters' words. It gives the way out to end the
+// block with, which for a tuple in registers returns the first element where term returns the address of the area of them all.
+// A throw gives 0 for each element, and what a mutates parameter holds, as a caller that passed its address would find it, and 0
+// for one that is only set, which has no value after a failure.
+function giveBack(mutates l Lowerer, consumes term Term) returns Term
+	if l.words.registers() == 0 then return term
+	let thrown = term.kind == TermKind.termThrow
+	var elements = RegList.create(0)
+	for i in 0 upto l.words.elementCount() 'elements'
+		elements.push(konst(l, value: 0 as Word) if thrown else readField(l, obj: retValue(term), offset: wordOffset(i), kind: IrKind.kindScalar))
+	end 'elements'
 	var held = RegList.create(0)
 	for i in 0 upto l.words.count() 'words'
-		held.push(konst(l, value: 0 as Word) if throws and l.words.isOnlySet(i) else load(l, slot: wordSlot(l, i: i)))
+		held.push(konst(l, value: 0 as Word) if thrown and l.words.isOnlySet(i) else load(l, slot: wordSlot(l, i: i)))
 	end 'words'
+	for i in 1 upto l.words.elementCount() 'giveelements'
+		emit(l, i: newGiveElement(i, src: argAt(elements, index: i)))
+	end 'giveelements'
 	for i in 0 upto l.words.count() 'givewords'
 		emit(l, i: newGiveWord(l.words.placeAt(i), src: argAt(held, index: i)))
 	end 'givewords'
+	if l.words.elementCount() == 0 or thrown then return term
+	return newRet(argAt(elements, index: 0))
 end 'giveBack'
+
+// takeElements takes, right behind the call just emitted, whose result is first, the count elements of the tuple it returns in
+// registers, and gives them all; none where count is 0.
+function takeElements(mutates l Lowerer, first Reg, count Count) returns RegList
+	var elements = RegList.create(0)
+	if count == 0 then return elements
+	elements.push(first)
+	for i in 1 upto count 'elements'
+		let element = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newTakeElement(element, element: i))
+		elements.push(element)
+	end 'elements'
+	return elements
+end 'takeElements'
+
+// placeElements makes area the address of a new frame area that holds elements, where there are any and area is a register.
+function placeElements(mutates l Lowerer, area Reg, elements RegList)
+	if area == noReg or elements.count() == 0 then return
+	let made = l.b.frameArea(area, words: elements.count())
+	emit(l, i: made)
+	for i in 0 upto elements.count() 'stores'
+		emit(l, i: newStoreField(area, offset: wordOffset(i), src: argAt(elements, index: i), borrow: false))
+	end 'stores'
+	l.b.f.passesTupleWords = true
+end 'placeElements'
 
 // wordArgs are the arguments of a call of a function whose words are l.callWords, from args, which have the address of the place of
 // each: the word that lies there now, after every argument was computed.
@@ -286,17 +386,23 @@ function nameStubWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, pas
 end 'nameStubWords'
 
 // markAddressed says, for the debug info, of each variable whose address the call c, which has just been emitted and knows no function
-// by its name, passes for one number that the call had it: where it runs a stub, the function called has the word (WordPlan).
+// by its name, passes for one number that the call had it: where it runs a stub, the function called has the word (WordPlan), in a
+// register that the elements of its result leave free.
 function markAddressed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite)
 	if not l.b.keepsSpans then return
 	markCopies(l)
+	// A call of a function value gives its result to own; one through a table as its requirement says.
+	let conv = ast.ResultConv.resultOwned if c.info(p).kind == ast.CallKind.callValue else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).method).result
+	let t = appliedTypeOf(l, p: p, ms: ms, node: c.node)
+	let elements = registerElements(p, tt: ms.types, reads: p.types, result: conv, t: t)
+	let free = try p.wordResults() - wordRegistersOfElements(elements) otherwise panic("ir: more elements than word registers")
 	let count = c.info(p).ordered.count()
 	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
 	var word = 0 as Count
 	for i in 0 upto count 'arguments'
-		if word == p.wordResults() then return
-		let t = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
-		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneNumber(ms.types, reads: p.types, t: t) then continue 'arguments'
+		if word == free then return
+		let param = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
+		if not ast.isByAddress(c.info(p).paramSpecAt(i).conv) or not isOneNumber(ms.types, reads: p.types, t: param) then continue 'arguments'
 		let made = l.b.f.instrAt(madeAt(l, r: argAt(l.args, index: first + i)))
 		let binding = slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else noBinding
 		if binding != noBinding then markLent(l, binding: binding, word: word)
@@ -362,7 +468,8 @@ end 'takeWordsBack'
 // markBack says for the debug info that the word of the call is in its place from here on, which its register has until then.
 function markBack(mutates l Lowerer, held HeldWords, word Count)
 	for lent in held 'held'
-		if lent.word == word then l.b.f.debug.push(DebugEntry.returned(lent.binding, word: word, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+		let register = try l.callWords.elementRegisters() + word otherwise panic("ir: more words than memory")
+		if lent.word == word then l.b.f.debug.push(DebugEntry.returned(lent.binding, register: register, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	end 'held'
 end 'markBack'
 

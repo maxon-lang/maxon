@@ -308,7 +308,9 @@ function taggedReadsFrom(x Instr) returns Count throws Miss
 		opSlotAddr or
 		opLoadParam or
 		opGiveWord or
+		opGiveElement or
 		opTakeWord or
+		opTakeElement or
 		opLazyArg or
 		opLazyRead or
 		opLazyRelease or
@@ -1000,18 +1002,26 @@ type Verifier
 	// expectAddresses holds that the function called, which by calls otherwise than by its name, gives no word back in a register.
 	function expectAddresses(mutates self, mutates plan WordPlan, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID, by String)
 		plan.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: called)
-		if plan.count() > 0 then self.problem("{by} runs a function that gives words back in registers, which only a call by its name takes")
+		if plan.registers() > 0 then self.problem("{by} runs a function that gives words back in registers, which only a call by its name takes")
 	end 'expectAddresses'
 
-	// expectWords holds the count takewords or givewords of f from first to the words of plan, in order.
+	// expectWords holds the count takes or gives of f from first to the words of plan, the elements' before the parameters', in order.
 	function expectWords(mutates self, f IrFunction, first Count, count Count, plan WordPlan, what String)
-		var fits = count == plan.count()
+		var fits = count == plan.registers()
 		for i in 0 upto count 'words'
 			if not fits then break 'words'
 			let x = f.instrAt(try first + i otherwise panic("ir: a function with more instructions than memory"))
-			fits = plan.placeAt(i) == (takeWordParam(x) if x.op == Opcode.opTakeWord else giveWordParam(x))
+			let isElement = x.op == Opcode.opTakeElement or x.op == Opcode.opGiveElement
+			fits = isElement == (i < plan.elementRegisters())
+			if not fits then break 'words'
+			if isElement 'element'
+				fits = table.successor(i) == (takeElementElement(x) if x.op == Opcode.opTakeElement else giveElementElement(x))
+				continue 'words'
+			end 'element'
+			let word = try i - plan.elementRegisters() otherwise panic("ir: a parameter's word before the elements")
+			fits = plan.placeAt(word) == (takeWordParam(x) if x.op == Opcode.opTakeWord else giveWordParam(x))
 		end 'words'
-		if not fits then self.problem("{what} {count} words, which are not the {plan.count()} of the declaration, in their order")
+		if not fits then self.problem("{what} {count} words, which are not the {plan.registers()} of the declaration, in their order")
 	end 'expectWords'
 
 	// checkShape checks that every block, register and argument that the function names is there and that every edge

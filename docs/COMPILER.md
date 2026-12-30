@@ -6064,7 +6064,8 @@ what a later pass such as reference counting or an optimization changes.
   (string bytes, an interface value, a frame buffer's wipe: `ir.instrFrameBoxes`) names, becomes a slot for each word, and
   SSA construction runs again and makes them registers; so the elements of a
   tuple that a copy returns are registers, not a store and a load each. ChaCha20's block loop, whose quarter round returns
-  four words, goes from 9.8 to 5.9 ns/B at 64 KiB.
+  four words, goes from 9.8 to 5.9 ns/B at 64 KiB. It runs before inlining too, on a function that returns or calls a tuple
+  in registers.
 - **Slot addresses made slots** (`maxon-bin/opt/slotaddrs.maxon`): after the copies into a function, each scalar slot whose
   address (`addr`) only word and byte reads and writes of the slot's own kind name, and each managed slot (a local array that
   a helper reads or writes the elements of) whose address only `loadat`s name (`loadat`, `storeat`, `loadbyteat`,
@@ -6637,7 +6638,7 @@ what a later pass such as reference counting or an optimization changes.
 | arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block; a `shl` or `shr` whose count the range analysis proved below 64 is `proven`, as `shl %a, %n proven`, and is emitted with no test of its count, where any other gives past the word what every bit leaving gives), `cmp`, `neg`, `com` (every bit inverted: an integer's `not`; `not` on x64, `mvn` on arm64), `not` (the negation of a bool, which is 0 or 1: a bool's `not`, and a String's or a Character's `!=` of the equality's answer; `xor` with 1 on x64, `eor` on arm64), `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, and whose pair adds or subtracts as that one does, reads it from the carry flag, so a chain is one add and then adds with carry (arm64's flag after a subtract is set where no borrow was, so a chain that turns from a sum to a difference or back puts the in in the flag again); an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `guard` |
 | collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat`, `wordat` (see "The primitives in the IR") |
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
-| calls | `call`, `takeword` and `giveword` (see "Words that come back in registers"), `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
+| calls | `call`, `takeword` and `giveword` (see "Words that come back in registers"), `takeelement` and `giveelement` (see "A returned tuple of numbers comes back in registers"), `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
 | function values | `closure`, `frameclosure`, `endclosure`, `funcvalue`, `bodyvalue` (see "Function values in the IR") |
 | interface values | `box`, `framebox`, `framecopy`, `callwitness`, `istype` (see "Interface values in the IR") |
 | ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops"), `own`, `ownslot`, `ownat` (see "Arrays of their own") |
@@ -6676,7 +6677,7 @@ results of the function, after its two value words and the error of one that thr
 none, since a function value and a table hold a stub. The call passes the word that a `mutates` parameter has, as any
 argument, and nothing for one that is `sets`. `ir.WordPlan` (`maxon-bin/ir/wordpassing.maxon`) says which parameters
 those are from the declaration alone, and lowering, the verifier, selection and the WebAssembly emitter each ask it. It
-leaves out receivers, C members, stubs, closures, bodies, and a function that lends its result or gives it in an area.
+leaves out receivers, C members, stubs, closures, bodies, and a function that lends its result or writes it to its caller's area.
 In the IR a `giveword i, %v` right before each `ret` and `throw` gives the caller the word of parameter `i`, and a
 `takeword i` right behind the call takes it; the caller then stores it in the variable's slot, before it tests the
 call's error. A throw gives back what a `mutates` parameter holds, and 0 for a `sets` one; a panic gives nothing back,
@@ -6692,6 +6693,22 @@ interface value and `__Raw.codeAddress` hold a stub that calls the function (`as
 an address of the function's frame. A program has none in a number: the built-ins that give one are the runtime's
 (`E3152`), whose own code the back end refuses to give one back. An entry of the runtime has no such parameter: the generator refuses a
 row of `runtime_entries.tsv` whose function takes a place.
+
+**A returned tuple of numbers comes back in registers.** A function that returns a tuple that it does not lend, whose
+elements are each an integer, a `bool` or an enum without payloads and no more than the word results and one (four on every
+target), returns it in registers and takes no area for it, a function that throws too. As Go's ABIInternal assigns results,
+the first element is in the result register and the others in the word results in order, ahead of the words of `mutates` and
+`sets` parameters, which take what is left of them; the parameters that then have none pass their addresses. `ir.registerElements`
+says which results those are, from the declaration alone, and `ir.WordPlan` how the registers are shared. Any other tuple, with a
+float, a `String`, a record or a tuple among its elements or with more elements, is written to its caller's area
+(`ast.takesResultArea`). In the IR a `giveelement i, %v` stands with the givewords, before them, and a `takeelement i` with the
+takewords, before them. The function writes its tuple in a frame area of its own and gives each element from it at every return,
+and 0 for each at a throw; the caller takes the elements into a frame area of the call's own, which the value of the call is the
+address of. The optimizer makes both areas' words registers as soon as SSA construction has run (`opt.promoteTupleAreas`,
+`maxon-bin/opt/frameareas.maxon`), in the functions whose lowering says that they return or call one (`IrFunction.passesTupleWords`).
+An area whose address the program goes on to pass, or that a join of two tuples chooses between, stays in the frame. A function
+value, the table of an interface value and `__Raw.codeAddress` hold a stub, which takes the caller's area and writes the
+elements to it, and an `async` call runs a start body.
 
 **Floats across calls.** Which arguments of a call and whether its result are floats is its float signature
 (`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a set of the places of the float arguments (below) and a
@@ -6844,7 +6861,8 @@ so every HeapStats entry halts an interpreted run with the reason `heapCounts` (
 
 A record with no destructor whose every field is a word of nothing to drop or a record held in place, and a tuple whose
 every element is a word of nothing to drop, is held in place (`ast.heldInPlace`, `maxon-bin/ir/inplace.maxon`), so a function
-that returns such a tuple, as ChaCha20's quarter round its four words, writes it to its caller's area with no box: a register holds the address of its words, a scalar of the IR that nothing drops, and every
+that returns such a tuple, as ChaCha20's quarter round its four words, gives it to its caller with no box, in registers where
+it is a few numbers ("A returned tuple of numbers comes back in registers") and otherwise in the caller's area: a register holds the address of its words, a scalar of the IR that nothing drops, and every
 holder that keeps the value copies the words. A literal and a `.clone()` are a frame area of their own (`framearea`, the
 same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
 the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
@@ -8947,7 +8965,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`maxon-bin/fuzz/folded.maxon`): the generator computes their values and the order of their calls, and the program prints
   `folded-wrong` where one differs, which fails the run, since the interpreter and the executable lower them alike. It reads
   constants whole and by a part too, which hold and read one another, and prints before each read the line that it has to
-  print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). The
+  print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). On some seeds a program also has
+  functions that return tuples of numbers, beside `mutates` words, called by name, through another function that returns what
+  they return, through a function value and through an interface (`maxon-bin/fuzz/tupled.maxon`), and prints `tuple-wrong` where
+  an element or a word is not the one given (`fuzz.tupledDiffers`). The
   generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest`, `fuzzsamples.maxtest` and `fuzzmodules.maxtest` check, without running them, the services lane's program and a
