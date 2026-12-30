@@ -2340,6 +2340,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 17:35:55 | 72de2e0b | Fetch the pinned WebAssembly tools with the seed-built release program | 601644 | 10663 | 10740 | 10287 | 29222336 | 2233.1 | 2352.0 | eric-pc x64-windows | Lint +6.0% since 5a26dad4, Instructions +0.80% since 8e481f52 | 5727 | 125461 | 2.5 | 2.6 | 0.7 | 33818 | — | 287924264793 (index 95.331942, 4b8f42d0) |
 | 2026-12-30 18:05:25 | 58e87562 | Pack and read release archives with the seed's Archive | 601644 | 10243 | 10069 | 10138 | 29222336 | 2248.0 | 2362.3 | eric-pc x64-windows | Lint +3.7% since 5a26dad4, Instructions +0.70% since 8e481f52 | 5695 | 125461 | 1.7 | 1.9 | 0.6 | 33060 | — | 287125206234 (index 95.244560, 4b8f42d0) |
 | 2026-12-30 18:09:24 | f318dde5 | A refusal of lowering in a function that is copied into its calls is reported | 601669 | 10742 | 11150 | 11057 | 29224000 | 2241.6 | 2358.8 | eric-pc x64-windows | busy machine | 5706 | 125461 | 13.3 | 2.1 | 0.8 | 33926 | — | 287362800843 (index 95.206388, 4b8f42d0) |
+| 2026-12-30 18:20:58 | 56ce9e24 | Remove the unused cross-target gate and check the remaining scripts | 602378 | 10742 | 10474 | 10090 | 29251584 | 2234.0 | 2353.9 | eric-pc x64-windows | Lint +3.6% since 5a26dad4, Instructions +0.89% since 8e481f52 | 5763 | 125461 | 6.2 | 0.9 | 1.8 | 33086 | — | 287841011584 (index 95.420494, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3849,6 +3850,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 17:35:55 | 72de2e0b | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 34781 | 4576.3 | 2.001 | 3.09 | 2.57 | — | 28457217 | 2.004 |
 | 2026-12-30 18:05:25 | 58e87562 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 31687 | 3983.1 | 2.001 | 3.31 | 2.62 | — | 28457217 | 2.004 |
 | 2026-12-30 18:09:24 | f318dde5 | eric-pc x64-windows | 6 | 47815839 | 25568.3 | 31859 | 3819.6 | 2.001 | 3.20 | 2.56 | — | 28457574 | 2.004 |
+| 2026-12-30 18:20:58 | 56ce9e24 | eric-pc x64-windows | 6 | 49046313 | 11286.1 | 16203 | 1250.8 | 1.998 | 2.37 | 1.86 | — | 29646208 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
