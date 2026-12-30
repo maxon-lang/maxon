@@ -203,8 +203,8 @@ type AddressFacts
 		return try leaves.get(self.homeOf(object)) otherwise panic("backend: an object past the frame's")
 	end 'inArea'
 
-	function findObject(disp FrameOffset, sets index Count) returns bool
-		index = 0
+	// search is whether an object has the byte at disp, and that object's place, or where none does the place of the first past it.
+	function search(disp FrameOffset) returns (bool, Count)
 		var low = 0 as Count
 		var high = objects.count()
 		while low < high 'halves'
@@ -215,18 +215,22 @@ type AddressFacts
 			end 'below' else if (disp as FullRangeInt) >= endOf(object.disp, bytes: object.bytes) 'above'
 				low = table.successor(middle)
 			end 'above' else 'here'
-				index = middle
-				return true
+				return (true, middle)
 			end 'here'
 		end 'halves'
-		return false
-	end 'findObject'
+		return (false, low)
+	end 'search'
 
 	function indexAt(disp FrameOffset) returns Count throws Miss
-		var index as Count
-		if self.findObject(disp, index: index) then return index
-		throw Miss.notFound
+		let (found, index) = self.search(disp)
+		if not found then throw Miss.notFound
+		return index
 	end 'indexAt'
+
+	function hasObjectAt(disp FrameOffset) returns bool
+		let (found, _) = self.search(disp)
+		return found
+	end 'hasObjectAt'
 
 	// objectAt is the object of the frame that has the byte at disp, of those the pass follows.
 	function objectAt(disp FrameOffset) returns ObjectID throws Miss
@@ -529,8 +533,7 @@ function blurred(facts AddressFacts, address StackAddress) returns StackAddress
 end 'blurred'
 
 function namesObject(facts AddressFacts, address StackAddress) returns bool
-	var index as Count
-	return address.object.isNamed() or (address.kind == AddressKind.offset and facts.findObject(address.disp, index: index))
+	return address.object.isNamed() or (address.kind == AddressKind.offset and facts.hasObjectAt(address.disp))
 end 'namesObject'
 
 // objectOf is the object of the frame that an address names, of those the pass follows.

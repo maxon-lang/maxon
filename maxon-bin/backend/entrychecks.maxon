@@ -129,9 +129,8 @@ end 'CheckedFunctions'
 // cutEntryChecks chooses which live sections go without their entry check, and has the link leave it out of each.
 function cutEntryChecks(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, arch ast.TargetArch, checks CheckedFunctions)
 	if checks == CheckedFunctions.all or not hasEntryChecks(links) then return
-	var count as Count
-	let firstOf = firstSections(links, count: count)
-	var kept = falses(count)
+	let firstOf = firstSections(links)
+	var kept = falses(liveSections(links))
 	if checks == CheckedFunctions.needed 'chosen'
 		let choice = CheckChoice.made(links, units: units, symbols: symbols, defined: defined, arch: arch)
 		kept = choice.kept.clone()
@@ -240,16 +239,25 @@ function addWeightAt(mutates weights CallWeights, at Count, weight CallWeight)
 	table.setItemAt(weights, at: at, value: addWeights(table.itemAt(weights, at: at), b: weight))
 end 'addWeightAt'
 
-// firstSections numbers the live sections of all units in their order: it gives the number of each unit's first, and sets how many there are.
-function firstSections(links LinkUnitList, sets count Count) returns project.CountList
+// firstSections numbers the live sections of all units in their order: it gives the number of each unit's first.
+function firstSections(links LinkUnitList) returns project.CountList
 	var firstOf = project.CountList.create(0)
-	count = 0
+	var count = 0 as Count
 	for u in 0 upto links.count() 'units'
 		firstOf.push(count)
 		count = addCounts(count, b: links.get(u).liveCode.count())
 	end 'units'
 	return firstOf
 end 'firstSections'
+
+// liveSections is how many sections firstSections numbers.
+function liveSections(links LinkUnitList) returns Count
+	var count = 0 as Count
+	for u in 0 upto links.count() 'units'
+		count = addCounts(count, b: links.get(u).liveCode.count())
+	end 'units'
+	return count
+end 'liveSections'
 
 // CutChanges is what a walk under a section changed (CheckChoice.cutUnder): the functions that it had keep their checks, and the sections
 // whose needs it rewrote, each with the need that it had.
@@ -404,8 +412,8 @@ type CheckChoice
 	var looks as Count
 
 	static function made(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, arch ast.TargetArch) returns CheckChoice
-		var count as Count
-		let firstOf = firstSections(links, count: count)
+		let firstOf = firstSections(links)
+		let count = liveSections(links)
 		let returnBytes = returnAddressBytes(arch)
 		var choice = CheckChoice{returnBytes: returnBytes, firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), weights: CallWeights.create(0), runs: CallWeights.create(0), taken: falses(count), seldom: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), askers: falses(count), cuts: falses(count), stopped: BoolList.create(0), growers: project.CountList.create(0), keptStopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: true), keptUnstopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: false), needs: Array.filled(count, value: CheckNeed.of(0, stops: false)), settled: falses(count), depths: CallDepths.over(count), looking: false, looks: 0}
 		// seen is, for each section, the place among callees of the last call of it, one past, by which a function's second call of it is found.
@@ -422,8 +430,7 @@ type CheckChoice
 			let t = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: name) otherwise continue 'seldom'
 			table.setItemAt(choice.seldom, at: choice.nodeOf(t.unit, section: t.part), value: true)
 		end 'seldom'
-		var grown as Count
-		let ordered = choice.calleesFirst(grown)
+		let (ordered, grown) = choice.calleesFirst()
 		choice.weigh(ordered)
 		// What keeps a check whatever is chosen, then what the first choice adds to that for the second.
 		var held = choice.kept.clone()
@@ -557,20 +564,19 @@ type CheckChoice
 	end 'weigh'
 
 	// calleesFirst is every section, each after the ones that it calls but for those that call it back on a cycle. The growers and what they
-	// call come first, up to grown.
-	function calleesFirst(sets grown Count) returns project.CountList
+	// call come first: with the sections is how many those are.
+	function calleesFirst() returns (project.CountList, Count)
 		var ordered = project.CountList.create(0)
 		var seen = falses(stack.count())
 		var at = callsFrom.clone()
-		grown = 0
 		for grower in growers 'growers'
 			self.addUnder(grower, ordered: ordered, seen: seen, at: at)
 		end 'growers'
-		grown = ordered.count()
+		let grown = ordered.count()
 		for n in 0 upto stack.count() 'sections'
 			self.addUnder(n, ordered: ordered, seen: seen, at: at)
 		end 'sections'
-		return ordered
+		return (ordered, grown)
 	end 'calleesFirst'
 
 	// addUnder adds what root calls and then root to ordered, where it is not seen yet. at is the next call of each section to look at.

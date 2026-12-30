@@ -223,29 +223,36 @@ export type StringMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// find is the slot that holds key, which valueAt reads, and fails where none does: the probe of every lookup.
+	// find is the slot that holds key, which valueAt reads, and fails where none does.
 	export function find(key String) returns Count throws MapMiss
+		if states.count() == 0 then throw MapMiss.keyNotFound
+		let (held, slot) = self.seat(key)
+		if not held then throw MapMiss.keyNotFound
+		return slot
+	end 'find'
+
+	export function has(key String) returns bool
+		if states.count() == 0 then return false
+		let (held, _) = self.seat(key)
+		return held
+	end 'has'
+
+	// seat is the probe of every lookup, in a table that has slots: whether one holds key, and that one, or where none does the
+	// empty one that ends the key's probe.
+	function seat(key String) returns (bool, Count)
 		let cap = states.count()
-		if cap == 0 then throw MapMiss.keyNotFound
-		let mask = cap - 1
+		let mask = try cap - 1 otherwise panic("table: a map without slots")
 		var idx = textHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then throw MapMiss.keyNotFound
+			if st == SlotState.empty then return (false, idx)
 			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'hit'
-				return idx
+				return (true, idx)
 			end 'hit'
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		throw MapMiss.keyNotFound
-	end 'find'
-
-	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
-	// (E3064).
-	export function has(key String) returns bool
-		let slot = try self.find(key) otherwise return false
-		return slot < states.count()
-	end 'has'
+		panic("table: a map with no empty slot")
+	end 'seat'
 
 	// get lends the value of key where it lies, which the map still owns, and fails with keyNotFound where it holds none; a
 	// caller that keeps the value copies it, .clone().
@@ -413,29 +420,36 @@ export type IntMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// find is the slot that holds key, which valueAt reads, and fails where none does: the probe of every lookup.
+	// find is the slot that holds key, which valueAt reads, and fails where none does.
 	export function find(key Count) returns Count throws MapMiss
+		if states.count() == 0 then throw MapMiss.keyNotFound
+		let (held, slot) = self.seat(key)
+		if not held then throw MapMiss.keyNotFound
+		return slot
+	end 'find'
+
+	export function has(key Count) returns bool
+		if states.count() == 0 then return false
+		let (held, _) = self.seat(key)
+		return held
+	end 'has'
+
+	// seat is the probe of every lookup, in a table that has slots: whether one holds key, and that one, or where none does the
+	// empty one that ends the key's probe.
+	function seat(key Count) returns (bool, Count)
 		let cap = states.count()
-		if cap == 0 then throw MapMiss.keyNotFound
-		let mask = cap - 1
+		let mask = try cap - 1 otherwise panic("table: a map without slots")
 		var idx = wordHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then throw MapMiss.keyNotFound
+			if st == SlotState.empty then return (false, idx)
 			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'hit'
-				return idx
+				return (true, idx)
 			end 'hit'
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		throw MapMiss.keyNotFound
-	end 'find'
-
-	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
-	// (E3064).
-	export function has(key Count) returns bool
-		let slot = try self.find(key) otherwise return false
-		return slot < states.count()
-	end 'has'
+		panic("table: a map with no empty slot")
+	end 'seat'
 
 	// expect is the value of key, lent where it lies, for a caller to whom a missing key is a broken invariant: what names
 	// what the map should have held, for the panic.

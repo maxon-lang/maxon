@@ -768,8 +768,8 @@ type LocalHarvest
 		let stacked = isStackPlace(fn.arch, place: place)
 		let fixed = noValue if stacked else place
 		let disp = incomingStackDisp(fn, place: place) if stacked else 0 as FullRangeInt
-		var b as Count
-		_ = frameSetupAt(fn, block: b)
+		let (_, prologue) = frameSetupAt(fn)
+		var b = prologue
 		var lo = table.successor(origFrameSetupIn(c, b: b)) if stacked else c.origBlockAt(b).first
 		for _ in 0 upto c.origBlocks.count() 'blocks'
 			let stop = c.origBlockAt(b).endAt
@@ -1771,27 +1771,26 @@ function firstColouredAtLeast(c Colourer, from Count, to Count, at Count) return
 	return lo
 end 'firstColouredAtLeast'
 
-// placeStretch is whether the instructions of fn's block b from lo up to hi hold some code as lay placed it: from start up
-// to stop.
-function placeStretch(fn MirFunction, lay BlockLayout, b Count, lo Count, hi Count, sets start Count, sets stop Count) returns bool
-	start = notPlaced
-	if lo < lay.codeAt.count() then start = lay.codeAtAt(lo)
-	if hi == fn.blockAt(b).endAt 'blockEnd'
-		stop = lay.codeEndAt(b)
-	end 'blockEnd' else 'inside'
-		stop = lay.codeAtAt(hi)
-	end 'inside'
-	return start != notPlaced and stop != notPlaced and start < stop
+// placeStretch is where the code is that the instructions of fn's block b from lo up to hi hold as lay placed it: from the
+// first of the two up to the second. It misses where they hold none.
+function placeStretch(fn MirFunction, lay BlockLayout, b Count, lo Count, hi Count) returns (Count, Count) throws Miss
+	if lo >= lay.codeAt.count() then throw Miss.notFound
+	let start = lay.codeAtAt(lo)
+	let stop = lay.codeEndAt(b) if hi == fn.blockAt(b).endAt else lay.codeAtAt(hi)
+	if start == notPlaced or stop == notPlaced or start >= stop then throw Miss.notFound
+	return (start, stop)
 end 'placeStretch'
 
+// placeRow is placeStretch of the row at i of stretches held as their blocks and their instructions from los up to his.
+function placeRow(fn MirFunction, lay BlockLayout, blocks project.CountList, los project.CountList, his project.CountList, i Count) returns (Count, Count) throws Miss
+	return try placeStretch(fn, lay: lay, b: table.itemAt(blocks, at: i), lo: table.itemAt(los, at: i), hi: table.itemAt(his, at: i))
+end 'placeRow'
+
 // frameSetupAt is the instruction of fn that sets up its frame, and the block that holds it, the prologue's.
-function frameSetupAt(fn MirFunction, sets block Count) returns Count
+function frameSetupAt(fn MirFunction) returns (Count, Count)
 	for b in 0 upto fn.blocks.count() 'blocks'
 		for k in fn.blocks.get(b).first upto fn.blocks.get(b).endAt 'instrs'
-			if fn.instrAt(k).kind == MKind.frameSetup 'setup'
-				block = b
-				return k
-			end 'setup'
+			if fn.instrAt(k).kind == MKind.frameSetup then return (k, b)
 		end 'instrs'
 	end 'blocks'
 	panic("backend: '{fn.symbol}' keeps spans and has no frame setup")
@@ -1808,8 +1807,8 @@ end 'origFrameSetupIn'
 // frameSetupEndOf is where the frame setup of fn ends in its code, from which a slot of its frame and a parameter on the
 // stack hold their locals.
 function frameSetupEndOf(fn MirFunction, lay BlockLayout) returns Count
-	var b as Count
-	let after = table.successor(frameSetupAt(fn, block: b))
+	let (setup, b) = frameSetupAt(fn)
+	let after = table.successor(setup)
 	if after < fn.blockAt(b).endAt and lay.codeAtAt(after) != notPlaced then return lay.codeAtAt(after)
 	return lay.codeEndAt(b)
 end 'frameSetupEndOf'
@@ -1820,8 +1819,7 @@ end 'frameSetupEndOf'
 // ends its block's code, it is where the code goes on to the body: the jump to it, or where the layout left that jump out, the
 // start of the body's block, past the padding before a loop's head, which no record covers.
 function prologueEndOf(fn MirFunction, lay BlockLayout) returns Count
-	var b as Count
-	_ = frameSetupAt(fn, block: b)
+	let (_, b) = frameSetupAt(fn)
 	let setupEnd = frameSetupEndOf(fn, lay: lay)
 	if setupEnd < lay.codeEndAt(b) then return setupEnd
 	let last = bodyJumpOf(fn, b: b)

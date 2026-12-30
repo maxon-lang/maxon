@@ -19,41 +19,40 @@ function spannedReturn(mutates b ir.FnBuilder, r ir.Reg, span ir.Word)
 	ir.spanEach(b.f, span: span)
 end 'spannedReturn'
 
-// spanningBuilder is a builder of the function name of p, of params parameters, that keeps spans: span is the place each of
+// spanningBuilder is a builder of the function name of p, of params parameters, that keeps spans, and the place each of
 // its instructions is given.
-function spanningBuilder(mutates p ast.Project, name String, params Count, sets span ir.Word) returns ir.FnBuilder
+function spanningBuilder(mutates p ast.Project, name String, params Count) returns (ir.FnBuilder, ir.Word)
 	let decl = addFunction(p, name: name, errTy: ast.noType)
 	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
 	b.f.keepsSpans = true
-	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
-	return b
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
+	return (b, span)
 end 'spanningBuilder'
 
-// paramFunction is spanningBuilder of one parameter, which it loads into param.
-function paramFunction(mutates p ast.Project, name String, sets span ir.Word, sets param ir.Reg) returns ir.FnBuilder
-	var b = spanningBuilder(p, name: name, params: 1, span: span)
-	param = b.reg()
+// paramFunction is spanningBuilder of one parameter, and the register it loads it into.
+function paramFunction(mutates p ast.Project, name String) returns (ir.FnBuilder, ir.Word, ir.Reg)
+	(var b, let span) = spanningBuilder(p, name: name, params: 1)
+	let param = b.reg()
 	b.emit(ir.newLoadParam(param, param: 0))
-	return b
+	return (b, span, param)
 end 'paramFunction'
 
 // blocksBuilder is a builder of the function name of p, of params parameters, that keeps spans and whose blocks its caller
-// makes: decl is the function's, and span the place each instruction is given until the caller says another.
-function blocksBuilder(mutates p ast.Project, name String, params Count, sets decl ast.FuncID, sets span ir.Word) returns ir.Builder
-	decl = addFunction(p, name: name, errTy: ast.noType)
+// makes, with the function and the place each instruction is given until the caller says another.
+function blocksBuilder(mutates p ast.Project, name String, params Count) returns (ir.Builder, ast.FuncID, ir.Word)
+	let decl = addFunction(p, name: name, errTy: ast.noType)
 	var b = ir.Builder.new()
 	b.keepsSpans = true
 	b.start(decl, name: name.clone(), paramCount: params)
-	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
 	b.pos = span
-	return b
+	return (b, decl, span)
 end 'blocksBuilder'
 
 // helpedBuilder is blocksBuilder for a caller that makes its blocks by the helpers of ir.BpFn.
-function helpedBuilder(mutates p ast.Project, name String, params Count, sets span ir.Word) returns ir.BpFn
-	var decl as ast.FuncID
-	var b = blocksBuilder(p, name: name, params: params, decl: decl, span: span)
-	return ir.BpFn.of(b, decl: decl)
+function helpedBuilder(mutates p ast.Project, name String, params Count) returns (ir.BpFn, ir.Word)
+	(var b, let decl, let span) = blocksBuilder(p, name: name, params: params)
+	return (ir.BpFn.of(b, decl: decl), span)
 end 'helpedBuilder'
 
 // diamondBranch ends the block being built, the first of a diamond at index, with a branch on v <= bound to the block after
@@ -82,9 +81,7 @@ end 'DiamondValue'
 // into one.
 function diamondHarvest(name String, value DiamondValue, bindings SharedNames, diamonds SharedNames) returns Selector
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: name, span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: name)
 	var held = v
 	match value 'value'
 		parameter then held = v
@@ -198,9 +195,7 @@ type HeldCase
 
 	export static function start(name String, first String) returns HeldCase
 		var p = ir.irProject()
-		var span as ir.Word
-		var v as ir.Reg
-		var b = paramFunction(p, name: name, span: span, param: v)
+		(var b, let span, let v) = paramFunction(p, name: name)
 		let binding = ir.declaredLocal(b.f, name: first, slot: ir.noBinding)
 		let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
 		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
@@ -208,11 +203,11 @@ type HeldCase
 		return HeldCase{p: p, b: b, span: span, v: v, first: binding}
 	end 'start'
 
-	// startScoped is start with a local in the function's outermost scope, named local.
-	export static function startScoped(name String, local String, sets scoped Count) returns HeldCase
+	// startScoped is start with a local in the function's outermost scope, named local, and that local.
+	export static function startScoped(name String, local String) returns (HeldCase, Count)
 		var c = HeldCase.start(name, first: "early")
-		scoped = scopedLocal(c.b.f, name: local)
-		return c
+		let scoped = scopedLocal(c.b.f, name: local)
+		return (c, scoped)
 	end 'startScoped'
 
 	// endScopesThenHold ends the scopes from 0 at offset of the first block, and then in the list gives binding the
@@ -253,11 +248,11 @@ type HeldCase
 
 	// returned ends the block being built with a return of v, and is the selector after it selected the function, named
 	// symbol, with where whole's records stop.
-	export function returned(mutates self, symbol String, sets wholeStop Count) returns Selector
+	export function returned(mutates self, symbol String) returns (Selector, Count)
 		spannedReturn(b, r: v, span: span)
 		let sel = harvested(p, f: b.f, symbol: symbol)
-		wholeStop = spanOf(sel, name: "whole", kind: mxdbg.MxdbgLocKind.register, absent: "whole, which names the parameter up to the return, has no record").stop
-		return sel
+		let wholeStop = spanOf(sel, name: "whole", kind: mxdbg.MxdbgLocKind.register, absent: "whole, which names the parameter up to the return, has no record").stop
+		return (sel, wholeStop)
 	end 'returned'
 end 'HeldCase'
 
@@ -268,8 +263,7 @@ test 'a value given later ends the records of the one before it'
 	var c = HeldCase.start("later", first: "early")
 	c.givenConstant(5)
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
-	var returnAt as Count
-	let sel = c.returned("later", wholeStop: returnAt)
+	let (sel, returnAt) = c.returned("later")
 	let constants = recordsOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.constant)
 	let given = rangeOf(constants, absent: "early is not shown with the constant it was given")
 	if given.stop != returnAt then panic("early is shown with the constant it was given up to {given.stop}, not up to the return at {returnAt}")
@@ -292,8 +286,7 @@ test 'a binding that shadows another of its name is shown in its own block, and 
 	let seven = c.b.constant(7 as ir.Word)
 	ir.holdIn(c.b.f, binding: inner, r: seven, block: 1, offset: 1)
 	c.b.finish(ir.withSpan(ir.newRet(seven), span: c.span))
-	var returnAt as Count
-	let sel = c.returned("shadowed", wholeStop: returnAt)
+	let (sel, returnAt) = c.returned("shadowed")
 	let innerRange = spanOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.constant, absent: "the inner x is not shown with the constant it was given")
 	if innerRange.stop >= returnAt then panic("the inner x is shown up to {innerRange.stop}, past its block into the block after it, which returns at {returnAt}")
 	let shown = recordsOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.register)
@@ -331,8 +324,7 @@ test 'a binding is not shown before its declaration where the value it is given 
 	let branchSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: branchSpan)
 	ir.holdIn(c.b.f, binding: late, r: c.v, block: 2, offset: 0)
-	var returnAt as Count
-	let sel = c.returned("declared", wholeStop: returnAt)
+	let (sel, _) = c.returned("declared")
 	let branchStop = codeOf(sel, offset: branchSpanOffset).stop
 	let earlyStart = spanOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.register, absent: "early, given the parameter at its load, has no record").start
 	if earlyStart >= branchStop then panic("early is shown from {earlyStart}, not before the branch's code ends at {branchStop}: the parameter is not in a register there")
@@ -350,11 +342,9 @@ end 'scopedLocal'
 // A later declaration takes the depth a closed scope left free, so only the order of the two tells an end of scopes from
 // one that ends it: late is given the parameter at the place the earlier scope ends, after it.
 test 'a scope end does not end a local declared after it at the same place'
-	var late as Count
-	var c = HeldCase.startScoped("redeclared", local: "late", scoped: late)
+	(var c, let late) = HeldCase.startScoped("redeclared", local: "late")
 	c.endScopesThenHold(late, offset: 1)
-	var returnAt as Count
-	let sel = c.returned("redeclared", wholeStop: returnAt)
+	let (sel, returnAt) = c.returned("redeclared")
 	let lateStop = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late, declared after the end of an earlier scope, has no record").stop
 	if lateStop != returnAt then panic("late is shown up to {lateStop}, not up to the return at {returnAt}")
 end 'a scope end does not end a local declared after it at the same place'
@@ -363,35 +353,30 @@ end 'a scope end does not end a local declared after it at the same place'
 // where they take effect by those places and not by the list: late's definition comes before the constant that the
 // compare holds, and the end of its scope after it.
 test 'a scope end ends a local defined at an earlier place of the IR that shares its place in the code'
-	var late as Count
-	var c = HeldCase.startScoped("collapsed", local: "late", scoped: late)
+	(var c, let late) = HeldCase.startScoped("collapsed", local: "late")
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	c.endScopesThenHold(late, offset: 2)
-	var returnAt as Count
-	let sel = c.returned("collapsed", wholeStop: returnAt)
+	let (sel, _) = c.returned("collapsed")
 	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() > 0 then panic("late is shown past the end of its scope")
 end 'a scope end ends a local defined at an earlier place of the IR that shares its place in the code'
 
 // An end on an edge happens before anything of the block the edge enters, whatever the order of the list.
 test 'a scope end on an edge does not end a local declared in the block the edge enters'
-	var late as Count
-	var c = HeldCase.startScoped("entered", local: "late", scoped: late)
+	(var c, let late) = HeldCase.startScoped("entered", local: "late")
 	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	c.b.finish(ir.withSpan(ir.newRet(c.v), span: c.span))
 	ir.holdIn(c.b.f, binding: late, r: c.v, block: 1, offset: 0)
 	var ended = ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: 0)
 	ended.edge = 0
 	ir.pushDebug(c.b.f, entry: ended)
-	var returnAt as Count
-	let sel = c.returned("entered", wholeStop: returnAt)
+	let (sel, _) = c.returned("entered")
 	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("late, declared past the edge that ends an earlier scope, has no record")
 end 'a scope end on an edge does not end a local declared in the block the edge enters'
 
 // The loop's header is entered with x's scope ended, by the block before it, and with the constant the body gives x, by
 // the back edge: x holds neither there.
 test 'a constant of the back edge is not shown at a loop header that is entered with the scope ended'
-	var x as Count
-	var c = HeldCase.startScoped("reentered", local: "x", scoped: x)
+	(var c, let x) = HeldCase.startScoped("reentered", local: "x")
 	// The blocks: the entry, the block that ends x's scope and enters the loop, the header, the body and the exit.
 	c.holdThenEndScopes(x, r: c.v, offset: 1, endBlock: 1, endOffset: 0)
 	c.openLoop()
@@ -417,9 +402,7 @@ let addedSpanOffset = 7 as diag.U32
 // writes is the one the value then stays in.
 test 'a value given in a loop is shown from its definition, not from the instruction that computes it'
 	var p = ir.irProject()
-	var decl as ast.FuncID
-	var span as ir.Word
-	var b = blocksBuilder(p, name: "grown", params: 2, decl: decl, span: span)
+	(var b, let decl, let span) = blocksBuilder(p, name: "grown", params: 2)
 	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: addedSpanOffset)
 	let entry = b.newBlock()
 	let head = b.newBlock()
@@ -463,9 +446,7 @@ end 'a value given in a loop is shown from its definition, not from the instruct
 // caller's binding names, which a later value of the body stays live over.
 test 'a value a binding is given stands for it where a value defined later is live but no longer its'
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "given", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "given")
 	let first = b.cmp(ir.CmpOp.cmpLe, left: v, right: v, unsigned: false)
 	let second = b.cmp(ir.CmpOp.cmpLt, left: v, right: v, unsigned: false)
 	let x = ir.declaredLocal(b.f, name: "x", slot: ir.noBinding)
@@ -494,8 +475,7 @@ end 'a value a binding is given stands for it where a value defined later is liv
 // which it passes on as the first argument of a call, so that where both are passed in registers the prologue copies passed
 // into unread's argument register.
 function passedOnFunction(mutates p ast.Project, name String, params Count) returns ir.IrFunction
-	var span as ir.Word
-	var b = spanningBuilder(p, name: name, params: params, span: span)
+	(var b, let span) = spanningBuilder(p, name: name, params: params)
 	let callee = addFunction(p, name: "{name}Callee", errTy: ast.noType)
 	let first = try params - 2 otherwise panic("passOn takes two parameters at least")
 	let unread = b.reg()
@@ -567,9 +547,7 @@ end 'hasPieceRecord'
 // whole local are dead.
 test 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "splitHarvest", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "splitHarvest")
 	let box = b.alloc(24)
 	let text = b.loadString(box, offset: 8)
 	let literal = b.str("hello")
@@ -617,9 +595,7 @@ end 'split piece harvesting emits distinct word-level pieces and suppresses whol
 // where both hold, and the same register holds the place itself before that and an address short of it after.
 test 'a parameter by reference with a second name past a box has one record at each place'
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "twoNames", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "twoNames")
 	let first = b.loadWord(v, offset: 0)
 	let more = b.loadWord(v, offset: 8)
 	b.storeWord(v, offset: 0, src: more)
@@ -643,8 +619,7 @@ let pastEnvironment = 24 as Count
 
 test 'a record says that it is of a parameter, and one of what a closure captured where the environment holds it'
 	var p = ir.irProject()
-	var span as ir.Word
-	var b = spanningBuilder(p, name: "bodyOf", params: 2, span: span)
+	(var b, let span) = spanningBuilder(p, name: "bodyOf", params: 2)
 	let environment = b.reg()
 	b.emit(ir.newLoadParam(environment, param: ir.closureEnvParam))
 	let given = b.reg()
@@ -670,9 +645,7 @@ end 'a record says that it is of a parameter, and one of what a closure captured
 // second instruction (stores), or never.
 function givenRecords(stores bool) returns DebugLocalList
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "givenRecords", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "givenRecords")
 	let given = b.f.debug.count()
 	b.f.debug.push(ir.DebugEntry.local("given", ty: ast.noType, param: 0, slot: ir.noBinding, byRef: true, body: ir.ownBody))
 	b.f.debug.push(ir.DebugEntry.awaited(given, block: 0, offset: 0))
@@ -705,9 +678,7 @@ let removedKey = 1 as Count
 // them: text a long literal, whole a datum, tagged the tagged word of removedKey over that datum, and split a piece that
 // holds the datum. spans says whether it keeps what debug info is made of.
 function removedConstantsFunction(mutates p ast.Project, spans bool) returns ir.IrFunction
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "removed", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "removed")
 	b.f.keepsSpans = spans
 	let literal = b.regOf(ir.IrKind.kindString)
 	let at = b.f.strings.count()
@@ -819,8 +790,7 @@ test 'a value ended on one path into a join is not shown past it'
 	var c = HeldCase.start("endedOnce", first: "x")
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	c.b.f.debug.push(ir.DebugEntry.valueEnd(c.first, block: 1, offset: 0))
-	var returnStop as Count
-	let sel = c.returned("endedOnce", wholeStop: returnStop)
+	let (sel, returnStop) = c.returned("endedOnce")
 	// The last byte of the return, past the join.
 	let returnAt = try returnStop - 1 otherwise panic("the return has no code")
 	if shownAt(sel, name: "x", at: returnAt) then panic("x is shown past the join at {returnAt}, where one path ended its value")
@@ -840,8 +810,8 @@ function comparedTwice(lost bool, shadows bool) returns Selector
 	c.b.finish(ir.withSpan(ir.newBranch(low, ifTrue: ir.block(1), ifFalse: ir.block(2)), span: c.span))
 	c.b.finish(ir.withSpan(ir.newJump(ir.block(2)), span: c.span))
 	ir.holdIn(c.b.f, binding: bound, r: c.v, block: 2, offset: 0)
-	var returnStop as Count
-	return c.returned("comparedTwice", wholeStop: returnStop)
+	let (sel, _) = c.returned("comparedTwice")
+	return sel
 end 'comparedTwice'
 
 test 'a local is optimized out up to its next value where a pass or a fused branch leaves the one it has nowhere'
@@ -890,8 +860,7 @@ let jumpSpanOffset = 19 as diag.U32
 // its header the other way round, and each name follows its value to where the copies put it.
 function requireSwappedRegisters(machine ast.Target)
 	var p = ir.irProject(target: machine.clone())
-	var span as ir.Word
-	var bp = helpedBuilder(p, name: "swapped", params: 2, span: span)
+	(var bp, let span) = helpedBuilder(p, name: "swapped", params: 2)
 	let headSpan = ir.ownSpan(bp.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
 	let jumpSpan = ir.ownSpan(bp.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
 	let entry = bp.block()
@@ -933,8 +902,7 @@ end 'a record follows the value that a jump s copies move out of its register'
 
 // A jump that leaves a scope ends it once its own code has run, so that a stop on a `break` still has the locals it leaves.
 test 'a scope end that a jump makes is taken after the jump s code'
-	var late as Count
-	var c = HeldCase.startScoped("jumped", local: "late", scoped: late)
+	(var c, let late) = HeldCase.startScoped("jumped", local: "late")
 	let jumpSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
 	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	// Each side writes, so that no branch goes past either and the jump past the other is written.
@@ -944,8 +912,7 @@ test 'a scope end that a jump makes is taken after the jump s code'
 	c.b.finish(ir.withSpan(ir.newJump(ir.block(3)), span: jumpSpan))
 	c.b.storeWord(c.v, offset: 0, src: c.v)
 	c.b.finish(ir.withSpan(ir.newJump(ir.block(3)), span: c.span))
-	var returnAt as Count
-	let sel = c.returned("jumped", wholeStop: returnAt)
+	let (sel, _) = c.returned("jumped")
 	let jump = codeOf(sel, offset: jumpSpanOffset)
 	let lateStop = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late, whose scope the jump ends, is not shown at the jump").stop
 	if lateStop != jump.stop then panic("late is shown up to {lateStop}, not to the end of the jump's code at {jump.stop}")
@@ -1043,9 +1010,7 @@ let waysOut = 200 as SharedNames
 // the chain by a block of its own.
 function waysOutSteps(n SharedNames) returns Count
 	var p = ir.irProject()
-	var span as ir.Word
-	var v as ir.Reg
-	var b = paramFunction(p, name: "left", span: span, param: v)
+	(var b, let span, let v) = paramFunction(p, name: "left")
 	let gone = b.cmp(ir.CmpOp.cmpLe, left: v, right: v, unsigned: false)
 	let out = ir.block(n as Count * 2 + 1)
 	let made = b.f.instrs.count()
@@ -1074,8 +1039,7 @@ end 'what dies on each of many ways out is not taken from the held sets a bindin
 // scope's end takes: each reaches every block past its site, and has records in that site's alone.
 function inlinedSitesSteps(n SharedNames) returns Count
 	var p = ir.irProject()
-	var own as ir.Word
-	var bp = helpedBuilder(p, name: "sites", params: 1, span: own)
+	(var bp, let own) = helpedBuilder(p, name: "sites", params: 1)
 	let callee = addFunction(p, name: "callee", errTy: ast.noType)
 	var blocks = ir.BlockIDList.create(0)
 	for _ in 0 upto n as Count + 2 'made'
@@ -1119,8 +1083,7 @@ let checkedAdds = 100 as SharedNames
 // constantSteps is describingSteps of a function of one block and the exits of its n checked adds.
 function constantSteps(n SharedNames) returns Count
 	var p = ir.irProject()
-	var span as ir.Word
-	var bp = helpedBuilder(p, name: "checked", params: 1, span: span)
+	(var bp, _) = helpedBuilder(p, name: "checked", params: 1)
 	let entry = bp.block()
 	let v = bp.loadedParam(entry, param: 0)
 	var sum = v

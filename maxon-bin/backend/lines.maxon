@@ -289,12 +289,13 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 	var used = Array.filled(u.siteCallees.count(), value: false)
 	var usedSites = project.CountList.create(0)
 	var section = SectionPlace.none()
-	var at as Count
 	for r in 0 upto u.lineOffsets.count() 'used'
-		if section.rowStanding(l, u: u, r: r, at: at) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
+		_ = try section.rowStanding(l, u: u, r: r) otherwise continue 'used'
+		markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
 	end 'used'
 	for place in u.debugPlaces 'places'
-		if section.standing(l, offset: place.at, at: at) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: place.span))
+		_ = try section.standing(l, offset: place.at) otherwise continue 'places'
+		markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: place.span))
 	end 'places'
 	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
 	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
@@ -370,7 +371,7 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		place = table.successor(place)
 	end 'move'
 	for r in 0 upto u.lineOffsets.count() 'rows'
-		if section.rowStanding(l, u: u, r: r, at: at) 'live'
+		if let at = try section.rowStanding(l, u: u, r: r) 'live'
 			unit.lines.rowOffsets.push(at)
 			let span = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
 			unit.lines.rowSpans.push(span)
@@ -378,7 +379,7 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		end 'live'
 	end 'rows'
 	for place in u.debugPlaces 'placed'
-		if not section.standing(l, offset: place.at, at: at) then continue 'placed'
+		let at = try section.standing(l, offset: place.at) otherwise continue 'placed'
 		var placed = DebugPlace.make(at, span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
 		for i in 0 upto place.names.count() 'unsettled'
@@ -539,20 +540,21 @@ type SectionPlace
 		if isLive then start = l.placedStart(s)
 	end 'enter'
 
-	// standing is whether what a unit records of the instruction at an offset stands in the image, and at is where: nothing does in a section that
-	// the link drops. What a unit records of an entry check that the link cut is of the body, which the function then starts with.
-	function standing(mutates self, l LinkUnit, offset Count, sets at Count) returns bool
+	// standing is where what a unit records of the instruction at an offset stands in the image: nothing does in a section that
+	// the link drops, where it misses. What a unit records of an entry check that the link cut is of the body, which the function then starts with.
+	function standing(mutates self, l LinkUnit, offset Count) returns Count throws Miss
 		self.enter(l, offset: offset)
-		at = addCounts(start, b: offset - kept) if offset > kept else start
-		return isLive
+		if not isLive then throw Miss.notFound
+		return addCounts(start, b: offset - kept) if offset > kept else start
 	end 'standing'
 
 	// rowStanding is standing of the row r of a unit. A row of a cut head that another follows before the body has run an instruction does not stand.
-	function rowStanding(mutates self, l LinkUnit, u CodeUnit, r Count, sets at Count) returns bool
+	function rowStanding(mutates self, l LinkUnit, u CodeUnit, r Count) returns Count throws Miss
 		let offset = table.itemAt(u.lineOffsets, at: r)
-		let stands = self.standing(l, offset: offset, at: at)
+		let at = try self.standing(l, offset: offset)
 		let next = table.successor(r)
-		return stands and not (offset < kept and next < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: next) <= kept)
+		if offset < kept and next < u.lineOffsets.count() and table.itemAt(u.lineOffsets, at: next) <= kept then throw Miss.notFound
+		return at
 	end 'rowStanding'
 end 'SectionPlace'
 
