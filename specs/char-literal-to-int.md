@@ -528,7 +528,7 @@ error E3057: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:31:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:32:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:33:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
-error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:34:29: Value 98 is outside the range of 'Index' (int(0 to 3))
+error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:34:28: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
 
 <!-- test: arithmetic-of-a-code-point-fits-every-place-that-holds-it -->
@@ -3590,7 +3590,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3015: specs/char-literal-to-int/error.from-char.maxon:32:6: type 'Wrap' implements unknown interface 'InitableFromCharLiteral'
-error E3005: specs/char-literal-to-int/error.from-char.maxon:41:21: 'Wrap from' takes a string literal: 'Wrap from "text"'
+error E3005: specs/char-literal-to-int/error.from-char.maxon:41:20: 'Wrap from' takes a string literal: 'Wrap from "text"'
 ```
 
 <!-- test: iface-value-int -->

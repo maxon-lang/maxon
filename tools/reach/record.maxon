@@ -1,0 +1,168 @@
+// What a measure found, and the reach.json that holds it for reach check and for later comparisons.
+
+type ArmFinding
+	var kind as PointKind
+	var line as Count
+	var col as Count
+	var standing as Standing
+	var deed as Deed
+	var text as String
+
+	static function make(kind PointKind, line Count, col Count, standing Standing, deed Deed, consumes text String) returns Self
+		return Self{kind: kind, line: line, col: col, standing: standing, deed: deed, text: text}
+	end 'make'
+end 'ArmFinding'
+
+typealias ArmFindings = Array with ArmFinding
+
+type FunctionFinding
+	var module as String
+	var name as String
+	// path is from the repository's root for a file in it.
+	var path as String
+	var standing as Standing
+	var deed as Deed
+	// blocks is how many blocks of the lanes reached a point of it that the library's own compiles do not.
+	var blocks as Count
+	var otherTarget as bool
+	var arms as ArmFindings
+
+	static function make(consumes module String, consumes name String, consumes path String, standing Standing, deed Deed, blocks Count, otherTarget bool, consumes arms ArmFindings) returns Self
+		return Self{module: module, name: name, path: path, standing: standing, deed: deed, blocks: blocks, otherTarget: otherTarget, arms: arms}
+	end 'make'
+
+	// key is how the ledger names the function.
+	function key() returns String
+		return "{module}:{name}"
+	end 'key'
+end 'FunctionFinding'
+
+typealias FunctionFindings = Array with FunctionFinding
+
+union LaneState
+	leftOut(why String)
+	ran(runs Count)
+end 'LaneState'
+
+type LaneRecord
+	var name as String
+	var flags as StringArray
+	var state as LaneState
+	// failed says each run that did not exit 0.
+	var failed as StringArray
+	var aborted as Count
+	var withoutCounts as Count
+	// arms are the arms of the measured package that the lane reaches and the library's own compiles do not, and alone are
+	// those of them that no other lane reaches.
+	var arms as Count
+	var alone as Count
+
+	static function make(consumes name String, consumes flags StringArray, consumes state LaneState) returns Self
+		return Self{name: name, flags: flags, state: state, failed: StringArray.create(0), aborted: 0, withoutCounts: 0, arms: 0, alone: 0}
+	end 'make'
+
+	// whyLeftOut is why the lane did not run, a miss for one that did.
+	function whyLeftOut() returns String throws Miss
+		return match state 'state'
+			leftOut(why) gives why.clone()
+			ran throws Miss.notFound
+		end 'state'
+	end 'whyLeftOut'
+end 'LaneRecord'
+
+typealias LaneRecords = Array with LaneRecord
+
+type Measured
+	var host as String
+	var firstSeed as Count
+	var lanes as LaneRecords
+	var functions as FunctionFindings
+	// stale are the rows of the tool's tables that name nothing in the build.
+	var stale as StringArray
+
+	static function make(consumes host String, firstSeed Count, consumes lanes LaneRecords, consumes functions FunctionFindings, consumes stale StringArray) returns Self
+		return Self{host: host, firstSeed: firstSeed, lanes: lanes, functions: functions, stale: stale}
+	end 'make'
+end 'Measured'
+
+// The version of reach.json's shape.
+let recordSchema = 1
+
+function quotedText(text String) returns String
+	return try Json.quote(text) otherwise panic("reach: a text that is no UTF-8")
+end 'quotedText'
+
+function quotedTexts(texts StringArray) returns String
+	var quoted = StringArray.create(0)
+	for text in texts 'texts'
+		quoted.push(quotedText(text))
+	end 'texts'
+	return "[{quoted.joined(separator: ",")}]"
+end 'quotedTexts'
+
+function armJson(arm ArmFinding) returns String
+	return "\{\"kind\":{quotedText(arm.kind.rawValue)},\"line\":{arm.line},\"col\":{arm.col},\"standing\":{quotedText(arm.standing.rawValue)},\"deed\":{quotedText(arm.deed.rawValue)},\"text\":{quotedText(arm.text)}\}"
+end 'armJson'
+
+function functionJson(found FunctionFinding) returns String
+	var arms = StringArray.create(0)
+	for arm in found.arms 'arms'
+		arms.push(armJson(arm))
+	end 'arms'
+	return "\{\"module\":{quotedText(found.module)},\"name\":{quotedText(found.name)},\"path\":{quotedText(found.path)},\"standing\":{quotedText(found.standing.rawValue)},\"deed\":{quotedText(found.deed.rawValue)},\"blocks\":{found.blocks},\"otherTarget\":{found.otherTarget},\"arms\":[{arms.joined(separator: ",")}]\}"
+end 'functionJson'
+
+function laneJson(lane LaneRecord) returns String
+	let state = match lane.state 'state'
+		leftOut(why) gives "\"leftOut\":{quotedText(why)}"
+		ran(runs) gives "\"runs\":{runs}"
+	end 'state'
+	return "\{\"name\":{quotedText(lane.name)},\"flags\":{quotedTexts(lane.flags)},{state},\"failed\":{quotedTexts(lane.failed)},\"aborted\":{lane.aborted},\"withoutCounts\":{lane.withoutCounts},\"arms\":{lane.arms},\"alone\":{lane.alone}\}"
+end 'laneJson'
+
+function recordJson(measured Measured) returns String
+	var lanes = StringArray.create(0)
+	for lane in measured.lanes 'lanes'
+		lanes.push(laneJson(lane))
+	end 'lanes'
+	var functions = StringArray.create(0)
+	for found in measured.functions 'functions'
+		functions.push(functionJson(found))
+	end 'functions'
+	return "\{\"schema\":{recordSchema},\"host\":{quotedText(measured.host)},\"firstSeed\":{measured.firstSeed},\"stale\":{quotedTexts(measured.stale)},\n\"lanes\":[{lanes.joined(separator: ",\n")}],\n\"functions\":[\n{functions.joined(separator: ",\n")}]\}\n"
+end 'recordJson'
+
+function recordFault(what String) returns ReachFault
+	return ReachFault.failed("the record of the measure {what}")
+end 'recordFault'
+
+function standingNamed(word String) returns Standing throws ReachFault
+	for standing in Standing.allCases 'standings'
+		if standing.rawValue == word then return standing
+	end 'standings'
+	throw recordFault("has the standing {word}, which reach does not know")
+end 'standingNamed'
+
+function deedNamed(word String) returns Deed throws ReachFault
+	for deed in Deed.allCases 'deeds'
+		if deed.rawValue == word then return deed
+	end 'deeds'
+	throw recordFault("has the deed {word}, which reach does not know")
+end 'deedNamed'
+
+// recordFunctions are the functions that the record text holds, which is what reach check judges.
+function recordFunctions(text String) returns FunctionFindings throws ReachFault
+	let doc = try Json.parse(text) otherwise throw recordFault("is no JSON")
+	let schema = try countOf(doc, parent: doc.root, key: "schema")
+	if schema != recordSchema then throw recordFault("has the schema {schema}, and this reach reads {recordSchema}: measure again")
+	var functions = FunctionFindings.create(0)
+	for at in try itemsOf(doc, parent: doc.root, key: "functions") 'functions'
+		var arms = ArmFindings.create(0)
+		for arm in try itemsOf(doc, parent: at, key: "arms") 'arms'
+			arms.push(ArmFinding.make(try pointKindOf(try textOf(doc, parent: arm, key: "kind")), line: try countOf(doc, parent: arm, key: "line"), col: try countOf(doc, parent: arm, key: "col"), standing: try standingNamed(try textOf(doc, parent: arm, key: "standing")), deed: try deedNamed(try textOf(doc, parent: arm, key: "deed")), text: try textOf(doc, parent: arm, key: "text")))
+		end 'arms'
+		let otherTarget = try doc.getBool(at, key: "otherTarget") otherwise throw recordFault("has no otherTarget")
+		functions.push(FunctionFinding.make(try textOf(doc, parent: at, key: "module"), name: try textOf(doc, parent: at, key: "name"), path: try textOf(doc, parent: at, key: "path"), standing: try standingNamed(try textOf(doc, parent: at, key: "standing")), deed: try deedNamed(try textOf(doc, parent: at, key: "deed")), blocks: try countOf(doc, parent: at, key: "blocks"), otherTarget: otherTarget, arms: arms))
+	end 'functions'
+	return functions
+end 'recordFunctions'

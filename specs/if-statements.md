@@ -331,7 +331,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2010: <fragment>:6:28: Expected 'else' but got 'a'
+error E2010: <fragment>:6:27: Expected 'else' but got 'a'
 ```
 
 <!-- test: if-statements.shared-line-is-refused-before-the-block-it-opens -->

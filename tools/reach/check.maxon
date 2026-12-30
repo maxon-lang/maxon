@@ -1,0 +1,154 @@
+// reach check: the ledger of the functions of opt that no seed reaches, or that have arms that none does, held to a measure.
+
+enum RowKind
+	wholeFunction = "function"
+	arms = "arms"
+end 'RowKind'
+
+let verdictPrefixes = ["shape: ", "unreachable: ", "reason: "]
+
+let ledgerColumns = ["function", "what", "verdict", "arms"]
+
+let ledgerComment = "#"
+
+// manySeedsBlocks is the number of blocks that reach a function from which many seeds are taken to reach it, so that a row
+// that says none does is stale. What a lane reaches as a rule it reaches in each of its blocks, and a lane whose first block
+// adds arms runs three or more: one block or two are a draw that other seeds need not make.
+let manySeedsBlocks = 3 as Count
+
+type LedgerRow
+	var key as String
+	var kind as RowKind
+	var line as Count
+
+	static function make(consumes key String, kind RowKind, line Count) returns Self
+		return Self{key: key, kind: kind, line: line}
+	end 'make'
+end 'LedgerRow'
+
+typealias LedgerRows = Array with LedgerRow
+
+function rowKindOf(word String, place String) returns RowKind throws ReachFault
+	for kind in RowKind.allCases 'kinds'
+		if kind.rawValue == word then return kind
+	end 'kinds'
+	throw ReachFault.failed("{place}: what is {word}, and it is `function` or `arms`")
+end 'rowKindOf'
+
+function ledgerRows(text String, path String) returns LedgerRows throws ReachFault
+	var rows = LedgerRows.create(0)
+	var headed = false
+	for (i, line) in text.lines().enumerated() 'lines'
+		if line == "" or line.startsWith(ledgerComment) then continue 'lines'
+		let number = try i + 1 otherwise panic("reach: a ledger of more lines than a Count")
+		let place = "{path}:{number}"
+		let cells = line.split("\t")
+		if not headed 'header'
+			if cells.joined(separator: " ") != ledgerColumns.joined(separator: " ") then throw ReachFault.failed("{place}: the first row is the header, {ledgerColumns.joined(separator: " ")} apart by tabs")
+			headed = true
+			continue 'lines'
+		end 'header'
+		if cells.count() != ledgerColumns.count() then throw ReachFault.failed("{place}: a row has {ledgerColumns.count()} cells apart by tabs: {ledgerColumns.joined(separator: " ")}")
+		let key = try cells.get(0) otherwise panic("reach: a row with no first cell")
+		let what = try cells.get(1) otherwise panic("reach: a row with no second cell")
+		let verdict = try cells.get(2) otherwise panic("reach: a row with no third cell")
+		var judged = false
+		for prefix in verdictPrefixes 'prefixes'
+			if verdict.startsWith(prefix) and verdict.byteLength() > prefix.byteLength() then judged = true
+		end 'prefixes'
+		if not judged then throw ReachFault.failed("{place}: the verdict starts with one of `{verdictPrefixes.joined(separator: "`, `")}` and says which")
+		rows.push(LedgerRow.make(key.clone(), kind: try rowKindOf(what, place: place), line: number))
+	end 'lines'
+	if not headed then throw ReachFault.failed("{path}: the ledger has no header")
+	return rows
+end 'ledgerRows'
+
+// Judgement is what reach check says: the failures fail it, and the rest is listed.
+type Judgement
+	var failures as StringArray
+	var differences as StringArray
+	var notTold as StringArray
+
+	static function start() returns Self
+		return Self{failures: StringArray.create(0), differences: StringArray.create(0), notTold: StringArray.create(0)}
+	end 'start'
+end 'Judgement'
+
+function hasRow(rows LedgerRows, key String, kind RowKind) returns bool
+	for row in rows 'rows'
+		if row.key == key and row.kind == kind then return true
+	end 'rows'
+	return false
+end 'hasRow'
+
+// unreachedArmsOf are the arms of the function that no seed reaches and that the ledger gives a verdict.
+function unreachedArmsOf(found FunctionFinding) returns Count
+	var unreached = 0 as Count
+	for arm in found.arms 'arms'
+		if arm.standing.isUncovered() and arm.deed == Deed.decides then unreached = plus(unreached, b: 1)
+	end 'arms'
+	return unreached
+end 'unreachedArmsOf'
+
+function judgeFunctions(functions FunctionFindings, rows LedgerRows, mutates judgement Judgement)
+	for found in functions 'functions'
+		if packageOf(found.module) != measuredPackage or found.deed != Deed.decides then continue 'functions'
+		if found.standing.isUncovered() 'uncovered'
+			if not hasRow(rows, key: found.key(), kind: RowKind.wholeFunction) then judgement.failures.push("no seed reaches {found.key()} ({found.path}), and the ledger has no row of it")
+			continue 'functions'
+		end 'uncovered'
+		if found.standing == Standing.libraryToo then judgement.notTold.push(found.key())
+		let unreached = unreachedArmsOf(found)
+		if unreached > 0 and not hasRow(rows, key: found.key(), kind: RowKind.arms) then judgement.differences.push("{found.key()} has {unreached} arms that no seed reaches and no row of them")
+	end 'functions'
+end 'judgeFunctions'
+
+function functionNamed(functions FunctionFindings, key String) returns Count throws Miss
+	for (i, found) in functions.enumerated() 'functions'
+		if found.key() == key then return i
+	end 'functions'
+	throw Miss.notFound
+end 'functionNamed'
+
+function judgeRows(functions FunctionFindings, rows LedgerRows, path String, mutates judgement Judgement)
+	for row in rows 'rows'
+		let place = "{path}:{row.line}"
+		let at = try functionNamed(functions, key: row.key) otherwise 'gone'
+			match row.kind 'missing'
+				wholeFunction then judgement.failures.push("{place}: the row names {row.key}, which is no function of the build: take the row out or name the function")
+				arms then judgement.differences.push("{place}: the row names {row.key}, which is no function of the build")
+			end 'missing'
+			continue 'rows'
+		end 'gone'
+		let found = try functions.get(at) otherwise panic("reach: a function past the last")
+		match row.kind 'kind'
+			wholeFunction then judgeFunctionRow(found, place: place, judgement: judgement)
+			arms then judgeArmsRow(found, place: place, judgement: judgement)
+		end 'kind'
+	end 'rows'
+end 'judgeRows'
+
+function judgeFunctionRow(found FunctionFinding, place String, mutates judgement Judgement)
+	if found.blocks < manySeedsBlocks then return
+	judgement.failures.push("{place}: {found.blocks} blocks of seeds reach {found.key()}: take the row out")
+end 'judgeFunctionRow'
+
+function judgeArmsRow(found FunctionFinding, place String, mutates judgement Judgement)
+	if unreachedArmsOf(found) != 0 then return
+	judgement.differences.push("{place}: every arm of {found.key()} that the ledger could name is reached")
+end 'judgeArmsRow'
+
+function judged(functions FunctionFindings, rows LedgerRows, path String) returns Judgement
+	var judgement = Judgement.start()
+	judgeFunctions(functions, rows: rows, judgement: judgement)
+	judgeRows(functions, rows: rows, path: path, judgement: judgement)
+	return judgement
+end 'judged'
+
+function judgementText(judgement Judgement) returns String
+	var lines = StringArray.create(0)
+	lines.append(headed("failures", listed: judgement.failures.clone()))
+	lines.append(headed("unreached arms that differ from the ledger (they fail nothing)", listed: judgement.differences.clone()))
+	lines.append(headed("functions of {measuredPackage} not told: the library reaches what a lane does (they fail nothing)", listed: judgement.notTold.clone()))
+	return "{lines.joined(separator: "\n")}\n"
+end 'judgementText'

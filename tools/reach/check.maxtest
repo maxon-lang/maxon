@@ -1,0 +1,189 @@
+// Each way reach check fails, and each it does not, and the words of the command line.
+
+function armOf(standing Standing, deed Deed) returns ArmFinding
+	return ArmFinding.make(PointKind.thenArm, line: 3, col: 2, standing: standing, deed: deed, text: "if x 'x'")
+end 'armOf'
+
+function found(name String, standing Standing, deed Deed = Deed.decides, blocks Count = 0, module String = "opt", arms ArmStandings = ArmStandings.create(0)) returns FunctionFinding
+	var findings = ArmFindings.create(0)
+	for arm in arms 'arms'
+		findings.push(armOf(arm, deed: Deed.decides))
+	end 'arms'
+	return FunctionFinding.make(module.clone(), name: name.clone(), path: "maxon-bin/opt/{name}.maxon", standing: standing, deed: deed, blocks: blocks, otherTarget: false, arms: findings)
+end 'found'
+
+typealias ArmStandings = Array with Standing
+
+function ledgerOf(rows StringArray) returns String
+	var lines = ["# a ledger", "function\twhat\tverdict\tarms"]
+	lines.append(rows.clone())
+	return "{lines.joined(separator: "\n")}\n"
+end 'ledgerOf'
+
+function judgementOf(consumes functions FunctionFindings, consumes rows StringArray) returns Judgement
+	let read = try ledgerRows(ledgerOf(rows), path: "opt.tsv") otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	return judged(functions, rows: read, path: "opt.tsv")
+end 'judgementOf'
+
+function noRows() returns StringArray
+	return StringArray.create(0)
+end 'noRows'
+
+function expectNothing(judgement Judgement) throws TestFailure
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "")
+	try Expect.equal(judgement.differences.joined(separator: "; "), expected: "")
+end 'expectNothing'
+
+test 'a function of opt that no seed reaches and that has no row fails'
+	for standing in [Standing.nothing, Standing.libraryAlone] 'standings'
+		let judgement = judgementOf([found("unused", standing: standing)], rows: noRows())
+		try Expect.equal(judgement.failures.joined(separator: "; "), expected: "no seed reaches opt:unused (maxon-bin/opt/unused.maxon), and the ledger has no row of it")
+	end 'standings'
+end 'a function of opt that no seed reaches and that has no row fails'
+
+test 'a function of opt that no seed reaches and that has a row fails nothing'
+	try expectNothing(judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tfunction\tshape: no program has it\t"]))
+end 'a function of opt that no seed reaches and that has a row fails nothing'
+
+test 'a row of its arms is no row of a function that no seed reaches'
+	let judgement = judgementOf([found("unused", standing: Standing.nothing)], rows: ["opt:unused\tarms\tshape: no program has it\tthe first"])
+	try Expect.equal(judgement.failures.count(), expected: 1)
+end 'a row of its arms is no row of a function that no seed reaches'
+
+test 'a function that refuses, panics or prints, and one of another package, need no row'
+	for deed in [Deed.refuses, Deed.panics, Deed.prints] 'deeds'
+		try expectNothing(judgementOf([found("unused", standing: Standing.nothing, deed: deed)], rows: noRows()))
+	end 'deeds'
+	try expectNothing(judgementOf([found("unused", standing: Standing.nothing, module: "backend")], rows: noRows()))
+end 'a function that refuses, panics or prints, and one of another package, need no row'
+
+test 'a function that the library reaches as well as a lane is listed as not told, and fails nothing'
+	let judgement = judgementOf([found("shared", standing: Standing.libraryToo)], rows: noRows())
+	try expectNothing(judgement)
+	try Expect.equal(judgement.notTold.joined(separator: " "), expected: "opt:shared")
+end 'a function that the library reaches as well as a lane is listed as not told, and fails nothing'
+
+test 'a function that only the runtime\'s tests reach is covered'
+	try expectNothing(judgementOf([found("model", standing: Standing.model)], rows: noRows()))
+end 'a function that only the runtime\'s tests reach is covered'
+
+test 'a row of a whole function that many blocks of seeds reach fails'
+	let judgement = judgementOf([found("used", standing: Standing.seeds, blocks: manySeedsBlocks)], rows: ["opt:used\tfunction\treason: none\t"])
+	try Expect.equal(judgement.failures.joined(separator: "; "), expected: "opt.tsv:3: {manySeedsBlocks} blocks of seeds reach opt:used: take the row out")
+	try expectNothing(judgementOf([found("used", standing: Standing.seeds, blocks: manySeedsBlocks - 1)], rows: ["opt:used\tfunction\treason: none\t"]))
+end 'a row of a whole function that many blocks of seeds reach fails'
+
+test 'a row of a whole function that is not there fails, and one of arms is listed'
+	let gone = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tfunction\treason: none\t"])
+	try Expect.equal(gone.failures.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of the build: take the row out or name the function")
+	let arms = judgementOf([found("used", standing: Standing.seeds)], rows: ["opt:gone\tarms\treason: none\tthe last"])
+	try Expect.equal(arms.failures.count(), expected: 0)
+	try Expect.equal(arms.differences.joined(separator: "; "), expected: "opt.tsv:3: the row names opt:gone, which is no function of the build")
+end 'a row of a whole function that is not there fails, and one of arms is listed'
+
+test 'unreached arms that differ from the ledger are listed and fail nothing'
+	let noRow = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.seeds, Standing.nothing, Standing.libraryAlone])], rows: noRows())
+	try Expect.equal(noRow.failures.count(), expected: 0)
+	try Expect.equal(noRow.differences.joined(separator: "; "), expected: "opt:half has 2 arms that no seed reaches and no row of them")
+	let stale = judgementOf([found("half", standing: Standing.seeds, arms: [Standing.seeds])], rows: ["opt:half\tarms\treason: none\tthe last"])
+	try Expect.equal(stale.differences.joined(separator: "; "), expected: "opt.tsv:3: every arm of opt:half that the ledger could name is reached")
+	try expectNothing(judgementOf([found("half", standing: Standing.seeds, arms: [Standing.nothing])], rows: ["opt:half\tarms\tunreachable: the checker refuses it\tthe last"]))
+end 'unreached arms that differ from the ledger are listed and fail nothing'
+
+function ledgerRefusal(text String) returns String
+	let rows = try ledgerRows(text, path: "opt.tsv") otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	panic("{rows.count()} rows, where a test expects a refusal")
+end 'ledgerRefusal'
+
+test 'a ledger that is no ledger is refused'
+	try Expect.equal(ledgerRefusal("# only words\n"), expected: "opt.tsv: the ledger has no header")
+	try Expect.contains(ledgerRefusal("opt:x\tfunction\n"), needle: "opt.tsv:1: the first row is the header")
+	try Expect.contains(ledgerRefusal(ledgerOf(["opt:x\tfunction\tshape: one"])), needle: "opt.tsv:3: a row has 4 cells")
+	try Expect.contains(ledgerRefusal(ledgerOf(["opt:x\tfunction\tdunno\t"])), needle: "the verdict starts with one of")
+	try Expect.contains(ledgerRefusal(ledgerOf(["opt:x\tfunction\tshape: \t"])), needle: "the verdict starts with one of")
+	try Expect.contains(ledgerRefusal(ledgerOf(["opt:x\twhole\tshape: one\t"])), needle: "what is whole")
+end 'a ledger that is no ledger is refused'
+
+test 'check exits 1 where a row is missing, and 0 with the row'
+	var fake = hostWith()
+	let measured = measuredOn("arm64-macos", fake: fake)
+	fake.reports.upsert("waits/0", value: reportOfPoints([5]))
+	let unreached = measuredOn("arm64-macos", fake: fake)
+	for (record, code) in [(recordJson(measured), exitOK), (recordJson(unreached), exitFailed)] 'records'
+		fake.files.upsert("/repo/reach.json", value: record.clone())
+		fake.files.upsert("/repo/opt.tsv", value: ledgerOf(noRows()))
+		try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: code)
+	end 'records'
+	fake.files.upsert("/repo/opt.tsv", value: ledgerOf(["opt:unused\tfunction\treason: none\t"]))
+	try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: exitOK)
+end 'check exits 1 where a row is missing, and 0 with the row'
+
+test 'measure writes the record, the report and the summary of a step'
+	var fake = hostWith()
+	try Expect.equal(ran(["measure", "maxon", "--counting=counting", "--out=temp/out", "--lanes=standard"], root: "/repo", target: "arm64-macos", summary: "/repo/summary.md", host: fake), expected: exitOK)
+	try Expect.contains(try fake.readText("/repo/temp/out/reach.json") otherwise "", needle: "\"schema\":1")
+	try Expect.contains(try fake.readText("/repo/temp/out/reach.txt") otherwise "", needle: "what maxon fuzz reaches of the compiler")
+	try Expect.contains(try fake.readText("/repo/summary.md") otherwise "", needle: "## What maxon fuzz reaches of the compiler")
+end 'measure writes the record, the report and the summary of a step'
+
+function requestOf(words StringArray) returns MeasureRequest
+	let command = try commandOf(words, root: "/repo", host: "arm64-macos") otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	return match command 'command'
+		measure(request) gives request.clone()
+		check panic("a check, where a test expects a measure")
+	end 'command'
+end 'requestOf'
+
+function commandRefusal(words StringArray) returns String
+	let command = try commandOf(words, root: "/repo", host: "arm64-macos") otherwise (error) 'refused'
+		return error.message()
+	end 'refused'
+	match command 'command'
+		measure then panic("a measure, where a test expects a refusal")
+		check then panic("a check, where a test expects a refusal")
+	end 'command'
+end 'commandRefusal'
+
+test 'a measure with no flag takes the defaults'
+	let request = requestOf(["measure", "maxon-bin/.maxon/maxon"])
+	try Expect.equal(request.compiler, expected: "/repo/maxon-bin/.maxon/maxon")
+	try Expect.equal(request.out, expected: "/repo/temp/reach/out")
+	try Expect.equal(request.firstSeed, expected: defaultFirstSeed)
+	try Expect.equal(request.blocks, expected: mostBlocks)
+end 'a measure with no flag takes the defaults'
+
+test 'a measure takes its flags'
+	let request = requestOf(["measure", "/bin/maxon", "--first-seed=700", "--blocks=3", "--out=/elsewhere", "--lanes=waits,standard", "--counting=/bin/counting"])
+	try Expect.equal(request.compiler, expected: "/bin/maxon")
+	try Expect.equal(request.firstSeed, expected: 700)
+	try Expect.equal(request.blocks, expected: 3)
+	try Expect.equal(request.out, expected: "/elsewhere")
+	let lanes = match request.lanes 'lanes'
+		all gives "all"
+		named(names) gives names.joined(separator: " ")
+	end 'lanes'
+	try Expect.equal(lanes, expected: "waits standard")
+	let counting = match request.counting 'counting'
+		built gives "built"
+		given(exe) gives exe.clone()
+	end 'counting'
+	try Expect.equal(counting, expected: "/bin/counting")
+end 'a measure takes its flags'
+
+test 'a command line that is none is refused'
+	try Expect.equal(commandRefusal(noRows()), expected: "no command")
+	try Expect.equal(commandRefusal(["sweep"]), expected: "no command sweep")
+	try Expect.equal(commandRefusal(["check"]), expected: "check takes a path")
+	try Expect.equal(commandRefusal(["measure", "maxon", "--seeds=3"]), expected: "measure takes no --seeds=3")
+	try Expect.equal(commandRefusal(["check", "reach.json", "--blocks=3"]), expected: "check takes no --blocks=3")
+	try Expect.equal(commandRefusal(["measure", "maxon", "--blocks=0"]), expected: "--blocks= starts at 1")
+	try Expect.equal(commandRefusal(["measure", "maxon", "--first-seed=x"]), expected: "--first-seed=x is no number")
+	var fake = hostWith()
+	try Expect.equal(ran(["sweep"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: exitUsage)
+end 'a command line that is none is refused'

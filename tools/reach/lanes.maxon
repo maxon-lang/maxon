@@ -1,0 +1,71 @@
+// The lanes of a measure: those of the table of fuzz lanes (lanes_gen.maxon) that --lanes names, each with the hosts that can
+// run it.
+
+union LaneHosts
+	every
+	only(target String)
+end 'LaneHosts'
+
+// LaneMakes is what a lane runs on the compiler: the programs it generates, or the runtime's tests under the machine model.
+enum LaneMakes
+	programs
+	tests
+end 'LaneMakes'
+
+union LaneSampling
+	// blocks runs blocks of seeds until they add little (Saturation).
+	blocks
+	seededOnce(count Count)
+	seedlessOnce(count Count)
+end 'LaneSampling'
+
+type ReachLane
+	var name as String
+	var flags as StringArray
+	var hosts as LaneHosts
+	var makes as LaneMakes
+	var sampling as LaneSampling
+
+	static function make(consumes name String, consumes flags StringArray, consumes hosts LaneHosts, makes LaneMakes, consumes sampling LaneSampling) returns Self
+		return Self{name: name, flags: flags, hosts: hosts, makes: makes, sampling: sampling}
+	end 'make'
+
+	// leftOut is why the lane does not run on the host, or that it does.
+	function placeOn(host String) returns LanePlace
+		return match hosts 'hosts'
+			every gives LanePlace.runs
+			only(target) gives LanePlace.runs if target == host else LanePlace.leftOut("it runs on {target} alone")
+		end 'hosts'
+	end 'placeOn'
+end 'ReachLane'
+
+typealias ReachLanes = Array with ReachLane
+
+union LanePlace
+	runs
+	leftOut(why String)
+end 'LanePlace'
+
+union LaneChoice
+	all
+	named(names StringArray)
+end 'LaneChoice'
+
+// chosenLanes are the lanes of the table that the choice names, in the table's order.
+function chosenLanes(lanes ReachLanes, choice LaneChoice) returns ReachLanes throws ReachFault
+	var names = StringArray.create(0)
+	match choice 'choice'
+		all then return lanes.clone()
+		named(asked) then names = asked.clone()
+	end 'choice'
+	var chosen = ReachLanes.create(0)
+	var known = StringArray.create(0)
+	for lane in lanes 'lanes'
+		known.push(lane.name.clone())
+		if names.contains(lane.name) then chosen.push(lane.clone())
+	end 'lanes'
+	for name in names 'names'
+		if not known.contains(name) then throw ReachFault.failed("there is no lane {name}: the lanes are {known.joined(separator: ", ")}")
+	end 'names'
+	return chosen
+end 'chosenLanes'

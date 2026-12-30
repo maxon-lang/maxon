@@ -1,0 +1,108 @@
+// The processes, files and clock of a measure, behind an interface so that a test runs no compiler.
+
+// ReachJob is one process to run: what runs, with what, where its two outputs go, and by when it is ended.
+type ReachJob
+	var program as String
+	var arguments as StringArray
+	var environment as EnvMap
+	var log as String
+	var errors as String
+	var deadlineMs as WaitDeadlineMs
+
+	static function make(consumes program String, consumes arguments StringArray, consumes environment EnvMap, consumes log String, consumes errors String, deadlineMs WaitDeadlineMs) returns Self
+		return Self{program: program, arguments: arguments, environment: environment, log: log, errors: errors, deadlineMs: deadlineMs}
+	end 'make'
+
+	// line is the job's command as a report says it.
+	function line() returns String
+		return "{program} {arguments.joined(separator: " ")}"
+	end 'line'
+end 'ReachJob'
+
+union RunEnd
+	exited(code ExitInt)
+	// broke is a run with no exit code: one that did not start, was ended by a signal or passed its deadline.
+	broke(reason String)
+
+	function succeeded() returns bool
+		return match self 'end'
+			exited(code) gives code == 0
+			broke(_) gives false
+		end 'end'
+	end 'succeeded'
+
+	function text() returns String
+		return match self 'end'
+			exited(code) gives "exit {code}"
+			broke(reason) gives reason.clone()
+		end 'end'
+	end 'text'
+end 'RunEnd'
+
+interface ReachHost
+	function run(mutates self, job ReachJob) returns RunEnd
+	function readText(mutates self, path String) returns String throws ReachFault
+	function writeText(mutates self, path String, text String) throws ReachFault
+	// appendText adds text at the end of the file at path.
+	function appendText(mutates self, path String, text String) throws ReachFault
+	// makeFresh leaves an empty directory at path, removing what was there.
+	function makeFresh(mutates self, path String) throws ReachFault
+	function say(mutates self, line String)
+	function nowMs(mutates self) returns InstantMs
+end 'ReachHost'
+
+type ProcessHost implements ReachHost
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(mutates self, job ReachJob) returns RunEnd
+		let log = try FilePath.from(job.log) otherwise return RunEnd.broke("{job.log} is not a path")
+		let errors = try FilePath.from(job.errors) otherwise return RunEnd.broke("{job.errors} is not a path")
+		let status = try filedRun(job.program, arguments: job.arguments, environment: job.environment, log: log, errors: errors, deadlineMs: job.deadlineMs) otherwise (error) 'noStatus'
+			return RunEnd.broke(error.displayReason())
+		end 'noStatus'
+		return match status 'status'
+			exited(code) gives RunEnd.exited(code)
+			signalled(signal) gives RunEnd.broke("ended by signal {signal}")
+		end 'status'
+	end 'run'
+
+	function readText(mutates self, path String) returns String throws ReachFault
+		let at = try pathOf(path)
+		return try File.readText(at) otherwise throw ReachFault.failed("cannot read {path}")
+	end 'readText'
+
+	function writeText(mutates self, path String, text String) throws ReachFault
+		let at = try pathOf(path)
+		try File.writeText(at, content: text) otherwise throw ReachFault.failed("cannot write {path}")
+	end 'writeText'
+
+	function appendText(mutates self, path String, text String) throws ReachFault
+		let at = try pathOf(path)
+		let writer = try FileWriter.openAppend(at) otherwise throw ReachFault.failed("cannot write {path}")
+		try writer.writeAllText(text) otherwise throw ReachFault.failed("cannot write {path}")
+	end 'appendText'
+
+	function makeFresh(mutates self, path String) throws ReachFault
+		let at = try pathOf(path)
+		if Directory.isDirectory(at) 'there'
+			for left in Directory.removeTree(at, waitForBusy: Directory.afterRunWait) 'left'
+				throw ReachFault.failed("cannot remove {left.path}")
+			end 'left'
+		end 'there'
+		try Directory.createAll(at) otherwise throw ReachFault.failed("cannot create {path}")
+	end 'makeFresh'
+
+	function say(mutates self, line String)
+		print("{line}\n")
+	end 'say'
+
+	function nowMs(mutates self) returns InstantMs
+		return Clock.nowMs()
+	end 'nowMs'
+end 'ProcessHost'
+
+function pathOf(path String) returns FilePath throws ReachFault
+	return try FilePath.from(path) otherwise throw ReachFault.failed("{path} is not a path")
+end 'pathOf'

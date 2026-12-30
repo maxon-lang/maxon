@@ -1,0 +1,175 @@
+// reach measures which functions and arms of the compiler the programs of `maxon fuzz` never reach, and holds those of opt
+// to a ledger. It runs from the repository's root. docs/COMPILER.md says what the measure can and cannot tell.
+
+let usage = "usage: reach measure <compiler> [--lanes=<lane,...>] [--first-seed=<n>] [--blocks=<n>] [--out=<dir>] [--counting=<exe>]\n       reach check <reach.json> [--ledger=<file>]\n\nmeasure builds the compiler with coverage (or takes the one of --counting), runs the lanes of fuzz on it and writes\nreach.json and reach.txt into --out (default temp/reach/out); GITHUB_STEP_SUMMARY, when it names a file, is given a summary.\ncheck holds reach.json to the ledger (default tools/reach/opt.tsv) and exits 1 where a row is missing or stale.\n"
+
+let exitOK = 0 as ExitCode
+
+let exitFailed = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let measureWord = "measure"
+
+let checkWord = "check"
+
+let lanesFlag = "--lanes="
+
+let firstSeedFlag = "--first-seed="
+
+let blocksFlag = "--blocks="
+
+let outFlag = "--out="
+
+let countingFlag = "--counting="
+
+let ledgerFlag = "--ledger="
+
+let summaryVariable = "GITHUB_STEP_SUMMARY"
+
+let defaultOut = "temp/reach/out"
+
+let defaultLedger = "tools/reach/opt.tsv"
+
+// The first seed of a lane where the command gives none, so that a measure can be repeated.
+let defaultFirstSeed = 1 as Count
+
+// A file that only the repository's root has, by which a run from elsewhere is refused.
+let rootWitness = "tools/fuzzshards/lanes.tsv"
+
+union Command
+	measure(request MeasureRequest)
+	check(record String, ledger String)
+end 'Command'
+
+function absoluteFrom(root String, path String) returns String throws ReachFault
+	let at = try pathOf(path)
+	if at.isAbsolute() then return path.clone()
+	return at.resolve(try pathOf(root)).path.clone()
+end 'absoluteFrom'
+
+function valueOf(word String, flag String) returns String throws Miss
+	return try word.cutPrefix(flag).clone() otherwise throw Miss.notFound
+end 'valueOf'
+
+function numberOf(text String, flag String) returns Count throws ReachFault
+	let number = try Count.fromDigits(text) otherwise throw ReachFault.failed("{flag}{text} is no number")
+	if number == 0 then throw ReachFault.failed("{flag} starts at 1")
+	return number
+end 'numberOf'
+
+// commandOf is the command that the words after the program's name ask for, with paths from root.
+function commandOf(words StringArray, root String, host String) returns Command throws ReachFault
+	let verb = try words.get(0) otherwise throw ReachFault.failed("no command")
+	if verb != measureWord and verb != checkWord then throw ReachFault.failed("no command {verb}")
+	let subject = try words.get(1) otherwise throw ReachFault.failed("{verb} takes a path")
+	var lanes = LaneChoice.all
+	var firstSeed = defaultFirstSeed
+	var blocks = mostBlocks
+	var out = try absoluteFrom(root, path: defaultOut)
+	var counting = Counting.built
+	var ledger = try absoluteFrom(root, path: defaultLedger)
+	for (i, word) in words.enumerated() 'words'
+		if i < 2 then continue 'words'
+		if verb == checkWord 'check'
+			ledger = try absoluteFrom(root, path: try valueOf(word, flag: ledgerFlag) otherwise throw ReachFault.failed("check takes no {word}"))
+			continue 'words'
+		end 'check'
+		if let value = try valueOf(word, flag: lanesFlag) 'lanes'
+			lanes = LaneChoice.named(value.split(","))
+		end 'lanes' else if let value = try valueOf(word, flag: firstSeedFlag) 'seed'
+			firstSeed = try numberOf(value, flag: firstSeedFlag)
+		end 'seed' else if let value = try valueOf(word, flag: blocksFlag) 'blocks'
+			blocks = try numberOf(value, flag: blocksFlag)
+		end 'blocks' else if let value = try valueOf(word, flag: outFlag) 'out'
+			out = try absoluteFrom(root, path: value)
+		end 'out' else if let value = try valueOf(word, flag: countingFlag) 'counting'
+			counting = Counting.given(try absoluteFrom(root, path: value))
+		end 'counting' else 'unknown'
+			throw ReachFault.failed("measure takes no {word}")
+		end 'unknown'
+	end 'words'
+	if verb == checkWord then return Command.check(try absoluteFrom(root, path: subject), ledger: ledger)
+	return Command.measure(MeasureRequest.make(try absoluteFrom(root, path: subject), counting: counting, lanes: lanes, firstSeed: firstSeed, blocks: blocks, root: root.clone(), out: out, host: host.clone()))
+end 'commandOf'
+
+function measureCommand(request MeasureRequest, summary String, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
+	let measured = try measure(request, lanes: reachLanes(), host: host)
+	try host.writeText("{request.out}/reach.json", text: recordJson(measured))
+	try host.writeText("{request.out}/reach.txt", text: reportText(measured))
+	if summary != "" then try host.appendText(summary, text: summaryText(measured))
+	host.say(countLines(measured.functions).joined(separator: "\n"))
+	host.say("reach: the report is {request.out}/reach.txt, and the record {request.out}/reach.json")
+	return exitOK
+end 'measureCommand'
+
+function checkCommand(record String, ledger String, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
+	let functions = try recordFunctions(try host.readText(record))
+	let rows = try ledgerRows(try host.readText(ledger), path: ledger)
+	let judgement = judged(functions, rows: rows, path: ledger)
+	host.say(judgementText(judgement))
+	return exitOK if judgement.failures.isEmpty() else exitFailed
+end 'checkCommand'
+
+// ran runs the command of the words, and is the program's exit code.
+function ran(words StringArray, root String, target String, summary String, mutates host H) uses H returns ExitCode where H implements ReachHost
+	let command = try commandOf(words, root: root, host: target) otherwise (error) 'refused'
+		printError("reach: {error.message()}\n{usage}")
+		return exitUsage
+	end 'refused'
+	let code = try match command 'command'
+		measure(request) gives measureCommand(request, summary: summary, host: host)
+		check(record, ledger) gives checkCommand(record, ledger: ledger, host: host)
+	end 'command' otherwise (error) 'failed'
+		printError("reach: {error.message()}\n")
+		return exitFailed
+	end 'failed'
+	return code
+end 'ran'
+
+// hostTarget is the target of this machine, as the table of targets names it.
+function hostTarget() returns String
+	return "{hostArchitecture()}-{hostSystem()}"
+end 'hostTarget'
+
+function hostArchitecture() returns String
+	#if arch(arm64)
+		return "arm64"
+	#else
+		return "x64"
+	#endif
+end 'hostArchitecture'
+
+function hostSystem() returns String
+	#if os(Windows)
+		return "windows"
+	#endif
+	#if os(Linux)
+		return "linux"
+	#endif
+	#if os(macOS)
+		return "macos"
+	#endif
+	#if os(Wasi)
+		panic("reach: fuzz runs on no Wasi system")
+	#endif
+end 'hostSystem'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	var words = StringArray.create(0)
+	for (i, arg) in args.enumerated() 'args'
+		if i > 0 then words.push(arg.clone())
+	end 'args'
+	let here = try Directory.currentPath() otherwise 'nowhere'
+		printError("reach: the working directory has no path\n")
+		return exitFailed
+	end 'nowhere'
+	let witness = try FilePath.from("{here.path}/{rootWitness}") otherwise panic("reach: a path of the working directory")
+	if not File.exists(witness) 'elsewhere'
+		printError("reach: run it in the repository's root: there is no {rootWitness} here\n")
+		return exitUsage
+	end 'elsewhere'
+	var host = ProcessHost.make()
+	return ran(words, root: here.path, target: hostTarget(), summary: try Process.environmentVariable(summaryVariable) otherwise "", host: host)
+end 'main'

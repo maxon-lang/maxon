@@ -1,0 +1,236 @@
+// The report of a measure: reach.txt, and the summary of a step of CI.
+
+// The packages that the report lists function by function, in this order; the others follow in brief.
+let listedPackages = [measuredPackage, "backend", "ir", "check"]
+
+// ArmCounts are the arms and functions of a package, or of the whole build, by where they stand.
+type ArmCounts
+	var functions as Count
+	var unreachedFunctions as Count
+	var unreachedOfOtherTargets as Count
+	var arms as Count
+	var seeds as Count
+	var libraryToo as Count
+	var model as Count
+	var libraryAlone as Count
+	var nothing as Count
+	// apartDeed and apartTarget are of the arms that no lane reaches: those that only refuse, panic or print, and of the
+	// others those of another target.
+	var apartDeed as Count
+	var apartTarget as Count
+
+	static function none() returns Self
+		return Self{functions: 0, unreachedFunctions: 0, unreachedOfOtherTargets: 0, arms: 0, seeds: 0, libraryToo: 0, model: 0, libraryAlone: 0, nothing: 0, apartDeed: 0, apartTarget: 0}
+	end 'none'
+
+	function takes(mutates self, found FunctionFinding)
+		functions = plus(functions, b: 1)
+		if found.standing.isUncovered() 'unreached'
+			unreachedFunctions = plus(unreachedFunctions, b: 1)
+			if found.otherTarget then unreachedOfOtherTargets = plus(unreachedOfOtherTargets, b: 1)
+		end 'unreached'
+		for arm in found.arms 'arms'
+			arms = plus(arms, b: 1)
+			match arm.standing 'standing'
+				seeds then seeds = plus(seeds, b: 1)
+				libraryToo then libraryToo = plus(libraryToo, b: 1)
+				model then model = plus(model, b: 1)
+				libraryAlone then libraryAlone = plus(libraryAlone, b: 1)
+				nothing then nothing = plus(nothing, b: 1)
+			end 'standing'
+			if not arm.standing.isUncovered() then continue 'arms'
+			if arm.deed != Deed.decides 'deed'
+				apartDeed = plus(apartDeed, b: 1)
+			end 'deed' else if found.otherTarget 'target'
+				apartTarget = plus(apartTarget, b: 1)
+			end 'target'
+		end 'arms'
+	end 'takes'
+
+	function unreachedArms() returns Count
+		return plus(libraryAlone, b: nothing)
+	end 'unreachedArms'
+
+	function sentence() returns String
+		return "reached by programs: at least {seeds}; by the library too: {libraryToo}; by nothing: {nothing}; by the machine model alone: {model}; by the library alone: {libraryAlone}"
+	end 'sentence'
+end 'ArmCounts'
+
+// countsOf are the counts of the functions of the package.
+function countsOf(functions FunctionFindings, package String) returns ArmCounts
+	var counts = ArmCounts.none()
+	for found in functions 'functions'
+		if packageOf(found.module) == package then counts.takes(found)
+	end 'functions'
+	return counts
+end 'countsOf'
+
+function totalCounts(functions FunctionFindings) returns ArmCounts
+	var counts = ArmCounts.none()
+	for found in functions 'functions'
+		counts.takes(found)
+	end 'functions'
+	return counts
+end 'totalCounts'
+
+// packagesOf are the packages of the functions: the listed ones first, then the others by name.
+function packagesOf(functions FunctionFindings) returns StringArray
+	var others = StringArray.create(0)
+	var present = StringArray.create(0)
+	for found in functions 'functions'
+		let package = packageOf(found.module)
+		if present.contains(package) then continue 'functions'
+		present.push(package.clone())
+		if not listedPackages.contains(package) then others.push(package.clone())
+	end 'functions'
+	others.sort()
+	var ordered = StringArray.create(0)
+	for package in listedPackages 'listed'
+		if present.contains(package) then ordered.push(package.clone())
+	end 'listed'
+	ordered.append(others)
+	return ordered
+end 'packagesOf'
+
+function laneLines(measured Measured) returns StringArray
+	var lines = ["lanes, seeds from {measured.firstSeed}"]
+	for lane in measured.lanes 'lanes'
+		match lane.state 'state'
+			leftOut(why) then lines.push("  {lane.name}: left out: {why}")
+			ran(runs) then lines.push("  {lane.name}: {lane.flags.joined(separator: " ")}; runs: {runs}; processes aborted: {lane.aborted}, with no counts: {lane.withoutCounts}; arms of {measuredPackage} beyond the library's: {lane.arms}, by this lane alone: {lane.alone}")
+		end 'state'
+		for failed in lane.failed 'failed'
+			lines.push("    failed: {failed}")
+		end 'failed'
+	end 'lanes'
+	return lines
+end 'laneLines'
+
+function armLine(found FunctionFinding, arm ArmFinding) returns String
+	return "    {found.path}:{arm.line} {arm.kind.rawValue} | {arm.text}"
+end 'armLine'
+
+// PackageList are the lines of a package's four lists.
+type PackageList
+	var unreached as StringArray
+	var arms as StringArray
+	var apart as StringArray
+	var libraryAlone as StringArray
+
+	static function start() returns Self
+		return Self{unreached: StringArray.create(0), arms: StringArray.create(0), apart: StringArray.create(0), libraryAlone: StringArray.create(0)}
+	end 'start'
+
+	// takes lists a function, or the arms of one that a lane reaches. What is another target's is counted alone.
+	function takes(mutates self, found FunctionFinding)
+		if found.standing.isUncovered() 'whole'
+			if found.otherTarget then return
+			let line = "  {found.key()}  {found.path}"
+			if found.standing == Standing.libraryAlone 'library'
+				libraryAlone.push(line)
+			end 'library' else if found.deed != Deed.decides 'apart'
+				apart.push("{line}: the function {found.deed.rawValue}")
+			end 'apart' else 'never'
+				unreached.push(line)
+			end 'never'
+			return
+		end 'whole'
+		self.takesArms(found)
+	end 'takes'
+
+	function takesArms(mutates self, found FunctionFinding)
+		var decided = StringArray.create(0)
+		var stands = StringArray.create(0)
+		var alone = StringArray.create(0)
+		for arm in found.arms 'arms'
+			if not arm.standing.isUncovered() then continue 'arms'
+			if arm.standing == Standing.libraryAlone 'library'
+				alone.push(armLine(found, arm: arm))
+			end 'library' else if arm.deed != Deed.decides 'apart'
+				stands.push(armLine(found, arm: arm))
+			end 'apart' else if not found.otherTarget 'never'
+				decided.push(armLine(found, arm: arm))
+			end 'never'
+		end 'arms'
+		arms.append(underFunction(found, listed: decided))
+		apart.append(underFunction(found, listed: stands))
+		libraryAlone.append(underFunction(found, listed: alone))
+	end 'takesArms'
+end 'PackageList'
+
+function underFunction(found FunctionFinding, consumes listed StringArray) returns StringArray
+	if listed.isEmpty() then return listed
+	var lines = ["  {found.key()}"]
+	lines.append(listed)
+	return lines
+end 'underFunction'
+
+function headed(heading String, consumes listed StringArray) returns StringArray
+	var lines = ["", heading.clone()]
+	if listed.isEmpty() 'empty'
+		lines.push("  none")
+	end 'empty' else 'some'
+		lines.append(listed)
+	end 'some'
+	return lines
+end 'headed'
+
+function packageLines(functions FunctionFindings, package String) returns StringArray
+	var list = PackageList.start()
+	for found in functions 'functions'
+		if packageOf(found.module) == package then list.takes(found)
+	end 'functions'
+	var lines = headed("{package}: functions never reached", listed: list.unreached.clone())
+	lines.append(headed("{package}: arms never reached of functions that are reached", listed: list.arms.clone()))
+	lines.append(headed("{package}: functions and arms never reached that only refuse, panic or print", listed: list.apart.clone()))
+	lines.append(headed("{package}: reached by the library's own compiles and by no lane", listed: list.libraryAlone.clone()))
+	return lines
+end 'packageLines'
+
+function countLines(functions FunctionFindings) returns StringArray
+	var lines = ["arms of the build: {totalCounts(functions).sentence()}"]
+	for package in packagesOf(functions) 'packages'
+		let counts = countsOf(functions, package: package)
+		if listedPackages.contains(package) 'listed'
+			lines.push("")
+			lines.push("{package}: functions never reached: {counts.unreachedFunctions} of {counts.functions}, {counts.unreachedOfOtherTargets} of them of other targets")
+			lines.push("  arms of {counts.arms}: {counts.sentence()}")
+			lines.push("  of the {counts.unreachedArms()} arms never reached, {counts.apartDeed} only refuse, panic or print and {counts.apartTarget} are of other targets")
+		end 'listed' else 'brief'
+			lines.push("{package}: functions never reached: {counts.unreachedFunctions} of {counts.functions}; arms never reached: {counts.unreachedArms()} of {counts.arms}")
+		end 'brief'
+	end 'packages'
+	return lines
+end 'countLines'
+
+function reportText(measured Measured) returns String
+	var lines = ["what maxon fuzz reaches of the compiler, on {measured.host}", "An arm that the library's own compile reaches cannot be told from one that a seed reaches.", ""]
+	lines.append(laneLines(measured))
+	for stale in measured.stale 'stale'
+		lines.push("stale: {stale}")
+	end 'stale'
+	lines.push("")
+	lines.append(countLines(measured.functions))
+	for package in listedPackages 'packages'
+		lines.append(packageLines(measured.functions, package: package))
+	end 'packages'
+	return "{lines.joined(separator: "\n")}\n"
+end 'reportText'
+
+function summaryText(measured Measured) returns String
+	var lines = ["## What maxon fuzz reaches of the compiler, on {measured.host}", "", "| package | functions never reached | arms | by programs, at least | by the library too | by nothing | machine model alone | library alone |", "|---|---|---|---|---|---|---|---|"]
+	for package in packagesOf(measured.functions) 'packages'
+		let counts = countsOf(measured.functions, package: package)
+		lines.push("| {package} | {counts.unreachedFunctions} of {counts.functions} | {counts.arms} | {counts.seeds} | {counts.libraryToo} | {counts.nothing} | {counts.model} | {counts.libraryAlone} |")
+	end 'packages'
+	lines.push("")
+	for lane in measured.lanes 'lanes'
+		match lane.state 'state'
+			leftOut(why) then lines.push("- {lane.name} is left out: {why}")
+			ran(_) then lines.push("- {lane.name} reaches {lane.arms} arms of {measuredPackage} that the library's own compiles do not, {lane.alone} of them that no other lane does")
+		end 'state'
+		if not lane.failed.isEmpty() then lines.push("- {lane.name}: {lane.failed.count()} runs failed")
+		if lane.withoutCounts > 0 then lines.push("- {lane.name}: {lane.withoutCounts} processes left no counts")
+	end 'lanes'
+	return "{lines.joined(separator: "\n")}\n"
+end 'summaryText'

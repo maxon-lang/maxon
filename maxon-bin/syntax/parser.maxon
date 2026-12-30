@@ -355,7 +355,7 @@ type Parser
 	end 'cur'
 
 	function curStart() returns diag.U32
-		return (try toks.get(pos) otherwise panic("toks: index out of range")).start
+		return try lexemeStart(try toks.get(pos) otherwise panic("toks: index out of range")) as diag.U32 otherwise panic("a token past the last offset of a file")
 	end 'curStart'
 
 	// at2 is the token two after the current one: the one after a test's name.
@@ -865,7 +865,7 @@ type Parser
 		let next = (try toks.get(following) otherwise panic("toks: index out of range")).clone()
 		if next.kind == TokenKind.kw_end then return
 		if holdsBlankLine(src.text, from: newline.endOffset(), until: lexemeStart(next)) then return
-		errors.push(src.errorAt(diag.errExpectedToken, message: diag.expectedToken("a blank line", got: self.describe(next)), file: self.fileNumber(), offset: next.start as Count))
+		errors.push(src.errorAt(diag.errExpectedToken, message: diag.expectedToken("a blank line", got: self.describe(next)), file: self.fileNumber(), offset: lexemeStart(next)))
 		throw SyntaxError.refused
 	end 'endsHeader'
 
@@ -1280,11 +1280,11 @@ type Parser
 				return SyntaxError.refused
 			end 'blockKeyword'
 			let msg = diag.undefinedVariable("_") if t.kind == TokenKind.kw__ else diag.expectedExpression(self.describe(t))
-			errors.push(src.errorAt(diag.errExpressionError, message: msg, file: file, offset: t.start as Count))
+			errors.push(src.errorAt(diag.errExpressionError, message: msg, file: file, offset: lexemeStart(t)))
 			return SyntaxError.refused
 		end 'expression'
 		if self.atEndOfInput() 'end'
-			errors.push(src.errorAt(diag.errUnexpectedEnd, message: diag.unexpectedEof(), file: file, offset: t.start as Count))
+			errors.push(src.errorAt(diag.errUnexpectedEnd, message: diag.unexpectedEof(), file: file, offset: lexemeStart(t)))
 			return SyntaxError.refused
 		end 'end'
 		return self.unexpected(what, t: t)
@@ -1293,7 +1293,7 @@ type Parser
 	// unexpected refuses the token t where what was wanted.
 	function unexpected(mutates self, what String, t Token) returns SyntaxError
 		let msg = diag.expectedToken(what, got: self.describe(t))
-		errors.push(src.errorAt(diag.errExpectedToken, message: msg, file: self.fileNumber(), offset: t.start as Count))
+		errors.push(src.errorAt(diag.errExpectedToken, message: msg, file: self.fileNumber(), offset: lexemeStart(t)))
 		return SyntaxError.refused
 	end 'unexpected'
 
@@ -1302,7 +1302,7 @@ type Parser
 	function emptyBlock(mutates self) returns SyntaxError
 		let header = (try toks.get(table.predecessor(table.predecessor(pos))) otherwise panic("toks: index out of range")).clone()
 		if header.kind != TokenKind.label then panic("a block without statements has no label before its line")
-		errors.push(src.errorAt(diag.errEmptyBlock, message: diag.emptyBlock(self.text(header)), file: self.fileNumber(), offset: (try toks.get(pos) otherwise panic("toks: index out of range")).start as Count))
+		errors.push(src.errorAt(diag.errEmptyBlock, message: diag.emptyBlock(self.text(header)), file: self.fileNumber(), offset: lexemeStart(try toks.get(pos) otherwise panic("toks: index out of range"))))
 		return SyntaxError.refused
 	end 'emptyBlock'
 
@@ -1442,7 +1442,7 @@ function depthAfter(depth Count, kind TokenKind) returns Count
 end 'depthAfter'
 
 // lexemeStart and lexemeEnd are where a token's source text begins and ends: a label's token leaves out its quotes.
-function lexemeStart(t Token) returns Count
+export function lexemeStart(t Token) returns Count
 	if t.kind == TokenKind.label or t.kind == TokenKind.testName then return table.predecessor(t.start as Count)
 	return t.start as Count
 end 'lexemeStart'
@@ -1859,7 +1859,7 @@ function parseTest(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	end 'empty'
 	let following = try p.at2()
 	if following.kind != TokenKind.newline and following.kind != TokenKind.kw_requires 'header'
-		throw refuseAt(p, code: diag.errExpectedToken, message: "Expected newline after block label, got '{p.describe(following)}'", at: following.start as Count)
+		throw refuseAt(p, code: diag.errExpectedToken, message: "Expected newline after block label, got '{p.describe(following)}'", at: lexemeStart(following))
 	end 'header'
 	var test = try parseTestDecl(p)
 	test.name = ast.testSymbol(test.testName)

@@ -1,0 +1,83 @@
+// How the source says what an arm does first: each row of the rule table, each form of arm, and the back end's files of other
+// targets.
+
+// thenDeed is the deed of the arm of an `if` whose first line is the statement.
+function thenDeed(statement String) returns Deed
+	let source = SourceText.of("function f()\n\tif a 'x'\n\t\t{statement}\n\tend 'x'\nend 'f'\n")
+	return try source.deed(PointKind.thenArm, line: 2, col: 2, rules: callRules()) otherwise panic("the arm is not read")
+end 'thenDeed'
+
+// firstRuleOf is the index of the first row of the table that names the statement, the table's count where none does.
+function firstRuleOf(statement String) returns Count
+	let source = SourceText.of("{statement}\n")
+	let read = source.statementAt(0)
+	for (i, rule) in callRules().enumerated() 'rules'
+		if deedOfStatement(read, rules: [rule.clone()]) != Deed.decides then return i as Count
+	end 'rules'
+	return callRules().count()
+end 'firstRuleOf'
+
+// The statement at an index of this list is one that the row of the table at that index is the first to name.
+test 'each row of the table is the first that names its statement, and gives its deed'
+	let rows = [("panic(\"never\")", Deed.panics), ("throw Fault.failed(\"no\")", Deed.refuses), ("fail(errs, at: span)", Deed.refuses), ("check.failAt(errs, at: span)", Deed.refuses), ("refuseName(errs, name: name)", Deed.refuses), ("reportUnused(errs)", Deed.refuses), ("return checkFail(c, at: span)", Deed.refuses), ("checkFailCaused(c, at: span)", Deed.refuses), ("diag.pushSiteError(errs, p: p)", Deed.refuses), ("errs.push(diag.CompileError.atSite(site, text: text))", Deed.refuses), ("print(\"x\\n\")", Deed.prints), ("printIr(f, into: out)", Deed.prints), ("dumpSymbol(s)", Deed.prints)]
+	try Expect.equal(callRules().count(), expected: rows.count(), message: "the table has a row with no statement here")
+	for (row, entry) in rows.enumerated() 'rows'
+		let (statement, deed) = entry
+		try Expect.equal(firstRuleOf(statement), expected: row, message: statement)
+		try Expect.equal(thenDeed(statement).rawValue, expected: deed.rawValue, message: statement)
+	end 'rows'
+end 'each row of the table is the first that names its statement, and gives its deed'
+
+test 'a statement that the rules cannot judge decides'
+	for statement in ["x = 1", "let y = fail(x)", "refusesCache(options)", "reports.push(found)", "errs.push(found)", "printed = true", "return", "return value", "if fail(x) then return", "diag.sortErrors(errs)", "other.pushSiteError(errs)"] 'statements'
+		try Expect.equal(thenDeed(statement).rawValue, expected: Deed.decides.rawValue, message: statement)
+	end 'statements'
+end 'a statement that the rules cannot judge decides'
+
+test 'a return, a try or a discard before a call leaves its deed'
+	for statement in ["return fail(x)", "try failAt(x)", "_ = fail(x)", "return try fail(x)"] 'statements'
+		try Expect.equal(thenDeed(statement).rawValue, expected: Deed.refuses.rawValue, message: statement)
+	end 'statements'
+end 'a return, a try or a discard before a call leaves its deed'
+
+let armsSource = "function f()\n\tif a(\"then\") then panic(\"one\")\n\tif try g() 'got'\n\t\t// said\n\t\tx = 1\n\tend 'got' else 'none'\n\t\tfail(errs)\n\tend 'none'\n\tif b 'b'\n\t\tx = 2\n\tend 'b' else if c 'c'\n\t\tx = 3\n\tend 'c'\n\tmatch k 'k'\n\t\tone or\n\t\ttwo(v) then refuseName(v)\n\t\tthree gives print(\"x\")\n\t\tfour throws Fault.failed\n\t\tfive then x = 1\n\t\tdefault panic(\"six\")\n\tend 'k'\nend 'f'\n"
+
+function armDeed(kind PointKind, line Count, col Count) returns String
+	let source = SourceText.of(armsSource)
+	let deed = try source.deed(kind, line: line, col: col, rules: callRules()) otherwise (error) 'unread'
+		return error.message()
+	end 'unread'
+	return deed.rawValue.clone()
+end 'armDeed'
+
+test 'each form of arm is judged by its first statement'
+	try Expect.equal(armDeed(PointKind.thenArm, line: 2, col: 2), expected: "panics", message: "a line if")
+	try Expect.equal(armDeed(PointKind.thenArm, line: 3, col: 2), expected: "decides", message: "a block after a comment")
+	try Expect.equal(armDeed(PointKind.elseArm, line: 6, col: 12), expected: "refuses", message: "an else block")
+	try Expect.equal(armDeed(PointKind.elseArm, line: 11, col: 10), expected: "decides", message: "an else if")
+	try Expect.equal(armDeed(PointKind.implicitElse, line: 2, col: 2), expected: "decides", message: "an implicit else")
+	try Expect.equal(armDeed(PointKind.caseArm, line: 15, col: 3), expected: "refuses", message: "patterns over two lines")
+	try Expect.equal(armDeed(PointKind.caseArm, line: 17, col: 3), expected: "prints", message: "gives")
+	try Expect.equal(armDeed(PointKind.caseArm, line: 18, col: 3), expected: "refuses", message: "throws")
+	try Expect.equal(armDeed(PointKind.caseArm, line: 19, col: 3), expected: "decides", message: "then")
+	try Expect.equal(armDeed(PointKind.caseArm, line: 20, col: 3), expected: "panics", message: "default panic")
+end 'each form of arm is judged by its first statement'
+
+test 'a place where no token starts says that the source is another'
+	try Expect.contains(armDeed(PointKind.thenArm, line: 2, col: 40), needle: "the source is not the one")
+end 'a place where no token starts says that the source is another'
+
+test 'a function that refuses or prints by its name is judged by it'
+	try Expect.equal(deedOfName("failMismatch", rules: callRules()).rawValue, expected: "refuses")
+	try Expect.equal(deedOfName("Checker.refuseName", rules: callRules()).rawValue, expected: "refuses")
+	try Expect.equal(deedOfName("printIr#2", rules: callRules()).rawValue, expected: "prints")
+	try Expect.equal(deedOfName("Optimizer.expandCalls", rules: callRules()).rawValue, expected: "decides")
+end 'a function that refuses or prints by its name is judged by it'
+
+test 'a file of the back end is another target\'s by the table, and no file of another package is'
+	try Expect.isTrue(isAnotherTargets("backend", path: "/r/maxon-bin/backend/pe.maxon", host: "arm64-macos"))
+	try Expect.isFalse(isAnotherTargets("backend", path: "/r/maxon-bin/backend/pe.maxon", host: "x64-windows"))
+	try Expect.isFalse(isAnotherTargets("backend", path: "C:\\r\\maxon-bin\\backend\\asm_arm64.maxon", host: "arm64-macos"))
+	try Expect.isFalse(isAnotherTargets("backend", path: "/r/maxon-bin/backend/regalloc.maxon", host: "arm64-macos"))
+	try Expect.isFalse(isAnotherTargets("opt", path: "/r/maxon-bin/opt/pe.maxon", host: "arm64-macos"))
+end 'a file of the back end is another target\'s by the table, and no file of another package is'

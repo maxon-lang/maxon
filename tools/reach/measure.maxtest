@@ -1,0 +1,276 @@
+// A measure over a fake host, which runs no compiler: the runs it asks for, the join over lanes, lanes of another host, and
+// processes that left no counts.
+
+typealias FileTexts = Map with String, String
+
+// FakeHost answers each report of coverage with the one given for its directory, and records every run.
+type FakeHost implements ReachHost
+	var files as FileTexts
+	// reports holds the report of a directory of counts, by its path below the output directory.
+	var reports as FileTexts
+	var ran as StringArray
+	// failing holds words whose run exits 1.
+	var failing as StringArray
+	var said as StringArray
+
+	static function make(consumes files FileTexts, consumes reports FileTexts) returns Self
+		return Self{files: files, reports: reports, ran: StringArray.create(0), failing: StringArray.create(0), said: StringArray.create(0)}
+	end 'make'
+
+	function run(mutates self, job ReachJob) returns RunEnd
+		ran.push(job.line())
+		if job.arguments.count() > 0 and job.arguments.get(0) == "coverage" 'report'
+			for argument in job.arguments 'arguments'
+				let directory = (try argument.cutPrefix("--data={fakeOut}/") otherwise continue 'arguments').clone()
+				let key = directory.replace("/data", with: "")
+				let report = try reports.get(key) otherwise return RunEnd.broke("no report of {key}")
+				files.upsert(job.log.clone(), value: report.clone())
+				return RunEnd.exited(0)
+			end 'arguments'
+		end 'report'
+		for word in failing 'failing'
+			if job.arguments.contains(word) then return RunEnd.exited(1)
+		end 'failing'
+		return RunEnd.exited(0)
+	end 'run'
+
+	function readText(mutates self, path String) returns String throws ReachFault
+		return (try files.get(path) otherwise throw ReachFault.failed("cannot read {path}")).clone()
+	end 'readText'
+
+	function writeText(mutates self, path String, text String) throws ReachFault
+		files.upsert(path.clone(), value: text.clone())
+	end 'writeText'
+
+	function appendText(mutates self, path String, text String) throws ReachFault
+		let before = try files.get(path) otherwise ""
+		files.upsert(path.clone(), value: "{before}{text}")
+	end 'appendText'
+
+	function makeFresh(mutates self, path String) throws ReachFault
+		if path == "" then throw ReachFault.failed("no directory")
+	end 'makeFresh'
+
+	function say(mutates self, line String)
+		said.push(line.clone())
+	end 'say'
+
+	function nowMs(mutates self) returns InstantMs
+		return 0
+	end 'nowMs'
+end 'FakeHost'
+
+let fakeOut = "/repo/temp/out"
+
+let expandPath = "/repo/maxon-bin/opt/expand.maxon"
+
+let expandSource = "function expand(x Count) returns Count\n\tif x == 0 'zero'\n\t\tpanic(\"no\")\n\tend 'zero' else 'some'\n\t\tx = 1\n\tend 'some'\n\treturn x\nend 'expand'\n\nfunction unused(x Count) returns Count\n\treturn x\nend 'unused'\n"
+
+let pePath = "/repo/maxon-bin/backend/pe.maxon"
+
+let peSource = "function writePe()\n\treturn\nend 'writePe'\n"
+
+// pointJson is a point that ran where reached holds its index, and otherwise did not.
+function pointJson(index Count, kind String, line Count, col Count, reached CountList) returns String
+	let count = "18446744073709551615" if reached.contains(index) else "0"
+	return "\{\"kind\":\"{kind}\",\"line\":{line},\"col\":{col},\"count\":{count}\}"
+end 'pointJson'
+
+// reportOfPoints is the report of the fixture's build where the points at the indexes of reached ran: 0 to 5 are those of
+// expand (its if, its then, the panic, its else, the assignment, the return), 6 unused's and 7 writePe's.
+function reportOfPoints(reached CountList, withoutCounts Count = 0) returns String
+	let expand = [pointJson(0, kind: "statement", line: 2, col: 2, reached: reached), pointJson(1, kind: "then", line: 2, col: 2, reached: reached), pointJson(2, kind: "statement", line: 3, col: 3, reached: reached), pointJson(3, kind: "else", line: 4, col: 13, reached: reached), pointJson(4, kind: "statement", line: 5, col: 3, reached: reached), pointJson(5, kind: "statement", line: 7, col: 2, reached: reached)]
+	let unused = pointJson(6, kind: "statement", line: 11, col: 2, reached: reached)
+	let writePe = pointJson(7, kind: "statement", line: 2, col: 2, reached: reached)
+	let processes = "\"processes\":\{\"started\":1,\"completed\":1,\"aborted\":0,\"withoutCounts\":{withoutCounts}\}"
+	let opt = "\{\"path\":\"{expandPath}\",\"module\":\"opt\",\"functions\":[\{\"name\":\"expand\",\"points\":[{expand.joined(separator: ",")}]\},\{\"name\":\"unused\",\"points\":[{unused}]\}]\}"
+	let backend = "\{\"path\":\"{pePath}\",\"module\":\"backend\",\"functions\":[\{\"name\":\"writePe\",\"points\":[{writePe}]\}]\}"
+	return "\{{processes},\"files\":[{opt},{backend}]\}"
+end 'reportOfPoints'
+
+// hostWith is a host whose reference reaches the return of expand, whose two blocks of standard reach its if, else,
+// assignment and return, whose waits reaches unused, and whose scheduler reaches writePe.
+function hostWith() returns FakeHost
+	var files = FileTexts.create()
+	files.upsert(expandPath.clone(), value: expandSource.clone())
+	files.upsert(pePath.clone(), value: peSource.clone())
+	var reports = FileTexts.create()
+	reports.upsert("reference", value: reportOfPoints([5]))
+	reports.upsert("standard/0", value: reportOfPoints([0, 3, 4, 5]))
+	reports.upsert("standard/1", value: reportOfPoints([0, 3, 4, 5]))
+	reports.upsert("waits/0", value: reportOfPoints([6]))
+	reports.upsert("scheduler/0", value: reportOfPoints([7]))
+	return FakeHost.make(files, reports: reports)
+end 'hostWith'
+
+function testLanes() returns ReachLanes
+	var lanes = ReachLanes.create(0)
+	lanes.push(ReachLane.make("standard", flags: ["--native"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.blocks))
+	lanes.push(ReachLane.make("waits", flags: ["--waits"], hosts: LaneHosts.every, makes: LaneMakes.programs, sampling: LaneSampling.seedlessOnce(10)))
+	lanes.push(ReachLane.make("scheduler", flags: ["--scheduler"], hosts: LaneHosts.only("x64-linux"), makes: LaneMakes.tests, sampling: LaneSampling.seededOnce(10)))
+	return lanes
+end 'testLanes'
+
+function requestFor(host String, consumes counting Counting, consumes lanes LaneChoice, blocks Count) returns MeasureRequest
+	return MeasureRequest.make("/repo/maxon", counting: counting, lanes: lanes, firstSeed: 1, blocks: blocks, root: "/repo", out: fakeOut.clone(), host: host.clone())
+end 'requestFor'
+
+function measuredOn(host String, mutates fake FakeHost) returns Measured
+	return try measure(requestFor(host, counting: Counting.given("/repo/counting"), lanes: LaneChoice.all, blocks: mostBlocks), lanes: testLanes(), host: fake) otherwise (error) 'failed'
+		panic("{error.message()}")
+	end 'failed'
+end 'measuredOn'
+
+function refusalOf(mutates fake FakeHost, consumes counting Counting, consumes lanes LaneChoice) returns String
+	let measured = try measure(requestFor("arm64-macos", counting: counting, lanes: lanes, blocks: mostBlocks), lanes: testLanes(), host: fake) otherwise (error) 'failed'
+		return error.message()
+	end 'failed'
+	panic("a measure of {measured.functions.count()} functions, where a test expects a refusal")
+end 'refusalOf'
+
+function functionOf(measured Measured, key String) returns FunctionFinding
+	for found in measured.functions 'functions'
+		if found.key() == key then return found.clone()
+	end 'functions'
+	panic("no function {key}")
+end 'functionOf'
+
+function summaryOf(found FunctionFinding) returns String
+	var arms = StringArray.create(0)
+	for arm in found.arms 'arms'
+		arms.push("{arm.kind.rawValue} {arm.standing.rawValue} {arm.deed.rawValue} [{arm.text}]")
+	end 'arms'
+	return "{found.standing.rawValue}; {found.deed.rawValue}; blocks {found.blocks}; other target {found.otherTarget}; {arms.joined(separator: ", ")}"
+end 'summaryOf'
+
+function runsWith(ran StringArray, word String) returns StringArray
+	var found = StringArray.create(0)
+	for line in ran 'runs'
+		if line.contains(word) then found.push(line.clone())
+	end 'runs'
+	return found
+end 'runsWith'
+
+test 'the lanes are joined, and each point stands by what reaches it'
+	var fake = hostWith()
+	let measured = measuredOn("arm64-macos", fake: fake)
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:expand")), expected: "programs; decides; blocks 2; other target false; then nothing panics [if x == 0 'zero'], else programs decides [end 'zero' else 'some']")
+	try Expect.equal(summaryOf(functionOf(measured, key: "opt:unused")), expected: "programs; decides; blocks 1; other target false; ")
+	try Expect.equal(summaryOf(functionOf(measured, key: "backend:writePe")), expected: "nothing; decides; blocks 0; other target true; ")
+	try Expect.equal(functionOf(measured, key: "opt:expand").path, expected: "maxon-bin/opt/expand.maxon")
+end 'the lanes are joined, and each point stands by what reaches it'
+
+test 'a lane of blocks runs until two in a row add few arms, and a seedless lane runs once'
+	var fake = hostWith()
+	_ = measuredOn("arm64-macos", fake: fake)
+	let fuzzed = runsWith(fake.ran, word: " fuzz ")
+	try Expect.equal(fuzzed.count(), expected: 3)
+	try Expect.equal((try fuzzed.get(0) otherwise panic("no run")), expected: "/repo/counting fuzz --native --seed=1 --count=50 --keep={fakeOut}/standard/keep")
+	try Expect.equal((try fuzzed.get(1) otherwise panic("no run")), expected: "/repo/counting fuzz --native --seed=51 --count=50 --keep={fakeOut}/standard/keep")
+	try Expect.equal((try fuzzed.get(2) otherwise panic("no run")), expected: "/repo/counting fuzz --waits --count=10 --keep={fakeOut}/waits/keep")
+end 'a lane of blocks runs until two in a row add few arms, and a seedless lane runs once'
+
+test 'the reference compiles the library and the runtime for every target and holds no seed'
+	var fake = hostWith()
+	_ = measuredOn("arm64-macos", fake: fake)
+	for target in reachTargets() 'targets'
+		try Expect.equal(runsWith(fake.ran, word: "/repo/counting check stdlib --codegen --verify-ir --target={target}").count(), expected: 1)
+		try Expect.equal(runsWith(fake.ran, word: "/repo/counting check runtime --codegen --verify-ir --target={target}").count(), expected: 1)
+	end 'targets'
+	try Expect.equal(runsWith(fake.ran, word: "/repo/counting build {fakeOut}/reference/empty ").count(), expected: 2)
+	let before = runsWith(fake.ran, word: "--seed=")
+	try Expect.equal(before.count(), expected: 2)
+	try Expect.equal((try fake.files.get("{fakeOut}/reference/empty/main.maxon") otherwise panic("no program")), expected: emptyProgram)
+end 'the reference compiles the library and the runtime for every target and holds no seed'
+
+test 'a lane of another host is left out, and said'
+	var fake = hostWith()
+	let measured = measuredOn("arm64-macos", fake: fake)
+	try Expect.equal(runsWith(fake.ran, word: "--scheduler").count(), expected: 0)
+	try Expect.contains(reportText(measured), needle: "  scheduler: left out: it runs on x64-linux alone")
+	try Expect.contains(summaryText(measured), needle: "- scheduler is left out: it runs on x64-linux alone")
+end 'a lane of another host is left out, and said'
+
+test 'each lane says the arms of opt that it adds, and those that no other lane does'
+	var fake = hostWith()
+	fake.reports.upsert("waits/0", value: reportOfPoints([1, 3]))
+	let summary = summaryText(measuredOn("arm64-macos", fake: fake))
+	try Expect.contains(summary, needle: "- standard reaches 1 arms of opt that the library's own compiles do not, 0 of them that no other lane does")
+	try Expect.contains(summary, needle: "- waits reaches 2 arms of opt that the library's own compiles do not, 1 of them that no other lane does")
+end 'each lane says the arms of opt that it adds, and those that no other lane does'
+
+test 'what only the runtime\'s tests reach stands as the machine model\'s alone'
+	var fake = hostWith()
+	let measured = measuredOn("x64-linux", fake: fake)
+	try Expect.equal(functionOf(measured, key: "backend:writePe").standing.rawValue, expected: Standing.model.rawValue)
+	try Expect.equal(functionOf(measured, key: "backend:writePe").blocks, expected: 0)
+end 'what only the runtime\'s tests reach stands as the machine model\'s alone'
+
+test 'the report lists by package what no run reaches, and the record reads back'
+	var fake = hostWith()
+	fake.reports.upsert("waits/0", value: reportOfPoints([5]))
+	let measured = measuredOn("arm64-macos", fake: fake)
+	let text = reportText(measured)
+	try Expect.contains(text, needle: "arms of the build: reached by programs: at least 1; by the library too: 0; by nothing: 1; by the machine model alone: 0; by the library alone: 0")
+	try Expect.contains(text, needle: "opt: functions never reached: 1 of 2, 0 of them of other targets")
+	try Expect.contains(text, needle: "opt: functions never reached\n  opt:unused  maxon-bin/opt/expand.maxon\n")
+	try Expect.contains(text, needle: "refuse, panic or print\n  opt:expand\n    maxon-bin/opt/expand.maxon:2 then | if x == 0 'zero'")
+	try Expect.contains(text, needle: "backend: functions never reached: 1 of 1, 1 of them of other targets")
+	try Expect.contains(text, needle: "backend: functions never reached\n  none\n")
+	let read = try recordFunctions(recordJson(measured)) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+	try Expect.equal(read.count(), expected: measured.functions.count())
+	for (i, found) in read.enumerated() 'functions'
+		let written = try measured.functions.get(i) otherwise panic("a function short")
+		try Expect.equal(summaryOf(found.clone()), expected: summaryOf(written.clone()))
+	end 'functions'
+end 'the report lists by package what no run reaches, and the record reads back'
+
+test 'a run that fails is said and its counts still count, as are processes that left none'
+	var fake = hostWith()
+	fake.failing.push("--waits")
+	fake.reports.upsert("waits/0", value: reportOfPoints([6], withoutCounts: 2))
+	let measured = measuredOn("arm64-macos", fake: fake)
+	try Expect.equal(functionOf(measured, key: "opt:unused").standing.rawValue, expected: Standing.seeds.rawValue)
+	let text = reportText(measured)
+	try Expect.contains(text, needle: "waits: --waits; runs: 1; processes aborted: 0, with no counts: 2")
+	try Expect.contains(text, needle: "    failed: /repo/counting fuzz --waits --count=10 --keep={fakeOut}/waits/keep: exit 1; its output is in {fakeOut}/waits/0/run.log")
+	try Expect.contains(summaryText(measured), needle: "- waits: 2 processes left no counts")
+end 'a run that fails is said and its counts still count, as are processes that left none'
+
+test 'a reference with a process that left no counts gives no measure'
+	var fake = hostWith()
+	fake.reports.upsert("reference", value: reportOfPoints([5], withoutCounts: 1))
+	try Expect.contains(refusalOf(fake, counting: Counting.given("/repo/counting"), lanes: LaneChoice.all), needle: "left counts that are not whole")
+end 'a reference with a process that left no counts gives no measure'
+
+test 'a report of another build than the reference\'s gives no measure'
+	var fake = hostWith()
+	fake.reports.upsert("standard/0", value: reportOfPoints([0]).replace("unused", with: "renamed"))
+	try Expect.contains(refusalOf(fake, counting: Counting.given("/repo/counting"), lanes: LaneChoice.all), needle: "lists another build")
+end 'a report of another build than the reference\'s gives no measure'
+
+test 'the counting compiler is built where no other is given, and a build that fails ends the measure'
+	var fake = hostWith()
+	fake.failing.push("--coverage")
+	try Expect.contains(refusalOf(fake, counting: Counting.built, lanes: LaneChoice.all), needle: "/repo/maxon build maxon-bin --coverage --output=/repo/temp/reach/counting/maxon")
+	try Expect.equal(fake.ran.count(), expected: 1)
+end 'the counting compiler is built where no other is given, and a build that fails ends the measure'
+
+test 'a lane that the table lacks is refused before anything runs'
+	var fake = hostWith()
+	try Expect.contains(refusalOf(fake, counting: Counting.built, lanes: LaneChoice.named(["standard", "nightly"])), needle: "there is no lane nightly")
+	try Expect.equal(fake.ran.count(), expected: 0)
+end 'a lane that the table lacks is refused before anything runs'
+
+test 'the lanes of the table are chosen by name, in its order'
+	let chosen = try chosenLanes(reachLanes(), choice: LaneChoice.named(["waits", "standard"])) otherwise (error) 'refused'
+		panic("{error.message()}")
+	end 'refused'
+	var names = StringArray.create(0)
+	for lane in chosen 'lanes'
+		names.push(lane.name.clone())
+	end 'lanes'
+	try Expect.equal(names.joined(separator: " "), expected: "standard waits")
+end 'the lanes of the table are chosen by name, in its order'

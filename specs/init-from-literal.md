@@ -132,7 +132,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:29: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
+error E3005: <fragment>:17:28: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
 ```
 
 <!-- test: error.a-type-from-a-multibyte-character-literal-is-refused -->
@@ -160,7 +160,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:29: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
+error E3005: <fragment>:17:28: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
 ```
 
 <!-- test: error.a-type-from-a-character-literal-at-module-scope-is-refused -->
@@ -189,6 +189,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:16:30: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
+error E3005: <fragment>:16:29: 'CharWrapper from' takes a string literal: 'CharWrapper from "text"'
 ```
 

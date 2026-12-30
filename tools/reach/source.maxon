@@ -1,0 +1,336 @@
+// What the source says an arm or a function does first, by which one that only refuses, panics or prints stands apart, and
+// which files of the back end are another target's.
+
+// Deed is what the first statement of an arm or a function does. What the rules cannot judge decides.
+enum Deed
+	decides = "decides"
+	refuses = "refuses"
+	panics = "panics"
+	prints = "prints"
+end 'Deed'
+
+// CallName is which statements a row of the rules names. A call's last name is the one before its parenthesis.
+union CallName
+	keyword(word String)
+	// whole is a call whose last name is the word.
+	whole(word String)
+	// before is a call whose last name is the word and then a capital.
+	before(word String)
+	// inModule is a call of a function of the module whose name starts with the word.
+	inModule(module String, word String)
+	// pushOf is a push of a value of the module's type.
+	pushOf(module String, typeName String)
+
+	function namesKeyword(word String) returns bool
+		return match self 'rule'
+			keyword(wanted) gives wanted == word
+			whole or
+			before or
+			inModule or
+			pushOf gives false
+		end 'rule'
+	end 'namesKeyword'
+
+	// namesCall is whether the rule names the call whose names, the module's first, are names and whose argument starts with
+	// the names of argument.
+	function namesCall(names StringArray, argument StringArray) returns bool
+		let last = try names.last() otherwise return false
+		return match self 'rule'
+			keyword(_) gives false
+			whole(word) gives last == word
+			before(word) gives startsBeforeCapital(last, word: word)
+			inModule(module, word) gives names.count() == 2 and names.contains(module) and last.startsWith(word)
+			pushOf(module, typeName) gives last == "push" and argument.contains(module) and argument.contains(typeName)
+		end 'rule'
+	end 'namesCall'
+end 'CallName'
+
+type CallRule
+	var name as CallName
+	var deed as Deed
+
+	static function make(consumes name CallName, deed Deed) returns Self
+		return Self{name: name, deed: deed}
+	end 'make'
+end 'CallRule'
+
+typealias CallRules = Array with CallRule
+
+// callRules is the one table of what only refuses, panics or prints: the first row that names a statement gives its deed.
+function callRules() returns CallRules
+	var rules = CallRules.create(0)
+	rules.push(CallRule.make(CallName.whole("panic"), deed: Deed.panics))
+	rules.push(CallRule.make(CallName.keyword("throw"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.whole("fail"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.before("fail"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.before("refuse"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.before("report"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.whole("checkFail"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.before("checkFail"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.inModule("diag", word: "push"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.pushOf("diag", typeName: "CompileError"), deed: Deed.refuses))
+	rules.push(CallRule.make(CallName.whole("print"), deed: Deed.prints))
+	rules.push(CallRule.make(CallName.before("print"), deed: Deed.prints))
+	rules.push(CallRule.make(CallName.before("dump"), deed: Deed.prints))
+	return rules
+end 'callRules'
+
+let firstCapital = 65 as Byte
+
+let lastCapital = 90 as Byte
+
+function startsBeforeCapital(name String, word String) returns bool
+	if not name.startsWith(word) or name.byteLength() <= word.byteLength() then return false
+	let next = name.byteAt(word.byteLength())
+	return next >= firstCapital and next <= lastCapital
+end 'startsBeforeCapital'
+
+// Statement is the start of a statement as the rules read it: a keyword, or a call with its names and, for a push, the names
+// that start its argument.
+union Statement
+	keyword(word String)
+	call(names StringArray, argument StringArray)
+	other
+end 'Statement'
+
+function deedOfStatement(statement Statement, rules CallRules) returns Deed
+	for rule in rules 'rules'
+		let named = match statement 'statement'
+			keyword(word) gives rule.name.namesKeyword(word)
+			call(names, argument) gives rule.name.namesCall(names, argument: argument)
+			other gives false
+		end 'statement'
+		if named then return rule.deed
+	end 'rules'
+	return Deed.decides
+end 'deedOfStatement'
+
+// deedOfName is what a function of that name does by its name alone: a method's is its own name, and a later declaration of a
+// name has a number after it.
+function deedOfName(name String, rules CallRules) returns Deed
+	let own = (try name.split(".").last() otherwise panic("reach: a function with no name")).clone()
+	let plain = (try own.split("#").first() otherwise panic("reach: a function with no name")).clone()
+	return deedOfStatement(Statement.call([plain], argument: StringArray.create(0)), rules: rules)
+end 'deedOfName'
+
+typealias CountList = Array with Count
+
+// SourceText is one source file, lexed, by whose tokens an arm is judged.
+type SourceText
+	var lines as StringArray
+	// lineStarts holds the offset of each line's first byte.
+	var lineStarts as CountList
+	// tokens are those that are no space and no comment.
+	var tokens as Tokens
+
+	static function of(text String) returns Self
+		let normal = text.replace("\r\n", with: "\n")
+		var lines = StringArray.create(0)
+		var lineStarts = CountList.create(0)
+		var offset = 0 as Count
+		for line in normal.split("\n") 'lines'
+			lines.push(line.clone())
+			lineStarts.push(offset)
+			offset = plus(offset, b: plus(line.byteLength(), b: 1))
+		end 'lines'
+		var tokens = Tokens.create(0)
+		for token in lex(normal) 'tokens'
+			match token.kind 'kind'
+				space or
+				lineComment or
+				blockComment then continue 'tokens'
+				ident or
+				int or
+				float or
+				string or
+				byteString or
+				label or
+				shebang or
+				hashDirective or
+				annot or
+				punct or
+				newline or
+				other then tokens.push(token.clone())
+			end 'kind'
+		end 'tokens'
+		return Self{lines: lines, lineStarts: lineStarts, tokens: tokens}
+	end 'of'
+
+	// lineText is the line, trimmed.
+	function lineText(line Count) returns String throws ReachFault
+		let index = try line - 1 otherwise throw noPlace(line, col: 1)
+		let found = try lines.get(index) otherwise throw noPlace(line, col: 1)
+		return found.trim().clone()
+	end 'lineText'
+
+	// textAt is the text of the token at index at, empty past the last one.
+	function textAt(at Count) returns String
+		let token = try tokens.get(at) otherwise return ""
+		return token.text.clone()
+	end 'textAt'
+
+	function kindAt(at Count) returns TokKind
+		let token = try tokens.get(at) otherwise return TokKind.other
+		return token.kind
+	end 'kindAt'
+
+	// tokenAt is the index of the token that starts at the place, a column counting bytes from 1.
+	function tokenAt(line Count, col Count) returns Count throws ReachFault
+		let index = try line - 1 otherwise throw noPlace(line, col: col)
+		let start = try lineStarts.get(index) otherwise throw noPlace(line, col: col)
+		let offset = try start + col - 1 otherwise throw noPlace(line, col: col)
+		var low = 0 as Count
+		var high = tokens.count()
+		while low < high 'search'
+			let middle = plus(low, b: high) / 2
+			let token = try tokens.get(middle) otherwise panic("reach: a token past the last")
+			if token.start == offset then return middle
+			if token.start < offset 'after'
+				low = plus(middle, b: 1)
+			end 'after' else 'before'
+				high = middle
+			end 'before'
+		end 'search'
+		throw noPlace(line, col: col)
+	end 'tokenAt'
+
+	// codeFrom is the index of the first token at or after at that ends no line.
+	function codeFrom(at Count) returns Count
+		var i = at
+		while self.kindAt(i) == TokKind.newline 'lines'
+			i = plus(i, b: 1)
+		end 'lines'
+		return i
+	end 'codeFrom'
+
+	// statementAt is the statement that starts at index at, past a return, a try or a discard before it.
+	function statementAt(at Count) returns Statement
+		var i = at
+		while self.textAt(i) == "return" or self.textAt(i) == "try" or (self.textAt(i) == "_" and self.textAt(plus(i, b: 1)) == "=") 'before'
+			i = plus(i, b: 2 if self.textAt(i) == "_" else 1)
+		end 'before'
+		if self.kindAt(i) != TokKind.ident then return Statement.other
+		if self.textAt(i) == "throw" then return Statement.keyword("throw")
+		var names = [self.textAt(i)]
+		i = plus(i, b: 1)
+		while self.textAt(i) == "." and self.kindAt(plus(i, b: 1)) == TokKind.ident 'names'
+			names.push(self.textAt(plus(i, b: 1)))
+			i = plus(i, b: 2)
+		end 'names'
+		if self.textAt(i) != "(" then return Statement.other
+		var argument = StringArray.create(0)
+		i = plus(i, b: 1)
+		while self.kindAt(i) == TokKind.ident 'argument'
+			argument.push(self.textAt(i))
+			if self.textAt(plus(i, b: 1)) != "." then break 'argument'
+			i = plus(i, b: 2)
+		end 'argument'
+		return Statement.call(names, argument: argument)
+	end 'statementAt'
+
+	// depthAfter is the depth of brackets after the token at index at, from depth before it.
+	function depthAfter(at Count, depth Count) returns Count
+		let text = self.textAt(at)
+		if text == "(" or text == "[" or text == "\{" then return plus(depth, b: 1)
+		if text == ")" or text == "]" or text == "\}" then return try depth - 1 otherwise 0
+		return depth
+	end 'depthAfter'
+
+	// bodyAfterHeader is the index of the first token of the block whose header runs from index from: after its `then`, or
+	// after the label that ends its line.
+	function bodyAfterHeader(from Count) returns Count throws ReachFault
+		var depth = 0 as Count
+		var i = from
+		while i < tokens.count() 'header'
+			depth = self.depthAfter(i, depth: depth)
+			if depth == 0 and self.textAt(i) == "then" then return self.codeFrom(plus(i, b: 1))
+			if depth == 0 and self.kindAt(i) == TokKind.label and self.kindAt(plus(i, b: 1)) == TokKind.newline then return self.codeFrom(plus(i, b: 1))
+			i = plus(i, b: 1)
+		end 'header'
+		throw ReachFault.failed("a block's header does not end")
+	end 'bodyAfterHeader'
+
+	// caseDeed is the deed of the arm of a match whose first pattern is the token at index from.
+	function caseDeed(from Count, rules CallRules) returns Deed throws ReachFault
+		var depth = 0 as Count
+		var i = from
+		while i < tokens.count() 'patterns'
+			depth = self.depthAfter(i, depth: depth)
+			let text = self.textAt(i)
+			if depth == 0 and (text == "then" or text == "gives") then return deedOfStatement(self.statementAt(self.codeFrom(plus(i, b: 1))), rules: rules)
+			if depth == 0 and text == "throws" then return Deed.refuses
+			if depth <= 1 and text == "panic" then return Deed.panics
+			i = plus(i, b: 1)
+		end 'patterns'
+		throw ReachFault.failed("a match arm does not end")
+	end 'caseDeed'
+
+	// deed is what the point of that kind at that place does first.
+	function deed(kind PointKind, line Count, col Count, rules CallRules) returns Deed throws ReachFault
+		if kind == PointKind.implicitElse then return Deed.decides
+		let at = try self.tokenAt(line, col: col)
+		return match kind 'kind'
+			statement gives deedOfStatement(self.statementAt(at), rules: rules)
+			thenArm gives deedOfStatement(self.statementAt(try self.bodyAfterHeader(plus(at, b: 1))), rules: rules)
+			elseArm gives try self.elseDeed(at, rules: rules)
+			caseArm gives try self.caseDeed(at, rules: rules)
+			implicitElse gives Deed.decides
+		end 'kind'
+	end 'deed'
+
+	function elseDeed(at Count, rules CallRules) returns Deed throws ReachFault
+		let next = plus(at, b: 1)
+		if self.textAt(next) == "if" then return Deed.decides
+		return deedOfStatement(self.statementAt(try self.bodyAfterHeader(next)), rules: rules)
+	end 'elseDeed'
+end 'SourceText'
+
+function noPlace(line Count, col Count) returns ReachFault
+	return ReachFault.failed("no token starts at line {line}, column {col}: the source is not the one that the compiler was built from")
+end 'noPlace'
+
+// TargetFiles are files of the back end, by their names without the extension, that only those targets' code comes from.
+type TargetFiles
+	var targets as StringArray
+	var files as StringArray
+
+	static function make(consumes targets StringArray, consumes files StringArray) returns Self
+		return Self{targets: targets, files: files}
+	end 'make'
+end 'TargetFiles'
+
+typealias TargetFilesList = Array with TargetFiles
+
+// targetPackage is the package whose files may be another target's.
+let targetPackage = "backend"
+
+function targetFiles() returns TargetFilesList
+	var table = TargetFilesList.create(0)
+	table.push(TargetFiles.make(["x64-linux", "x64-windows"], files: ["asm_x64", "encode_x64", "isel_x64", "regs_x64", "regs_x64_gen", "x64_gen", "lower_x64_gen", "foreignslots_x64", "foreignstubs_x64", "vexify", "green"]))
+	table.push(TargetFiles.make(["arm64-linux", "arm64-macos"], files: ["asm_arm64", "encode_arm64", "isel_arm64", "regs_arm64", "regs_arm64_gen", "arm64_gen", "lower_arm64_gen", "entry_arm64", "foreignslots_arm64", "foreignstubs_arm64", "green_arm64"]))
+	table.push(TargetFiles.make(["x64-windows"], files: ["pe", "peresources"]))
+	table.push(TargetFiles.make(["x64-linux", "arm64-linux"], files: ["elf"]))
+	table.push(TargetFiles.make(["x64-linux"], files: ["entry_linux"]))
+	table.push(TargetFiles.make(["arm64-macos"], files: ["macho", "machounwind", "unwindinfo", "entry_macos"]))
+	table.push(TargetFiles.make(["wasm32-wasi"], files: ["wasm_binary", "wasm_component", "wasm_emit", "wasm_link", "wasm_ops", "wasm_routines"]))
+	return table
+end 'targetFiles'
+
+let sourceExtension = ".maxon"
+
+// stemOf is the name of the file at path without its extension.
+function stemOf(path String) returns String
+	let name = (try path.replace("\\", with: "/").split("/").last() otherwise panic("reach: a path with no name")).clone()
+	if not name.endsWith(sourceExtension) then return name.clone()
+	return name.sliceBytes(0, endPos: try name.byteLength() - sourceExtension.byteLength() otherwise panic("reach: a short name")).clone()
+end 'stemOf'
+
+// isAnotherTargets is whether the file of the module at path holds code that host does not make.
+function isAnotherTargets(module String, path String, host String) returns bool
+	if packageOf(module) != targetPackage then return false
+	let stem = stemOf(path)
+	for row in targetFiles() 'table'
+		if row.files.contains(stem) then return not row.targets.contains(host)
+	end 'table'
+	return false
+end 'isAnotherTargets'

@@ -1,0 +1,349 @@
+// A measure: the counting compiler, what it reaches by the library's own compiles, what it reaches in each lane of fuzz, and
+// what each function and arm comes to.
+
+union Counting
+	built
+	given(exe String)
+end 'Counting'
+
+// MeasureRequest is what a measure is asked for. root and out are absolute: a process that a lane starts has its own working
+// directory.
+type MeasureRequest
+	var compiler as String
+	var counting as Counting
+	var lanes as LaneChoice
+	var firstSeed as Count
+	var blocks as Count
+	var root as String
+	var out as String
+	var host as String
+
+	static function make(consumes compiler String, consumes counting Counting, consumes lanes LaneChoice, firstSeed Count, blocks Count, consumes root String, consumes out String, consumes host String) returns Self
+		return Self{compiler: compiler, counting: counting, lanes: lanes, firstSeed: firstSeed, blocks: blocks, root: root, out: out, host: host}
+	end 'make'
+end 'MeasureRequest'
+
+// coverageVariable names where a covered program writes its counts.
+let coverageVariable = "MAXON_COVERAGE_DIR"
+
+// cacheVariable turns the build cache off at cacheOff: a module that a run takes from the cache is one that no count shows
+// compiled.
+let cacheVariable = "MAXON_RUN_CACHE_ROOT"
+
+let cacheOff = "off"
+
+let buildDeadlineMs = 3600000 as WaitDeadlineMs
+
+let referenceDeadlineMs = 1800000 as WaitDeadlineMs
+
+let laneDeadlineMs = 7200000 as WaitDeadlineMs
+
+let reportDeadlineMs = 1800000 as WaitDeadlineMs
+
+let compilerTree = "maxon-bin"
+
+// countingDirectory is where the counting compiler is built, in the repository's tree so that it finds the library.
+let countingDirectory = "temp/reach/counting"
+
+// The trees that every program's compile takes in.
+let libraryTrees = ["stdlib", "runtime"]
+
+let emptyProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+function executableName() returns String
+	#if os(Windows)
+		return "maxon.exe"
+	#else
+		return "maxon"
+	#endif
+end 'executableName'
+
+function countingEnvironment(data String) returns EnvMap
+	var environment = EnvMap.create()
+	environment.upsert(coverageVariable.clone(), value: data.clone())
+	environment.upsert(cacheVariable.clone(), value: cacheOff.clone())
+	return environment
+end 'countingEnvironment'
+
+typealias Commands = Array with StringArray
+
+// referenceCommands are the compiles of the library and the runtime alone, which hold no seed: each for every target through
+// code generation, as fuzz prepares them, and at the tier of lint, then the build of a program whose main is empty.
+function referenceCommands(directory String) returns Commands
+	var commands = Commands.create(0)
+	for target in reachTargets() 'targets'
+		for tree in libraryTrees 'trees'
+			commands.push(["check", tree.clone(), "--codegen", "--verify-ir", "--target={target}"])
+		end 'trees'
+	end 'targets'
+	for tree in libraryTrees 'trees'
+		commands.push(["lint", tree.clone()])
+	end 'trees'
+	commands.push(["build", "{directory}/empty", "--verify-ir", "--count-allocations", "--output={directory}/empty-counted"])
+	commands.push(["build", "{directory}/empty", "--verify-ir", "--no-debug-info", "--output={directory}/empty-bare"])
+	return commands
+end 'referenceCommands'
+
+// requiredRun runs a job whose failure leaves no measure.
+function requiredRun(job ReachJob, mutates host H) uses H throws ReachFault where H implements ReachHost
+	let ended = host.run(job)
+	if not ended.succeeded() then throw ReachFault.failed("{job.line()} failed ({ended.text()}); its output is in {job.log} and {job.errors}")
+end 'requiredRun'
+
+function countingCompiler(request MeasureRequest, mutates host H) uses H returns String throws ReachFault where H implements ReachHost
+	match request.counting 'counting'
+		given(exe) then return exe.clone()
+		built then break
+	end 'counting'
+	let directory = "{request.root}/{countingDirectory}"
+	try host.makeFresh(directory)
+	let exe = "{directory}/{executableName()}"
+	host.say("building the counting compiler {exe}")
+	try requiredRun(ReachJob.make(request.compiler.clone(), arguments: ["build", compilerTree.clone(), "--coverage", "--output={exe}"], environment: EnvMap.create(), log: "{directory}/build.log", errors: "{directory}/build.err", deadlineMs: buildDeadlineMs), host: host)
+	return exe
+end 'countingCompiler'
+
+// reportOf is what the counts below directory say of the counting compiler at exe. An exit of 1 with a document is a report
+// of a run that did not end by itself.
+function reportOf(request MeasureRequest, exe String, directory String, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	let job = ReachJob.make(request.compiler.clone(), arguments: ["coverage", "report", exe.clone(), "--data={directory}/data", "--json"], environment: EnvMap.create(), log: "{directory}/coverage.json", errors: "{directory}/coverage.err", deadlineMs: reportDeadlineMs)
+	let ended = host.run(job)
+	let reported = match ended 'ended'
+		exited(code) gives code == 0 or code == 1
+		broke(_) gives false
+	end 'ended'
+	if reported 'reported'
+		let text = try host.readText(job.log)
+		if not text.trim().isEmpty() then return try readReport(text)
+	end 'reported'
+	throw ReachFault.failed("{job.line()} gave no report ({ended.text()}); see {job.errors}")
+end 'reportOf'
+
+// referenceReading is what the library's own compiles reach. Each must succeed and leave its counts whole.
+function referenceReading(request MeasureRequest, exe String, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	let directory = "{request.out}/reference"
+	try host.makeFresh(directory)
+	try host.makeFresh("{directory}/data")
+	try host.makeFresh("{directory}/empty")
+	try host.writeText("{directory}/empty/main.maxon", text: emptyProgram)
+	for (i, arguments) in referenceCommands(directory).enumerated() 'commands'
+		let job = ReachJob.make(exe.clone(), arguments: arguments.clone(), environment: countingEnvironment("{directory}/data"), log: "{directory}/{i}.log", errors: "{directory}/{i}.err", deadlineMs: referenceDeadlineMs)
+		host.say("reference: {job.line()}")
+		try requiredRun(job, host: host)
+	end 'commands'
+	let reading = try reportOf(request, exe: exe, directory: directory, host: host)
+	if reading.aborted > 0 or reading.withoutCounts > 0 then throw ReachFault.failed("the library's own compiles left counts that are not whole: {reading.aborted} processes aborted and {reading.withoutCounts} left none")
+	return reading
+end 'referenceReading'
+
+typealias BlockCounts = Array with Count
+
+// Tally is what the lanes have reached so far, beside what the library's own compiles did.
+type Tally
+	var reference as Reading
+	var programs as PointSet
+	var tests as PointSet
+	// blocks is, for each function, how many blocks of the lanes of programs reached a point that the reference does not.
+	var blocks as BlockCounts
+
+	static function start(consumes reference Reading) returns Self
+		let size = reference.shape.points.count()
+		var blocks = BlockCounts.create(0)
+		for _ in reference.shape.functions 'functions'
+			blocks.push(0)
+		end 'functions'
+		return Self{reference: reference, programs: PointSet.empty(size), tests: PointSet.empty(size), blocks: blocks}
+	end 'start'
+
+	function takes(mutates self, makes LaneMakes, block PointSet)
+		match makes 'makes'
+			programs then self.takesPrograms(block)
+			tests then tests.unite(block)
+		end 'makes'
+	end 'takes'
+
+	function takesPrograms(mutates self, block PointSet)
+		programs.unite(block)
+		for (i, entry) in reference.shape.functions.enumerated() 'functions'
+			for at in entry.first upto entry.past() 'points'
+				if not block.holds(at) or reference.reached.holds(at) then continue 'points'
+				let held = try blocks.get(i) otherwise panic("reach: a function with no count of blocks")
+				try blocks.set(i, value: plus(held, b: 1)) otherwise panic("reach: a function with no count of blocks")
+				break 'points'
+			end 'points'
+		end 'functions'
+	end 'takesPrograms'
+end 'Tally'
+
+// laneRun runs the lane once, and is what it reached.
+function laneRun(lane ReachLane, run Count, consumes seeds StringArray, request MeasureRequest, exe String, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
+	let directory = "{request.out}/{lane.name}/{run}"
+	try host.makeFresh(directory)
+	try host.makeFresh("{directory}/data")
+	var arguments = ["fuzz"]
+	arguments.append(lane.flags.clone())
+	arguments.append(seeds)
+	arguments.push("--keep={request.out}/{lane.name}/keep")
+	let job = ReachJob.make(exe.clone(), arguments: arguments, environment: countingEnvironment("{directory}/data"), log: "{directory}/run.log", errors: "{directory}/run.err", deadlineMs: laneDeadlineMs)
+	host.say("lane {lane.name}: {job.line()}")
+	let started = host.nowMs()
+	let ended = host.run(job)
+	let now = host.nowMs()
+	host.say("lane {lane.name}: {ended.text()} after {(now - started if now > started else 0) / 1000} s")
+	if not ended.succeeded() then record.failed.push("{job.line()}: {ended.text()}; its output is in {job.log}")
+	let reading = try reportOf(request, exe: exe, directory: directory, host: host)
+	if not reading.shape.matches(tally.reference.shape) then throw ReachFault.failed("the report of {directory}/data lists another build than the reference's")
+	record.aborted = plus(record.aborted, b: reading.aborted)
+	record.withoutCounts = plus(record.withoutCounts, b: reading.withoutCounts)
+	tally.takes(lane.makes, block: reading.reached)
+	return reading.reached.clone()
+end 'laneRun'
+
+// blockRuns runs blocks of seeds until they add few arms of opt, and is how many ran.
+function blockRuns(lane ReachLane, request MeasureRequest, exe String, mutates seen PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns Count throws ReachFault where H implements ReachHost
+	var saturation = Saturation.start()
+	var ran = 0 as Count
+	while ran < request.blocks 'blocks'
+		let first = try request.firstSeed + ran * seedsPerBlock otherwise throw ReachFault.failed("the seeds pass a word: give a lower --first-seed")
+		let reached = try laneRun(lane, run: ran, seeds: ["--seed={first}", "--count={seedsPerBlock}"], request: request, exe: exe, record: record, tally: tally, host: host)
+		let added = armsAdded(tally.reference.shape, block: reached, reference: tally.reference.reached, earlier: seen)
+		seen.unite(reached)
+		ran = ran + 1
+		host.say("lane {lane.name}: block {ran} added {added} arms of {measuredPackage}")
+		if saturation.takes(added) then break 'blocks'
+	end 'blocks'
+	return ran
+end 'blockRuns'
+
+// sampledRuns runs the lane as its sampling says.
+function sampledRuns(lane ReachLane, request MeasureRequest, exe String, mutates reached PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H throws ReachFault where H implements ReachHost
+	var seeds = StringArray.create(0)
+	var ran = 0 as Count
+	match lane.sampling 'sampling'
+		blocks then ran = try blockRuns(lane, request: request, exe: exe, seen: reached, record: record, tally: tally, host: host)
+		seededOnce(count) then seeds = ["--seed={request.firstSeed}", "--count={count}"]
+		seedlessOnce(count) then seeds = ["--count={count}"]
+	end 'sampling'
+	if not seeds.isEmpty() 'once'
+		reached.unite(try laneRun(lane, run: 0, seeds: seeds, request: request, exe: exe, record: record, tally: tally, host: host))
+		ran = 1
+	end 'once'
+	record.state = LaneState.ran(ran)
+end 'sampledRuns'
+
+function runLane(lane ReachLane, request MeasureRequest, exe String, mutates reached PointSet, mutates tally Tally, mutates host H) uses H returns LaneRecord throws ReachFault where H implements ReachHost
+	var record = LaneRecord.make(lane.name.clone(), flags: lane.flags.clone(), state: LaneState.ran(0))
+	match lane.placeOn(request.host) 'place'
+		runs then try sampledRuns(lane, request: request, exe: exe, reached: reached, record: record, tally: tally, host: host)
+		leftOut(why) then record.state = LaneState.leftOut(why.clone())
+	end 'place'
+	if let why = try record.whyLeftOut() 'left'
+		host.say("lane {lane.name} is left out: {why}")
+	end 'left'
+	return record
+end 'runLane'
+
+typealias SourceTexts = Array with SourceText
+
+// Sources are the files read so far, each lexed once.
+type Sources
+	var paths as StringArray
+	var texts as SourceTexts
+
+	static function start() returns Self
+		return Self{paths: StringArray.create(0), texts: SourceTexts.create(0)}
+	end 'start'
+
+	function placeOf(mutates self, path String, mutates host H) uses H returns Count throws ReachFault where H implements ReachHost
+		for (i, held) in paths.enumerated() 'paths'
+			if held == path then return i
+		end 'paths'
+		texts.push(SourceText.of(try host.readText(path)))
+		paths.push(path.clone())
+		return paths.count() - 1
+	end 'placeOf'
+end 'Sources'
+
+function relativeTo(path String, root String) returns String
+	let prefix = "{root}/"
+	if not path.startsWith(prefix) then return path.clone()
+	return path.sliceBytes(prefix.byteLength(), endPos: path.byteLength()).clone()
+end 'relativeTo'
+
+// findingsOf are the functions of the build that have code, each with its arms.
+function findingsOf(request MeasureRequest, tally Tally, mutates host H) uses H returns FunctionFindings throws ReachFault where H implements ReachHost
+	let rules = callRules()
+	var sources = Sources.start()
+	var findings = FunctionFindings.create(0)
+	for (i, entry) in tally.reference.shape.functions.enumerated() 'functions'
+		let place = try sources.placeOf(entry.path, host: host)
+		let source = try sources.texts.get(place) otherwise panic("reach: a file that was not kept")
+		var standing = Standing.nothing
+		var deed = deedOfName(entry.name, rules: rules)
+		var arms = ArmFindings.create(0)
+		var hasCode = false
+		for at in entry.first upto entry.past() 'points'
+			let point = tally.reference.shape.point(at)
+			if point.eliminated then continue 'points'
+			let placed = standingOf(tally.reference.reached.holds(at), programs: tally.programs.holds(at), tests: tally.tests.holds(at))
+			if not hasCode and deed == Deed.decides and not point.isArm() then deed = try source.deed(point.kind, line: point.line, col: point.col, rules: rules)
+			if not hasCode or placed.ordinal > standing.ordinal then standing = placed
+			hasCode = true
+			if point.isArm() 'arm'
+				arms.push(ArmFinding.make(point.kind, line: point.line, col: point.col, standing: placed, deed: try source.deed(point.kind, line: point.line, col: point.col, rules: rules), text: try source.lineText(point.line)))
+			end 'arm'
+		end 'points'
+		if not hasCode then continue 'functions'
+		let blocks = try tally.blocks.get(i) otherwise panic("reach: a function with no count of blocks")
+		findings.push(FunctionFinding.make(entry.module.clone(), name: entry.name.clone(), path: relativeTo(entry.path, root: request.root), standing: standing, deed: deed, blocks: blocks, otherTarget: isAnotherTargets(entry.module, path: entry.path, host: request.host), arms: arms))
+	end 'functions'
+	return findings
+end 'findingsOf'
+
+typealias PointSets = Array with PointSet
+
+// countLaneArms gives each lane's record its arms, reaches holding what each lane of records reached, in order.
+function countLaneArms(mutates records LaneRecords, reaches PointSets, reference Reading)
+	for (i, reached) in reaches.enumerated() 'lanes'
+		var others = PointSet.empty(reference.shape.points.count())
+		for (j, other) in reaches.enumerated() 'others'
+			if j != i then others.unite(other)
+		end 'others'
+		var record = (try records.get(i) otherwise panic("reach: a set of points with no lane")).clone()
+		record.arms = armsAdded(reference.shape, block: reached, reference: reference.reached, earlier: PointSet.empty(reference.shape.points.count()))
+		record.alone = armsAdded(reference.shape, block: reached, reference: reference.reached, earlier: others)
+		try records.set(i, value: record) otherwise panic("reach: a set of points with no lane")
+	end 'lanes'
+end 'countLaneArms'
+
+// staleRows are the rows of the back end's target table that name no file of the build.
+function staleRows(shape BuildShape) returns StringArray
+	var files = StringArray.create(0)
+	for entry in shape.functions 'functions'
+		if packageOf(entry.module) == targetPackage then files.push(stemOf(entry.path))
+	end 'functions'
+	var stale = StringArray.create(0)
+	for row in targetFiles() 'table'
+		for file in row.files 'files'
+			if not files.contains(file) then stale.push("the back end's target table names {file}, which is no file of the build")
+		end 'files'
+	end 'table'
+	return stale
+end 'staleRows'
+
+function measure(request MeasureRequest, consumes lanes ReachLanes, mutates host H) uses H returns Measured throws ReachFault where H implements ReachHost
+	// The choice of lanes is refused before the build, which takes minutes.
+	let chosen = try chosenLanes(lanes, choice: request.lanes)
+	let exe = try countingCompiler(request, host: host)
+	var tally = Tally.start(try referenceReading(request, exe: exe, host: host))
+	var records = LaneRecords.create(0)
+	var reaches = PointSets.create(0)
+	for lane in chosen 'lanes'
+		var reached = PointSet.empty(tally.reference.shape.points.count())
+		records.push(try runLane(lane, request: request, exe: exe, reached: reached, tally: tally, host: host))
+		reaches.push(reached.clone())
+	end 'lanes'
+	countLaneArms(records, reaches: reaches, reference: tally.reference)
+	let findings = try findingsOf(request, tally: tally, host: host)
+	return Measured.make(request.host.clone(), firstSeed: request.firstSeed, lanes: records, functions: findings, stale: staleRows(tally.reference.shape))
+end 'measure'

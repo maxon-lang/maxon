@@ -1,0 +1,53 @@
+// The lanes of the table as tools/reach runs them, and the targets for which it compiles the library and the runtime alone.
+
+let reachOutput = "tools/reach/lanes_gen.maxon"
+
+// nativeFlag makes the standard lane run its programs as executables, without which it reaches no code that writes one.
+let nativeFlag = "--native"
+
+// modelLane runs tests of the runtime on the machine model and makes no program.
+let modelLane = "scheduler"
+
+// hostsOf is where a run of the lane can be: every host, or the one of the role that its gate step names.
+function hostsOf(lane Lane, hostTable targets.TargetTable) returns String throws FuzzLanesError
+	var role = NightlyHosts.services
+	match lane.gateHosts 'hosts'
+		every then return "LaneHosts.every"
+		services then break
+		modelWindows then role = NightlyHosts.modelWindows
+	end 'hosts'
+	let (target, _) = try singleHost(hostTable, role: role)
+	return "LaneHosts.only({output.quoted(target)})"
+end 'hostsOf'
+
+// reachFlags are the lane's flags, then the night's or, for a lane with no night, the gate's.
+function reachFlags(lane Lane) returns StringArray
+	var after = lane.gateFlags.clone()
+	if lane.night.isNightly() then after = lane.night.held().flags.clone()
+	var words = lane.runFlags(after)
+	if lane.laneName() == standardLane and not words.contains(nativeFlag) then words.push(nativeFlag.clone())
+	return words
+end 'reachFlags'
+
+// samplingOf is how many seeds the lane runs: blocks of them until they add little, or the gate's count once.
+function samplingOf(lane Lane) returns String
+	if not lane.first.isSeeded() then return "LaneSampling.seedlessOnce({lane.gateCount})"
+	if lane.laneName() == modelLane then return "LaneSampling.seededOnce({lane.gateCount})"
+	return "LaneSampling.blocks"
+end 'samplingOf'
+
+function reachList(lanes Lanes, hostTable targets.TargetTable) returns String throws FuzzLanesError
+	let all = try hostTable.cells(targets.targetColumn, selectors: StringArray.create(0)) otherwise (error) 'refused'
+		throw FuzzLanesError.targetTable(error)
+	end 'refused'
+	var rows = ""
+	for lane in lanes 'lanes'
+		let makes = "LaneMakes.tests" if lane.laneName() == modelLane else "LaneMakes.programs"
+		rows = "{rows}\tlanes.push(ReachLane.make({output.quoted(lane.name)}, flags: {list(reachFlags(lane))}, hosts: {try hostsOf(lane, hostTable: hostTable)}, makes: {makes}, sampling: {samplingOf(lane)}))\n"
+	end 'lanes'
+	var b = "// {generatedNote}\n\n"
+	b = "{b}// reachTargets are the targets of the targets table.\n"
+	b = "{b}function reachTargets() returns StringArray\n\treturn {list(all)}\nend 'reachTargets'\n\n"
+	b = "{b}// reachLanes are the lanes of the table of fuzz lanes, in its order, as reach runs them.\n"
+	return "{b}function reachLanes() returns ReachLanes\n\tvar lanes = ReachLanes.create(0)\n{rows}\treturn lanes\nend 'reachLanes'\n"
+end 'reachList'
