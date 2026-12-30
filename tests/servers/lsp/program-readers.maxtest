@@ -1,0 +1,58 @@
+let ProgramHelper = "shared/Helper.maxon"
+
+let ProgramMain = "dev/Main.maxon"
+
+let ProgramDeclaration = "export function develop() returns ExitCode\n\treturn 0\nend 'develop'\n"
+
+let ProgramCaller = "function main() returns ExitCode\n\treturn shared.develop()\nend 'main'\n"
+
+function programReaders() returns harness.TreeFileArray
+	return [harness.TreeFile.make(ProgramHelper, content: ProgramDeclaration), harness.TreeFile.make(ProgramMain, content: ProgramCaller), harness.TreeFile.make("dev/.maxonignore", content: ""), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource), harness.TreeFile.make(harness.StagedProjectFileName, content: harness.BuildingProjectFileSource)]
+end 'programReaders'
+
+test 'a shared export used only by a marked program has no unused export finding'
+	let probe = probeStagedProject("program-shared-use", files: programReaders(), opened: ProgramHelper, content: ProgramDeclaration)
+	expectNoProjectDiagnostics(probe, note: "dev calls shared.develop")
+end 'a shared export used only by a marked program has no unused export finding'
+
+test 'rename a shared declaration and its caller in a marked program'
+	let texts = try renamedModules(programReaders(), asked: ProgramHelper, line: 0, character: 16, newName: "preview")
+	try Expect.equal(texts.get(0), expected: ProgramDeclaration.replace("develop", with: "preview"))
+	try Expect.equal(texts.get(1), expected: ProgramCaller.replace("develop", with: "preview"))
+end 'rename a shared declaration and its caller in a marked program'
+
+test 'definition in a marked program reaches a shared declaration under a manifest'
+	let root = stagedProjectDiagnosticsRoot("program-definition")
+	harness.stageTree(root, files: programReaders())
+	let probe = probeCorpusDefinitionWithRoot(CorpusSessionRoot.clientRoot(root.clone()), uri: fileUriOf(root.join(FilePath.fromSlash(ProgramMain))), content: ProgramCaller, line: 1, character: 15)
+	harness.discardStagedDir(root)
+	try expectDefinitionInFile(probe, fileTail: ProgramHelper, startLine: 0, note: "dev calls shared.develop")
+end 'definition in a marked program reaches a shared declaration under a manifest'
+
+test 'diagnostics in a marked program check its calls under a manifest'
+	let broken = ProgramCaller.replace("\treturn ", with: "\tmissing()\n\treturn ")
+	let probe = probeStagedProject("program-diagnostics", files: programReaders(), opened: ProgramMain, content: broken)
+	let error = try onlyProjectDiagnostic(probe, note: "Only missing() is unknown in dev.")
+	try Expect.equal(error.code.describe(), expected: harness.UnknownFunctionCode, message: error.message)
+	try Expect.contains(error.message, needle: "missing")
+end 'diagnostics in a marked program check its calls under a manifest'
+
+function programReferences(mutates client LspClient, root FilePath) returns String throws LspClientError
+	let uri = fileUriOf(root.join(FilePath.fromSlash(ProgramHelper)))
+	try client.openedAtRoot(root, uri: uri, content: ProgramDeclaration)
+	return try client.references(uri, line: 0, character: 16)
+end 'programReferences'
+
+test 'references of a shared declaration include its caller in a marked program'
+	let root = stagedProjectDiagnosticsRoot("program-references")
+	harness.stageTree(root, files: programReaders())
+	let caller = fileUriOf(root.join(FilePath.fromSlash(ProgramMain)))
+	var client = LspClient.start()
+	let sites = try programReferences(client, root: root) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading references from shared")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	try Expect.equal(sites, expected: "{caller}:1:15-1:22")
+end 'references of a shared declaration include its caller in a marked program'

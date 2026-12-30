@@ -35,6 +35,11 @@ export type Snapshot
 		return sources.has(path)
 	end 'holdsSource'
 
+	function onlyForUses(path String) returns bool
+		var at as Count
+		return sources.find(path, slot: at) and sources.valueAt(at)
+	end 'onlyForUses'
+
 	// liesNowhere is whether path is no source the check read and nothing was on disk there when it was loaded.
 	export function liesNowhere(path String) returns bool
 		return absent.has(path) and not sources.has(path)
@@ -73,7 +78,7 @@ function sourcePlacesOf(p ast.Project) returns SourcePlaces
 		for file in module.files 'files'
 			var place = file.path.clone()
 			while not places.has(place) 'around'
-				places.insert(place.clone(), value: true)
+				places.insert(place.clone(), value: module.tier.addsUsesOnly and module.tier.program.isMarked())
 				let around = project.parentDir(place)
 				if around == place or around == "." then break 'around'
 				place = around
@@ -177,11 +182,10 @@ export union ProjectRoot
 		return self.isSingleFile() == other.isSingleFile() and self.readsTests() == other.readsTests() and places.samePlace(self.path(), b: other.path()) and self.settings().sameAs(other.settings())
 	end 'sameAs'
 
-	// reads is whether a check of this root reads the documents of other: its own, and, for the selection with tests, those of
-	// the production selection of its directory, whose source files it holds too.
+	// Every directory check counts uses in sibling programs, so their buffers invalidate each other's snapshots.
 	export function reads(other ProjectRoot, mutates places project.Places) returns bool
-		if self.sameAs(other, places: places) then return true
-		return self.readsTests() and not other.isSingleFile() and not other.readsTests() and places.samePlace(self.path(), b: other.path())
+		if self.isSingleFile() or other.isSingleFile() then return self.sameAs(other, places: places)
+		return (self.readsTests() or not other.readsTests()) and places.samePlace(self.path(), b: other.path())
 	end 'reads'
 end 'ProjectRoot'
 

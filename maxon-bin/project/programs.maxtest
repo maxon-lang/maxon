@@ -1,0 +1,29 @@
+function programWalkErrors(root FilePath, program ast.ProgramChoice) returns diag.ErrorList
+	var entry = ast.ProgramEntry.main()
+	entry.readsPrograms = true
+	entry.program = program.clone()
+	var errs = diag.ErrorList.create(0)
+	_ = discoveredOnDisk(root, errs: errs, entry: entry)
+	return errs
+end 'programWalkErrors'
+
+test 'a marked fixture reports a repeated place only when selected or declaring main'
+	let links = [LinkPlan.make("a/b", to: "shared"), LinkPlan.make("a/c", to: "shared")]
+	let base = linkedProject("marked-fixture", beside: ["shared"], gone: noNames(), links: links)
+	let root = base.join(projectDirName)
+	let child = root.join("a")
+	writtenFile(child.join(ignoreMarkerName), text: "")
+	var walk = Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let programs = markedPrograms(root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
+	let ignored = programWalkErrors(root, program: ast.ProgramChoice.ordinary)
+	let selected = programWalkErrors(root, program: ast.ProgramChoice.marked("a"))
+	writtenFile(child.join("Main.maxon"), text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	let included = programWalkErrors(root, program: ast.ProgramChoice.ordinary)
+	linksRemoved(base, links: links)
+	if not programs.isEmpty() then panic("a fixture without main was listed as a program")
+	if not errs.isEmpty() then panic("listing programs reported {errs.get(0).format()}")
+	if not ignored.isEmpty() then panic("probing a fixture reported {ignored.get(0).format()}")
+	requireOneError(selected, code: "E1907", at: "c")
+	requireOneError(included, code: "E1907", at: "c")
+end 'a marked fixture reports a repeated place only when selected or declaring main'

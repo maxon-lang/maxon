@@ -320,6 +320,8 @@ let spawnKeyword = "spawn"
 // ownersReadTests is whether `rewrite --owners` reads a directory's files of tests with its source, as fix does.
 let ownersReadTests = true
 
+let ownersReadPrograms = false
+
 // ProgramReading is how a rewrite reads each program it walks, which decides the files it looks in for a spawn: the files the
 // program is read from, never others.
 enum ProgramReading
@@ -331,10 +333,12 @@ end 'ProgramReading'
 
 // readFiles are the files of the program at path that reading reads.
 function readFiles(reading ProgramReading, path String, mutates errs diag.ErrorList) returns ast.StringList
-	return match reading 'reading'
-		fixed gives programPaths(path, readsTests: ownersReadTests, errs: errs)
-		compiled gives programFiles(path, errs: errs)
+	var names as ast.StringList
+	match reading 'reading'
+		fixed then (names, _) = programPaths(path, readsTests: ownersReadTests, errs: errs, readsPrograms: ownersReadPrograms)
+		compiled then names = programFiles(path, errs: errs)
 	end 'reading'
+	return names
 end 'readFiles'
 
 // ServiceTarget is the header of a type that a spawn starts: where its word `type` stands in its file, where the header
@@ -674,7 +678,7 @@ type OwnersWalk implements SequentialWalk
 	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
 		if libraries.count() == 0 then libraries = prepareFixLibraries(knownTargetFlags(), programs: walking, given: options)
 		var one = OwnersRewrite.new()
-		match consumes placedProgramAt(self.unitName(index), options: options, readsTests: ownersReadTests) 'program'
+		match consumes placedProgramAt(self.unitName(index), options: options, readsTests: ownersReadTests, readsPrograms: ownersReadPrograms) 'program'
 			read(prog) then try one.endOwners(prog, libraries: libraries)
 			refused(refusal) then one.refused.refuse(refusal)
 		end 'program'

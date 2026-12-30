@@ -337,7 +337,7 @@ end 'enterSiblings'
 // enterTestNames files the names that the module's files of tests declare, those of the typealiases and static lets of their
 // types among them, which a bare name may find (ast.indexFileScopeMembers). One that another module sees, an extension,
 // whose members and conformances code finds without naming it, but one of a type of its own file (extendsTypeOfItsFile), and a member
-// that hides another type's (nestsUnderOther) may change what any module means, which the module's record keeps the reasons of
+// that hides another type's (noteNestedCollision) may change what any module means, which the module's record keeps the reasons of
 // (ast.TestsCollision).
 function enterTestNames(mutates r Resolver, p ast.Project)
 	let own = ast.modIndex(r.modID)
@@ -350,7 +350,7 @@ function enterTestNames(mutates r Resolver, p ast.Project)
 		let at = try i as ast.DeclOrdinal otherwise panic("resolve: more declarations than an ordinal holds")
 		if d.isExtension() then r.collisions.push(ast.TestsCollision.declaresExtension(at))
 		if d.level() != ast.Visibility.unexported then r.collisions.push(ast.TestsCollision.seenByOthers(at))
-		if nestsUnderOther(p, name: d.name()) then r.collisions.push(ast.TestsCollision.hidesNested(at, otherOwner: otherOwnerOf(p, module: r.modID, name: d.name())))
+		noteNestedCollision(r, p: p, name: d.name(), at: at)
 		if r.collisions.count() > before 'shown'
 			r.met = ast.TestsMet.anywhere
 			continue 'decls'
@@ -408,29 +408,22 @@ function holdsValues(kind ast.DeclKind) returns bool
 	end 'kind'
 end 'holdsValues'
 
-// nestsUnderOther is whether name is a member's, `Owner.member`, and another declaration has the owner's name: such a member hides the
-// library's of that spelling from an extension of the other type, in any module (hiddenInProgram).
-function nestsUnderOther(p ast.Project, name String) returns bool
-	return match consumes ast.nestedAliasOwner(name) 'owner'
-		some(owner) gives p.stdlib.names.has(owner) or p.names().declarerCount(owner) > 1
-		none gives false
-	end 'owner'
-end 'nestsUnderOther'
-
-// otherOwnerOf is a module other than module that declares the owner of the member's name (nestsUnderOther), the program's
-// first, or diag.stdlibID where the built-ins alone do.
-function otherOwnerOf(p ast.Project, module diag.ModuleID, name String) returns diag.ModuleID
-	let owner = match consumes ast.nestedAliasOwner(name) 'owner'
-		some(found) gives found
-		none panic("resolve: '{name}' is no member's name")
+// A nested alias may hide the library's of that spelling from an extension of the other type (hiddenInProgram).
+function noteNestedCollision(mutates r Resolver, p ast.Project, name String, at ast.DeclOrdinal)
+	var owner as String
+	match consumes ast.nestedAliasOwner(name) 'owner'
+		some(found) then owner = found
+		none then return
 	end 'owner'
 	for declarers in [p.names().programDeclarers(owner).clone(), p.names().scriptlibDeclarers(owner).clone(), p.names().libraryDeclarers(owner).clone()] 'layers'
 		for other in declarers 'declarers'
-			if other != module then return other
+			if other == r.modID or not ast.programAvailable(p, owner: other, from: r.modID) then continue 'declarers'
+			r.collisions.push(ast.TestsCollision.hidesNested(at, otherOwner: other))
+			return
 		end 'declarers'
 	end 'layers'
-	return diag.stdlibID
-end 'otherOwnerOf'
+	if p.stdlib.names.has(owner) then r.collisions.push(ast.TestsCollision.hidesNested(at, otherOwner: diag.stdlibID))
+end 'noteNestedCollision'
 
 // inProgramLayer is whether the resolver's module is one of the program's, above the library and the scriptlib packages: the
 // one layer that sees the declarations of the program's other modules and the packages' public ones bare.
@@ -608,7 +601,7 @@ end 'refuseAmbiguousLeaf'
 // qualifiedLookupFrom is qualifiedLookup of the names rest, whose first name head starts in the module first: it gives how many
 // of the names it took, or 0 after an error.
 function qualifiedLookupFrom(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, mutates errs diag.ErrorList) returns Count
-	match ast.walkQualified(p, start: first, rest: rest) 'end'
+	match ast.walkQualified(p, from: r.modID, start: first, rest: rest) 'end'
 		modules then return refuseModuleAsValue(r, p: p, node: node, first: first, head: head, headOff: headOff, rest: rest, errs: errs)
 		declares(ref, within, passed) then return finishQualified(r, p: p, node: node, first: first, rest: rest, ref: ref.clone(), within: within, passed: passed, offs: offs, headOff: headOff, errs: errs)
 		undeclared(module, name, passed) then return refuseUndeclared(r, p: p, node: node, first: first, rest: rest, passed: passed, module: module, name: name, off: nameOffset(offs, place: passed, headOff: headOff), errs: errs)
@@ -628,7 +621,7 @@ end 'written'
 // value is meant.
 function refuseModuleAsValue(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, mutates errs diag.ErrorList) returns Count
 	var error = refusal(r, off: headOff, code: diag.errExpressionError, msg: "'{written(head, rest: rest)}' is a module, not a value")
-	let lost = ast.lostNamesOn(p, first: first, rest: rest, passed: rest.count())
+	let lost = ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: rest.count())
 	error.consequence = lost.isSome()
 	refuseName(r, node: node, error: error, reaches: lost, errs: errs)
 	return 0 as Count
@@ -658,7 +651,7 @@ end 'refuseName'
 function refuseUndeclared(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, rest ast.StringList, passed Count, module diag.ModuleID, name String, off diag.U32, mutates errs diag.ErrorList) returns Count
 	var error = refusal(r, off: off, code: "E2073", msg: "module {modDisplayFor(p, modID: module)} declares no '{name}'")
 	var reaches = Option.some(module)
-	let lost = ast.lostNamesOn(p, first: first, rest: rest, passed: passed)
+	let lost = ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: passed)
 	if lost.isSome() 'consequence'
 		error.consequence = true
 		reaches = lost.clone()
@@ -2477,6 +2470,7 @@ function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleInde
 	let reachesPackages = inProgramLayer(r, p: p)
 	for i in 0 upto modules.count() 'modules'
 		let target = modules.get(i)
+		if not ast.programAvailable(p, owner: p.moduleAt(target).id, from: r.modID) then continue 'modules'
 		// A package's members are the program's to reach: the library sees no layer above it, and the packages name one another.
 		if p.moduleAt(target).tier.isScriptlib and not reachesPackages then continue 'modules'
 		r.res.addDep(p.moduleAt(target).id, offset: 0, built: not r.inTests)

@@ -89,6 +89,12 @@ function withoutColumn(place String) returns String
 	return place.sliceBytes(0, endPos: at - 1).clone()
 end 'withoutColumn'
 
+union EditScope
+	all
+	file(path String)
+	directory(path String)
+end 'EditScope'
+
 // FixProgram is a program being fixed, in memory: one file, or the files of a project's directory at root.
 type FixProgram
 	var root as String
@@ -114,10 +120,8 @@ type FixProgram
 	// base is the options of the compile that checks the program, with none of its own: where the runtime and library the
 	// program is checked with are (ast.Home), the process's registry, and the defines of its root (Options.checking).
 	var base as Options
-	// onlyFile is the one file fix may change, of a program loaded with more files than the path named: a file of tests, checked
-	// with the source of the module whose directory holds it (testFileProgram), or a .maxon file, checked with the files of tests
-	// beside it (programRead). None where it may change every file.
-	var onlyFile as Option with String
+	// Checking a named file or directory can require sources outside the path the command may edit.
+	var scope as EditScope
 	// leavesOutTests says that files holds the program without its files of tests (Options.owesNoMain).
 	var leavesOutTests as bool
 	// checksFrom are the modules that the program is checked for (Options.checksFrom).
@@ -135,7 +139,7 @@ type FixProgram
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let judged = judgedTargets(candidates, entries: given.foreignLibraries)
-		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: judged.targets.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, leavesOutTests: false, checksFrom: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main(), leftOut: judged.leftOut.clone()}
+		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: judged.targets.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, scope: EditScope.all, leavesOutTests: false, checksFrom: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main(), leftOut: judged.leftOut.clone()}
 	end 'make'
 
 	// ofText is the program of one file of text, path naming it in the diagnostics, for every target of the compiler.
@@ -164,22 +168,24 @@ type FixProgram
 	end 'holdsFilesOfTests'
 
 	function changesOnlyAFileOfTests() returns bool
-		return match onlyFile 'only'
-			some(file) gives ast.endsWithMaxtest(file)
-			none gives false
-		end 'only'
+		return match scope 'scope'
+			file(named) gives ast.endsWithMaxtest(named)
+			directory or
+			all gives false
+		end 'scope'
 	end 'changesOnlyAFileOfTests'
 
 	// mayChange is whether fix may change the file at path: one of the program's that no generator writes (a finding in one is
-	// the generator's table to fix), and the only file where the program names one.
+	// the generator's table to fix), within the path the command names.
 	function mayChange(path String) returns bool
 		let at = fileIndex(path)
 		if not at.isSome() then return false
 		if ast.isGeneratedSource(fileAt(at.unwrap()).text) then return false
-		return match onlyFile 'only'
-			some(file) gives file == path
-			none gives true
-		end 'only'
+		return match scope 'scope'
+			file(named) gives project.samePlace(named, b: path)
+			directory(dir) gives project.placeBelow(path, dir: dir).isSome()
+			all gives true
+		end 'scope'
 	end 'mayChange'
 end 'FixProgram'
 
@@ -364,7 +370,7 @@ end 'reportFixMetrics'
 
 // testlessProgram is prog as a build reads it, without its files of tests, where what a file of tests declares, an anchor among
 // it, is none of its module's, to be checked for scope. It is none where the scope is nothing, where the program has no file of
-// tests or nothing else, or where fix may change only a file of tests (onlyFile), which no build reads.
+// tests or nothing else, or where fix may change only a file of tests, which no build reads.
 function testlessProgram(prog FixProgram, scope TestlessScope) returns Option with FixProgram
 	let from = scope.checksFrom()
 	if not from.isSome() or prog.changesOnlyAFileOfTests() then return Option.none
@@ -1113,7 +1119,7 @@ function programShares(paths ast.StringList) returns ProgramShares
 			let path = paths.get(i).clone()
 			if isSpecPath(path) or project.isDirectoryPath(path) != directories then continue 'arguments'
 			var errs = diag.ErrorList.create(0)
-			let files = programPaths(path, readsTests: true, errs: errs)
+			let (files, _) = programPaths(path, readsTests: true, errs: errs)
 			// A program whose files cannot be listed is a job, which says why.
 			if errs.count() > 0 then continue 'arguments'
 			var others = ast.StringList.create(0)
@@ -1326,19 +1332,23 @@ end 'PlacedProgram'
 // programAt is the program at path, as its files read: a project's directory, with its files of tests where readsTests, a file
 // of tests read in the project at testsRoot (testFileProgram), or a .maxon file, which is a program of its own, with the files
 // of tests beside it where given checks them (`--tests`).
-function programAt(path String, testsRoot Option with String, given Options, readsTests bool) returns PlacedProgram
+function programAt(place ProgramPlace, given Options, readsTests bool, readsPrograms bool = true) returns PlacedProgram
+	let path = place.path.clone()
 	var files = project.SourceFileList.create(0)
 	var errs = diag.ErrorList.create(0)
 	if project.isDirectoryPath(path) 'project'
-		let names = programPaths(path, readsTests: readsTests, errs: errs)
+		let (names, programs) = programPaths(path, readsTests: readsTests, errs: errs, readsPrograms: readsPrograms, program: given.program)
 		if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 		for name in names 'files'
 			readSourceFile(name, files: files, errs: errs)
 		end 'files'
-		return programRead(path, files: files, errs: errs, single: false, given: given)
+		for dir in programs 'markers'
+			files.push(project.SourceFile.make(FilePath.joinedSpelling(dir, name: project.ignoreMarkerName), text: ""))
+		end 'markers'
+		return programRead(path, files: files, errs: errs, single: false, given: given, readsPrograms: readsPrograms, scope: place.scope)
 	end 'project'
 	if ast.endsWithMaxtest(path) 'tests'
-		return match testsRoot 'root'
+		return match place.testsRoot 'root'
 			some(root) gives testFileProgram(path, root: root, given: given)
 			none panic("fix: the file of tests {path} was named with no root of its project")
 		end 'root'
@@ -1350,7 +1360,7 @@ function programAt(path String, testsRoot Option with String, given Options, rea
 			readSourceFile(name, files: files, errs: errs)
 		end 'files'
 	end 'tests'
-	return programRead(path, files: files, errs: errs, single: true, given: given)
+	return programRead(path, files: files, errs: errs, single: true, given: given, readsPrograms: false, scope: EditScope.file(path.clone()))
 end 'programAt'
 
 // testFilesBeside are the files of tests that `check --tests` of the .maxon file at path, whose text is text, reads with it
@@ -1373,30 +1383,33 @@ function testFilesBeside(path String, text String, given Options) returns ast.St
 	return found
 end 'testFilesBeside'
 
-// programPaths are the files that programAt reads of the program at path, in path order: the source files of a project's
-// directory as a check walks them (project.sourceFiles), so that they are spelled as a check spells them, with its files of tests
-// where readsTests, those run by hand too, or the one file that path names.
-function programPaths(path String, readsTests bool, mutates errs diag.ErrorList) returns ast.StringList
+// The in-memory project needs the markers of exactly the programs whose files it reads.
+function programPaths(path String, readsTests bool, mutates errs diag.ErrorList, readsPrograms bool = true, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns (ast.StringList, ast.StringList)
+	var programs = ast.StringList.create(0)
+	var names = ast.StringList.create(0)
 	if not project.isDirectoryPath(path) 'file'
-		var named = ast.StringList.create(0)
-		named.push(path.clone())
-		return named
+		names.push(path.clone())
+		return (names, programs)
 	end 'file'
-	var names = project.sourceFiles(path, errs: errs)
-	if readsTests 'tests'
-		var walk = project.Walk.new()
+	var walk = project.Walk.new()
+	if readsPrograms then programs = project.markedPrograms(path, files: project.SourceFiles.disk(), walk: walk, errs: errs, everyBranch: true, program: program)
+	var dirs = programs.clone()
+	dirs.push(path.clone())
+	for dir in dirs 'directories'
+		names.append(project.sourceFiles(dir, errs: errs))
+		if not readsTests then continue 'directories'
 		var walked = diag.ErrorList.create(0)
-		names.append(project.testFilesUnder(path, includesManual: true, walk: walk, errs: walked))
+		names.append(project.testFilesUnder(dir, includesManual: true, walk: walk, errs: walked))
 		addNewErrors(errs, found: walked)
-	end 'tests'
+	end 'directories'
 	names.sort()
-	return names
+	return (names, programs)
 end 'programPaths'
 
 // programRead is the program of the files read at path, started where a check of that path starts it (projectfile.checkedEntryOf),
 // or the refusal of a file that could not be read. A program is checked for the targets that the corpus runs it on
 // (corpusTargetsOf), which are every target for one outside the home's corpus.
-function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options) returns PlacedProgram
+function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options, readsPrograms bool, scope EditScope) returns PlacedProgram
 	if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 	var candidates as ast.TargetList
 	match consumes corpusTargetsOf(given.home, path: path) 'corpus'
@@ -1405,7 +1418,8 @@ function programRead(path String, consumes files project.SourceFileList, consume
 	end 'corpus'
 	var prog = FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: candidates, given: given)
 	prog.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: given.conditions())
-	if single and prog.holdsFilesOfTests() then prog.onlyFile = Option.some(path.clone())
+	prog.entry.readsPrograms = readsPrograms
+	prog.scope = scope.clone()
 	return PlacedProgram.read(prog)
 end 'programRead'
 
@@ -1418,9 +1432,9 @@ end 'readSourceFile'
 
 // placedProgramAt is the program at path, as programAt reads it in the project that holds it, a path in a tier of the home being
 // that tier (placedPathOf), or the refusal of a path that names no program.
-function placedProgramAt(path String, options Options, readsTests bool) returns PlacedProgram
+function placedProgramAt(path String, options Options, readsTests bool, readsPrograms bool = true) returns PlacedProgram
 	return match consumes placedPathOf(path, options: options) 'placed'
-		found(place) gives programAt(place.path, testsRoot: place.testsRoot, given: place.settled(options), readsTests: readsTests)
+		found(place) gives programAt(place, given: place.settled(options), readsTests: readsTests, readsPrograms: readsPrograms)
 		refused(refusal) gives PlacedProgram.refused(refusal)
 	end 'placed'
 end 'placedProgramAt'
@@ -1434,7 +1448,7 @@ function testFileProgram(path String, root String, given Options) returns Placed
 	if not found.isSome() then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 	var held = found.unwrap()
 	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: held.files.take(), candidates: ast.knownTargets(), given: given)
-	prog.onlyFile = Option.some(held.file.clone())
+	prog.scope = EditScope.file(held.file.clone())
 	return PlacedProgram.read(prog)
 end 'testFileProgram'
 

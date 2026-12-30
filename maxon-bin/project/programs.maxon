@@ -1,0 +1,212 @@
+export union ProgramValidation
+	accepted
+	refused(message String)
+end 'ProgramValidation'
+
+function isProgramName(name String) returns bool
+	return not name.isEmpty() and not isLeftOutDirectoryName(name) and not name.contains("/") and not name.contains("\\") and not name.contains(":")
+end 'isProgramName'
+
+export function programRefusal(root String, program ast.ProgramChoice, mutates walk Walk) returns ProgramValidation
+	var name as String
+	match program 'program'
+		ordinary then return ProgramValidation.accepted
+		marked(child) then name = child.clone()
+	end 'program'
+	if not isProgramName(name) 'invalid'
+		return ProgramValidation.refused("invalid program name '{name}': name one child directory")
+	end 'invalid'
+	let dir = FilePath.joinedSpelling(root, name: name)
+	var errors = diag.ErrorList.create(0)
+	if not isListedDirectory(dir, walk: walk, errs: errors) 'missing'
+		if not errors.isEmpty() then return ProgramValidation.refused(errors.get(0).message.clone())
+		return ProgramValidation.refused("program '{name}': no such directory under '{root}'")
+	end 'missing'
+	if not walk.isFile(FilePath.joinedSpelling(dir, name: ignoreMarkerName)) 'unmarked'
+		return ProgramValidation.refused("program '{name}' needs a {ignoreMarkerName} in '{dir}'")
+	end 'unmarked'
+	return ProgramValidation.accepted
+end 'programRefusal'
+
+export function programHolding(root String, path String, mutates walk Walk) returns ast.ProgramChoice
+	var relative as String
+	match consumes walk.places.placeBelow(path, dir: root) 'below'
+		some(rest) then relative = rest
+		none then return ast.ProgramChoice.ordinary
+	end 'below'
+	var endAt = 0 as Count
+	while endAt < relative.byteLength() and not FilePath.isSeparator(relative.byteAt(endAt)) 'component'
+		endAt = endAt + 1
+	end 'component'
+	if endAt == 0 then return ast.ProgramChoice.ordinary
+	let child = relative.sliceBytes(0, endPos: endAt)
+	let program = ast.ProgramChoice.marked(child.clone())
+	return match programRefusal(root, program: program, walk: walk) 'tested'
+		accepted gives program if programReachesPath(root, child: child, relative: relative, walk: walk) else ast.ProgramChoice.ordinary
+		refused gives ast.ProgramChoice.ordinary
+	end 'tested'
+end 'programHolding'
+
+function programReachesPath(root String, child String, relative String, mutates walk Walk) returns bool
+	let dir = FilePath.joinedSpelling(root, name: child)
+	var here = FilePath.joinedSpelling(root, name: relative)
+	if not walk.isDirectory(here) 'file'
+		if isLeftOutFileName(ast.lastComponent(here)) then return false
+		if not endsWithMaxon(here) and not ast.endsWithMaxtest(here) then return false
+		here = parentDir(here)
+	end 'file'
+	while here != dir 'ancestors'
+		if not isWalked(here, isGiven: false) then return false
+		let above = parentDir(here)
+		if above == here then return false
+		here = above
+	end 'ancestors'
+	return true
+end 'programReachesPath'
+
+function programConditions(p ast.Project) returns syntax.BuildConditions
+	var reads = ast.TargetReads.none()
+	return syntax.BuildConditions.make(p.targetReadBy(reads), debugStream: p.debugStream, bootstrap: p.bootstrap)
+end 'programConditions'
+
+function writesMain(consumes text String, path String, conditions syntax.BuildConditions, everyBranch bool) returns bool
+	if not text.contains("main") then return false
+	let src = syntax.sourceOf(text, path: path)
+	var errors = diag.ErrorList.create(0)
+	let resolved = try syntax.buildTokens(src, conditions: conditions, everyBranch: everyBranch, recovers: true, errs: errors) otherwise return false
+	var depth = 0 as Count
+	for i in 0 upto resolved.toks.count() 'tokens'
+		let kind = resolved.toks.get(i).kind
+		if kind == syntax.TokenKind.indent then depth = table.successor(depth)
+		if kind == syntax.TokenKind.dedent then depth = table.predecessor(depth)
+		if depth != 0 or kind != syntax.TokenKind.kw_function or i + 2 >= resolved.toks.count() then continue 'tokens'
+		let name = resolved.toks.get(i + 1)
+		if name.kind == syntax.TokenKind.name and name.text(src.text) == "main" and resolved.toks.get(i + 2).kind == syntax.TokenKind.lParen then return true
+	end 'tokens'
+	return false
+end 'writesMain'
+
+function declaresProgramMain(reach Reach, files SourceFiles, conditions syntax.BuildConditions, mutates walk Walk, mutates errs diag.ErrorList, everyBranch bool = false) returns bool
+	var misnamed = diag.ErrorList.create(0)
+	let nodes = scanProgram(reach, files: files, walk: walk, errs: errs, misnamed: misnamed)
+	for node in nodes 'modules'
+		for path in node.filePaths 'sources'
+			if not endsWithMaxon(path) then continue 'sources'
+			var source = ""
+			match consumes files.readText(path, walk: walk) 'read'
+				some(text) then source = text
+				none then pushUnreadableSource(errs, path: path)
+			end 'read'
+			if writesMain(source, path: path, conditions: conditions, everyBranch: everyBranch) then return true
+		end 'sources'
+	end 'modules'
+	return false
+end 'declaresProgramMain'
+
+function scanProgram(reach Reach, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList, mutates misnamed diag.ErrorList) returns DiscDirList
+	var nodes = DiscDirList.create(0)
+	var marked = Reaches.create(0)
+	_ = scanDirectory(nodes, reach: reach, modPath: ast.lastComponent(reach.dir).clone(), isRoot: true, memory: files, walk: walk, marked: marked, errs: errs, misnamed: misnamed)
+	return nodes
+end 'scanProgram'
+
+function programReaches(root String, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Reaches
+	var children = Reaches.create(0)
+	let reach = Reach.rootOf(root, walk: walk)
+	var listing as DirectoryListing
+	match consumes listingOrRefused(listDirectory(root, memory: files, walk: walk), reached: DirectoryReached.given, errs: errs) 'root'
+		none then return children
+		some(here) then listing = here
+	end 'root'
+	for name in listing.dirs 'dirs'
+		if not isProgramName(name) then continue 'dirs'
+		let child = reach.below(name, listing: listing)
+		var marked = false
+		match consumes listDirectory(child.dir, memory: files, walk: walk) 'listed'
+			listed(here) then marked = here.ignored
+			unlistable(refusal) then pushUnlessVanished(refusal, reached: DirectoryReached.listed, errs: errs)
+		end 'listed'
+		if marked then children.push(child)
+	end 'dirs'
+	return children
+end 'programReaches'
+
+// Only the walk of an included program may claim places or report errors.
+function holdsProgram(reach Reach, files SourceFiles, conditions syntax.BuildConditions, mutates walk Walk, everyBranch bool = false) returns bool
+	var errors = diag.ErrorList.create(0)
+	let claims = exchange(walk.claims, value: Claims.new())
+	let declared = declaresProgramMain(reach, files: files, conditions: conditions, walk: walk, errs: errors, everyBranch: everyBranch)
+	walk.claims = claims
+	return declared
+end 'holdsProgram'
+
+export function markedPrograms(root String, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList, target ast.Target = ast.Target.host(), debugStream bool = false, bootstrap bool = false, everyBranch bool = false, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns ast.StringList
+	let conditions = syntax.BuildConditions.make(target, debugStream: debugStream, bootstrap: bootstrap)
+	var found = ast.StringList.create(0)
+	for reach in programReaches(root, files: files, walk: walk, errs: errs) 'children'
+		if program.isSame(ast.ProgramChoice.marked(ast.lastComponent(reach.dir).clone())) or holdsProgram(reach, files: files, conditions: conditions, walk: walk, everyBranch: everyBranch) then found.push(reach.dir.clone())
+	end 'children'
+	return found
+end 'markedPrograms'
+
+export function programMainRefusal(root String, program ast.ProgramChoice, conditions syntax.BuildConditions) returns ProgramValidation
+	var name as String
+	match program 'program'
+		ordinary then return ProgramValidation.accepted
+		marked(child) then name = child.clone()
+	end 'program'
+	var walk = Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let dir = FilePath.joinedSpelling(root, name: name)
+	let reach = Reach.rootOf(dir, walk: walk)
+	let declared = declaresProgramMain(reach, files: SourceFiles.disk(), conditions: conditions, walk: walk, errs: errs)
+	if not errs.isEmpty() then return ProgramValidation.refused("program '{name}': {errs.get(0).message}")
+	if declared then return ProgramValidation.accepted
+	return ProgramValidation.refused("program '{name}' has no main")
+end 'programMainRefusal'
+
+export function programHint(p ast.Project) returns String
+	var walk = Walk.new()
+	if not walk.isDirectory(p.root) then return ""
+	var errors = diag.ErrorList.create(0)
+	let conditions = programConditions(p)
+	let files = SourceFiles.disk()
+	for reach in programReaches(p.root, files: files, walk: walk, errs: errors) 'children'
+		if holdsProgram(reach, files: files, conditions: conditions, walk: walk) 'program'
+			return ". Use --program={ast.lastComponent(reach.dir)} to build the program in '{reach.dir}'"
+		end 'program'
+	end 'children'
+	return ""
+end 'programHint'
+
+function addPrograms(mutates p ast.Project, marked Reaches, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
+	if not p.entry.readsPrograms and not p.entry.program.isMarked() then return
+	let conditions = programConditions(p)
+	let rootIdx = ast.modIndex(p.rootModule)
+	var seen = false
+	for reach in marked 'children'
+		let name = ast.lastComponent(reach.dir).clone()
+		let program = ast.ProgramChoice.marked(name.clone())
+		let selected = p.entry.program.isSame(program)
+		if selected then seen = true
+		if not selected and (not p.entry.readsPrograms or not holdsProgram(reach, files: files, conditions: conditions, walk: walk)) then continue 'children'
+		var misnamed = diag.ErrorList.create(0)
+		let nodes = scanProgram(reach, files: files, walk: walk, errs: errs, misnamed: misnamed)
+		errs.append(misnamed)
+		if nodes.isEmpty() or not usableQualifier(true, subName: name, childDir: reach.dir, errs: errs) then continue 'children'
+		if files.mode == SourceMode.overDisk then reportNestedProject(nodes, walk: walk, errs: errs)
+		let first = p.moduleCount()
+		let child = collectModuleTree(nodes, nodeIdx: 0, p: p)
+		p.moduleToChange(rootIdx).childNames.push(name)
+		p.moduleToChange(rootIdx).childIDs.push(child)
+		for m in first upto p.moduleCount() 'modules'
+			p.moduleToChange(m).tier.program = program.clone()
+			p.moduleToChange(m).tier.addsUsesOnly = not selected
+		end 'modules'
+	end 'children'
+	if seen then return
+	match p.entry.program 'missing'
+		ordinary then return
+		marked(name) then pushChangedSource(errs, path: FilePath.joinedSpelling(FilePath.joinedSpelling(p.moduleAt(rootIdx).dir, name: name), name: ignoreMarkerName))
+	end 'missing'
+end 'addPrograms'

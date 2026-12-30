@@ -81,7 +81,9 @@
   where maxon compiles the paths together, rooted at their common directory. The fix is to name the one directory that holds
   them all, which is the project's root, as a build of paths names it. A `build` of paths takes one path for the same reason:
   a second is refused (`error: unexpected extra argument: <path>`, naming that fix, and exit 1), where maxon compiles every path
-  given as one program.
+  given as one program. Several programs can share that root. `Build.build("src", program: "dev")` selects
+  the entry point in `src/dev`, an immediate child marked with `.maxonignore`. Its modules can use the shared
+  modules. Declarations inside `dev` are visible only within its subtree.
 - **The build cache is this compiler's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `compilers`
   of maxon's cache root, from maxon's list (`MAXON_RUN_CACHE_ROOT`, the home directory's `.maxon/cache`, `LOCALAPPDATA` on
   Windows, then the directory of temporary files), where maxon keeps its run, build and library caches. The root is the first whose

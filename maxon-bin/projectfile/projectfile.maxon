@@ -303,6 +303,8 @@ end 'namingOfWord'
 // The fields of the description that the library's Build writes (stdlib/system/build/Build.maxon), as maxon reads them back.
 let outputKey = "output"
 
+let programKey = "program"
+
 let sourcesKey = "sources"
 
 let versionKey = "version"
@@ -562,8 +564,7 @@ export function projectDirOf(described DescribedBuild) returns String
 	return project.parentDir(project.absolutePath(described.description.manifest))
 end 'projectDirOf'
 
-// DescribedRoots are the roots that a project file's targets describe, each once, in the order of the first target that describes
-// it, and beside each the settings of that target, which every compile of the root takes.
+// DescribedRoots keeps the first target's settings for each program in each source root.
 export type DescribedRoots
 	export var roots as ast.StringList
 	var settings as SettingsList
@@ -572,9 +573,11 @@ export type DescribedRoots
 		return DescribedRoots{roots: ast.StringList.create(0), settings: SettingsList.create(0)}
 	end 'new'
 
-	// add adds root, compiled with read, where no earlier target described it.
 	export function add(mutates self, root String, consumes read Settings, mutates places project.Places)
-		if places.holdsPlace(roots, path: root) then return
+		for i in 0 upto roots.count() 'roots'
+			let held = try settings.get(i) otherwise panic("a described root has no settings")
+			if places.samePlace(roots.get(i), b: root) and held.program.isSame(read.program) then return
+		end 'roots'
 		roots.push(root.clone())
 		settings.push(read)
 	end 'add'
@@ -595,11 +598,19 @@ export type DescribedRoots
 	end 'rootAt'
 
 	// settingsOfRoot is how the root that is path is compiled, and as an undescribed root where path is none of the roots.
-	export function settingsOfRoot(path String, mutates places project.Places) returns Settings
+	export function settingsOfRoot(path String, program ast.ProgramChoice, mutates places project.Places) returns Settings
+		var first = Settings.undescribed()
+		var found = false
 		for i in 0 upto roots.count() 'roots'
-			if places.samePlace(roots.get(i), b: path) then return self.rootAt(i).settings.clone()
+			if not places.samePlace(roots.get(i), b: path) then continue
+			let held = try settings.get(i) otherwise panic("a described root has no settings")
+			if held.program.isSame(program) then return held.clone()
+			if not found 'first'
+				first = held.clone()
+				found = true
+			end 'first'
 		end 'roots'
-		return Settings.undescribed()
+		return first
 	end 'settingsOfRoot'
 end 'DescribedRoots'
 
@@ -704,14 +715,15 @@ end 'pathOf'
 // or "", its one source root, whether the program it writes is to build again (rebuild_with_output), and what the resolution
 // rested on.
 export type DescribedBuild
+	var program as ast.ProgramChoice
 	var description as Description
 	var output as String
 	var source as String
 	var rebuild as bool
 	var basis as Basis
 
-	static function make(consumes description Description, consumes output String, consumes source String, rebuild bool, consumes basis Basis) returns DescribedBuild
-		return DescribedBuild{description: description, output: output, source: source, rebuild: rebuild, basis: basis}
+	static function make(consumes description Description, consumes program ast.ProgramChoice, consumes output String, consumes source String, rebuild bool, consumes basis Basis) returns DescribedBuild
+		return DescribedBuild{program: program, description: description, output: output, source: source, rebuild: rebuild, basis: basis}
 	end 'make'
 end 'DescribedBuild'
 
@@ -1534,6 +1546,7 @@ end 'isPathText'
 // the label of the first foreign library it lists beside it, all none for a build of its own, the output it states or "", its
 // sources and whether it is to build again.
 type DescribedFields
+	var program as ast.ProgramChoice
 	var delegated as Option with String
 	var target as Option with String
 	var foreign as Option with String
@@ -1546,6 +1559,10 @@ type DescribedFields
 	static function read(description Description, mutates basis Basis) returns DescribedFields throws FieldFault
 		let delegated = try description.text(directoryKey, allowsEmpty: false)
 		let output = try description.output()
+		let program = match consumes try description.text(programKey, allowsEmpty: false) 'program'
+			some(name) gives ast.ProgramChoice.marked(name)
+			none gives ast.ProgramChoice.ordinary
+		end 'program'
 		let sources = try description.paths(sourcesKey, required: true)
 		let rebuild = try description.flag(rebuildWithOutputKey, unstated: rebuildWithOutputWhenUnstated)
 		try description.inputs(basis)
@@ -1555,7 +1572,7 @@ type DescribedFields
 			target = try description.text(delegateTargetKey, allowsEmpty: false)
 			foreign = try description.firstForeignLabel()
 		end 'delegating'
-		return DescribedFields{delegated: delegated, target: target, foreign: foreign, output: output, sources: sources, rebuild: rebuild}
+		return DescribedFields{program: program, delegated: delegated, target: target, foreign: foreign, output: output, sources: sources, rebuild: rebuild}
 	end 'read'
 end 'DescribedFields'
 
@@ -1583,7 +1600,7 @@ function resolveOwn(consumes description Description, consumes fields DescribedF
 	if sources == 0 then return Step.refused(Refusal.saying("error: {file} named no sources to compile.\nUse `Build.buildWithConfig` with a non-empty `{sourcesKey}`.\n"), basis: basis)
 	if sources > 1 then return Step.refused(Refusal.saying("error: {file} named {sources} sources, and a build compiles one source root.\nName in `{sourcesKey}` the one directory that holds them all.\n"), basis: basis)
 	let source = try fields.sources.first() otherwise panic("manifest: a description of one source has a first")
-	return Step.resolved(DescribedBuild.make(description, output: fields.output.clone(), source: source.clone(), rebuild: fields.rebuild, basis: basis))
+	return Step.resolved(DescribedBuild.make(description, program: fields.program.clone(), output: fields.output.clone(), source: source.clone(), rebuild: fields.rebuild, basis: basis))
 end 'resolveOwn'
 
 function notABuild(described String, manifest String) returns Refusal
@@ -1593,6 +1610,9 @@ end 'notABuild'
 // resolveDelegated is the build of a description that hands the whole of it to another directory's project file, which no
 // other field of its own may then state.
 function resolveDelegated(description Description, fields DescribedFields, depth Count, kind RunKind, consumes basis Basis) returns Step
+	if fields.program.isMarked() 'program'
+		return Step.refused(Refusal.saying("error: a delegated build cannot set program\n"), basis: basis)
+	end 'program'
 	if fields.sources.count() != 0 then return Step.refused(delegatedWith("`{sourcesKey}`", manifest: description.manifest), basis: basis)
 	// Only the delegated project knows the output, so at this level there is no program to repeat.
 	if fields.rebuild then return Step.refused(delegatedWith("`{rebuildWithOutputKey}`", manifest: description.manifest), basis: basis)
@@ -1666,6 +1686,7 @@ end 'directoryTargetStep'
 // a build write the debug info, the components of the version its executable is stamped with (none for an unversioned build)
 // and the defines it states, in order, which come before those of the command line.
 export type Settings
+	export var program as ast.ProgramChoice
 	export var debugInfo as bool
 	export var version as project.CountList
 	export var defines as Defines
@@ -1674,7 +1695,7 @@ export type Settings
 
 	// undescribed is how a root that no project file describes is compiled.
 	export static function undescribed() returns Settings
-		return Settings{debugInfo: debugInfoWhenUnstated, version: project.CountList.create(0), defines: Defines.create(0), foreignLibraries: ForeignEntries.create(0)}
+		return Settings{program: ast.ProgramChoice.ordinary, debugInfo: debugInfoWhenUnstated, version: project.CountList.create(0), defines: Defines.create(0), foreignLibraries: ForeignEntries.create(0)}
 	end 'undescribed'
 
 	// of reads the settings of description, a build of the source root source, for target, whose executable's version field
@@ -1696,11 +1717,12 @@ export type Settings
 			end 'pair'
 		end 'pairs'
 		let foreignLibraries = try foreignEntries(description, source: source)
-		return Settings{debugInfo: debugInfo, version: checked.components(), defines: defines, foreignLibraries: foreignLibraries}
+		return Settings{program: ast.ProgramChoice.ordinary, debugInfo: debugInfo, version: checked.components(), defines: defines, foreignLibraries: foreignLibraries}
 	end 'of'
 
 	// sameAs is whether other compiles a root as these settings do.
 	export function sameAs(other Settings) returns bool
+		if not program.isSame(other.program) then return false
 		if debugInfo != other.debugInfo or version.count() != other.version.count() or defines.count() != other.defines.count() or foreignLibraries.count() != other.foreignLibraries.count() then return false
 		for i in 0 upto foreignLibraries.count() 'foreignLibraries'
 			let entry = foreignLibraries.get(i)
@@ -1725,12 +1747,37 @@ export union DescribedSettings
 	refused(refusal Refusal)
 end 'DescribedSettings'
 
+export function markedName(program ast.ProgramChoice) returns String
+	return match program 'program'
+		ordinary panic("a marked program has no name")
+		marked(name) gives name.clone()
+	end 'program'
+end 'markedName'
+
+export function selectedSettings(root String, settings Settings, requested ast.ProgramChoice) returns DescribedSettings
+	var selected = settings.clone()
+	if requested.isMarked() 'specified'
+		if settings.program.isMarked() and not requested.isSame(settings.program) 'conflict'
+			let name = markedName(requested)
+			let other = markedName(settings.program)
+			return DescribedSettings.refused(Refusal.saying("error: program '{name}' differs from target program '{other}'\n"))
+		end 'conflict'
+		selected.program = requested.clone()
+	end 'specified'
+	var walk = project.Walk.new()
+	return match consumes project.programRefusal(root, program: selected.program, walk: walk) 'checked'
+		accepted gives DescribedSettings.read(selected)
+		refused(message) gives DescribedSettings.refused(Refusal.saying("error: {message}\n"))
+	end 'checked'
+end 'selectedSettings'
+
 // settingsOf is the one reading of how the described build's root is compiled for target, which every command that compiles a
 // described root takes, so that none of them accepts a setting another refuses.
 export function settingsOf(described DescribedBuild, target ast.Target) returns DescribedSettings
-	let settings = try Settings.of(described.description, target: target, source: described.source) otherwise (fault) 'malformed'
+	var settings = try Settings.of(described.description, target: target, source: described.source) otherwise (fault) 'malformed'
 		return DescribedSettings.refused(malformedField(fault, manifest: described.description.manifest))
 	end 'malformed'
+	settings.program = described.program.clone()
 	return DescribedSettings.read(settings)
 end 'settingsOf'
 
@@ -1744,9 +1791,9 @@ end 'Build'
 // buildOf is the compile of the described build: to requested, the output that --output= names or "", which answers a narrower
 // question than the project file does, or else to the one it states, or to its default, with the extension of target; the
 // directory it is to be in is made.
-export function buildOf(described DescribedBuild, requested String, target ast.Target) returns Build
+export function buildOf(described DescribedBuild, requested String, target ast.Target, program ast.ProgramChoice) returns Build
 	var output = requested.clone()
-	if output == "" then output = rebasedOnManifest(statedOrDefaultOutput(described.output, manifest: described.description.manifest), base: described.description.base)
+	if output == "" then output = rebasedOnManifest(statedOrDefaultOutput(described.output, manifest: described.description.manifest, program: program), base: described.description.base)
 	var executable as String
 	match consumes executableOutput(output, target: target, naming: OutputNaming.given) 'spelled'
 		named(exe) then executable = exe
@@ -1759,12 +1806,19 @@ export function buildOf(described DescribedBuild, requested String, target ast.T
 end 'buildOf'
 
 // statedOrDefaultOutput is the output the description states, or else the name of its project file under projectProductsDir.
-function statedOrDefaultOutput(stated String, manifest String) returns String
+function statedOrDefaultOutput(stated String, manifest String, program ast.ProgramChoice) returns String
 	if stated != "" then return stated.clone()
 	let file = ast.lastComponent(manifest)
 	let stem = file.sliceBytes(0, endPos: try file.byteLength() - project.projectFileExtension.byteLength() otherwise panic("manifest: a project file's name is shorter than its extension"))
-	return FilePath.joinedSpelling(projectProductsDir, name: stem)
+	return FilePath.joinedSpelling(projectProductsDir, name: outputStem(stem, program: program))
 end 'statedOrDefaultOutput'
+
+function outputStem(stem String, program ast.ProgramChoice) returns String
+	return match program 'program'
+		ordinary gives stem.clone()
+		marked(name) gives "{stem}-{name}"
+	end 'program'
+end 'outputStem'
 
 // OutputNaming is where an output's name comes from: given, by --output= or a project file, whose name may already end in the
 // target's extension, or derived from the path built, whose name never does.
@@ -1802,10 +1856,10 @@ end 'PathOutput'
 // names, with the target's extension, or else one named for the path, a file built beside itself (`app.maxon` gives `app.exe`)
 // and a directory into itself under its own name (`app` gives `app/app.exe`), the name of `.`, `..` or a trailing separator being
 // that of the directory it leads to. A file system's root has no name, and is refused naming the fix.
-export function pathOutput(path String, requested String, target ast.Target) returns PathOutput
+export function pathOutput(path String, requested String, target ast.Target, program ast.ProgramChoice) returns PathOutput
 	if requested != "" then return executableOutput(requested, target: target, naming: OutputNaming.given)
 	if not project.isDirectoryPath(path) then return executableOutput(project.withoutExtension(path), target: target, naming: OutputNaming.derived)
 	let absolute = project.absolutePath(path)
 	if FilePath.rootLengthOf(absolute) == absolute.byteLength() then return PathOutput.refused(Refusal.saying("error: {path} has no name for its executable to take. Name the output with {commandline.outputFlag}<path>\n"))
-	return executableOutput(FilePath.joinedSpelling(path, name: ast.lastComponent(absolute)), target: target, naming: OutputNaming.derived)
+	return executableOutput(FilePath.joinedSpelling(path, name: outputStem(ast.lastComponent(absolute), program: program)), target: target, naming: OutputNaming.derived)
 end 'pathOutput'

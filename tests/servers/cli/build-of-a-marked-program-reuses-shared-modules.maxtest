@@ -1,0 +1,39 @@
+let SelectedDevFlag = "--program=dev"
+
+let ChangedEntryModules = 2
+
+function withDevProgram(consumes files harness.TreeFileArray, source String) returns harness.TreeFileArray
+	var tree = files
+	tree.push(harness.TreeFile.make("dev/.maxonignore", content: ""))
+	tree.push(harness.TreeFile.make("dev/main.maxon", content: source))
+	return tree
+end 'withDevProgram'
+
+test 'building dev after ship lowers only the two modules whose entry role differs'
+	let dev = "function main() returns ExitCode\n\tprint(\"dev \{sub.subGreeting()\}\\n\")\n\treturn 0\nend 'main'\n"
+	let staged = harness.CommandCase.stagedIn("cli-program-cache", files: withDevProgram(harness.rootAndSubGreetings(), source: dev))
+	let metrics = staged.root.join("dev.tsv")
+	try expectBuiltPrinting(staged, words: ["build", "."], printed: "root sub")
+	try expectBuiltPrinting(staged, words: ["build", ".", SelectedDevFlag, "{harness.MetricsFlagPrefix}{metrics.path}"], printed: "dev sub")
+	let lowered = try harness.countOf(metrics, name: harness.ModulesLoweredCount, what: "dev after ship")
+	try Expect.equal(lowered, expected: ChangedEntryModules, message: "dev after ship should lower only the root and dev, reusing sub and the library")
+	staged.discard()
+end 'building dev after ship lowers only the two modules whose entry role differs'
+
+test 'the root cannot name an export of the selected program'
+	let root = "function main() returns ExitCode\n\treturn dev.only()\nend 'main'\n"
+	let dev = "export function only() returns ExitCode\n\treturn 0\nend 'only'\n\nfunction main() returns ExitCode\n\treturn only()\nend 'main'\n"
+	let staged = harness.CommandCase.stagedIn("cli-program-layer", files: withDevProgram([harness.TreeFile.make("main.maxon", content: root)], source: dev))
+	let checked = staged.run(["check", ".", SelectedDevFlag])
+	try Expect.isTrue(checked.status.exitCode().holds(1), message: "check of a call from the root into dev {checked.status.description()}")
+	try Expect.equal(harness.normalizedOutput(checked.stderr, staged: staged.tree), expected: "error E2004: ./main.maxon:2:9: Undefined variable 'dev'\n", message: "dev should be unavailable in the root")
+	staged.discard()
+end 'the root cannot name an export of the selected program'
+
+test 'dev can call main in an ordinary module with an argument'
+	let ship = "export function main(text String)\n\tprint(\"\{text\}\\n\")\nend 'main'\n"
+	let dev = "function main() returns ExitCode\n\tship.main(\"called\")\n\treturn 0\nend 'main'\n"
+	let staged = harness.CommandCase.stagedIn("cli-program-main", files: withDevProgram([harness.TreeFile.make("ship/main.maxon", content: ship)], source: dev))
+	try expectBuiltPrinting(staged, words: ["build", ".", SelectedDevFlag], printed: "called")
+	staged.discard()
+end 'dev can call main in an ordinary module with an argument'

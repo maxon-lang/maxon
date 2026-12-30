@@ -1,0 +1,35 @@
+test 'marked program paths require a marker at the delegated source root'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: DelegatingTask), harness.TreeFile.make("src/dev/Main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("src/dev/Main.maxtest", content: "test 'selected'\n\ttry Expect.isTrue(true)\nend 'selected'\n")]
+	let staged = harness.CommandCase.stagedIn("cli-program-delegated-tests", files: files)
+	let ran = staged.run(["test", "made", DevelopmentFlag])
+	try Expect.isTrue(ran.status.exitCode().holds(2) and ran.stderr.contains("program 'dev' needs a .maxonignore"), message: "{ran.status.description()}: {ran.stdout}{ran.stderr}")
+	staged.discard()
+end 'marked program paths require a marker at the delegated source root'
+
+test 'marked program paths cannot hide a missing file'
+	let staged = harness.CommandCase.stagedIn("cli-program-missing-file", files: programFiles(prefix: ""))
+	try expectProgramRefusal(staged, words: ["check", "dev/Missing.maxon"], reason: "Missing.maxon")
+	staged.discard()
+end 'marked program paths cannot hide a missing file'
+
+test 'marked program paths check a file behind a nested marker on its own'
+	var files = programFiles(prefix: "")
+	files.push(harness.TreeFile.make("dev/nested/.maxonignore", content: ""))
+	files.push(harness.TreeFile.make("dev/nested/Main.maxon", content: "function main() returns ExitCode\n\tmissingCall()\n\treturn 0\nend 'main'\n"))
+	let staged = harness.CommandCase.stagedIn("cli-program-nested", files: files)
+	try expectProgramRefusal(staged, words: ["check", "dev/nested/Main.maxon"], reason: "missingCall")
+	staged.discard()
+end 'marked program paths check a file behind a nested marker on its own'
+
+test 'marked program paths limit lint repairs to the named file or directory'
+	let unused = "function main() returns ExitCode\n\tlet unused = 1\n\treturn 0\nend 'main'\n"
+	let files = [harness.TreeFile.make("Main.maxon", content: unused), harness.TreeFile.make("dev/.maxonignore", content: ""), harness.TreeFile.make("dev/Main.maxon", content: unused)]
+	let staged = harness.CommandCase.stagedIn("cli-program-edit-scope", files: files)
+	for path in ["dev/Main.maxon", "dev"] 'paths'
+		harness.writeStagedFile(staged.tree.join("dev/Main.maxon"), content: unused)
+		let ran = staged.run(["lint", "--fix", path.clone()])
+		try Expect.equal(harness.fileText(staged.tree.join("Main.maxon")), expected: unused, message: "{path}: {ran.stdout}{ran.stderr}")
+		try Expect.isFalse(harness.fileText(staged.tree.join("dev/Main.maxon")).contains("unused"), message: "{path}: {ran.stdout}{ran.stderr}")
+	end 'paths'
+	staged.discard()
+end 'marked program paths limit lint repairs to the named file or directory'

@@ -1,0 +1,149 @@
+let DevelopmentFlag = "--program=dev"
+
+let ProgramTargets = "export function ship() returns ExitCode\n\tBuild.build(\"src\", output: \"shipped\")\n\treturn 0\nend 'ship'\n\nexport function tools() returns ExitCode\n\tBuild.build(\"src\", output: \"developer\", program: \"dev\", defines: [\"Mode=tools\"])\n\treturn 0\nend 'tools'\n"
+
+let DevelopmentMain = "function main() returns ExitCode\n\tprint(shared.develop())\n\treturn 0\nend 'main'\n"
+
+let DevelopmentTests = "test 'reads shared source'\n\ttry Expect.equal(shared.develop(), expected: \"dev\\n\")\nend 'reads shared source'\n"
+
+function programFiles(prefix String = "src/") returns harness.TreeFileArray
+	return [harness.TreeFile.make("{prefix}Main.maxon", content: harness.greetingSource("ship")), harness.TreeFile.make("{prefix}shared/Shared.maxon", content: "let Mode = \"dev\"\n\nexport function develop() returns String\n\treturn \"\{Mode\}\\n\"\nend 'develop'\n"), harness.TreeFile.make("{prefix}dev/.maxonignore", content: ""), harness.TreeFile.make("{prefix}dev/Main.maxon", content: DevelopmentMain), harness.TreeFile.make("{prefix}dev/Main.maxtest", content: DevelopmentTests), harness.TreeFile.make("{prefix}fixture/.maxonignore", content: ""), harness.TreeFile.make("{prefix}fixture/Broken.maxon", content: "this cannot compile\n")]
+end 'programFiles'
+
+let SingleProgramTarget = "export function ship() returns ExitCode\n\tBuild.build(\"src\")\n\treturn 0\nend 'ship'\n"
+
+function stagedPrograms(name String, project String = ProgramTargets) returns harness.CommandCase
+	var files = programFiles()
+	files.push(harness.TreeFile.make(harness.StagedProjectFileName, content: project))
+	return harness.CommandCase.stagedIn("cli-program-{name}", files: files)
+end 'stagedPrograms'
+
+function expectProgramSuccess(staged harness.CommandCase, words StringArray) returns MxCollectedOutput throws TestFailure
+	let ran = staged.run(words)
+	try Expect.isTrue(ran.succeeded(), message: "maxon {harness.joined(words, separator: " ")} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return ran
+end 'expectProgramSuccess'
+
+function expectProgramRefusal(staged harness.CommandCase, words StringArray, reason String) throws TestFailure
+	let ran = staged.run(words)
+	let diagnostic = ran.stderr
+	try Expect.isTrue(ran.status.exitCode().holds(1) and diagnostic.contains(reason), message: "maxon {harness.joined(words, separator: " ")} expected {reason}, got {ran.status.description()}:\n{ran.stdout}{diagnostic}")
+end 'expectProgramRefusal'
+
+function expectProgramPair(staged harness.CommandCase, ordinaryBuild StringArray, programBuild StringArray, shipped String, developer String, mode String) throws TestFailure
+	_ = try expectProgramSuccess(staged, words: ordinaryBuild)
+	_ = try expectProgramSuccess(staged, words: programBuild)
+	for (stem, expected) in [(shipped.clone(), "ship"), (developer.clone(), mode.clone())] 'programs'
+		let path = harness.executableIn(staged.tree, stem: stem)
+		try Expect.isTrue(File.exists(path), message: "missing {path.path}")
+		let ran = harness.spawnIn(Executable.path(path), arguments: StringArray.create(0), staged: staged.tree, what: stem)
+		try Expect.isTrue(ran.succeeded(), message: "{stem} {ran.status.description()}: {ran.stderr}")
+		try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{expected}\n", message: "{stem} ran the wrong entry or settings")
+	end 'programs'
+end 'expectProgramPair'
+
+test 'the default output for a program leaves the ordinary build in place'
+	let staged = harness.CommandCase.stagedIn("cli-program-output", files: programFiles())
+	try expectProgramPair(staged, ordinaryBuild: ["build", "src"], programBuild: ["build", "src", DevelopmentFlag], shipped: "src/src", developer: "src/src-dev", mode: "dev")
+	try expectBuiltPrinting(staged, words: ["build", "src", DevelopmentFlag], printed: "dev")
+	staged.discard()
+end 'the default output for a program leaves the ordinary build in place'
+
+test 'two targets of one source root select their own entry, output and defines'
+	let staged = stagedPrograms("targets")
+	try expectProgramPair(staged, ordinaryBuild: ["build", "ship"], programBuild: ["build", "tools"], shipped: "shipped", developer: "developer", mode: "tools")
+	_ = try expectProgramSuccess(staged, words: ["build", "tools", DevelopmentFlag])
+	staged.discard()
+end 'two targets of one source root select their own entry, output and defines'
+
+test 'program before execute selects an entry and program after execute reaches that entry'
+	let files = [harness.TreeFile.make("src/Main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("src/dev/.maxonignore", content: ""), harness.TreeFile.make("src/dev/Main.maxon", content: harness.ArgumentsProgram)]
+	let staged = harness.CommandCase.stagedIn("cli-program-execute", files: files)
+	try expectPrinted(staged, words: [DevelopmentFlag, "execute", "src", "--program=child"], printed: "--program=child")
+	staged.discard()
+end 'program before execute selects an entry and program after execute reaches that entry'
+
+test 'plain lint counts a shared export used only by a marked program and ignores a broken fixture'
+	let staged = harness.CommandCase.stagedIn("cli-program-lint", files: programFiles())
+	_ = try expectProgramSuccess(staged, words: ["lint", "src"])
+	staged.discard()
+end 'plain lint counts a shared export used only by a marked program and ignores a broken fixture'
+
+test 'check and lint of a program file use the enclosing project'
+	let staged = stagedPrograms("file", project: SingleProgramTarget)
+	for command in ["check", "lint"] 'commands'
+		_ = try expectProgramSuccess(staged, words: [command.clone(), "src/dev/Main.maxon"])
+	end 'commands'
+	staged.discard()
+end 'check and lint of a program file use the enclosing project'
+
+test 'check and lint with a program flag diagnose errors in the selected directory'
+	let staged = harness.CommandCase.stagedIn("cli-program-check", files: programFiles())
+	harness.writeStagedFile(staged.tree.join("src/dev/Bad.maxon"), content: "function broken()\n\tmissingCall()\nend 'broken'\n")
+	for command in ["check", "lint"] 'commands'
+		try expectProgramRefusal(staged, words: [command.clone(), "src", DevelopmentFlag], reason: "missingCall")
+	end 'commands'
+	staged.discard()
+end 'check and lint with a program flag diagnose errors in the selected directory'
+
+function expectDevelopmentTest(staged harness.CommandCase, words StringArray) throws TestFailure
+	let ran = try expectProgramSuccess(staged, words: words)
+	let report = try Json.parse(ran.stdout) otherwise panic("invalid test report: {ran.stdout}")
+	try Expect.equal(passedCount(report), expected: 1)
+end 'expectDevelopmentTest'
+
+test 'test with a program flag runs the marked tests with the shared source'
+	let staged = harness.CommandCase.stagedIn("cli-program-test", files: programFiles())
+	try expectDevelopmentTest(staged, words: ["test", "src", DevelopmentFlag, "--json"])
+	staged.discard()
+end 'test with a program flag runs the marked tests with the shared source'
+
+test 'a named test file in a marked program compiles from the project root'
+	let staged = stagedPrograms("test-file", project: SingleProgramTarget)
+	try expectDevelopmentTest(staged, words: ["test", "src/dev/Main.maxtest", "--json"])
+	staged.discard()
+end 'a named test file in a marked program compiles from the project root'
+
+test 'a named test file in a marked program sees shared sources in the working directory'
+	let staged = harness.CommandCase.stagedIn("cli-program-working-directory", files: programFiles(prefix: ""))
+	try expectDevelopmentTest(staged, words: ["test", "dev/Main.maxtest", "--json"])
+	staged.discard()
+end 'a named test file in a marked program sees shared sources in the working directory'
+
+test 'program names designate one ordinary child directory'
+	let staged = harness.CommandCase.stagedIn("cli-program-name", files: programFiles())
+	for name in [".", "..", ".hidden", "bin", "obj", "dev/nested", "dev\\nested"] 'names'
+		try expectProgramRefusal(staged, words: ["build", "src", "--program={name}"], reason: "invalid program name '{name}': name one child directory")
+	end 'names'
+	staged.discard()
+end 'program names designate one ordinary child directory'
+
+test 'a selected program must exist and hold a marker and a main'
+	var files = programFiles()
+	files.push(harness.TreeFile.make("src/empty/.maxonignore", content: ""))
+	files.push(harness.TreeFile.make("src/empty/Library.maxon", content: "let Answer = 42\n"))
+	let staged = harness.CommandCase.stagedIn("cli-program-missing", files: files)
+	try expectProgramRefusal(staged, words: ["build", "src", "--program=absent"], reason: "program 'absent': no such directory under '")
+	try expectProgramRefusal(staged, words: ["build", "src", "--program=shared"], reason: "program 'shared' needs a .maxonignore in '")
+	try expectProgramRefusal(staged, words: ["build", "src", "--program=empty"], reason: "program 'empty' has no main")
+	staged.discard()
+end 'a selected program must exist and hold a marker and a main'
+
+test 'a plain build names the flag for the only main under a marker'
+	let staged = harness.CommandCase.stagedIn("cli-program-only", files: [harness.TreeFile.make("src/Library.maxon", content: "let Answer = 42\n"), harness.TreeFile.make("src/dev/.maxonignore", content: ""), harness.TreeFile.make("src/dev/Main.maxon", content: harness.WellFormedMainSource)])
+	try expectProgramRefusal(staged, words: ["build", "src"], reason: "--program=dev")
+	staged.discard()
+end 'a plain build names the flag for the only main under a marker'
+
+test 'the command and target must agree on the program'
+	let staged = stagedPrograms("disagree")
+	try expectProgramRefusal(staged, words: ["build", "tools", "--program=other"], reason: "program 'other' differs from target program 'dev'")
+	staged.discard()
+end 'the command and target must agree on the program'
+
+test 'a delegation cannot select a program'
+	let project = "export function tools() returns ExitCode\n\tBuild.buildWithConfig(BuildConfig.create(StringArray.create(0), directory: \"src\", program: \"dev\"))\n\treturn 0\nend 'tools'\n"
+	let staged = harness.CommandCase.stagedIn("cli-program-delegate", files: [harness.TreeFile.make(harness.StagedProjectFileName, content: project), harness.TreeFile.make("src/Main.maxon", content: harness.WellFormedMainSource)])
+	try expectProgramRefusal(staged, words: ["build", "tools"], reason: "a delegated build cannot set program")
+	staged.discard()
+end 'a delegation cannot select a program'

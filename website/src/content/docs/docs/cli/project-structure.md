@@ -44,6 +44,38 @@ are refused, naming both. A file named `project.maxon` or `tasks.maxon` is an or
 one program, one module per directory, except in the directories the walk skips (below). `.maxproj`, `.maxtasks` and `.maxtest`
 files are outside every build: test sources are a separate category that only `maxon test` compiles.
 
+### Several programs in one source root
+
+Suppose `src/Main.maxon` starts the application and `src/dev/Main.maxon` starts a development tool. Put an empty
+`.maxonignore` in `src/dev`. Both programs can use exports from `src/shared`.
+
+```text
+maxon build src
+maxon build src --program=dev
+maxon --program=dev execute src
+maxon check src --program=dev
+maxon lint src --program=dev
+maxon test src --program=dev
+```
+
+The first build skips `dev`. The second adds its modules and starts at its `main`. The default output gains
+`-dev` before the target extension, so on Windows the builds write `src/src.exe` and `src/src-dev.exe`.
+An explicit output keeps its name. Put `--program=<name>` before `execute` because options after the path go to the program.
+
+Name one immediate child of the source directory, excluding dot names, `bin` and `obj`. It must hold a
+`.maxonignore` file and its subtree must declare a top-level `main`. Other marked directories, including nested
+ones, stay out of the build. If the only `main` is in a marked child, a plain build suggests the option to select it.
+
+`test` runs the selected directory’s tests with the shared sources. For a path in a marked child of a known source
+root, `check`, `lint` and `test` infer the program. For example, from `src`, `maxon check dev/Main.maxon` checks
+the tool with the shared modules even without a project file. An explicitly named source file behind a nested
+ignore marker is checked on its own. When a path selects a program this way, `lint --fix` and `fix` restrict
+their edits to the file or directory named on the command line.
+
+When reading a directory, `lint`, `lint --fix`, `fix`, `qualify` and `rename` also visit each marked child that
+declares a top-level `main`. A call there counts as a use of a shared export. Renaming that export updates the call too.
+A marked fixture without a `main` stays out of these walks.
+
 ### Building a directory
 
 A directory is built one way, whether `maxon build <directory>` names it or a project file or task file delegates to it
@@ -53,7 +85,8 @@ A directory is built one way, whether `maxon build <directory>` names it or a pr
   as the project file's working directory, so `maxon build app` and `cd app && maxon build` write the same output. The one
   target is built where it declares one, and several are listed and refused; a delegation's `target:` picks one of them.
 - **It holds none:** the directory is its own root, compiled as one program (above), with [the settings of a
-  directory](#the-settings-of-a-file-or-a-directory), to `<directory>/<directory name>` with the target's extension unless `--output=`
+  directory](#the-settings-of-a-file-or-a-directory), to `<directory>/<directory name>` with `-<program>` for a marked child
+  and the target's extension unless `--output=`
   names the output. No target can be asked for there: a delegation that names one is refused, `` error: <file> asks for the
   target `<word>` of `<directory>`, which holds no `.maxproj` file, so it has no targets: drop `target:`, or give
   `<directory>` a project file ``.
@@ -66,7 +99,8 @@ gives it.
 `maxon check`, `maxon build` and `maxon execute` of a file or of a directory (for `build`, one that holds no `.maxproj` file),
 and a delegation to such a directory, compile it with the settings that a project file gives it: the outermost one in or above
 the path. Every target of that file is run as far as it describes its sources, in the order they are declared, and the
-settings are those of the first one whose source is exactly that path:
+first target describing that source path and program supplies the settings. A program inferred from a path with no
+matching target takes the first target’s settings for that source root. The settings include
 
 - its `defines`, before those of the command line, so that `--define=` wins;
 - for `build` and `execute`, its `debug_info` and `version`;
@@ -155,20 +189,21 @@ command ends by that signal in place of either ([A program that a command runs](
 
 | Call | Meaning |
 |---|---|
-| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:, foreignLibraries:)` | Build one directory or file to one output. The common case. |
+| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:, foreignLibraries:, program:)` | Build one directory or file to one output. The common case. |
 | `Build.buildWithConfig(config)` | Build one `BuildConfig`. Its `sources` must hold exactly one path: an empty list is refused, and so is more than one, which names the directory that holds them all instead |
 | `Build.delegate(directory, target:, inputs:)` | Hand the whole description to another directory: a target of its `.maxproj` file, or with none the directory as its own root. |
 
 `output` defaults to `""`, `debugInfo` to `true`, `version` to `""`, `defines` to an empty list,
-`rebuildWithOutput` to `false`, `inputs` to an empty list and `foreignLibraries` to none. **A
-build that states no output is written to `.maxon/<name>`**, `<name>` being the project file's name
+`rebuildWithOutput` to `false`, `inputs` to an empty list, `foreignLibraries` to none and `program` to `""`.
+The default output is `.maxon/<name>` or `.maxon/<name>-<program>` for a marked child, with `<name>` the project file’s name
 without its extension (for a task, the `.maxtasks` file's), with the target's extension (`.exe` for Windows, none for Linux
 and macOS); the compiler creates the output directory if it is missing. The keys the driver reads from the JSON are:
 
 | Key | Type | Meaning |
 |-----|------|---------|
-| `output` | string, required unless `directory` | Where the executable goes; the compiler adds the target's extension where the path does not end in it. Relative to the current directory. Empty means `.maxon/<name>`. |
+| `output` | string, required unless `directory` | The executable path relative to the current directory. The compiler adds the target's extension if missing. Empty selects the default name above. |
 | `sources` | list of strings, required unless `directory` | The one file or directory to compile. |
+| `program` | string | A [marked child](#several-programs-in-one-source-root) of the source directory, as in `Build.build("src", program: "dev")`. Omit this key for the root program. An empty string or a program on a delegation is refused. |
 | `directory` | string | A directory built as `maxon build <directory>` builds it: by its own `.maxproj` file, or with none as its own root. Stating it alongside `sources` or `rebuild_with_output` is refused, and so is an empty string. |
 | `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused, and so is any where the directory holds no `.maxproj` file. |
 | `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written unless the command line gives `--no-debug-info`. |
@@ -437,6 +472,7 @@ project. Two or more positionals are refused.
 | Command line | Described build | Result |
 |--------------|-----------------|--------|
 | `--output=<path>` | `output` | The command line's path |
+| `--program=<name>` | `program` | Either can select a program. If both select one, the names must agree. |
 | `--define=<name>=<value>` | `defines` | Both apply; for the same name, the command line's value wins |
 | `--no-debug-info` | `debug_info` | The sidecar is written unless the command line gives the flag or the description says `false` |
 | `--target=<cpu>-<os>` | *(no key)* | The built program uses the command line's target; the project file itself is always built for the host |
@@ -601,7 +637,9 @@ same way for each of them:
     `check scriptlib`.
   - A program whose root holds a tier, as a `main.maxon` written in the directory of an install that holds `stdlib/` does, or
     lies in one, is refused with `E1911` at the place of the program that reaches the tier.
-- With no project file above the path, the root is the path given, and for a file of tests the directory that holds it, as
+- With no project file above the path, `check`, `lint` and `test` recognise a [marked program](#several-programs-in-one-source-root)
+  directly under the working directory and use that working directory as its root.
+  Otherwise the root is the path given, and for a file of tests the directory that holds it, as
   `build` and `check` of a directory take it. A program of several modules that runs the tests of one of them states its root
   with a `.maxproj` file in the directory meant as the root; one that declares no target roots the project at its own directory.
 - The files of tests below a directory given to `maxon test` belong to the project of the path given, except those that a
@@ -625,7 +663,8 @@ is refused, naming those roots, and `--list` lists each project's tests under it
 
 ## Ignoring directories
 
-A build, `maxon test` and `maxon check` skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory
+Except for a [selected program](#several-programs-in-one-source-root), a build, `maxon test` and `maxon check`
+skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory
 that holds a `.maxonignore` file, with everything beneath it. The file is a flag; its contents are never read. `.maxonignore`
 may be a symbolic link to a file; a symbolic link to a directory is not an ignore marker, and a broken `.maxonignore` symbolic
 link refuses the listing (`E1908`).
@@ -640,7 +679,7 @@ fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` wh
 marker *below* the path you named can exclude anything. `maxon test` of a directory or a file of tests below its project's root
 compiles the source of the walk from the root, which goes into each directory from the root to the path named whatever it holds,
 so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where it holds the marker, which keeps it out of
-`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon waitscan` walk a directory they are given by the same rule: they skip these
+`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon waitscan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 
@@ -655,8 +694,8 @@ read by none of them, and they read a file or a directory they are given whateve
   the system's name and `Process.namespace()`), and a run judges only the directories of its own space, so a run under WSL and
   one on Windows in the same checkout never remove each other's; a run on a host that names no pid space removes none.
   `--list --build` writes the binary it reports as `maxon-test` in that directory, where it outlives the run.
-- A project target's build that states no output is written there, as `.maxon/<name>` for the project
-  file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
+- A target of `<name>.maxproj` that states no output writes `.maxon/<name>` or `.maxon/<name>-<program>`
+  for a marked program. The compiler creates the output directory if it is missing.
 - `.maxon/foreign.lock` beside a project file is the lock by which builds that write the declarations of its
   [C libraries](#c-libraries) take turns.
 

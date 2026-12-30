@@ -1425,24 +1425,48 @@ export function pushParamLocal(mutates ms ModuleState, f FuncID, l LocalID)
 	ms.tables.pushParamLocal(f, l: l)
 end 'pushParamLocal'
 
+export union ProgramChoice
+	ordinary
+	marked(name String)
+
+	export function isSame(other ProgramChoice) returns bool
+		return match self 'program'
+			ordinary gives not other.isMarked()
+			marked(name) gives match other 'other'
+				ordinary gives false
+				marked(selected) gives selected == name
+			end 'other'
+		end 'program'
+	end 'isSame'
+
+	export function isMarked() returns bool
+		return match self 'program'
+			ordinary gives false
+			marked gives true
+		end 'program'
+	end 'isMarked'
+end 'ProgramChoice'
+
 // ProgramEntry is the function a program starts in: `main`, or the target or task of a project file that a build runs, in which
 // every exported function is a target or task and is held to the shape of one (drivesBuild).
 export type ProgramEntry
+	export var program as ProgramChoice
+	export var readsPrograms as bool
 	export var name as String
 	export var drivesBuild as bool
 
 	export static function main() returns ProgramEntry
-		return ProgramEntry{name: "main", drivesBuild: false}
+		return ProgramEntry{program: ProgramChoice.ordinary, readsPrograms: false, name: "main", drivesBuild: false}
 	end 'main'
 
 	// named is the entry of a program that starts in the function of the name, as an executable of tests starts in
 	// `__maxon_test_main`.
 	export static function named(consumes name String) returns ProgramEntry
-		return ProgramEntry{name: name, drivesBuild: false}
+		return ProgramEntry{program: ProgramChoice.ordinary, readsPrograms: false, name: name, drivesBuild: false}
 	end 'named'
 
 	export static function ofProjectFile(consumes name String) returns ProgramEntry
-		return ProgramEntry{name: name, drivesBuild: true}
+		return ProgramEntry{program: ProgramChoice.ordinary, readsPrograms: false, name: name, drivesBuild: true}
 	end 'ofProjectFile'
 end 'ProgramEntry'
 
@@ -2570,12 +2594,19 @@ function describeModuleOf(m Module) returns String
 	return "module {m.display()}"
 end 'describeModuleOf'
 
+export function programAvailable(p Project, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if owner == from or owner == diag.stdlibID then return true
+	if not p.moduleAt(modIndex(owner)).tier.program.isMarked() then return true
+	return from != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.program.isSame(p.moduleAt(modIndex(from)).tier.program)
+end 'programAvailable'
+
 // isVisibleFrom is whether something that the module owner declares with the visibility v can be named from the module
 // from. A program staged in the library tier is compiled as maxon's runner compiles it, as a file of the library (stagedPath),
 // so it sees what the library's modules see of one another, and one staged in a module of the library (ModuleTier.stagedModule)
 // sees that module's unmarked declarations too. An `export` of a library module reaches the whole library and
 // never the program: a group directory only names the modules below it and is no parent for visibility (docs/COMPILER.md, "Modules").
 export function isVisibleFrom(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if not programAvailable(p, owner: owner, from: from) then return false
 	if from != diag.stdlibID and owner != diag.stdlibID 'modules'
 		if seesUnexported(p.moduleAt(modIndex(owner)), from: p.moduleAt(modIndex(from))) then return true
 		if v == Visibility.unexported then return false
@@ -2608,6 +2639,7 @@ end 'seesUnexported'
 // who must write the method, looks for a typing error. A module staged in the library tier is inside the library. A lookup asks
 // it as it goes, and every refusal of a name that is not visible asks it first.
 export function isConcealed(p Project, v Visibility, owner diag.ModuleID, from diag.ModuleID) returns bool
+	if not programAvailable(p, owner: owner, from: from) then return true
 	if from == diag.stdlibID or not p.moduleAt(modIndex(from)).tier.isAuthored() then return false
 	if owner != diag.stdlibID and p.moduleAt(modIndex(owner)).tier.layer() == ModuleLayer.program then return false
 	return not isVisibleFrom(p, v: v, owner: owner, from: from)
@@ -2700,7 +2732,7 @@ end 'QualifiedHead'
 // crypto.chacha), unique or not.
 export function startsQualifiedName(p Project, module diag.ModuleID, name String) returns bool
 	let root = modIndex(qualifierRoot(p, module: module))
-	return p.moduleAt(root).findChild(name).isSome() or p.moduleAt(root).leaves.find(name).isSome() or p.moduleAt(root).leaves.clashes(name)
+	return p.moduleAt(root).findChild(p, name: name, from: module).isSome() or p.moduleAt(root).leaves.find(name).isSome() or p.moduleAt(root).leaves.clashes(name)
 end 'startsQualifiedName'
 
 // qualifiedHead is what head stands for, as the first name of the qualified name that goes on with the names rest, written in
@@ -2710,7 +2742,7 @@ end 'startsQualifiedName'
 // group (`net.http`). A last name that more than one module has is ambiguous, and the whole path names one.
 function qualifiedHead(p Project, module diag.ModuleID, head String, rest StringList) returns QualifiedHead
 	let root = modIndex(qualifierRoot(p, module: module))
-	let group = p.moduleAt(root).findChild(head)
+	let group = p.moduleAt(root).findChild(p, name: head, from: module)
 	let leaf = p.moduleAt(root).leaves.find(head)
 	let next = firstName(rest)
 	let declared = match leaf.clone() 'leaf'
@@ -2718,7 +2750,7 @@ function qualifiedHead(p Project, module diag.ModuleID, head String, rest String
 		none gives false
 	end 'leaf'
 	let inGroup = match group.clone() 'group'
-		some(id) gives p.moduleAt(modIndex(id)).findChild(next).isSome()
+		some(id) gives p.moduleAt(modIndex(id)).findChild(p, name: next, from: module).isSome()
 		none gives false
 	end 'group'
 	if inGroup and not declared then return groupHead(group)

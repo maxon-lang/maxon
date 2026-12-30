@@ -197,6 +197,7 @@ type Options
 	var checkedKeptBefore as Count
 	// entry is the function the program starts in: main, or the target of a project file that a build runs (maxon-bin/projectfile).
 	var entry as ast.ProgramEntry
+	var program as ast.ProgramChoice
 	// keepsRunning makes a build return to its caller when it ends, where it would exit at once: execute's, whose program runs
 	// next, and a build that a build of a project file runs before or after it.
 	var keepsRunning as bool
@@ -254,7 +255,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), heldSources: freeze(project.SourceFileList.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, keepsTyping: false, keepsCode: false, plant: Option.none, foreignParts: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, searchedFrom: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, oneTaskAtATime: false, work: toolchild.WorkAsk.none(), replaysCommand: false, progressFile: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, declarationsOnly: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, cacheUse: CacheUse.none, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), holdsWholeLibrary: false, checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{program: ast.ProgramChoice.ordinary, scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), heldSources: freeze(project.SourceFileList.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, keepsTyping: false, keepsCode: false, plant: Option.none, foreignParts: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, searchedFrom: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, oneTaskAtATime: false, work: toolchild.WorkAsk.none(), replaysCommand: false, progressFile: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, declarationsOnly: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, cacheUse: CacheUse.none, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), holdsWholeLibrary: false, checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// sharing is how the tasks of the compile split their work, none for as the processors allow (table.Shares).
@@ -281,6 +282,7 @@ type Options
 	function checking() returns Options
 		var checked = self.blank()
 		checked.defines = defines.clone()
+		checked.program = program.clone()
 		return checked
 	end 'checking'
 
@@ -307,6 +309,7 @@ type Options
 	// the command line's, so that the command line's win.
 	function settledBy(settings projectfile.Settings) returns Options
 		var settled = self.clone()
+		if settings.program.isMarked() then settled.program = settings.program.clone()
 		settled.defines = settings.defines.clone()
 		settled.defines.append(defines.clone())
 		settled.foreignLibraries = settings.foreignLibraries.clone()
@@ -591,7 +594,9 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 					some(target) then options.target = target
 					none then unknownTarget = name.clone()
 				end 'named'
-			end 'target' else if hasPrefix(arg, prefix: commandline.defineFlag) 'define'
+			end 'target' else if hasPrefix(arg, prefix: commandline.programFlag) 'program'
+				options.program = ast.ProgramChoice.marked(afterPrefix(arg, prefix: commandline.programFlag).clone())
+			end 'program' else if hasPrefix(arg, prefix: commandline.defineFlag) 'define'
 				match consumes projectfile.defineFromPair(afterPrefix(arg, prefix: commandline.defineFlag)) 'pair'
 					pair(define) then options.defines.push(define)
 					noSeparator then malformed = Option.some(MalformedValue.make(arg.clone(), fix: "{commandline.defineFlag} takes <name>=<value>"))
@@ -964,8 +969,13 @@ end 'stoppedWithout'
 // turn the debug info off and neither can force it on: a project file that says false never wants it.
 function buildDescribed(described projectfile.DescribedBuild, settings projectfile.Settings, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	let projectDir = projectfile.projectDirOf(described)
-	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
-		ready(source, exe, rebuild) gives try builtAndRepeated(source, output: exe, settings: settings, rebuild: rebuild, projectDir: projectDir, options: options)
+	var selected as projectfile.Settings
+	match consumes projectfile.selectedSettings(projectfile.sourceOf(described), settings: settings, requested: options.program) 'program'
+		read(read) then selected = read
+		refused(refusal) then return printRefusal(refusal)
+	end 'program'
+	return match consumes projectfile.buildOf(described, requested: output, target: options.target, program: selected.program) 'build'
+		ready(source, exe, rebuild) gives try builtAndRepeated(source, output: exe, settings: selected, rebuild: rebuild, projectDir: projectDir, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'build'
 end 'buildDescribed'
@@ -1121,7 +1131,7 @@ end 'buildPaths'
 function buildRoot(path String, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	var settings as projectfile.Settings
 	match consumes programSettings(path, compiles: true, options: options) 'settings'
-		read(found) then settings = found
+		found(place) then settings = place.settings.clone()
 		refused(refusal) then return printRefusal(refusal)
 	end 'settings'
 	let built = options.builtWith(settings)
@@ -1129,7 +1139,7 @@ function buildRoot(path String, output String, options Options) returns ExitCode
 		some(code) then return code
 		none then break
 	end 'sidecar'
-	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
+	return match consumes projectfile.pathOutput(path, requested: output, target: options.target, program: built.program) 'output'
 		named(exe) gives try deliveredBuild(path, output: exe, options: built)
 		refused(refusal) gives printRefusal(refusal)
 	end 'output'
@@ -1157,7 +1167,7 @@ function executeProgram(path String, arguments StringArray, options Options) ret
 	end 'refused'
 	var building as Options
 	match consumes programSettings(path, compiles: true, options: options) 'settings'
-		read(settings) then building = options.builtWith(settings)
+		found(place) then building = options.builtWith(place.settings)
 		refused(refusal) then return printRefusal(refusal)
 	end 'settings'
 	building.keepsRunning = true

@@ -35,7 +35,7 @@ end 'gen_tool'
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
+| `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty, program String = "")` | — | Describe one source file or directory compiled to one output. The default output is `.maxon/<name>` or `.maxon/<name>-<program>` for a marked child, with `<name>` taken from the project or task file. |
 | `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`. A build compiles one source root, so a `sources` of more than one path is refused. |
 | `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to `directory`, built as `maxon build <directory>` builds it: a target of its own `.maxproj` file, run with that directory as its working directory, or, where it holds none, the directory as its own root, compiled as one program. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one, and one named for a directory with no `.maxproj` file is refused. `inputs` joins the delegated project's own. |
 | `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped and one that is not UTF-8 a panic; `build`, `buildWithConfig` and `delegate` use it. |
@@ -51,7 +51,8 @@ end 'gen_tool'
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `output` | `String` | Where the executable goes, without an extension. Empty means `.maxon/<name>`, as for `Build.build`. |
+| `output` | `String` | Where the executable goes, without an extension. Empty selects the default name described under `Build.build`. |
+| `program` | `String` | The immediate child of the source directory marked with `.maxonignore` whose `main` starts the program. Empty selects the root program. A delegation must leave this field empty. |
 | `sources` | `StringArray` | The one file or directory compiled as the program. An empty list is refused, and so is a list of more than one path: name the directory that holds them all. |
 | `debug_info` | `bool` | Write the `.mxdbg` sidecar. |
 | `version` | `String` | A dotted product version stamped into the binary (a `VS_VERSIONINFO` resource on Windows, `LC_SOURCE_VERSION` on macOS); empty means unversioned. A component that is not a number, or that the target's version field cannot hold, refuses the build. |
@@ -64,7 +65,11 @@ end 'gen_tool'
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty)` | `BuildConfig` | A configuration with these fields. |
+| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty, program String = "")` | `BuildConfig` | A configuration with these fields. |
+
+`Build.build("src", program: "dev")` and `BuildConfig.create(["src"], program: "dev")` both select
+[the program in `src/dev`](/docs/cli/project-structure/#several-programs-in-one-source-root). If the command line also
+selects a program, the names must agree.
 
 `defines` is how a project file puts something it computed into the binary, such as a version derived
 from git. A define names a top-level constant of the program's own modules only; a name that matches no such constant, a constant of the standard

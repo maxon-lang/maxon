@@ -602,7 +602,8 @@ function addTierAt(mutates p ast.Project, dir String, tier SourceTier, memory So
 		library then moduleTier.isLibrary = true
 		scriptlib then moduleTier.isScriptlib = true
 	end 'flag'
-	if not scanRoot(nodes, dir: dir, modPath: qualifier, tier: Option.some(tier), memory: memory, walk: walk, errs: errs) then return Option.none
+	var marked = Reaches.create(0)
+	if not scanRoot(nodes, dir: dir, modPath: qualifier, tier: Option.some(tier), memory: memory, walk: walk, marked: marked, errs: errs) then return Option.none
 	let first = p.moduleCount()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	for m in first upto p.moduleCount() 'modules'
@@ -1353,7 +1354,7 @@ export typealias ListedDirectories = Array with ListedDirectory
 export function listedUnder(dir String, given String, mutates walk Walk, mutates errs diag.ErrorList) returns ListedDirectories
 	var found = ListedDirectories.create(0)
 	var claims = Claims.new()
-	addListedUnder(Reach.rootOf(dir, tier: Option.none, walk: walk), above: Option.none, given: given, walk: walk, claims: claims, found: found, errs: errs)
+	addListedUnder(Reach.rootOf(dir, walk: walk), above: Option.none, given: given, walk: walk, claims: claims, found: found, errs: errs)
 	return found
 end 'listedUnder'
 
@@ -1705,7 +1706,7 @@ type Reach
 	end 'make'
 
 	// rootOf is the reach of the root of tier's walk, none for the program's, whose spelling is a door: no link inside the walk.
-	static function rootOf(dir String, tier Option with SourceTier, mutates walk Walk) returns Reach
+	static function rootOf(dir String, mutates walk Walk, tier Option with SourceTier = Option.none) returns Reach
 		return Reach.make(dir.clone(), identity: walk.places.identityOf(absolutePath(dir)), linked: false, tier: tier.clone())
 	end 'rootOf'
 
@@ -1728,7 +1729,7 @@ end 'Reach'
 // scanDirectory walks the directory reach reaches into nodes. errs takes what refuses the walk itself; misnamed takes the
 // directories no qualifier can name (E3182), a finding of the program that only a load of its modules reports, which a listing
 // of its files (sourceFiles) leaves to that load.
-function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath String, isRoot bool, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList, mutates misnamed diag.ErrorList) returns Option with Count
+function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath String, isRoot bool, memory SourceFiles, mutates walk Walk, mutates marked Reaches, mutates errs diag.ErrorList, mutates misnamed diag.ErrorList, topLevel bool = false) returns Option with Count
 	let dir = reach.dir.clone()
 	walk.reached(dir, identity: reach.identity)
 	// A walk's root is a directory its caller decided on, so it is a module unless its listing is refused: discoverDirectory's
@@ -1739,7 +1740,10 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 		some(here) then listing = here
 		none then return Option.none
 	end 'listed'
-	if not listing.isWalked(isRoot) then return Option.none
+	if not listing.isWalked(isRoot) 'excluded'
+		if topLevel and isProgramName(modPath) then marked.push(reach.clone())
+		return Option.none
+	end 'excluded'
 	if not reach.claimed(dir, claims: walk.claims, errs: errs) then return Option.none
 	listing.files = claimedFiles(reach, listing: listing, walk: walk, errs: errs)
 	let holdsModuleFiles = listing.holdsModuleFiles()
@@ -1755,8 +1759,8 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 		if modPath != "" then childModPath = "{modPath}.{subName}"
 		let childDir = FilePath.joinedSpelling(dir, name: subName)
 		let childReach = reach.below(subName, listing: listing)
-		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, errs: errs, misnamed: misnamed) 'res'
-			some(childIdx) then checkChildQualifier(isRoot, subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: misnamed)
+		match scanDirectory(nodes, reach: childReach, modPath: childModPath, isRoot: false, memory: memory, walk: walk, marked: marked, errs: errs, misnamed: misnamed, topLevel: isRoot and modPath.isEmpty()) 'res'
+			some(childIdx) then checkChildQualifier(isRoot and (modPath.isEmpty() or reach.tier.isSome()), subName: subName, childDir: childDir, childIdx: childIdx, childNames: childNames, childIdxs: childIdxs, errs: misnamed)
 			none then break
 		end 'res'
 	end 'eachSub'
@@ -1769,9 +1773,9 @@ end 'scanDirectory'
 
 // scanRoot walks a module load's root at dir, tier's or with none the program's, into nodes, its misnamed directories reported in
 // errs after the walk's refusals, and is whether the root is a module: it is not where its listing was refused.
-function scanRoot(mutates nodes DiscDirList, dir String, modPath String, tier Option with SourceTier, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+function scanRoot(mutates nodes DiscDirList, dir String, modPath String, tier Option with SourceTier, memory SourceFiles, mutates walk Walk, mutates marked Reaches, mutates errs diag.ErrorList) returns bool
 	var misnamed = diag.ErrorList.create(0)
-	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, tier: tier, walk: walk), modPath: modPath.clone(), isRoot: true, memory: memory, walk: walk, errs: errs, misnamed: misnamed)
+	let scanned = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk, tier: tier), modPath: modPath.clone(), isRoot: true, memory: memory, walk: walk, marked: marked, errs: errs, misnamed: misnamed)
 	errs.append(misnamed)
 	return scanned.isSome()
 end 'scanRoot'
@@ -1789,13 +1793,18 @@ function claimedFiles(reach Reach, listing DirectoryListing, mutates walk Walk, 
 end 'claimedFiles'
 
 function checkChildQualifier(isRoot bool, consumes subName String, consumes childDir String, childIdx Count, mutates childNames ast.StringList, mutates childIdxs CountList, mutates errs diag.ErrorList)
-	if (not isQualifier(subName)) or (isRoot and isReservedTopLevel(subName)) 'bad'
-		diag.pushLocatedError(errs, code: diag.errBadModuleName, message: "the directory '{subName}' cannot be written as a qualifier; rename it to an identifier that is not reserved", file: childDir, line: 1 as Count, col: 1 as Count)
-		return
-	end 'bad'
+	if not usableQualifier(isRoot, subName: subName, childDir: childDir, errs: errs) then return
 	childNames.push(subName)
 	childIdxs.push(childIdx)
 end 'checkChildQualifier'
+
+function usableQualifier(isRoot bool, subName String, childDir String, mutates errs diag.ErrorList) returns bool
+	if (not isQualifier(subName)) or (isRoot and isReservedTopLevel(subName)) 'bad'
+		diag.pushLocatedError(errs, code: diag.errBadModuleName, message: "the directory '{subName}' cannot be written as a qualifier; rename it to an identifier that is not reserved", file: childDir.clone(), line: 1 as Count, col: 1 as Count)
+		return false
+	end 'bad'
+	return true
+end 'usableQualifier'
 
 // projectFileIn is the project file that the directory holds, the first by name when it holds several, or none.
 function projectFileIn(dir String, mutates walk Walk) returns Option with String
@@ -2468,7 +2477,8 @@ export function sourceFiles(dir String, mutates errs diag.ErrorList) returns ast
 	var nodes = DiscDirList.create(0)
 	var walk = Walk.new()
 	var misnamed = diag.ErrorList.create(0)
-	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, tier: Option.none, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, errs: errs, misnamed: misnamed)
+	var marked = Reaches.create(0)
+	_ = scanDirectory(nodes, reach: Reach.rootOf(dir, walk: walk), modPath: "", isRoot: true, memory: SourceFiles.disk(), walk: walk, marked: marked, errs: errs, misnamed: misnamed)
 	var files = ast.StringList.create(0)
 	for i in 0 upto nodes.count() 'directories'
 		for filePath in nodes.get(i).filePaths 'files'
@@ -2516,6 +2526,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, test
 			some(decided) gives decided.clone()
 			none panic("project: the file of tests {rootPath} was named with no root of its project")
 		end 'root'
+		if not p.entry.program.isMarked() then p.entry.program = programHolding(root, path: rootPath, walk: walk)
 		let found = testFileProject(rootPath, root: root, walk: walk, errs: errs)
 		if not found.isSome() then return Option.none
 		var held = found.unwrap()
@@ -2570,7 +2581,8 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 		return true
 	end 'scriptlib'
 	var nodes = DiscDirList.create(0)
-	if not scanRoot(nodes, dir: rootPath, modPath: "", tier: Option.none, memory: memory, walk: walk, errs: errs) then return false
+	var marked = Reaches.create(0)
+	if not scanRoot(nodes, dir: rootPath, modPath: "", tier: Option.none, memory: memory, walk: walk, marked: marked, errs: errs) then return false
 	match memory.mode 'mode'
 		whole then break
 		overDisk then reportNestedProject(nodes, walk: walk, errs: errs)
@@ -2578,8 +2590,9 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 	let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	p.rootModule = rootMid
 	p.moduleToChange(ast.modIndex(rootMid)).tier.isRuntime = rootTier.isRootOf(HomeTier.runtime)
-	if rootTier.isRootOf(HomeTier.compiler) or stagedTier.isRootOf(HomeTier.compiler) then markCompiler(p)
 	addLibrary(p, rootTier: rootTier, walk: walk, errs: errs)
+	addPrograms(p, marked: marked, files: memory, walk: walk, errs: errs)
+	if rootTier.isRootOf(HomeTier.compiler) or stagedTier.isRootOf(HomeTier.compiler) then markCompiler(p)
 	return true
 end 'discoverDirectory'
 
@@ -2788,6 +2801,10 @@ end 'TestFileProject'
 export function testFileProject(path String, root String, mutates walk Walk, mutates errs diag.ErrorList) returns Option with TestFileProject
 	let file = absolutePath(path)
 	var files = SourceFileList.create(0)
+	match consumes programHolding(root, path: file, walk: walk) 'program'
+		ordinary then break
+		marked(name) then files.push(SourceFile.make(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: name), name: ignoreMarkerName), text: ""))
+	end 'program'
 	for source in sourceFilesUnder(root, given: file, walk: walk, errs: errs) 'sources'
 		match consumes walk.text(source) 'source'
 			some(text) then files.push(SourceFile.make(source.clone(), text: text))

@@ -8288,11 +8288,21 @@ A build compiles the `.maxon` files. Each other kind of file has its own reader:
 - **`.maxtasks`** — the task file; `maxon run` runs its tasks.
 - **`.maxtest`** — test files; [`maxon test`](#testing) compiles them with the project's `.maxon` sources.
 
-A directory walk also skips **any directory containing a `.maxonignore` file**, with everything beneath
+By default a directory walk skips **any directory containing a `.maxonignore` file**, with everything beneath
 it. A `.maxonignore` excludes a directory the walk *discovers*; naming a path explicitly on the command
 line — a file or a directory — compiles it whatever marker sits above it or on it. A file named
 `project.maxon` or `tasks.maxon` is ordinary source. See
 [Project Structure](CLI_REFERENCE.md#project-structure) for the full layout rules.
+
+### Several Programs in One Source Root
+
+An immediate child directory marked with `.maxonignore` can supply another program. For example,
+`maxon build src --program=dev` includes `src/dev` and takes its entry point from that subtree alone.
+A `main` in the shared sources is then an ordinary function. Nested markers still exclude their subtrees.
+
+Modules in `dev` can use shared declarations under the usual visibility rules. Only modules inside
+`dev` can name declarations from that subtree, even those marked `public`. Other programs can therefore
+share the same source root while keeping their own declarations private to each program.
 
 ### A Project File Is a Program
 
@@ -8317,8 +8327,8 @@ export function build() returns ExitCode
 end 'build'
 ```
 
-A build that states no output is written to `.maxon/<name>`, `<name>` being the project file's own name —
-`.maxon/hello` here. A stated output omits the extension: the compiler adds the target's (`.exe` on
+The default output is `.maxon/<name>` for the root program (`.maxon/hello` here) or `.maxon/<name>-<program>`
+for a marked child. The project file supplies `<name>`. The compiler adds the target's extension (`.exe` on
 Windows, none on Linux and macOS). Relative paths resolve against the project
 file's directory.
 
@@ -8351,10 +8361,13 @@ describes **one** build; describing a second in the same run is an error.
 
 | Call | Meaning |
 |------|---------|
-| `Build.build(source, output: "", debugInfo: true, version: "", defines:, rebuildWithOutput: false, inputs:, foreignLibraries:)` | compile one file or directory to one output |
+| `Build.build(source, output: "", debugInfo: true, version: "", defines:, rebuildWithOutput: false, inputs:, foreignLibraries:, program: "")` | compile one file or directory to one output |
 | `Build.buildWithConfig(config)` | build one `BuildConfig`, which holds the same settings, its `sources` a list of that one file or directory |
 | `Build.delegate(directory, target: "", inputs:)` | hand the whole description to another directory, built as `maxon build <directory>` builds it: a target of its `.maxproj` file, run there, or with none the directory as its own root |
 
+- `program` selects a [marked child](#several-programs-in-one-source-root) of the source directory.
+  For example, `Build.build("src", program: "dev")` adds `-dev` to the default output name before the extension.
+  A delegation must leave `program` empty.
 - `debugInfo` controls the debug-information sidecar written beside the executable.
 - `version` stamps a dotted version into the executable's metadata.
 - `defines` is a `StringArray` of `"name=value"` entries, each replacing the written default of a top-level
@@ -8631,8 +8644,8 @@ end 'check_format'
 
 **A `.maxtasks` file marks nothing**, so it can sit in any directory: what says where a project begins is
 a `.maxproj` file. A task may describe a build, as `build` does above, and the compiler performs it once
-the task exits 0; with no stated output it is written to `.maxon/<name>`, `<name>` being the task file's
-own. Every task is an entry point, like a target.
+the task exits 0. The default output is `.maxon/<name>` or `.maxon/<name>-<program>` for a marked child,
+with `<name>` taken from the task file. Every task is an entry point, like a target.
 
 ---
 

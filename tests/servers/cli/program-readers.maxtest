@@ -1,0 +1,30 @@
+let DevelopingMain = "function main() returns ExitCode\n\treturn shared.develop()\nend 'main'\n"
+
+let DevelopingHelper = "export function develop() returns ExitCode\n\treturn 0\nend 'develop'\n"
+
+function programRewriteFiles(caller String, helper String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("app/main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("app/shared/helper.maxon", content: helper), harness.TreeFile.make("app/dev/.maxonignore", content: ""), harness.TreeFile.make("app/dev/main.maxon", content: caller), harness.TreeFile.make("app/fixture/.maxonignore", content: ""), harness.TreeFile.make("app/fixture/broken.maxon", content: "function (\n")]
+end 'programRewriteFiles'
+
+test 'qualify resolves a bare call from a marked program to a shared export'
+	let bare = DevelopingMain.replace("shared.", with: "")
+	let staged = harness.TreeCase.staged("cli-qualify-program", files: programRewriteFiles(bare, helper: DevelopingHelper))
+	staged.expectRun(["qualify", "app"], exitCode: 0, stdout: "qualified 1 name in 1 file; 0 names could not be placed\n", stderr: "", left: programRewriteFiles(DevelopingMain, helper: DevelopingHelper), what: "qualify app")
+	staged.discard()
+end 'qualify resolves a bare call from a marked program to a shared export'
+
+test 'rename rewrites a built-in call on a shared type in a marked program'
+	let helper = "export typealias Numbers = Array with Count\n"
+	let caller = RenamedProgram.replace("typealias Numbers = Array with Count\n\n", with: "").replace("Numbers.create", with: "shared.Numbers.create")
+	let staged = harness.TreeCase.staged("cli-rename-program", files: programRewriteFiles(caller, helper: helper))
+	let after = caller.replace("xs.push", with: "xs.append")
+	staged.expectRun(["rename", "Array.push=append", "app"], exitCode: 0, stdout: "renamed in 1 file; 0 places were not checked and are listed above\n", stderr: "", left: programRewriteFiles(after, helper: helper), what: "rename Array.push=append app")
+	staged.discard()
+end 'rename rewrites a built-in call on a shared type in a marked program'
+
+test 'lint --fix keeps a shared export used only by a marked program'
+	let files = programRewriteFiles(DevelopingMain, helper: DevelopingHelper)
+	let staged = harness.TreeCase.staged("cli-lint-fix-program", files: files)
+	staged.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "lint --fix app")
+	staged.discard()
+end 'lint --fix keeps a shared export used only by a marked program'

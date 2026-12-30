@@ -34,6 +34,8 @@ end 'ModuleState'
 // EntryPlan is what the declarations of every module decide about the program's entry function, which the task that orders
 // the modules finds: the module whose declare checks it, and whether the program needs one that no module declares.
 export type EntryPlan
+	export var program as ast.ProgramChoice
+	export var hint as String
 	export var module as Option with Count
 	export var missing as bool
 	// makesProgram is whether the compile makes an executable, which needs a main even in the runtime's own project.
@@ -42,7 +44,7 @@ export type EntryPlan
 	export var name as String
 
 	export static function none(makesProgram bool) returns EntryPlan
-		return EntryPlan{module: Option.none, missing: false, makesProgram: makesProgram, name: ""}
+		return EntryPlan{program: ast.ProgramChoice.ordinary, hint: "", module: Option.none, missing: false, makesProgram: makesProgram, name: ""}
 	end 'none'
 end 'EntryPlan'
 
@@ -99,6 +101,7 @@ export typealias FuncIDLists = Array with ast.FuncIDList
 export function planEntry(p ast.Project, order ModuleOrder, makesProgram bool, mayLackMain bool) returns EntryPlan
 	var plan = EntryPlan.none(makesProgram)
 	plan.name = p.entry.name.clone()
+	plan.program = p.entry.program.clone()
 	plan.module = firstEntryModule(plan, p: p, order: order)
 	plan.missing = not plan.module.isSome() and holdsAnEntryModule(plan, p: p, order: order) and (makesProgram or not mayLackMain)
 	// A syntax error left names unread in a module that may hold the entry: the entry may be one of them.
@@ -203,7 +206,7 @@ end 'checkEntries'
 // projectEntry is the part of the declare that is of no one module: the error of a program in which no module declares the
 // entry function.
 export function projectEntry(plan EntryPlan, mutates errs diag.ErrorList)
-	if plan.missing then reportNoEntry(plan.name, errs: errs)
+	if plan.missing then reportNoEntry(plan, errs: errs)
 end 'projectEntry'
 
 // firstEntryModule is the module whose entry function comes first in the order of the program's files, or none where no module
@@ -231,6 +234,7 @@ end 'firstEntryModule'
 // check of any of them does not, and never one that only adds uses (ast.ModuleTier.addsUsesOnly).
 function mayHoldEntry(plan EntryPlan, p ast.Project, modIdx Count) returns bool
 	if p.moduleAt(modIdx).tier.addsUsesOnly then return false
+	if not p.moduleAt(modIdx).tier.program.isSame(p.entry.program) then return false
 	return not p.moduleAt(modIdx).tier.isRuntime and not p.moduleAt(modIdx).tier.isLibrary and not p.moduleAt(modIdx).tier.isScriptlib and not p.moduleAt(modIdx).tier.isSupportFile or plan.makesProgram
 end 'mayHoldEntry'
 

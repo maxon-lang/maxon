@@ -427,10 +427,9 @@ type Basis
 		end 'held'
 	end 'newWriters'
 
-	// holdsModules is whether the check it holds is of a project whose modules have the paths paths, in their order.
-	function holdsModules(paths ast.StringList) returns bool
+	function holdsModules(paths ast.StringList, p ast.Project) returns bool
 		return match held 'held'
-			some(stored) gives ast.sameStrings(stored.paths, b: paths)
+			some(stored) gives ast.sameStrings(stored.paths, b: paths) and samePrograms(stored.project, p: p)
 			none gives false
 		end 'held'
 	end 'holdsModules'
@@ -444,6 +443,15 @@ type Basis
 		end 'held'
 	end 'transplant'
 end 'Basis'
+
+// A marker can change a module's visibility without changing its path or any of its files.
+function samePrograms(before ast.Project, p ast.Project) returns bool
+	if not before.entry.program.isSame(p.entry.program) then return false
+	for m in 0 upto p.moduleCount() 'modules'
+		if not before.moduleAt(m).tier.program.isSame(p.moduleAt(m).tier.program) then return false
+	end 'modules'
+	return true
+end 'samePrograms'
 
 // LoadLap is one lap of a check's load: what the lap starts from (the root, the options, the gates, the texts, the basis, the
 // modules added and the kept modules that the lap before found not to stand), the walk through whose view of the disk
@@ -499,6 +507,7 @@ type LoadLap
 	function discover(mutates self)
 		discovered = true
 		options.entry = projectfile.checkedEntryOf(root, files: files, conditions: options.conditions())
+		options.entry.readsPrograms = true
 		p = projectFor(options)
 		var testsBesideSources as bool
 		match consumes discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
@@ -507,7 +516,7 @@ type LoadLap
 		end 'found'
 		absent = lsp.absentPlacesOf(errs)
 		paths = ast.modulePaths(p)
-		if not basis.holdsModules(paths) then basis.trusted = false
+		if not basis.holdsModules(paths, p: p) then basis.trusted = false
 	end 'discover'
 end 'LoadLap'
 

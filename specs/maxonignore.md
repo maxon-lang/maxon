@@ -5,13 +5,17 @@ keywords: [maxonignore, source-walk, project, directory, build, duplicate-functi
 category: organization
 ---
 
-# `.maxonignore` — a directory that is not part of the program
+# `.maxonignore` and programs in marked directories
 
 ## Documentation
 
-`maxon build <directory>` compiles every `.maxon` file beneath that directory. A directory holding a
-`.maxonignore` file is the exception: it is **not part of the project**, and neither is anything
-beneath it, at any depth. The subtree is pruned out of the walk before a single file in it is read.
+`maxon build <directory>` walks the directory for `.maxon` files. By default it skips each
+subdirectory holding a `.maxonignore` file and everything beneath it.
+
+`maxon build <directory> --program=dev` includes the marked child `dev` alongside the ordinary
+modules. It starts at the `main` in that subtree. A `main` elsewhere in the root is an ordinary
+function. The selected program can use the ordinary modules' exports. Its own exports are visible
+only within the selected subtree. Other marked directories, including any inside `dev`, stay out.
 
 The marker is a **flag, not a pattern file** — its contents are never read. Some of the markers in
 this repository carry a paragraph of prose explaining what they are for; that prose is for the human
@@ -28,8 +32,7 @@ own `main`, so without a way to say *"not mine"* the enclosing project would not
 
 **It does not stop a path being compiled when you NAME it.** `maxon build marked/prog.maxon`
 compiles that file, and `maxon build marked` compiles that directory. The marker excludes a directory
-from a **walk**; naming a path is the explicit act it cannot override, and it is how a program parked
-inside somebody else's tree gets built at all.
+from a **walk**. Naming the directory directly starts a separate walk there.
 
 **It does not reach up past the root you named.** A marker sitting on the build root itself — or in
 any directory above it — excludes nothing, because the root was named rather than discovered. Both

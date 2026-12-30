@@ -1835,7 +1835,7 @@ the library's would make a program that holds no test one that does.
   path runs (see "Project files"). A directory of the walk,
   the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
-  that holds a `.maxonignore` file is left out of the walk, with everything below it, unless it is the root of the compile or on
+  that holds a `.maxonignore` file is left out of the ordinary walk, with everything below it, unless it is the root of the compile or on
   the way from the root to the path the command named, as `maxon test` of a directory or a file of tests below its root names
   one (`DirectoryListing.isWalked`). The walk claims each place once, by its identity: its physical path, every symbolic link
   and junction along it followed (`project.Places`). A directory or file reached a second time, as a link to a sibling or to a
@@ -1871,7 +1871,7 @@ the library's would make a program that holds no test one that does.
   builds it, both through `projectfile.directoryBuildStep`: where it holds a `.maxproj` file, by that project file, run there, its
   `target` or its one target, and its relative paths read against it; where it holds none, as its own root (`Step.rooted`), to
   `<directory>/<directory name>` unless `--output=` names the output, and a `target` there is refused. The build compiles the
-  one source root (see "Where it differs from Maxon" in DIFFERENCES.md) to `--output=`, or the stated `output`, or `.maxon/<project file's name>`, with
+  one source root (see "Where it differs from Maxon" in DIFFERENCES.md) to `--output=`, or the stated `output`, or `.maxon/<project file's name>` (with `-<program>` appended for a marked program), with
   the target's executable extension where it does not end in it; `debug_info: false` writes no debug info whatever the command
   line says. A stated `version` is maxon's `ProductVersion`: dotted decimal components, refused on every target where one is no
   number, and where the target's executable has a version field, refused where it has more components or a larger one than the
@@ -2317,6 +2317,17 @@ A module is named by a handle, `diag.ModuleID`, its index in `ast.Project.module
 name order, depth first (`project.loadProjectInto`; a directory with no source and no module below it is no module). A single
 `.maxon` file is a project of one root module. In a `build` or `execute` the runtime (see "The runtime") is module 0 and the
 project's root follows it.
+
+A marked program keeps the same source root. `project.addPrograms` appends its modules after the shared modules
+and the library so switching programs preserves the module numbers in shared code. Each module records its program.
+Only the selected subtree can supply the entry point. Shared modules and sibling programs cannot resolve names
+inside it. Readers that count uses also visit marked children with a top-level `main`, so a shared export called
+only there counts as used.
+
+`projectfile.DescribedRoots` keeps the first target’s settings for each pair of source root and program.
+When a path identifies a marked program with no target of its own, it takes the first settings for that root.
+A test run stages the generated entry under the selected directory with its tests and compiles them with the
+shared sources.
 
 ## Packages
 
@@ -3711,7 +3722,7 @@ same rule (`interp`'s `requireSameTable` and `requireSameName`).
 `build` also keeps a **build record** of each output it delivers, `<root>/builds/<hex>.mxbr`, the hexadecimal digits being of
 the output's physical identity, as a project's record of the compiler release is
 named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the build's options (`BuildKeyInputs`: the inputs of every
-module's key, the options that change the link or what is written beside the output, and the roots of what the build reads: the
+module's key, the selected program and entry function, the options that change the link or what is written beside the output, and the roots of what the build reads: the
 absolute path of the program it compiles, and the absolute path of the compiler's runtime directory and of its library directory,
 `KeyedHome`, built by `keyedPlace`, so that the same compiler in another place, or another program built to the same output,
 finds a key that differs), the compiler's identity, one list of every input the build read (`RecordedInput`): each file the
