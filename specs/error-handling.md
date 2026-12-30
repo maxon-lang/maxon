@@ -1536,7 +1536,7 @@ function run(values Counts) returns Count
 	var n = 100 as Count
 	for i in 0 upto values.count() 'turns'
 		if k > 0 'gate'
-			n = try (values.get(i) if i > 1 else values.get(i)) otherwise values.get(i)
+			n = try (values.get(i) if i > 1 else values.get(i)) otherwise values.get(i + 1)
 			try quiet() otherwise 'never'
 				k = 10
 			end 'never'
@@ -1551,7 +1551,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:14:76: 'values.get(i)' needs i < values.count(), which is not known here: guard it with 'if i < values.count()', or check it with 'try values.get(i) otherwise …'
+error E3057: specs/error-handling/error.a-bare-access-in-the-otherwise-of-a-try-in-unreachable-code.maxon:14:76: 'values.get(i + 1)' needs i + 1 < values.count(), which is not known here: guard it with 'if i + 1 < values.count()', or check it with 'try values.get(i + 1) otherwise …'
 ```
 
 <!-- test: a-generic-store-that-a-skipped-handler-alone-would-reach-is-none-at-an-instance -->
@@ -1632,6 +1632,79 @@ end 'main'
 ```
 ```stdout
 none
+```
+
+<!-- test: error.a-generic-store-past-a-test-that-never-holds-is-held-at-an-instance -->
+The store of the case above past a test that never holds, whatever the handlers do, is held to the instance as any code is.
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+union Cursor
+	positioned(key NodeKey)
+	unstarted
+end 'Cursor'
+
+interface Slot uses Held
+	function slot(mutates self) returns borrowed Held
+end 'Slot'
+
+type Stepper implements Iterator with Tag
+	export var k as Cursor
+
+	static function make() returns Self
+		return Self{k: Cursor.unstarted}
+	end 'make'
+
+	function current() returns Tag
+		return 3
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		self.k = Cursor.positioned(4000 as NodeKey)
+		throw IterationError.exhausted
+	end 'advance'
+end 'Stepper'
+
+type Own implements Slot with Stepper
+	export var nodes as Nodes
+	export var step as Stepper
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), step: Stepper.make()}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Stepper
+		return self.step
+	end 'slot'
+end 'Own'
+
+function each(mutates s S, like T) uses S, T where S implements Slot with T, T implements Iterator with Tag
+	let gate = 0 as Tag
+	for i in 0 upto 3 'turns'
+		if gate > 0 'open'
+			for l in s.slot() 'l'
+				print("{l}\n")
+			end 'l'
+		end 'open'
+	end 'turns'
+end 'each'
+
+function main() returns ExitCode
+	var o = Own.make()
+	each(o, like: Stepper.make())
+	match o.step.k 'm'
+		positioned(k) then print("{o.nodes.get(k)}\n")
+		unstarted then print("none\n")
+	end 'm'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/error-handling/error.a-generic-store-past-a-test-that-never-holds-is-held-at-an-instance.maxon:51:4: this may store a key of 'NodeKey' in 's.slot()' where 'each' runs with 'S' as 'Own', 'T' as 'Stepper', as the call at specs/error-handling/error.a-generic-store-past-a-test-that-never-holds-is-held-at-an-instance.maxon:60:2 needs it: that part is then of the type 'Stepper' and 'Own' is or holds the owner of a table of that key, and the lend hides which table the key must be of, so nothing proves that the key is one of that table's; store it by a requirement that takes the 'Stepper', which the owner meets with a store of what 'try self.t.check(k)' gives, where 't' is its table
 ```
 
 <!-- test: error.otherwise-without-try -->

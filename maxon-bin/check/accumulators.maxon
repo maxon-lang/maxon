@@ -134,7 +134,7 @@ function rangeAccumulate(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 	let bound = try SpanBound.within(try rangeBoundOf(r, local: a.place.root)) otherwise SpanBound.unbounded
 	let sum = rangeOperate(r, p: p, ms: ms, e: a.sum, l: l, rs: rs, rightFrom: rightFrom, bound: bound)
 	let v = rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: sum)
-	if r.probing and not isDead(r, s: r.st) 'probed'
+	if probesHere(r) 'probed'
 		if a.eIsLeft 'left'
 			r.probe.record(a, e: l)
 		end 'left' else 'right'
@@ -174,9 +174,11 @@ type LoopProbe
 	// and breaks in them as the real walk will.
 	export var handlers as RangeHandlerList
 	export var frames as RangeFrameList
+	// past is that of the state the body begins in (RangeState.past).
+	export var past as Count
 
 	static function new() returns LoopProbe
-		return LoopProbe{accumulated: AccumulatedList.create(0), times: ast.I128.one(), opaque: false, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0)}
+		return LoopProbe{accumulated: AccumulatedList.create(0), times: ast.I128.one(), opaque: false, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), past: 0 as Count}
 	end 'new'
 
 	function reset(mutates self, locals Count)
@@ -312,10 +314,10 @@ function noteCandidate(r Ranges, local Count, mutates found CandidateList)
 end 'noteCandidate'
 
 // rangeCandidates are the accumulators of a loop that the loop's body may bound. None is found in a loop that is walked
-// inside a probe, which does not bound anything, and none where the code cannot run.
+// inside a probe, which does not bound anything.
 function rangeCandidates(r Ranges, p ast.Project, ms ast.ModuleState, body diag.U32) returns CandidateList
 	var found = CandidateList.create(0)
-	if r.probing or r.fn == ast.noFunc or isDead(r, s: r.st) then return found
+	if r.probing or r.fn == ast.noFunc then return found
 	scanBlock(r, p: p, ms: ms, body: body, found: found)
 	return found
 end 'rangeCandidates'
@@ -328,15 +330,22 @@ function rangeLoopHead(mutates r Ranges, p ast.Project, ms ast.ModuleState, s as
 	if cands.count() == 0 then return
 	rangeProbeLoop(r, p: p, ms: ms, s: s, ends: ends)
 	if r.probe.opaque then return
+	// The body of a loop that never runs is judged as if it ran once.
+	let runs = ast.maxI128(trips, b: ast.I128.one())
 	for i in 0 upto cands.count() 'each'
 		let local = cands.get(i).local
 		let statements = r.probe.accumulatedAt(local).statements
 		if statements == 0 or statements != r.probe.accumulatedAt(local).writes then continue 'each'
-		let lo = cands.get(i).entry.lo.sub(scaled(trips, b: r.probe.accumulatedAt(local).lower))
-		let hi = cands.get(i).entry.hi.add(scaled(trips, b: r.probe.accumulatedAt(local).raise))
+		let lo = cands.get(i).entry.lo.sub(scaled(runs, b: r.probe.accumulatedAt(local).lower))
+		let hi = cands.get(i).entry.hi.add(scaled(runs, b: r.probe.accumulatedAt(local).raise))
 		rangeBind(r, p: p, ms: ms, local: local, bound: Span.make(lo, hi: hi))
 	end 'each'
 end 'rangeLoopHead'
+
+// probesHere is whether a probe learns from what is walked here: not where no path of the loop goes.
+function probesHere(r Ranges) returns bool
+	return r.probing and runsIn(r, past: r.probe.past)
+end 'probesHere'
 
 // rangeProbeLoop walks the body of a for loop once from the state at its top, and leaves what it learned in the probe,
 // until the next probe. It leaves the walk's state as it found it: the states it made are released, and nothing it
@@ -351,10 +360,11 @@ function rangeProbeLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	r.probe.frames = r.frames.clone()
 	r.probing = true
 	r.st = r.states.copyOf(head)
-	r.frames.push(RangeFrame.make(s))
+	r.frames.push(RangeFrame.make(s, past: pastHere(r)))
 	let top = r.st
 	let body = rangeLoopBody(r, p: p, ms: ms, s: s, top: top, ends: ends)
 	r.st = body
+	r.probe.past = pastHere(r)
 	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
 	r.probing = false
 	r.st = head

@@ -269,7 +269,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:11: the result of '-' may be below the minimum of NonZero, 1; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:11: the result of '-' may be below the minimum of NonZero, 1; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-quotient-that-can-overflow-in-a-spliced-body-is-refused -->
@@ -302,7 +302,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:16:18: the result of '/' may be above the maximum of Integer, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:16:18: the result of '/' may be above the maximum of Integer, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-function-with-two-call-sites-stays-a-call -->

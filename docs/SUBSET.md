@@ -470,7 +470,13 @@ end 'forms'
   body `b - i >= 1`, and a start `a` that the body only lowers or leaves alone gives `i - a >= 0`; what is known where the
   loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). What is known of how two places
   compare is given up only where one of them is written, or may be, however many others the code relates before or after
-  (`check.Comparisons`). Every rule is checked by brute force against what the operations do to
+  (`check.Comparisons`). A branch that can never run is checked
+  like any other, as if nobody knew that it never runs: it keeps what was known before it, but for the places that the test no value
+  meets is about, which start from their types with no comparison left, and of which the test then holds. So with
+  `let level = 0 as Count`, `if level > 2 then print("{xs.get(i)}")` is proven where `i < xs.count()` is known, and is `E3057` where it
+  is not (`check.States.pastTest`). The same holds of the bounds of a loop that never runs and of the pattern of an arm that none
+  takes; code past a loop without an end keeps what the loop's top knows. Such code changes nothing of what is known where a path
+  does go. Every rule is checked by brute force against what the operations do to
   values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no
   `try` covers it is `E3057`, which says what it needs (`'xs.get(i)' needs i < xs.count()`) and names the guard and the
   `try` that would give it (`'xs.pop()' needs xs.count() > 0`); a slice names the facts of its run that are not known
@@ -619,7 +625,7 @@ end 'sums'
   analysis therefore refuses programs the older one accepted, and every commit that sharpens it removes the `try`s it
   makes needless with `fix`, as the conversion of maxon's code does. The error is reported only for a module with no
   other error, since the proof takes the rest of the program to be right, and not for code the analysis proves
-  unreachable. A generic body is analysed once, with its type parameters unknown, so a `try` that a body needs is
+  unreachable. What its handler would need a guard for is not reported: the handler goes with the `try`. A generic body is analysed once, with its type parameters unknown, so a `try` that a body needs is
   needed in every instance, including one whose types could not fail.
 - `maxon fix` covers an operation that can fail where no `try` covers it with a `try` that passes the failure to the
   caller where the function throws that failure's error itself, as the program would write, and otherwise with one that

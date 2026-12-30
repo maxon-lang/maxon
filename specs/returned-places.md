@@ -293,11 +293,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:9:9: the value may not fit Small (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:14:14: the value may not fit Small (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:20:25: the value may not fit Small (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:24:62: the value may not fit Small (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:28:21: the value may not fit Small (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:9:9: the value may not fit Small (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:14:14: the value may not fit Small (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:20:25: the value may not fit Small (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:24:62: the value may not fit Small (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/returned-places/error.branch-a-number-that-may-not-fit.maxon:28:21: the value may not fit Small (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.branch-a-number-of-another-range-lent-to-be-changed -->

@@ -99,7 +99,7 @@ function rangeKeyLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	let times = rangeScaleTimes(r, trips: pastEveryWord())
 	rangeLoopTop(r, p: p, ms: ms, s: s)
 	let top = rangeKeep(r)
-	r.frames.push(RangeFrame.make(s))
+	r.frames.push(RangeFrame.make(s, past: pastHere(r)))
 	let body = rangeKeyLoopBody(r, p: p, ms: ms, s: s, top: top, run: run)
 	rangeForBody(r, p: p, ms: ms, s: s, top: top, body: body)
 	rangeRestoreTimes(r, outer: times)
@@ -108,14 +108,14 @@ end 'rangeKeyLoop'
 // rangeKeyLoopBody is the state in the body of a for over a run of keys, whose variable is a key from the run's start up to
 // one below its end.
 function rangeKeyLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, run KeyRun) returns Count
-	let local = try loopCounter(r, s: s, top: top) otherwise return top
+	let local = try nodeLocalOf(r, node: s) otherwise return top
 	let ty = r.typing.localType(local)
 	var v = heldSpan(ms.types, reads: p.types, t: ty)
 	match run.endExclusive 'endSpan'
 		followed(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: top, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
 		unfollowed then break
 	end 'endSpan'
-	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: run.endExclusive, start: run.start)
+	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, typed: heldSpan(ms.types, reads: p.types, t: ty), bound: run.endExclusive, start: run.start)
 end 'rangeKeyLoopBody'
 
 // rangeAssignKeyRun gives a place the run that value gives, which the walk evaluated already: its start and its end are
@@ -123,7 +123,6 @@ end 'rangeKeyLoopBody'
 function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID, since Count)
 	let run = keyRunOf(r, p: p, ms: ms, e: value, since: since)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
-	if isDead(r, s: r.st) then return
 	if let at = try placeField(place, field: ast.keyRangeStartField) 'start'
 		let st = r.st
 		if run.startsAtZero then r.states.refine(st, p: at, v: Span.exactly(ast.I128.zero()))
@@ -179,7 +178,6 @@ end 'isSideTable'
 // made has that table's count.
 function rangeAssignSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
-	if isDead(r, s: r.st) then return
 	if let table = try tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTableSide) 'table'
 		relateCounts(r, side: place, table: table)
 	end 'table'
@@ -187,7 +185,6 @@ end 'rangeAssignSide'
 
 // rangeExtended records that the side table that a call of extend(to: table) changed has at least the table's count.
 function rangeExtended(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.NodeID, table ast.NodeID)
-	if isDead(r, s: r.st) then return
 	if let at = try rangePlaceOf(r, p: p, ms: ms, e: side) 'side'
 		if let of = try rangePlaceOf(r, p: p, ms: ms, e: table) 'table'
 			relateCounts(r, side: at, table: of)

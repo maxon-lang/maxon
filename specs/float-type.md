@@ -1117,8 +1117,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:7:45: the value may not fit Ratio (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:8:18: the value may not fit Ratio (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:7:45: the value may not fit Ratio (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:8:18: the value may not fit Ratio (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: float-builtins-accept-an-integer-alias -->

@@ -999,7 +999,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:14: the value may not fit Byte (0 to 1000); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:14: the value may not fit Byte (0 to 1000); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-library-buffer-crosses-every-byte-buffer-door -->

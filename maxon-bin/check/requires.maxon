@@ -96,15 +96,46 @@ function startOf(r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID) re
 	return Start.commandLine if p.entry.drivesBuild else Start.system
 end 'startOf'
 
-// rangeAssumeRequires makes the precondition of the function being walked known where its body starts.
+// rangeAssumeRequires makes the precondition of the function being walked known where its body starts. Where no value meets it, no call
+// is proven, and the body knows what the lines say of the places that they compare, each as far as it agrees with those after it.
 function rangeAssumeRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions 'terms'
-		let x = try ownSide(r, p: p, ms: ms, side: term.x) otherwise continue 'terms'
-		let y = try ownSide(r, p: p, ms: ms, side: term.y) otherwise continue 'terms'
-		rangeAssume(r, x: x, op: term.op, y: y)
-		rangeAssume(r, x: y, op: flippedComparison(term.op), y: x)
+		rangeAssumeTerm(r, p: p, ms: ms, term: term, again: false)
 	end 'terms'
+	if not isDead(r, s: r.st) then return
+	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions 'again'
+		rangeAssumeTerm(r, p: p, ms: ms, term: term, again: true)
+	end 'again'
 end 'rangeAssumeRequires'
+
+// rangeAssumeTerm makes a comparison of the precondition known, as rangeNarrow does a part of a condition.
+function rangeAssumeTerm(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, again bool)
+	let x = try ownSide(r, p: p, ms: ms, side: term.x) otherwise return
+	let y = try ownSide(r, p: p, ms: ms, side: term.y) otherwise return
+	let before = rangeKeep(r)
+	rangeAssumeBoth(r, x: x, op: term.op, y: y)
+	if not ruledOut(r, st: r.st, from: before) then return
+	r.st = before
+	if again then return
+	var places = PlaceList.create(0)
+	for side in [x.clone(), y.clone()] 'sides'
+		if side.at.isPlaced() then places.push(side.place())
+	end 'sides'
+	let forgotten = r.states.pastTest(before, places: places)
+	r.st = forgotten
+	_ = rangeKeep(r)
+	let left = try ownSide(r, p: p, ms: ms, side: term.x) otherwise panic("ranges: a side of a precondition is no longer followed")
+	let right = try ownSide(r, p: p, ms: ms, side: term.y) otherwise panic("ranges: a side of a precondition is no longer followed")
+	rangeAssumeBoth(r, x: left, op: term.op, y: right)
+	let tested = testedState(r, st: r.st, forgotten: forgotten)
+	r.st = tested
+end 'rangeAssumeTerm'
+
+// rangeAssumeBoth makes 'x op y' known in the current state of the places of both sides.
+function rangeAssumeBoth(mutates r Ranges, x CompareSide, op String, y CompareSide)
+	rangeAssume(r, x: x, op: op, y: y)
+	rangeAssume(r, x: y, op: flippedComparison(op), y: x)
+end 'rangeAssumeBoth'
 
 // ownSide is a side of the precondition of the function being walked, as its body sees it where it starts.
 function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
@@ -187,7 +218,7 @@ end 'onlyNumber'
 // rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
 // how far it lies from y's.
 function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
-	if not x.at.isPlaced() or isDead(r, s: r.st) then return
+	if not x.at.isPlaced() then return
 	let at = x.place()
 	var st = r.st
 	let from = r.st
@@ -320,7 +351,7 @@ function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.
 	end 'value' else 'place'
 		at = try rangePlaceOf(r, p: p, ms: ms, e: arg) otherwise return try runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: began)
 	end 'place'
-	if changedIn(at, written: r.written, since: began) then throw ast.Miss.notFound
+	if changedSince(r, place: at, since: began) then throw ast.Miss.notFound
 	return try placedSide(r, p: p, ms: ms, at: at, side: side)
 end 'callSide'
 
@@ -330,7 +361,7 @@ function runEndSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side as
 	if side.depth != 1 or side.counted or side.first != ast.keyRangeEndExclusiveField or not isKeyRun(p, ms: ms, t: typeOf(r, e: arg)) then throw ast.Miss.notFound
 	let o = try keyRunOf(r, p: p, ms: ms, e: arg, since: since).endExclusive.offset()
 	let by = try sideMove(p, ms: ms, side: side)
-	if not o.exact or changedIn(o.at, written: r.written, since: since) then throw ast.Miss.notFound
+	if not o.exact or changedSince(r, place: o.at, since: since) then throw ast.Miss.notFound
 	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: o.at, t: side.ty)
 	return CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by))
 end 'runEndSide'

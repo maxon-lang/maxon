@@ -1123,6 +1123,9 @@ there is no run-time range panic for an operation a program wrote.
   `negativeShift`.
 - A count or a length that the library's collections give (`count()`, `byteLength()`) is proven below 2^62, so small
   arithmetic on it, such as `items.count() + 1`, needs no `try`.
+- A branch that can never run is checked like any other. Under `let level = 0 as Count`, the code of `if level > 2` is judged as if
+  the value of `level` were not known: what was tested before it still holds there, and arithmetic, a cast, an access of a collection
+  or a call with a `requires` clause that nothing proves needs a guard or a `try` as anywhere else.
 
 **Reassigning a ranged `var` is a checked place**, so the check names the assignment that can leave the range:
 
@@ -12698,7 +12701,7 @@ typealias Score = int(0 to 100)
 -->
 ```maxon error
 function bump(s Score) returns Score
-	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 end 'bump'
 ```
 

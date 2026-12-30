@@ -280,7 +280,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/literals/error.a-shift-of-a-constant-names-the-word-and-not-its-count-s-alias.maxon:5:12: the result of 'shl' may be above the maximum of int(-9223372036854775808 to 9223372036854775807), 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/literals/error.a-shift-of-a-constant-names-the-word-and-not-its-count-s-alias.maxon:5:12: the result of 'shl' may be above the maximum of int(-9223372036854775808 to 9223372036854775807), 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-constant-above-i64-max-bounds-a-for -->
@@ -964,7 +964,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:39: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:39: the result of '-' may be below the minimum of Count, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 

@@ -617,7 +617,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:9:26: the result of '+' may be above the maximum of Nib, 15; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:9:26: the result of '+' may be above the maximum of Nib, 15; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: inline-records.error.a-sum-that-may-not-fit-the-first-field-is-refused -->
@@ -640,7 +640,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:9:20: the result of '+' may be above the maximum of Nib, 15; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:9:20: the result of '+' may be above the maximum of Nib, 15; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: inline-records.as-a-field-of-a-heap-record -->

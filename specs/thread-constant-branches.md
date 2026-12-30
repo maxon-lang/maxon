@@ -448,7 +448,7 @@ function f(p bool, n Word) returns Word
 		flag = 0
 	end 'b'
 	if flag != 0 'nz'
-		return n + 1
+		return n xor 1
 	end 'nz'
 	return 2
 end 'f'

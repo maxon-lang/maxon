@@ -601,7 +601,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.panic-arms-dead.maxon:49:11: the result of '+' may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/value-range-analysis/error.panic-arms-dead.maxon:49:11: the result of '+' may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.panic-span-nested -->
@@ -726,7 +726,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.panic-span.maxon:52:11: the divisor of '/' may be 0; handle the failure with 'try', or guard it with 'if q != 0'
+error E3057: specs/value-range-analysis/error.panic-span.maxon:52:11: the divisor of '/' may be 0; guard it with 'if q != 0', or handle the failure with 'try'
 ```
 
 <!-- test: panic-try-needed -->
@@ -1038,7 +1038,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.pop-twice.maxon:46:11: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/value-range-analysis/error.pop-twice.maxon:46:11: the result of '+' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/value-range-analysis/error.pop-twice.maxon:46:20: 'xs.last()' needs xs.count() > 0, which is not known here: guard it with 'if xs.count() > 0', or check it with 'try xs.last() otherwise …'
 ```
 
@@ -2535,7 +2535,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.throw-arm-span.maxon:54:13: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/value-range-analysis/error.throw-arm-span.maxon:54:13: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.r2 -->
@@ -3194,5 +3194,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/value-range-analysis/error.an-increment-that-may-wrap-is-refused.maxon:13:20: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/value-range-analysis/error.an-increment-that-may-wrap-is-refused.maxon:13:20: the result of '+' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```

@@ -194,7 +194,7 @@ let d = parseDigit("7") // E3057: throwing function requires try: 'parseDigit'
 
 ```maxon error
 function bump(s Score) returns Score
-	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+	return s + 1 // E3057: the result of '+' may be above the maximum of Score, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 end 'bump'
 ```
 

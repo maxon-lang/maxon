@@ -290,7 +290,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-wide-computed-code-returned-bare-is-unchecked-on-posix.maxon:9:15: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-wide-computed-code-returned-bare-is-unchecked-on-posix.maxon:9:15: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-try-that-only-posix-can-fail-builds-on-windows -->
@@ -367,7 +367,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.narrowing-an-exit-code-is-unchecked-on-every-target.maxon:5:9: the value may not fit Low (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.narrowing-an-exit-code-is-unchecked-on-every-target.maxon:5:9: the value may not fit Low (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: narrowing-an-exit-code-with-try-builds-on-every-target -->
@@ -411,10 +411,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:9:19: the result of '-' may not fit ExitCode (0 to 4294967295); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: computed-in-range-return-is-unchanged -->
@@ -473,10 +473,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:14:20: the result of '-' may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:14:20: the result of '-' may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: <fragment>:14:20: the result of '-' may be below the minimum of ExitCode, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:14:20: the result of '-' may be below the minimum of ExitCode, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ### Joins, and the return sites a proof must reach
@@ -521,7 +521,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:21: the result of '+' may be above the maximum of Num, 1000; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:21: the result of '+' may be above the maximum of Num, 1000; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-wide-return-in-a-throwing-match-arm-is-refused -->
@@ -554,10 +554,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:15:26: the value may not fit ExitCode (0 to 4294967295); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-checked-sum-in-a-gives-arm-joins-in-range -->
@@ -611,10 +611,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:9: the value may not fit ExitCode (0 to 4294967295); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-nonliteral-fallback-past-the-range-is-refused -->
@@ -653,7 +653,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:23:31: the result of '*' may be above the maximum of Num, 1000; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:23:31: the result of '*' may be above the maximum of Num, 1000; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.main-returning-an-authors-exit-code-wider-than-the-builtin-is-refused -->
@@ -790,7 +790,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-sum-of-a-known-exit-code-past-posix-is-unchecked-on-posix.maxon:4:11: the result of '+' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-sum-of-a-known-exit-code-past-posix-is-unchecked-on-posix.maxon:4:11: the result of '+' may be above the maximum of ExitCode, 255; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-default-argument-past-posix-is-the-exit-code-on-windows -->
@@ -991,7 +991,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-closure-giving-a-wide-value-is-unchecked-on-posix.maxon:15:37: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-closure-giving-a-wide-value-is-unchecked-on-posix.maxon:15:37: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-function-of-a-wide-result-is-an-exit-code-maker-on-windows -->
@@ -1147,7 +1147,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-generic-result-past-posix-is-unchecked-on-posix.maxon:13:13: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-generic-result-past-posix-is-unchecked-on-posix.maxon:13:13: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-async-result-past-posix-is-the-exit-code-on-windows -->
@@ -1195,7 +1195,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.an-async-result-past-posix-is-unchecked-on-posix.maxon:10:15: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.an-async-result-past-posix-is-unchecked-on-posix.maxon:10:15: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-awaited-wide-value-is-the-exit-code-on-windows -->
@@ -1243,7 +1243,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.an-awaited-wide-value-is-unchecked-on-posix.maxon:15:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.an-awaited-wide-value-is-unchecked-on-posix.maxon:15:9: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-tuple-of-exit-codes-is-the-exit-code-on-windows -->
@@ -1435,7 +1435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-match-arm-past-posix-is-unchecked-on-posix.maxon:9:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-match-arm-past-posix-is-unchecked-on-posix.maxon:9:9: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-conditional-past-posix-is-the-exit-code-on-windows -->
@@ -1479,7 +1479,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-conditional-past-posix-is-unchecked-on-posix.maxon:9:11: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-conditional-past-posix-is-unchecked-on-posix.maxon:9:11: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-guard-at-300-is-the-exit-code-on-windows -->
@@ -1525,7 +1525,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-guard-at-300-is-unchecked-on-posix.maxon:9:26: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-guard-at-300-is-unchecked-on-posix.maxon:9:26: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-accumulator-past-posix-is-the-exit-code-on-windows -->
@@ -1557,7 +1557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.an-accumulator-past-posix-is-unchecked-on-posix.maxon:5:17: the result of '+' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.an-accumulator-past-posix-is-unchecked-on-posix.maxon:5:17: the result of '+' may be above the maximum of ExitCode, 255; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-range-loop-past-posix-is-the-exit-code-on-windows -->
@@ -1853,7 +1853,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.halving-an-exit-code-is-unchecked-on-posix.maxon:3:11: the result of '/' may be above the maximum of ExitCode, 255; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.halving-an-exit-code-is-unchecked-on-posix.maxon:3:11: the result of '/' may be above the maximum of ExitCode, 255; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: halving-an-exit-code-with-try-builds-on-every-target -->
@@ -2017,8 +2017,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/exit-code-range/error.a-let-of-a-sum-is-unchecked-on-every-target.maxon:12:9: the value may not fit ExitCode (0 to 4294967295); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```

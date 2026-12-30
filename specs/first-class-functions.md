@@ -6807,7 +6807,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:35: the result of '*' may be above the maximum of Small, 9; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:35: the result of '*' may be above the maximum of Small, 9; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-closure-literal-result-outside-its-function-types-ranged-return-is-refused -->

@@ -296,11 +296,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:11:11: the value may not fit Low (-5 to 5); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:15:9: the value may not fit High (0.5 to 20); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:11:11: the value may not fit Low (-5 to 5); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:15:9: the value may not fit High (0.5 to 20); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:26:2: argument type mismatch for 'x': expected 'Low', got 'float(0 to 10)' — 'Low' does not hold every value of 'float(0 to 10)': cast it with 'as Low', which fails or converts a value outside 'Low', or give it a type that 'Low' holds
 error E3005: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:28:2: argument type mismatch for 'x': expected 'Low', got 'float(0 to 10)' — 'Low' does not hold every value of 'float(0 to 10)': cast it with 'as Low', which fails or converts a value outside 'Low', or give it a type that 'Low' holds
-error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:33:16: the value may not fit Low (-5 to 5); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:33:16: the value may not fit Low (-5 to 5); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: ternary-expression.error.a-try-for-a-joined-float-that-fits -->

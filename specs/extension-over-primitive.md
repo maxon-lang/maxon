@@ -656,8 +656,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/extension-over-primitive/error.a-cast-to-self-that-no-try-covers.maxon:6:20: the value may not fit Self, whose range is that of the type the call names; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.a-cast-to-self-that-no-try-covers.maxon:10:12: the value may not fit Self, whose range is that of the type the call names; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.a-cast-to-self-that-no-try-covers.maxon:6:20: the value may not fit Self, whose range is that of the type the call names; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.a-cast-to-self-that-no-try-covers.maxon:10:12: the value may not fit Self, whose range is that of the type the call names; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.every-operator-over-an-integer-receiver-is-held-to-its-place -->
@@ -728,10 +728,10 @@ error E2004: specs/extension-over-primitive/error.every-operator-over-an-integer
 error E2004: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:24:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E2004: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:28:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E3005: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:32:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:36:15: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:40:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:45:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:49:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:36:15: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:40:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:45:12: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.every-operator-over-an-integer-receiver-is-held-to-its-place.maxon:49:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver -->
@@ -788,9 +788,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:19:36: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:29:15: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:33:26: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:19:36: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:29:15: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:33:26: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3976: specs/extension-over-primitive/error.a-guard-of-an-integer-receiver-reaches-no-closure-and-no-changed-receiver.maxon:47:58: this call of 'near' does not prove 'self < 4' of its precondition 'requires self < 4', where 'self' is 'w': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 ```
 
@@ -982,7 +982,7 @@ error E2004: specs/extension-over-primitive/error.r01-recv.maxon:14:19: Cannot o
 error E3005: specs/extension-over-primitive/error.r01-recv.maxon:18:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
 error E3005: specs/extension-over-primitive/error.r01-recv.maxon:23:3: Cannot return 'Self' from function declared to return 'Full' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Full otherwise ...', which fails where the receiver's value is outside 'Full'
 error E2004: specs/extension-over-primitive/error.r01-recv.maxon:27:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
-error E3057: specs/extension-over-primitive/error.r01-recv.maxon:48:12: the result of '+' may be above the maximum of int(1 to 18446744073709551615), 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.r01-recv.maxon:48:12: the result of '+' may be above the maximum of int(1 to 18446744073709551615), 18446744073709551615; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: r02-compare -->
@@ -1715,9 +1715,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/extension-over-primitive/error.review3-p03.maxon:8:49: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.review3-p03.maxon:8:49: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/extension-over-primitive/error.review3-p03.maxon:13:25: operator '<=' requires both operands to be the same type: 'FullRangeInt' and 'Small' are different typealiases — cast one side with 'as'
-error E3057: specs/extension-over-primitive/error.review3-p03.maxon:19:37: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.review3-p03.maxon:19:37: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.review3-p04 -->
@@ -1759,8 +1759,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/extension-over-primitive/error.review3-p04.maxon:10:25: type mismatch: 'cannot compare Self with FullRangeInt'
-error E3057: specs/extension-over-primitive/error.review3-p04.maxon:16:52: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.review3-p04.maxon:23:47: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.review3-p04.maxon:16:52: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.review3-p04.maxon:23:47: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.review3-p05 -->
@@ -1812,7 +1812,7 @@ end 'main'
 error E3005: specs/extension-over-primitive/error.review3-p05.maxon:7:7: no 64-bit word holds both Full and -1: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 error E3005: specs/extension-over-primitive/error.review3-p05.maxon:13:25: Value -1 is outside the range of 'Word64' (bits(64))
 error E3005: specs/extension-over-primitive/error.review3-p05.maxon:19:18: no 64-bit word holds both Word64 and int(-2 to -1): one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
-error E3057: specs/extension-over-primitive/error.review3-p05.maxon:25:27: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.review3-p05.maxon:25:27: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/extension-over-primitive/error.review3-p05.maxon:31:7: no 64-bit word holds both Full and -9223372036854775808: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
 ```
 
@@ -1897,6 +1897,7 @@ end 'main'
 ```maxoncstderr
 error E3005: specs/extension-over-primitive/error.review3-p08.maxon:7:3: Value -3 is outside the range of 'Word64' (bits(64))
 error E3005: specs/extension-over-primitive/error.review3-p08.maxon:7:9: Value -1 is outside the range of 'Word64' (bits(64))
+error E3057: specs/extension-over-primitive/error.review3-p08.maxon:20:11: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: review3-p09 -->
@@ -2366,8 +2367,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/extension-over-primitive/error.review3-p20.maxon:7:26: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/extension-over-primitive/error.review3-p20.maxon:14:27: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/extension-over-primitive/error.review3-p20.maxon:7:26: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/extension-over-primitive/error.review3-p20.maxon:14:27: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: review3-p21 -->

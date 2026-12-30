@@ -65,7 +65,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:22: the result of '+' may be above the maximum of Percent, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:22: the result of '+' may be above the maximum of Percent, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.an-argument-whose-range-lies-outside-a-leafs-parameter-is-refused -->
@@ -462,7 +462,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:21: the result of '+' may be above the maximum of Percent, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:21: the result of '+' may be above the maximum of Percent, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-panic-inside-a-body-spliced-twice-reports-its-range-check -->

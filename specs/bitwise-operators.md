@@ -1070,10 +1070,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:18:13: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:21:13: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:31:11: the result of 'shl' may be above the maximum of U32, 4294967295; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:41:29: the result of 'shl' may be below the minimum of I32, -2147483648; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:18:13: the result of 'shl' may be below the minimum of I32, -2147483648; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:21:13: the result of 'shl' may be below the minimum of I32, -2147483648; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:31:11: the result of 'shl' may be above the maximum of U32, 4294967295; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:41:29: the result of 'shl' may be below the minimum of I32, -2147483648; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: shift-signedness-follows-the-cast -->
@@ -1247,7 +1247,8 @@ end 'main'
 operand's ranged alias to the `and`'s result, so the operand must really be inside that alias. A loop's
 merge of a ranged `var` is: the `try` on `n = n + 10` fails when the sum leaves `Bits`, so the store never
 holds a value outside it. The seventh step would make `n` **71**, and the program panics there — `m = n and 127`
-never sees a count its alias does not admit, and `1 shl m` can never differ from `1 shl n`.
+never sees a count its alias does not admit, and `1 shl m` can never differ from `1 shl n`. No path reaches that shift, which needs its
+`try` all the same: a count up to 63 may shift a bit out of the word.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1267,7 +1268,7 @@ function main() returns ExitCode
 	if m != 71 'laundered'
 		return 2
 	end 'laundered'
-	if 1 shl m != 0 'shl'
+	if (try 1 shl m otherwise 1) != 0 'shl'
 		return 3
 	end 'shl'
 	return 42
@@ -1590,7 +1591,7 @@ function main() returns ExitCode
 	if n != 71 'reached'
 		return 1
 	end 'reached'
-	if 1 shl n != 0 'shl'
+	if (try 1 shl n otherwise 1) != 0 'shl'
 		return 2
 	end 'shl'
 	let negative = -4

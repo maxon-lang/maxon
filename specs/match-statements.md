@@ -2536,6 +2536,7 @@ end 'main'
 ```maxoncstderr
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:3: Value -3 is outside the range of 'Word64' (bits(64))
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:9:9: Value -1 is outside the range of 'Word64' (bits(64))
+error E3057: specs/match-statements/error.match-range.review3-h01.maxon:15:11: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:20:3: Value -3 is outside the range of 'Word64' (bits(64))
 error E3005: specs/match-statements/error.match-range.review3-h01.maxon:20:9: Value -1 is outside the range of 'Word64' (bits(64))
 ```

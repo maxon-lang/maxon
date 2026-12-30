@@ -524,7 +524,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:23:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:23:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:31:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:32:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
 error E3005: specs/char-literal-to-int/error.arithmetic-of-a-code-point-outside-the-alias-in-a-branch-or-a-closure.maxon:33:2: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
@@ -762,7 +762,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:17:11: the result of '-' may be below the minimum of Index, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:17:11: the result of '-' may be below the minimum of Index, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:21:14: this call of 'small' does not prove 'i < 4' of its precondition 'requires i < 4', where 'i' is ''a' + 1': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 error E3976: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:25:13: this call of 'near' does not prove 'i >= 'b'' of its precondition 'requires i >= 'b'', where 'i' is ''a' + 0': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
 error E3005: specs/char-literal-to-int/error.a-code-point-that-does-not-prove-a-precondition.maxon:29:19: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
@@ -2447,7 +2447,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.shiftfull.maxon:39:23: the result of 'shl' may be above the maximum of Full, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.shiftfull.maxon:39:23: the result of 'shl' may be above the maximum of Full, 18446744073709551615; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.shifts -->
@@ -2597,7 +2597,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.e-array.maxon:38:33: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-array.maxon:38:33: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.e-assign -->
@@ -2953,7 +2953,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.e-mod.maxon:38:12: the divisor of 'mod' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-mod.maxon:38:12: the divisor of 'mod' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.e-overflow -->
@@ -3008,8 +3008,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.e-overflow.maxon:38:11: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.e-overflow.maxon:42:11: the result of '*' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-overflow.maxon:38:11: the result of '+' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.e-overflow.maxon:42:11: the result of '*' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.e-requires -->
@@ -3320,7 +3320,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.e-word.maxon:38:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.e-word.maxon:38:17: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-word.maxon:38:17: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3009: specs/char-literal-to-int/error.e-word.maxon:42:12: Cannot cast from enum to int
 ```
 
@@ -3701,8 +3701,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:24: the result of '-' may be below the minimum of Word, -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:31: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:24: the result of '-' may be below the minimum of Word, -9223372036854775808; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.iter-current.maxon:52:31: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.match-char-outside -->
@@ -3937,8 +3937,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.op-compare.maxon:40:12: the result of '-' may be below the minimum of Word, -9223372036854775808; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.op-compare.maxon:44:28: the result of '+' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.op-compare.maxon:40:12: the result of '-' may be below the minimum of Word, -9223372036854775808; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.op-compare.maxon:44:28: the result of '+' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: panic-value -->
@@ -4434,7 +4434,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.svc-field.maxon:42:12: the result of '+' may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.svc-field.maxon:42:12: the result of '+' may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.svc-right -->
@@ -4770,7 +4770,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.e-async.maxon:38:28: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-async.maxon:38:28: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.e-interp -->
@@ -4821,7 +4821,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.e-interp.maxon:38:13: the result of '+' may be above the maximum of int(1 to 9223372036854775807), 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.e-interp.maxon:38:13: the result of '+' may be above the maximum of int(1 to 9223372036854775807), 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.float-self -->
@@ -4869,7 +4869,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.float-self.maxon:34:12: the value may not fit Self, whose range is that of the type the call names; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.float-self.maxon:34:12: the value may not fit Self, whose range is that of the type the call names; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.for-mutates-tuple -->
@@ -5104,7 +5104,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.raw-sum-tuple.maxon:39:17: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.raw-sum-tuple.maxon:39:17: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.self-array -->
@@ -5251,7 +5251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.tuple-self.maxon:34:11: the value may not fit (Self, Self): an element may lie outside the range of its element there; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.tuple-self.maxon:34:11: the value may not fit (Self, Self): an element may lie outside the range of its element there; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: var-char-typed -->
@@ -5701,7 +5701,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.arrayinfer.maxon:34:20: 'xs.get(0)' needs 0 < xs.count(), which is not known here: guard it with 'if 0 < xs.count()', or check it with 'try xs.get(0) otherwise …'
-error E3057: specs/char-literal-to-int/error.arrayinfer.maxon:34:24: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.arrayinfer.maxon:34:24: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.arrayinfer2 -->
@@ -5935,7 +5935,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.awaitspan.maxon:39:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.awaitspan.maxon:39:12: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.awaitspan2 -->
@@ -5983,7 +5983,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.awaitspan2.maxon:38:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.awaitspan2.maxon:38:43: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.awaitspan2.maxon:38:43: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.closurearg -->
@@ -6156,7 +6156,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.genericbound.maxon:37:46: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.genericbound.maxon:37:46: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.genericstatic -->
@@ -6207,7 +6207,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.genericstatic.maxon:42:18: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.genericstatic.maxon:42:18: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: loopbare -->
@@ -6427,7 +6427,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.matchconst.maxon:37:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.matchconst.maxon:37:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.matchguard -->
@@ -6474,7 +6474,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.matchguard.maxon:38:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.matchguard.maxon:38:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: matchrange -->
@@ -6608,7 +6608,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.matchtuple.maxon:35:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.matchtuple.maxon:35:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.parallel -->
@@ -6700,7 +6700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.parallel2.maxon:35:9: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.parallel2.maxon:35:9: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/char-literal-to-int/error.parallel2.maxon:37:16: 'xs.get(0)' needs 0 < xs.count(), which is not known here: guard it with 'if 0 < xs.count()', or check it with 'try xs.get(0) otherwise …'
 ```
 
@@ -6789,7 +6789,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.tupfield.maxon:34:18: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.tupfield.maxon:34:18: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.tupfield2 -->
@@ -6833,7 +6833,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.tupfield2.maxon:34:12: the value may not fit (Index, Index): an element may lie outside the range of its element there; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.tupfield2.maxon:34:12: the value may not fit (Index, Index): an element may lie outside the range of its element there; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: wide-branch -->
@@ -7581,7 +7581,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.s-shl.maxon:34:12: the result of 'shl' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s-shl.maxon:34:12: the result of 'shl' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.shifts2 -->
@@ -7722,7 +7722,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.for-mutates-cast.maxon:36:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.for-mutates-cast.maxon:36:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.for-mutates-field -->
@@ -8079,7 +8079,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.for-mutates-plus.maxon:35:9: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.for-mutates-plus.maxon:35:9: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.for-mutates-wide -->
@@ -8560,7 +8560,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.ext-bare-call.maxon:34:16: the result of '+' may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-bare-call.maxon:34:16: the result of '+' may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.ext-bare-call.maxon:38:3: Cannot return 'Self' from function declared to return 'Word' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Word otherwise ...', which fails where the receiver's value is outside 'Word'
 ```
 
@@ -8703,7 +8703,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.ext-closure3.maxon:35:33: the result of '+' may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-closure3.maxon:35:33: the result of '+' may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.ext-float -->
@@ -8760,7 +8760,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.ext-float.maxon:47:17: the value may not fit Real (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-float.maxon:47:17: the value may not fit Real (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: ext-float-constant -->
@@ -8945,8 +8945,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.ext-loop.maxon:37:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.ext-loop.maxon:37:23: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.ext-loop.maxon:37:40: the value may not fit Word (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-loop.maxon:37:23: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.ext-loop.maxon:37:40: the value may not fit Word (-9223372036854775808 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.ext-loop2 -->
@@ -9001,8 +9001,8 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.ext-loop2.maxon:38:20: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.ext-loop2.maxon:38:23: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.ext-loop2.maxon:38:40: the value may not fit Word (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-loop2.maxon:38:23: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.ext-loop2.maxon:38:40: the value may not fit Word (-9223372036854775808 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.ext-neg-min -->
@@ -9319,7 +9319,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.ext-unsigned-neg.maxon:35:69: the value may not fit Word (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-unsigned-neg.maxon:35:69: the value may not fit Word (-9223372036854775808 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.closurecapture2 -->
@@ -9583,7 +9583,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.ext-loop2-ran.maxon:30:19: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.ext-loop2-ran.maxon:30:22: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.ext-loop2-ran.maxon:30:22: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.ext-match -->
@@ -9775,7 +9775,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.k6-ext-static-self.maxon:35:12: the value may not fit Word (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.k6-ext-static-self.maxon:35:12: the value may not fit Word (-9223372036854775808 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: ext-unsigned-neg-ran -->
@@ -10624,7 +10624,7 @@ function main() returns ExitCode
 	let r = 1 if w == 1 else (2 if w == 2 else 'a' + 1)
 	print("{r}\n")
 	let t = Four.create(value: 7)
-	if r < 4 then print("{t.get(r as ElementIndex)}\n")
+	if r < 5 then print("{t.get(r as ElementIndex)}\n")
 	return 0
 end 'main'
 ```
@@ -10684,7 +10684,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.otherwise-block.maxon:45:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.otherwise-block.maxon:45:18: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.otherwise-block.maxon:45:18: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.otherwise-span -->
@@ -11254,7 +11254,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.try-arith.maxon:36:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.try-arith.maxon:36:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.tuple-place -->
@@ -12474,7 +12474,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-float.maxon:38:19: the value may not fit Real (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-float.maxon:38:19: the value may not fit Real (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-loop -->
@@ -12729,7 +12729,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-call.maxon:42:23: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-call.maxon:42:23: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-cast -->
@@ -12780,7 +12780,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-cast.maxon:38:17: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-cast.maxon:38:17: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-counted -->
@@ -12894,8 +12894,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-div.maxon:38:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.enum-span-div.maxon:43:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-div.maxon:38:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.enum-span-div.maxon:43:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-divisor -->
@@ -12946,7 +12946,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-divisor.maxon:38:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-divisor.maxon:38:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-field -->
@@ -13002,7 +13002,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-field.maxon:47:20: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-field.maxon:47:20: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-neg -->
@@ -13057,8 +13057,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-neg.maxon:38:14: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.enum-span-neg.maxon:42:17: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-neg.maxon:38:14: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.enum-span-neg.maxon:42:17: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-oob -->
@@ -13161,7 +13161,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:27: the result of '+' may be above the maximum of Count, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-raw.maxon:38:27: the result of '+' may be above the maximum of Count, 18446744073709551615; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-return -->
@@ -13212,7 +13212,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-return.maxon:38:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-return.maxon:38:11: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-self -->
@@ -13263,7 +13263,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.enum-span-self.maxon:37:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.enum-span-self.maxon:37:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-span-two -->
@@ -13806,7 +13806,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3057: specs/char-literal-to-int/error.self-bounds-loop.maxon:30:19: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.self-bounds-loop.maxon:30:22: the value may not fit ElementIndex (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.self-bounds-loop.maxon:30:22: the value may not fit ElementIndex (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.self-every-operator -->
@@ -13890,8 +13890,8 @@ error E2004: specs/char-literal-to-int/error.self-every-operator.maxon:27:15: Ca
 error E2004: specs/char-literal-to-int/error.self-every-operator.maxon:31:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E2004: specs/char-literal-to-int/error.self-every-operator.maxon:35:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E3005: specs/char-literal-to-int/error.self-every-operator.maxon:39:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3057: specs/char-literal-to-int/error.self-every-operator.maxon:43:15: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.self-every-operator.maxon:47:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.self-every-operator.maxon:43:15: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.self-every-operator.maxon:47:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E2004: specs/char-literal-to-int/error.self-every-operator.maxon:51:12: Cannot operate on int and Self: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E3005: specs/char-literal-to-int/error.self-every-operator.maxon:56:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
 error E2028: specs/char-literal-to-int/error.self-every-operator.maxon:60:15: ternary expression type mismatch: true branch is 'Self' but false branch is 'int'
@@ -14380,19 +14380,19 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.r2.maxon:15:14: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.r2.maxon:19:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.r2.maxon:15:14: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.r2.maxon:19:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.r2.maxon:23:3: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(98 to 99)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
-error E3057: specs/char-literal-to-int/error.r2.maxon:36:17: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.r2.maxon:40:10: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.r2.maxon:49:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.r2.maxon:54:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.r2.maxon:36:17: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.r2.maxon:40:10: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.r2.maxon:49:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.r2.maxon:54:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/char-literal-to-int/error.r2.maxon:59:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 error E3005: specs/char-literal-to-int/error.r2.maxon:64:17: Value 98 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 error E3057: specs/char-literal-to-int/error.r2.maxon:70:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/char-literal-to-int/error.r2.maxon:82:10: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.r2.maxon:82:10: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3103: specs/char-literal-to-int/error.r2.maxon:87:11: division by zero: the divisor of '/' is always 0
-error E3057: specs/char-literal-to-int/error.r2.maxon:92:11: the divisor of '/' may be 0; handle the failure with 'try', or guard it with 'if d != 0'
+error E3057: specs/char-literal-to-int/error.r2.maxon:92:11: the divisor of '/' may be 0; guard it with 'if d != 0', or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.r2.maxon:97:2: Value 8 is outside the range of 'Index' (int(0 to 3))
 ```
 
@@ -14501,7 +14501,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.s11.maxon:6:40: the value may not fit Self, whose range is that of the type the call names; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s11.maxon:6:40: the value may not fit Self, whose range is that of the type the call names; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.s11.maxon:15:3: Cannot return 'int' from function declared to return 'Self': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 error E3005: specs/char-literal-to-int/error.s11.maxon:19:3: Cannot return 'int' from function declared to return 'Self': one body serves every instantiation, so a concrete type named here is claimed of every 'with' in the program — true of at most one of them. Pass a value of the parameter's own type, or make the call from a concrete instantiation, where the type argument is known
 error E2028: specs/char-literal-to-int/error.s11.maxon:23:12: ternary expression type mismatch: true branch is 'Self' but false branch is 'int'
@@ -14624,9 +14624,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.s5.maxon:8:16: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.s5.maxon:12:15: the value may not fit Frac (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.s5.maxon:18:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s5.maxon:8:16: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.s5.maxon:12:15: the value may not fit Frac (0 to 1); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.s5.maxon:18:12: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.s6 -->
@@ -14710,8 +14710,8 @@ error E2004: specs/char-literal-to-int/error.s6.maxon:27:15: Cannot operate on S
 error E2004: specs/char-literal-to-int/error.s6.maxon:31:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E2004: specs/char-literal-to-int/error.s6.maxon:35:15: Cannot operate on Self and int: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E3005: specs/char-literal-to-int/error.s6.maxon:39:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
-error E3057: specs/char-literal-to-int/error.s6.maxon:43:15: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/char-literal-to-int/error.s6.maxon:47:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s6.maxon:43:15: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/char-literal-to-int/error.s6.maxon:47:10: the value may not fit (Index, Index): an element may lie outside the range of its element there; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E2004: specs/char-literal-to-int/error.s6.maxon:51:12: Cannot operate on int and Self: 'self' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try self as FullRangeInt otherwise ...', or take its bits with 'self as Word64'
 error E3005: specs/char-literal-to-int/error.s6.maxon:56:3: Cannot return 'Self' from function declared to return 'Index' — a member of an extension of `int` is compiled ONCE for every integer type, so its `Self` is none of them in particular: convert the value first, with 'try <value> as Index otherwise ...', which fails where the receiver's value is outside 'Index'
 error E2028: specs/char-literal-to-int/error.s6.maxon:60:15: ternary expression type mismatch: true branch is 'Self' but false branch is 'int'
@@ -14782,7 +14782,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.s9.maxon:10:17: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.s9.maxon:10:17: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/char-literal-to-int/error.s9.maxon:14:3: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
 

@@ -1553,12 +1553,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:13:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:13:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:31:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:35:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:35:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:43:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:47:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:51:29: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:47:11: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-outside-the-alias-it-goes-to.maxon:51:29: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-variable-keeps-the-range-of-the-enum-value-assigned-to-it -->
@@ -1712,11 +1712,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:29:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:36:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:43:16: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:50:16: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:57:19: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:29:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:36:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:43:16: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:50:16: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-condition-on-an-enum-value-does-not-outlive-the-value.maxon:57:19: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.computed-raw-values-that-no-integer-type-holds -->
@@ -2047,12 +2047,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:32:23: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:32:23: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:37:25: Value 99 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
-error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:41:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:46:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:50:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:54:36: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:41:14: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:46:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:50:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:54:36: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:59:14: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:63:28: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 error E3057: specs/enum-full/error.a-constant-of-an-enum-is-held-to-its-raw-value.maxon:68:38: 'xs.get(n + top)' needs n + top < xs.count(), which is not known here: guard it with 'if n + top < xs.count()', or check it with 'try xs.get(n + top) otherwise …'
@@ -2255,11 +2255,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:21:19: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:26:22: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:34:9: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:42:19: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:55:22: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:21:19: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:26:22: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:34:9: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:42:19: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.arithmetic-of-an-enum-value-in-a-parallel-loop-and-in-a-message.maxon:55:22: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-constant-of-an-enum-whose-raw-values-are-refused-is-no-number -->
@@ -2544,7 +2544,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.h1-enum-divisor.maxon:38:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.h1-enum-divisor.maxon:38:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.h1-enum-operand-oob -->
@@ -2646,7 +2646,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.h1-enum-self-return.maxon:37:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.h1-enum-self-return.maxon:37:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.h1-ordering -->
@@ -2900,7 +2900,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.accumulate.maxon:48:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.accumulate.maxon:48:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.array-index-arg -->
@@ -3013,7 +3013,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.async-read.maxon:49:26: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.async-read.maxon:49:26: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.bits -->
@@ -3070,7 +3070,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.bits.maxon:44:11: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.bits.maxon:44:11: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.closure-plain -->
@@ -3184,7 +3184,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.closure-reads.maxon:46:14: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.closure-reads.maxon:46:14: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.closure-typed -->
@@ -3242,7 +3242,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.closure-typed.maxon:49:33: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.closure-typed.maxon:49:33: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.counter-step -->
@@ -3301,7 +3301,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.counter-step.maxon:50:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.counter-step.maxon:50:12: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.field-assign-whole -->
@@ -3615,7 +3615,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.generic-enum.maxon:49:12: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.generic-enum.maxon:49:12: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.iface-value -->
@@ -3688,7 +3688,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.iface-value.maxon:60:18: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.iface-value.maxon:60:18: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.loop-bound -->
@@ -3970,7 +3970,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.neg.maxon:44:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.neg.maxon:44:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.not -->
@@ -4027,7 +4027,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.not.maxon:44:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.not.maxon:44:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.optional-read -->
@@ -4165,7 +4165,7 @@ union Slot uses T
 end 'Slot'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.optional-unwrap.maxon:48:26: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.optional-unwrap.maxon:48:26: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.related-right -->
@@ -4225,7 +4225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.related-right.maxon:46:25: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.related-right.maxon:46:25: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.related-stale -->
@@ -4517,8 +4517,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.shifts.maxon:44:11: the result of 'shl' may be above the maximum of int(-9223372036854775808 to 9223372036854775807), 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.shifts.maxon:44:11: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.shifts.maxon:44:11: the result of 'shl' may be above the maximum of int(-9223372036854775808 to 9223372036854775807), 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.shifts.maxon:44:11: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.throwing-read-panic -->
@@ -4584,7 +4584,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.throwing-read-panic.maxon:53:44: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.throwing-read-panic.maxon:53:44: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.throwing-read -->
@@ -4650,7 +4650,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.throwing-read.maxon:53:42: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.throwing-read.maxon:53:42: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.tuple-assign -->
@@ -4768,7 +4768,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.tuple-read.maxon:47:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.tuple-read.maxon:47:11: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.two-enums -->
@@ -4825,7 +4825,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.two-enums.maxon:44:12: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.two-enums.maxon:44:12: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.while-bound -->
@@ -5126,7 +5126,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: specs/enum-full/error.big-raw-mixed-word.maxon:49:11: no 64-bit word holds both int(0 to 18446744073709551615) and Word: one may be negative and the other is past i64.max; cast one with 'as <Alias>' to a range that is not negative, or that stays within i64.max
-error E3057: specs/enum-full/error.big-raw-mixed-word.maxon:53:11: the result of '*' may be above the maximum of Word, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.big-raw-mixed-word.maxon:53:11: the result of '*' may be above the maximum of Word, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.big-raw -->
@@ -5188,7 +5188,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.big-raw.maxon:49:11: the result of '+' may be above the maximum of Full, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.big-raw.maxon:49:11: the result of '+' may be above the maximum of Full, 18446744073709551615; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.bits8 -->
@@ -5305,7 +5305,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.case-eq-does-not-narrow.maxon:45:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.case-eq-does-not-narrow.maxon:45:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.cast-float -->
@@ -5520,7 +5520,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.default-param-enum.maxon:44:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.default-param-enum.maxon:44:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.default-param -->
@@ -5577,7 +5577,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.default-param.maxon:44:11: the result of '*' may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.default-param.maxon:44:11: the result of '*' may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-vs-enum-order -->
@@ -5635,7 +5635,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.enum-vs-enum-order.maxon:44:29: the result of '-' may be below the minimum of Index, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.enum-vs-enum-order.maxon:44:29: the result of '-' may be below the minimum of Index, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.enum-vs-enum-unsound -->
@@ -5693,7 +5693,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.enum-vs-enum-unsound.maxon:44:25: the result of '-' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.enum-vs-enum-unsound.maxon:44:25: the result of '-' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.exitcode-low -->
@@ -5746,7 +5746,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.exitcode-low.maxon:45:11: the result of '*' may be below the minimum of ExitCode, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.exitcode-low.maxon:45:11: the result of '*' may be below the minimum of ExitCode, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: exitcode -->
@@ -5878,7 +5878,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.extremes-wrong.maxon:50:10: the result of '-' may be below the minimum of int(-9223372036854775807 to 9223372036854775807), -9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.extremes-wrong.maxon:50:10: the result of '-' may be below the minimum of int(-9223372036854775807 to 9223372036854775807), -9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.float-enum-int -->
@@ -6072,7 +6072,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.join-narrowed.maxon:50:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.join-narrowed.maxon:50:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.map-key -->
@@ -6376,7 +6376,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.no-raw-enum.maxon:54:11: the result of '*' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.no-raw-enum.maxon:54:11: the result of '*' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/enum-full/error.no-raw-enum.maxon:58:38: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
@@ -6440,7 +6440,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.not-equal-write.maxon:53:14: the divisor of '/' may be 0; handle the failure with 'try', or guard it with 'if v != 0'
+error E3057: specs/enum-full/error.not-equal-write.maxon:53:14: the divisor of '/' may be 0; guard it with 'if v != 0', or handle the failure with 'try'
 ```
 
 <!-- test: not-equal-zero -->
@@ -6609,7 +6609,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.one-case.maxon:48:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.one-case.maxon:48:11: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.panic-arg -->
@@ -7181,7 +7181,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.a1.maxon:36:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.a1.maxon:36:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a2 -->
@@ -7257,10 +7257,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.a2.maxon:25:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a2.maxon:34:12: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a2.maxon:43:12: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.a2.maxon:52:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.a2.maxon:25:14: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a2.maxon:34:12: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a2.maxon:43:12: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.a2.maxon:52:14: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3076: specs/enum-full/error.a2.maxon:60:9: type 'H' can only be constructed from within its own methods; use a static factory method instead
 ```
 
@@ -7312,9 +7312,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.d1.maxon:23:11: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.d1.maxon:27:11: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: specs/enum-full/error.d1.maxon:31:11: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.d1.maxon:23:11: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.d1.maxon:27:11: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: specs/enum-full/error.d1.maxon:31:11: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/enum-full/error.d1.maxon:35:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 error E3005: specs/enum-full/error.d1.maxon:39:41: Value 4 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
@@ -7623,7 +7623,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.p1.maxon:17:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.p1.maxon:17:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3005: specs/enum-full/error.p1.maxon:22:12: argument type mismatch for 'index': expected 'ElementIndex', got 'Word' — 'ElementIndex' does not hold every value of 'Word': cast it with 'as ElementIndex', which fails or converts a value outside 'ElementIndex', or give it a type that 'ElementIndex' holds
 ```
 
@@ -7744,7 +7744,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.s1.maxon:11:15: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/enum-full/error.s1.maxon:11:15: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: specs/enum-full/error.s1.maxon:15:16: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 

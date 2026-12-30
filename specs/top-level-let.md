@@ -4931,8 +4931,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-array-elem.maxon:46:15: 'KS.get(0)' needs 0 < KS.count(), which no guard can prove: the range analysis follows the count of a local and of its fields, not of 'KS'; check it with 'try KS.get(0) otherwise …', or bind 'KS' to a local and guard that
-error E3057: specs/top-level-let/error.const-array-elem.maxon:46:19: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-array-elem.maxon:46:15: 'KS.get(0)' needs 0 < KS.count(), which no guard can prove: the range analysis follows the count of a local and of its fields, not of 'KS'; bind 'KS' to a local and guard that, or check it with 'try KS.get(0) otherwise …'
+error E3057: specs/top-level-let/error.const-array-elem.maxon:46:19: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-arg -->
@@ -5169,7 +5169,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-compare.maxon:46:34: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-compare.maxon:46:34: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-divisor -->
@@ -5224,7 +5224,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-divisor.maxon:46:13: the divisor of '/' may be 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-divisor.maxon:46:13: the divisor of '/' may be 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-index -->
@@ -5339,7 +5339,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-let.maxon:47:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-let.maxon:47:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-requires-case -->
@@ -5457,7 +5457,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E2045: specs/top-level-let/error.const-enum-requires-cond.maxon:43:9: Function calls are not allowed in global variable initializers; 'wideOf()' is not a constant expression
-error E3057: specs/top-level-let/error.const-enum-requires-cond.maxon:46:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-requires-cond.maxon:46:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-requires -->
@@ -5516,7 +5516,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-requires.maxon:46:9: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-requires.maxon:46:9: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-return -->
@@ -5575,7 +5575,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-return.maxon:46:11: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-return.maxon:46:11: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-enum-static-call -->
@@ -5697,7 +5697,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-enum-static.maxon:47:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-enum-static.maxon:47:14: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-of-const-call -->
@@ -5887,7 +5887,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3167: specs/top-level-let/error.const-record-field.maxon:46:25: exported function 'R.make' names unexported enum 'Wide' in the type of parameter 'k'
-error E3057: specs/top-level-let/error.const-record-field.maxon:54:14: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-record-field.maxon:54:14: the result of '+' may be above the maximum of Index, 3; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-cond -->
@@ -6238,7 +6238,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-ordinal.maxon:46:21: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-ordinal.maxon:46:21: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: const-right-refused -->
@@ -6371,7 +6371,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/top-level-let/error.const-union-of.maxon:46:20: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/top-level-let/error.const-union-of.maxon:46:20: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.const-wide-loop -->

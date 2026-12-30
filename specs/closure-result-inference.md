@@ -984,7 +984,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/closure-result-inference/error.a-return-that-needs-a-narrowing-in-a-closure.maxon:14:66: the value may not fit Percent (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/closure-result-inference/error.a-return-that-needs-a-narrowing-in-a-closure.maxon:14:66: the value may not fit Percent (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-closures-value-of-another-type-names-no-declaration -->

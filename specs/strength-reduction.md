@@ -522,7 +522,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:11:19: the result of '/' may be above the maximum of Small, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:11:19: the result of '/' may be above the maximum of Small, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-unsigned-magic-divisor-agrees-with-the-hardware-divide -->

@@ -310,7 +310,7 @@ end 'storedKeyTable'
 // provesStoredKey is whether the key that the expression at gives, which a table at the place of receiver is accessed by, is
 // read out of the owner of that table, since being how many places had been written when the walk began to evaluate at.
 function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.NodeID, since Count) returns bool
-	if at == 0 or isDead(r, s: r.st) then return false
+	if at == 0 then return false
 	let table = try storedKeyTable(r, p: p, ms: ms, e: at, since: since) otherwise return false
 	let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver) otherwise return false
 	return q.same(table)
@@ -601,7 +601,7 @@ function storedRunProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	let run = keyRunOf(r, p: p, ms: ms, e: e, since: proof.since)
 	let o = try run.endExclusive.offset() otherwise return false
 	if o.exact and o.at.same(count) and not o.by.gt(ast.I128.zero()) and not tableReplaced(r, table: table, since: proof.since) then return true
-	if changedIn(o.at, written: r.written, since: proof.since) then return false
+	if changedSince(r, place: o.at, since: proof.since) then return false
 	let g = try rangeOffsetGap(r, hi: count, o: o) otherwise return false
 	return not g.isNeg()
 end 'storedRunProven'
@@ -823,7 +823,6 @@ typealias ArmKeyList = Array with ArmKey
 // other payload that holds a key is read as a part of the subject (lentFrom).
 function matchedKeys(mutates r Ranges, p ast.Project, ms ast.ModuleState, subject ast.NodeID, armsRef diag.U32) returns ArmKeyList
 	var keys = ArmKeyList.create(0)
-	if isDead(r, s: r.st) then return keys
 	for a in 0 upto ms.tree().listLen(armsRef) 'arms'
 		let arm = ms.tree().listAt(armsRef, index: a) as ast.NodeID
 		let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: arm)
@@ -1196,7 +1195,8 @@ function givesTypeParam(r Ranges, p ast.Project, ms ast.ModuleState, info ast.Ca
 end 'givesTypeParam'
 
 // noteGenericStore records the store at at into part, a place whose type names a type parameter, where an unread lend gives the
-// place: at an instance the value may hold a key, and the lend hide its owner (ir.requireGenericStores).
+// place: at an instance the value may hold a key, and the lend hide its owner (ir.requireGenericStores). A store that only a handler
+// that cannot run would reach is none: the author of the generic has no guard to write there, nor has the caller of the instance.
 function noteGenericStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, part ast.NodeID)
 	var lends = ast.UnreadLendList.create(0)
 	var h = holderOf(r, p: p, ms: ms, part: part, reads: false)
@@ -1205,7 +1205,15 @@ function noteGenericStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, a
 		if h.node == 0 then break 'up'
 		h = holderOf(r, p: p, ms: ms, part: h.node, reads: false)
 	end 'up'
-	if lends.count() == 0 or r.declared == ast.noFunc then return
+	if lends.count() == 0 or r.declared == ast.noFunc or leftToHandlers(r, at: at) then return
 	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.declared).declNode() as Count
 	r.found.stores.push(NotedStore.make(body, store: ast.GenericStore.make(at, part: exprText(ms.tree(), e: part), ty: typeOf(r, e: ast.throughPlace(ms.tree(), typing: r.typing, e: part)), lends: lends)))
 end 'noteGenericStore'
+
+// leftToHandlers is whether no path reaches the store at at only because the handler of a needless try never runs: a walk before the
+// one that judged the try reached it.
+function leftToHandlers(mutates r Ranges, at ast.NodeID) returns bool
+	if isDead(r, s: r.st) then return r.storesReached.has(at as Count)
+	r.storesReached.insert(at as Count, value: true)
+	return false
+end 'leftToHandlers'

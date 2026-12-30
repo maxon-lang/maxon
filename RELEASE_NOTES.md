@@ -134,6 +134,10 @@ release's version as its heading when the release is cut.
   facts at a time and followed three. So a `try` around an access or arithmetic that such a guard rules out is `E3944`, as
   around `xs.get(i)` behind `if i >= xs.count() then return 0` and forty other guards.
   Fix: remove the `try` and its handler, or run `maxon fix`.
+- A branch that can never run is checked like any other: arithmetic, a cast and a call with a `requires` line in it are held to a
+  guard or a `try`, as a `get` was before. Under `let level = 0 as Count`, `if level > 2 then print("{n - 1}")` is `E3057`, and a call
+  there of a function that `requires n <= 9` is `E3976`, unless something before it rules the failure out. 0.7.0 did not judge them.
+  Fix: remove the branch, or test there what it needs, `if level > 2 and n > 0 then print("{n - 1}")`.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.
@@ -1668,6 +1672,11 @@ release's version as its heading when the release is cut.
 - A read proven inside its collection and written in a map literal before a key that empties the collection
   (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
   the end.
+- An access in a branch that can never run was refused (`E3057`) with a message that asked for the guard that was there:
+  `if xs.count() > 0 then return xs.get(0)` past an `if` that always holds and returns, or `xs.get(i)` under `if level > 2` in a loop
+  over the indexes of `xs`, where `level` is always 0. 0.7.0 has the fault.
+- A `try` that covers nothing that can fail, whose handler reads an element, was refused for that read (`E3057`) and not for the
+  `try` (`E3944`), so that `maxon fix` left it. 0.7.0 has the fault.
 - An index proven from a variable or a count that its own expression then changed was read with no check:
   `xs.get(last)` after `let last = xs.count() - (1 if emptied(xs) else 1)` gave a value out of an array that was empty. Such a
   read is now refused ("Breaking changes", `E3057`). 0.7.0 has the fault.

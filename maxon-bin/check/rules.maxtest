@@ -98,7 +98,7 @@ function copiedState(mutates into States, from States, at Count) returns Count
 	end 'spans'
 	into.listAt(s).fields = from.listAt(at).fields.clone()
 	into.listAt(s).compared = from.listAt(at).compared.clone()
-	into.listAt(s).dead = from.listAt(at).dead
+	into.listAt(s).past = from.listAt(at).past
 	return s
 end 'copiedState'
 
@@ -270,7 +270,7 @@ end 'knownGaps'
 
 // holdsIn is whether a valuation is one the state describes.
 function holdsIn(st States, v Ints) returns bool
-	if st.listAt(theState).dead then return false
+	if st.listAt(theState).past > 0 then return false
 	if not st.spanAt(theState, slot: 0).has(ast.I128.fromCount(try v.get(0) otherwise panic("v: index out of range"))) or not st.spanAt(theState, slot: quantityPlace(second).root).has(ast.I128.fromCount(try v.get(second) otherwise panic("v: index out of range"))) 'local'
 		return false
 	end 'local'
@@ -298,7 +298,7 @@ function spanText(s Span) returns String
 end 'spanText'
 
 function stateText(st States) returns String
-	if st.listAt(theState).dead then return "dead"
+	if st.listAt(theState).past > 0 then return "dead"
 	var text = "a in {spanText(st.spanAt(theState, slot: 0))}, n in {spanText(st.spanAt(theState, slot: quantityPlace(second).root))}"
 	for i in 0 upto st.listAt(theState).fields.count() 'fields'
 		text = "{text}, {quantityText(st.listAt(theState).fieldAt(i).at)} in {spanText(st.listAt(theState).fieldAt(i).span)}"
@@ -578,7 +578,7 @@ end 'collectionStates'
 // guardSide narrows x by 'x + dx op y + dy', as the walk's rangeCompareAt does: the relation the comparison records, then
 // x's span by other, the span of y's side as the walk's rangeSidePeek gives it.
 function guardSide(mutates st States, x Place, dx ast.I128, op String, y SidePlace, dy ast.I128, exact bool, other Span)
-	if st.listAt(theState).dead then return
+	if st.listAt(theState).past > 0 then return
 	match y 'y'
 		placed(py) then relateShifted(st, x: x, dx: dx, op: op, y: py, dy: dy, exact: exact)
 		constant then break
@@ -664,7 +664,7 @@ end 'isCollection'
 // provenAccess is whether the state proves an access's requirement on the count of the collection at holder, as the walk's
 // rangeProves decides it: from the count's span less the index's, or, for an index, the count's least distance above it.
 function provenAccess(st States, holder Count, index AccessIndex, requirement ast.Precondition, width Count) returns bool
-	if st.listAt(theState).dead then return false
+	if st.listAt(theState).past > 0 then return false
 	let count = placeCount(holderPlace(holder))
 	let known = spanOf(st, p: count)
 	return match index 'index'
@@ -1027,8 +1027,8 @@ type Bounds
 	export var gapFacts as Count
 
 	static function of(st States, derive bool, places PlaceList) returns Bounds
-		var out = Bounds{dead: st.listAt(theState).dead, qs: Ints.create(0), lows: Smalls.create(0), highs: Smalls.create(0), nonZero: ByteArray.create(0), his: Ints.create(0), los: Ints.create(0), gaps: Smalls.create(0), spanFacts: 0, gapFacts: 0}
-		if st.listAt(theState).dead then return out
+		var out = Bounds{dead: st.listAt(theState).past > 0, qs: Ints.create(0), lows: Smalls.create(0), highs: Smalls.create(0), nonZero: ByteArray.create(0), his: Ints.create(0), los: Ints.create(0), gaps: Smalls.create(0), spanFacts: 0, gapFacts: 0}
+		if st.listAt(theState).past > 0 then return out
 		for q in 0 upto quantities 'locals'
 			if isLocalQuantity(q) then out.addSpan(q, s: st.spanAt(theState, slot: quantityPlace(q).root))
 		end 'locals'
@@ -1362,7 +1362,7 @@ function joinStates() returns Abstracts
 	let spans = spanChoices()
 	var out = Abstracts.create(0)
 	var dead = freshAbstract()
-	dead.listAt(theState).dead = true
+	dead.listAt(theState).past = 1
 	out.push(dead)
 	var pick = Ints.create(quantities)
 	for s0 in 0 upto spans.count() 'a'
@@ -1441,6 +1441,38 @@ test 'a join of two paths from one state keeps only what both know, whatever one
 		end 'ops'
 	end 'states'
 end 'a join of two paths from one state keeps only what both know, whatever one of them did'
+
+// groupAt is the group that the place p lies in in the state s of states, by its id.
+function groupAt(states States, s Count, p Place) returns Count
+	let spot = try states.listAt(s).compared.known(p) otherwise panic("rules: a place that was compared lies nowhere")
+	return (try states.listAt(s).compared.groups.get(spot.group) otherwise panic("rules: no group {spot.group}")).id
+end 'groupAt'
+
+test 'states past a test that no value meets keep the groups of what it does not test, and hold new ones of what it does'
+	var states = freshAbstract()
+	let count = quantityPlace(1)
+	let gap = ast.I128.one()
+	states.listAt(theState).compared.relate(quantityPlace(0), lo: quantityPlace(2), gap: gap)
+	states.listAt(theState).compared.relate(quantityPlace(2), lo: count, gap: gap)
+	var tested = [groupAt(states, s: theState, p: count)] as Ints
+	for way in 0 upto 4 'ways'
+		var s = theState
+		if way < 2 'test'
+			s = states.pastTest(theState, places: [count.clone()])
+		end 'test' else 'narrowed'
+			s = states.copyOf(theState)
+			states.narrow(s, p: count, v: Span.make(ast.I128.one(), hi: ast.I128.zero()))
+		end 'narrowed'
+		if states.listAt(s).compared.isKnown(count) then panic("rules: a state past a test knows how the place tested compared")
+		states.listAt(s).compared.relate(count, lo: quantityPlace(0), gap: gap)
+		let group = groupAt(states, s: s, p: count)
+		if tested.contains(group) then panic("rules: the place tested lies in the group {group} of another state")
+		tested.push(group)
+		for q in [0 as Count, 2] 'kept'
+			if groupAt(states, s: s, p: quantityPlace(q)) != groupAt(states, s: theState, p: quantityPlace(q)) then panic("rules: {quantityText(quantityPlace(q))} lies in another group past a test that is not of it")
+		end 'kept'
+	end 'ways'
+end 'states past a test that no value meets keep the groups of what it does not test, and hold new ones of what it does'
 
 function checkJoins(starts Abstracts, u Universe)
 	var v = Ints.create(quantities)

@@ -1934,7 +1934,7 @@ function show(m M) returns Integer
 			text(s) then seen = (s.byteLength() as Integer) and fallthrough
 			silent then continue
 		end 'k'
-		n = n + 2
+		n = 2
 	end 'spin'
 	return n if seen > 0 else 99
 end 'show'

@@ -588,7 +588,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:15:27: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:15:27: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-mixed-expression-is-guarded-as-a-struct-literal-field -->
@@ -614,7 +614,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:28: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:28: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 <!-- test: a-mixed-expression-is-guarded-as-an-assigned-field -->
 ```maxon
@@ -642,7 +642,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:20:18: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:20:18: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 <!-- test: a-mixed-expression-in-range-is-stored-in-a-field -->
 ```maxon
@@ -700,7 +700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:20:41: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:20:41: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 <!-- test: a-mixed-expression-is-guarded-as-its-match-arm-merge -->
 ```maxon
@@ -729,7 +729,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:16:22: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:16:22: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 <!-- test: error.a-mixed-expression-no-operand-of-which-fits-the-field -->
 ```maxon
@@ -754,7 +754,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:24: the result of '+' may be above the maximum of BlockId, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:24: the result of '+' may be above the maximum of BlockId, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 <!-- test: an-implements-alias-widens-to-its-parent -->
 `typealias FooId = int(0 to 1000) implements ElementIndex` keeps its own range and is a subtype of
@@ -857,7 +857,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:21: the value may not fit FooId (0 to 1000); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:21: the value may not fit FooId (0 to 1000); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-ternary-over-two-siblings-joins-to-their-parent -->
@@ -2050,7 +2050,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:20: the result of '-' may be below the minimum of Wide, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:20: the result of '-' may be below the minimum of Wide, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-loop-variable-carries-the-element-alias -->
@@ -2814,7 +2814,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:11:23: the result of '+' may be above the maximum of Score, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:11:23: the result of '+' may be above the maximum of Score, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-array-literal-of-sums-holds-each-sum-whole -->
@@ -2879,7 +2879,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:7:9: the value may not fit Narrow (0 to 16); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:7:9: the value may not fit Narrow (0 to 16); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-int-alias-converts-at-a-float-alias-return -->

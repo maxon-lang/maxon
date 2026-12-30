@@ -251,7 +251,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:17: the result of '+' may be above the maximum of Int, 9223372036854775807; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:17: the result of '+' may be above the maximum of Int, 9223372036854775807; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 error E3057: <fragment>:10:24: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 

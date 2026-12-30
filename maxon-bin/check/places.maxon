@@ -168,14 +168,6 @@ end 'placeCount'
 // stays below it.
 let maxElementCount = 4611686018427387904 as Count
 
-// changedIn is whether a place overlaps one of the places written from since on.
-function changedIn(p Place, written PlaceList, since Count) returns bool
-	for i in since upto written.count() 'each'
-		if written.get(i).changes(p) then return true
-	end 'each'
-	return false
-end 'changedIn'
-
 // PlaceSpan is what is known of a field.
 type PlaceSpan
 	export var at as Place
@@ -284,8 +276,11 @@ function isCountOfAny(p Place, tables PlaceList) returns bool
 end 'isCountOfAny'
 
 // RangeState is what the analysis knows at a point of a function: the span of each integer local by its slot (the trie of
-// slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, how places compare, or that
-// no path reaches the point. A state that something keeps to come back to is kept, and is copied before it changes; the
+// slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, and how places compare. past is how
+// many points that no path passes lie before it: 0 where a path reaches it. A state past one knows what was known there and learns
+// from the code that follows as any does, so that code no path reaches is judged as other code is; past a test that no value meets it
+// knows of the places tested what the test says and no more (States.pastTest), so what it knows never contradicts itself. A join takes
+// no notice of it beside a state that lies past fewer. A state that something keeps to come back to is kept, and is copied before it changes; the
 // current state is changed in place otherwise, so a run of statements copies nothing.
 type RangeState
 	export var root as Count
@@ -296,12 +291,23 @@ type RangeState
 	export var nodeFloor as Count
 	export var fields as PlaceSpanList
 	export var compared as Comparisons
-	export var dead as bool
+	export var past as Count
+	// typed is the root of the spans that the locals' types say.
+	export var typed as Count
+	// ended is whether the path ended here, as at a return, and no code has begun after it: what takes a value that was never made is
+	// not judged.
+	export var ended as bool
 	export var kept as bool
 
-	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, dead bool, kept bool) returns RangeState
-		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), compared: Comparisons.none(), dead: dead, kept: kept}
+	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, past Count, typed Count, kept bool) returns RangeState
+		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), compared: Comparisons.none(), past: past, typed: typed, ended: false, kept: kept}
 	end 'make'
+
+	// passNone makes the state one past a point that no path passes.
+	function passNone(mutates self)
+		past = table.successor(past)
+		ended = false
+	end 'passNone'
 
 	// fieldIndex is where fields holds what is known of the place p.
 	function fieldIndex(p Place) returns Count throws ast.Miss
@@ -376,7 +382,6 @@ type RangeState
 	// count: a fact on the count that the effect cannot falsify stays, moved by an exact amount, and the others go, as does
 	// every fact on a place inside the collection that is not its count.
 	function affect(mutates self, holder Place, effect ast.CountEffect)
-		if dead then return
 		match effect 'effect'
 			countKeep then self.drop(Gone.besides(holder.clone()))
 			countGrow then self.widenCount(holder, grows: true)
@@ -390,7 +395,7 @@ type RangeState
 	// affectCollection is affect on a collection, whose count lies from 0 to maxElementCount where nothing bounds it: a step
 	// up from there leaves the count at least 1, which a pop, a first or a last after a push needs.
 	function affectCollection(mutates self, holder Place, effect ast.CountEffect)
-		if effect == ast.CountEffect.countGrowOne and not dead 'grows'
+		if effect == ast.CountEffect.countGrowOne 'grows'
 			let measure = placeCount(holder)
 			if not self.hasFieldSpan(measure) 'unbounded'
 				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
@@ -438,7 +443,6 @@ type RangeState
 	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
 	// count on the side it grows from stays, as its lowest does, and every other fact on the place goes.
 	function keepTables(mutates self, holder Place, tables PlaceList)
-		if dead then return
 		for table in tables 'tables'
 			self.widenCount(table, grows: true)
 		end 'tables'
@@ -449,17 +453,20 @@ type RangeState
 	function shiftCount(mutates self, holder Place, by ast.I128)
 		self.drop(Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
+		var never = false
 		for i in 0 upto fields.count() 'fields'
 			if fields.get(i).at.same(measure) 'count'
 				let lo = ast.maxI128(fields.get(i).span.lo.add(by), b: ast.I128.zero())
 				let hi = ast.minI128(fields.get(i).span.hi.add(by), b: ast.I128.fromCount(maxElementCount))
-				if lo.gt(hi) 'never'
-					dead = true
-					return
-				end 'never'
+				never = lo.gt(hi)
 				fields.get(i).span = Span.make(lo, hi: hi)
 			end 'count'
 		end 'fields'
+		if never 'never'
+			self.passNone()
+			self.drop(Gone.overlapping(measure))
+			return
+		end 'never'
 		compared.shift(measure, by: by)
 	end 'shiftCount'
 
@@ -749,7 +756,7 @@ function emptyComparison(truth bool) returns String
 	return "==" if truth else "!="
 end 'emptyComparison'
 
-// deadState is the state no path reaches, which holds nothing: the first of the arena, which is never released.
+// deadState is no state, which a join takes no notice of: the first of the arena, which is never released. No code is walked from it.
 let deadState = 0 as Count
 
 // ArenaMark is where the arenas of States ended at a mark, which release cuts them back to.
@@ -782,7 +789,7 @@ type States
 		var trie = SpanTrie.new()
 		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
-		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, dead: true, kept: true))
+		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, past: maxElementCount, typed: root, kept: true))
 		return States{list: list, trie: trie, marks: ArenaMarks.create(0), forks: 0 as Count, steps: 0 as Count}
 	end 'new'
 
@@ -826,11 +833,51 @@ type States
 		let nodeFloor = trie.nodes.count()
 		let root = trie.fresh(n)
 		let id = list.count()
-		var made = RangeState.make(root, slots: n, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false)
+		var made = RangeState.make(root, slots: n, chunkFloor: chunkFloor, nodeFloor: nodeFloor, past: 0 as Count, typed: root, kept: false)
 		made.compared.fork(self.newFork())
 		list.push(made)
 		return id
 	end 'state'
+
+	// typesKnown says that the state s knows of its locals what their types say and no more, which every state made of it knows of a
+	// local that it forgets.
+	function typesKnown(mutates self, s Count)
+		self.share(s)
+		let root = self.listAt(s).root
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).typed = root
+	end 'typesKnown'
+
+	// pastEnd is the state of code past s, where the path ends: one that no path reaches, which knows what s does.
+	function pastEnd(mutates self, s Count) returns Count
+		let out = self.copyOf(s)
+		(try list.get(out) otherwise panic("ranges: a state past the arena's")).passNone()
+		return out
+	end 'pastEnd'
+
+	// pastTest is the state of code past s and a test of the places that no value meets: it knows what s does, but of the places tested
+	// what their types say. What the test says of them is the caller's to add.
+	function pastTest(mutates self, s Count, places PlaceList) returns Count
+		let out = self.pastEnd(s)
+		for place in places 'places'
+			self.forget(out, p: place)
+		end 'places'
+		return out
+	end 'pastTest'
+
+	// forget takes out what the state s knows of the place p beyond its type, and how any other compares with it.
+	function forget(mutates self, s Count, p Place)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).drop(Gone.overlapping(p.clone()))
+		if not p.isLocal() then return
+		let typed = trie.spanAt(self.listAt(s).typed, n: self.listAt(s).slots, slot: p.root).clone()
+		self.setSpan(s, slot: p.root, v: typed)
+	end 'forget'
+
+	// isPast is whether the state a lies past more points that no path passes than b, so that a join of the two is b. Of two that lie
+	// past as many, one that has ended goes nowhere, and the other is the code after it.
+	function isPast(a Count, b Count) returns bool
+		if self.listAt(a).past == self.listAt(b).past then return self.listAt(a).ended and not self.listAt(b).ended
+		return self.listAt(a).past > self.listAt(b).past
+	end 'isPast'
 
 	// knownAt is what the state s knows of an integer place, if anything beyond its type, and leastAt the least that hi - lo can
 	// be in it by the relations: the queries of a state that is not the one being changed.
@@ -876,10 +923,11 @@ type States
 		(try list.get(s) otherwise panic("ranges: a state past the arena's")).refineField(p, v: v)
 	end 'refine'
 
-	// narrow refines p to v in the state s, where a v that holds no value means no path reaches the state.
+	// narrow refines p to v in the state s, where a v that holds no value means that no path passes, and p is forgotten.
 	function narrow(mutates self, s Count, p Place, v Span)
 		if rulesOut(v) 'never'
-			(try list.get(s) otherwise panic("ranges: a state past the arena's")).dead = true
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).passNone()
+			self.forget(s, p: p)
 			return
 		end 'never'
 		self.refine(s, p: p, v: v)
@@ -892,7 +940,6 @@ type States
 	// A local the body writes has its type's span again, by wide; a count that only grows keeps its lowest and a relation it
 	// lies above, and one that only shrinks keeps its highest and a relation it lies below.
 	function keepThrough(mutates self, s Count, scans LoopScans, loop Count, mutable ByteArray, wide SpanList)
-		if self.listAt(s).dead then return
 		var opaque = false
 		for i in scans.loopAt(loop).first upto scans.loopAt(loop).past 'locals'
 			if scans.effectAt(i).opaque 'opaque'
@@ -1030,13 +1077,11 @@ type States
 	end 'copyOf'
 
 	// joined is the state where the paths of a and b meet, which may be a or b itself. It knows what both know, and may
-	// share the spans of either, as a join remembers what it found of them.
+	// share the spans of either, as a join remembers what it found of them. Where one lies past more points that no path passes
+	// (isPast), it is the other.
 	function joined(mutates self, a Count, b Count) returns Count
-		let aDead = self.listAt(a).dead
-		let bDead = self.listAt(b).dead
-		if aDead and bDead then return deadState
-		if aDead then return b
-		if bDead or a == b then return a
+		if self.isPast(a, b: b) then return b
+		if a == b or self.isPast(b, b: a) then return a
 		let slots = self.listAt(a).slots
 		if self.listAt(b).slots != slots then panic("ranges: a join of states of {slots} and {self.listAt(b).slots} slots")
 		let chunkFloor = trie.chunks.count()
@@ -1049,7 +1094,12 @@ type States
 			self.share(b)
 		end 'shared'
 		let out = list.count()
-		list.push(RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false))
+		let past = self.listAt(a).past
+		let typed = self.listAt(a).typed
+		let ended = self.listAt(a).ended and self.listAt(b).ended
+		var made = RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, past: past, typed: typed, kept: false)
+		made.ended = ended
+		list.push(made)
 		for i in 0 upto self.listAt(a).fields.count() 'fields'
 			if let other = try self.listAt(b).fieldSpan(self.listAt(a).fieldAt(i).at) 'other'
 				joinField(list, out: out, a: a, i: i, other: other)

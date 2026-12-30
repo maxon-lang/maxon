@@ -89,7 +89,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:13:17: the value may not fit Integer (-9223372036854775808 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:13:17: the value may not fit Integer (-9223372036854775808 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-whole-word-pattern-reaches-an-unsigned-quantity-unguarded -->
@@ -790,7 +790,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:5:15: the result of 'shl' may be above the maximum of Mask, 65535; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:5:15: the result of 'shl' may be above the maximum of Mask, 65535; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-loop-carried-signed-accumulator-returned-as-an-unsigned-quantity-is-refused -->
@@ -817,7 +817,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:13:9: the value may not fit Word (0 to 18446744073709551615); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:13:9: the value may not fit Word (0 to 18446744073709551615); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-signed-counter-argument-to-an-unsigned-quantity-parameter-is-refused -->
@@ -903,7 +903,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:17: the result of '-' may be below the minimum of AboveTen, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:17: the result of '-' may be below the minimum of AboveTen, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-signed-counter-through-an-interface-to-an-unsigned-quantity-parameter-is-refused -->
@@ -978,7 +978,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:24:19: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:24:19: the result of '-' may be below the minimum of Count, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused -->
@@ -1465,7 +1465,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:5:11: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:5:11: the result of '-' may be below the minimum of Count, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -1490,7 +1490,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:9:15: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:9:15: the result of '-' may be below the minimum of Count, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: an-unsigned-difference-without-a-borrow-is-admitted-folded-and-at-run-time -->
@@ -1557,7 +1557,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/raw-bit-patterns/error.a-pattern-compared-with-a-negative-constant-is-not-narrowed.maxon:5:38: the value may not fit Index (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/raw-bit-patterns/error.a-pattern-compared-with-a-negative-constant-is-not-narrowed.maxon:5:38: the value may not fit Index (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-pattern-compared-with-a-negative-constant-runs-each-branch-by-its-signed-reading -->

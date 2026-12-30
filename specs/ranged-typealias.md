@@ -390,7 +390,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:7:9: the value may not fit Narrow (-3.4028234663852886E+38 to 3.4028234663852886E+38); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:7:9: the value may not fit Narrow (-3.4028234663852886E+38 to 3.4028234663852886E+38); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ### Float range check: a full-range alias is NOT guarded
@@ -1993,7 +1993,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:11:14: the value may not fit BelowMinusOne (-9223372036854775808 to -2); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:11:14: the value may not fit BelowMinusOne (-9223372036854775808 to -2); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: negative-upper-bound-in-range-control -->
@@ -2428,7 +2428,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:15:21: the result of '-' may be below the minimum of Percent, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:15:21: the result of '-' may be below the minimum of Percent, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ### An argument at an OPAQUE type parameter is checked against what the INSTANCE bound it to
@@ -3448,7 +3448,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:16:11: the result of '*' may be above the maximum of Small, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:16:11: the result of '*' may be above the maximum of Small, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 #### THE SAME VALUE returned from three places is three sites, each judged on its own
@@ -3477,8 +3477,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:10: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:11:10: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:10: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:11:10: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 #### The last of those three sites, against a range with a floor
@@ -3506,9 +3506,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:10: the value may not fit Narrow (10 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:11:10: the value may not fit Narrow (10 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:13:9: the value may not fit Narrow (10 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:10: the value may not fit Narrow (10 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:11:10: the value may not fit Narrow (10 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:13:9: the value may not fit Narrow (10 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ### Each `return` is refused at its own line, whatever order the code is built in
@@ -3542,8 +3542,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:10:11: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:14:9: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:10:11: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:14:9: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 #### A `return` that follows a cast in the same branch
@@ -3574,8 +3574,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:8:10: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
-error E3057: <fragment>:13:10: the value may not fit Small (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:10: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
+error E3057: <fragment>:13:10: the value may not fit Small (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ## A RANGED ALIAS'S TYPE IDENTITY IS ITS DECLARATION, NOT ITS RANGE

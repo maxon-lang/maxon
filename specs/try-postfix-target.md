@@ -377,10 +377,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 ```Maxoncstderr:x64-windows
-error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/try-postfix-target/error.two-throwing-calls-in-one-chain.maxon:16:9: the value may not fit ExitCode (0 to 4294967295); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.chained-non-throwing-method -->

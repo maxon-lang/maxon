@@ -309,7 +309,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:4:38: the result of '+' may be above the maximum of Codepoint, 1114111; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:4:38: the result of '+' may be above the maximum of Codepoint, 1114111; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: truncated-sequences-stop-at-the-buffer-end -->

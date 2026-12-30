@@ -261,7 +261,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/safety/error.divide-without-try.maxon:10:14: the divisor of '/' may be 0; handle the failure with 'try', or guard it with 'if d != 0'
+error E3057: specs/safety/error.divide-without-try.maxon:10:14: the divisor of '/' may be 0; guard it with 'if d != 0', or handle the failure with 'try'
 ```
 
 <!-- test: error.mod-without-try -->
@@ -279,7 +279,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/safety/error.mod-without-try.maxon:10:14: the divisor of 'mod' may be 0; handle the failure with 'try', or guard it with 'if d != 0'
+error E3057: specs/safety/error.mod-without-try.maxon:10:14: the divisor of 'mod' may be 0; guard it with 'if d != 0', or handle the failure with 'try'
 ```
 
 ### A `try` over a parenthesized name

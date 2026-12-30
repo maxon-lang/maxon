@@ -40,7 +40,7 @@ end 'clamp'
 named `one` is refused where the call stands, at the multiplication:
 
 ```text
-error E3057: the result of '*' may be above the maximum of Percent, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: the result of '*' may be above the maximum of Percent, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 ### A call argument is checked at the call
@@ -128,7 +128,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:16:19: the result of '*' may be above the maximum of Percent, 100; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:16:19: the result of '*' may be above the maximum of Percent, 100; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: range-check-panic.in-range -->
@@ -444,7 +444,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:29:15: the value may not fit Level (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:29:15: the value may not fit Level (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: range-check-panic.error.a-cast-to-an-alias-beside-a-same-named-type-names-it-as-its-file-spells-it -->
@@ -483,7 +483,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: app/<fragment>:25:11: the value may not fit Score (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: app/<fragment>:25:11: the value may not fit Score (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: range-check-panic.a-cast-to-the-library-alias-beside-an-authors-type-resolves-to-the-library -->
@@ -536,7 +536,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:7:15: the value may not fit HashValue (0 to 3); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:7:15: the value may not fit HashValue (0 to 3); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: range-check-panic.error.literal-cast-to-inner-alias -->
@@ -891,7 +891,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:17:16: the result of '-' may be below the minimum of NonZero, 1; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:17:16: the result of '-' may be below the minimum of NonZero, 1; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -917,7 +917,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:12:17: the value may not fit SmallInt (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:12:17: the value may not fit SmallInt (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -937,7 +937,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:7:9: the value may not fit Narrow (0 to 10); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:7:9: the value may not fit Narrow (0 to 10); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -955,7 +955,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:5:11: the result of '*' may be above the maximum of SmallInt, 10; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:5:11: the result of '*' may be above the maximum of SmallInt, 10; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -1047,7 +1047,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:11:15: the value may not fit Byte (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:11:15: the value may not fit Byte (0 to 255); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -1162,7 +1162,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:20:9: the result of '-' may be above the maximum of Wide, 1000; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:20:9: the result of '-' may be above the maximum of Wide, 1000; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -1546,7 +1546,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:15:24: the value may not fit NonNeg (0 to 9223372036854775807); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:15:24: the value may not fit NonNeg (0 to 9223372036854775807); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -2010,7 +2010,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:13:16: the value may not fit Percent (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:13:16: the value may not fit Percent (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 
@@ -2049,7 +2049,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:22:16: the value may not fit Percent (0 to 100); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:22:16: the value may not fit Percent (0 to 100); check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: a-large-count-reaches-a-function-value-through-a-generic-cell -->
@@ -2332,7 +2332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:4:44: the result of '-' may be below the minimum of Count, 0; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:4:44: the result of '-' may be below the minimum of Count, 0; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-sum-of-two-aliased-values-passed-to-their-alias-is-refused -->
@@ -2358,7 +2358,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: <fragment>:14:33: the result of '+' may be above the maximum of RegNum, 63; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:14:33: the result of '+' may be above the maximum of RegNum, 63; check the operands first with an 'if' that rules it out, or handle the failure with 'try'
 ```
 
 <!-- test: error.a-user-pop-over-a-literal-array-proves-nothing-about-its-result -->
