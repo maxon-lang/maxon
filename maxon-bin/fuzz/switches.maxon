@@ -1,0 +1,476 @@
+// The program of switches whose arms only give constants, which stands beside a seed's main program, is written to be accepted
+// and draws from a stream of its own. Each switch runs for every case, inside its arms and outside them, so that what the
+// executable computes or reads for it is held to the tests that the interpreter runs. Its constants are progressions, some at
+// the limits of their type or across the limits of a word, and ones that are none.
+
+let switchSeedOffset = 982451653 as Count
+
+// switchSeedsIn is how many seeds take one such program.
+let switchSeedsIn = 8 as Count
+
+let switchesLeast = 3 as Count
+
+let switchesExtra = 4 as Count
+
+// switchFewPercent is how many switches have fewer than the three cases that the optimizer needs to compute or read their
+// constants instead of testing them.
+let switchFewPercent = 25 as Count
+
+let switchFewLeast = 1 as Count
+
+let switchFewExtra = 2 as Count
+
+let switchManyLeast = 3 as Count
+
+let switchManyExtra = 14 as Count
+
+let switchEnumPercent = 25 as Count
+
+let switchJoinPercent = 35 as Count
+
+let switchGappedPercent = 25 as Count
+
+let switchGapPercent = 25 as Count
+
+let switchGapExtra = 2 as Count
+
+// switchTogetherPercent is how often an arm takes the case before its own too, where both give one constant.
+let switchTogetherPercent = 40 as Count
+
+let switchSlackPercent = 30 as Count
+
+let switchSlackBound = 8 as SwitchWord
+
+let switchLongStepPercent = 15 as Count
+
+let switchDescendingPercent = 50 as Count
+
+let switchRepeatsExtra = 3 as Count
+
+// switchSameAgainPercent is how often a constant of a loose switch is the one before it.
+let switchSameAgainPercent = 35 as Count
+
+let switchLeadPercent = 30 as Count
+
+let switchEqualAfterLeapPercent = 70 as Count
+
+// switchOutside is how far a walk goes past the first and the last case.
+let switchOutside = 3 as SwitchWord
+
+let switchWordLowest = -9223372036854775808 as SwitchWord
+
+let switchWordHighest = 9223372036854775807 as SwitchWord
+
+let switchSubject = "SwSubject"
+
+typealias SwitchWord = int(i64.min to i64.max)
+
+typealias SwitchWords = Array with SwitchWord
+
+typealias SwitchMarks = Array with bool
+
+type SwitchLimits
+	var lowest as SwitchWord
+	var highest as SwitchWord
+
+	static function of(lowest SwitchWord, highest SwitchWord) returns SwitchLimits
+		return SwitchLimits{lowest: lowest, highest: highest}
+	end 'of'
+end 'SwitchLimits'
+
+// SwitchType is the type that a switch gives. A constant of one is held as the word that the executable holds, so the
+// highest of the unsigned type is -1.
+enum SwitchType
+	whole = "SwWhole"
+	unsigned = "SwUnsigned"
+	byte = "SwByte"
+	short = "SwShort"
+	half = "SwHalf"
+
+	function range() returns String
+		return match self 'type'
+			whole gives "int(i64.min {kwTo} i64.max)"
+			unsigned gives "int(0 {kwTo} u64.max)"
+			byte gives "int(-128 {kwTo} 127)"
+			short gives "int(0 {kwTo} 65535)"
+			half gives "int(-2147483648 {kwTo} 2147483647)"
+		end 'type'
+	end 'range'
+
+	// Records, and not two matches that give the limits as constants: the seed compiles this file, and it panics at such a match
+	// (maxon-lang/maxon#1209).
+	function limits() returns SwitchLimits
+		return match self 'type'
+			whole gives SwitchLimits.of(switchWordLowest, highest: switchWordHighest)
+			unsigned gives SwitchLimits.of(0, highest: -1)
+			byte gives SwitchLimits.of(-128, highest: 127)
+			short gives SwitchLimits.of(0, highest: 65535)
+			half gives SwitchLimits.of(-2147483648, highest: 2147483647)
+		end 'type'
+	end 'limits'
+
+	// wordSized is whether the type has as many values as a word.
+	function wordSized() returns bool
+		return match self 'type'
+			whole or
+			unsigned gives true
+			byte or
+			short or
+			half gives false
+		end 'type'
+	end 'wordSized'
+
+	function literal(word SwitchWord) returns String
+		if self != SwitchType.unsigned or word >= 0 then return "{word}"
+		let below = (-1 - word) as Count
+		return "{maxCount - below}"
+	end 'literal'
+end 'SwitchType'
+
+// SwitchForm is how the constants of a switch follow each other.
+enum SwitchForm
+	// run is a progression, and atHighest and atLowest one that ends or starts at a limit of the type.
+	run
+	atHighest
+	atLowest
+	// repeatsHighest and repeatsLowest arrive at a limit and give their last constant again.
+	repeatsHighest
+	repeatsLowest
+	// leap has two constants whose difference leaves the word.
+	leap
+	// odd is a progression but for one constant.
+	odd
+	loose
+end 'SwitchForm'
+
+typealias SwitchForms = Array with SwitchForm
+
+typealias SwitchTypes = Array with SwitchType
+
+// SwitchPlan is one switch: its cases in ascending order, which are ordinals where the subject is an enum, the constant of
+// each, and whether the arm of the case before takes each too. An enum has no default.
+type SwitchPlan
+	var kind as SwitchType
+	var enumerated as bool
+	var cases as SwitchWords
+	var values as SwitchWords
+	var together as SwitchMarks
+	var fallback as SwitchWord
+	// joins is whether the constant goes on within the function and is not returned from the match.
+	var joins as bool
+
+	static function make(kind SwitchType, enumerated bool, consumes cases SwitchWords, consumes values SwitchWords, consumes together SwitchMarks, fallback SwitchWord, joins bool) returns SwitchPlan
+		return SwitchPlan{kind: kind, enumerated: enumerated, cases: cases, values: values, together: together, fallback: fallback, joins: joins}
+	end 'make'
+end 'SwitchPlan'
+
+typealias SwitchPlans = Array with SwitchPlan
+
+function switchPlus(a SwitchWord, b SwitchWord) returns SwitchWord
+	return try a + b otherwise panic("fuzz: a constant past the word")
+end 'switchPlus'
+
+function switchMinus(a SwitchWord, b SwitchWord) returns SwitchWord
+	return try a - b otherwise panic("fuzz: a constant past the word")
+end 'switchMinus'
+
+function switchWordOf(n Count) returns SwitchWord
+	return try n as SwitchWord otherwise panic("fuzz: a count past the word")
+end 'switchWordOf'
+
+function switchReversed(words SwitchWords) returns SwitchWords
+	var out = SwitchWords.create(0)
+	var i = words.count()
+	while i > 0 'back'
+		i = i - 1
+		out.push(table.itemAt(words, at: i))
+	end 'back'
+	return out
+end 'switchReversed'
+
+function switchTurned(mutates rng Rand, words SwitchWords) returns SwitchWords
+	return switchReversed(words) if rng.chance(switchDescendingPercent) else words.clone()
+end 'switchTurned'
+
+function switchClimb(from SwitchWord, step SwitchWord, count Count) returns SwitchWords
+	var out = SwitchWords.create(0)
+	var next = from
+	for i in 0 upto count 'each'
+		if i > 0 then next = switchPlus(next, b: step)
+		out.push(next)
+	end 'each'
+	return out
+end 'switchClimb'
+
+// switchStep is a step that a progression of count constants of the type fits in.
+function switchStep(mutates rng Rand, kind SwitchType, count Count) returns SwitchWord
+	if kind.wordSized() and rng.chance(switchLongStepPercent) 'long'
+		return try switchWordHighest / switchWordOf(count) otherwise panic("fuzz: no constants to step over")
+	end 'long'
+	return chosen(rng, from: [1 as SwitchWord, 1, 2, 3, 7] as SwitchWords)
+end 'switchStep'
+
+// switchSlack is how far short of its limit a progression stops, less than one step.
+function switchSlack(mutates rng Rand, step SwitchWord) returns SwitchWord
+	if not rng.chance(switchSlackPercent) then return 0
+	let below = switchSlackBound if step > switchSlackBound else step
+	return switchWordOf(rng.pick(try below as Count otherwise panic("fuzz: a step below 0")))
+end 'switchSlack'
+
+// switchToHighest climbs to the highest of the type, and switchFromLowest from its lowest.
+function switchToHighest(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
+	let step = switchStep(rng, kind: kind, count: count)
+	var first = switchMinus(kind.limits().highest, b: switchSlack(rng, step: step))
+	for _ in 1 upto count 'below'
+		first = switchMinus(first, b: step)
+	end 'below'
+	return switchClimb(first, step: step, count: count)
+end 'switchToHighest'
+
+function switchFromLowest(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
+	let step = switchStep(rng, kind: kind, count: count)
+	let first = switchPlus(kind.limits().lowest, b: switchSlack(rng, step: step))
+	return switchClimb(first, step: step, count: count)
+end 'switchFromLowest'
+
+function switchAnywhere(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
+	let step = switchStep(rng, kind: kind, count: count)
+	var first = switchWordOf(rng.pick(10))
+	if kind.limits().lowest < 0 then first = switchMinus(first, b: switchWordOf(rng.pick(100)))
+	return switchTurned(rng, words: switchClimb(first, step: step, count: count))
+end 'switchAnywhere'
+
+function switchRepeating(words SwitchWords, times Count) returns SwitchWords
+	var out = words.clone()
+	let last = table.itemAt(words, at: table.predecessor(words.count()))
+	for _ in 0 upto times 'again'
+		out.push(last)
+	end 'again'
+	return out
+end 'switchRepeating'
+
+// switchLeaping is two constants whose difference leaves the word, at times after a progression, and then either the second
+// of them again or small ones.
+function switchLeaping(mutates rng Rand, count Count) returns SwitchWords
+	let top = rng.chance(50)
+	let short = switchWordOf(rng.pick(2))
+	let far = switchMinus(switchWordHighest, b: short) if top else switchPlus(switchWordLowest, b: short)
+	var small = switchWordOf(rng.atLeast(3, extra: 40))
+	if top then small = switchMinus(0, b: small)
+	let farFirst = rng.chance(50)
+	let lead = rng.atLeast(1, extra: 3) if rng.chance(switchLeadPercent) else 0 as Count
+	var out = switchClimb(switchWordOf(rng.pick(10)), step: 1, count: lead)
+	out.push(far if farFirst else small)
+	let second = small if farFirst else far
+	out.push(second)
+	let equal = rng.chance(switchEqualAfterLeapPercent)
+	while out.count() < count 'tail'
+		out.push(second if equal else switchWordOf(rng.pick(100)))
+	end 'tail'
+	return out
+end 'switchLeaping'
+
+// switchOdd is a progression with one constant moved by less than four, toward zero where there is room.
+function switchOdd(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
+	let shape = rng.pick(3)
+	var words = switchAnywhere(rng, kind: kind, count: count)
+	if shape == 1 then words = switchToHighest(rng, kind: kind, count: count)
+	if shape == 2 then words = switchFromLowest(rng, kind: kind, count: count)
+	let at = rng.pick(words.count())
+	let old = table.itemAt(words, at: at)
+	let by = switchWordOf(rng.atLeast(1, extra: 3))
+	var moved = old
+	if old >= 0 'positive'
+		moved = switchMinus(old, b: by) if old >= by else switchPlus(old, b: by)
+	end 'positive' else 'negative'
+		moved = switchPlus(old, b: by) if old < switchMinus(0, b: by) else switchMinus(old, b: by)
+	end 'negative'
+	try words.set(at, value: moved) otherwise panic("fuzz: a case past the last")
+	return words
+end 'switchOdd'
+
+// switchLooseValue is a limit of the type, beside one, or a small constant.
+function switchLooseValue(mutates rng Rand, kind SwitchType) returns SwitchWord
+	let pool = [kind.limits().lowest, kind.limits().highest, switchPlus(kind.limits().lowest, b: 1), switchMinus(kind.limits().highest, b: 1), 0, 1, 2, 7, 100] as SwitchWords
+	return chosen(rng, from: pool)
+end 'switchLooseValue'
+
+// switchAtLimit is a progression at a limit of the type, the highest or the lowest, in either order.
+function switchAtLimit(mutates rng Rand, kind SwitchType, count Count, highest bool) returns SwitchWords
+	var words as SwitchWords
+	if highest 'top'
+		words = switchToHighest(rng, kind: kind, count: count)
+	end 'top' else 'bottom'
+		words = switchFromLowest(rng, kind: kind, count: count)
+	end 'bottom'
+	return switchTurned(rng, words: words)
+end 'switchAtLimit'
+
+// switchArriving climbs to the highest of the type or descends to its lowest, and gives the last constant again.
+function switchArriving(mutates rng Rand, kind SwitchType, count Count, times Count, highest bool) returns SwitchWords
+	// The repeats are of the count, which leaves the progression at least one constant.
+	let left = try count - times otherwise 1 as Count
+	let before = left if left > 0 else 1 as Count
+	var words as SwitchWords
+	if highest 'top'
+		words = switchToHighest(rng, kind: kind, count: before)
+	end 'top' else 'bottom'
+		words = switchReversed(switchFromLowest(rng, kind: kind, count: before))
+	end 'bottom'
+	return switchRepeating(words, times: times)
+end 'switchArriving'
+
+function switchLoose(mutates rng Rand, kind SwitchType, count Count) returns SwitchWords
+	var out = SwitchWords.create(0)
+	for i in 0 upto count 'each'
+		if i > 0 and rng.chance(switchSameAgainPercent) 'same'
+			out.push(table.itemAt(out, at: table.predecessor(i)))
+			continue 'each'
+		end 'same'
+		out.push(switchLooseValue(rng, kind: kind))
+	end 'each'
+	return out
+end 'switchLoose'
+
+function switchValues(mutates rng Rand, form SwitchForm, kind SwitchType, count Count) returns SwitchWords
+	let times = rng.atLeast(1, extra: switchRepeatsExtra)
+	return match form 'form'
+		run gives switchAnywhere(rng, kind: kind, count: count)
+		atHighest gives switchAtLimit(rng, kind: kind, count: count, highest: true)
+		atLowest gives switchAtLimit(rng, kind: kind, count: count, highest: false)
+		repeatsHighest gives switchArriving(rng, kind: kind, count: count, times: times, highest: true)
+		repeatsLowest gives switchArriving(rng, kind: kind, count: count, times: times, highest: false)
+		leap gives switchLeaping(rng, count: count)
+		odd gives switchOdd(rng, kind: kind, count: count)
+		loose gives switchLoose(rng, kind: kind, count: count)
+	end 'form'
+end 'switchValues'
+
+function drawSwitch(mutates rng Rand) returns SwitchPlan
+	let form = chosen(rng, from: [SwitchForm.run, SwitchForm.atHighest, SwitchForm.atLowest, SwitchForm.repeatsHighest, SwitchForm.repeatsHighest, SwitchForm.repeatsLowest, SwitchForm.repeatsLowest, SwitchForm.leap, SwitchForm.odd, SwitchForm.loose] as SwitchForms)
+	var types = [SwitchType.whole, SwitchType.whole, SwitchType.unsigned] as SwitchTypes
+	if form != SwitchForm.leap then types.append([SwitchType.byte, SwitchType.short, SwitchType.half] as SwitchTypes)
+	let kind = chosen(rng, from: types)
+	let count = rng.atLeast(switchFewLeast, extra: switchFewExtra) if rng.chance(switchFewPercent) else rng.atLeast(switchManyLeast, extra: switchManyExtra)
+	let values = switchValues(rng, form: form, kind: kind, count: count)
+	let enumerated = rng.chance(switchEnumPercent) and values.count() > 1
+	let gapped = not enumerated and rng.chance(switchGappedPercent)
+	var cases = SwitchWords.create(0)
+	var together = SwitchMarks.create(0)
+	var next = 0 as SwitchWord
+	if not enumerated then next = switchMinus(switchWordOf(rng.pick(20)), b: 10)
+	for i in 0 upto values.count() 'each'
+		var skipped = 0 as Count
+		if gapped and i > 0 and rng.chance(switchGapPercent) then skipped = rng.atLeast(1, extra: switchGapExtra)
+		next = switchPlus(next, b: switchWordOf(skipped))
+		cases.push(next)
+		together.push(i > 0 and skipped == 0 and table.itemAt(values, at: i) == table.itemAt(values, at: table.predecessor(i)) and rng.chance(switchTogetherPercent))
+		next = switchPlus(next, b: 1)
+	end 'each'
+	let fallback = switchLooseValue(rng, kind: kind)
+	let joins = rng.chance(switchJoinPercent)
+	return SwitchPlan.make(kind, enumerated: enumerated, cases: cases, values: values, together: together, fallback: fallback, joins: joins)
+end 'drawSwitch'
+
+// drawnSwitches are the switches of a seed's program, on the seeds that take one.
+function drawnSwitches(seed Count) returns Option with SwitchPlans
+	var rng = Rand.new((seed mod maxWord) + switchSeedOffset)
+	if rng.pick(switchSeedsIn) != 0 then return Option.none
+	var plans = SwitchPlans.create(0)
+	for _ in 0 upto rng.atLeast(switchesLeast, extra: switchesExtra) 'switches'
+		plans.push(drawSwitch(rng))
+	end 'switches'
+	return Option.some(plans)
+end 'drawnSwitches'
+
+function switchEnum(index Count) returns String
+	return "SwColor{index}"
+end 'switchEnum'
+
+function switchArms(plan SwitchPlan) returns StringList
+	var arms = StringList.create(0)
+	var first = 0 as Count
+	while first < plan.values.count() 'arms'
+		var last = first
+		while table.successor(last) < plan.values.count() and (try plan.together.get(table.successor(last)) otherwise panic("fuzz: a case past the last")) 'taken'
+			last = table.successor(last)
+		end 'taken'
+		let ending = "{kwGives} {plan.kind.literal(table.itemAt(plan.values, at: first))}"
+		if plan.enumerated 'names'
+			for i in first upto last 'before'
+				arms.push("c{i} {kwOr}")
+			end 'before'
+			arms.push("c{last} {ending}")
+		end 'names' else if last > first 'span'
+			arms.push("{table.itemAt(plan.cases, at: first)} {kwTo} {table.itemAt(plan.cases, at: last)} {ending}")
+		end 'span' else 'one'
+			arms.push("{table.itemAt(plan.cases, at: first)} {ending}")
+		end 'one'
+		first = table.successor(last)
+	end 'arms'
+	if not plan.enumerated then arms.push("{kwDefault} {kwGives} {plan.kind.literal(plan.fallback)}")
+	return arms
+end 'switchArms'
+
+function switchFunction(plan SwitchPlan, index Count) returns StringList
+	let subject = switchEnum(index) if plan.enumerated else switchSubject.clone()
+	let name = "given{index}"
+	let header = "{kwFunction} {name}(n {subject}) {kwReturns} {plan.kind.rawValue}"
+	if not plan.joins then return block(header, label: name, body: block("{kwReturn} {kwMatch} n 'arm'", label: "arm", body: switchArms(plan)))
+	var body = block("{kwLet} given = {kwMatch} n 'arm'", label: "arm", body: switchArms(plan))
+	body.push(printedText("joined"))
+	body.push("{kwReturn} given")
+	return block(header, label: name, body: body)
+end 'switchFunction'
+
+// switchWalk prints what the switch gives for each case of an enum, or from before its first case to past its last.
+function switchWalk(plan SwitchPlan, index Count) returns StringList
+	var over = "{switchEnum(index)}.allCases"
+	var shown = "n.name"
+	if not plan.enumerated 'numbers'
+		let first = switchMinus(table.itemAt(plan.cases, at: 0), b: switchOutside)
+		let last = switchPlus(table.itemAt(plan.cases, at: table.predecessor(plan.cases.count())), b: switchOutside)
+		over = "{first} {kwTo} {last}"
+		shown = "n"
+	end 'numbers'
+	let line = "{printCall}\"{index} {braced(shown)}: {braced("given{index}(n)")}\\n\"{printClose}"
+	return labelled("{kwFor} n {kwIn} {over}", label: "walk{index}", body: [line])
+end 'switchWalk'
+
+// generateSwitches is the program of a seed, on the seeds that take one.
+export function generateSwitches(seed Count) returns Option with GeneratedProgram
+	var plans = SwitchPlans.create(0)
+	match consumes drawnSwitches(seed) 'drawn'
+		some(drawn) then plans = drawn
+		none then return Option.none
+	end 'drawn'
+	var out = StringList.create(0)
+	for kind in SwitchType.allCases 'types'
+		for plan in plans 'uses'
+			if plan.kind != kind then continue 'uses'
+			out.push("{kwTypealias} {kind.rawValue} = {kind.range()}")
+			break 'uses'
+		end 'uses'
+	end 'types'
+	for plan in plans 'subjects'
+		if plan.enumerated then continue 'subjects'
+		out.push("{kwTypealias} {switchSubject} = int(-64 {kwTo} 128)")
+		break 'subjects'
+	end 'subjects'
+	out.push("")
+	var walks = StringList.create(0)
+	for (at, plan) in plans.enumerated() 'switches'
+		let i = at as Count
+		if plan.enumerated 'names'
+			var members = StringList.create(0)
+			for member in 0 upto plan.values.count() 'members'
+				members.push("c{member}")
+			end 'members'
+			eitherDeclared(out, lines: block("{kwEnum} {switchEnum(i)}", label: switchEnum(i), body: members))
+		end 'names'
+		eitherDeclared(out, lines: switchFunction(plan, index: i))
+		walks.append(switchWalk(plan, index: i))
+	end 'switches'
+	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(walks, after: ["{kwReturn} 0"])))
+	return Option.some(GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n"))
+end 'generateSwitches'

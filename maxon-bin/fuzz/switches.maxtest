@@ -1,0 +1,118 @@
+// The switches that the programs of switches draw hold each form that what stands in place of their tests can go wrong on,
+// judged by their constants.
+
+// drawnSwitchSeeds is how many seeds are far more than enough for each form to be drawn.
+let drawnSwitchSeeds = 1000 as Count
+
+function leavesWord(from SwitchWord, toward SwitchWord) returns bool
+	_ = try toward - from otherwise return true
+	return false
+end 'leavesWord'
+
+// stepsOut is whether one step more from value leaves the word.
+function stepsOut(value SwitchWord, step SwitchWord) returns bool
+	_ = try value + step otherwise return true
+	return false
+end 'stepsOut'
+
+// leavesAt is whether the step from the constant at at to the next leaves the word.
+function leavesAt(values SwitchWords, at Count) returns bool
+	return leavesWord(table.itemAt(values, at: at), toward: table.itemAt(values, at: table.successor(at)))
+end 'leavesAt'
+
+function sameAt(values SwitchWords, at Count) returns bool
+	return table.itemAt(values, at: at) == table.itemAt(values, at: table.successor(at))
+end 'sameAt'
+
+// progressionTo is the step of the progression that the constants up to the one at last make, where they make one.
+function progressionTo(values SwitchWords, last Count) returns Option with SwitchWord
+	if last == 0 then return Option.none
+	var step = 0 as SwitchWord
+	for i in 0 upto last 'steps'
+		let here = try table.itemAt(values, at: table.successor(i)) - table.itemAt(values, at: i) otherwise return Option.none
+		if here == 0 or (i > 0 and here != step) then return Option.none
+		step = here
+	end 'steps'
+	return Option.some(step)
+end 'progressionTo'
+
+// oddButFor is whether the constants but the one at odd are a progression that it is no part of.
+function oddButFor(values SwitchWords, odd Count) returns bool
+	let first = 1 as Count if odd == 0 else 0 as Count
+	let second = table.successor(first) if odd != table.successor(first) else table.successor(odd)
+	var step = try table.itemAt(values, at: second) - table.itemAt(values, at: first) otherwise return false
+	if second != table.successor(first) then step = step / 2
+	if step == 0 then return false
+	var expected = try table.itemAt(values, at: first) - (step if first == 1 else 0) otherwise return false
+	for i in 0 upto values.count() 'each'
+		if (table.itemAt(values, at: i) == expected) == (i == odd) then return false
+		if table.successor(i) == values.count() then break 'each'
+		expected = try expected + step otherwise return false
+	end 'each'
+	return true
+end 'oddButFor'
+
+// seenIn adds the forms that the switch has to seen.
+function seenIn(plan SwitchPlan, mutates seen StringList)
+	let count = plan.values.count()
+	let kind = plan.kind.rawValue
+	var ungapped = true
+	for i in 1 upto count 'cases'
+		if table.itemAt(plan.cases, at: i) != switchPlus(table.itemAt(plan.cases, at: table.predecessor(i)), b: 1) then ungapped = false
+		if (try plan.together.get(i) otherwise panic("fuzz: a case past the last")) then seen.push("an arm of several cases")
+	end 'cases'
+	for value in plan.values 'constants'
+		if value == plan.kind.limits().lowest then seen.push("the lowest of {kind}")
+		if value == plan.kind.limits().highest then seen.push("the highest of {kind}")
+	end 'constants'
+	for i in 0 upto count 'steps'
+		if count > 3 and oddButFor(plan.values, odd: i) then seen.push("one odd constant in a progression")
+		if table.successor(i) == count then break 'steps'
+		if not leavesAt(plan.values, at: i) then continue 'steps'
+		seen.push("a step that leaves the word, first" if i == 0 else "a step that leaves the word, later")
+		if i + 2 < count and sameAt(plan.values, at: table.successor(i)) then seen.push("equal constants after a step that leaves the word")
+	end 'steps'
+	for last in 1 upto count 'repeats'
+		if table.successor(last) == count then break 'repeats'
+		if not sameAt(plan.values, at: last) then continue 'repeats'
+		let step = progressionTo(plan.values, last: last)
+		if not step.isSome() then continue 'repeats'
+		let by = step.unwrap()
+		let value = table.itemAt(plan.values, at: last)
+		if value == plan.kind.limits().lowest or value == plan.kind.limits().highest then seen.push("a progression to a limit of {kind}, then the limit again")
+		if not stepsOut(value, step: by) then continue 'repeats'
+		seen.push("a progression up to the limit of a word, then its last constant again" if by > 0 else "a progression down to the limit of a word, then its last constant again")
+	end 'repeats'
+	seen.push("fewer than three cases" if count < 3 else "three cases or more")
+	seen.push("a match that returns" if not plan.joins else "a match whose constant goes on")
+	if plan.enumerated 'names'
+		seen.push("an enum")
+	end 'names' else 'numbers'
+		seen.push("an int with no gap" if ungapped else "an int with gaps")
+	end 'numbers'
+end 'seenIn'
+
+test 'the programs of switches draw each form of their constants and of the match'
+	var seen = StringList.create(0)
+	var drew = 0 as Count
+	for seed in 0 upto drawnSwitchSeeds 'seeds'
+		let plans = match consumes drawnSwitches(seed) 'drawn'
+			some(drawn) gives drawn
+			none gives SwitchPlans.create(0)
+		end 'drawn'
+		if plans.count() > 0 then drew = table.successor(drew)
+		for plan in plans 'switches'
+			seenIn(plan, seen: seen)
+		end 'switches'
+	end 'seeds'
+	if drew < drawnSwitchSeeds / 10 or drew > drawnSwitchSeeds / 6 then panic("fuzz: {drew} of {drawnSwitchSeeds} seeds take a program of switches")
+	var wanted = ["a progression up to the limit of a word, then its last constant again", "a progression down to the limit of a word, then its last constant again", "a step that leaves the word, first", "a step that leaves the word, later", "equal constants after a step that leaves the word", "one odd constant in a progression", "an arm of several cases", "fewer than three cases", "three cases or more", "an enum", "an int with no gap", "an int with gaps", "a match that returns", "a match whose constant goes on"] as StringList
+	for kind in SwitchType.allCases 'types'
+		wanted.push("the lowest of {kind.rawValue}")
+		wanted.push("the highest of {kind.rawValue}")
+		wanted.push("a progression to a limit of {kind.rawValue}, then the limit again")
+	end 'types'
+	for form in wanted 'wanted'
+		if not seen.contains(form) then panic("fuzz: no switch of {drawnSwitchSeeds} seeds draws {form}")
+	end 'wanted'
+end 'the programs of switches draw each form of their constants and of the match'

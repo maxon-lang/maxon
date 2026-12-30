@@ -229,8 +229,8 @@ function seedPrograms(options FuzzOptions, seed Count, library String, sources R
 	end 'lane'
 end 'seedPrograms'
 
-// standardPrograms is the main generator's program, and beside it the program of empty arrays, the one that ends in a panic and
-// the one of the words that come back, on the seeds that take them.
+// standardPrograms is the main generator's program, and beside it the program of empty arrays, the one that ends in a panic, the
+// one of the words that come back and the one of switches that give constants, on the seeds that take them.
 function standardPrograms(seed Count, library String) returns SeedPrograms
 	let main = fuzz.generate(seed, library: library)
 	var others = FormPrograms.create(0)
@@ -246,6 +246,10 @@ function standardPrograms(seed Count, library String) returns SeedPrograms
 		some(given) then others.push(FormProgram.make(SeedForm.givenBack, program: given))
 		none then break
 	end 'givenBack'
+	match consumes fuzz.generateSwitches(seed) 'switches'
+		some(switched) then others.push(FormProgram.make(SeedForm.switched, program: switched))
+		none then break
+	end 'switches'
 	return SeedPrograms.ofForms(main, others: others)
 end 'standardPrograms'
 
@@ -406,7 +410,7 @@ enum FuzzLane
 	// keptAs is what a failed seed of the lane is kept as.
 	function keptAs() returns String
 		return match self 'lane'
-			standard gives "seed<N>.maxon, and beside it, where the seed has them, the program of empty arrays as seed<N>-emptied.maxon, the one that ends in a panic as seed<N>-parted.maxon and the one of the words that come back as seed<N>-givenback.maxon"
+			standard gives "seed<N>.maxon, and beside it, where the seed has them, the program of empty arrays as seed<N>-emptied.maxon, the one that ends in a panic as seed<N>-parted.maxon, the one of the words that come back as seed<N>-givenback.maxon and the one of switches that give constants as seed<N>-switched.maxon"
 			proofs or
 			concurrent or
 			stacks gives "seed<N>.maxon"
@@ -1585,7 +1589,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 			scheduler then panic("fuzz: the services and scheduler lanes run no worker of a chunk")
 		end 'lane'
 		for held in written.others 'beside'
-			for clean in [CleanProgram.emptied, CleanProgram.parted, CleanProgram.givenBack] as CleanPrograms 'kinds'
+			for clean in [CleanProgram.emptied, CleanProgram.parted, CleanProgram.givenBack, CleanProgram.switched] as CleanPrograms 'kinds'
 				// What a path into a panic holds shows only in an executable, so a run that builds none leaves that program be.
 				if held.suffix == clean.form().rawValue and one.failures == 0 and (options.native or not clean.endsInPanic()) then try judgeBeside(options, seed: seed, program: held.program.clone(), clean: clean, libraries: libraries, shared: shared, tally: one)
 			end 'kinds'
