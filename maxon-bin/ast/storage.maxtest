@@ -96,6 +96,84 @@ type LaidTypes
 		addFieldsOf(self.ms, record: self.typeOf("Crate"), fields: self.typesOf(fields))
 	end 'addCrate'
 
+	// addGenericUnion adds a union of a type parameter, whose cases are as addUnion takes them.
+	function addGenericUnion(mutates self, consumes name String, param String, cases String)
+		let t = declared(ms, kind: TypeKind.unionTy, name: name.clone())
+		self.add(name, t: t)
+		let given = parameterOf(ms, owner: t, name: param.clone())
+		self.add(param.clone(), t: given)
+		for payloads in cases.split(",") 'cases'
+			addCaseOf(ms, owner: t, payloads: self.typesOf(payloads))
+		end 'cases'
+	end 'addGenericUnion'
+
+	// addOver adds the instance of the generic that generic names over the type that argument names.
+	function addOver(mutates self, consumes name String, generic String, argument String)
+		let origin = self.typeOf(generic)
+		self.addInstance(name, origin: origin, argument: argument)
+	end 'addOver'
+
+	// addBoundField adds, as name, the type that the field at index of the record owner has, its arguments applied.
+	function addBoundField(mutates self, consumes name String, owner String, index Count)
+		let t = fieldType(ms.types, reads: p.types, owner: self.typeOf(owner), index: index)
+		self.add(name, t: t)
+	end 'addBoundField'
+
+	function addFields(mutates self, record String, fields String)
+		let owner = self.typeOf(record)
+		let types = self.typesOf(fields)
+		addFieldsOf(ms, record: owner, fields: types)
+	end 'addFields'
+
+	// heldAs is how the record that owner names keeps its field at index, asked with the type that the declaration writes.
+	function heldAs(mutates self, owner String, index Count) returns String
+		let t = self.typeOf(owner)
+		let field = fieldTypeIn(ms.types, reads: p.types, owner: t, index: index)
+		return fieldKind(ms.types, reads: p.types, t: field, owner: t, index: index).name.clone()
+	end 'heldAs'
+
+	// addParts adds the generic types that the tests of the types of parts bind: Maybe, Pair over it, Holder over both,
+	// the three levels Outer, Middle and Inner, and Tupled, Node, Chooser and Both.
+	function addParts(mutates self)
+		self.addOptionalUnions()
+		self.addGenericUnion("Maybe", param: "V", cases: "V,")
+		self.addRecord("Byte", fields: "u8")
+		self.addGeneric("Pair", param: "U")
+		self.addOver("maybeU", generic: "Maybe", argument: "U")
+		self.addFields("Pair", fields: "maybeU u8")
+		self.addGeneric("Holder", param: "T")
+		self.addOver("maybeT", generic: "Maybe", argument: "T")
+		self.addOver("pairT", generic: "Pair", argument: "T")
+		self.addFields("Holder", fields: "maybeT T pairT")
+		self.addGeneric("Inner", param: "I")
+		self.addOver("maybeI", generic: "Maybe", argument: "I")
+		self.addFields("Inner", fields: "maybeI I")
+		self.addGeneric("Middle", param: "M")
+		self.addOver("innerM", generic: "Inner", argument: "M")
+		self.addFields("Middle", fields: "innerM")
+		self.addGeneric("Outer", param: "O")
+		self.addOver("middleO", generic: "Middle", argument: "O")
+		self.addFields("Outer", fields: "middleO")
+		self.addGeneric("Tupled", param: "S")
+		let pair = self.typesOf("S u8")
+		self.add("tupleS", t: tupleType(ms.types, reads: p.types, elems: pair))
+		self.addFields("Tupled", fields: "tupleS")
+		self.addGeneric("Node", param: "N")
+		self.addOver("nodeN", generic: "Node", argument: "N")
+		self.addOver("maybeNode", generic: "Maybe", argument: "nodeN")
+		self.addOver("maybeN", generic: "Maybe", argument: "N")
+		self.addFields("Node", fields: "maybeNode maybeN N")
+		self.addGenericUnion("Either", param: "A", cases: "A,A,")
+		self.addGeneric("Chooser", param: "C")
+		self.addOver("eitherC", generic: "Either", argument: "C")
+		self.addFields("Chooser", fields: "eitherC")
+		self.addGenericUnion("Both", param: "B", cases: "")
+		self.addOver("maybeB", generic: "Maybe", argument: "B")
+		let both = self.typeOf("Both")
+		let payloads = self.typesOf("maybeB B")
+		addCaseOf(ms, owner: both, payloads: payloads)
+	end 'addParts'
+
 	function layout(mutates self, name String, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
 		return storageLayout(ms.types, reads: p.types, t: self.typeOf(name), holding: holding, target: target, purpose: purpose)
 	end 'layout'
@@ -519,3 +597,75 @@ test 'the measure of the language is what sizeof gives'
 	let measures = across(laid, names: "bool u8 u64 float exitCode text array vector MaybeByte Colour Inner Outer Empty", say: measureAndSize)
 	table.assertEqStr(measures, expected: "bool 1 1, u8 8 8, u64 8 8, float 8 8, exitCode 8 8, text 8 8, array 8 8, vector 16 16, MaybeByte 8 8, Colour 8 8, Inner 16 16, Outer 16 16, Empty 8 8", label: "the measure and what sizeof gives")
 end 'the measure of the language is what sizeof gives'
+
+// The narrow layouts of HolderMost and HolderLong, whose argument is a byte with a spare pattern and a long with none.
+let holderMostRow = "HolderMost | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 1 8 of 16 by 8 | 0 1 4 of 8 by 4 | 0 1 2 of 4 by 1"
+
+let holderLongRow = "HolderLong | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 12 of 16 by 4 | 0 8 12 of 24 by 4"
+
+test 'a part over a type parameter has the layout of what the parameter is bound to'
+	var laid = LaidTypes.make()
+	laid.addParts()
+	laid.addOver("HolderMost", generic: "Holder", argument: "most")
+	laid.addOver("HolderByte", generic: "Holder", argument: "u8")
+	laid.addOver("HolderLong", generic: "Holder", argument: "u32")
+	laid.addOver("HolderText", generic: "Holder", argument: "text")
+	laid.addOver("maybeMost", generic: "Maybe", argument: "most")
+	laid.addOver("HolderUnion", generic: "Holder", argument: "maybeMost")
+	laid.addOver("HolderRecord", generic: "Holder", argument: "Byte")
+	laid.expect(holderMostRow)
+	laid.expect("HolderByte | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 2 8 of 16 by 8 | 0 2 4 of 8 by 4 | 0 2 3 of 6 by 1")
+	laid.expect(holderLongRow)
+	laid.expect("HolderText | 0 8 16 of 24 by 8 | 0 16 32 of 40 by 8 | 0 16 32 of 40 by 8 | 0 16 32 of 40 by 8 | 0 8 16 of 32 by 8")
+	laid.expect("HolderUnion | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 4 8 of 12 by 4 | 0 8 16 of 32 by 8")
+	laid.expect("HolderRecord | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 4 8 of 12 by 4 | 0 8 16 of 32 by 8")
+end 'a part over a type parameter has the layout of what the parameter is bound to'
+
+test 'a part over a type parameter keeps the way that the argument is held'
+	var laid = LaidTypes.make()
+	laid.addParts()
+	laid.addOver("HolderMost", generic: "Holder", argument: "most")
+	laid.addOver("HolderText", generic: "Holder", argument: "text")
+	laid.addOver("HolderRecord", generic: "Holder", argument: "Byte")
+	laid.addOver("ChooserRecord", generic: "Chooser", argument: "Byte")
+	laid.addOver("ChooserByte", generic: "Chooser", argument: "u8")
+	table.assertEqStr(laid.heldAs("HolderMost", index: 0), expected: "word", label: "a union over a ranged byte")
+	table.assertEqStr(laid.heldAs("HolderText", index: 0), expected: "text", label: "a union over a String")
+	table.assertEqStr(laid.heldAs("HolderRecord", index: 0), expected: "box", label: "a union over a record")
+	table.assertEqStr(laid.heldAs("ChooserRecord", index: 0), expected: "tagged", label: "a union of two records over the parameter")
+	table.assertEqStr(laid.heldAs("ChooserByte", index: 0), expected: "box", label: "a union of two bytes over the parameter")
+end 'a part over a type parameter keeps the way that the argument is held'
+
+test 'a type parameter is bound through three levels, through a tuple, a payload and a box of the type itself'
+	var laid = LaidTypes.make()
+	laid.addParts()
+	for (name, argument) in [("Most", "most"), ("Long", "u32")] 'arguments'
+		laid.addOver("Outer{name}", generic: "Outer", argument: argument)
+		laid.addBoundField("Middle{name}", owner: "Outer{name}", index: 0)
+		laid.addBoundField("Inner{name}", owner: "Middle{name}", index: 0)
+		laid.addOver("Both{name}", generic: "Both", argument: argument)
+	end 'arguments'
+	laid.expect("OuterMost | 0 of 8 by 8 | 0 of 8 by 8 | 0 of 8 by 8 | 0 of 4 by 4 | 0 of 2 by 1")
+	laid.expect("InnerMost | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 1 of 2 by 1 | 0 1 of 2 by 1 | 0 1 of 2 by 1")
+	laid.expect("InnerLong | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 8 of 12 by 4 | 0 8 of 12 by 4 | 0 8 of 12 by 4")
+	laid.addOver("TupledMost", generic: "Tupled", argument: "most")
+	laid.addBoundField("tupleMost", owner: "TupledMost", index: 0)
+	laid.expect("TupledMost | 0 of 8 by 8 | 0 of 8 by 8 | 0 of 8 by 8 | 0 of 4 by 4 | 0 of 2 by 1")
+	laid.expect("tupleMost | 0 8 of 16 by 8 | 0 8 of 16 by 8 | 0 1 of 2 by 1 | 0 1 of 2 by 1 | 0 1 of 2 by 1")
+	laid.addOver("NodeMost", generic: "Node", argument: "most")
+	laid.expect("NodeMost | 0 8 16 of 24 by 8 | 0 8 16 of 24 by 8 | 0 8 9 of 16 by 8 | 0 4 5 of 8 by 4 | 0 8 9 of 16 by 8")
+	laid.expect("BothMost | a word | of 16, 8 16 of 24, of 24 by 8 | of 8, 8 9 of 16, of 16 by 8 | of 8, 8 9 of 16, of 16 by 8 | a word")
+	laid.expect("BothLong | a word | of 16, 8 16 of 24, of 24 by 8 | of 8, 8 16 of 24, of 24 by 8 | of 8, 8 16 of 24, of 24 by 8 | a word")
+end 'a type parameter is bound through three levels, through a tuple, a payload and a box of the type itself'
+
+test 'the layout of one binding never answers for another, in either order'
+	for rows in [StringList from [holderMostRow, holderLongRow, holderMostRow], StringList from [holderLongRow, holderMostRow, holderLongRow]] 'orders'
+		var laid = LaidTypes.make()
+		laid.addParts()
+		laid.addOver("HolderMost", generic: "Holder", argument: "most")
+		laid.addOver("HolderLong", generic: "Holder", argument: "u32")
+		for row in rows 'rows'
+			laid.expect(row)
+		end 'rows'
+	end 'orders'
+end 'the layout of one binding never answers for another, in either order'

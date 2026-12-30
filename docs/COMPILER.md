@@ -6829,6 +6829,12 @@ may not write it, as the optimizer's, asks by the same walk (`ast.emittedPlaces`
 the rest for that answer alone. A record held in place is laid out among its owner's bytes as it is alone,
 and one in a box is a reference, which no layout looks into, so a recursive type ends at its box.
 
+A part of a generic type is laid out as what the owner's arguments make it: a part declared as a type parameter as its
+argument (`ast.boundType`), and a union over one (`Maybe with T`) by the form that the argument gives its payload
+(`ast.unionForm`, asked with the owner), which interns no instance, so that a holder of a slot it may not write asks it too.
+The rule that holds a record in place (`ast.heldInPlace`) reads each field's declared type, bound one step, so a record with
+a field declared as a union over its parameters (`Maybe with T`) is held in a box whatever they are bound to.
+
 **The word map** (`maxon-bin/ir/wordmap.maxon`) is that layout read back, word by word: `ir.boxMap` gives the places of a box of a
 type (of each case, for a union held in a box) and `ir.valueMap` those of one value in a holder, each place its words, what it
 holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that is lent it reads it by the

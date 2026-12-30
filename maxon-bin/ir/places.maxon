@@ -212,10 +212,11 @@ function accessText(at Placed) returns String
 	return "i{bits}" if accessSigned(access) else "u{bits}"
 end 'accessText'
 
-// accessOf is how a value of the type t that is held as holding is read and written.
-function accessOf(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind) returns AccessCode
+// accessOf is how a value of the type t that is held as holding is read and written. within is the type whose part it is,
+// which binds what t names of its type parameters (ast.unionForm).
+function accessOf(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind, within ast.TypeID) returns AccessCode
 	if holding == ast.HoldingKind.inPlace then return accessWith(wideBytes, signed: false, what: Representation.wide)
-	let (bytes, signed) = ast.emittedBytes(p, tt: tt, t: t, holding: holding)
+	let (bytes, signed) = ast.emittedBytes(p, tt: tt, t: t, holding: holding, within: within)
 	return accessWith(bytes, signed: signed, what: representationOf(holding))
 end 'accessOf'
 
@@ -330,7 +331,7 @@ end 'keptPlaceNumber'
 
 // placed is place of the function that l lowers, a value of the type t, as an access of it says.
 function placed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, place StoragePlace, t ast.TypeID) returns Placed
-	let access = accessOf(p, tt: ms.types, t: t, holding: place.holding)
+	let access = accessOf(p, tt: ms.types, t: t, holding: place.holding, within: place.owner)
 	return placedAt(l.b.placeNumber(place), access: access)
 end 'placed'
 
@@ -354,14 +355,8 @@ end 'heldPart'
 // payloadPlace is the payload at index of the case caseIndex in the box of the union owner.
 function payloadPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Placed
 	let place = StoragePlace.make(StoragePlaceKind.payload, owner: owner, holding: ast.payloadKind(ms.types, reads: p.types, owner: owner, caseIndex: caseIndex, index: index), index: index, caseIndex: caseIndex)
-	return placed(l, p: p, ms: ms, place: place, t: payloadTypeIn(p, tt: ms.types, owner: owner, caseIndex: caseIndex, index: index))
+	return placed(l, p: p, ms: ms, place: place, t: ast.payloadTypeIn(ms.types, reads: p.types, owner: owner, caseIndex: caseIndex, index: index))
 end 'payloadPlace'
-
-// payloadTypeIn is the type of the payload at index of the case caseIndex of the union owner, bound as owner binds it.
-function payloadTypeIn(p ast.Project, tt ast.TypeSlot, owner ast.TypeID, caseIndex Count, index Count) returns ast.TypeID
-	let declared = ast.typeEntry(tt, reads: p.types, t: ast.originOf(tt, reads: p.types, t: owner)).caseAt(caseIndex).payloadAt(index).ty
-	return ast.boundType(tt, reads: p.types, owner: owner, declared: declared)
-end 'payloadTypeIn'
 
 // tagPlace is the case index in the box of the union owner.
 function tagPlace(mutates l Lowerer, owner ast.TypeID) returns Placed
@@ -511,7 +506,7 @@ end 'boxPartPlace'
 // boxPartIn is boxPartPlace for a pass, which adds the place to those of f where it is not one of them.
 export function boxPartIn(mutates f IrFunction, p ast.Project, tt ast.TypeSlot, part BoxPart) returns Placed
 	let place = part.place(p.builtins)
-	let access = accessOf(p, tt: tt, t: p.builtins.countTy, holding: place.holding)
+	let access = accessOf(p, tt: tt, t: p.builtins.countTy, holding: place.holding, within: place.owner)
 	for i in 0 upto f.places.count() 'places'
 		if f.places.get(i).same(place) then return placedAt(placeNumberOf(i), access: access)
 	end 'places'

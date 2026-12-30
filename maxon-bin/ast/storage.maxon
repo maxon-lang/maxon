@@ -328,11 +328,12 @@ function emittedWordStride(p Project, tt TypeSlot, t TypeID, holding HoldingKind
 end 'emittedWordStride'
 
 // emittedBytes is how the code that p is compiled to reads and writes a value of the type t that its holder keeps as holding, any way
-// but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign.
-export function emittedBytes(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns (Count, bool)
-	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).bytes
+// but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign. within is as unionForm
+// takes it.
+export function emittedBytes(p Project, tt TypeSlot, t TypeID, holding HoldingKind, within TypeID) returns (Count, bool)
+	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose, within: within).bytes
 	if bytes >= wordBytes then return (bytes, false)
-	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).signed)
+	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose, within: within).signed)
 end 'emittedBytes'
 
 // ContentRun is the parts of a box that lie one after another: all of those of a record or a tuple, or the payloads of a case of a
@@ -509,19 +510,19 @@ function heldPointers(holding HoldingKind) returns HeldPointers
 end 'heldPointers'
 
 // wordLayout is storageLayout of a value that is not held in place, which takes no walk and keeps nothing.
-function wordLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
+function wordLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose, within TypeID = noType) returns StorageLayout
 	return match purpose 'purpose'
 		language or
 		proposedLanguage gives measuredLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
 		current or
-		proposed gives heldLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
+		proposed gives heldLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose, within: within)
 	end 'purpose'
 end 'wordLayout'
 
 // wordRoom is the room of a value that is not held in place. The current one needs no layout of it.
-function wordRoom(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Room
+function wordRoom(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose, within TypeID = noType) returns Room
 	if purpose == LayoutPurpose.current then return currentRoom(holding)
-	return wordLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose).room()
+	return wordLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose, within: within).room()
 end 'wordRoom'
 
 // currentRoom is the room of a value held as holding in the emitted code, which the way alone decides.
@@ -538,11 +539,11 @@ function currentRoom(holding HoldingKind) returns Room
 end 'currentRoom'
 
 // heldLayout is storageLayout for a way of keeping a value that is not in place, in the current or the proposed layout.
-function heldLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns StorageLayout
+function heldLayout(tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose, within TypeID) returns StorageLayout
 	let isCurrent = purpose == LayoutPurpose.current
 	return match holding 'holding'
 		word or
-		packed gives currentScalar(tt, reads: reads, t: t, bytes: currentRoom(holding).bytes, target: target) if isCurrent else proposedWord(tt, reads: reads, t: t, target: target, purpose: purpose)
+		packed gives currentScalar(tt, reads: reads, t: t, bytes: currentRoom(holding).bytes, target: target, within: within) if isCurrent else proposedWord(tt, reads: reads, t: t, target: target, purpose: purpose, within: within)
 		text gives StorageLayout.held(StorageKind.text, room: currentRoom(holding), niche: Niche.nicheString)
 		box or
 		address gives StorageLayout.held(StorageKind.reference, room: addressRoom(holding, target: target, purpose: purpose), niche: Niche.nicheNull)
@@ -559,8 +560,8 @@ function addressRoom(holding HoldingKind, target Target, purpose LayoutPurpose) 
 end 'addressRoom'
 
 // currentScalar is a scalar in bytes of the emitted code, a word or an element's byte. The byte's patterns stand for nothing.
-function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, target Target) returns StorageLayout
-	let ty = carriedOr(tt, reads: reads, t: t)
+function currentScalar(tt TypeSlot, reads TypeTable, t TypeID, bytes Count, target Target, within TypeID) returns StorageLayout
+	let ty = carriedOr(tt, reads: reads, t: t, within: within)
 	let spare = wholeSpare(tt, reads: reads, t: ty) if bytes == wordBytes else Spare.none()
 	return scalarIn(bytes, tt: tt, reads: reads, t: ty, target: target, spare: spare)
 end 'currentScalar'
@@ -594,15 +595,15 @@ let boolSpareWord = 2 as FullRangeInt
 
 // carriedOr is the type of the payload that the union t is held as, a scalar with a niche (UnionForm.unionNiche), and t for any
 // other type.
-function carriedOr(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
-	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy or unionForm(tt, reads: reads, t: t) != UnionForm.unionNiche then return t
-	return carriedPayload(tt, reads: reads, t: t)
+function carriedOr(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns TypeID
+	if typeKind(tt, reads: reads, t: t) != TypeKind.unionTy or unionForm(tt, reads: reads, t: t, within: within) != UnionForm.unionNiche then return t
+	return carriedPayload(tt, reads: reads, t: t, within: within)
 end 'carriedOr'
 
 // proposedWord is a value held as a word of nothing to drop in the narrow layout or its measure. A union held as its payload is
 // the payload where the payload's bytes have a spare pattern, and otherwise the index of its case and then the payload.
-function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose) returns StorageLayout
-	let ty = carriedOr(tt, reads: reads, t: t)
+function proposedWord(tt TypeSlot, reads TypeTable, t TypeID, target Target, purpose LayoutPurpose, within TypeID = noType) returns StorageLayout
+	let ty = carriedOr(tt, reads: reads, t: t, within: within)
 	let narrow = narrowScalar(tt, reads: reads, t: ty, target: target, purpose: purpose)
 	if ty == t or narrow.niche != Niche.nicheNone then return narrow
 	let index = ordinalStorage(nicheCases)
@@ -881,15 +882,15 @@ function physicalRooms(mutates view LayoutView, tt TypeSlot, reads TypeTable, ow
 	var rooms = RoomList.create(count, zeroed: false)
 	for i in 0 upto count 'fields'
 		let field = fieldTypeIn(tt, reads: reads, owner: owner, index: i)
-		rooms.push(heldRoom(view, tt: tt, reads: reads, t: field, holding: fieldKind(tt, reads: reads, t: field, owner: owner, index: i)))
+		rooms.push(heldRoom(view, tt: tt, reads: reads, t: field, holding: fieldKind(tt, reads: reads, t: field, owner: owner, index: i), within: owner))
 	end 'fields'
 	return rooms
 end 'physicalRooms'
 
-// heldRoom is the room of a value of the type t held as holding among the parts of a box.
-function heldRoom(mutates view LayoutView, tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind) returns Room
+// heldRoom is the room of a value of the type t held as holding among the parts of a box of within.
+function heldRoom(mutates view LayoutView, tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, within TypeID) returns Room
 	if holding == HoldingKind.inPlace then return contentsIn(view, tt: tt, reads: reads, t: t).room()
-	return wordRoom(tt, reads: reads, t: t, holding: holding, target: view.target, purpose: view.purpose)
+	return wordRoom(tt, reads: reads, t: t, holding: holding, target: view.target, purpose: view.purpose, within: within)
 end 'heldRoom'
 
 // casesLayout is the contents of the box of the union owner: the index of its case, a word, and then the payloads of the case in
@@ -902,10 +903,9 @@ function casesLayout(mutates view LayoutView, tt TypeSlot, reads TypeTable, owne
 	for c in 0 upto typeEntry(tt, reads: reads, t: origin).cases.count() 'cases'
 		var rooms = RoomList.create(0)
 		for i in 0 upto typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count() 'payloads'
-			let declared = typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty
-			let payload = boundType(tt, reads: reads, owner: owner, declared: declared)
-			let holding = memberKind(tt, reads: reads, t: payload, owner: owner, declared: declared)
-			rooms.push(heldRoom(view, tt: tt, reads: reads, t: payload, holding: holding))
+			let payload = payloadTypeIn(tt, reads: reads, owner: owner, caseIndex: c, index: i)
+			let holding = payloadKind(tt, reads: reads, owner: owner, caseIndex: c, index: i)
+			rooms.push(heldRoom(view, tt: tt, reads: reads, t: payload, holding: holding, within: owner))
 		end 'payloads'
 		var reach = PartReach.from(tagOffset + caseIndexBytes)
 		entries.push(view.layOut(rooms, reach: reach))

@@ -82,9 +82,10 @@ end 'holdingKind'
 
 // formKind is how a holder with no way of its own keeps a value: in the form of its type, and one held in place, which such
 // a holder has no room for, as the address of a box of its words (heldInPlace), though the form of a view is a word of
-// nothing to drop. A variable, a field and an element of a view are settled before it is asked.
-export function formKind(tt TypeSlot, reads TypeTable, t TypeID) returns HoldingKind
-	return match valueForm(tt, reads: reads, t: t) 'form'
+// nothing to drop. A variable, a field and an element of a view are settled before it is asked. within is the record or
+// the union whose member is declared as t (unionForm).
+export function formKind(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns HoldingKind
+	return match valueForm(tt, reads: reads, t: t, within: within) 'form'
 		formScalar gives HoldingKind.box if heldInPlace(tt, reads: reads, t: t) else HoldingKind.word
 		formManaged gives HoldingKind.box
 		formString gives HoldingKind.text
@@ -98,24 +99,12 @@ export function fieldKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, 
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
 	if typeKind(tt, reads: reads, t: t) == TypeKind.builtinView or isInlinedField(tt, reads: reads, owner: owner, index: index) then return HoldingKind.inPlace
-	if isTupleType(tt, reads: reads, t: owner) then return formKind(tt, reads: reads, t: t)
-	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
-	return memberKind(tt, reads: reads, t: t, owner: owner, declared: declared)
+	return formKind(tt, reads: reads, t: t, within: owner)
 end 'fieldKind'
-
-// memberKind is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
-// form. The layout of owner asks it with t as far as boundType binds it, and the code that reads and writes the member with t
-// whole, so a String's two words are told by owner and declared alone (memberHeldAsString), and the two answers agree on
-// every member's room.
-function memberKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, declared TypeID) returns HoldingKind
-	if memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return HoldingKind.text
-	return formKind(tt, reads: reads, t: t)
-end 'memberKind'
 
 // payloadKind is how the box of the union owner keeps the payload at index of the case caseIndex.
 export function payloadKind(tt TypeSlot, reads TypeTable, owner TypeID, caseIndex Count, index Count) returns HoldingKind
-	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payloadAt(index).ty
-	return memberKind(tt, reads: reads, t: boundType(tt, reads: reads, owner: owner, declared: declared), owner: owner, declared: declared)
+	return formKind(tt, reads: reads, t: payloadTypeIn(tt, reads: reads, owner: owner, caseIndex: caseIndex, index: index), within: owner)
 end 'payloadKind'
 
 // elementKind is how an array's buffer keeps an element of the type t.
@@ -161,11 +150,11 @@ function isServiceWord(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return kind == TypeKind.builtinOwner or (kind == TypeKind.builtinService and not isInterfaceHandle(tt, reads: reads, t: t))
 end 'isServiceWord'
 
-// valueForm is how a value of the type is held.
-export function valueForm(tt TypeSlot, reads TypeTable, t TypeID) returns ValueForm
+// valueForm is how a value of the type is held. within is as unionForm takes it.
+export function valueForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns ValueForm
 	if isStringType(tt, reads: reads, t: t) then return ValueForm.formString
 	if typeKind(tt, reads: reads, t: t) == TypeKind.unionTy 'union'
-		return match unionForm(tt, reads: reads, t: t) 'form'
+		return match unionForm(tt, reads: reads, t: t, within: within) 'form'
 			unionCases or
 			unionNiche gives ValueForm.formScalar
 			unionString gives ValueForm.formString
@@ -382,7 +371,9 @@ end 'hasWordBelow'
 // held as that value where it can be, before the tagged word, so that a boxed payload stays that box's address.
 // A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
 // lent the queued message where it lies (docs/SUBSET.md, "Backlog policies").
-export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionForm
+// t may be the declared type of a member of within that boundType leaves as it is, a union over within's type parameters
+// (Maybe with T): its payloads are then bound as within binds them (memberPayload).
+export function unionForm(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns UnionForm
 	let origin = originOf(tt, reads: reads, t: t)
 	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
@@ -393,9 +384,9 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 		if payloads == 1 then carriers = table.successor(carriers)
 	end 'cases'
 	if carriers == 0 then return UnionForm.unionCases
-	let carried = carriedPayload(tt, reads: reads, t: t)
+	let carried = carriedPayload(tt, reads: reads, t: t, within: within)
 	if carried == noType 'tagged'
-		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin) else UnionForm.unionBoxed
+		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin, within: within) else UnionForm.unionBoxed
 	end 'tagged'
 	return match nicheOf(tt, reads: reads, t: carried) 'niche'
 		nicheNull gives UnionForm.unionNull
@@ -413,17 +404,26 @@ let nicheCases = 2 as Count
 
 // carriedPayload is the type of the one payload that the union t may be held as: that of its one case that carries any, where
 // it has nicheCases cases; and otherwise none, as for a message union, which is always a box.
-function carriedPayload(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+function carriedPayload(tt TypeSlot, reads TypeTable, t TypeID, within TypeID = noType) returns TypeID
 	let origin = originOf(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: origin).cases.count() != nicheCases or isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return noType
 	var carried = noType
 	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
 		if case.payload.count() == 0 then continue 'cases'
 		if case.payload.count() > 1 or carried != noType then return noType
-		carried = boundType(tt, reads: reads, owner: t, declared: case.payloadAt(0).ty)
+		carried = memberPayload(tt, reads: reads, member: t, declared: case.payloadAt(0).ty, within: within)
 	end 'cases'
 	return carried
 end 'carriedPayload'
+
+// memberPayload is the type of a payload declared as declared of the union member, which is a type parameter's argument
+// wherever it is one: member's own, or, where member names a type parameter of within, within's. A payload of any other
+// type is laid out alike whatever is bound.
+function memberPayload(tt TypeSlot, reads TypeTable, member TypeID, declared TypeID, within TypeID) returns TypeID
+	let bound = boundType(tt, reads: reads, owner: member, declared: declared)
+	if within == noType then return bound
+	return boundType(tt, reads: reads, owner: within, declared: bound)
+end 'memberPayload'
 
 // isInlinedField is whether the field at index of the record owner is a record kept among the owner's own words: one held in
 // place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
@@ -448,7 +448,13 @@ export function foreignWords(tt TypeSlot, reads TypeTable, owner TypeID) returns
 	end 'kind'
 end 'foreignWords'
 
-// fieldTypeIn is the type of the field at index of the record owner, bound as owner binds it.
+// payloadTypeIn is the type of the payload at index of the case caseIndex of the union owner, as boundType binds it.
+export function payloadTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, caseIndex Count, index Count) returns TypeID
+	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).caseAt(caseIndex).payloadAt(index).ty
+	return boundType(tt, reads: reads, owner: owner, declared: declared)
+end 'payloadTypeIn'
+
+// fieldTypeIn is the type of the field at index of the record owner, as boundType binds it.
 export function fieldTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID
 	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
 	return boundType(tt, reads: reads, owner: owner, declared: declared)
@@ -461,22 +467,11 @@ function arrayStride(p Project, tt TypeSlot, ty TypeID, mutates targetReads Targ
 	return emittedWordStride(p, tt: tt, t: elem, holding: sizedElementKind(tt, reads: p.types, b: p.builtins, t: elem, targetReads: targetReads))
 end 'arrayStride'
 
-// memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance
-// owner: a String, or a union whose one payload is one there, as when a type parameter binds to String. Every other form
-// takes one word whatever the instance binds, so this is all that a member's room asks past boundType. A union within a union
-// is never held so (nicheOf), and needs no deeper look.
-function memberHeldAsString(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns bool
-	let member = boundType(tt, reads: reads, owner: owner, declared: declared)
-	if typeKind(tt, reads: reads, t: member) != TypeKind.unionTy then return heldAsString(tt, reads: reads, t: member)
-	let carried = carriedPayload(tt, reads: reads, t: member)
-	return carried != noType and nicheOf(tt, reads: reads, t: boundType(tt, reads: reads, owner: owner, declared: carried)) == Niche.nicheString
-end 'memberHeldAsString'
-
 // taggedPayloads is whether every case of the union t, declared as origin, carries nothing or a taggedPayload.
-function taggedPayloads(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID) returns bool
+function taggedPayloads(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID, within TypeID) returns bool
 	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
 		if case.payload.count() == 0 then continue 'cases'
-		if not taggedPayload(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: case.payloadAt(0).ty)) then return false
+		if not taggedPayload(tt, reads: reads, t: memberPayload(tt, reads: reads, member: t, declared: case.payloadAt(0).ty, within: within)) then return false
 	end 'cases'
 	return true
 end 'taggedPayloads'
@@ -547,10 +542,9 @@ function nicheOf(tt TypeSlot, reads TypeTable, t TypeID) returns Niche
 	end 'form'
 end 'nicheOf'
 
-// boundType is the type a member of owner declared as declared has where that is the type's own form: a type parameter's
-// argument in an instance, and otherwise the declared type itself. A declared instance of other types (Array with T) is
-// left as it is, which is enough for what the layout asks of it (whether it has a scalar niche) but for how many words it
-// takes (memberHeldAsString), and costs no substitution.
+// boundType is the type a member of owner declared as declared has where that is a type parameter of an instance, its
+// argument, and otherwise the declared type itself. A declared instance of other types (Array with T) is left as it is, which
+// costs no substitution: its layout is the same whatever is bound, but for a union's, which unionForm asks with owner.
 export function boundType(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns TypeID
 	if typeKind(tt, reads: reads, t: declared) != TypeKind.typeParam then return declared
 	let origin = originOf(tt, reads: reads, t: owner)
