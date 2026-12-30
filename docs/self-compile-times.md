@@ -2333,6 +2333,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 16:24:34 | d4670cb2 | The optimizer tells the accesses of a box apart by their bytes (#1217) | 600824 | 10409 | 10848 | 10327 | 29178880 | 2226.4 | 2347.5 | eric-pc x64-windows | Lint +1.7% since 4b8f42d0, Instructions +0.62% since 8e481f52 | — | 125461 | 3.5 | — | 0.9 | 32411 | — | 287210514296 (index 95.166323, 4b8f42d0) |
 | 2026-12-30 16:43:26 | 7f7822bb | Each value of a constant in the data takes the bytes of its layout (#1217) | 600980 | 13556 | 14675 | 11182 | 29186752 | 2232.3 | 2351.8 | eric-pc x64-windows | busy machine | — | 125461 | 8.9 | — | 0.5 | 34257 | — | 286919205245 (index 95.195987, 4b8f42d0) |
 | 2026-12-30 16:49:17 | dfe50976 | The file commands read each program of a source root, and what compiles one takes `--program` | 601014 | 10263 | 10587 | 10498 | 29189312 | 2234.6 | 2350.2 | eric-pc x64-windows | Lint +3.8%, Instructions +0.88% since 8e481f52 | — | 125461 | 5.2 | — | 1.2 | 33069 | — | 286966967976 (index 95.412597, 4b8f42d0) |
+| 2026-12-30 16:55:42 | 5a26dad4 | The tests of `lint --fix` and a needless `try` block whose names clash pin the repair | 601014 | 10809 | 10890 | 10767 | 29189312 | 2236.4 | 2349.8 | eric-pc x64-windows | Lint +6.2%, Instructions +0.89% since 8e481f52 | — | 125461 | 7.6 | — | 0.4 | 33854 | — | 287247551617 (index 95.416889, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3835,6 +3836,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 16:24:34 | d4670cb2 | eric-pc x64-windows | 6 | 47818910 | 25569.4 | 29625 | 4628.4 | 2.001 | 3.19 | 2.50 | — | 28455900 | 2.004 |
 | 2026-12-30 16:43:26 | 7f7822bb | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 32531 | 4920.0 | 2.001 | 3.19 | 2.51 | — | 28458972 | 2.004 |
 | 2026-12-30 16:49:17 | dfe50976 | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 30437 | 4295.0 | 2.001 | 2.92 | 2.43 | — | 28458972 | 2.004 |
+| 2026-12-30 16:55:42 | 5a26dad4 | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 32093 | 4145.7 | 2.001 | 3.45 | 2.62 | — | 28458972 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
