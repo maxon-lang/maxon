@@ -62,3 +62,31 @@ test 'the walk of a constant counts the bytes its datum takes'
 	ast.giveBack(p, ms: ms)
 	table.assertEqStr("{compared}", expected: "35", label: "the data that the program's constants and raw values are")
 end 'the walk of a constant counts the bytes its datum takes'
+
+let assumedForms = "typealias Whole = int(0 to i64.max)\n\ntype Point\n\texport var x = 1 as Whole\n\texport var y = 2 as Whole\n\n\tstatic function make(x Whole) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\n\n\tstatic let zero = Self\{\}\nend 'Point'\n\ntype Blank\n\texport var at = Point.make(1)\n\n\tstatic let inPlaceOnly = Self\{\}\nend 'Blank'\n\ntype Named\n\texport var name = \"a name\"\n\texport var at = Point.make(3)\n\texport var n as Whole\n\n\tstatic let textAndPlace = Self\{n: 1\}\nend 'Named'\n\ntype Line\n\texport var from as Point\n\texport var to = Point.make(2)\n\n\tstatic let halfSeen = Self\{from: Point.zero\}\n\n\tstatic let calls = Self\{from: Point.make(9)\}\nend 'Line'\n\nfunction main() returns ExitCode\n\tprint(\"\{Point.zero.x\} \{Blank.inPlaceOnly.at.x\} \{Named.textAndPlace.n\} \{Line.halfSeen.from.x\} \{Line.calls.to.x\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// expectAssumed holds what the walk at check counted of the constant ref, of name, a value with parts that it does not see:
+// each of them as the word of an address, and as nothing where the record holds its words.
+function expectAssumed(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String, bytes String)
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise panic("constantsizes: {name} has no value")
+	if value.heldForm() != ast.ConstForm.assumed then panic("constantsizes: the walk at check sees the whole of {name}")
+	table.assertEqStr(value.data.size.toString(), expected: bytes, label: "the bytes counted at check of {name}")
+end 'expectAssumed'
+
+test 'the walk of a constant at check counts a part it does not see as the address of it'
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	var ms = lentLowered(p, path: "assumedsizes.maxon", text: assumedForms)
+	let module = p.moduleAt(modulePlace(p, path: ""))
+	var compared = 0 as Count
+	for (ord, decl) in module.decls.enumerated() 'decls'
+		if not decl.isConst() then continue 'decls'
+		let ref = ast.DeclRef.make(module.id, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations"))
+		let name = decl.name()
+		var bytes = "16"
+		if name.endsWith("inPlaceOnly") or name.endsWith("calls") then bytes = "8"
+		expectAssumed(p, ms: ms, ref: ref, name: name, bytes: bytes)
+		compared = table.successor(compared)
+	end 'decls'
+	ast.giveBack(p, ms: ms)
+	table.assertEqStr("{compared}", expected: "5", label: "the constants of the program")
+end 'the walk of a constant at check counts a part it does not see as the address of it'
