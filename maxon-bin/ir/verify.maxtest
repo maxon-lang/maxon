@@ -710,14 +710,18 @@ function expectOrigins(label String, p ast.Project, f IrFunction, refused String
 end 'expectOrigins'
 
 // The build cache stores a function's blocks with their origins, so one read from it has those it was written with. An
-// instruction's origin stays behind: a function read from the cache is never selected again.
-test 'a function read from the build cache keeps the origins of its blocks, and not of its instructions'
+// instruction's origin stays behind: a function read from the cache is never selected again. Every other bit of the word that
+// holds it (Instr.subOrigin) comes back, whatever a field of it is for.
+test 'a function read from the build cache keeps the origins of its blocks and the places of its instructions, and not their origins'
 	var b = FnBuilder.new(0 as ast.FuncID, name: "stored", paramCount: 0 as Count)
 	let param = b.loadedParam(0)
+	let read = b.reg()
+	b.emit(newLoadAt(read, addr: param, filled: false, place: rawAccess()))
 	b.finish(newJump(1 as BlockID))
 	b.finish(newJump(2 as BlockID))
 	b.finish(newRet(param))
 	b.f.instrAt(0).setOrigin(originOfBlock(5))
+	b.f.instrAt(1).subOrigin = 18446744073709551615 as SubWord
 	b.f.blockAt(0).origin = originEntry
 	b.f.blockAt(1).origin = originOfBlock(7)
 	b.f.blockAt(2).origin = originTrap
@@ -729,9 +733,11 @@ test 'a function read from the build cache keeps the origins of its blocks, and 
 	for at in 0 upto b.f.blocks.count() 'blocks'
 		if loaded.blockAt(at).origin != b.f.blockAt(at).origin then panic("cache: block {at} has origin {loaded.blockAt(at).origin}, not {b.f.blockAt(at).origin}")
 	end 'blocks'
+	b.f.instrAt(1).setOrigin(originUnmarked)
+	if loaded.instrAt(1).subOrigin != b.f.instrAt(1).subOrigin then panic("cache: an instruction whose word is {b.f.instrAt(1).subOrigin} without its origin comes back with {loaded.instrAt(1).subOrigin}")
 	if loaded.instrAt(0).origin() != originUnmarked then panic("cache: an instruction read back has origin {loaded.instrAt(0).origin()}")
 	if loaded.instrAt(0).sub() != b.f.instrAt(0).sub() then panic("cache: an instruction read back has sub {loaded.instrAt(0).sub()}, not {b.f.instrAt(0).sub()}")
-end 'a function read from the build cache keeps the origins of its blocks, and not of its instructions'
+end 'a function read from the build cache keeps the origins of its blocks and the places of its instructions, and not their origins'
 
 // hashSeedReader is a function of the first module that loads the process's hash seed and gives it.
 function hashSeedReader(mutates p ast.Project) returns IrFunction
