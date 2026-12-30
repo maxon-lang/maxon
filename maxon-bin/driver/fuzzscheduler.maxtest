@@ -415,3 +415,23 @@ test 'the walk of the scheduler lane shows the seeds that its record says have e
 	process.ended()
 	if noted != "judged 1-2; again ; in hand 3" then panic("fuzz scheduler: the walk showed {noted}")
 end 'the walk of the scheduler lane shows the seeds that its record says have ended, and those begun in hand'
+
+test 'a harness shared by two images measures each limit on its own image'
+	let line = "// model-harness: processors 1 2, steps 100"
+	let target = "// model-target: x64-windows"
+	let dual = directivesOf(["p.maxon"], texts: ["{target}, steps 250\n{line}\n"], isProject: false)
+	if not dual.refusals.isEmpty() then panic("modelcorpus: the two baselines were refused")
+	Expect.equal(dual.harnessFor(false).stepLimit(), expected: 100 * livelockMultiple)
+	let windows = dual.harnessFor(true)
+	Expect.equal(windows.stepLimit(), expected: 250 * livelockMultiple)
+	let tally = tallyOfSeeds(0, past: baselineSeeds, steps: 501)
+	if try tally.outgrown("model/a", directive: windows, seeds: baselineSeeds, image: CorpusImage.windows) 'fits'
+		panic("modelcorpus: the Windows measurement of 501 steps fits the target line")
+	end 'fits' else (advice) 'outgrown'
+		if not advice.message().contains("write `steps 501` on the `{target}` line") then panic("modelcorpus: the Windows measurement does not name the target line")
+	end 'outgrown'
+	Expect.equal(twoLines(line, second: target).harnessFor(true).stepLimit(), expected: model.stepBound)
+	let single = directivesOf(["p.maxon"], texts: ["{line}\n{target}\n// unsupported-targets: x64-linux\n"], isProject: false)
+	Expect.equal(single.harnessFor(true).stepLimit(), expected: 100 * livelockMultiple)
+	Expect.equal(expectationOfLine(line).harnessFor(true).stepLimit(), expected: 100 * livelockMultiple)
+end 'a harness shared by two images measures each limit on its own image'

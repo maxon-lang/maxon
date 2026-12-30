@@ -3,14 +3,6 @@
 // gains a level, so a task of a module pays the same for each slot it reads in all three.
 let fewestModules = 64 as Count
 
-// linearGrowthBound is the most g = (f(4n) - f(2n)) / (f(2n) - f(n)) of the allocations f of the compile that passes. The
-// difference cancels what the compile costs at every size (the library, the runtime), so a compile linear in its modules gives
-// g = 2; a cost of n log n gives 2 + 2 / (log2 n + 2), about 2.2 at these counts, and a quadratic stage, whose own g is 4, gives
-// 2 + 2s where it is the share s of the growth: the bound refuses the first, and the second from about 2.5% of the growth. The
-// count of allocations is the program's, not the machine's, so the bound is held without a margin for noise. The bytes are not
-// held: their total moves by ~2% between runs of the same compile, which these differences magnify past any bound.
-let linearGrowthBound = 2.05 as FullRangeFloat
-
 // AllocationLadder is how many allocations the compiles of the projects of fewestModules, twice and four times as many modules
 // made.
 type AllocationLadder
@@ -39,45 +31,12 @@ test 'the check of a project allocates linearly in its count of modules'
 	AllocationLadder.of(false).requireLinear("check")
 end 'the check of a project allocates linearly in its count of modules'
 
-// growthRatio is how many times as far a figure of a compile went from second to third, its values at three sizes, as from
-// first to second. The differences cancel what the compile costs at every size.
-function growthRatio(first FullRangeFloat, second FullRangeFloat, third FullRangeFloat, figure String) returns FullRangeFloat
-	if second <= first then panic("the {figure} did not grow from the first size to the second ({first}, {second})")
-	return (third - second) / (second - first)
-end 'growthRatio'
-
 // compileAllocations is how many allocations the compile of a project of count one-function modules, written in work, made.
 function compileAllocations(work TestDirectory, count Count, output bool) returns FullRangeFloat
 	let dir = FilePath.joinedSpelling(work.path, name: "modules{count}")
 	writeModules(dir, count: count)
 	return allocationsOf(work, dir: dir, output: stagedExecutable(work.path, name: "out{count}", target: hostTarget()) if output else "") as FullRangeFloat
 end 'compileAllocations'
-
-// allocationsOf is how many allocations the compile of the project in dir made, to the executable output, or its check where output
-// is empty.
-function allocationsOf(work TestDirectory, dir String, output String) returns Count
-	var errs = diag.ErrorList.create(0)
-	let made = allocationsMadeBy(work, dir: dir, output: output, errs: errs)
-	requireCompiled(dir, errs: errs)
-	return made
-end 'allocationsOf'
-
-// allocationsMadeBy is allocationsOf for a compile that may refuse the project, with errs.
-function allocationsMadeBy(work TestDirectory, dir String, output String, mutates errs diag.ErrorList) returns Count
-	let before = HeapStats.allocationsMade()
-	compileProject(dir, output: output, options: work.process.options(checkoutHome(), cache: TestCache.cold), errs: errs)
-	return allocationsSince(before)
-end 'allocationsMadeBy'
-
-// allocationsSince is how many allocations were made since before.
-function allocationsSince(before HeapCount) returns Count
-	return try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
-end 'allocationsSince'
-
-// requireCompiled holds that the compile of the project in dir left no error in errs.
-function requireCompiled(dir String, errs diag.ErrorList)
-	if errs.count() > 0 then panic("the project in {dir} does not compile: {joinErrors(errs, separator: newlineText, closesLast: true)}")
-end 'requireCompiled'
 
 // writeModules writes a project of a root and count modules, each in a directory of its own and declaring one function.
 function writeModules(dir String, count Count)
@@ -89,8 +48,3 @@ function writeModules(dir String, count Count)
 	end 'modules'
 	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "function main() returns ExitCode\n\tif m0.f0(3) == 0 then print(\"zero\")\n\treturn 0\nend 'main'\n")
 end 'writeModules'
-
-function writeSource(file String, text String)
-	let path = try FilePath.from(file) otherwise panic("{file} is not a path")
-	try File.writeText(path, content: text) otherwise panic("{file} cannot be written")
-end 'writeSource'

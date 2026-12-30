@@ -161,34 +161,18 @@ function holdsBranch(module ast.Module) returns bool
 	return false
 end 'holdsBranch'
 
-// The library that these tests compile programs with is held in memory: a core, a module `used` that names the module
-// `chained` (as `chained.reach`), and four modules that have a syntax error in them, which a program's compile parses only
-// when its words reach them: `chained`, `stray` (a function), `shapes` (a type with a method, and an extension of it that adds
-// another) and `loud` (an extension of String).
-let fixtureLibrary = "<library>"
-
-let fixtureProgram = "<program>"
-
-function fixtureFile(path String, text String) returns project.SourceFile
-	return project.SourceFile.make(path.clone(), text: text.clone())
-end 'fixtureFile'
-
 // libraryFile is the file called file of the directory called group of the fixture library, holding text.
 function libraryFile(group String, file String, text String) returns project.SourceFile
 	return fixtureFile(FilePath.joinedSpelling(FilePath.joinedSpelling(fixtureLibrary, name: group), name: file), text: text)
 end 'libraryFile'
 
+// The library that these tests compile programs with is held in memory: a core, a module `used` that names the module
+// `chained` (as `chained.reach`), and four modules that have a syntax error in them, which a program's compile parses only
+// when its words reach them: `chained`, `stray` (a function), `shapes` (a type with a method, and an extension of it that adds
+// another) and `loud` (an extension of String).
 function coreFile() returns project.SourceFile
 	return libraryFile("core", file: "Core.maxon", text: "export let One = 1\n")
 end 'coreFile'
-
-// fixtureProgramFiles are the files, held whole in memory, of the fixture's program whose one file is main.maxon, of the text
-// main.
-function fixtureProgramFiles(main String) returns project.SourceFiles
-	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
-	files.add(fixtureFile(FilePath.joinedSpelling(fixtureProgram, name: "main.maxon"), text: main))
-	return files
-end 'fixtureProgramFiles'
 
 function fixtureFiles(main String) returns project.SourceFiles
 	var files = fixtureProgramFiles(main)
@@ -215,19 +199,6 @@ function compileWithLibrary(files project.SourceFiles) returns diag.ErrorList
 	process.ended()
 	return errs
 end 'compileWithLibrary'
-
-// compiledFixture is the project of the program of the files, held in memory, compiled with options and a library: with
-// addsFixtureLibrary the one the files hold, and else the checkout's, which the discovery adds where the options' home is the
-// checkout's (checkoutHome).
-function compiledFixture(files project.SourceFiles, options Options, addsFixtureLibrary bool, mutates errs diag.ErrorList) returns ast.Project
-	var p = projectFor(options)
-	var walk = project.Walk.new()
-	if not project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, walk: walk, errs: errs) then panic("the fixture program has no root module")
-	if addsFixtureLibrary then project.addLibraryFiles(p, dir: fixtureLibrary, files: files, errs: errs)
-	if not p.library.isLoaded() then panic("the project has no library: the fixture's is not one, or the options' home is not the checkout's (checkoutHome)")
-	_ = compileDiscovered(p, memory: files.clone(), first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
-	return p
-end 'compiledFixture'
 
 // compiledOnCheckout is compiledFixture with the checkout's library, in a process of its own.
 function compiledOnCheckout(files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project

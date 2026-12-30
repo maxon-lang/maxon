@@ -9100,7 +9100,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. The
   lanes `standard`, `--proofs` and `--ownership` build these executables with debug info, so that what a pass does for the
   debugger runs too, and, of one seed in eight (`debugTwinSeedsIn`), build each without debug info as well: the two must be
-  the same byte for byte (`maxon-bin/driver/debugtwin.maxon`), and a difference fails the seed with the size of each and,
+  the same byte for byte (`maxon-bin/driver/fuzzdebugtwin.maxon`), and a difference fails the seed with the size of each and,
   from the maps of their code, the first function that differs. A sanitized executable names the place of a check where it
   has debug info ("Debug info"), so it has no such twin: of the seeds that `hasSanitizedTwin` takes, one in 32 of every
   other hundred, a sanitized run builds each executable's program twice more without the sanitizer, with debug info and

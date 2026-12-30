@@ -1,0 +1,297 @@
+// Helpers that the tests of more than one half (halves.tsv) use. A module's tests name nothing of another's files of tests,
+// so what they share is declared here. Nothing else calls them, so the linker leaves them out of every executable but a
+// compile of tests.
+
+// checkoutHome is the home of the checkout these tests run in, found as the build finds its own (project.homeFrom), from the
+// working directory that their paths are named from.
+function checkoutHome() returns ast.Home
+	return project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
+end 'checkoutHome'
+
+union TestCache
+	run
+	cold
+	dedicated(dir String)
+end 'TestCache'
+
+// TestProcess is the scratch.Registry, the writer of the build cache and the watch of the signals that a test's compiles run in, as a
+// process's run in those its entry point creates; the test ends it.
+type TestProcess
+	var registry as scratch.Registry.owner
+	var store as SegmentStore.owner
+	var signals as toolchild.CommandSignals.owner
+
+	static function start() returns TestProcess
+		let registry = spawn scratch.Registry.create()
+		let signals = spawn toolchild.CommandSignals.create(registry.handle)
+		return TestProcess{registry: registry, store: spawn SegmentStore.create(), signals: signals}
+	end 'start'
+
+	// options are those of a compile at home in this process.
+	function options(consumes home ast.Home, cache TestCache = TestCache.run) returns Options
+		var options = Options.new(home, scratches: registry.handle)
+		options.store = HeldStore.retained(self.writer())
+		options.signals = CommandSignals.connected(signals.handle.clone())
+		var directory as String
+		match cache 'cache'
+			run then directory = testCacheDirectory(try TestCompiler.path() otherwise panic("test: no compiler copy for the run")).path.clone()
+			cold then return options
+			dedicated(dir) then directory = dir.clone()
+		end 'cache'
+		takeCache(options, dir: directory, compiler: compilerIdentity())
+		return options
+	end 'options'
+
+	// writer is the process's writer of the build cache, as a handle.
+	function writer() returns SegmentStore.handle
+		return store.handle.clone()
+	end 'writer'
+
+	// scratches is the registry that holds what the test makes (emptyTemporaryDirectory), until removeMadeTree removes it.
+	function scratches() returns scratch.Registry.handle
+		return registry.handle.clone()
+	end 'scratches'
+
+	// ended ends the store and the registry in the order of the process's exit (scratch.Registry.settleThenExit), which a test
+	// cannot take: every record put is written before the holds go.
+	function ended(destructs self)
+		signals.stop()
+		store.stop()
+		try registry.handle.release(commandline.programName) otherwise panic("test: the registry ended before the test")
+		registry.stop()
+	end 'ended'
+end 'TestProcess'
+
+// TestDirectory is a directory that a test made empty for itself (emptyTemporaryDirectory), held in a process of its own until
+// ended removes it. The test works at path: the directory, or the directory of tests in it.
+type TestDirectory
+	var process as TestProcess
+	let root as FilePath
+	var path as String
+
+	static function make(use String, of String) returns TestDirectory
+		let process = TestProcess.start()
+		let root = try emptyTemporaryDirectory(process.scratches(), use: use, of: of) otherwise panic("test: the directory of {use} {of} could not be made")
+		let path = root.path.clone()
+		return TestDirectory{process: process, root: root, path: path}
+	end 'make'
+
+	static function ofTests(use String, of String) returns TestDirectory
+		var made = TestDirectory.make(use, of: of)
+		made.path = made.madeBelow(project.testsDirName)
+		return made
+	end 'ofTests'
+
+	// madeBelow is the directory called name at path, which it makes.
+	function madeBelow(name String) returns String
+		let below = FilePath.joinedSpelling(path, name: name)
+		makeTestDirectory(below)
+		return below
+	end 'madeBelow'
+
+	function ended(destructs self)
+		removeMadeTree(process.scratches(), directory: root)
+		process.ended()
+	end 'ended'
+end 'TestDirectory'
+
+function makeTestDirectory(path String)
+	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
+	try Directory.createAll(at) otherwise panic("the directory {path} cannot be made")
+end 'makeTestDirectory'
+
+function writeTestFile(path String, text String)
+	try ast.writeOutputText(path, content: text) otherwise (refusal) 'refused'
+		panic("test: {refusal.message()}")
+	end 'refused'
+end 'writeTestFile'
+
+// endOfRun says how a run ended, for a test that wanted another end.
+function endOfRun(run ExecutableRun) returns String
+	return match run 'run'
+		ran(out) gives "ran, exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}"
+		leftRunning(_, running) gives "left {running.joined(separator: ", ")} running"
+		cannotStart(reason) gives "did not start: {reason}"
+		timedOut(report) gives "outlived its deadline: {report}"
+		lost(report) gives "lost its exit code: {report}"
+		cut(report) gives "was cut: {report}"
+	end 'run'
+end 'endOfRun'
+
+// outputOfRan is what a run of what gave that ended by itself, which it must have.
+function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
+	return match run 'run'
+		ran(out) gives out.clone()
+		leftRunning or
+		cannotStart or
+		timedOut or
+		lost or
+		cut gives panic("runners: {what} {endOfRun(run)}")
+	end 'run'
+end 'outputOfRan'
+
+// homeTests is the directory of the corpus that the compiler finds.
+function homeTests() returns String
+	return match consumes project.findHome().tests.clone() 'tests'
+		located(dir) gives dir
+		absent gives panic("the compiler finds no directory of tests")
+	end 'tests'
+end 'homeTests'
+
+// runtimeTestFile is the path of the corpus's test of the runtime called name.
+function runtimeTestFile(name String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: "runtime"), name: name)
+end 'runtimeTestFile'
+
+// loweredIn is the count of the modules the compiles of a build lowered, as the rows of its metrics file say.
+function loweredIn(metrics FilePath) returns Count
+	var count = 0 as Count
+	for lowered in loweredByCompile(metrics) 'compiles'
+		count = try count + lowered otherwise panic("more modules lowered than memory")
+	end 'compiles'
+	return count
+end 'loweredIn'
+
+let fixtureLibrary = "<library>"
+
+let fixtureProgram = "<program>"
+
+function fixtureFile(path String, text String) returns project.SourceFile
+	return project.SourceFile.make(path.clone(), text: text.clone())
+end 'fixtureFile'
+
+// fixtureProgramFiles are the files, held whole in memory, of the fixture's program whose one file is main.maxon, of the text
+// main.
+function fixtureProgramFiles(main String) returns project.SourceFiles
+	var files = project.SourceFiles.whole(project.SourceFileList.create(0))
+	files.add(fixtureFile(FilePath.joinedSpelling(fixtureProgram, name: "main.maxon"), text: main))
+	return files
+end 'fixtureProgramFiles'
+
+// compiledFixture is the project of the program of the files, held in memory, compiled with options and a library: with
+// addsFixtureLibrary the one the files hold, and else the checkout's, which the discovery adds where the options' home is the
+// checkout's (checkoutHome).
+function compiledFixture(files project.SourceFiles, options Options, addsFixtureLibrary bool, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
+	var walk = project.Walk.new()
+	if not project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, walk: walk, errs: errs) then panic("the fixture program has no root module")
+	if addsFixtureLibrary then project.addLibraryFiles(p, dir: fixtureLibrary, files: files, errs: errs)
+	if not p.library.isLoaded() then panic("the project has no library: the fixture's is not one, or the options' home is not the checkout's (checkoutHome)")
+	_ = compileDiscovered(p, memory: files.clone(), first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
+	return p
+end 'compiledFixture'
+
+// linearGrowthBound is the most g = (f(4n) - f(2n)) / (f(2n) - f(n)) of the allocations f of the compile that passes. The
+// difference cancels what the compile costs at every size (the library, the runtime), so a compile linear in its modules gives
+// g = 2; a cost of n log n gives 2 + 2 / (log2 n + 2), about 2.2 at these counts, and a quadratic stage, whose own g is 4, gives
+// 2 + 2s where it is the share s of the growth: the bound refuses the first, and the second from about 2.5% of the growth. The
+// count of allocations is the program's, not the machine's, so the bound is held without a margin for noise. The bytes are not
+// held: their total moves by ~2% between runs of the same compile, which these differences magnify past any bound.
+let linearGrowthBound = 2.05 as FullRangeFloat
+
+// growthRatio is how many times as far a figure of a compile went from second to third, its values at three sizes, as from
+// first to second. The differences cancel what the compile costs at every size.
+function growthRatio(first FullRangeFloat, second FullRangeFloat, third FullRangeFloat, figure String) returns FullRangeFloat
+	if second <= first then panic("the {figure} did not grow from the first size to the second ({first}, {second})")
+	return (third - second) / (second - first)
+end 'growthRatio'
+
+// allocationsOf is how many allocations the compile of the project in dir made, to the executable output, or its check where output
+// is empty.
+function allocationsOf(work TestDirectory, dir String, output String) returns Count
+	var errs = diag.ErrorList.create(0)
+	let made = allocationsMadeBy(work, dir: dir, output: output, errs: errs)
+	requireCompiled(dir, errs: errs)
+	return made
+end 'allocationsOf'
+
+// allocationsMadeBy is allocationsOf for a compile that may refuse the project, with errs.
+function allocationsMadeBy(work TestDirectory, dir String, output String, mutates errs diag.ErrorList) returns Count
+	let before = HeapStats.allocationsMade()
+	compileProject(dir, output: output, options: work.process.options(checkoutHome(), cache: TestCache.cold), errs: errs)
+	return allocationsSince(before)
+end 'allocationsMadeBy'
+
+// allocationsSince is how many allocations were made since before.
+function allocationsSince(before HeapCount) returns Count
+	return try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+end 'allocationsSince'
+
+// requireCompiled holds that the compile of the project in dir left no error in errs.
+function requireCompiled(dir String, errs diag.ErrorList)
+	if errs.count() > 0 then panic("the project in {dir} does not compile: {joinErrors(errs, separator: newlineText, closesLast: true)}")
+end 'requireCompiled'
+
+function writeSource(file String, text String)
+	let path = try FilePath.from(file) otherwise panic("{file} is not a path")
+	try File.writeText(path, content: text) otherwise panic("{file} cannot be written")
+end 'writeSource'
+
+// checkAllocations is how many allocations the check of the program source, written in work under name, made.
+function checkAllocations(work TestDirectory, name String, source String) returns Count
+	let dir = FilePath.joinedSpelling(work.path, name: name)
+	try Directory.createAll(FilePath.init(dir)) otherwise panic("the directory {dir} cannot be made")
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: source)
+	return allocationsOf(work, dir: dir, output: "")
+end 'checkAllocations'
+
+// expectationOf is what a program of the corpus whose lines are these says, each line a directive.
+function expectationOf(lines StringArray) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	for line in lines 'lines'
+		applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
+	end 'lines'
+	expect.stdout = String.from(stdout)
+	return expect
+end 'expectationOf'
+
+function expectationOfLine(line String) returns Expectation
+	var lines = StringArray.create(0)
+	lines.push(line.clone())
+	return expectationOf(lines)
+end 'expectationOfLine'
+
+function twoLines(first String, second String) returns Expectation
+	var lines = StringArray.create(0)
+	lines.push(first.clone())
+	lines.push(second.clone())
+	return expectationOf(lines)
+end 'twoLines'
+
+// requireRefusal fails unless the directives were refused once, by a message with every fragment.
+function requireRefusal(expect Expectation, fragments StringArray, what String)
+	if expect.refusals.count() != 1 then panic("nativeonly: {what}: {expect.refusals.count()} refusals, not 1")
+	let refusal = expect.refusals.get(0)
+	for fragment in fragments 'fragments'
+		if not refusal.contains(fragment) then panic("nativeonly: {what}: the refusal `{refusal}` holds no `{fragment}`")
+	end 'fragments'
+end 'requireRefusal'
+
+function fragmentsOf(first String, second String) returns StringArray
+	var fragments = StringArray.create(0)
+	fragments.push(first.clone())
+	fragments.push(second.clone())
+	return fragments
+end 'fragmentsOf'
+
+let firstPinnedSeed = "0123456789abcdef"
+
+function foundTier(found ast.HomePath) returns String
+	return match found 'found'
+		located(dir) gives dir.clone()
+		absent panic("the checkout has no directory of the requested tier")
+	end 'found'
+end 'foundTier'
+
+// readWhole is what the stream of a child holds up to its end.
+function readWhole(consumes stream ChildOutputReader) returns String
+	var from = stream
+	return String.from(try from.readToEnd() otherwise panic("fuzz scheduler: a stream of the lane cannot be read"))
+end 'readWhole'
+
+// interpreterPins are the pins of a run of the interpreter that names no tier: the test runner names the host's, which the interpreter does not have.
+function interpreterPins() returns HashPins
+	return HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierSoftwareName)
+end 'interpreterPins'

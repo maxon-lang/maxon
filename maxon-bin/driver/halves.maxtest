@@ -1,9 +1,11 @@
-// halves.tsv says which files of maxon-bin/ the compiler keeps and which leave for the program of its development commands.
-// A file that stays names no declaration of one that leaves, but for the dispatch of driver.maxon, by the names that a check
-// resolves where the compiler is built for the host: a check for every target does not fit in the deadline of one test, so
-// what only another target's `#if` branches name is that target's run of this file to find. The `init` that `Type from value`
-// calls and the conformance that an extension gives are no names: a file that stays may take either from one that leaves
-// and nothing is found.
+// halves.tsv says which files of maxon-bin/ the compiler keeps and which leave for the program of its development commands,
+// the fuzzer's first. A file that stays names no declaration of one that leaves, but for the dispatch of driver.maxon; one
+// that leaves later names none of the fuzzer's; and a file of tests of the fuzzer's names none of a file of tests of another
+// half, which the tests of another module cannot name. All three are held by the names that a check resolves where the
+// compiler is built for the host: a check for every target does not fit in the deadline of one test, so what only another
+// target's `#if` branches name is that target's run of this file to find. The `init` that `Type from value` calls and the
+// conformance that an extension gives are no names: a file that stays may take either from one that leaves and nothing is
+// found.
 
 let halvesTable = "driver/halves.tsv"
 
@@ -12,6 +14,10 @@ let halvedDirectory = "driver/"
 let staysWord = "stays"
 
 let leavesWord = "leaves"
+
+let fuzzerWord = "fuzzer"
+
+let testFileExtension = ".maxtest"
 
 let dispatchFile = "driver/driver.maxon"
 
@@ -24,8 +30,16 @@ let halfColumns = 2
 enum Half
 	stays
 	leaves
+	fuzzer
 	unsaid
 end 'Half'
+
+function halfOfWord(word String, line String) returns Half
+	if word == staysWord then return Half.stays
+	if word == leavesWord then return Half.leaves
+	if word == fuzzerWord then return Half.fuzzer
+	panic("halves: a half is `{staysWord}`, `{leavesWord}` or `{fuzzerWord}`: {line}")
+end 'halfOfWord'
 
 type HalfRow
 	export var path as String
@@ -53,9 +67,7 @@ function halfRows(text String) returns HalfRows
 		let columns = line.split("\t")
 		if columns.count() != halfColumns then panic("halves: a row of {columns.count()} columns: {line}")
 		let path = columns.get(0)
-		let word = columns.get(1)
-		if word != staysWord and word != leavesWord then panic("halves: a half is `{staysWord}` or `{leavesWord}`: {line}")
-		rows.push(HalfRow.make(path.clone(), half: Half.stays if word == staysWord else Half.leaves))
+		rows.push(HalfRow.make(path.clone(), half: halfOfWord(columns.get(1), line: line)))
 	end 'lines'
 	return rows
 end 'halfRows'
@@ -71,7 +83,7 @@ end 'rowHalf'
 function halfOf(rows HalfRows, file String) returns Half
 	let said = rowHalf(rows, file: file)
 	if said != Half.unsaid or not file.startsWith(halvedDirectory) then return said
-	var stem = try file.cutSuffix(".maxtest") otherwise return Half.unsaid
+	var stem = try file.cutSuffix(testFileExtension) otherwise return Half.unsaid
 	stem = try stem.cutSuffix(byHandMark) otherwise stem
 	return rowHalf(rows, file: "{stem}.maxon")
 end 'halfOf'
@@ -104,6 +116,22 @@ function rowFaults(rows HalfRows, files StringArray, mutates faults StringArray)
 	end 'rows'
 end 'rowFaults'
 
+// useFault is what a use by a file of fromHalf of a declaration of a file of toHalf breaks, or "". A file in no half is
+// a fault of its own, so its uses are not judged.
+function useFault(from String, fromHalf Half, to String, toHalf Half) returns String
+	return match toHalf 'declared'
+		stays gives testsApartFault(from, fromHalf: fromHalf, to: to)
+		leaves gives ", which leaves: move what it needs to a file that stays" if fromHalf == Half.stays else testsApartFault(from, fromHalf: fromHalf, to: to)
+		fuzzer gives ", which leaves first: move what it needs to a file that does not" if fromHalf == Half.stays or fromHalf == Half.leaves else ""
+		unsaid gives ""
+	end 'declared'
+end 'useFault'
+
+function testsApartFault(from String, fromHalf Half, to String) returns String
+	if fromHalf != Half.fuzzer or not from.endsWith(testFileExtension) or not to.endsWith(testFileExtension) then return ""
+	return ", a file of tests that does not leave with it: move what it needs to a file that is no file of tests"
+end 'testsApartFault'
+
 // halvesFaults is every way in which the program at root, checked for the host, and the rows disagree.
 function halvesFaults(rows HalfRows, root String) returns StringArray
 	var process = TestProcess.start()
@@ -128,9 +156,9 @@ function halvesFaults(rows HalfRows, root String) returns StringArray
 	for use in lsp.usesAcrossFiles(snapshot) 'uses'
 		let from = try pathInTree(use.file, root: root) otherwise continue 'uses'
 		let to = try pathInTree(use.declaredIn, root: root) otherwise continue 'uses'
-		if halves.getOr(from, fallback: Half.unsaid) != Half.stays or halves.getOr(to, fallback: Half.unsaid) != Half.leaves then continue 'uses'
-		if from == dispatchFile and use.holder == dispatchFunction then continue 'uses'
-		let fault = "{from}:{use.line} names `{use.name}` of {to}, which leaves: move what it needs to a file that stays"
+		let broken = useFault(from, fromHalf: halves.getOr(from, fallback: Half.unsaid), to: to, toHalf: halves.getOr(to, fallback: Half.unsaid))
+		if broken == "" or (from == dispatchFile and use.holder == dispatchFunction) then continue 'uses'
+		let fault = "{from}:{use.line} names `{use.name}` of {to}{broken}"
 		if not faults.contains(fault) then faults.push(fault)
 	end 'uses'
 	return faults
@@ -149,7 +177,14 @@ let plantedMain = "function main() returns ExitCode\n\tdriver.run()\n\treturn 0\
 
 let plantedDriver = "export function run()\n\tdispatch()\n\tshared()\n\tcrossing()\n\tunsaid()\n\tleaving()\n\treach()\nend 'run'\n\nfunction dispatch()\n\tleaving()\n\tgone.value()\nend 'dispatch'\n"
 
-let plantedLeaving = "function leaving()\n\tshared()\nend 'leaving'\n"
+let plantedLeaving = "function leaving()\n\tshared()\n\tfuzzing()\nend 'leaving'\n"
+
+// What the fuzzer's file names of the other halves is lawful; what its file of tests names of another half's is not.
+let plantedFuzzing = "function fuzzing()\n\tshared()\n\tleaving()\nend 'fuzzing'\n"
+
+let plantedFuzzingTest = "test 'calls a helper of a file of tests that stays'\n\tfuzzing()\n\tplantedHelper()\nend 'calls a helper of a file of tests that stays'\n"
+
+let plantedHelper = "function plantedHelper()\n\tshared()\nend 'plantedHelper'\n"
 
 // A comment, a string and a local of the name of what leaves name nothing.
 let plantedStaying = "// leaving() and gone.value()\nfunction shared()\n\tlet leaving = \"leaving() and gone.value()\"\n\tprint(leaving)\nend 'shared'\n\nfunction crossing()\n\tleaving()\n\tgone.value()\nend 'crossing'\n"
@@ -168,7 +203,7 @@ let plantedReached = "type Leaver\n\tstatic function make() returns Self\n\t\tre
 
 let plantedUnlisted = "export function lost()\n\tprint(\"lost\")\nend 'lost'\n"
 
-let plantedRows = "driver/driver.maxon\tstays\ndriver/staying.maxon\tstays\ndriver/leaving.maxon\tleaves\ndriver/reaching.maxon\tstays\ndriver/reached.maxon\tleaves\ndriver/planted.maxtest\tstays\ndriver/missing.maxon\tleaves\ngone/\tleaves\nmain.maxon\tstays\n"
+let plantedRows = "driver/driver.maxon\tstays\ndriver/staying.maxon\tstays\ndriver/leaving.maxon\tleaves\ndriver/fuzzing.maxon\tfuzzer\ndriver/reaching.maxon\tstays\ndriver/reached.maxon\tleaves\ndriver/planted.maxtest\tstays\ndriver/missing.maxon\tleaves\ngone/\tleaves\nmain.maxon\tstays\n"
 
 test 'a planted use of what leaves is found, and no lawful one'
 	var work = TestDirectory.make("halves", of: "plant")
@@ -180,7 +215,9 @@ test 'a planted use of what leaves is found, and no lawful one'
 	writeTestFile(FilePath.joinedSpelling(driver, name: "leaving.maxon"), text: plantedLeaving)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "staying.maxon"), text: plantedStaying)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "staying.manual.maxtest"), text: plantedTest)
-	writeTestFile(FilePath.joinedSpelling(driver, name: "planted.maxtest"), text: plantedTest.replace("calls", with: "also calls"))
+	writeTestFile(FilePath.joinedSpelling(driver, name: "planted.maxtest"), text: "{plantedTest.replace("calls", with: "also calls")}\n{plantedHelper}")
+	writeTestFile(FilePath.joinedSpelling(driver, name: "fuzzing.maxon"), text: plantedFuzzing)
+	writeTestFile(FilePath.joinedSpelling(driver, name: "fuzzing.maxtest"), text: plantedFuzzingTest)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "unsaid.maxon"), text: plantedUnsaid)
 	writeTestFile(FilePath.joinedSpelling(gone, name: "gone.maxon"), text: plantedGone)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "reaching.maxon"), text: plantedReaching)
@@ -191,6 +228,8 @@ test 'a planted use of what leaves is found, and no lawful one'
 	var sorted = faults.clone()
 	sorted.sort()
 	let crossing = ", which leaves: move what it needs to a file that stays"
-	let expected = ["driver/driver.maxon:6 names `leaving` of driver/leaving.maxon{crossing}", "driver/planted.maxtest:2 names `leaving` of driver/leaving.maxon{crossing}", "driver/reaching.maxon:11 names `Leaver` of driver/reached.maxon{crossing}", "driver/reaching.maxon:12 names `go` of driver/reached.maxon{crossing}", "driver/reaching.maxon:16 names `widened` of driver/reached.maxon{crossing}", "driver/reaching.maxon:20 names `Leaver` of driver/reached.maxon{crossing}", "driver/reaching.maxon:20 names `make` of driver/reached.maxon{crossing}", "driver/reaching.maxon:7 names `Leaver` of driver/reached.maxon{crossing}", "driver/staying.manual.maxtest:2 names `leaving` of driver/leaving.maxon{crossing}", "driver/staying.maxon:8 names `leaving` of driver/leaving.maxon{crossing}", "driver/staying.maxon:9 names `value` of gone/gone.maxon{crossing}", "driver/unsaid.maxon stands in no half: add its row to {halvesTable}", "the row of `driver/missing.maxon` in {halvesTable} names no file: delete the row", "unlisted/unlisted.maxon stands in no half: add its row to {halvesTable}"] as StringArray
+	let first = ", which leaves first: move what it needs to a file that does not"
+	let apart = ", a file of tests that does not leave with it: move what it needs to a file that is no file of tests"
+	let expected = ["driver/driver.maxon:6 names `leaving` of driver/leaving.maxon{crossing}", "driver/fuzzing.maxtest:3 names `plantedHelper` of driver/planted.maxtest{apart}", "driver/leaving.maxon:3 names `fuzzing` of driver/fuzzing.maxon{first}", "driver/planted.maxtest:2 names `leaving` of driver/leaving.maxon{crossing}", "driver/reaching.maxon:11 names `Leaver` of driver/reached.maxon{crossing}", "driver/reaching.maxon:12 names `go` of driver/reached.maxon{crossing}", "driver/reaching.maxon:16 names `widened` of driver/reached.maxon{crossing}", "driver/reaching.maxon:20 names `Leaver` of driver/reached.maxon{crossing}", "driver/reaching.maxon:20 names `make` of driver/reached.maxon{crossing}", "driver/reaching.maxon:7 names `Leaver` of driver/reached.maxon{crossing}", "driver/staying.manual.maxtest:2 names `leaving` of driver/leaving.maxon{crossing}", "driver/staying.maxon:8 names `leaving` of driver/leaving.maxon{crossing}", "driver/staying.maxon:9 names `value` of gone/gone.maxon{crossing}", "driver/unsaid.maxon stands in no half: add its row to {halvesTable}", "the row of `driver/missing.maxon` in {halvesTable} names no file: delete the row", "unlisted/unlisted.maxon stands in no half: add its row to {halvesTable}"] as StringArray
 	table.assertEqStr(sorted.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "halves")
 end 'a planted use of what leaves is found, and no lawful one'
