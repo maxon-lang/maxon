@@ -57,7 +57,8 @@ that much stays in shell, is in docs/COMPILER.md ("Use"). `gate prepare` is `pro
 by the stamp rule of every program the gate keeps, `bin/gate.stamp` (`bin\gate.exe.stamp`, so that a checkout Windows and WSL
 both run has one of each), and is built by the pinned seed alone, under the build lock (`.bootstrap/gate.lock`, `gate.exe.lock`),
 which ends before the gate starts and is separate from the machine lock that the gate takes for heavy commands. The flags of every
-build by the seed are the words of `tools/gate/seed-build-flags`. Delete `bin/gate` to build it again whatever its stamp says.
+build by the seed are the words of `tools/gate/seed-build-flags`. `bin/gate prepare --anew` builds it again whatever its stamp says. A program of
+`bin/` that is replaced while it runs keeps its file on macOS (`sys/setaside.maxon`), without which it could start no further program.
 
 The gate names its own executable, after those of the gates above it, to every program it starts (`MAXON_RUNNING_GATE`, a list
 apart as `PATH` is, set once at its start, `sys.joinRunningGates`): `gate prepare` under a gate the list names builds nothing, which

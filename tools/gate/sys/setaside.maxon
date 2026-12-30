@@ -1,0 +1,65 @@
+// A program that the gate keeps in bin/ may run while a newer build of it takes its place: a landing or a check goes on for many
+// minutes, the follow for days, and another command of the checkout prepares the gate of sources that changed meanwhile. A macOS
+// program starts nothing that it waits for once its own file has no name left, so there the file keeps a second name for as long as a
+// process runs from it. Windows moves a running executable aside as it is replaced (copyFile), and Linux runs one that has no name.
+
+// setAsideMarker is in the second name of a program's file, between the program's name and the second in which it was given.
+export let setAsideMarker = ".running-"
+
+// setAsideKeptSeconds outlasts the build between the second name and the replacement, and a start that had opened the file as it was
+// replaced, which no list of the processes shows yet.
+let setAsideKeptSeconds = 3600
+
+// setAside gives the file of the program at exe, an absolute path, a second name before a build replaces it, where the system needs one
+// for the processes that run from it. The first name stays, so that a launcher finds a program there at every moment.
+export function setAside(exe String) throws Failure
+	#if os(macOS)
+		if not File.exists(try pathOf(exe)) then return
+		_ = try capture("/", env: noEnvironment(), name: "/bin/ln", args: [exe.clone(), "{exe}{setAsideMarker}{WallClock.nowUnixSeconds()}-{Process.id()}-{Clock.nowNanos()}"])
+	#endif
+end 'setAside'
+
+// mayRunSetAside is whether the entry at path, an absolute one, is a program's file set aside that a process may run from. Another
+// system that shares the checkout cannot see the processes of the one that set the file aside, and so leaves it to that one.
+export function mayRunSetAside(path String) returns bool
+	let words = path.split(setAsideMarker)
+	if words.count() < 2 then return false
+	#if os(macOS)
+		let given = words.get(words.count() - 1).split("-")
+		let second = try given.get(0) otherwise return false
+		let since = try Count.fromString(second) otherwise return false
+		let now = try WallClock.nowUnixSeconds() as Count otherwise return true
+		if now <= try since + setAsideKeptSeconds otherwise return true then return true
+		return try isRun(path) otherwise true
+	#else
+		return true
+	#endif
+end 'mayRunSetAside'
+
+#if os(macOS)
+	// isRun is whether a process runs from the file at path, whose only name that is: the system gives a process's executable by a name
+	// that the file has now.
+	function isRun(path String) returns bool throws Failure
+		let physical = physicalSpelling(path)
+		let listed = try Process.list() otherwise (e) 'unlisted'
+			throw fail("cannot list the machine's processes: {e.name}")
+		end 'unlisted'
+		for entry in listed 'entries'
+			let process = try entry.open() otherwise continue 'entries'
+			let runs = hasExecutable(process, path: physical)
+			process.close()
+			if runs then return true
+		end 'entries'
+		return false
+	end 'isRun'
+
+	function hasExecutable(process ProcessHandle, path String) returns bool
+		let details = try process.details() otherwise return false
+		return match details.path 'path'
+			value(executable) gives executable.path == path
+			unsupported or
+			denied or
+			ended gives false
+		end 'path'
+	end 'hasExecutable'
+#endif

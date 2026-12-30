@@ -87,8 +87,8 @@ the shell writes neither `bin/gate` nor its stamp.
 prepare` builds nothing under a gate that runs this executable (`MAXON_RUNNING_GATE`, below) and nothing where the stamp of
 `bin/gate` is of its inputs as they are (`tools/gate/`, the seed, and the `runtime/` and `stdlib/` of the seed's release). A
 current gate waits for no one. A stale one takes the build lock (`.bootstrap/gate.lock`, `gate.exe.lock` on Windows), looks
-again, has the pinned seed build `tools/gate/` as `bin/gate-next`, replaces `bin/gate` whole, which a running gate permits, and
-writes the stamp. It never fetches, and anything it cannot do it says in one line (after the whole output of a build that
+again, has the pinned seed build `tools/gate/` as `bin/gate-next`, replaces `bin/gate` whole, which a running gate permits
+(below), and writes the stamp. It never fetches, and anything it cannot do it says in one line (after the whole output of a build that
 `--anew` ran) and ends non-zero. **Any end but 0** (a crash, the usage error of a gate that has no `prepare`, a missing or
 unstartable file) sends the launcher down one path: `fetch-seed --if-stale`, the seed builds `tools/gate/` as a starter in
 `.bootstrap/gate-starter.<process>/`, the starter runs `prepare --anew`, which builds and replaces `bin/gate`, and the starter
@@ -96,7 +96,15 @@ is removed. `--anew` keeps a `bin/gate` whose stamp holds only where it was put 
 size and times differ from those it found), so of the launchers that find no gate to run at once, one builds `bin/gate` and the
 others take it. Only a failure on that path ends the launcher, so a stale gate's own failure is never the verdict. A
 change of how a gate is judged current is a change of `tools/gate/`, which every gate reads; a gate that answers "current"
-wrongly is cured by deleting `bin/gate`.
+wrongly is cured by `bin/gate prepare --anew` in the repository's root.
+
+**A gate that is replaced while it runs** starts every later step as before, on every host. macOS lets a program start no child that
+it waits for once the program's own file has no name left (docs/STDLIB_REFERENCE.md, `Subprocess`), so there the gate, before it
+builds a program that it keeps in `bin/` again, itself among them, gives the file that is there a second name,
+`bin/<name>.running-<second>-<process>-<nanoseconds>`, a hard link, and the replacement takes only the first. The clean of `bin/`
+("Tests") removes a file set aside so an hour after, once no process runs from it, however that process ended; another system that
+shares the checkout leaves it. Windows moves the running executable aside, and Linux needs neither. A `bin/gate` that is deleted by
+hand on macOS leaves the gate that runs from it unable to start its next step.
 
 **The stamp** of `bin/gate` (`bin/gate.stamp`, `bin\gate.exe.stamp`) is the one of every program that the gate keeps in `bin/`
 (`tools/gate/programs`): what builds it, its source, the flags, the digest of every input's content, and, once no input was written
@@ -1353,7 +1361,7 @@ cache root `MAXON_RUN_CACHE_ROOT` names. `owners` in `tools/gate/bindir` is the 
 it: the compiler and its stamp, `gate` and its stamp, the spec results and the stamps, the caches, the benchmarks' programs and the `.staging-<digest>`
 directory that every build leaves beside its output, which holds the lock of that output's builds, are kept; the compilers of a
 chain (`c0` to `c3`), the seeds of a renewal, `selftest-<target>`, what a spec test writes beside the compiler and `selftime-*` belong to a step, which removes them when it passes; one
-that fails leaves its compilers to be looked at, and the next command removes them. A directory that a running command holds (`sys.EntryMark`, a lock of its `.held` file) is left, whatever it is named, since a timing gives the machine's lock up between its runs. A tool that writes a new name in `bin\` adds it to the list.
+that fails leaves its compilers to be looked at, and the next command removes them. A directory that a running command holds (`sys.EntryMark`, a lock of its `.held` file) is left, whatever it is named, since a timing gives the machine's lock up between its runs, and so is a program set aside on macOS (`*.running-*`) for an hour and while a process runs from it. A tool that writes a new name in `bin\` adds it to the list.
 A profile built to `bin\prof.exe` is scratch, and the next gate removes it.
 
 
