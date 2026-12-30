@@ -39,13 +39,11 @@ let rootWitness = "tools/fuzzshards/lanes.tsv"
 
 union Command
 	measure(request MeasureRequest)
-	check(record String, ledger String)
+	check(record FilePath, ledger FilePath)
 end 'Command'
 
-function absoluteFrom(root String, path String) returns String throws ReachFault
-	let at = try pathOf(path)
-	if at.isAbsolute() then return path.clone()
-	return at.resolve(try pathOf(root)).path.clone()
+function absoluteFrom(root FilePath, path String) returns FilePath throws ReachFault
+	return (try pathOf(path)).anchoredAt(root)
 end 'absoluteFrom'
 
 function valueOf(word String, flag String) returns String throws Miss
@@ -59,7 +57,7 @@ function numberOf(text String, flag String) returns Count throws ReachFault
 end 'numberOf'
 
 // commandOf is the command that the words after the program's name ask for, with paths from root.
-function commandOf(words StringArray, root String, host String) returns Command throws ReachFault
+function commandOf(words StringArray, root FilePath, host String) returns Command throws ReachFault
 	let verb = try words.get(0) otherwise throw ReachFault.failed("no command")
 	if verb != measureWord and verb != checkWord then throw ReachFault.failed("no command {verb}")
 	let subject = try words.get(1) otherwise throw ReachFault.failed("{verb} takes a path")
@@ -95,24 +93,26 @@ end 'commandOf'
 
 function measureCommand(request MeasureRequest, summary String, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
 	let measured = try measure(request, lanes: reachLanes(), host: host)
-	try host.writeText("{request.out}/reach.json", text: recordJson(measured))
-	try host.writeText("{request.out}/reach.txt", text: reportText(measured))
-	if summary != "" then try host.appendText(summary, text: summaryText(measured))
+	let record = request.out.join("reach.json")
+	let report = request.out.join("reach.txt")
+	try host.writeText(record, text: recordJson(measured))
+	try host.writeText(report, text: reportText(measured))
+	if summary != "" then try host.appendText(try pathOf(summary), text: summaryText(measured))
 	host.say(countLines(measured.functions).joined(separator: "\n"))
-	host.say("reach: the report is {request.out}/reach.txt, and the record {request.out}/reach.json")
+	host.say("reach: the report is {report.path}, and the record {record.path}")
 	return exitOK
 end 'measureCommand'
 
-function checkCommand(record String, ledger String, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
+function checkCommand(record FilePath, ledger FilePath, mutates host H) uses H returns ExitCode throws ReachFault where H implements ReachHost
 	let functions = try recordFunctions(try host.readText(record))
-	let rows = try ledgerRows(try host.readText(ledger), path: ledger)
-	let judgement = judged(functions, rows: rows, path: ledger)
+	let rows = try ledgerRows(try host.readText(ledger), path: ledger.path)
+	let judgement = judged(functions, rows: rows, path: ledger.path)
 	host.say(judgementText(judgement))
 	return exitOK if judgement.failures.isEmpty() else exitFailed
 end 'checkCommand'
 
 // ran runs the command of the words, and is the program's exit code.
-function ran(words StringArray, root String, target String, summary String, mutates host H) uses H returns ExitCode where H implements ReachHost
+function ran(words StringArray, root FilePath, target String, summary String, mutates host H) uses H returns ExitCode where H implements ReachHost
 	let command = try commandOf(words, root: root, host: target) otherwise (error) 'refused'
 		printError("reach: {error.message()}\n{usage}")
 		return exitUsage
@@ -165,11 +165,10 @@ function main() returns ExitCode
 		printError("reach: the working directory has no path\n")
 		return exitFailed
 	end 'nowhere'
-	let witness = try FilePath.from("{here.path}/{rootWitness}") otherwise panic("reach: a path of the working directory")
-	if not File.exists(witness) 'elsewhere'
+	if not File.exists(here.join(rootWitness)) 'elsewhere'
 		printError("reach: run it in the repository's root: there is no {rootWitness} here\n")
 		return exitUsage
 	end 'elsewhere'
 	var host = ProcessHost.make()
-	return ran(words, root: here.path, target: hostTarget(), summary: try Process.environmentVariable(summaryVariable) otherwise "", host: host)
+	return ran(words, root: here, target: hostTarget(), summary: try Process.environmentVariable(summaryVariable) otherwise "", host: host)
 end 'main'

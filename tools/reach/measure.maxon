@@ -3,22 +3,22 @@
 
 union Counting
 	built
-	given(exe String)
+	given(exe FilePath)
 end 'Counting'
 
 // MeasureRequest is what a measure is asked for. root and out are absolute: a process that a lane starts has its own working
 // directory.
 type MeasureRequest
-	var compiler as String
+	var compiler as FilePath
 	var counting as Counting
 	var lanes as LaneChoice
 	var firstSeed as Count
 	var blocks as Count
-	var root as String
-	var out as String
+	var root as FilePath
+	var out as FilePath
 	var host as String
 
-	static function make(consumes compiler String, consumes counting Counting, consumes lanes LaneChoice, firstSeed Count, blocks Count, consumes root String, consumes out String, consumes host String) returns Self
+	static function make(consumes compiler FilePath, consumes counting Counting, consumes lanes LaneChoice, firstSeed Count, blocks Count, consumes root FilePath, consumes out FilePath, consumes host String) returns Self
 		return Self{compiler: compiler, counting: counting, lanes: lanes, firstSeed: firstSeed, blocks: blocks, root: root, out: out, host: host}
 	end 'make'
 end 'MeasureRequest'
@@ -48,6 +48,12 @@ let countingDirectory = "temp/reach/counting"
 // The trees that every program's compile takes in.
 let libraryTrees = ["stdlib", "runtime"]
 
+// emptyDirectory holds the program whose main is empty, below the reference's directory, and dataDirectory the counts of a
+// run, below the run's.
+let emptyDirectory = "empty"
+
+let dataDirectory = "data"
+
 let emptyProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 function executableName() returns String
@@ -58,9 +64,9 @@ function executableName() returns String
 	#endif
 end 'executableName'
 
-function countingEnvironment(data String) returns EnvMap
+function countingEnvironment(data FilePath) returns EnvMap
 	var environment = EnvMap.create()
-	environment.upsert(coverageVariable.clone(), value: data.clone())
+	environment.upsert(coverageVariable.clone(), value: data.path.clone())
 	environment.upsert(cacheVariable.clone(), value: cacheOff.clone())
 	return environment
 end 'countingEnvironment'
@@ -69,7 +75,7 @@ typealias Commands = Array with StringArray
 
 // referenceCommands are the compiles of the library and the runtime alone, which hold no seed: each for every target through
 // code generation, as fuzz prepares them, and at the tier of lint, then the build of a program whose main is empty.
-function referenceCommands(directory String) returns Commands
+function referenceCommands(directory FilePath) returns Commands
 	var commands = Commands.create(0)
 	for target in reachTargets() 'targets'
 		for tree in libraryTrees 'trees'
@@ -79,34 +85,35 @@ function referenceCommands(directory String) returns Commands
 	for tree in libraryTrees 'trees'
 		commands.push(["lint", tree.clone()])
 	end 'trees'
-	commands.push(["build", "{directory}/empty", "--verify-ir", "--count-allocations", "--output={directory}/empty-counted"])
-	commands.push(["build", "{directory}/empty", "--verify-ir", "--no-debug-info", "--output={directory}/empty-bare"])
+	let empty = directory.join(emptyDirectory)
+	commands.push(["build", empty.path.clone(), "--verify-ir", "--count-allocations", "--output={directory.join("empty-counted").path}"])
+	commands.push(["build", empty.path.clone(), "--verify-ir", "--no-debug-info", "--output={directory.join("empty-bare").path}"])
 	return commands
 end 'referenceCommands'
 
 // requiredRun runs a job whose failure leaves no measure.
 function requiredRun(job ReachJob, mutates host H) uses H throws ReachFault where H implements ReachHost
 	let ended = host.run(job)
-	if not ended.succeeded() then throw ReachFault.failed("{job.line()} failed ({ended.text()}); its output is in {job.log} and {job.errors}")
+	if not ended.succeeded() then throw ReachFault.failed("{job.line()} failed ({ended.text()}); its output is in {job.log.path} and {job.errors.path}")
 end 'requiredRun'
 
-function countingCompiler(request MeasureRequest, mutates host H) uses H returns String throws ReachFault where H implements ReachHost
+function countingCompiler(request MeasureRequest, mutates host H) uses H returns FilePath throws ReachFault where H implements ReachHost
 	match request.counting 'counting'
 		given(exe) then return exe.clone()
 		built then break
 	end 'counting'
-	let directory = "{request.root}/{countingDirectory}"
+	let directory = request.root.join(countingDirectory)
 	try host.makeFresh(directory)
-	let exe = "{directory}/{executableName()}"
-	host.say("building the counting compiler {exe}")
-	try requiredRun(ReachJob.make(request.compiler.clone(), arguments: ["build", compilerTree.clone(), "--coverage", "--output={exe}"], environment: EnvMap.create(), log: "{directory}/build.log", errors: "{directory}/build.err", deadlineMs: buildDeadlineMs), host: host)
+	let exe = directory.join(executableName())
+	host.say("building the counting compiler {exe.path}")
+	try requiredRun(ReachJob.make(request.compiler.path.clone(), arguments: ["build", compilerTree.clone(), "--coverage", "--output={exe.path}"], environment: EnvMap.create(), log: directory.join("build.log"), errors: directory.join("build.err"), deadlineMs: buildDeadlineMs), host: host)
 	return exe
 end 'countingCompiler'
 
 // reportOf is what the counts below directory say of the counting compiler at exe. An exit of 1 with a document is a report
 // of a run that did not end by itself.
-function reportOf(request MeasureRequest, exe String, directory String, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
-	let job = ReachJob.make(request.compiler.clone(), arguments: ["coverage", "report", exe.clone(), "--data={directory}/data", "--json"], environment: EnvMap.create(), log: "{directory}/coverage.json", errors: "{directory}/coverage.err", deadlineMs: reportDeadlineMs)
+function reportOf(request MeasureRequest, exe FilePath, directory FilePath, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	let job = ReachJob.make(request.compiler.path.clone(), arguments: ["coverage", "report", exe.path.clone(), "--data={directory.join(dataDirectory).path}", "--json"], environment: EnvMap.create(), log: directory.join("coverage.json"), errors: directory.join("coverage.err"), deadlineMs: reportDeadlineMs)
 	let ended = host.run(job)
 	let reported = match ended 'ended'
 		exited(code) gives code == 0 or code == 1
@@ -116,18 +123,18 @@ function reportOf(request MeasureRequest, exe String, directory String, mutates 
 		let text = try host.readText(job.log)
 		if not text.trim().isEmpty() then return try readReport(text)
 	end 'reported'
-	throw ReachFault.failed("{job.line()} gave no report ({ended.text()}); see {job.errors}")
+	throw ReachFault.failed("{job.line()} gave no report ({ended.text()}); see {job.errors.path}")
 end 'reportOf'
 
 // referenceReading is what the library's own compiles reach. Each must succeed and leave its counts whole.
-function referenceReading(request MeasureRequest, exe String, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
-	let directory = "{request.out}/reference"
+function referenceReading(request MeasureRequest, exe FilePath, mutates host H) uses H returns Reading throws ReachFault where H implements ReachHost
+	let directory = request.out.join("reference")
 	try host.makeFresh(directory)
-	try host.makeFresh("{directory}/data")
-	try host.makeFresh("{directory}/empty")
-	try host.writeText("{directory}/empty/main.maxon", text: emptyProgram)
+	try host.makeFresh(directory.join(dataDirectory))
+	try host.makeFresh(directory.join(emptyDirectory))
+	try host.writeText(directory.join(emptyDirectory).join("main.maxon"), text: emptyProgram)
 	for (i, arguments) in referenceCommands(directory).enumerated() 'commands'
-		let job = ReachJob.make(exe.clone(), arguments: arguments.clone(), environment: countingEnvironment("{directory}/data"), log: "{directory}/{i}.log", errors: "{directory}/{i}.err", deadlineMs: referenceDeadlineMs)
+		let job = ReachJob.make(exe.path.clone(), arguments: arguments.clone(), environment: countingEnvironment(directory.join(dataDirectory)), log: directory.join("{i}.log"), errors: directory.join("{i}.err"), deadlineMs: referenceDeadlineMs)
 		host.say("reference: {job.line()}")
 		try requiredRun(job, host: host)
 	end 'commands'
@@ -176,23 +183,24 @@ type Tally
 end 'Tally'
 
 // laneRun runs the lane once, and is what it reached.
-function laneRun(lane ReachLane, run Count, consumes seeds StringArray, request MeasureRequest, exe String, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
-	let directory = "{request.out}/{lane.name}/{run}"
+function laneRun(lane ReachLane, run Count, consumes seeds StringArray, request MeasureRequest, exe FilePath, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns PointSet throws ReachFault where H implements ReachHost
+	let laneDirectory = request.out.join(lane.name)
+	let directory = laneDirectory.join("{run}")
 	try host.makeFresh(directory)
-	try host.makeFresh("{directory}/data")
+	try host.makeFresh(directory.join(dataDirectory))
 	var arguments = ["fuzz"]
 	arguments.append(lane.flags.clone())
 	arguments.append(seeds)
-	arguments.push("--keep={request.out}/{lane.name}/keep")
-	let job = ReachJob.make(exe.clone(), arguments: arguments, environment: countingEnvironment("{directory}/data"), log: "{directory}/run.log", errors: "{directory}/run.err", deadlineMs: laneDeadlineMs)
+	arguments.push("--keep={laneDirectory.join("keep").path}")
+	let job = ReachJob.make(exe.path.clone(), arguments: arguments, environment: countingEnvironment(directory.join(dataDirectory)), log: directory.join("run.log"), errors: directory.join("run.err"), deadlineMs: laneDeadlineMs)
 	host.say("lane {lane.name}: {job.line()}")
 	let started = host.nowMs()
 	let ended = host.run(job)
 	let now = host.nowMs()
 	host.say("lane {lane.name}: {ended.text()} after {(now - started if now > started else 0) / 1000} s")
-	if not ended.succeeded() then record.failed.push("{job.line()}: {ended.text()}; its output is in {job.log}")
+	if not ended.succeeded() then record.failed.push("{job.line()}: {ended.text()}; its output is in {job.log.path}")
 	let reading = try reportOf(request, exe: exe, directory: directory, host: host)
-	if not reading.shape.matches(tally.reference.shape) then throw ReachFault.failed("the report of {directory}/data lists another build than the reference's")
+	if not reading.shape.matches(tally.reference.shape) then throw ReachFault.failed("the report of {directory.join(dataDirectory).path} lists another build than the reference's")
 	record.aborted = plus(record.aborted, b: reading.aborted)
 	record.withoutCounts = plus(record.withoutCounts, b: reading.withoutCounts)
 	tally.takes(lane.makes, block: reading.reached)
@@ -200,7 +208,7 @@ function laneRun(lane ReachLane, run Count, consumes seeds StringArray, request 
 end 'laneRun'
 
 // blockRuns runs blocks of seeds until they add few arms of opt, and is how many ran.
-function blockRuns(lane ReachLane, request MeasureRequest, exe String, mutates seen PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns Count throws ReachFault where H implements ReachHost
+function blockRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates seen PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H returns Count throws ReachFault where H implements ReachHost
 	var saturation = Saturation.start()
 	var ran = 0 as Count
 	while ran < request.blocks 'blocks'
@@ -216,7 +224,7 @@ function blockRuns(lane ReachLane, request MeasureRequest, exe String, mutates s
 end 'blockRuns'
 
 // sampledRuns runs the lane as its sampling says.
-function sampledRuns(lane ReachLane, request MeasureRequest, exe String, mutates reached PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H throws ReachFault where H implements ReachHost
+function sampledRuns(lane ReachLane, request MeasureRequest, exe FilePath, mutates reached PointSet, mutates record LaneRecord, mutates tally Tally, mutates host H) uses H throws ReachFault where H implements ReachHost
 	var seeds = StringArray.create(0)
 	var ran = 0 as Count
 	match lane.sampling 'sampling'
@@ -231,7 +239,7 @@ function sampledRuns(lane ReachLane, request MeasureRequest, exe String, mutates
 	record.state = LaneState.ran(ran)
 end 'sampledRuns'
 
-function runLane(lane ReachLane, request MeasureRequest, exe String, mutates reached PointSet, mutates tally Tally, mutates host H) uses H returns LaneRecord throws ReachFault where H implements ReachHost
+function runLane(lane ReachLane, request MeasureRequest, exe FilePath, mutates reached PointSet, mutates tally Tally, mutates host H) uses H returns LaneRecord throws ReachFault where H implements ReachHost
 	var record = LaneRecord.make(lane.name.clone(), flags: lane.flags.clone(), state: LaneState.ran(0))
 	match lane.placeOn(request.host) 'place'
 		runs then try sampledRuns(lane, request: request, exe: exe, reached: reached, record: record, tally: tally, host: host)
@@ -258,16 +266,18 @@ type Sources
 		for (i, held) in paths.enumerated() 'paths'
 			if held == path then return i
 		end 'paths'
-		texts.push(SourceText.of(try host.readText(path)))
+		texts.push(SourceText.of(try host.readText(try pathOf(path))))
 		paths.push(path.clone())
 		return paths.count() - 1
 	end 'placeOf'
 end 'Sources'
 
-function relativeTo(path String, root String) returns String
-	let prefix = "{root}/"
-	if not path.startsWith(prefix) then return path.clone()
-	return path.sliceBytes(prefix.byteLength(), endPos: path.byteLength()).clone()
+// relativeTo is the path from root, with the separators of the repository's own names, and the path itself where it is not
+// below root.
+function relativeTo(path String, root FilePath) returns String throws ReachFault
+	let at = try pathOf(path)
+	let below = try at.relativeTo(root) otherwise return path.clone()
+	return FilePath.toSlash(below.path)
 end 'relativeTo'
 
 // findingsOf are the functions of the build that have code, each with its arms.
@@ -295,7 +305,7 @@ function findingsOf(request MeasureRequest, tally Tally, mutates host H) uses H 
 		end 'points'
 		if not hasCode then continue 'functions'
 		let blocks = try tally.blocks.get(i) otherwise panic("reach: a function with no count of blocks")
-		findings.push(FunctionFinding.make(entry.module.clone(), name: entry.name.clone(), path: relativeTo(entry.path, root: request.root), standing: standing, deed: deed, blocks: blocks, otherTarget: isAnotherTargets(entry.module, path: entry.path, host: request.host), arms: arms))
+		findings.push(FunctionFinding.make(entry.module.clone(), name: entry.name.clone(), path: try relativeTo(entry.path, root: request.root), standing: standing, deed: deed, blocks: blocks, otherTarget: isAnotherTargets(entry.module, path: entry.path, host: request.host), arms: arms))
 	end 'functions'
 	return findings
 end 'findingsOf'

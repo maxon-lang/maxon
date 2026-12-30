@@ -114,24 +114,24 @@ test 'check exits 1 where a row is missing, and 0 with the row'
 	fake.reports.upsert("waits/0", value: reportOfPoints([5]))
 	let unreached = measuredOn("arm64-macos", fake: fake)
 	for (record, code) in [(recordJson(measured), exitOK), (recordJson(unreached), exitFailed)] 'records'
-		fake.files.upsert("/repo/reach.json", value: record.clone())
-		fake.files.upsert("/repo/opt.tsv", value: ledgerOf(noRows()))
-		try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: code)
+		fake.files.upsert(repoPath("reach.json"), value: record.clone())
+		fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(noRows()))
+		try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: code)
 	end 'records'
-	fake.files.upsert("/repo/opt.tsv", value: ledgerOf(["opt:unused\tfunction\treason: none\t"]))
-	try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: exitOK)
+	fake.files.upsert(repoPath("opt.tsv"), value: ledgerOf(["opt:unused\tfunction\treason: none\t"]))
+	try Expect.equal(ran(["check", "reach.json", "--ledger=opt.tsv"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: exitOK)
 end 'check exits 1 where a row is missing, and 0 with the row'
 
 test 'measure writes the record, the report and the summary of a step'
 	var fake = hostWith()
-	try Expect.equal(ran(["measure", "maxon", "--counting=counting", "--out=temp/out", "--lanes=standard"], root: "/repo", target: "arm64-macos", summary: "/repo/summary.md", host: fake), expected: exitOK)
-	try Expect.contains(try fake.readText("/repo/temp/out/reach.json") otherwise "", needle: "\"schema\":1")
-	try Expect.contains(try fake.readText("/repo/temp/out/reach.txt") otherwise "", needle: "what maxon fuzz reaches of the compiler")
-	try Expect.contains(try fake.readText("/repo/summary.md") otherwise "", needle: "## What maxon fuzz reaches of the compiler")
+	try Expect.equal(ran(["measure", "maxon", "--counting=counting", "--out=temp/out", "--lanes=standard"], root: FilePath.init("/repo"), target: "arm64-macos", summary: repoPath("summary.md").path, host: fake), expected: exitOK)
+	try Expect.contains(try fake.readText(repoPath("temp/out/reach.json")) otherwise "", needle: "\"schema\":1")
+	try Expect.contains(try fake.readText(repoPath("temp/out/reach.txt")) otherwise "", needle: "what maxon fuzz reaches of the compiler")
+	try Expect.contains(try fake.readText(repoPath("summary.md")) otherwise "", needle: "## What maxon fuzz reaches of the compiler")
 end 'measure writes the record, the report and the summary of a step'
 
 function requestOf(words StringArray) returns MeasureRequest
-	let command = try commandOf(words, root: "/repo", host: "arm64-macos") otherwise (error) 'refused'
+	let command = try commandOf(words, root: FilePath.init("/repo"), host: "arm64-macos") otherwise (error) 'refused'
 		panic("{error.message()}")
 	end 'refused'
 	return match command 'command'
@@ -141,7 +141,7 @@ function requestOf(words StringArray) returns MeasureRequest
 end 'requestOf'
 
 function commandRefusal(words StringArray) returns String
-	let command = try commandOf(words, root: "/repo", host: "arm64-macos") otherwise (error) 'refused'
+	let command = try commandOf(words, root: FilePath.init("/repo"), host: "arm64-macos") otherwise (error) 'refused'
 		return error.message()
 	end 'refused'
 	match command 'command'
@@ -152,18 +152,18 @@ end 'commandRefusal'
 
 test 'a measure with no flag takes the defaults'
 	let request = requestOf(["measure", "maxon-bin/.maxon/maxon"])
-	try Expect.equal(request.compiler, expected: "/repo/maxon-bin/.maxon/maxon")
-	try Expect.equal(request.out, expected: "/repo/temp/reach/out")
+	try Expect.equal(request.compiler.path, expected: repoPath("maxon-bin/.maxon/maxon").path)
+	try Expect.equal(request.out.path, expected: repoPath("temp/reach/out").path)
 	try Expect.equal(request.firstSeed, expected: defaultFirstSeed)
 	try Expect.equal(request.blocks, expected: mostBlocks)
 end 'a measure with no flag takes the defaults'
 
 test 'a measure takes its flags'
 	let request = requestOf(["measure", "/bin/maxon", "--first-seed=700", "--blocks=3", "--out=/elsewhere", "--lanes=waits,standard", "--counting=/bin/counting"])
-	try Expect.equal(request.compiler, expected: "/bin/maxon")
+	try Expect.equal(request.compiler.path, expected: FilePath.init("/bin/maxon").path)
 	try Expect.equal(request.firstSeed, expected: 700)
 	try Expect.equal(request.blocks, expected: 3)
-	try Expect.equal(request.out, expected: "/elsewhere")
+	try Expect.equal(request.out.path, expected: FilePath.init("/elsewhere").path)
 	let lanes = match request.lanes 'lanes'
 		all gives "all"
 		named(names) gives names.joined(separator: " ")
@@ -171,9 +171,9 @@ test 'a measure takes its flags'
 	try Expect.equal(lanes, expected: "waits standard")
 	let counting = match request.counting 'counting'
 		built gives "built"
-		given(exe) gives exe.clone()
+		given(exe) gives exe.path.clone()
 	end 'counting'
-	try Expect.equal(counting, expected: "/bin/counting")
+	try Expect.equal(counting, expected: FilePath.init("/bin/counting").path)
 end 'a measure takes its flags'
 
 test 'a command line that is none is refused'
@@ -185,5 +185,5 @@ test 'a command line that is none is refused'
 	try Expect.equal(commandRefusal(["measure", "maxon", "--blocks=0"]), expected: "--blocks= starts at 1")
 	try Expect.equal(commandRefusal(["measure", "maxon", "--first-seed=x"]), expected: "--first-seed=x is no number")
 	var fake = hostWith()
-	try Expect.equal(ran(["sweep"], root: "/repo", target: "arm64-macos", summary: "", host: fake), expected: exitUsage)
+	try Expect.equal(ran(["sweep"], root: FilePath.init("/repo"), target: "arm64-macos", summary: "", host: fake), expected: exitUsage)
 end 'a command line that is none is refused'
