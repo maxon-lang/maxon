@@ -8,7 +8,7 @@
 // `sets` is found at the address its location holds. A constant local is the value its record or the sidecar's constant words
 // hold. A local whose word is a constant address has what it names in the sidecar's constant data, and every value is read
 // by recordedBytes, which serves those addresses from there, and every word of a buffer that something else holds at the
-// stop (the sidecar's held elements) as it is held. How each is held is the layout table's (ir.holding); the sidecar's
+// stop (the sidecar's held elements) as it is held. How each is held is ast.holdingKind's; the sidecar's
 // types and local flags carry it here.
 
 let optimizedOutReason = "optimized-out"
@@ -31,10 +31,6 @@ let structDisplay = "\{…\}"
 
 let voidPayloadName = "void"
 
-// boolBytes is the size of a bool, the one primitive of one byte, which tells it from every other: its name is a
-// typealias's where one names it.
-let boolBytes = 1 as Count
-
 let byteTypeName = "Byte"
 
 // The most children and text bytes a value shows, maxon's.
@@ -48,17 +44,7 @@ let mostContinuationBytes = 3 as Count
 // A value with parts this many values below the one asked for is not opened, as Delve's MaxVariableRecurse bounds a load.
 let mostDepth = 8 as Count
 
-// The layout of an array's box (maxon-bin/backend/layout_gen.maxon).
 let bitsPerByte = 8 as Count
-
-let arrayLengthAt = 0 as Count
-
-let arrayDataAt = 16 as Count
-
-// A packed array's elements, which its type's size (the stride) says by being one byte.
-let packedElementBytes = 1 as Count
-
-let unionPayloadAt = 8 as Count
 
 // ProgramWord is a word of the program as a value is read: the word, or why it cannot be read.
 union ProgramWord
@@ -712,8 +698,9 @@ function renderHolder(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, 
 	return tree.add(ValueNode.make(name.clone(), typeName: typeName.clone(), kind: kind.clone(), display: display, unavailable: "", children: children))
 end 'renderHolder'
 
+// A bool is the one primitive of its size, which tells it from every other: its name is a typealias's where one names it.
 function isBoolType(reader mxdbg.MxdbgReader, typeId Count) returns bool
-	return reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord) == mxdbg.MxdbgTypeKindPrimitive and reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count == boolBytes
+	return reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord) == mxdbg.MxdbgTypeKindPrimitive and reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count == ast.boolBytes
 end 'isBoolType'
 
 // firstWord is the word a value is: the one read, or the one at its place.
@@ -721,7 +708,7 @@ function firstWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source S
 	return match source 'source'
 		words(first, second) gives ProgramWord.known(first)
 		memory(address) gives recordedWord(host, reader: reader, held: held, address: address)
-		byte(address) gives byteWord(recordedBytes(host, reader: reader, held: held, address: address, count: packedElementBytes))
+		byte(address) gives byteWord(recordedBytes(host, reader: reader, held: held, address: address, count: ast.packedElementBytes))
 		split(box, offset) gives box.wordAt(offset)
 		unavailable(reason) gives ProgramWord.unread(reason.clone())
 	end 'source'
@@ -954,7 +941,7 @@ end 'stringWordsAt'
 // renderUnion is the case a union's box, at the place box, holds, with its payload as a child.
 function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, box Source, depth Count) uses M returns Count where M implements ProgramMemory
 	return match firstWord(host, reader: reader, held: held, source: box) 'read'
-		known(tag) gives renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(tag), payload: shifted(box, by: unionPayloadAt), depth: depth)
+		known(tag) gives renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(tag), payload: shifted(box, by: ast.caseIndexBytes), depth: depth)
 		unread(reason) gives missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: reason.clone())
 	end 'read'
 end 'renderUnion'
@@ -1125,7 +1112,7 @@ function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 	return renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", parts: parts, depth: depth)
 end 'renderArray'
 
-// strideOf is the bytes between an array's elements: its type's size, from the layout table.
+// strideOf is the bytes between an array's elements: its type's size, from the layout owner.
 function strideOf(reader mxdbg.MxdbgReader, typeId Count) returns Count
 	return reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
 end 'strideOf'
@@ -1150,7 +1137,8 @@ type ArrayBuffer
 		let offset = scaled(index, by: stride)
 		if held.hides(offset) then return Source.unavailable(optimizedOutReason.clone())
 		let at = plus(data, by: offset)
-		return Source.byte(at) if stride == packedElementBytes else Source.memory(at)
+		// A packed array's stride, its type's size, says that it packs.
+		return Source.byte(at) if stride == ast.packedElementBytes else Source.memory(at)
 	end 'element'
 end 'ArrayBuffer'
 
@@ -1162,11 +1150,11 @@ end 'BufferRead'
 
 function arrayBuffer(host M, reader mxdbg.MxdbgReader, held HeldElements, box Count) uses M returns BufferRead where M implements ProgramMemory
 	var length as Count
-	match recordedWord(host, reader: reader, held: held, address: plus(box, by: arrayLengthAt)) 'length'
+	match recordedWord(host, reader: reader, held: held, address: plus(box, by: ast.arrayLengthOffset)) 'length'
 		known(w) then length = w
 		unread(reason) then return BufferRead.unread(reason.clone())
 	end 'length'
-	return match recordedWord(host, reader: reader, held: held, address: plus(box, by: arrayDataAt)) 'data'
+	return match recordedWord(host, reader: reader, held: held, address: plus(box, by: ast.arrayDataOffset)) 'data'
 		known(data) gives BufferRead.buffer(ArrayBuffer.make(length, data: data))
 		unread(reason) gives BufferRead.unread(reason.clone())
 	end 'data'
@@ -1453,7 +1441,7 @@ function boxedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typ
 		nowhere then return PathPlace.nowhere
 	end 'fields'
 	return match firstWord(host, reader: reader, held: held, source: box) 'word'
-		known(w) gives (PathPlace.placed(Place.value(shifted(box, by: unionPayloadAt))) if isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(w), field: field) else PathPlace.nowhere)
+		known(w) gives (PathPlace.placed(Place.value(shifted(box, by: ast.caseIndexBytes))) if isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(w), field: field) else PathPlace.nowhere)
 		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
 	end 'word'
 end 'boxedCasePlace'

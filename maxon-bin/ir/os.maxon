@@ -37,13 +37,13 @@ end 'slotAddr'
 function builtinRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns Reg
 	let ty = recordOfFields(l, p: p, ms: ms, t: t, values: values)
 	let box = match heldAs(p, ms: ms, t: ty) 'holding'
-		heldAddress(words) gives newArea(l, words: words)
-		heldWord gives recordBox(l, p: p, ms: ms, t: ty)
-		heldString gives recordBox(l, p: p, ms: ms, t: ty)
-		heldBox gives recordBox(l, p: p, ms: ms, t: ty)
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives panic("ir: a record held as a union's tagged word")
+		address gives placedArea(l, p: p, ms: ms, t: ty)
+		word or
+		text or
+		box gives recordBox(l, p: p, ms: ms, t: ty)
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		tagged gives panic("ir: a record held as a union's tagged word")
 	end 'holding'
 	fillRecord(l, p: p, ms: ms, ty: ty, box: box, values: values)
 	return box
@@ -71,16 +71,18 @@ end 'recordOfFields'
 // fillRecord stores the values in the fields of the record ty at box, by index.
 function fillRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, box Reg, values RegList)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: ty).effectiveOrigin()
+	let layout = ast.emittedContents(p, tt: ms.types, t: ty)
 	for i in 0 upto values.count() 'each'
 		let field = ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).ty
-		placeField(l, p: p, ms: ms, obj: box, owner: ty, index: i, t: field, v: values.get(i), borrow: false)
+		placeField(l, p: p, ms: ms, obj: box, owner: ty, layout: layout, index: i, t: field, v: values.get(i), borrow: false)
 	end 'each'
 end 'fillRecord'
 
 // recordBox is a new box of the record t.
 function recordBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
 	let box = newReg(l, kind: IrKind.kindManaged)
-	emitAlloc(l, dst: box, bytes: recordBoxBytes(ms.types, reads: p.types, owner: t), ty: t, drop: 0)
+	let contents = ast.emittedContents(p, tt: ms.types, t: t)
+	emitAlloc(l, dst: box, bytes: contents.bytes, ty: t, drop: 0)
 	return box
 end 'recordBox'
 
@@ -149,7 +151,7 @@ end 'lowerFileWriteBinary'
 // from the words at the address stamp that a record held in place is.
 function timestampField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stamp Reg, index Count) returns Reg
 	let t = applyType(l, p: p, ms: ms, t: p.builtins.timestampTy)
-	return readField(l, obj: stamp, offset: recordFieldOffset(ms.types, reads: p.types, owner: t, index: index), kind: IrKind.kindScalar)
+	return readField(l, obj: stamp, offset: recordFieldOffset(p, tt: ms.types, owner: t, index: index), kind: IrKind.kindScalar)
 end 'timestampField'
 
 // nanosPerSecond is what a Timestamp's seconds are scaled by to make the count of nanoseconds that unixNanos gives.

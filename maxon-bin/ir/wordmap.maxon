@@ -1,6 +1,6 @@
 // A word map says what each word of a box holds: a place for each value in it, and inside a record held in place a place for
-// each of that record's. It is computed from the layout table (layouts.maxon) alone, with the owner's type arguments applied all
-// the way down, and holds the table to itself: a member whose value takes other words than the table leaves it is a fault of
+// each of that record's. It is computed from the layout owner's answers (ast.emittedContents) alone, with the type arguments applied all
+// the way down, and holds them to each other: a member whose value takes other words than its offsets leave it is a fault of
 // the map. The interpreter checks the accesses of a typed box against it (docs/COMPILER.md, "The interpreter").
 
 // PlaceKind is what a place holds. A lent word is the address of an array that a view or a cursor borrows, which a copy of the
@@ -136,82 +136,86 @@ export type WordMap
 	end 'holdsRecord'
 
 	// hold adds the place at word at of a value of the type t that a holder keeps as held, and the places inside it.
-	function hold(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, held ast.Holding, at Count)
+	function hold(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, held ast.HoldingKind, at Count)
 		match held 'holding'
-			heldWord or
-			heldPacked then self.places.push(scalarPlace(tt, reads: reads, b: b, t: t, at: at))
-			heldString then self.places.push(Place.make(PlaceKind.placeString, at: at, words: holdingWords(held), ty: t))
-			heldBox then self.places.push(Place.make(PlaceKind.placeWords if boxesWords(tt, reads: reads, t: t) else PlaceKind.placeManaged, at: at, words: 1, ty: t))
-			heldTagged then self.places.push(Place.make(PlaceKind.placeTagged, at: at, words: 1, ty: t))
-			heldInline(taken) then self.holdRecord(tt, reads: reads, b: b, t: t, at: at, taken: taken)
-			heldAddress(taken) then self.holdRecord(tt, reads: reads, b: b, t: t, at: at, taken: taken)
+			word or
+			packed then self.places.push(scalarPlace(p, tt: tt, t: t, at: at))
+			text then self.places.push(Place.make(PlaceKind.placeString, at: at, words: ast.currentStride(held) / wordBytes, ty: t))
+			box then self.places.push(Place.make(PlaceKind.placeWords if boxesWords(tt, reads: p.types, t: t) else PlaceKind.placeManaged, at: at, words: 1, ty: t))
+			tagged then self.places.push(Place.make(PlaceKind.placeTagged, at: at, words: 1, ty: t))
+			inPlace or
+			address then self.holdRecord(p, tt: tt, t: t, at: at)
 		end 'holding'
 	end 'hold'
 
-	// holdRecord adds a view or a record held in place, of the type t, in the taken words from word at on.
-	function holdRecord(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, at Count, taken Count)
-		self.places.push(Place.make(PlaceKind.placeRecord, at: at, words: taken, ty: t))
-		if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView 'view'
-			self.holdView(tt, reads: reads, b: b, at: at)
+	// holdRecord adds a view or a record held in place, of the type t, in the words from word at on.
+	function holdRecord(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, at Count)
+		self.places.push(Place.make(PlaceKind.placeRecord, at: at, words: inPlaceWords(p, tt: tt, t: t), ty: t))
+		if ast.typeKind(tt, reads: p.types, t: t) == ast.TypeKind.builtinView 'view'
+			self.holdView(p, tt: tt, at: at)
 			return
 		end 'view'
-		self.holdFields(tt, reads: reads, b: b, t: t, at: at)
+		self.holdFields(p, tt: tt, t: t, at: at)
 	end 'holdRecord'
 
-	function holdView(mutates self, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, at Count)
-		self.places.push(Place.make(PlaceKind.placeLent, at: wordsPast(at, words: viewSourceWord), words: 1, ty: ast.noType))
-		self.holdCount(tt, reads: reads, b: b, at: wordsPast(at, words: viewStartWord))
-		self.holdCount(tt, reads: reads, b: b, at: wordsPast(at, words: viewCountWord))
+	function holdView(mutates self, p ast.Project, tt ast.TypeSlot, at Count)
+		self.places.push(Place.make(PlaceKind.placeLent, at: wordsPast(at, words: ast.viewSourceOffset / wordBytes), words: 1, ty: ast.noType))
+		self.holdCount(p, tt: tt, at: wordsPast(at, words: ast.viewStartOffset / wordBytes))
+		self.holdCount(p, tt: tt, at: wordsPast(at, words: ast.viewCountOffset / wordBytes))
 	end 'holdView'
 
 	// holdCount adds a word that is an index or a count.
-	function holdCount(mutates self, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, at Count)
-		self.places.push(scalarPlace(tt, reads: reads, b: b, t: b.countTy, at: at))
+	function holdCount(mutates self, p ast.Project, tt ast.TypeSlot, at Count)
+		self.places.push(scalarPlace(p, tt: tt, t: p.builtins.countTy, at: at))
 	end 'holdCount'
 
 	// holdFields adds the fields of the record t, whose words start at word at.
-	function holdFields(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, at Count)
-		let origin = ast.originOf(tt, reads: reads, t: t)
-		let count = fieldsOf(tt, reads: reads, owner: t)
-		let foreign = ast.foreignWords(tt, reads: reads, owner: t)
+	function holdFields(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, at Count)
+		let origin = ast.originOf(tt, reads: p.types, t: t)
+		let count = fieldsOf(tt, reads: p.types, owner: t)
+		let foreign = ast.foreignWords(tt, reads: p.types, owner: t)
 		if foreign > 0 'foreign'
 			self.places.push(Place.make(PlaceKind.placeOpaque, at: at, words: foreign, ty: ast.noType))
 		end 'foreign' else if count == 0 'none'
 			self.places.push(Place.make(PlaceKind.placeOpaque, at: at, words: 1, ty: ast.noType))
 		end 'none'
+		let layout = ast.emittedContents(p, tt: tt, t: t)
 		for i in 0 upto count 'fields'
-			let declared = ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
-			let ty = ast.atInstance(tt, reads: reads, instance: t, t: declared)
-			let start = recordFieldOffset(tt, reads: reads, owner: t, index: i) / wordBytes
-			let next = recordFieldOffset(tt, reads: reads, owner: t, index: table.successor(i)) / wordBytes
-			let held = holding(tt, reads: reads, b: b, t: ty, holder: ast.Holder.inField(t, index: i))
-			let name = "field '{ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).name}' of {ast.typeName(tt, reads: reads, t: t)}"
-			self.member(tt, reads: reads, b: b, name: name, ty: ty, held: held, at: at, start: start, next: next)
+			let declared = ast.typeEntry(tt, reads: p.types, t: origin).fieldAt(i).ty
+			let ty = ast.atInstance(tt, reads: p.types, instance: t, t: declared)
+			let start = ast.partOffset(tt, reads: p.types, layout: layout, index: i) / wordBytes
+			let next = ast.partOffset(tt, reads: p.types, layout: layout, index: table.successor(i)) / wordBytes
+			let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(t, index: i))
+			let name = "field '{ast.typeEntry(tt, reads: p.types, t: origin).fieldAt(i).name}' of {ast.typeName(tt, reads: p.types, t: t)}"
+			self.member(p, tt: tt, name: name, ty: ty, held: held, at: at, start: start, next: next)
 		end 'fields'
 	end 'holdFields'
 
 	// holdCase adds the case index and the payloads of the case caseIndex of the union t, which a box holds.
-	function holdCase(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, caseIndex Count)
-		let origin = ast.originOf(tt, reads: reads, t: t)
-		self.places.push(Place.bounded(PlaceKind.placeCase, at: tagOffset / wordBytes, low: 0 as Word, high: lastCase(casesOf(tt, reads: reads, owner: t)), ty: ast.noType))
-		for i in 0 upto payloadsOf(tt, reads: reads, owner: t, caseIndex: caseIndex) 'payloads'
-			let declared = ast.typeEntry(tt, reads: reads, t: origin).caseAt(caseIndex).payloadAt(i).ty
-			let ty = ast.atInstance(tt, reads: reads, instance: t, t: declared)
-			let start = payloadOffset(tt, reads: reads, owner: t, caseIndex: caseIndex, index: i) / wordBytes
-			let next = payloadOffset(tt, reads: reads, owner: t, caseIndex: caseIndex, index: table.successor(i)) / wordBytes
-			let held = holding(tt, reads: reads, b: b, t: ty, holder: ast.Holder.inPayload)
-			let name = "payload {i} of case '{ast.typeEntry(tt, reads: reads, t: origin).caseAt(caseIndex).name}' of {ast.typeName(tt, reads: reads, t: t)}"
-			self.member(tt, reads: reads, b: b, name: name, ty: ty, held: held, at: 0, start: start, next: next)
+	function holdCase(mutates self, p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, caseIndex Count)
+		let origin = ast.originOf(tt, reads: p.types, t: t)
+		self.places.push(Place.bounded(PlaceKind.placeCase, at: ast.tagOffset / wordBytes, low: 0 as Word, high: lastCase(casesOf(tt, reads: p.types, owner: t)), ty: ast.noType))
+		let layout = ast.emittedContents(p, tt: tt, t: t)
+		let payloads = payloadsOf(tt, reads: p.types, owner: t, caseIndex: caseIndex)
+		for i in 0 upto payloads 'payloads'
+			let declared = ast.typeEntry(tt, reads: p.types, t: origin).caseAt(caseIndex).payloadAt(i).ty
+			let ty = ast.atInstance(tt, reads: p.types, instance: t, t: declared)
+			let start = ast.payloadOffsetIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex, index: i) / wordBytes
+			let next = ast.payloadOffsetIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex, index: table.successor(i)) / wordBytes
+			let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inPayload)
+			let name = "payload {i} of case '{ast.typeEntry(tt, reads: p.types, t: origin).caseAt(caseIndex).name}' of {ast.typeName(tt, reads: p.types, t: t)}"
+			self.member(p, tt: tt, name: name, ty: ty, held: held, at: 0, start: start, next: next)
 		end 'payloads'
-		self.words = caseBoxBytes(tt, reads: reads, owner: t, caseIndex: caseIndex) / wordBytes
+		self.words = ast.caseBytesIn(tt, reads: p.types, layout: layout, caseIndex: caseIndex) / wordBytes
 	end 'holdCase'
 
 	// member adds a field or a payload to which the layout of its box, at word at, gives the words from start up to next.
-	function member(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, name String, ty ast.TypeID, held ast.Holding, at Count, start Count, next Count)
-		try memberFault(start, words: holdingWords(held), next: next) otherwise (what) 'fault'
-			self.faults.push("{name}, {ast.typeName(tt, reads: reads, t: ty)}, {what.message()}")
+	function member(mutates self, p ast.Project, mutates tt ast.TypeSlot, name String, ty ast.TypeID, held ast.HoldingKind, at Count, start Count, next Count)
+		let taken = ast.emittedStride(p, tt: tt, t: ty, holding: held) / wordBytes
+		try memberFault(start, words: taken, next: next) otherwise (what) 'fault'
+			self.faults.push("{name}, {ast.typeName(tt, reads: p.types, t: ty)}, {what.message()}")
 		end 'fault'
-		self.hold(tt, reads: reads, b: b, t: ty, held: held, at: wordsPast(at, words: start))
+		self.hold(p, tt: tt, t: ty, held: held, at: wordsPast(at, words: start))
 	end 'member'
 end 'WordMap'
 
@@ -225,56 +229,58 @@ export union BoxMap
 end 'BoxMap'
 
 // boxMap is what a box that an Alloc of the type t gives holds. The type names no type parameter (hasLayout).
-export function boxMap(mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns BoxMap
-	let kind = ast.typeKind(tt, reads: reads, t: t)
+export function boxMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns BoxMap
+	let kind = ast.typeKind(tt, reads: p.types, t: t)
 	if kind == ast.TypeKind.record 'record'
 		var map = WordMap.new()
-		map.holdFields(tt, reads: reads, b: b, t: t, at: 0)
-		map.words = recordBoxBytes(tt, reads: reads, owner: t) / wordBytes
+		map.holdFields(p, tt: tt, t: t, at: 0)
+		let contents = ast.emittedContents(p, tt: tt, t: t)
+		map.words = contents.bytes / wordBytes
 		return BoxMap.oneMap(map)
 	end 'record'
 	if kind == ast.TypeKind.unionTy 'union'
-		if not ast.heldAsBox(tt, reads: reads, t: t) then return BoxMap.oneMap(valueMap(tt, reads: reads, b: b, t: t, holder: ast.Holder.inPayload))
+		if not ast.heldAsBox(tt, reads: p.types, t: t) then return BoxMap.oneMap(valueMap(p, tt: tt, t: t, holder: ast.Holder.inPayload))
 		var maps = WordMapList.create(0)
-		for c in 0 upto casesOf(tt, reads: reads, owner: t) 'cases'
+		for c in 0 upto casesOf(tt, reads: p.types, owner: t) 'cases'
 			var map = WordMap.new()
-			map.holdCase(tt, reads: reads, b: b, t: t, caseIndex: c)
+			map.holdCase(p, tt: tt, t: t, caseIndex: c)
 			maps.push(map)
 		end 'cases'
 		return BoxMap.caseMaps(maps)
 	end 'union'
-	if kind == ast.TypeKind.builtinCursor then return BoxMap.oneMap(cursorMap(tt, reads: reads, b: b, t: t))
+	if kind == ast.TypeKind.builtinCursor then return BoxMap.oneMap(cursorMap(p, tt: tt, t: t))
 	if kind == ast.TypeKind.builtinView 'view'
 		var map = WordMap.new()
-		map.holdView(tt, reads: reads, b: b, at: 0)
+		map.holdView(p, tt: tt, at: 0)
 		map.words = viewWords
 		return BoxMap.oneMap(map)
 	end 'view'
-	panic("ir: a box of {ast.typeName(tt, reads: reads, t: t)}, a {kind}, which no Alloc makes")
+	panic("ir: a box of {ast.typeName(tt, reads: p.types, t: t)}, a {kind}, which no Alloc makes")
 end 'boxMap'
 
 // valueMap is one value of the type t as holder keeps it: an element of an array, a declared parameter or result, a capture or
 // the value of an interface value.
-export function valueMap(mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, holder ast.Holder) returns WordMap
+export function valueMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID, holder ast.Holder) returns WordMap
 	var map = WordMap.new()
-	let held = holding(tt, reads: reads, b: b, t: t, holder: holder)
-	map.hold(tt, reads: reads, b: b, t: t, held: held, at: 0)
+	let held = ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: holder)
+	map.hold(p, tt: tt, t: t, held: held, at: 0)
 	map.words = (try map.places.get(0) otherwise panic("ir: a value in no place")).words
 	return map
 end 'valueMap'
 
-function cursorMap(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID) returns WordMap
+function cursorMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns WordMap
 	var map = WordMap.new()
-	if ast.originOf(tt, reads: reads, t: t) == b.stringCursorTy 'text'
-		map.places.push(Place.make(PlaceKind.placeString, at: stringCursorTextField, words: stringValueBytes / wordBytes, ty: b.stringTy))
-		map.holdCount(tt, reads: reads, b: b, at: stringCursorStartField)
-		map.holdCount(tt, reads: reads, b: b, at: stringCursorEndField)
-		map.words = stringCursorFields
-		return map
-	end 'text'
-	map.places.push(Place.make(PlaceKind.placeLent, at: cursorSourceField, words: 1, ty: ast.noType))
-	map.holdCount(tt, reads: reads, b: b, at: cursorPositionField)
-	map.words = cursorFields
+	let contents = ast.emittedContents(p, tt: tt, t: t)
+	map.words = contents.bytes / wordBytes
+	var last = ast.cursorPositionOffset
+	if ast.originOf(tt, reads: p.types, t: t) == p.builtins.stringCursorTy 'text'
+		map.places.push(Place.make(PlaceKind.placeString, at: ast.stringCursorTextOffset / wordBytes, words: stringValueBytes / wordBytes, ty: p.builtins.stringTy))
+		map.holdCount(p, tt: tt, at: ast.stringCursorStartOffset / wordBytes)
+		last = ast.stringCursorEndOffset
+	end 'text' else 'buffer'
+		map.places.push(Place.make(PlaceKind.placeLent, at: ast.cursorSourceOffset / wordBytes, words: 1, ty: ast.noType))
+	end 'buffer'
+	map.holdCount(p, tt: tt, at: last / wordBytes)
 	return map
 end 'cursorMap'
 
@@ -311,16 +317,16 @@ export function hasLayout(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, 
 end 'hasLayout'
 
 // scalarPlace is the place at word at of a value of the type t held as a word of nothing to drop.
-function scalarPlace(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, at Count) returns Place
-	let kind = ast.typeKind(tt, reads: reads, t: t)
+function scalarPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	let kind = ast.typeKind(tt, reads: p.types, t: t)
 	var place = match kind 'kind'
 		primBool gives Place.bounded(PlaceKind.placeBool, at: at, low: 0 as Word, high: 1 as Word, ty: t)
 		intRange or
-		constInt gives numberPlace(tt, reads: reads, t: t, at: at)
+		constInt gives numberPlace(tt, reads: p.types, t: t, at: at)
 		floatRange or
 		constFloat gives Place.make(PlaceKind.placeFloat, at: at, words: 1, ty: t)
-		enumTy gives Place.bounded(PlaceKind.placeCase, at: at, low: 0 as Word, high: lastCase(casesOf(tt, reads: reads, owner: t)), ty: t)
-		unionTy gives unionPlace(tt, reads: reads, b: b, t: t, at: at)
+		enumTy gives Place.bounded(PlaceKind.placeCase, at: at, low: 0 as Word, high: lastCase(casesOf(tt, reads: p.types, owner: t)), ty: t)
+		unionTy gives unionPlace(p, tt: tt, t: t, at: at)
 		builtinSlotKey or
 		builtinLogSink or
 		builtinService or
@@ -343,12 +349,12 @@ function scalarPlace(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast
 		builtinReply or
 		typeParam or
 		interfaceTy or
-		funcTy gives panic("ir: {ast.typeName(tt, reads: reads, t: t)} held as a word of nothing to drop")
+		funcTy gives panic("ir: {ast.typeName(tt, reads: p.types, t: t)} held as a word of nothing to drop")
 	end 'kind'
 	if kind == ast.TypeKind.intRange or kind == ast.TypeKind.enumTy 'packs'
 		// Which element a target packs is a layout: no diagnostic depends on it.
 		var unrecorded = ast.TargetReads.none()
-		place.inByte = ast.packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded)
+		place.inByte = ast.packsByte(tt, reads: p.types, b: p.builtins, elem: t, targetReads: unrecorded)
 	end 'packs'
 	return place
 end 'scalarPlace'
@@ -370,10 +376,10 @@ end 'boxesWords'
 
 // unionPlace is the place of a union held as its case index, or as its one payload with a niche for its other case, which is
 // always the word next to the payload's bounds.
-function unionPlace(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, at Count) returns Place
-	return match ast.unionForm(tt, reads: reads, t: t) 'form'
-		unionCases gives Place.bounded(PlaceKind.placeCase, at: at, low: 0 as Word, high: lastCase(casesOf(tt, reads: reads, owner: t)), ty: t)
-		unionNiche gives nichePlace(tt, reads: reads, b: b, t: t, at: at)
+function unionPlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	return match ast.unionForm(tt, reads: p.types, t: t) 'form'
+		unionCases gives Place.bounded(PlaceKind.placeCase, at: at, low: 0 as Word, high: lastCase(casesOf(tt, reads: p.types, owner: t)), ty: t)
+		unionNiche gives nichePlace(p, tt: tt, t: t, at: at)
 		unionBoxed or
 		unionNull or
 		unionString or
@@ -381,10 +387,10 @@ function unionPlace(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.
 	end 'form'
 end 'unionPlace'
 
-function nichePlace(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, at Count) returns Place
-	let payload = nichePayload(tt, reads: reads, owner: t, caseIndex: payloadCase(tt, reads: reads, t: t))
-	var place = scalarPlace(tt, reads: reads, b: b, t: payload, at: at)
-	let niche = unionNicheWord(tt, reads: reads, t: t)
+function nichePlace(p ast.Project, tt ast.TypeSlot, t ast.TypeID, at Count) returns Place
+	let payload = nichePayload(tt, reads: p.types, owner: t, caseIndex: payloadCase(tt, reads: p.types, t: t))
+	var place = scalarPlace(p, tt: tt, t: payload, at: at)
+	let niche = emptyMarker(tt, reads: p.types, t: t)
 	if niche < place.low 'below'
 		place.low = niche
 	end 'below' else 'past'

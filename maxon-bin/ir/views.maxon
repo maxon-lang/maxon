@@ -15,19 +15,22 @@ union Exhausted
 	endsLoop(exit BlockID)
 end 'Exhausted'
 
-// viewFieldOffset is where a field of a view or an iterator sits: the String it reads first, and the position after it.
-function viewFieldOffset(field Count) returns Count
-	if field == 0 then return 0
-	return stringValueBytes
+// viewFieldOffset is where a field of a view or an iterator sits. Every view declares the String it reads alone, and every
+// iterator that and then its position, so a ByteIterator's layout places the fields of them all.
+function viewFieldOffset(p ast.Project, mutates ms ast.ModuleState, field Count) returns Count
+	let contents = ast.emittedContents(p, tt: ms.types, t: p.builtins.byteIteratorTy)
+	return ast.partOffset(ms.types, reads: p.types, layout: contents, index: field)
 end 'viewFieldOffset'
 
 // loadText is the string that a view or an iterator holds, which they own.
-function loadText(mutates l Lowerer, obj Reg, field Count) returns Reg
-	return readField(l, obj: obj, offset: viewFieldOffset(field), kind: IrKind.kindString)
+function loadText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, field Count) returns Reg
+	let offset = viewFieldOffset(p, ms: ms, field: field)
+	return readField(l, obj: obj, offset: offset, kind: IrKind.kindString)
 end 'loadText'
 
-function loadPosition(mutates l Lowerer, obj Reg, field Count) returns Reg
-	return readField(l, obj: obj, offset: viewFieldOffset(field), kind: IrKind.kindScalar)
+function loadPosition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, field Count) returns Reg
+	let offset = viewFieldOffset(p, ms: ms, field: field)
+	return readField(l, obj: obj, offset: offset, kind: IrKind.kindScalar)
 end 'loadPosition'
 
 // continueIf goes on where cond holds, and does what exhausted says where it does not.
@@ -48,7 +51,7 @@ end 'makeView'
 // makeIterator is the iterator, of type t, over a copy of the string that a view holds, at its first unit, which the string
 // must have.
 function makeIterator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID, view Reg, textField Count, exhausted Exhausted) returns Reg
-	let held = loadText(l, obj: view, field: textField)
+	let held = loadText(l, p: p, ms: ms, obj: view, field: textField)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(held))
 	let present = compareWith(l, op: CmpOp.cmpNe, a: size, value: 0 as Word, unsigned: false)
 	continueIf(l, p: p, ms: ms, cond: present, exhausted: exhausted)
@@ -62,43 +65,44 @@ function makeIterator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'makeIterator'
 
 // readUnit is the unit that an iterator is at, which the entry reads from the string and the position.
-function readUnit(mutates l Lowerer, iterator Reg, textField Count, positionField Count, symbol Rt) returns Reg
-	let text = loadText(l, obj: iterator, field: textField)
-	let position = loadPosition(l, obj: iterator, field: positionField)
+function readUnit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, iterator Reg, textField Count, positionField Count, symbol Rt) returns Reg
+	let text = loadText(l, p: p, ms: ms, obj: iterator, field: textField)
+	let position = loadPosition(l, p: p, ms: ms, obj: iterator, field: positionField)
 	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf2(text, b: position))
 end 'readUnit'
 
-function setPosition(mutates l Lowerer, iterator Reg, positionField Count, position Reg)
-	emit(l, i: newStoreField(iterator, offset: viewFieldOffset(positionField), src: position, borrow: false))
+function setPosition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, iterator Reg, positionField Count, position Reg)
+	let offset = viewFieldOffset(p, ms: ms, field: positionField)
+	emit(l, i: newStoreField(iterator, offset: offset, src: position, borrow: false))
 end 'setPosition'
 
 // stepOn sets the position of an iterator to the one that a step entry gave, which is the position plus 1, or 0 where there
 // is no next unit and the iterator is exhausted.
 function stepOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, iterator Reg, textField Count, positionField Count, symbol Rt, exhausted Exhausted) returns Reg
-	let text = loadText(l, obj: iterator, field: textField)
-	let position = loadPosition(l, obj: iterator, field: positionField)
+	let text = loadText(l, p: p, ms: ms, obj: iterator, field: textField)
+	let position = loadPosition(l, p: p, ms: ms, obj: iterator, field: positionField)
 	let step = runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf2(text, b: position))
 	let present = compareWith(l, op: CmpOp.cmpNe, a: step, value: 0 as Word, unsigned: false)
 	continueIf(l, p: p, ms: ms, cond: present, exhausted: exhausted)
 	let next = binConst(l, op: BinOp.binSub, a: step, value: 1 as Word, unsigned: true)
-	setPosition(l, iterator: iterator, positionField: positionField, position: next)
+	setPosition(l, p: p, ms: ms, iterator: iterator, positionField: positionField, position: next)
 	return konst(l, value: 0 as Word)
 end 'stepOn'
 
 // byteStep moves on to the next byte, which is there where the position plus 1 is below the length.
 function byteStep(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, iterator Reg, exhausted Exhausted) returns Reg
-	let text = loadText(l, obj: iterator, field: ast.byteIteratorTextField)
-	let position = loadPosition(l, obj: iterator, field: ast.byteIteratorPositionField)
+	let text = loadText(l, p: p, ms: ms, obj: iterator, field: ast.byteIteratorTextField)
+	let position = loadPosition(l, p: p, ms: ms, obj: iterator, field: ast.byteIteratorPositionField)
 	let next = binConst(l, op: BinOp.binAdd, a: position, value: 1 as Word, unsigned: true)
 	let more = byteBelowLength(l, text: text, at: next)
 	continueIf(l, p: p, ms: ms, cond: more, exhausted: exhausted)
-	setPosition(l, iterator: iterator, positionField: ast.byteIteratorPositionField, position: next)
+	setPosition(l, p: p, ms: ms, iterator: iterator, positionField: ast.byteIteratorPositionField, position: next)
 	return konst(l, value: 0 as Word)
 end 'byteStep'
 
 // viewCount is the number of units of the string that a view holds.
-function viewCount(mutates l Lowerer, view Reg, textField Count, symbol Rt) returns Reg
-	let text = loadText(l, obj: view, field: textField)
+function viewCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, view Reg, textField Count, symbol Rt) returns Reg
+	let text = loadText(l, p: p, ms: ms, obj: view, field: textField)
 	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(text))
 end 'viewCount'
 
@@ -118,22 +122,22 @@ function lowerViewMethod(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.utf16ViewTextField, exhausted: exhausted)
 	end 'utf16Iterator'
 	if op == ast.Intrinsic.intrByteViewCount 'byteCount'
-		return viewCount(l, view: recv, textField: ast.byteViewTextField, symbol: Rt.rtStrLen)
+		return viewCount(l, p: p, ms: ms, view: recv, textField: ast.byteViewTextField, symbol: Rt.rtStrLen)
 	end 'byteCount'
 	if op == ast.Intrinsic.intrCodepointViewCount 'codepointCount'
-		return viewCount(l, view: recv, textField: ast.codepointViewTextField, symbol: Rt.rtStrCodePointCount)
+		return viewCount(l, p: p, ms: ms, view: recv, textField: ast.codepointViewTextField, symbol: Rt.rtStrCodePointCount)
 	end 'codepointCount'
 	if op == ast.Intrinsic.intrUtf16ViewCount 'utf16Count'
-		return viewCount(l, view: recv, textField: ast.utf16ViewTextField, symbol: Rt.rtStrUtf16Count)
+		return viewCount(l, p: p, ms: ms, view: recv, textField: ast.utf16ViewTextField, symbol: Rt.rtStrUtf16Count)
 	end 'utf16Count'
 	if op == ast.Intrinsic.intrByteIteratorCurrent 'byteCurrent'
-		return readUnit(l, iterator: recv, textField: ast.byteIteratorTextField, positionField: ast.byteIteratorPositionField, symbol: Rt.rtStrByteAt)
+		return readUnit(l, p: p, ms: ms, iterator: recv, textField: ast.byteIteratorTextField, positionField: ast.byteIteratorPositionField, symbol: Rt.rtStrByteAt)
 	end 'byteCurrent'
 	if op == ast.Intrinsic.intrCodepointIteratorCurrent 'codepointCurrent'
-		return readUnit(l, iterator: recv, textField: ast.codepointIteratorTextField, positionField: ast.codepointIteratorPositionField, symbol: Rt.rtStrCodePointAt)
+		return readUnit(l, p: p, ms: ms, iterator: recv, textField: ast.codepointIteratorTextField, positionField: ast.codepointIteratorPositionField, symbol: Rt.rtStrCodePointAt)
 	end 'codepointCurrent'
 	if op == ast.Intrinsic.intrUtf16IteratorCurrent 'utf16Current'
-		return readUnit(l, iterator: recv, textField: ast.utf16IteratorTextField, positionField: ast.utf16IteratorPositionField, symbol: Rt.rtStrUtf16Unit)
+		return readUnit(l, p: p, ms: ms, iterator: recv, textField: ast.utf16IteratorTextField, positionField: ast.utf16IteratorPositionField, symbol: Rt.rtStrUtf16Unit)
 	end 'utf16Current'
 	if op == ast.Intrinsic.intrByteIteratorAdvance then return byteStep(l, p: p, ms: ms, iterator: recv, exhausted: exhausted)
 	if op == ast.Intrinsic.intrCodepointIteratorAdvance 'codepointAdvance'

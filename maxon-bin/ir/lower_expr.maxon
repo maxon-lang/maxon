@@ -565,11 +565,12 @@ function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'checkedCast'
 
 function checkedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, fails Byte, mutates numbers RegList, at ast.NodeID)
+	let layout = ast.emittedContents(p, tt: ms.types, t: src)
 	for i in 0 upto forms.count() 'each'
 		if forms.get(i).canFail() 'checked'
 			let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 			let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-			let x = elementOf(l, p: p, ms: ms, obj: obj, owner: src, index: i, t: a)
+			let x = elementOf(l, p: p, ms: ms, obj: obj, owner: src, layout: layout, index: i, t: a)
 			checkedCast(l, p: p, ms: ms, v: x, src: a, target: b, form: forms.get(i), fails: fails, numbers: numbers, at: at)
 		end 'checked'
 	end 'each'
@@ -606,12 +607,14 @@ function movedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let into = applyType(l, p: p, ms: ms, t: target)
 	let fresh = tupleShell(l, p: p, ms: ms, t: into)
 	let mark = l.pending.count()
+	let taken = ast.emittedContents(p, tt: ms.types, t: from)
+	let filled = ast.emittedContents(p, tt: ms.types, t: into)
 	for i in 0 upto forms.count() 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		let x = elementTaken(l, p: p, ms: ms, obj: obj, owner: from, index: i)
+		let x = elementTaken(l, p: p, ms: ms, obj: obj, owner: from, layout: taken, index: i)
 		let y = movedCast(l, p: p, ms: ms, site: site, v: x, src: a, target: b, form: forms.get(i), numbers: numbers, next: next)
-		storeElement(l, p: p, ms: ms, obj: fresh, owner: into, index: i, v: y)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: into, layout: filled, index: i, v: y)
 		popPending(l, n: mark)
 	end 'each'
 	if owning(regKind(l, v: obj)) 'owned'
@@ -624,21 +627,21 @@ end 'movedTuple'
 // elementTaken is the element index of the tuple owner at obj, which it takes: a managed value moved out of the record,
 // which the move leaves empty, and else what elementOf reads, a scalar or the address of words the tuple holds in place,
 // whose parts the caller moves.
-function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count) returns Reg
+function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count) returns Reg
 	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
 	let kind = kindOf(l, p: p, ms: ms, t: t)
-	if not owning(kind) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
-	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
-		heldInline(_) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then break
-		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	if not owning(kind) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, layout: layout, index: index, t: t)
+	match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
+		inPlace then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, layout: layout, index: index, t: t)
+		word or
+		text or
+		box or
+		tagged then break
+		address or
+		packed panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(addr, obj: obj, offset: recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)))
+	emit(l, i: newFieldAddr(addr, obj: obj, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)))
 	let x = newReg(l, kind: kind)
 	emit(l, i: newMoveAt(x, addr: addr))
 	return x
@@ -669,11 +672,12 @@ function castLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		let dropTy = dropType(l, p: p, ms: ms, t: target)
 		l.pending.push(PendingDrop.ofReg(fresh, ty: dropTy))
 	end 'owned'
+	let layout = ast.emittedContents(p, tt: ms.types, t: target)
 	for i in 0 upto elements.count() 'each'
 		let node = elements.get(i)
 		let v = lowerExpr(l, p: p, ms: ms, e: node)
 		let y = literalElement(l, p: p, ms: ms, literal: e, node: node, v: v, target: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: i), fails: fails)
-		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, layout: layout, index: i, v: y)
 		popPending(l, n: table.successor(mark))
 	end 'each'
 	popPending(l, n: mark)
@@ -706,33 +710,33 @@ end 'literalElement'
 
 // elementOf is the element index, of the type t, of the tuple owner at obj, read where it stands: the address of its words
 // where the tuple holds them, and else the word or the value it holds.
-function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
+function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, t ast.TypeID) returns Reg
+	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
 	let x = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
-	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
-		heldInline(_) then emit(l, i: newFieldAddr(x, obj: obj, offset: offset))
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then emit(l, i: newLoadField(x, obj: obj, offset: offset))
-		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
+		inPlace then emit(l, i: newFieldAddr(x, obj: obj, offset: offset))
+		word or
+		text or
+		box or
+		tagged then emit(l, i: newLoadField(x, obj: obj, offset: offset))
+		address or
+		packed panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 	return x
 end 'elementOf'
 
 // storeElement gives the element index of the new tuple owner at obj the value v, which it takes.
-function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, v Reg)
+function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, v Reg)
 	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
-	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
-		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then storeHeld(l, p: p, ms: ms, obj: obj, offset: offset, v: v, t: t, holder: owner)
-		heldAddress(_) panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
+	match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'holding'
+		inPlace then copyWordsAt(l, dst: obj, at: offset, src: v, words: inPlaceWords(p, tt: ms.types, t: t))
+		word or
+		text or
+		box or
+		tagged then storeHeld(l, p: p, ms: ms, obj: obj, offset: offset, v: v, t: t, holder: owner)
+		address or
+		packed panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'storeElement'
 
@@ -746,13 +750,13 @@ end 'storeHeld'
 // and else a box.
 function tupleShell(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
 	match heldAs(p, ms: ms, t: t) 'holding'
-		heldAddress(words) then return newArea(l, words: words)
-		heldWord or
-		heldString or
-		heldBox then break
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged panic("ir: a tuple held as a union's tagged word")
+		address then return placedArea(l, p: p, ms: ms, t: t)
+		word or
+		text or
+		box then break
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
+		tagged panic("ir: a tuple held as a union's tagged word")
 	end 'holding'
 	return recordAlloc(l, p: p, ms: ms, t: t)
 end 'tupleShell'
@@ -947,13 +951,13 @@ function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
 	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
-		heldInline(_) then emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then loadOwnField(l, d: d, obj: obj, offset: offset, moves: moves)
-		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		inPlace then emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
+		word or
+		text or
+		box or
+		tagged then loadOwnField(l, d: d, obj: obj, offset: offset, moves: moves)
+		address or
+		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 	// A value that leaves the field is no longer inside it.
 	if not moves and marksLetField(l, p: p, ms: ms, record: record, index: index) 'let'
@@ -1031,13 +1035,13 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		let lentTy = exprType(p, module: l.module, node: e)
 		if lentInByte(l, p: p, ms: ms, t: lentTy) then return lentBytePlace(l, at: lent)
 		return match held(l, p: p, ms: ms, t: lentTy) 'holding'
-			heldAddress(_) gives heldPlace(l, v: lent, kind: IrKind.kindScalar)
-			heldWord gives lent
-			heldString gives lent
-			heldBox gives lent
-			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldTagged gives lent
+			address gives heldPlace(l, v: lent, kind: IrKind.kindScalar)
+			word or
+			text or
+			box or
+			tagged gives lent
+			inPlace or
+			packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'lent'
 	let ty = exprType(p, module: l.module, node: e)
@@ -1319,7 +1323,7 @@ end 'emitCallOf'
 // pushWitnessArea gives the arguments args of a call through a table the frame area that its result, of the type t that is
 // an instance's and given by the convention result, goes to, which the method that meets the requirement takes at the
 // instance the call sees.
-function pushWitnessArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID)
+function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, t ast.TypeID)
 	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: t) then return
 	args.push(callArea(l, p: p, ms: ms, result: result, t: t, kind: kindOfType(p, ms: ms, t: t)))
 end 'pushWitnessArea'
@@ -1374,14 +1378,14 @@ end 'lentInByte'
 
 // fitsByte is whether an array keeps an element of the type t, with the code's type parameters bound, in a byte.
 function fitsByte(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inElement) 'holding'
-		heldPacked gives true
-		heldWord gives false
-		heldString gives false
-		heldBox gives false
-		heldAddress(_) gives false
-		heldInline(_) gives false
-		heldTagged gives false
+	return match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inElement) 'holding'
+		packed gives true
+		word or
+		text or
+		box or
+		address or
+		inPlace or
+		tagged gives false
 	end 'holding'
 end 'fitsByte'
 
@@ -1689,13 +1693,13 @@ function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.info(p).orderedAt(index)))
 	if c.info(p).paramSpecAt(index).conv != ast.Convention.convConsumes then return v
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) gives consumedBox(l, p: p, ms: ms, v: v, words: words, t: t)
-		heldWord gives v
-		heldString gives v
-		heldBox gives v
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives v
+		address gives consumedBox(l, p: p, ms: ms, v: v, t: t)
+		word or
+		text or
+		box or
+		tagged gives v
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'argValue'
 
@@ -1727,9 +1731,9 @@ function takesSelfThroughBound(p ast.Project, ms ast.ModuleState, c CallSite, in
 end 'takesSelfThroughBound'
 
 // consumedBox is a box of the words words at v, a value of the type t held in place that a callee consumes.
-function consumedBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, words Count, t ast.TypeID) returns Reg
+function consumedBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let ty = dropType(l, p: p, ms: ms, t: t)
-	let box = boxOfWords(l, v: v, words: words, ty: ty)
+	let box = boxOfWords(l, p: p, ms: ms, v: v, t: ty)
 	// The box is in flight until the call takes it, as a consumed value is (lowerExpr).
 	l.pending.push(PendingDrop.ofReg(box, ty: ty))
 	return box
@@ -1785,13 +1789,13 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 		box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
 	end 'union' else 'fields'
 		match heldAs(p, ms: ms, t: applied) 'holding'
-			heldAddress(words) then return placedRecord(l, p: p, ms: ms, t: applied, words: words, values: values)
-			heldWord or
-			heldString or
-			heldBox then box = recordAlloc(l, p: p, ms: ms, t: applied)
-			heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldTagged panic("ir: a record held as a union's tagged word")
+			address then return placedRecord(l, p: p, ms: ms, t: applied, values: values)
+			word or
+			text or
+			box then box = recordAlloc(l, p: p, ms: ms, t: applied)
+			inPlace or
+			packed panic("ir: a variable that holds words of its own or a byte of a buffer")
+			tagged panic("ir: a record held as a union's tagged word")
 		end 'holding'
 	end 'fields'
 	let mark = l.pending.count()
@@ -1799,13 +1803,14 @@ function record(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t 
 		let ty = dropType(l, p: p, ms: ms, t: t)
 		l.pending.push(PendingDrop.ofShell(box, ty: ty))
 	end 'owned'
+	let layout = ast.emittedContents(p, tt: ms.types, t: applied)
 	for i in valueOrder(l, p: p, values: values) 'each'
 		let value = table.itemAt(values, at: i)
 		if tagged 'payload'
 			let v = heldIn(l, p: p, ms: ms, e: value, holder: t)
-			emit(l, i: newStoreField(box, offset: payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: i), src: v, borrow: false))
+			emit(l, i: newStoreField(box, offset: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: i), src: v, borrow: false))
 		end 'payload' else 'field'
-			storeNewField(l, p: p, ms: ms, record: box, t: applied, index: i, value: value, holder: t)
+			storeNewField(l, p: p, ms: ms, record: box, t: applied, layout: layout, index: i, value: value, holder: t)
 		end 'field'
 		popPending(l, n: table.successor(mark))
 	end 'each'
@@ -1832,9 +1837,9 @@ function caseBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t
 		emitCopy(l, dst: box, src: datum, ty: t)
 		return box
 	end 'static'
-	emitAlloc(l, dst: box, bytes: caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: caseIndex), ty: t, drop: 0)
+	emitAlloc(l, dst: box, bytes: caseBoxBytes(p, tt: ms.types, owner: t, caseIndex: caseIndex), ty: t, drop: 0)
 	let tag = konst(l, value: try caseIndex as Word otherwise panic("ir: a case index is out of range"))
-	emit(l, i: newStoreField(box, offset: tagOffset, src: tag, borrow: false))
+	emit(l, i: newStoreField(box, offset: ast.tagOffset, src: tag, borrow: false))
 	return box
 end 'caseBox'
 
@@ -1843,13 +1848,14 @@ function recordAlloc(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let box = newReg(l, kind: IrKind.kindManaged)
 	var drop = 0 as Count
 	if ast.hasNativeDrop(ms.types, reads: p.types, t: t) then drop = nativeDropCode(recordNativeDrop(ms.types, reads: p.types, t: t))
-	emitAlloc(l, dst: box, bytes: recordBoxBytes(ms.types, reads: p.types, owner: t), ty: t, drop: drop)
+	let contents = ast.emittedContents(p, tt: ms.types, t: t)
+	emitAlloc(l, dst: box, bytes: contents.bytes, ty: t, drop: drop)
 	return box
 end 'recordAlloc'
 
-// placedRecord is a new value of the record t, held in place in words words, in a frame area of its own (placedRecordAt).
-function placedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, words Count, values ExprRefList) returns Reg
-	let area = newArea(l, words: words)
+// placedRecord is a new value of the record t, held in place, in a frame area of its own (placedRecordAt).
+function placedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values ExprRefList) returns Reg
+	let area = placedArea(l, p: p, ms: ms, t: t)
 	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: values)
 	return area
 end 'placedRecord'
@@ -1860,8 +1866,9 @@ end 'placedRecord'
 // (motion.maxon), as one of the elements' buffer.
 function placedRecordAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, area Reg, t ast.TypeID, values ExprRefList)
 	var words = FieldWords.empty()
+	let layout = ast.emittedContents(p, tt: ms.types, t: t)
 	for i in valueOrder(l, p: p, values: values) 'each'
-		newFieldWords(l, p: p, ms: ms, t: t, index: i, value: table.itemAt(values, at: i), holder: t, words: words)
+		newFieldWords(l, p: p, ms: ms, t: t, layout: layout, index: i, value: table.itemAt(values, at: i), holder: t, words: words)
 	end 'each'
 	words.storeTo(l, record: area)
 end 'placedRecordAt'
@@ -1874,13 +1881,13 @@ function placesLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if p.typingAt(l.mi).castLiterals.has(e as Count) then return false
 	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
 	return match heldAs(p, ms: ms, t: t) 'holding'
-		heldAddress(_) gives true
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged gives false
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address gives true
+		word or
+		text or
+		box or
+		tagged gives false
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'placesLiteral'
 
@@ -1892,33 +1899,34 @@ end 'writeLiteral'
 
 // storeNewField gives the field at index of the new record of the type t, whose box or words are at record, the value of
 // the expression value (newFieldWords).
-function storeNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, index Count, value ExprRef, holder ast.TypeID)
+function storeNewField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, layout ast.StorageLayout, index Count, value ExprRef, holder ast.TypeID)
 	var words = FieldWords.empty()
-	newFieldWords(l, p: p, ms: ms, t: t, index: index, value: value, holder: holder, words: words)
+	newFieldWords(l, p: p, ms: ms, t: t, layout: layout, index: index, value: value, holder: holder, words: words)
 	words.storeTo(l, record: record)
 end 'storeNewField'
 
 // newFieldWords reads into words what the field at index of a new record of the type t holds of the value of the expression
 // value: each of its words where they are the record's own, and otherwise the value as the record of the type holder holds it.
-function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Count, value ExprRef, holder ast.TypeID, mutates words FieldWords)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: t, index: index)
+function newFieldWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, layout ast.StorageLayout, index Count, value ExprRef, holder ast.TypeID, mutates words FieldWords)
+	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
 	let named = exprRefType(l, p: p, ms: ms, e: value)
 	let given = applyType(l, p: p, ms: ms, t: named)
-	match holding(ms.types, reads: p.types, b: p.builtins, t: given, holder: ast.Holder.inField(t, index: index)) 'holding'
-		heldInline(count) then readNewWords(l, p: p, ms: ms, value: value, at: offset, count: count, words: words)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset)
-		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+	match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: given, holder: ast.Holder.inField(t, index: index)) 'holding'
+		inPlace then readNewWords(l, p: p, ms: ms, value: value, at: offset, t: given, words: words)
+		word or
+		text or
+		box or
+		tagged then words.push(heldIn(l, p: p, ms: ms, e: value, holder: holder), at: offset)
+		address or
+		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'newFieldWords'
 
-// readNewWords loads into words the count words of the value of the expression value, which go to the offsets from at on.
-function readNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ExprRef, at Count, count Count, mutates words FieldWords)
+// readNewWords loads into words the words of the value of the expression value, which is held in place and of the type t, an
+// instance's, to go to the offsets from at on.
+function readNewWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ExprRef, at Count, t ast.TypeID, mutates words FieldWords)
 	let src = exprIn(l, p: p, ms: ms, e: value)
-	for i in 0 upto count 'words'
+	for i in 0 upto inPlaceWords(p, tt: ms.types, t: t) 'words'
 		words.push(readField(l, obj: src, offset: wordOffset(i), kind: IrKind.kindScalar), at: fieldWordOffset(at, i: i))
 	end 'words'
 end 'readNewWords'
@@ -1974,13 +1982,13 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		panic("{fault.message()}")
 	end 'uncopyable'
 	match heldAs(p, ms: ms, t: ty) 'holding'
-		heldAddress(words) then return placedCopy(l, words: words, v: v)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then break
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address then return placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: ty), v: v)
+		word or
+		text or
+		box or
+		tagged then break
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 	if not owning(kindOfType(p, ms: ms, t: ty)) then return v
 	let d = newReg(l, kind: kindOfType(p, ms: ms, t: ty))
@@ -2078,7 +2086,7 @@ end 'emptyCaseValue'
 
 function nicheCaseWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList) returns Reg
 	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) then return exprIn(l, p: p, ms: ms, e: try values.get(0) otherwise panic("values: index out of range"))
-	return konst(l, value: unionNicheWord(ms.types, reads: p.types, t: t))
+	return konst(l, value: emptyMarker(ms.types, reads: p.types, t: t))
 end 'nicheCaseWord'
 
 // tagReg is the case index of v, a value of the union t: read from its box, the word itself, or whether the word is the
@@ -2112,7 +2120,7 @@ function unionPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	if ast.heldAsPayload(ms.types, reads: p.types, t: applied) then return v
 	if ast.heldAsTagged(ms.types, reads: p.types, t: applied) then return untaggedPayload(l, word: v, caseIndex: caseIndex)
-	return readField(l, obj: v, offset: payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index), kind: kind)
+	return readField(l, obj: v, offset: payloadOffset(p, tt: ms.types, owner: applied, caseIndex: caseIndex, index: index), kind: kind)
 end 'unionPayload'
 
 // caseNames are the names of the cases of an enum or a union, in the order of their indexes.
@@ -2210,15 +2218,16 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
 	let d = loadField(l, p: p, ms: ms, obj: record, owner: recordTy, index: field, t: ft, moves: false)
 	if not readsRawDatums(l, p: p, ms: ms, origin: origin) 'built'
+		let applied = applyType(l, p: p, ms: ms, t: ft)
 		// A value held in place is the address of words the record holds, which leave with it.
 		let value = match fieldHeld(l, p: p, ms: ms, owner: recordTy, index: field, t: ft) 'copied'
-			heldInline(words) gives placedCopy(l, words: words, v: d)
-			heldWord gives d
-			heldString gives d
-			heldBox gives d
-			heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-			heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-			heldTagged gives d
+			inPlace gives placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: applied), v: d)
+			word or
+			text or
+			box or
+			tagged gives d
+			address or
+			packed gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		end 'copied'
 		dropValue(l, p: p, ms: ms, v: record, t: recordTy)
 		return value

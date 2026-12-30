@@ -1,9 +1,9 @@
 // The type table of the debug info (docs/COMPILER.md, "Debug info"), maxon's (maxon-bin/Compiler/Debug/MxdbgTypeTable.maxon): every
 // type a local of the program has, and every type a field, a case or an element of one of them has, closed by a worklist for
 // each unit and merged from the units' by their keys, each by its kind, size, alignment, signedness, fields and element type
-// as maxon lays it out, numbered in the order of their names, which is the type id a field or a local names. How a holder keeps a value comes from the layout table alone
-// (ir.holding), matched on every case: a word or two in place; a record, a union and an array the address of a box (ir.recordBoxBytes,
-// a union's first word its case index); a record held in place its fields' words themselves where a field or an element
+// as maxon lays it out, numbered in the order of their names, which is the type id a field or a local names. How a holder keeps a value is
+// ast.holdingKind's to say, matched on every case: a word or two in place; a record, a union and an array the address of a box (sized and laid out
+// by ast.storageLayout, a union's first word its case index); a record held in place its fields' words themselves where a field or an element
 // holds it (kind inPlaceStruct, its own entry beside the struct's, which a variable's address of the words is); an enum its
 // case index, which its fields' offsets are. A field of an enum or a union is a case, typed by its payload: void for none,
 // the one value's type, and for several a struct held in place from the first of them, a field for each value under its
@@ -15,8 +15,6 @@ let wordSize = 8 as Count
 let vectorSize = 16 as Count
 
 let vector256Size = 32 as Count
-
-let boolSize = 1 as Count
 
 // valuesName is how the table names the struct of the values of a case that holds several, and noType, a type it cannot
 // name.
@@ -42,28 +40,28 @@ end 'isInPlaceRef'
 // entryOf is the reference of the entry that describes a value of t held as h: the words themselves where h is held in place
 // among the holder's, and the type's own entry where the holder's word is, or holds, the value or its address. Every way
 // of holding is named, so a new one is decided here before the table builds.
-function entryOf(h ast.Holding, t ast.TypeID) returns Count
+function entryOf(h ast.HoldingKind, t ast.TypeID) returns Count
 	return match h 'holding'
-		heldWord gives refOf(t, inPlace: false)
-		heldString gives refOf(t, inPlace: false)
-		heldBox gives refOf(t, inPlace: false)
-		heldAddress(_) gives refOf(t, inPlace: false)
-		heldInline(_) gives refOf(t, inPlace: true)
-		heldPacked gives refOf(t, inPlace: false)
-		heldTagged gives refOf(t, inPlace: false)
+		word or
+		text or
+		box or
+		address or
+		packed or
+		tagged gives refOf(t, inPlace: false)
+		inPlace gives refOf(t, inPlace: true)
 	end 'holding'
 end 'entryOf'
 
 // isAddress is whether a variable's word of the way h holds a value is an address, of its box or of its words.
-function isAddress(h ast.Holding) returns bool
+function isAddress(h ast.HoldingKind) returns bool
 	return match h 'holding'
-		heldWord gives false
-		heldString gives false
-		heldBox gives true
-		heldAddress(_) gives true
-		heldInline(_) gives panic("backend: a variable that holds its words among its own")
-		heldPacked gives panic("backend: a variable that holds a byte of a buffer")
-		heldTagged gives false
+		word or
+		text or
+		tagged gives false
+		box or
+		address gives true
+		inPlace gives panic("backend: a variable that holds its words among its own")
+		packed gives panic("backend: a variable that holds a byte of a buffer")
 	end 'holding'
 end 'isAddress'
 
@@ -271,12 +269,12 @@ type DebugTypes
 	end 'placeOf'
 
 	// begin starts the entry of the reference ref, which describe then completes; a variable's word of the type is an address
-	// where ir.holding says so.
+	// where ast.holdingKind says so.
 	function begin(mutates self, p ast.Project, ms ast.ModuleState, ref Count, consumes name String, kind mxdbg.MxdbgIndex, size Count, align Count, flag mxdbg.MxdbgIndex)
 		let t = typeOfRef(ref)
 		var address = false
 		if not isInPlaceRef(ref) and t != ast.noType 'variable'
-			address = isAddress(ir.holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable))
+			address = isAddress(ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable))
 		end 'variable'
 		var key = noTypeKey
 		if t != ast.noType then key = ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)
@@ -307,7 +305,7 @@ type DebugTypes
 			return
 		end 'place'
 		match ast.typeKind(ms.types, reads: p.types, t: t) 'kind'
-			primBool then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: boolSize, align: boolSize, flag: 0)
+			primBool then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindPrimitive, size: ast.boolBytes, align: ast.boolBytes, flag: 0)
 			primString or
 			primCharacter or
 			primCString then self.begin(p, ms: ms, ref: ref, name: name, kind: mxdbg.MxdbgTypeKindString, size: ir.stringValueBytes, align: wordSize, flag: 0)
@@ -344,8 +342,9 @@ type DebugTypes
 	// size.
 	function describeArray(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count, name String)
 		let element = ast.typeEntry(ms.types, reads: p.types, t: typeOfRef(ref)).typeArgAt(0)
-		let held = ir.holding(ms.types, reads: p.types, b: p.builtins, t: element, holder: ast.Holder.inElement)
-		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: mxdbg.MxdbgTypeKindArray, size: ir.holdingBytes(held), align: wordSize, flag: 0)
+		let held = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: element, holder: ast.Holder.inElement)
+		let stride = ast.emittedStride(p, tt: ms.types, t: element, holding: held)
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: mxdbg.MxdbgTypeKindArray, size: stride, align: wordSize, flag: 0)
 		self.setElement(entryOf(held, t: element))
 	end 'describeArray'
 
@@ -369,12 +368,12 @@ type DebugTypes
 			end 'fields'
 		end 'record'
 		// The words of a record held in place are those its box would hold.
-		let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: t)
+		let layout = ast.emittedContents(p, tt: ms.types, t: t)
 		let kind = mxdbg.MxdbgTypeKindInPlaceStruct if isInPlaceRef(ref) else mxdbg.MxdbgTypeKindStruct
-		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: bytes, align: wordSize, flag: 0)
+		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: layout.bytes, align: wordSize, flag: 0)
 		for i in 0 upto types.count() 'fields'
-			let held = ir.holding(ms.types, reads: p.types, b: p.builtins, t: types.get(i), holder: ast.Holder.inField(t, index: i))
-			self.addField((try fieldNamesOf.get(i) otherwise panic("fieldNamesOf: index out of range")).clone(), offset: ir.recordFieldOffset(ms.types, reads: p.types, owner: t, index: i), ref: entryOf(held, t: types.get(i)))
+			let held = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: types.get(i), holder: ast.Holder.inField(t, index: i))
+			self.addField((try fieldNamesOf.get(i) otherwise panic("fieldNamesOf: index out of range")).clone(), offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i), ref: entryOf(held, t: types.get(i)))
 		end 'fields'
 	end 'describeRecord'
 
@@ -384,13 +383,14 @@ type DebugTypes
 		let t = typeOfRef(ref)
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
-		var size = ir.stringValueBytes if kind == mxdbg.MxdbgTypeKindUnionString else wordSize
+		var size = ast.currentStride(ast.formKind(ms.types, reads: p.types, t: t))
 		var payloads = project.CountList.create(0)
 		var several = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
 			let count = ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c)
 			if kind == mxdbg.MxdbgTypeKindUnion 'box'
-				let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: c)
+				let layout = ast.emittedContents(p, tt: ms.types, t: t)
+				let bytes = ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: c)
 				if bytes > size then size = bytes
 			end 'box'
 			if count == 0 'none'
@@ -425,13 +425,15 @@ type DebugTypes
 		let caseIndex = held.caseIndex
 		let origin = ast.originOf(ms.types, reads: p.types, t: t)
 		let key = "{ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)}{caseValuesKeyMark}{ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(caseIndex).name}"
-		let first = ir.payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: 0)
-		let bytes = try ir.caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) - first otherwise panic("backend: a case's box that ends before its payload")
+		let layout = ast.emittedContents(p, tt: ms.types, t: t)
+		let payloads = ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex)
+		let first = ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: 0)
+		let bytes = try ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex) - first otherwise panic("backend: a case's box that ends before its payload")
 		let place = described.add(DebugTypeEntry.make(key, name: valuesName, kind: mxdbg.MxdbgTypeKindInPlaceStruct, size: bytes, align: wordSize, flag: 0, address: false))
 		(try described.fields.get(held.field) otherwise panic("UnitDebugTypes.fields: an index past the end")).ref = place
 		placedFields.insert(held.field, value: true)
-		for i in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) 'values'
-			let offset = try ir.payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i) - first otherwise panic("backend: a payload before the first of its case")
+		for i in 0 upto payloads 'values'
+			let offset = try ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: i) - first otherwise panic("backend: a payload before the first of its case")
 			self.addField(ast.payloadName(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i), offset: offset, ref: payloadRef(p, ms: ms, owner: t, caseIndex: caseIndex, index: i))
 		end 'values'
 	end 'describeCaseValues'
@@ -440,7 +442,7 @@ end 'DebugTypes'
 // payloadRef is the reference of the entry of the value at index of a case's payload, as the union's box holds it.
 function payloadRef(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Count
 	let payload = ast.payloadType(ms.types, reads: p.types, owner: owner, caseIndex: caseIndex, index: index)
-	return entryOf(ir.holding(ms.types, reads: p.types, b: p.builtins, t: payload, holder: ast.Holder.inPayload), t: payload)
+	return entryOf(ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: payload, holder: ast.Holder.inPayload), t: payload)
 end 'payloadRef'
 
 // DebugTypeMerge is the types of an executable's debug info, merged from those of its units under their keys

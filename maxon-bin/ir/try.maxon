@@ -193,7 +193,7 @@ function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.Ty
 		unionNiche or
 		unionNull gives markerTag(l, p: p, ms: ms, t: t, v: v)
 		unionString gives nicheTag(l, p: p, ms: ms, t: t, v: v)
-		unionBoxed gives readField(l, obj: v, offset: tagOffset, kind: IrKind.kindScalar)
+		unionBoxed gives readField(l, obj: v, offset: ast.tagOffset, kind: IrKind.kindScalar)
 		unionTagged gives taggedTag(l, v: v)
 	end 'form'
 end 'unionTag'
@@ -377,8 +377,11 @@ end 'wrappedError'
 
 // errorBox is a new box that holds value, of the union t.
 function errorBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
-	let box = untaggedBox(l, words: valueWords(ms.types, reads: p.types, t: t), ty: t)
-	emit(l, i: newStoreField(box, offset: fieldOffset(0, tagged: false), src: value, borrow: false))
+	let tuple = errorBoxType(ms, p: p, t: t)
+	let contents = ast.emittedContents(p, tt: ms.types, t: tuple)
+	let box = newReg(l, kind: IrKind.kindManaged)
+	emitAlloc(l, dst: box, bytes: contents.bytes, ty: t, drop: 0)
+	emit(l, i: newStoreField(box, offset: ast.partOffset(ms.types, reads: p.types, layout: contents, index: 0), src: value, borrow: false))
 	return box
 end 'errorBox'
 
@@ -411,15 +414,16 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	if not ast.isTupleType(ms.types, reads: p.types, t: errDrop) then return err
 	let t = ast.typeEntry(ms.types, reads: p.types, t: errDrop).typeArgAt(0)
 	let kind = kindOfType(p, ms: ms, t: t)
+	let offset = recordFieldOffset(p, tt: ms.types, owner: errDrop, index: 0)
 	let values = l.b.f.newSlot(kind)
-	let held = readField(l, obj: err, offset: fieldOffset(0, tagged: false), kind: kind)
+	let held = readField(l, obj: err, offset: offset, kind: kind)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
 	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)
 	emit(l, i: newStoreSlot(values, src: empty, borrow: false))
 	goTo(l, target: paths.join)
 	l.cur = paths.other
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(addr, obj: err, offset: fieldOffset(0, tagged: false)))
+	emit(l, i: newFieldAddr(addr, obj: err, offset: offset))
 	let moved = newReg(l, kind: kind)
 	emit(l, i: newMoveAt(moved, addr: addr))
 	emit(l, i: newStoreSlot(values, src: moved, borrow: false))

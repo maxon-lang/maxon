@@ -122,11 +122,12 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.lookedUp, args: argsOf2(worker, b: key))
 	let box = recordAlloc(l, p: p, ms: ms, t: made)
 	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false))
+	let layout = ast.emittedContents(p, tt: ms.types, t: made)
 	for (i, param) in entry.params.enumerated() 'fields'
 		let index = i as Count
 		let slot = try owned.get(i) otherwise panic("ir: a parameter without the slot that was made for it")
 		let value = passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else movedOut(l, slot: slotIndex(slot))
-		placeField(l, p: p, ms: ms, obj: box, owner: made, index: index, t: param.ty, v: value, borrow: false)
+		placeField(l, p: p, ms: ms, obj: box, owner: made, layout: layout, index: index, t: param.ty, v: value, borrow: false)
 	end 'fields'
 	leaveGiving(l, p: p, ms: ms, v: box, t: entry.retTy)
 end 'lowerForeignOpen'
@@ -556,7 +557,7 @@ end 'beginForeign'
 
 // comesBack is whether C may write the argument and the program copies and checks what it wrote: an array whose elements need no
 // check is copied from the shared memory straight into its place.
-function comesBack(p ast.Project, ms ast.ModuleState, call ForeignCall, argument ForeignArgument) returns bool
+function comesBack(p ast.Project, mutates ms ast.ModuleState, call ForeignCall, argument ForeignArgument) returns bool
 	if not argument.isWritten() then return false
 	return match argument.crossing 'crossing'
 		elements(_) gives not givesWhole(p, ms: ms, call: call, array: argument.ty)
@@ -569,7 +570,7 @@ function comesBack(p ast.Project, ms ast.ModuleState, call ForeignCall, argument
 	end 'crossing'
 end 'comesBack'
 
-function givesWhole(p ast.Project, ms ast.ModuleState, call ForeignCall, array ast.TypeID) returns bool
+function givesWhole(p ast.Project, mutates ms ast.ModuleState, call ForeignCall, array ast.TypeID) returns bool
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: array, index: 0)
 	return copiesWhole(p, ms: ms, from: call.from, t: element) and not mayBeOutside(p, ms: ms, from: call.from, t: element)
 end 'givesWhole'

@@ -151,11 +151,6 @@ export type Walked
 		return Walked.make(ConstForm.word, size: DataSize.counted(0), width: width, boxWords: 0, reported: false)
 	end 'word'
 
-	// assumed is a part that the check cannot see yet.
-	static function assumed() returns Walked
-		return Walked.make(ConstForm.assumed, size: DataSize.counted(0), width: 1, boxWords: 0, reported: false)
-	end 'assumed'
-
 	// box is a value held in one word, the address of a box of the data.
 	static function box(form ConstForm, consumes size DataSize, reported bool) returns Walked
 		return Walked.make(form, size: size, width: 1, boxWords: 0, reported: reported)
@@ -211,7 +206,7 @@ type Arguments
 		for (i, copies) in inlined.enumerated() 'arguments'
 			if copies == 0 or copies != (try met.get(i) otherwise panic("ast: an argument met no count of times")) then continue 'arguments'
 			let words = (try values.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")).data.boxWords
-			bytes = try bytes + words * wordBytes otherwise panic("ast: a record past memory")
+			bytes = try bytes + words * currentStride(HoldingKind.word) otherwise panic("ast: a record past memory")
 		end 'arguments'
 		return bytes
 	end 'copiedIn'
@@ -234,6 +229,14 @@ export type FormWalk
 	static function make(whole bool) returns FormWalk
 		return FormWalk{whole: whole, bound: Arguments.none(), open: WalkedKeys.create(0), endless: false, walked: WalkedByKey.new(), reads: TargetReads.none()}
 	end 'make'
+
+	// unseen is a part that the walk does not read, which a walk at check assumes: a word, with nothing of what it lays out. A
+	// value with such a part has the form assumed, whose count is short of its bytes, so a walk that reads whole, whose count
+	// the limit and the layout of a constant are held to, must assume none.
+	function unseen() returns Walked
+		if whole then panic("ast: a walk of the whole program assumes a part, whose bytes its count would leave out")
+		return Walked.make(ConstForm.assumed, size: DataSize.counted(0), width: 1, boxWords: 0, reported: false)
+	end 'unseen'
 
 	// afterCheck is a walk for once the modules it reaches are checked, which reads them whole.
 	export static function afterCheck() returns FormWalk
@@ -569,7 +572,7 @@ end 'arraySize'
 
 // recordSize is the box of a record, a tuple or a union of the words of values given.
 function recordSize(words Count, tagged bool) returns DataSize
-	return DataSize.counted(wordBytes).times(boxWords(words, tagged: tagged))
+	return DataSize.counted(currentStride(HoldingKind.word)).times(boxWords(words, tagged: tagged))
 end 'recordSize'
 
 // nameForm is what a name in a value is: another constant, or the argument a parameter of the literal factory being read is
@@ -761,7 +764,7 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	let args = walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered)
 	let given = together(args)
 	if given.form == ConstForm.built then return given
-	if not w.whole then return Walked.assumed()
+	if not w.whole then return w.unseen()
 	let fn = info.fn
 	let (module, value) = try shownFactory(p, ms: ms, f: fn) otherwise return Walked.built()
 	var params = LocalIDList.create(0)
@@ -791,13 +794,15 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	var reported = false
 	for i in 0 upto lit.ordered.count() 'each'
 		let value = lit.ordered.get(i)
-		var part = Walked.assumed()
+		var part as Walked
 		if value != 0 'given'
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
 		end 'given' else if w.whole 'default'
 			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 			part = walkedExpr(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr).asPart()
-		end 'default'
+		end 'default' else 'unchecked'
+			part = w.unseen()
+		end 'unchecked'
 		form = boxWith(form, part: part.form)
 		if form == ConstForm.built then return Walked.built()
 		var taken = part.data.width
@@ -807,7 +812,7 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 			match part.argument 'held'
 				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copiedIn).
 				param(at) then countUse(w.bound.inlined, at: at)
-				notParam then added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
+				notParam then added = added.less(try part.data.boxWords * currentStride(HoldingKind.word) otherwise panic("ast: a record past memory"))
 			end 'held'
 		end 'inline'
 		size = size.plus(added)

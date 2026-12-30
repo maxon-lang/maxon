@@ -249,14 +249,14 @@ end 'anyManagedPayload'
 // are the record's own holds none.
 function fieldHoldsManaged(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, index Count) returns bool
 	let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: index)
-	return match ir.holding(ms.types, reads: p.types, b: p.builtins, t: fieldTy, holder: ast.Holder.inField(ty, index: index)) 'holding'
-		heldInline(_) gives false
-		heldWord gives false
-		heldString gives true
-		heldBox gives true
-		heldAddress(_) gives panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
-		heldPacked gives panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
-		heldTagged gives true
+	return match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: fieldTy, holder: ast.Holder.inField(ty, index: index)) 'holding'
+		inPlace or
+		word gives false
+		text or
+		box or
+		tagged gives true
+		address or
+		packed gives panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'fieldHoldsManaged'
 
@@ -751,7 +751,7 @@ end 'caseBackPart'
 function managedFields(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates offsets project.CountList, mutates types ast.TypeIDList)
 	for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'fields'
 		if fieldHoldsManaged(p, ms: ms, ty: ty, index: i) 'managed'
-			offsets.push(ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i))
+			offsets.push(ir.recordFieldOffset(p, tt: ms.types, owner: ty, index: i))
 			types.push(ast.fieldType(ms.types, reads: p.types, owner: ty, index: i))
 		end 'managed'
 	end 'fields'
@@ -762,7 +762,7 @@ function managedPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeI
 	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payload'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
 		if ir.holderDrops(ms.types, reads: p.types, t: payloadTy) 'managed'
-			offsets.push(ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j))
+			offsets.push(ir.payloadOffset(p, tt: ms.types, owner: ty, caseIndex: caseIndex, index: j))
 			types.push(payloadTy)
 		end 'managed'
 	end 'payload'
@@ -884,20 +884,20 @@ end 'keepPartWord'
 // dropArrayByElement drops an array by how its buffer keeps an element: a buffer of bytes holds nothing to drop.
 function dropArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	match elementWay(p, ms: ms, ty: ty) 'way'
-		heldPacked then dropBytes(u, a: a, sanitizes: p.switches.sanitizes)
-		heldInline(_) then dropArray(u, a: a, p: p, ms: ms, ty: ty)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then dropArray(u, a: a, p: p, ms: ms, ty: ty)
-		heldAddress(_) panic("backend: an element held as the address of words elsewhere")
+		packed then dropBytes(u, a: a, sanitizes: p.switches.sanitizes)
+		inPlace or
+		text or
+		word or
+		box or
+		tagged then dropArray(u, a: a, p: p, ms: ms, ty: ty)
+		address panic("backend: an element held as the address of words elsewhere")
 	end 'way'
 end 'dropArrayByElement'
 
 // copyArrayByElement copies an array whose element is copied as its bytes with the rest of the buffer in one copy
 // (ir.plainElementBytes), and any other by the type of each word.
 function copyArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let bytes = ir.plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: elementType(ms.types, reads: p.types, array: ty))
+	let bytes = ir.plainElementBytes(p, tt: ms.types, t: elementType(ms.types, reads: p.types, array: ty))
 	if bytes > 0 'plain'
 		copyPlain(u, a: a, sanitizes: p.switches.sanitizes, elementBytes: bytes)
 		return
@@ -1254,23 +1254,27 @@ function dropNativeRecord(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, 
 	endDrop(u, a: a, done: done)
 end 'dropNativeRecord'
 
-// dropBorrowingBox frees the box of a cursor (ir.cursorWords) or of a view of an array (ir.viewWords), which borrows what it
+// dropBorrowingBox frees the box of a cursor or of a view of an array, which borrows what it
 // walks or sees and owns nothing else. A view is boxed where a callee consumes it.
 function dropBorrowingBox(mutates u CodeUnit, a ast.TargetArch)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	endDrop(u, a: a, done: done)
 end 'dropBorrowingBox'
 
+// beginBoxCopy starts a routine that copies the box its argument is into a new one of bytes bytes, which its first local keeps.
+function beginBoxCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, bytes Count, kind Count, ty ast.TypeID)
+	routinePrologue(u, a: a, locals: 1)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
+	allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: kind, ty: ty)
+end 'beginBoxCopy'
+
 // copyBorrowingBox is a new cursor or view of the type ty at the same element of what it borrows, which the copy borrows as
 // well: every word is copied as it is, the borrowed ones too.
 function copyBorrowingBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	var words = ir.viewWords
-	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinCursor then words = ir.cursorWords(p, ms: ms, t: ty)
-	routinePrologue(u, a: a, locals: 1)
-	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
-	allocateKept(u, a: a, p: p, ms: ms, bytes: ir.boxBytes(words, tagged: false), kind: ir.recordBoxKind, ty: ty)
-	for i in 0 upto words 'words'
-		copyWord(u, a: a, p: p, ms: ms, offset: ir.fieldOffset(i, tagged: false), ty: p.builtins.countTy)
+	let contents = ast.emittedContents(p, tt: ms.types, t: ty)
+	beginBoxCopy(u, a: a, p: p, ms: ms, bytes: contents.bytes, kind: ir.recordBoxKind, ty: ty)
+	for i in 0 upto contents.bytes / wordBytes 'words'
+		copyWord(u, a: a, p: p, ms: ms, offset: ir.wordOffset(i), ty: p.builtins.countTy)
 	end 'words'
 	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
 	routineReturn(u, a: a)
@@ -1301,26 +1305,26 @@ end 'dropUnion'
 
 // wordColumns are the types of the words of an array box's buffer, which repeat in that order: an array's element, or a
 // group of a buffer of groups, its control word and the two halves of each of its pairs (ir/groups.maxon).
-function wordColumns(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ty ast.TypeID) returns ast.TypeIDList
+function wordColumns(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ast.TypeIDList
 	var columns = ast.TypeIDList.create(0)
-	if ast.typeKind(tt, reads: reads, t: ty) == ast.TypeKind.builtinGroups 'groups'
+	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinGroups 'groups'
 		columns.push(p.builtins.countTy)
 		for i in 0 upto ir.groupPairs as Count 'pairs'
-			columns.push(ast.typeEntry(tt, reads: reads, t: ty).typeArgAt(0))
-			columns.push(ast.typeEntry(tt, reads: reads, t: ty).typeArgAt(1))
+			columns.push(ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(0))
+			columns.push(ast.typeEntry(ms.types, reads: p.types, t: ty).typeArgAt(1))
 		end 'pairs'
 		return columns
 	end 'groups'
-	let element = elementType(tt, reads: reads, array: ty)
+	let element = elementType(ms.types, reads: p.types, array: ty)
 	// The words of a record held in place are words, none of them to drop or to copy but as words.
-	return match ir.holding(tt, reads: reads, b: p.builtins, t: element, holder: ast.Holder.inElement) 'way'
-		heldInline(words) gives repeatedColumn(p.builtins.countTy, times: words)
-		heldPacked gives repeatedColumn(element, times: 1)
-		heldString gives repeatedColumn(element, times: 1)
-		heldWord gives repeatedColumn(element, times: 1)
-		heldBox gives repeatedColumn(element, times: 1)
-		heldAddress(_) gives panic("backend: an element held as the address of words elsewhere")
-		heldTagged gives repeatedColumn(element, times: 1)
+	return match ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: element) 'way'
+		inPlace gives repeatedColumn(p.builtins.countTy, times: ir.inPlaceWords(p, tt: ms.types, t: element))
+		packed or
+		text or
+		word or
+		box or
+		tagged gives repeatedColumn(element, times: 1)
+		address gives panic("backend: an element held as the address of words elsewhere")
 	end 'way'
 end 'wordColumns'
 
@@ -1333,9 +1337,9 @@ function repeatedColumn(column ast.TypeID, times Count) returns ast.TypeIDList
 	return columns
 end 'repeatedColumn'
 
-// elementWay is how the buffer of the array ty keeps an element (ir.holding).
-function elementWay(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ast.Holding
-	return ir.holding(ms.types, reads: p.types, b: p.builtins, t: elementType(ms.types, reads: p.types, array: ty), holder: ast.Holder.inElement)
+// elementWay is how the buffer of the array ty keeps an element (ast.elementKind).
+function elementWay(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ast.HoldingKind
+	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: elementType(ms.types, reads: p.types, array: ty), holder: ast.Holder.inElement)
 end 'elementWay'
 
 function anyManagedColumn(tt ast.TypeSlot, reads ast.TypeTable, columns ast.TypeIDList) returns bool
@@ -1365,13 +1369,14 @@ type ArrayColumns
 	var starts as project.CountList
 	var stride as Count
 
-	static function make(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns ArrayColumns
-		let types = wordColumns(p, tt: ms.types, reads: p.types, ty: ty)
+	static function make(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ArrayColumns
+		let types = wordColumns(p, ms: ms, ty: ty)
 		var starts = project.CountList.create(0)
 		var word = 0 as Count
 		for j in 0 upto types.count() 'columns'
 			starts.push(word)
-			word = try word + ir.valueWords(ms.types, reads: p.types, t: types.get(j)) otherwise panic("routines: an element past memory")
+			let taken = ast.currentStride(ast.formKind(ms.types, reads: p.types, t: types.get(j))) / wordBytes
+			word = try word + taken otherwise panic("routines: an element past memory")
 		end 'columns'
 		return ArrayColumns{types: types, starts: starts, stride: word}
 	end 'make'
@@ -1717,9 +1722,7 @@ end 'dropInterfaceValue'
 // copyInterfaceValue is a new box of the same table and a copy of the value, which the entry of the table that copies it
 // makes.
 function copyInterfaceValue(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState)
-	routinePrologue(u, a: a, locals: 1)
-	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
-	allocateKept(u, a: a, p: p, ms: ms, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ast.noType)
+	beginBoxCopy(u, a: a, p: p, ms: ms, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ast.noType)
 	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.load(rThird, base: rSecond, disp: imm32Of(ifaceTableOffset)).emit(u, a: a)
 	RoutineOp.store(rWork, disp: imm32Of(ifaceTableOffset), src: rThird).emit(u, a: a)
@@ -2138,7 +2141,7 @@ function emitCaptureDrop(mutates u CodeUnit, p ast.Project, mutates ms ast.Modul
 	routinePrologue(u, a: a, locals: 0)
 	for i in 0 upto body.captureOwned.count() 'captures'
 		if body.captureOwned.get(i) 'owned'
-			dropWord(u, a: a, p: p, ms: ms, offset: try closureCapturesOffset + i * closureCaptureBytes otherwise panic("routines: a capture past memory"), ty: body.captureTypeAt(i))
+			dropWord(u, a: a, p: p, ms: ms, offset: ast.currentCaptureOffset(i), ty: body.captureTypeAt(i))
 		end 'owned'
 	end 'captures'
 	rEpilogue(u, a: a)
@@ -2525,7 +2528,7 @@ function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, 
 		return
 	end 'value'
 	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(args.wordAt(word))).emit(u, a: a)
-	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ir.viewSourceWord * wordBytes, ty: owned)
+	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ast.viewSourceOffset, ty: owned)
 	// The drop's call leaves no register as it was, so the box's address is read again.
 	freeCoroutineArgument(u, a: a, args: args, word: word)
 end 'dropMovedArgument'
@@ -2705,8 +2708,8 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	let shared = u.asm.newLabel()
 	let ofData = ir.staticErrorBox(ms.types, reads: p.types, box: ty)
 	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
-	let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: ty)
-	allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
+	let contents = ast.emittedContents(p, tt: ms.types, t: ty)
+	allocateCopyBox(u, a: a, p: p, ms: ms, bytes: contents.bytes, ty: ty, into: into)
 	var back = BackEdge.straight
 	if into 'into'
 		if let part = try recordBackPart(u, p: p, ms: ms, ty: ty) 'jump'
@@ -2714,17 +2717,17 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 		end 'jump'
 	end 'into'
 	for i in 0 upto fields 'fields'
-		let offset = ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
+		let offset = ir.recordFieldOffset(p, tt: ms.types, owner: ty, index: i)
 		if isBackPart(back, offset: offset) then continue 'fields'
 		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
-		match ir.holding(ms.types, reads: p.types, b: p.builtins, t: fieldTy, holder: ast.Holder.inField(ty, index: i)) 'holding'
-			heldInline(words) then copyInlineWords(u, a: a, p: p, ms: ms, offset: offset, words: words)
-			heldWord or
-			heldString or
-			heldBox or
-			heldTagged then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
-			heldAddress(_) panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
-			heldPacked panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
+		match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: fieldTy, holder: ast.Holder.inField(ty, index: i)) 'holding'
+			inPlace then copyInlineWords(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
+			word or
+			text or
+			box or
+			tagged then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
+			address or
+			packed panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
 		end 'holding'
 	end 'fields'
 	match back 'back'
@@ -2759,10 +2762,10 @@ function branchOnStaticErrorBox(mutates u CodeUnit, a ast.TargetArch, p ast.Proj
 	RoutineOp.branchCompare(MCond.equal, left: rWork, right: rSecond, label: label).emit(u, a: a)
 end 'branchOnStaticErrorBox'
 
-// copyInlineWords copies the words words of a record held in place at offset among a record's own, none of them to copy but
-// as a word.
-function copyInlineWords(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, words Count)
-	for w in 0 upto words 'words'
+// copyInlineWords copies the words of a field of the type ty held in place at offset among a record's own, none of them to
+// copy but as a word.
+function copyInlineWords(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, ty ast.TypeID)
+	for w in 0 upto ir.inPlaceWords(p, tt: ms.types, t: ty) 'words'
 		copyWord(u, a: a, p: p, ms: ms, offset: try offset + ir.wordOffset(w) otherwise panic("routines: a field past memory"), ty: p.builtins.countTy)
 	end 'words'
 end 'copyInlineWords'
@@ -2770,7 +2773,7 @@ end 'copyInlineWords'
 // branchOnCase goes to label where the case the union box that the argument is holds compared with caseIndex meets cond.
 function branchOnCase(mutates u CodeUnit, a ast.TargetArch, caseIndex Count, cond MCond, label LabelID)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	RoutineOp.load(rWork, base: rWork, disp: imm32Of(ir.tagOffset)).emit(u, a: a)
+	RoutineOp.load(rWork, base: rWork, disp: imm32Of(ast.tagOffset)).emit(u, a: a)
 	RoutineOp.branchCompareImm(cond, left: rWork, imm: imm32Of(caseIndex), label: label).emit(u, a: a)
 end 'branchOnCase'
 
@@ -2807,10 +2810,10 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		end 'static' else if not copiesPayloads(p, ms: ms, ty: ty, caseIndex: i) 'uncopied'
 			RoutineOp.trap.emit(u, a: a)
 		end 'uncopied' else 'boxed'
-			let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i)
+			let bytes = ir.caseBoxBytes(p, tt: ms.types, owner: ty, caseIndex: i)
 			allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
 			RoutineOp.moveImm(rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory")).emit(u, a: a)
-			RoutineOp.store(rWork, disp: imm32Of(ir.tagOffset), src: rSecond).emit(u, a: a)
+			RoutineOp.store(rWork, disp: imm32Of(ast.tagOffset), src: rSecond).emit(u, a: a)
 			if into 'into'
 				if let part = try caseBackPart(u, p: p, ms: ms, ty: ty, caseIndex: i) 'jump'
 					back = BackEdge.jump(part)
@@ -2818,7 +2821,7 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 			end 'into'
 			for j in 0 upto payload 'payload'
 				let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
+				let offset = ir.payloadOffset(p, tt: ms.types, owner: ty, caseIndex: i, index: j)
 				if not isBackPart(back, offset: offset) then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
 			end 'payload'
 		end 'boxed'

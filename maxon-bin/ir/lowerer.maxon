@@ -934,13 +934,13 @@ function kindOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns IrK
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinVector128 then return IrKind.kindVector
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinVector256 then return IrKind.kindVector256
 	return match heldAs(p, ms: ms, t: t) 'holding'
-		heldWord gives IrKind.kindScalar
-		heldString gives IrKind.kindString
-		heldBox gives IrKind.kindManaged
-		heldAddress(_) gives IrKind.kindScalar
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives IrKind.kindTagged
+		word or
+		address gives IrKind.kindScalar
+		text gives IrKind.kindString
+		box gives IrKind.kindManaged
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		tagged gives IrKind.kindTagged
 	end 'holding'
 end 'kindOfType'
 
@@ -1121,11 +1121,6 @@ function readField(mutates l Lowerer, obj Reg, offset Count, kind IrKind) return
 	return d
 end 'readField'
 
-// boxField is readField of the word at field of a box of words with no case index: a cursor's or a StringIndex's.
-function boxField(mutates l Lowerer, box Reg, field Count, kind IrKind) returns Reg
-	return readField(l, obj: box, offset: fieldOffset(field, tagged: false), kind: kind)
-end 'boxField'
-
 function newReg(mutates l Lowerer, kind IrKind) returns Reg
 	return l.b.f.newReg(kind)
 end 'newReg'
@@ -1265,14 +1260,15 @@ end 'emitStr'
 // the call's own after the arguments, but one that returns its tuple's elements in registers (WordPlan) is given none: they are
 // taken into an area of the call's own, whose address dst then has. args have the address of the place of each word of a
 // parameter that comes back in a register.
-function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
+function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
 	let callee = settledTarget(p, ms: ms, target: target)
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
-	l.callWords.findIn(entry, p: p, tt: ms.types, reads: p.types)
+	l.callWords.findIn(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee), p: p, tt: ms.types, reads: p.types)
 	let elements = l.callWords.elementCount()
+	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).result
+	let retTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).retTy
 	var area = noReg
-	if elements == 0 and ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'area'
-		area = callArea(l, p: p, ms: ms, result: entry.result, t: entry.retTy, kind: kindOfType(p, ms: ms, t: entry.retTy))
+	if elements == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: retTy) 'area'
+		area = callArea(l, p: p, ms: ms, result: result, t: retTy, kind: kindOfType(p, ms: ms, t: retTy))
 	end 'area'
 	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)

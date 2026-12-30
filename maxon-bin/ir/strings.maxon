@@ -114,14 +114,20 @@ end 'stringView'
 // stringSliceOutside is maxon's message of a slice whose positions are not inside the string.
 let stringSliceOutside = "string slice out of bounds"
 
-function lowerStringSlice(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = boxField(l, box: argAt(args, index: 0), field: ast.stringIndexBytePositionField, kind: IrKind.kindScalar)
-	let stop = boxField(l, box: argAt(args, index: 1), field: ast.stringIndexBytePositionField, kind: IrKind.kindScalar)
+// stringIndexField is the word that the StringIndex index holds as its field.
+function stringIndexField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Reg, field Count) returns Reg
+	let offset = recordFieldOffset(p, tt: ms.types, owner: p.builtins.stringIndexTy, index: field)
+	return readField(l, obj: index, offset: offset, kind: IrKind.kindScalar)
+end 'stringIndexField'
+
+function lowerStringSlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
+	let stop = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 1), field: ast.stringIndexBytePositionField)
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSlice'
 
-function lowerStringSliceLength(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = boxField(l, box: argAt(args, index: 0), field: ast.stringIndexBytePositionField, kind: IrKind.kindScalar)
+function lowerStringSliceLength(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
 	let stop = runtime(l, symbol: Rt.rtStrGraphemeBytePos, kind: IrKind.kindScalar, args: argsOf3(recv, b: start, c: argAt(args, index: 1)))
 	return stringView(l, text: recv, from: start, until: stop, checked: true)
 end 'lowerStringSliceLength'
@@ -153,22 +159,22 @@ function lowerStringToUpper(mutates l Lowerer, p ast.Project, ms ast.ModuleState
 	return mapCase(l, text: recv, upper: true)
 end 'lowerStringToUpper'
 
-function lowerStringIndexCharIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return boxField(l, box: recv, field: ast.stringIndexCharIdxField, kind: IrKind.kindScalar)
+function lowerStringIndexCharIndex(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return stringIndexField(l, p: p, ms: ms, index: recv, field: ast.stringIndexCharIdxField)
 end 'lowerStringIndexCharIndex'
 
-function lowerStringIndexBytePos(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return boxField(l, box: recv, field: ast.stringIndexBytePositionField, kind: IrKind.kindScalar)
+function lowerStringIndexBytePos(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return stringIndexField(l, p: p, ms: ms, index: recv, field: ast.stringIndexBytePositionField)
 end 'lowerStringIndexBytePos'
 
 // lowerStringIndexAfter is the index of the grapheme cluster after the one at the index, one cluster on and at the byte
 // where the runtime finds the cluster ends; an index at the end or past it fails with invalidIndex.
 function lowerStringIndexAfter(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let start = boxField(l, box: argAt(args, index: 0), field: ast.stringIndexBytePositionField, kind: IrKind.kindScalar)
+	let start = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexBytePositionField)
 	let inside = byteBelowLength(l, text: recv, at: start)
 	failCallUnless(l, p: p, ms: ms, c: c, cond: inside, errorCase: ast.errorStringInvalidIndex)
 	let stop = clusterEnd(l, text: recv, from: start)
-	let clusters = boxField(l, box: argAt(args, index: 0), field: ast.stringIndexCharIdxField, kind: IrKind.kindScalar)
+	let clusters = stringIndexField(l, p: p, ms: ms, index: argAt(args, index: 0), field: ast.stringIndexCharIdxField)
 	let next = binConst(l, op: BinOp.binAdd, a: clusters, value: 1 as Word, unsigned: true)
 	return pairOfCall(l, p: p, ms: ms, c: c, first: next, second: stop)
 end 'lowerStringIndexAfter'

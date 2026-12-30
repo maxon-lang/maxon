@@ -1,0 +1,321 @@
+// Every place of maxon-bin/ that keeps a number of its own for the size of a value, held to wordsizes.tsv. ast.storageLayout
+// owns those sizes, and a row says why its place keeps one and what removes it. The scan reads every .maxon file of maxon-bin/
+// but the generated ones and the owner, both branches of each `#if`, and finds:
+//   - 8, 16 or 24 as an operand of `+`, `-`, `*`, `/` or `mod`, or given to a name that says bytes (saysBytes);
+//   - a shift by 3;
+//   - wordBytes or stringValueBytes multiplied, divided or taken `mod`.
+// It does not see another figure (32 of a wide vector, 4 of a pointer of wasm32, 0x10), a typealias's bounds, a figure under
+// a name that says no bytes, arithmetic with a size under another name (the declaration of the name is the place), a word
+// added to or taken from, a count of words (viewWords), what a string interpolates, a file of tests, or runtime/.
+
+let sizeTablePath = "maxon-bin/resolve/wordsizes.tsv"
+
+// The paths from this file's directory, which its test process starts in.
+let sizeScanRoot = ".."
+
+let sizeTableFromHere = "wordsizes.tsv"
+
+let layoutOwnerFile = "ast/storage.maxon"
+
+let generatedSourceSuffix = "_gen.maxon"
+
+// wholeScope is the scope of a row for every place of a file, or of a directory where the row's file ends in `/`.
+let wholeScope = "*"
+
+let sizeRemovals = ["typed access paths", "narrow storage", "lasting"]
+
+let sizeFigures = ["8", "16", "24"]
+
+let sizeShift = "3"
+
+let scalingTokens = [syntax.TokenKind.star, syntax.TokenKind.slash, syntax.TokenKind.kw_mod]
+
+let addingTokens = [syntax.TokenKind.plus, syntax.TokenKind.minus]
+
+let sizeConstants = ["wordBytes", "stringValueBytes"]
+
+let byteNameParts = ["bytes", "size", "offset", "stride", "disp", "align", "word", "slot"]
+
+let bitNamePart = "bits"
+
+let byteNameEnd = "At"
+
+let sizeTableColumns = 4 as Count
+
+type SizeRow
+	var file as String
+	var scope as String
+	var removal as String
+	var reason as String
+
+	static function make(consumes file String, consumes scope String, consumes removal String, consumes reason String) returns SizeRow
+		return SizeRow{file: file, scope: scope, removal: removal, reason: reason}
+	end 'make'
+
+	function covers(hit SizeHit) returns bool
+		if scope != wholeScope then return file == hit.file and scope == hit.scope
+		return hit.file.startsWith(file) if file.endsWith("/") else hit.file == file
+	end 'covers'
+end 'SizeRow'
+
+typealias SizeRows = Array with SizeRow
+
+// SizeHit is a place that keeps a size: its file, the callable or the declaration that holds it, and the line of its first.
+type SizeHit
+	var file as String
+	var scope as String
+	var line as Count
+
+	static function make(consumes file String, consumes scope String, line Count) returns SizeHit
+		return SizeHit{file: file, scope: scope, line: line}
+	end 'make'
+end 'SizeHit'
+
+typealias SizeHits = Array with SizeHit
+
+type ScannedFile
+	var file as String
+	var path as String
+	var hits as SizeHits
+
+	static function make(consumes file String, consumes path String) returns ScannedFile
+		return ScannedFile{file: file, path: path, hits: SizeHits.create(0)}
+	end 'make'
+end 'ScannedFile'
+
+typealias ScannedFiles = Array with ScannedFile
+
+typealias TokenPlaces = Array with Count
+
+// compilerSources are the .maxon files of maxon-bin/ that the scan reads, each by its path below maxon-bin/.
+function compilerSources() returns ScannedFiles
+	var errs = diag.ErrorList.create(0)
+	let home = project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
+	var p = ast.Project.new(sizeScanRoot.clone(), home: home, target: ast.Target.host())
+	var walk = project.Walk.new()
+	_ = try project.discoverProjectInto(p, rootPath: sizeScanRoot, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise panic("wordsizes: maxon-bin/ cannot be read")
+	if errs.count() > 0 then panic("wordsizes: {errs.get(0).format()}")
+	var sources = ScannedFiles.create(0)
+	for i in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(i).tier.isCompiler then continue 'modules'
+		let directory = p.moduleAt(i).path.clone()
+		for path in p.moduleAt(i).filePaths 'files'
+			let parts = path.split("/")
+			let base = try parts.get(table.predecessor(parts.count())) otherwise panic("wordsizes: a path of no part")
+			var file = base.clone()
+			if directory != "" then file = "{directory}/{base}"
+			if file == layoutOwnerFile or file.endsWith(generatedSourceSuffix) then continue 'files'
+			sources.push(ScannedFile.make(file.clone(), path: path.clone()))
+		end 'files'
+	end 'modules'
+	return sources
+end 'compilerSources'
+
+function compilerHits() returns SizeHits
+	var sources = compilerSources()
+	parallel one in sources 'scanning'
+		let text = try project.readTextFile(one.path) otherwise panic("wordsizes: {one.path} cannot be read")
+		one.hits = sizeHits(one.file, text: text)
+	end 'scanning'
+	var all = SizeHits.create(0)
+	for one in sources 'joined'
+		for hit in one.hits 'hits'
+			all.push(SizeHit.make(hit.file.clone(), scope: hit.scope.clone(), line: hit.line))
+		end 'hits'
+	end 'joined'
+	return all
+end 'compilerHits'
+
+// sizeHits are the places of a file's text that keep a size, one for each scope that holds any.
+function sizeHits(file String, text String) returns SizeHits
+	var errs = diag.ErrorList.create(0)
+	let toks = try syntax.lexSource(syntax.sourceOf(text.clone(), path: file), errs: errs) otherwise panic("wordsizes: {file} does not lex")
+	let words = wordsOf(toks)
+	var places = TokenPlaces.create(0)
+	for at in 0 upto words.count() 'words'
+		if keepsSize(words, at: at, text: text) then places.push(at)
+	end 'words'
+	var hits = SizeHits.create(0)
+	if places.isEmpty() then return hits
+	let callables = match consumes syntax.parseFile(0 as diag.ModuleID, path: file, text: text.clone(), everyBranch: true) 'parsed'
+		ok(m) gives syntax.callablesOf(m, toks: toks)
+		recovered(_, _) panic("wordsizes: {file} parses only in part")
+		err(_, _) panic("wordsizes: {file} does not parse")
+	end 'parsed'
+	var seen = table.StringMap.new() as ScopesSeen
+	for at in places 'places'
+		let offset = tokenAt(words, at: at).start as Count
+		let scope = scopeOf(callables, words: words, at: at, text: text)
+		if seen.has(scope) then continue 'places'
+		seen.insert(scope.clone(), value: true)
+		let line = text.sliceBytes(0, endPos: offset).split("\n").count()
+		hits.push(SizeHit.make(file.clone(), scope: scope.clone(), line: line))
+	end 'places'
+	return hits
+end 'sizeHits'
+
+typealias ScopesSeen = table.StringMap with bool
+
+// wordsOf are the tokens without those of the layout.
+function wordsOf(toks syntax.Tokens) returns syntax.Tokens
+	var words = syntax.Tokens.create(0)
+	for token in toks 'tokens'
+		let kind = token.kind
+		if kind == syntax.TokenKind.whitespace or kind == syntax.TokenKind.lineComment or kind == syntax.TokenKind.blockComment or kind == syntax.TokenKind.indent or kind == syntax.TokenKind.dedent then continue 'tokens'
+		words.push(token.clone())
+	end 'tokens'
+	return words
+end 'wordsOf'
+
+function tokenAt(words syntax.Tokens, at Count) returns borrowed syntax.Token
+	return try words.get(at) otherwise panic("wordsizes: a token past the file")
+end 'tokenAt'
+
+// kindAt is the kind of the token at a place, the end of the file past the last one.
+function kindAt(words syntax.Tokens, at Count) returns syntax.TokenKind
+	let token = try words.get(at) otherwise return syntax.TokenKind.fileEnd
+	return token.kind
+end 'kindAt'
+
+function kindBefore(words syntax.Tokens, at Count) returns syntax.TokenKind
+	if at == 0 then return syntax.TokenKind.newline
+	return kindAt(words, at: table.predecessor(at))
+end 'kindBefore'
+
+function keepsSize(words syntax.Tokens, at Count, text String) returns bool
+	let kind = kindAt(words, at: at)
+	if kind == syntax.TokenKind.name then return scalesSizeConstant(words, at: at, text: text)
+	if kind != syntax.TokenKind.integer then return false
+	let figure = tokenAt(words, at: at).text(text)
+	let before = kindBefore(words, at: at)
+	if figure == sizeShift then return before == syntax.TokenKind.kw_shl or before == syntax.TokenKind.kw_shr
+	if not sizeFigures.contains(figure) or isInTypealias(words, at: at) then return false
+	let after = kindAt(words, at: table.successor(at))
+	if scalingTokens.contains(before) or scalingTokens.contains(after) or addingTokens.contains(before) or addingTokens.contains(after) then return true
+	if before != syntax.TokenKind.assign and before != syntax.TokenKind.colon then return false
+	if at < 2 or kindAt(words, at: at - 2) != syntax.TokenKind.name then return false
+	return saysBytes(tokenAt(words, at: at - 2).text(text))
+end 'keepsSize'
+
+// scalesSizeConstant is whether the name at a place is a size constant, qualified or not, that is multiplied or divided.
+function scalesSizeConstant(words syntax.Tokens, at Count, text String) returns bool
+	if not sizeConstants.contains(tokenAt(words, at: at).text(text)) then return false
+	var first = at
+	while first >= 2 and kindBefore(words, at: first) == syntax.TokenKind.dot 'qualifiers'
+		first = first - 2
+	end 'qualifiers'
+	return scalingTokens.contains(kindBefore(words, at: first)) or scalingTokens.contains(kindAt(words, at: table.successor(at)))
+end 'scalesSizeConstant'
+
+function saysBytes(name String) returns bool
+	let lower = name.toLower()
+	if lower.contains(bitNamePart) then return false
+	for part in byteNameParts 'parts'
+		if lower.contains(part) then return true
+	end 'parts'
+	return name.endsWith(byteNameEnd)
+end 'saysBytes'
+
+// lineStart is the place of the first token of the line that holds a place.
+function lineStart(words syntax.Tokens, at Count) returns Count
+	var first = at
+	while first > 0 and kindBefore(words, at: first) != syntax.TokenKind.newline 'line'
+		first = table.predecessor(first)
+	end 'line'
+	return first
+end 'lineStart'
+
+// isInTypealias is whether the line declares a range, whose bounds are values and no sizes.
+function isInTypealias(words syntax.Tokens, at Count) returns bool
+	for i in lineStart(words, at: at) upto at 'line'
+		if kindAt(words, at: i) == syntax.TokenKind.kw_typealias then return true
+	end 'line'
+	return false
+end 'isInTypealias'
+
+// scopeOf is the callable that holds a place, and outside every one the first name of its line, which its declaration gives.
+function scopeOf(callables syntax.CallableList, words syntax.Tokens, at Count, text String) returns String
+	let offset = tokenAt(words, at: at).start as Count
+	for c in callables 'callables'
+		if offset >= c.start and offset < c.until then return c.scope.clone()
+	end 'callables'
+	for i in lineStart(words, at: at) upto at 'line'
+		if kindAt(words, at: i) == syntax.TokenKind.name then return tokenAt(words, at: i).text(text)
+	end 'line'
+	panic("wordsizes: a size outside every callable and declaration")
+end 'scopeOf'
+
+function sizeRows(text String, mutates faults StringArray) returns SizeRows
+	var rows = SizeRows.create(0)
+	for line in text.lines() 'lines'
+		if line == "" or line.startsWith("#") then continue 'lines'
+		let columns = line.split("\t")
+		if columns.count() != sizeTableColumns 'columns'
+			faults.push("a row of {sizeTablePath} has {columns.count()} columns for {sizeTableColumns}: {line}")
+			continue 'lines'
+		end 'columns'
+		let file = columns.get(0)
+		let scope = columns.get(1)
+		let removal = columns.get(2)
+		let reason = columns.get(3)
+		if not sizeRemovals.contains(removal) then faults.push("the row of `{scope}` of {file} in {sizeTablePath} is removed by `{removal}`: write one of {sizeRemovals.joined(separator: ", ")}")
+		if reason.trim() == "" then faults.push("the row of `{scope}` of {file} in {sizeTablePath} gives no reason")
+		for held in rows 'held'
+			if held.file == file and held.scope == scope then faults.push("`{scope}` of {file} has two rows in {sizeTablePath}: keep one")
+		end 'held'
+		rows.push(SizeRow.make(file.clone(), scope: scope.clone(), removal: removal.clone(), reason: reason.clone()))
+	end 'lines'
+	return rows
+end 'sizeRows'
+
+// sizeFaults are the places that no row of the table covers, each as the row to add, the rows that cover no place, and what
+// else is wrong with the table.
+function sizeFaults(tableText String, hits SizeHits) returns StringArray
+	var faults = StringArray.create(0)
+	let rows = sizeRows(tableText, faults: faults)
+	var used = table.IntMap.new() as RowsUsed
+	for hit in hits 'hits'
+		var covered = false
+		for (i, row) in rows.enumerated() 'rows'
+			if not row.covers(hit) then continue 'rows'
+			covered = true
+			used.insert(i as Count, value: true)
+		end 'rows'
+		if not covered then faults.push("{hit.file}:{hit.line} keeps a number for a size: ask ast.storageLayout for it, or add the row (its removal and its reason in place of each `?`):\n{hit.file}\t{hit.scope}\t?\t?")
+	end 'hits'
+	for (i, row) in rows.enumerated() 'stale'
+		if not used.has(i as Count) then faults.push("the row of `{row.scope}` of {row.file} in {sizeTablePath} covers no place: delete it")
+	end 'stale'
+	return faults
+end 'sizeFaults'
+
+typealias RowsUsed = table.IntMap with bool
+
+test 'every place that keeps a number for a size has a row, and every row a place'
+	let text = try project.readTextFile(sizeTableFromHere) otherwise panic("wordsizes: {sizeTableFromHere} cannot be read")
+	let faults = sizeFaults(text, hits: compilerHits())
+	if not faults.isEmpty() then panic("{faults.count()} faults:\n{faults.joined(separator: "\n")}")
+end 'every place that keeps a number for a size has a row, and every row a place'
+
+let plantedSizes = "let rowBytes = 24 as Count\n\nlet rowBits = 16 as Count\n\ntypealias Depth = int(-16 to 8)\n\n// 8 * 8 is no place\nfunction strided(count Count) returns Count\n\treturn count * 8\nend 'strided'\n\nfunction shifted(index Count) returns Count\n\treturn index shl 3\nend 'shifted'\n\nfunction worded(bytes Count) returns Count\n\treturn bytes / ast.wordBytes\nend 'worded'\n\nfunction quiet(count Count) returns String\n\treturn \"8 * 8\" if count == 8 else \"\{count\}\"\nend 'quiet'\n"
+
+function plantedRow(scope String, removal String) returns String
+	return "planted.maxon\t{scope}\t{removal}\tplanted\n"
+end 'plantedRow'
+
+function expectSizeFaults(tableText String, count Count, holding String)
+	let faults = sizeFaults(tableText, hits: sizeHits("planted.maxon", text: plantedSizes))
+	let said = faults.joined(separator: "\n")
+	if faults.count() != count or not said.contains(holding) then panic("{faults.count()} faults for {count} that say `{holding}`:\n{said}")
+end 'expectSizeFaults'
+
+test 'a planted number for a size fails the scan until a row holds it, and a stale or unknown row fails it'
+	let held = "{plantedRow("rowBytes", removal: "lasting")}{plantedRow("strided", removal: "narrow storage")}{plantedRow("shifted", removal: "typed access paths")}"
+	expectSizeFaults("", count: 4, holding: "planted.maxon\tstrided\t?\t?")
+	expectSizeFaults(held, count: 1, holding: "planted.maxon\tworded\t?\t?")
+	let whole = "{held}{plantedRow("worded", removal: "lasting")}"
+	expectSizeFaults(whole, count: 0, holding: "")
+	expectSizeFaults("planted.maxon\t*\tlasting\tplanted\n", count: 0, holding: "")
+	expectSizeFaults("{whole}{plantedRow("quiet", removal: "lasting")}", count: 1, holding: "covers no place")
+	expectSizeFaults("{held}{plantedRow("worded", removal: "later")}", count: 1, holding: "is removed by `later`")
+end 'a planted number for a size fails the scan until a row holds it, and a stale or unknown row fails it'

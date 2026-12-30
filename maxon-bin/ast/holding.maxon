@@ -1,5 +1,5 @@
 // How a value of a type is held (its ValueForm, a union's UnionForm, whether a record is held in place) and how many words a
-// call passes for it. The layout table (ir's layouts) builds every way a holder keeps a value on these answers, and the
+// call passes for it. The layout owner (storage.maxon) gives each way a holder keeps a value its bytes, and the
 // checker counts what an async call passes with them, so the two never disagree about a call's words.
 
 // ValueForm is how a value is held. A tagged word is a union's (UnionForm.unionTagged): it owns what it holds as a
@@ -41,7 +41,7 @@ export enum UnionForm
 	unionTagged
 end 'UnionForm'
 
-// Holder is where a value is held, which decides the way (ir.holding): a variable (a local, a parameter or a result), the field
+// Holder is where a value is held, which decides the way (holdingKind): a variable (a local, a parameter or a result), the field
 // at index of the record owner, an element of an array's buffer, a payload of a union, or a capture of a closure or a
 // behaviour.
 export union Holder
@@ -52,24 +52,12 @@ export union Holder
 	inCapture
 end 'Holder'
 
-// Holding is the way a holder keeps a value of a type, the one answer that the code a function lowers to and the debug
-// info both take, each matching on every case: a word of nothing to drop (heldWord); a String's two words (heldString);
-// the address of a box the holder owns (heldBox); the address of words kept somewhere else, a frame area or the
-// caller's place, which is what a variable holds of a value held in place (heldAddress, with its words); the words of a
-// value held in place among the holder's own (heldInline, with its words); a byte of an array's buffer (heldPacked); a
-// union's tagged word (heldTagged), which owns its case's payload but is no address.
-export union Holding
-	heldWord
-	heldString
-	heldBox
-	heldAddress(words Count)
-	heldInline(words Count)
-	heldPacked
-	heldTagged
-end 'Holding'
-
-// HoldingKind is a Holding without its words, which the type gives (storageLayout): text a String's two words, address that of
-// words kept somewhere else, and inPlace the words of a value among the holder's own.
+// HoldingKind is the way a holder keeps a value of a type (holdingKind), the one answer that the code a function lowers to and
+// the debug info both take, each matching on every case, so that a new way fails the build wherever it is not decided: a word
+// of nothing to drop; text, a String's two words; the address of a box the holder owns; the address of words kept somewhere
+// else, a frame area or the caller's place, which is what a variable holds of a value held in place; inPlace, the words of a
+// value among the holder's own; packed, a byte of an array's buffer; and tagged, a union's tagged word, which owns its case's
+// payload but is no address. How many bytes each takes is storageLayout's to say.
 export enum HoldingKind
 	word
 	text
@@ -105,7 +93,7 @@ export function formKind(tt TypeSlot, reads TypeTable, t TypeID) returns Holding
 end 'formKind'
 
 // fieldKind is how the record owner keeps its field at index, of the type t: among the record's own words where the field is
-// one it keeps that way (inlinedRecord), and otherwise in its form.
+// one it keeps that way (isInlinedField), and otherwise in its form.
 export function fieldKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, index Count) returns HoldingKind
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
@@ -119,34 +107,31 @@ end 'fieldKind'
 // form. The layout of owner asks it with t as far as boundType binds it, and the code that reads and writes the member with t
 // whole, so a String's two words are told by owner and declared alone (memberHeldAsString), and the two answers agree on
 // every member's room.
-export function memberKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, declared TypeID) returns HoldingKind
+function memberKind(tt TypeSlot, reads TypeTable, t TypeID, owner TypeID, declared TypeID) returns HoldingKind
 	if memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return HoldingKind.text
 	return formKind(tt, reads: reads, t: t)
 end 'memberKind'
 
 // elementKind is how an array's buffer keeps an element of the type t.
 export function elementKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID) returns HoldingKind
-	if heldInPlace(tt, reads: reads, t: t) then return HoldingKind.inPlace
 	// A layout is how the target compiled for keeps a value: no diagnostic depends on it, and a program that reads an element's
 	// size does so through sizedElementKind, which records the read.
 	var unrecorded = TargetReads.none()
-	if packsByte(tt, reads: reads, b: b, elem: t, targetReads: unrecorded) then return HoldingKind.packed
-	return formKind(tt, reads: reads, t: t)
+	return sizedElementKind(tt, reads: reads, b: b, t: t, targetReads: unrecorded)
 end 'elementKind'
 
-// sizedElementKind is elementKind where the bytes it takes can be seen by the program: it records the targets that pack t
-// otherwise.
+// sizedElementKind is elementKind where the program can see the bytes that follow from it: it records the targets that pack
+// t otherwise.
 function sizedElementKind(tt TypeSlot, reads TypeTable, b Builtins, t TypeID, mutates targetReads TargetReads) returns HoldingKind
-	_ = packsByte(tt, reads: reads, b: b, elem: t, targetReads: targetReads)
-	return elementKind(tt, reads: reads, b: b, t: t)
+	if heldInPlace(tt, reads: reads, t: t) then return HoldingKind.inPlace
+	if packsByte(tt, reads: reads, b: b, elem: t, targetReads: targetReads) then return HoldingKind.packed
+	return formKind(tt, reads: reads, t: t)
 end 'sizedElementKind'
 
-// elementStride is the bytes from one element of the type t to the next in an array's buffer.
+// elementStride is the bytes from one element of the type t to the next in an array's buffer. A caller whose number the program
+// sees passes the record of its module's reads of the target, and any other one that nobody reads.
 export function elementStride(p Project, mutates tt TypeSlot, t TypeID, mutates targetReads TargetReads) returns Count
-	let holding = sizedElementKind(tt, reads: p.types, b: p.builtins, t: t, targetReads: targetReads)
-	// The bytes of the current layout are one for every target, but for what packs an element, which targetReads holds.
-	var unrecorded = TargetReads.none()
-	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.targetReadBy(unrecorded), purpose: LayoutPurpose.current)
+	return emittedStride(p, tt: tt, t: t, holding: sizedElementKind(tt, reads: p.types, b: p.builtins, t: t, targetReads: targetReads))
 end 'elementStride'
 
 // mostTaggedCases is how many cases a union held as a tagged word has at most: every key, 1 up, fits taggedKeyMask, the
@@ -278,8 +263,8 @@ end 'selfBoxMayMove'
 // own, a result is written to an area the caller passes, a record holds its words among its own, and any other holder (a
 // payload, a capture, the contents of an interface value, a frozen value or a service) holds it as a managed word, the
 // address of a box of its words, which the holder owns. Only the kinds of holding (holdingKind), resultInPlace,
-// arrayInData and the checker ask it: every other question of the way a value is held matches on what ir.holding or
-// holdingKind answers.
+// arrayInData and the checker ask it: every other question of the way a value is held matches on what holdingKind
+// answers.
 export function heldInPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	// Only a record has parts to walk, so no other type pays for the walk's list.
 	let kind = typeKind(tt, reads: reads, t: t)
@@ -436,23 +421,17 @@ end 'carriedPayload'
 
 // boxWords is how many words the box of a number of words of values takes: one for a box of none, and a first word for a
 // union's case index when tagged.
-export function boxWords(values Count, tagged bool) returns Count
+function boxWords(values Count, tagged bool) returns Count
 	var words = values
 	if words < 1 then words = 1
 	if tagged then words = table.successor(words)
 	return words
 end 'boxWords'
 
-// inlinedRecord is the record that the field at index of the record owner keeps among the owner's own words: one held in
+// isInlinedField is whether the field at index of the record owner is a record kept among the owner's own words: one held in
 // place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
 // declared as an instance over the owner's type parameters (Pair with T) is a box in every instance, as the layout of such a
 // field cannot depend on what each instance binds.
-export function inlinedRecord(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID throws Miss
-	if not isInlinedField(tt, reads: reads, owner: owner, index: index) then throw Miss.notFound
-	return fieldTypeIn(tt, reads: reads, owner: owner, index: index)
-end 'inlinedRecord'
-
-// isInlinedField is whether inlinedRecord finds a record.
 function isInlinedField(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns bool
 	if isTupleType(tt, reads: reads, t: owner) then return false
 	let field = fieldTypeIn(tt, reads: reads, owner: owner, index: index)
@@ -478,14 +457,11 @@ export function fieldTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, index Co
 	return boundType(tt, reads: reads, owner: owner, declared: declared)
 end 'fieldTypeIn'
 
-// packedElementBytes is what an element held as one byte takes in an array's buffer (packsByte).
-export let packedElementBytes = 1 as Count
-
-// arrayStride is elementStride of an array of the type ty that the data can hold (arrayInData), whose element is never
-// held in place, so that its way alone gives the bytes.
+// arrayStride is how many bytes an element takes in the buffer of an array of the type ty that the data can hold
+// (arrayInData). It decides whether a constant is past the limit, so the read of the element's range is recorded.
 function arrayStride(tt TypeSlot, reads TypeTable, b Builtins, ty TypeID, mutates targetReads TargetReads) returns Count
 	let elem = typeArgAt(tt, reads: reads, t: contentType(tt, reads: reads, t: ty), index: 0)
-	return currentRoom(sizedElementKind(tt, reads: reads, b: b, t: elem, targetReads: targetReads)).bytes
+	return currentStride(sizedElementKind(tt, reads: reads, b: b, t: elem, targetReads: targetReads))
 end 'arrayStride'
 
 // memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance

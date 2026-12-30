@@ -143,7 +143,7 @@ const	wordBytes	8	plain	runtime ast ir backend	-	the size of a word: an address,
 
 const	noBox	0	plain	runtime	-	the empty place: a box address that names nothing, which a move leaves behind and a free skips.
 
-const	tagOffset	0	words	ir	-	where a union box holds its case index; the payload follows it.
+const	tagOffset	0	words	ast	-	where a union box holds its case index; the payload follows it.
 
 # A String is two words, held inline wherever a value is: the address of its bytes and a word of its length and flags.
 const	stringBytesOffset	0	words	ir backend model	-	where a String holds the address of its first byte, UTF-8 with no terminator: in the executable's read-only data for a literal, a heap box for an owned string, the bytes of another string for a borrowed view.
@@ -213,6 +213,23 @@ const	pageBytes	8192	plain	runtime model	-	the page heap's page, Go's (_PageSize
 const	largestRunBytes	281474976710656	plain	runtime ir	-	the most bytes a run of the page heap holds, 2^48, the largest user address space of the targets (arm64 Linux's), so a block of more bytes ends the process out of memory in the executable and in the interpreter alike, whatever the machine's memory, and no sum of a size and what shares its run (largeBoxPadBytes) or its pages' rounding wraps a word below it.
 const	largeBoxPadBytes	64	plain	runtime ir model	-	what a large box's run holds before the box: the length of the run, its pages' bytes, in its first word, which giving it back takes, and the header in its last word. It is a cache line, and never less than 32 bytes: AMD's Zen 3 copies a page of the page cache at a quarter of its speed into a buffer that starts 1 to 31 bytes past a page boundary, which is how the kernel answers a read of a file.
 
+# A view of an array and a cursor are words that borrow what they see or walk: in place or, where something consumes the value,
+# in a box of them.
+record	arrayView	arrayViewBytes	8	a view of an array.
+field	arrayView	viewSourceOffset	dataAddress	-	-	-	ast	where a view of an array holds the address of the array's box, which it borrows.
+field	arrayView	viewStartOffset	count	-	-	-	ast	where a view of an array holds the index in the array of its first element.
+field	arrayView	viewCountOffset	count	-	-	-	ast	where a view of an array holds how many elements it sees.
+const	arrayViewBytes	3	words	ast	-	the size of a view of an array.
+record	cursor	cursorBytes	8	the box of the cursor of a buffer.
+field	cursor	cursorSourceOffset	dataAddress	-	-	-	ast	where the box of a buffer's cursor holds the address of the buffer's box, which it borrows.
+field	cursor	cursorPositionOffset	count	-	-	-	ast	where the box of a buffer's cursor holds the index of the element it is at.
+const	cursorBytes	2	words	ast	-	the size of the box of a buffer's cursor.
+record	stringCursor	stringCursorBytes	8	the box of the cursor of a String.
+field	stringCursor	stringCursorTextOffset	string	-	-	-	ast	where the box of a String's cursor holds the String, which it borrows.
+field	stringCursor	stringCursorStartOffset	count	-	-	-	ast	where the box of a String's cursor holds the byte position where the cluster it is at starts.
+field	stringCursor	stringCursorEndOffset	count	-	-	-	ast	where the box of a String's cursor holds the byte position where the cluster it is at ends.
+const	stringCursorBytes	4	words	ast	-	the size of the box of a String's cursor.
+
 # A closure is a box: a function value is one word, the address of it, and copying the value shares the box, which counts the
 # values that share it but where nothing does (closureNeverCounted).
 record	closure	-	8	the box of a closure.
@@ -220,14 +237,14 @@ field	closure	closureCountOffset	count	-	-	-	backend model runtime	where the box
 const	closureNeverCounted	0x8000000000000000	plain	backend runtime	-	the count of a box that no one counts, writes or frees, that of a function value that captures nothing, which lies in the executable's data: the word with its top bit set alone, which no count of owners reaches.
 field	closure	closureCodeOffset	codeReference	-	-	-	backend model runtime	where the box of a closure holds the address of its code, which a call through the value calls with the box first.
 field	closure	closureDropOffset	codeReference	-	-	-	backend runtime	where the box of a closure holds the address of the routine that drops what it owns, or 0 when it owns nothing.
-field	closure	closureCapturesOffset	area	closureCaptureBytes	-	-	ast backend runtime	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
-const	closureCaptureBytes	2	words	ast backend runtime	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
+field	closure	closureCapturesOffset	area	closureCaptureBytes	-	-	ast runtime	where the box of a closure holds what it captured, closureCaptureBytes each, in the order of its body's captures.
+const	closureCaptureBytes	2	words	ast runtime	-	the room a closure gives each capture: the widest value, a String's two words, whatever the capture holds.
 
 # An interface value is the box of a value of a type that implements the interface, and the address of the table of
 # that type's code for the interface, the box owned like a record's: the address a word, and the value as many as it
 # takes, a String's two.
 record	interface	ifaceBoxBytes	8	the box of an interface value.
-field	interface	ifaceTableOffset	codeReference	-	-	-	ir backend model	where the box of an interface value holds the address of its table.
+field	interface	ifaceTableOffset	codeReference	-	-	-	ast ir backend model	where the box of an interface value holds the address of its table.
 field	interface	ifaceValueOffset	wide	16	-	-	ast backend model	where the box of an interface value holds the value, which it owns unless it lends it to a call.
 const	ifaceBoxBytes	3	words	ast backend model	-	the size of the box of an interface value: the table's address and the widest value, a String's two words.
 # A table is code: an entry is a jump to the routine or the method, padded to a word, so calling an entry is calling
@@ -241,7 +258,7 @@ const	tableFirstMethod	3	plain	backend	-	the entry of the first method of a tabl
 
 # A frozen value is a counted box that holds the value, read in place by every owner and borrow.
 record	frozen	frozenBoxBytes	8	the box of a frozen value.
-field	frozen	frozenCountOffset	count	-	-	-	runtime backend	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
+field	frozen	frozenCountOffset	count	-	-	-	runtime ast backend	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
 field	frozen	frozenValueOffset	wide	16	-	-	runtime ast backend	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
 const	frozenBoxBytes	3	words	runtime ast	-	the size of the box of a frozen value.
 

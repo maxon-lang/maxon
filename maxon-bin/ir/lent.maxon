@@ -124,7 +124,7 @@ end 'lendPayload'
 // payloadForm is where the payload at index of the case caseIndex lies in a value of the union t.
 function payloadForm(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, index Count) returns PayloadForm
 	return match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
-		unionBoxed gives PayloadForm.inBox(payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: index))
+		unionBoxed gives PayloadForm.inBox(payloadOffset(p, tt: ms.types, owner: t, caseIndex: caseIndex, index: index))
 		unionNiche gives PayloadForm.scalar
 		unionNull or
 		unionString gives PayloadForm.whole
@@ -158,19 +158,19 @@ end 'storeElementLent'
 function storePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count, subject SubjectPlace, caseIndex Count, index Count, v Reg)
 	let t = applyType(l, p: p, ms: ms, t: l.lentPlaceAt(at).ty)
 	match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) then copyIntoPayload(l, p: p, ms: ms, at: at, v: v, words: words)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then replacePayload(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, v: v, t: t)
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address then copyIntoPayload(l, p: p, ms: ms, at: at, v: v, t: t)
+		word or
+		text or
+		box or
+		tagged then replacePayload(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index, v: v, t: t)
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'storePayload'
 
-function copyIntoPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count, v Reg, words Count)
+function copyIntoPayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count, v Reg, t ast.TypeID)
 	let box = lentContents(l, p: p, ms: ms, at: at)
-	copyWords(l, dst: box, src: v, words: words)
+	copyWords(l, dst: box, src: v, words: inPlaceWords(p, tt: ms.types, t: t))
 end 'copyIntoPayload'
 
 function replacePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, subject SubjectPlace, caseIndex Count, index Count, v Reg, t ast.TypeID)
@@ -186,7 +186,7 @@ function replacePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'replacePayload'
 
 function replaceField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, subject SubjectPlace, caseIndex Count, index Count, v Reg, t ast.TypeID)
-	let offset = payloadOffset(ms.types, reads: p.types, owner: subject.ty, caseIndex: caseIndex, index: index)
+	let offset = payloadOffset(p, tt: ms.types, owner: subject.ty, caseIndex: caseIndex, index: index)
 	storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v)
 end 'replaceField'
 
@@ -242,7 +242,7 @@ end 'payloadAddress'
 
 function payloadFieldAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, t ast.TypeID, caseIndex Count, index Count) returns Reg
 	let addr = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newFieldAddr(addr, obj: box, offset: payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: index)))
+	emit(l, i: newFieldAddr(addr, obj: box, offset: payloadOffset(p, tt: ms.types, owner: t, caseIndex: caseIndex, index: index)))
 	return addr
 end 'payloadFieldAddress'
 

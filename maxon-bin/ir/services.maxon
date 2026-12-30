@@ -201,8 +201,9 @@ function returnedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return taggedWord(l, payload: try captures.get(0) otherwise panic("captures: index out of range"), key: ast.taggedKeyOf(caseIndex))
 	end 'tagged'
 	let box = caseBox(l, p: p, ms: ms, t: applied, caseIndex: caseIndex)
+	let layout = ast.emittedContents(p, tt: ms.types, t: applied)
 	for (i, argument) in captures.enumerated() 'arguments'
-		let offset = payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: i as Count)
+		let offset = ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: i as Count)
 		emit(l, i: newStoreField(box, offset: offset, src: argument, borrow: false))
 	end 'arguments'
 	return box
@@ -302,13 +303,13 @@ function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	fields.push(entry(l, p: p, site: site, symbol: Rt.rtServiceTurn, kind: IrKind.kindScalar, args: RegList.create(0)))
 	let answer = newReg(l, kind: IrKind.kindScalar)
 	match heldAs(p, ms: ms, t: arrivalTy) 'holding'
-		heldAddress(words) then placedCall(l, p: p, ms: ms, admit: admit, arrivalTy: arrivalTy, words: words, fields: fields, message: message, answer: answer)
-		heldWord or
-		heldString or
-		heldBox then arrivalCall(l, p: p, ms: ms, admit: admit, arrivalTy: arrivalTy, fields: fields, message: message, answer: answer)
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged panic("ir: a record held as a union's tagged word")
+		address then placedCall(l, p: p, ms: ms, admit: admit, arrivalTy: arrivalTy, fields: fields, message: message, answer: answer)
+		word or
+		text or
+		box then arrivalCall(l, p: p, ms: ms, admit: admit, arrivalTy: arrivalTy, fields: fields, message: message, answer: answer)
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
+		tagged panic("ir: a record held as a union's tagged word")
 	end 'holding'
 	return answer
 end 'admitted'
@@ -330,17 +331,17 @@ function arrivalCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'arrivalCall'
 
 // placedCall calls admit with what it sees held in place, in a frame area, which nothing drops.
-function placedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, admit ast.FuncID, arrivalTy ast.TypeID, words Count, fields RegList, message Reg, answer Reg)
-	let arrival = placedFields(l, p: p, ms: ms, t: arrivalTy, words: words, values: fields)
+function placedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, admit ast.FuncID, arrivalTy ast.TypeID, fields RegList, message Reg, answer Reg)
+	let arrival = placedFields(l, p: p, ms: ms, t: arrivalTy, values: fields)
 	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message), err: noReg)
 end 'placedCall'
 
-// placedFields is a value of the record t held in place in words words of a frame area of its own, whose fields are the
-// words of values.
-function placedFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, words Count, values RegList) returns Reg
-	let area = newArea(l, words: words)
+// placedFields is a value of the record t held in place in a frame area of its own, whose fields are the words of values.
+function placedFields(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, values RegList) returns Reg
+	let area = placedArea(l, p: p, ms: ms, t: t)
+	let layout = ast.emittedContents(p, tt: ms.types, t: t)
 	for i in 0 upto values.count() 'each'
-		let offset = recordFieldOffset(ms.types, reads: p.types, owner: t, index: i)
+		let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: i)
 		emit(l, i: newStoreField(area, offset: offset, src: values.get(i), borrow: false))
 	end 'each'
 	return area
@@ -543,14 +544,15 @@ end 'notePolicyMethod'
 function arrivingMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, stateTy ast.TypeID, captures RegList) returns Reg
 	let messages = messageUnionAt(p, ms: ms, stateTy: stateTy)
 	let kind = ast.messageCase(ms.types, reads: p.types, u: messages, kind: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).name)
-	let words = caseBoxBytes(ms.types, reads: p.types, owner: messages, caseIndex: kind) / wordBytes
+	let layout = ast.emittedContents(p, tt: ms.types, t: messages)
+	let words = ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: kind) / wordBytes
 	let area = newReg(l, kind: IrKind.kindManaged)
 	let made = l.b.frameArea(area, words: words)
 	emit(l, i: made)
 	let tag = konst(l, value: try kind as Word otherwise panic("ir: a message case past a word"))
 	emit(l, i: newStoreField(area, offset: 0, src: tag, borrow: false))
 	for i in 0 upto captures.count() 'args'
-		let offset = payloadOffset(ms.types, reads: p.types, owner: messages, caseIndex: kind, index: i)
+		let offset = ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: kind, index: i)
 		emit(l, i: newStoreField(area, offset: offset, src: captures.get(i), borrow: owning(regKind(l, v: captures.get(i)))))
 	end 'args'
 	return area
@@ -746,7 +748,7 @@ end 'ArgumentSource'
 // moves out where moves says the body takes the argument over, and else leaves there.
 function argumentOf(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, from ArgumentSource, box Reg, index Count, kind IrKind, moves bool) returns Reg
 	if from.pendingBoxTy == ast.noType then return paramReg(inner, index: try index + from.first otherwise panic("ir: more parameters than a word"), kind: kind)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: from.pendingBoxTy, index: table.successor(index))
+	let offset = recordFieldOffset(p, tt: ms.types, owner: from.pendingBoxTy, index: table.successor(index))
 	if moves then return takeField(inner, box: box, offset: offset, kind: kind)
 	return readField(inner, obj: box, offset: offset, kind: kind)
 end 'argumentOf'
@@ -796,13 +798,13 @@ end 'FailurePaths'
 // heldInPlace is whether a value of the type t is held as words of a frame area, which boxed copies into a box of its own.
 function heldInPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(_) gives true
-		heldWord gives false
-		heldString gives false
-		heldBox gives false
-		heldInline(_) gives panic("ir: a reply that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a reply that holds words of its own or a byte of a buffer")
-		heldTagged gives false
+		address gives true
+		word or
+		text or
+		box or
+		tagged gives false
+		inPlace or
+		packed gives panic("ir: a reply that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'heldInPlace'
 
@@ -1404,13 +1406,13 @@ end 'runShed'
 // given it: its words where they are the record's own, and else the word the field holds.
 function fieldReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID, addr Reg) returns Reg
 	return match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
-		heldInline(_) gives addr
-		heldWord gives lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
-		heldString gives panic("ir: a policy held as a String")
-		heldBox gives lentWordAt(l, addr: addr, kind: IrKind.kindManaged)
-		heldTagged gives lentWordAt(l, addr: addr, kind: IrKind.kindTagged)
-		heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		inPlace gives addr
+		word gives lentWordAt(l, addr: addr, kind: IrKind.kindScalar)
+		text gives panic("ir: a policy held as a String")
+		box gives lentWordAt(l, addr: addr, kind: IrKind.kindManaged)
+		tagged gives lentWordAt(l, addr: addr, kind: IrKind.kindTagged)
+		address or
+		packed gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'fieldReceiver'
 
@@ -1626,10 +1628,11 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	let handler = instanceCallee(inner, p: p, ms: ms, method: method, stateTy: written)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	var args = RegList.create(0)
+	let layout = ast.emittedContents(p, tt: ms.types, t: messages)
 	for j in 0 upto fn.params.count() 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(j))
 		let kindOfParam = holderKind(l, p: p, ms: ms, t: ty)
-		args.push(takeField(inner, box: box, offset: payloadOffset(ms.types, reads: p.types, owner: messages, caseIndex: caseIndex, index: j), kind: kindOfParam))
+		args.push(takeField(inner, box: box, offset: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: j), kind: kindOfParam))
 	end 'params'
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	callOnState(inner, p: p, ms: ms, target: handler, state: state, args: args)
@@ -1671,7 +1674,7 @@ end 'lowerServicePost'
 // service of the receiver has ended.
 function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let postedTy = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(0).ty)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: postedTy, index: 0 as Count)
+	let offset = recordFieldOffset(p, tt: ms.types, owner: postedTy, index: 0 as Count)
 	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar)
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)
 	emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop, shell: true)

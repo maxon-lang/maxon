@@ -2407,7 +2407,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`, placed by the process-seeded hash of `seeded.maxon`); `WordHash` and `WideHash` (`seeded.maxon`), the one door that every index of the compiler that lives in one process hashes through; `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; `KeptPlaces` (`kept.maxon`), which elements of a list a pass keeps and where each is once the others are gone; `Known` (`known.maxon`), what one party of a race detector knows of the steps of each, which the race oracles of the interpreter and of the machine model keep; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Shares` (`shares.maxon`), the one place that decides how a run of work is split for a parallel loop (the optimizer's passes, the emit, and the sidecar's functions and places into contiguous shares only where at least half of the processors are idle, the link's units one to a share, the sidecar's tables in runs of a fixed size) and counts the runs it split (`SharedWork`, the `split/` rows of `--metrics=`); the strongly connected components of a graph and a shortest cycle through a node (`components.maxon`); `Digest`, `Hasher` and `digestOfBytes` (the first 16 bytes of a SHA-256), `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with; `workingDirectory` (`workingdirectory.maxon`), the one door every command asks for the directory it runs in, which ends the compiler where that directory cannot be read; `deleteFileOrLink` (`removal.maxon`), the one delete of what a command clears for its own use, where a link may be; `escapedField` and `unescapedField` (`text.maxon`), text as a field of a line of tab-separated fields; `Mark` and `OpenWork` (`openwork.maxon`), the lines in which a compile says what it is at, their reader and its sentences ("The modules phase") | `host` |
 | `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | `table` |
 | `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`, its figures in `format_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), its writer (`MxdbgWriter`; `addFunctionsOf` joins functions that a writer of their own was given, and `build` writes the tables at once), its reader (`MxdbgReader`), the one pair that names a file of the program or of a tier of the library and reads it back, over the one directory a root's names are from (`names.maxon`: `MxdbgSourcePlaces`, `rootDirectory`), the `.mxcov` counts of a coverage build (`mxcov.maxon`) and the `.mxheap` file of a heap profile, read by the layout its build's sidecar carries (`mxheap.maxon`), and the figures of the runtime's records that a debugger reads (`contract_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
-| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on, the holders of a value and the ways they keep it (`Holder`, `Holding`) and the argument words of an async call (`holding.maxon`, see "The layout table"), the layout of a value for a target and a purpose (`storage.maxon`, see "The layout owner"), which owners of tables and which keys a type holds, and what a lend may hide of them (`keyholding.maxon`), whether a value of a type can exist (`Existence`, `existence.maxon`, which the check asks for `E4014` and `E2015`), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `host`, `mxdbg`, `table` |
+| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on, the holders of a value and the ways they keep it (`Holder`, `HoldingKind`) and the argument words of an async call (`holding.maxon`, see "The layout table"), the layout of a value for a target and a purpose (`storage.maxon`, see "The layout owner"), which owners of tables and which keys a type holds, and what a lend may hide of them (`keyholding.maxon`), whether a value of a type can exist (`Existence`, `existence.maxon`, which the check asks for `E4014` and `E2015`), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `host`, `mxdbg`, `table` |
 | `syntax` | the grammar (`Maxon.g4`), the generated tokens and parser, the lexer loop, the layout rules, the formatter (the parser in a mode that writes the layout), the edits that rename a keyword, the callables of a parsed file with the name each is reported by (`callables.maxon`), which names a declaration may take at each place (`declaredname.maxon`, `takesName`), and the formatter's view of a Markdown document (`markdown.maxon`, `scanMarkdown`: the Maxon of its fenced blocks and inline code spans, over the blocks that the library's `MarkdownDocument.scan` finds, which the spec runner reads too) | `ast`, `diag`, `table` |
 | `project` | loading a project: discovery, finding the runtime's source (see "The runtime") and the standard library's (see "Modules"), reading and parsing each module, the declaration tables, the module graph and its import-cycle check, and the removal of what a program that has just ended may have run from (`removeAfterRun`, which waits for a file Windows still holds as the ended process's image, and gives an entry that a test denied itself its access back once) | `ast`, `diag`, `syntax`, `table` |
 | `resolve` | name resolution, into the module's `Resolution`: which declaration each name and type reference names, which type parameter each constraint binds, which modules the module depends on, visibility | `ast`, `diag`, `table` |
@@ -5203,17 +5203,17 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   tells apart by the String niche), a union held as a tagged word that word (`unionTagged`, this compiler's, each case at its key, the
   low bits of the word, as its offset: a reader reads the payload of a case that carries one from the word less its key), an enum
   its case index (its cases' offsets), an integer alias 8 bytes and signed when its range is, a bool one byte. **The layout
-  table is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
-  table asks `ir.holding` (`maxon-bin/ir/layouts.maxon`) for a value of a type in a holder (`ast.Holder`: a variable, a field, an
-  element, a payload, a capture) and matches on every `ast.Holding` it answers (a word, a String's two words, the address of
-  a box, the address of the words of a record held in place, the words of one inline among the holder's, a packed byte), with
-  no default arm, so a new way of holding fails the build of the debug info until it is described. Offsets and sizes come
-  from the table's own functions (`ir.recordFieldOffset`, `ir.recordBoxBytes`, `ir.caseBoxBytes`, `ir.holdingBytes`). A
+  owner is the source of how every holder keeps a value, for the code generator and for the debug info alike**: the type
+  table asks `ast.holdingKind` for a value of a type in a holder (`ast.Holder`: a variable, a field, an
+  element, a payload, a capture) and matches on every `ast.HoldingKind` it answers (a word, a String's two words, the address of
+  a box, the address of the words of a record held in place, the words of one inline among the holder's, a packed byte, a
+  tagged word), with no default arm, so a new way of holding fails the build of the debug info until it is described. Offsets
+  and sizes come from `ast.emittedContents` and `ast.emittedStride` (see "The layout owner" below). A
   record held in place inline (a field of an in-place record type, an element of an array of them) has an entry of its own
   beside the struct's, kind `inPlaceStruct` (shown as `Struct`, and `(in place)` in the dump): its fields are the bytes at its
   place, where a struct's place holds the address of its box, which is what a variable of it holds as well. An array's size is
-  its elements' stride in its buffer (`ir.holdingBytes` of how the buffer holds an element: a word, a String's two words, the
-  words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
+  its elements' stride in its buffer (`ast.emittedStride` of how the buffer holds an element: a word, a String's two words, the
+  words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ast.holdingKind` says a
   variable of its type holds an address, and `byRef` (this compiler's flag) when its location holds the address of the place
   that holds the value, or one that the place is a piece offset past: a parameter taken by `mutates` or `sets`, whose address is
   the caller's place's or its box's (a parameter whose word comes back in a register is none), and what a closure captured, whose
@@ -5629,8 +5629,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   to its events (a breakpoint on a line and on a function, the backtrace, a local in a register and one in a slot, a step
   over a line, a String local, a record's fields, a step out and the run to the exit; and, for a program that writes both streams and reads its input, an `output` event for each line in the order written, all before the `ready` of the ended program, and, with its commands written on standard input while the session runs, no line between the `ready` of `detach` and the end of the input, which brings the detached program's last lines and its exit) and a conversation, fed from a file, to maxon's text of a breakpoint, a stop, its locals, a field, the frames, an unknown command and the program's end, and symbolizes the `rip=` of a stack overflow on x64
   Windows, x64 Linux and arm64 Linux to its line. A second program (the holdings program, `tests/check/debug-info-holdings.maxon`, which `tools/gate/suites/debuginfo.maxon` builds)
-  has one value of each way `ir.holding` keeps a value in each holder: its dump on each target holds the in-place marks, the
-  offsets and the strides the table gives, and on such a host the debugger reads back what a local, a field (two levels
+  has one value of each way `ast.holdingKind` keeps a value in each holder: its dump on each target holds the in-place marks, the
+  offsets and the strides the layout owner gives, and on such a host the debugger reads back what a local, a field (two levels
   deep), an array's element (a record held in place, a word, a String, a box, a packed enum), a union's payload, and a
   parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. There a session of the params program also
   reads the `mutates` and `sets` parameters of functions copied into their caller, before and after a store through each: a
@@ -6749,36 +6749,47 @@ and holds no address, the bytes of literals and of the entry stub's texts and th
 data: PE's `.rdata`, a read-only ELF `PT_LOAD` between the code's and the data's, and Mach-O's `__TEXT,__const`; the link
 lays out each piece of a unit's data (`DataSection.readOnly`) in one or the other, so a write through a literal faults.
 
-**The layout table** (`maxon-bin/ir/layouts.maxon`) is the one place that says how a value of a type is held and where the parts
-of a box lie: a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
-words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace` in `maxon-bin/ast/holding.maxon`, below the checker, with
-the count of an async call's argument words that the back end places, `ast.coroutineWords`), how many words it takes, whether its all-zero value is no value of the type (so an empty slot can be told), its
+**How a value is held** is decided in `maxon-bin/ast/holding.maxon`, below the checker, with
+the count of an async call's argument words that the back end places (`ast.coroutineWords`): a value's form (a word of nothing to drop, a managed word whose 0 is the empty place, or a String's two
+words; `ast.valueForm`, `ast.unionForm` and `ast.heldInPlace`), its
 niche (a bit pattern no value has: a managed word's 0, a ranged integer's word below its least value, an enum's past its
-last case, a bool's past true, a String's String niche), and the size of a record's or a union case's box and the offset of each field and payload.
-Lowering, the drop and copy routines, the datums, a map's groups, the register kinds and the debug info all ask it, and it
-computes each answer from the declarations, so a change of layout is a change of its answers. The offsets of a box's fields
-and payloads are walked once per type in a task, which keeps them in its module's type slot (`ast.TypeSlot.recordWords` and
-`caseWords`), so a box of n members asked of each costs n, not n².
+last case, a bool's past true, a String's String niche), and the way each holder keeps it (`ast.holdingKind`), on which lowering, the
+drop and copy routines, the datums, a map's groups, the register kinds and the debug info all match.
+
+**The layout table** (`maxon-bin/ir/layouts.maxon`) says what the emitted code does with a value held so: whether its all-zero
+value is no value of the type (so an empty slot can be told), whether a holder drops it, whether a copy of it is its bytes,
+which case of a union is an immortal box, how a thrown error is held and what a drop of a record drops. It counts nothing: each
+size and each offset is the layout owner's.
 
 **The layout owner** (`ast.storageLayout`, `maxon-bin/ast/storage.maxon`) answers for one value: a concrete type, the way its
-holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides and `ir.holding` adds the words of), a target and a purpose
+holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target and a purpose
 (`ast.LayoutPurpose`). `language` is what `sizeof` gives, `current` what the emitted code keeps, `proposed` the narrow layout, where
 a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, and `proposedLanguage` the measure
-of that one, a word to an address on every target. No program sees the two proposed ones, and the layout table's answers are the `current`
-one's, to which the tests of `ir` hold them. The answer is an `ast.StorageLayout`: what the bytes are, how many and what
+of that one, the same on every target: a union held as a value measures that value's bytes, an integer by its bounds over every
+system, and an address a word. No program sees the two proposed ones. Lowering and the back end ask for the emitted code by the
+project, which gives the target compiled for and the purpose: `ast.emittedContents` of a type's contents and `ast.emittedStride`
+of the distance from one value to the next. No record of a module's reads of the target holds such a question
+(`Project.layoutTarget`); a stride that the program sees is `ast.elementStride`'s, which records what decides it. The answer is an `ast.StorageLayout`: what the bytes are, how many and what
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
-them are the holder's to drop. `ast.storageStride` is the distance from one value to the next; `ast.partOffset`,
-`ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and `ast.captureLayout` what a closure captured. A scalar's or an address's
+them are the holder's to drop. Where the way alone decides the emitted distance it is `ast.currentStride`, and the word that no
+value of a type is `ast.currentSpareWord`. `ast.partOffset`, `ast.payloadOffsetIn` and `ast.caseBytesIn` place the parts, and stop the
+compile on a part that the type has not; `ast.captureLayout` places what a closure captured, by the types it captured, and
+`ast.currentCaptureOffset` in the emitted code, where each has the same room. The boxes of the runtime's that a type names (an
+array's, a view's, a cursor's, an interface value's, a frozen value's) keep their parts where `maxon-bin/backend/abi.tsv` says. `ast.byteSize` is what `sizeof` gives. A place of `maxon-bin/`
+that keeps a number of its own for such a size has a row of `maxon-bin/resolve/wordsizes.tsv`, with what removes it, which
+`resolve/wordsizes.maxtest` holds. A scalar's or an address's
 layout is computed as it is asked for, which costs less than finding it. That of a type's contents is walked once in a task and
 kept in its module's type slot, in the `ast.LayoutView` of the target and the purpose, found by the type: the offsets of every type in
-one array, so that a view holds only what was asked for it. A record held in place is laid out among its owner's bytes as it is alone,
+one array, so that a view holds only what was asked for it. The walk only reads the slot, so work that shares a slot with others and
+may not write it, as the optimizer's, asks by the same walk (`ast.emittedPlaces`): it reads what the slot has laid out and lays out
+the rest for that answer alone. A record held in place is laid out among its owner's bytes as it is alone,
 and one in a box is a reference, which no layout looks into, so a recursive type ends at its box.
 
-**The word map** (`maxon-bin/ir/wordmap.maxon`) is that table read back, word by word: `ir.boxMap` gives the places of a box of a
+**The word map** (`maxon-bin/ir/wordmap.maxon`) is that layout read back, word by word: `ir.boxMap` gives the places of a box of a
 type (of each case, for a union held in a box) and `ir.valueMap` those of one value in a holder, each place its words, what it
 holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that is lent it reads it by the
-byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ir.holding` how the member is held
-then, and holds the table to it: a member that takes other words than its offsets leave it is a fault of the map, so where a map has
+byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ast.holdingKind` how the member is held
+then, and holds the layout to it: a member that takes other words than its offsets leave it is a fault of the map, so where a map has
 none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
 interpreter checks the boxes of a run against it (see "The interpreter").
 
@@ -6904,15 +6915,14 @@ the try sends it before anything is appended, and then one span copied straight 
 (`ir.appendFused`): no array is made for the copy, and the elements are copied once. A buffer's slice made for an append
 is fused the same way. The array appended to is read once that run is found, where it is `self` (`ir.holdReceiver`).
 A record of any kind but a tuple keeps the words of a field held in place among its own, one after another in
-declaration order (`ir.inlineFieldWords`; `recordFieldOffset` counts them), so records nest at any depth up to
+declaration order, so records nest at any depth up to
 `deepestInline`: a field read is the address of the field's words (`fieldaddr`, a borrow of the record), an assignment
 and a literal copy the words in, the field's place is a slot that holds their address, the record's drop routine skips
 them and its copy routine copies them as words, and a constant record with such a field is laid out with the field's words
 among its own (see "Constants in the data section"). A field
-declared as an instance over its record's type parameters (`Wrapper with T`) is a box in every instance. `ir.holding`
-(`ast.Holder`, `ast.Holding`) answers, in one place built from these predicates, how a holder keeps a value of a type, and the debug
-info takes every one of its answers from it by matching on all of them; the lowering still asks `ast.heldInPlace`,
-`inlineFieldWords` and `ast.packsByte` directly, and must agree with it.
+declared as an instance over its record's type parameters (`Wrapper with T`) is a box in every instance. `ast.holdingKind`
+answers, in one place built from these predicates, how a holder (`ast.Holder`) keeps a value of a type, and lowering and the debug
+info match on all of its answers.
 Every other holder keeps the value as a managed word, the address of a box of its words that it owns, as every record was
 held before: a payload, a half of a map's pair, a capture of a closure, an argument
 of a message, the contents of an interface value or of a frozen value, and an argument that a
@@ -7005,8 +7015,8 @@ the box of one that the literal only copies into a box that holds it in place (`
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
-A datum is one piece of the data, its boxes laid out as lowering would build them on the heap (a record's words padded as
-`boxBytes` pads them, a field held in place among them, an array's header and buffer) followed by its strings, named
+A datum is one piece of the data, its boxes laid out as lowering would build them on the heap (a record's or a case's values where
+its layout has them, a field held in place among them, an array's header and buffer) followed by its strings, named
 `const <module>::<name>` or `raw <type>.<case>`. It holds only the boxes its value reaches. Every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
 address of the piece are written by the link and listed in the image's base relocations (`.reloc`, `IMAGE_REL_BASED_DIR64`
 entries in blocks of a page, in address order), so the loader moves them with the image. The data section stays writable and a
@@ -8237,7 +8247,7 @@ nothing.
   every copy, or a view, whose copy may not: a `let` parameter is given either. The length is the word shifted right, with no access to memory. `strptr`, `strword` and
   `strmake` take a String apart and make one of its two words, which only the runtime's String intrinsics write. `strniche`
   and `isstrniche` make and test the String niche, two words that no String has, which a union held as its payload's String
-  words stands its empty case for (see the layout table under "The IR").
+  words stands its empty case for (see "The layout owner" under "The IR").
 - **A tagged word is a kindTagged register**, a union held as one word (`UnionForm.unionTagged`): its payload's 8-aligned address
   with the case's key, 1 to 7, in the low three bits, or the key alone for a case with no payload. `tagword` makes one from a
   payload and a key (the empty case's payload is the constant 0 of a managed register), `untagword` gives the payload address of

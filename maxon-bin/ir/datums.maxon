@@ -49,7 +49,7 @@ export typealias DatumWordList = Array with DatumWord
 export function datumWordWidth(w DatumWord) returns Count
 	return match w.part 'part'
 		text or
-		stringNiche gives stringValueBytes / wordBytes
+		stringNiche gives ast.currentStride(ast.HoldingKind.text) / wordBytes
 		scalar or
 		box or
 		nullNiche or
@@ -84,7 +84,7 @@ end 'datumWordsOf'
 
 // DatumShape is how a box of a constant is laid out, as lowering lays out the box it would build.
 export enum DatumShape
-	// words is the box of a record, a tuple or a union, a word each (a union's case index first), padded as boxBytes pads.
+	// words is the box of a record, a tuple or a union, word by word (a union's case index first).
 	words
 	// array is the box of an array, its length, capacity and buffer, and the buffer of a word to an element.
 	array
@@ -211,7 +211,7 @@ end 'rawSymbol'
 // constantDatum is the datum of the constant a name stands for, where its form (ast.constantForm) is a box: a word is a
 // constant of the code or a literal, which the executable holds already, and any other value is built where it is read. So
 // is a box past the limit where the lowering is pastFailure, a lint's of bodies beside the error that refused it.
-function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo, pastFailure bool, mutates targetReads ast.TargetReads) returns Datum throws Miss
+function constantDatum(p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo, pastFailure bool, mutates targetReads ast.TargetReads) returns Datum throws Miss
 	let walked = ast.constantForm(p, ms: ms, ref: name.decl)
 	if walked.form != ast.ConstForm.box or (pastFailure and walked.data.size.pastLimit()) then throw Miss.notFound
 	return datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name), counted: walked.data.size, targetReads: targetReads)
@@ -219,7 +219,7 @@ end 'constantDatum'
 
 // rawDatums are the datums of the raw values of the cases of an enum or a union whose raw values are in the data (ast.rawPlace),
 // in the order of the cases.
-function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID, mutates targetReads ast.TargetReads) returns DatumList
+function rawDatums(p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, mutates targetReads ast.TargetReads) returns DatumList
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	var out = DatumList.create(0)
 	var walk = ast.FormWalk.afterCheck()
@@ -257,7 +257,7 @@ end 'datumBytes'
 // datumOf lays out the value of the constant expression e, whose form is a box (ast.ConstForm), as the datum symbol, for
 // which the walk of the value counted counted bytes, what the check's limit on a constant judges: a form that the walk
 // counts short, or one past the limit that the check let through, stops the compile here.
-function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e ExprRef, counted ast.DataSize, mutates targetReads ast.TargetReads) returns Datum
+function datumOf(p ast.Project, mutates ms ast.ModuleState, consumes symbol String, e ExprRef, counted ast.DataSize, mutates targetReads ast.TargetReads) returns Datum
 	if counted.pastLimit() then panic("ir: the constant '{symbol}' is past the limit of a constant, which the check refuses")
 	var b = DatumBuild.make(symbol)
 	ast.enterExpr(p, module: e.module, node: e.node)
@@ -348,7 +348,7 @@ end 'wordAt'
 
 // datumWord lays out the value of e, of the module, whose form is a word or a box (ast.ConstForm), and gives the word that
 // holds it.
-function datumWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
+function datumWord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
 	let ty = exprType(p, module: module, node: e)
 	let k = p.moduleAt(mi).tree.kindOf(e)
@@ -419,7 +419,7 @@ function datumWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, modu
 end 'datumWord'
 
 // datumWordOfPart is the word of e (datumWord), which is of the part wanted: any other is the compiler's fault, refusal.
-function datumWordOfPart(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, wanted DatumPart, refusal String) returns DatumWord
+function datumWordOfPart(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, wanted DatumPart, refusal String) returns DatumWord
 	var w = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 	datumWord(b, p: p, ms: ms, module: module, e: e, w: w)
 	if w.part != wanted then panic("{refusal}")
@@ -428,7 +428,7 @@ end 'datumWordOfPart'
 
 // datumName is the value a name in a constant stands for: another constant, laid out again inside this one, or a parameter
 // of the literal factory being read.
-function datumName(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
+function datumName(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let name = nameInfoAt(p, module: module, node: e)
 	if name.kind == ast.NameKind.nameConst 'const'
 		let value = constantExpr(p, name: name)
@@ -447,7 +447,7 @@ end 'datumName'
 
 // datumCast is a cast in a constant: one that only renames the type is its operand, and one to an integer type of an
 // integer the checker knows is that integer, which fits in a constant the checker accepted without a try.
-function datumCast(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
+function datumCast(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
 	let inner = ast.castExprE(p.moduleAt(mi).tree, id: e)
 	let source = exprType(p, module: module, node: inner)
@@ -461,7 +461,7 @@ end 'datumCast'
 // datumCall is a call in a constant: a copy is the value it copies, a case of a union with a payload a box or the word of a
 // union held in no box, `create` of an array the array it makes, and a literal factory the record literal it returns with
 // the arguments written in.
-function datumCall(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
+function datumCall(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates w DatumWord)
 	let mi = ast.modIndex(module)
 	let info = callInfoAt(p, module: module, node: e)
 	if info.kind == ast.CallKind.callCopy 'copy'
@@ -500,10 +500,10 @@ function datumCall(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, modu
 	b.args = savedArgs
 end 'datumCall'
 
-// datumRecord lays out a box of words of the type t: the case index first when tag is one, then a word for each value (the
-// words of a field held in place), padded to the size lowering gives the box. A union held in no box is its word
+// datumRecord lays out a box of the type t: the case index first when tag is one, then each value (the words of a field held in
+// place) where the layout of t has it, padded to the size of the box. A union held in no box is its word
 // (datumUnionWord).
-function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList, mutates w DatumWord)
+function datumRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, tag Index, module diag.ModuleID, values ExprRefList, mutates w DatumWord)
 	let tagged = tag != noTag
 	if tagged and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy and not ast.heldAsBox(ms.types, reads: p.types, t: t) 'union'
 		datumUnionWord(b, p: p, ms: ms, t: t, caseIndex: try tag as Count otherwise panic("ir: a case index past a word"), values: values, w: w)
@@ -511,33 +511,42 @@ function datumRecord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t 
 	end 'union'
 	let at = reserveBox(b.d)
 	var parts = DatumWordList.create(0)
-	if tagged then parts.push(DatumWord.make(DatumPart.scalar, value: tag as Word))
+	let layout = ast.emittedContents(p, tt: ms.types, t: t)
+	var bytes = layout.bytes
+	var caseIndex = 0 as Count
+	if tagged 'case'
+		caseIndex = try tag as Count otherwise panic("ir: a case index past a word")
+		bytes = ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex)
+		parts.push(DatumWord.make(DatumPart.scalar, value: tag as Word))
+	end 'case'
 	for i in 0 upto values.count() 'each'
 		var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 		datumWord(b, p: p, ms: ms, module: values.get(i).module, e: values.get(i).node, w: v)
 		if tagged 'payload'
+			fillTo(parts, bytes: ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: caseIndex, index: i))
 			parts.push(v)
 			continue 'each'
 		end 'payload'
-		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).fieldAt(i).ty
-		match holding(ms.types, reads: p.types, b: p.builtins, t: field, holder: ast.Holder.inField(t, index: i)) 'field'
-			heldInline(words) then pushInPlace(b.d, w: v, words: words, parts: parts)
-			heldWord or
-			heldString or
-			heldBox or
-			heldTagged then parts.push(v)
-			heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-			heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+		fillTo(parts, bytes: ast.partOffset(ms.types, reads: p.types, layout: layout, index: i))
+		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
+		match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: field, holder: ast.Holder.inField(t, index: i)) 'field'
+			inPlace then pushInPlace(b.d, w: v, words: inPlaceWords(p, tt: ms.types, t: field), parts: parts)
+			word or
+			text or
+			box or
+			tagged then parts.push(v)
+			address or
+			packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		end 'field'
 	end 'each'
-	finishWordsBox(b.d, at: at, parts: parts, tagged: tagged)
+	finishWordsBox(b.d, at: at, parts: parts, bytes: bytes)
 	w = DatumWord.make(DatumPart.box, value: wordAt(at))
 end 'datumRecord'
 
 // datumUnionWord is the word of the case caseIndex of the union t held in no box (ast.UnionForm): its case index, the
 // payload of the case that carries one, or the niche of the other: the String niche, or the null form's 0; or, for a union
 // held as a tagged word, its key added to the payload's box.
-function datumUnionWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord)
+function datumUnionWord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord)
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionTagged then datumTaggedWord(b, p: p, ms: ms, caseIndex: caseIndex, values: values, w: w)
 		unionNiche or
@@ -550,7 +559,7 @@ end 'datumUnionWord'
 
 // datumNicheWord is the word of a case of the union t held as its payload (ast.heldAsPayload): the payload, or the niche of
 // the other case.
-function datumNicheWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord)
+function datumNicheWord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, caseIndex Count, values ExprRefList, mutates w DatumWord)
 	if caseIndex == payloadCase(ms.types, reads: p.types, t: t) 'payload'
 		let payload = try values.get(0) otherwise panic("ir: a payload case without its payload")
 		datumWord(b, p: p, ms: ms, module: payload.module, e: payload.node, w: w)
@@ -562,7 +571,7 @@ end 'datumNicheWord'
 
 // datumTaggedWord is the word of the case caseIndex of a union held as a tagged word: its key alone for a case without a
 // payload, and for one that carries a payload, the key added to the address of the payload's box.
-function datumTaggedWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, caseIndex Count, values ExprRefList, mutates w DatumWord)
+function datumTaggedWord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, caseIndex Count, values ExprRefList, mutates w DatumWord)
 	let key = ast.taggedKeyOf(caseIndex)
 	if values.count() == 0 'empty'
 		w = DatumWord.taggedEmptyOf(key)
@@ -588,8 +597,7 @@ function emptyCaseWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 end 'emptyCaseWord'
 
 // pushInPlace adds to parts the words of the box that w addresses, a record held in place, which its owner keeps among its
-// own words: the box is padded as boxBytes pads a record of words alone, which is the inPlaceWords its owner gives it. The
-// box itself stays in the datum until datumOf drops the boxes that no word reaches.
+// own words, the inPlaceWords its owner gives it. The box itself stays in the datum until datumOf drops the boxes that no word reaches.
 function pushInPlace(d Datum, w DatumWord, words Count, mutates parts DatumWordList)
 	let box = try d.boxes.get(boxIndex(w)) otherwise panic("Datum.boxes: an index past the end")
 	if box.shape != DatumShape.words or datumWordsOf(d.words, first: box.first, count: box.count) != words 'shape'
@@ -603,7 +611,7 @@ end 'pushInPlace'
 // caseBoxDatum is the box of the case caseIndex of every union that holds it as a static case (staticCase): datumRecord's
 // box of that case with no values. It names no type, so the executable holds one for each case index.
 function caseBoxDatum(caseIndex Count) returns Datum
-	return oneWordDatum("case {caseIndex}", word: DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex)), tagged: true)
+	return oneWordDatum("case {caseIndex}", word: DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex)), bytes: ast.emptyCaseBytes)
 end 'caseBoxDatum'
 
 // emptyErrorDatum is the box of a thrown error of the union t, held in a box of its own (errorWrapped), that is its case
@@ -618,16 +626,18 @@ export function emptyErrorDatum(tt ast.TypeSlot, reads ast.TypeTable, t ast.Type
 		unionNiche or
 		unionTagged gives panic("ir: an error of no box of its own has no box of the data")
 	end 'form'
-	return oneWordDatum(symbol, word: emptyCaseWord(tt, reads: reads, t: t), tagged: false)
+	// A tuple of one takes what its element does.
+	let bytes = ast.currentStride(ast.formKind(tt, reads: reads, t: t))
+	return oneWordDatum(symbol, word: emptyCaseWord(tt, reads: reads, t: t), bytes: bytes)
 end 'emptyErrorDatum'
 
-// oneWordDatum is the shared datum of one box that holds the one value word, the box's case index when tagged.
-function oneWordDatum(consumes symbol String, consumes word DatumWord, tagged bool) returns Datum
+// oneWordDatum is the shared datum of one box of bytes bytes, whose first value is word.
+function oneWordDatum(consumes symbol String, consumes word DatumWord, bytes Count) returns Datum
 	var d = Datum.make(symbol)
 	let root = reserveBox(d)
 	var parts = DatumWordList.create(0)
 	parts.push(word)
-	finishWordsBox(d, at: root, parts: parts, tagged: tagged)
+	finishWordsBox(d, at: root, parts: parts, bytes: bytes)
 	d.root = root
 	d.shared = true
 	return d
@@ -640,22 +650,26 @@ function reserveBox(mutates d Datum) returns Count
 	return at
 end 'reserveBox'
 
-// finishWordsBox lays out the box at of d as parts, the case index first when tagged, padded to the size lowering gives the
-// box.
-function finishWordsBox(mutates d Datum, at Count, consumes parts DatumWordList, tagged bool)
-	var padded = parts
-	let start = 1 as Count if tagged else 0 as Count
-	let words = boxBytes(datumWordsOf(padded, first: start, count: try padded.count() - start otherwise panic("ir: a datum below its tag")), tagged: tagged) / wordBytes
-	while datumWordsOf(padded, first: 0, count: padded.count()) < words 'pad'
-		padded.push(DatumWord.make(DatumPart.scalar, value: 0 as Word))
+// fillTo adds words of 0 to parts, the first values of a box, up to the byte bytes of it, which they are not past.
+function fillTo(mutates parts DatumWordList, bytes Count)
+	let held = datumWordsOf(parts, first: 0, count: parts.count())
+	if wordOffset(held) > bytes then panic("ir: the values of a constant's box take {held} words, more than the {bytes} bytes that its layout gives them")
+	for _ in held upto bytes / wordBytes 'pad'
+		parts.push(DatumWord.make(DatumPart.scalar, value: 0 as Word))
 	end 'pad'
+end 'fillTo'
+
+// finishWordsBox lays out the box at of d, of bytes bytes, as parts.
+function finishWordsBox(mutates d Datum, at Count, consumes parts DatumWordList, bytes Count)
+	var padded = parts
+	fillTo(padded, bytes: bytes)
 	try d.boxes.set(at, value: DatumBox.make(DatumShape.words, first: d.words.count(), count: padded.count())) otherwise panic("Datum.boxes: an index past the end")
 	d.words.append(padded)
 end 'finishWordsBox'
 
 // datumArray lays out an array literal: its elements, a word each or a byte each for an array that packs them. The literal e
 // is of the module, whose tree is tree.
-function datumArray(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, tree ast.Tree, e ast.NodeID, ty ast.TypeID, mutates w DatumWord)
+function datumArray(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, tree ast.Tree, e ast.NodeID, ty ast.TypeID, mutates w DatumWord)
 	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	let elemsRef = ast.collectionLitExprElemsRef(tree, id: e)
 	var parts = DatumWordList.create(0)
@@ -684,24 +698,28 @@ end 'datumByteString'
 function datumArrayShape(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns DatumShape
 	if not ast.arrayInData(ms.types, reads: p.types, ty: ty) then panic("ir: an array laid out in the data that the data does not hold")
 	return match datumElementHolding(p, ms: ms, ty: ty) 'way'
-		heldInline(_) gives panic("ir: an array of elements held in place laid out in the data")
-		heldPacked gives DatumShape.bytes
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged gives DatumShape.array
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		inPlace gives panic("ir: an array of elements held in place laid out in the data")
+		packed gives DatumShape.bytes
+		text or
+		word or
+		box or
+		tagged gives DatumShape.array
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'datumArrayShape'
 
+// datumElement is the type of the elements of an array of the type ty.
+function datumElement(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns ast.TypeID
+	return ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)
+end 'datumElement'
+
 // datumElementHolding is how the buffer of an array of the type ty holds an element.
-function datumElementHolding(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns ast.Holding
-	let elem = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0)
-	return holding(ms.types, reads: p.types, b: p.builtins, t: elem, holder: ast.Holder.inElement)
+function datumElementHolding(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns ast.HoldingKind
+	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: datumElement(p, ms: ms, ty: ty), holder: ast.Holder.inElement)
 end 'datumElementHolding'
 
 // pushDatumElement lays out the element e of an array of the shape and adds its word to parts.
-function pushDatumElement(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates parts DatumWordList)
+function pushDatumElement(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, shape DatumShape, mutates parts DatumWordList)
 	var v = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 	datumWord(b, p: p, ms: ms, module: module, e: e, w: v)
 	if shape == DatumShape.bytes and v.part != DatumPart.scalar 'notByte'
@@ -728,7 +746,7 @@ end 'finishDatumArray'
 // arrayFilled): a count of copies of the value it is given, or of zero elements, where the element has a zero, and
 // otherwise none. `create(n, zeroed: false)` is the empty array; the room it reserves is the runtime's buffer, which is no
 // part of the value (the interpreter does not model it). The count is the one the type states or a constant argument.
-function datumArrayCreate(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, info ast.CallInfo, op ast.Intrinsic, mutates w DatumWord)
+function datumArrayCreate(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, info ast.CallInfo, op ast.Intrinsic, mutates w DatumWord)
 	let ty = exprType(p, module: module, node: e)
 	var count = 0 as Count
 	if op == ast.Intrinsic.intrFixedArrayCreate or op == ast.Intrinsic.intrFixedArrayFilled 'stated'
@@ -751,7 +769,7 @@ end 'datumArrayCreate'
 
 // datumFlag is the literal `true` or `false` that the checker requires of a flag of a call (`zeroed:`), read as the word
 // it lays out.
-function datumFlag(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns bool
+function datumFlag(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns bool
 	let v = datumWordOfPart(b, p: p, ms: ms, module: module, e: e, wanted: DatumPart.scalar, refusal: "ir: a flag of a call that is no literal bool")
 	return v.value != 0 as Word
 end 'datumFlag'
@@ -764,10 +782,10 @@ end 'createArgument'
 // datumArrayOf lays out an array of the type ty of count elements, with room for capacity of them: each a copy of the value,
 // laid out again for each so that no two share a box, or, where there is no value, a zero, which an element with no zero has
 // none of.
-function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count, mutates w DatumWord)
+function datumArrayOf(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count, mutates w DatumWord)
 	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	var n = count
-	if value == 0 and not ast.hasZero(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0), targetReads: b.reads) 'noZero'
+	if value == 0 and not ast.hasZero(ms.types, reads: p.types, t: datumElement(p, ms: ms, ty: ty), targetReads: b.reads) 'noZero'
 		n = 0
 	end 'noZero'
 	var parts = DatumWordList.create(0)
@@ -778,5 +796,8 @@ function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, m
 			pushDatumElement(b, p: p, ms: ms, module: module, e: value, shape: shape, parts: parts)
 		end 'value'
 	end 'each'
-	finishDatumArray(b, shape: shape, parts: parts, capacity: capacity, elementBytes: holdingBytes(datumElementHolding(p, ms: ms, ty: ty)), w: w)
+	let element = datumElement(p, ms: ms, ty: ty)
+	var unrecorded = ast.TargetReads.none()
+	let stride = ast.elementStride(p, tt: ms.types, t: element, targetReads: unrecorded)
+	finishDatumArray(b, shape: shape, parts: parts, capacity: capacity, elementBytes: stride, w: w)
 end 'datumArrayOf'

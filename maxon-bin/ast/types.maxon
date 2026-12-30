@@ -1597,13 +1597,9 @@ export type TypeSlot implements SealedSlot
 	var imported as SlotList
 	// shells are the lists of later segments as the tasks of earlier stages left them, part of those stages' products.
 	var shells as ShellList
-	// recordWords and caseWords are what the layout table (ir.recordWordsBefore, ir.payloadWordsBefore) found of the boxes of
-	// the types the task holding the slot asked it of, by type, so that a box's members, asked one by one, cost one walk of
-	// its declaration. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while it runs.
-	export var recordWords as LayoutWordsByType
-	export var caseWords as LayoutWordsByType
 	// layouts are the layouts of the contents of the types that the task asked storageLayout of, a view for each target and
-	// purpose it asked for. Every task starts with none, as of recordWords.
+	// purpose it asked for. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while
+	// it runs.
 	var layouts as LayoutViews
 	// carriesFunctionCache and holdsBorrowCache memoize carriesFunction and holdsBorrow per TypeID within this task's slot.
 	var carriesFunctionCache as table.IntMap with bool
@@ -1615,13 +1611,13 @@ export type TypeSlot implements SealedSlot
 		var lists = TypeEntryLists.create(0)
 		lists.push(TypeEntryList.create(0))
 		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -1629,8 +1625,6 @@ export type TypeSlot implements SealedSlot
 		reads = SlotList.create(0)
 		imported = SlotList.create(0)
 		shells = ShellList.create(0)
-		recordWords = LayoutWordsByType.new()
-		caseWords = LayoutWordsByType.new()
 		layouts = LayoutViews.create(0)
 		carriesFunctionCache = table.IntMap.new()
 		holdsBorrowCache = table.IntMap.new()
@@ -1666,7 +1660,7 @@ export type TypeSlot implements SealedSlot
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'beside'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -1756,10 +1750,6 @@ export type TypeSlot implements SealedSlot
 end 'TypeSlot'
 
 typealias TypeSlots = Array with TypeSlot
-
-export typealias LayoutWords = Array with Count
-
-export typealias LayoutWordsByType = table.IntMap with LayoutWords
 
 // Shell is a list of a segment as the task of an earlier stage left it, which is part of that stage's product: the shells of
 // the types that stage made and whose entries the segment's stage completes. A task that waited on the earlier stage and
@@ -2303,8 +2293,6 @@ end 'lendTypeSlot'
 // sealed, and its index finds the shapes of what the task waited on, inputs, which reads holds.
 function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable, inputs Inputs)
 	held.phase = segment
-	held.recordWords = LayoutWordsByType.new()
-	held.caseWords = LayoutWordsByType.new()
 	held.layouts = LayoutViews.create(0)
 	held.carriesFunctionCache = table.IntMap.new()
 	held.holdsBorrowCache = table.IntMap.new()
@@ -2707,63 +2695,6 @@ function shapeOver(mutates tt TypeSlot, reads TypeTable, baseOrigin TypeID, args
 	end 'counted'
 	return id
 end 'shapeOver'
-
-// sizeofWord is what sizeof gives for a value held in one word: an integer, a float, an enum, a handle, a function, and
-// the box of a value the place refers to.
-let sizeofWord = 8 as Count
-
-// sizeofVector is the size of a 128-bit vector of the runtime's source, and sizeofVector256 of a 256-bit one.
-let sizeofVector = 16 as Count
-
-let sizeofVector256 = 32 as Count
-
-// sizeofBool is what sizeof gives for a bool, maxon's one byte.
-let sizeofBool = 1 as Count
-
-// byteSize is what sizeof(t) gives: a bool's byte, a record's box of a word to each field (a word for one with none), and
-// a word for any other value, which is a word in every place. t is concrete: a type parameter has its argument's size,
-// which an instance knows.
-export function byteSize(tt TypeSlot, reads TypeTable, t TypeID) returns Count
-	return match typeKind(tt, reads: reads, t: t) 'k'
-		primBool gives sizeofBool
-		record gives recordByteSize(tt, reads: reads, t: t)
-		typeParam gives panic("the size of a type parameter is its argument's")
-		invalid gives panic("an invalid type has no size")
-		primVoid gives panic("Void has no size")
-		primNever gives panic("Never has no size")
-		interfaceTy gives panic("an interface has no size")
-		primString gives sizeofWord
-		primCharacter gives sizeofWord
-		primCString gives sizeofWord
-		intRange gives sizeofWord
-		constInt gives sizeofWord
-		floatRange gives sizeofWord
-		constFloat gives sizeofWord
-		enumTy gives sizeofWord
-		unionTy gives sizeofWord
-		builtinArray gives sizeofWord
-		builtinSlotKey gives sizeofWord
-		builtinLogSink gives sizeofWord
-		builtinVector128 gives sizeofVector
-		builtinVector256 gives sizeofVector256
-		builtinFrozen gives sizeofWord
-		builtinCursor gives sizeofWord
-		builtinView gives sizeofWord
-		builtinGroups gives sizeofWord
-		builtinPromise gives sizeofWord
-		builtinReply gives sizeofWord
-		builtinService gives sizeofWord
-		builtinOwner gives sizeofWord
-		funcTy gives sizeofWord
-	end 'k'
-end 'byteSize'
-
-function recordByteSize(tt TypeSlot, reads TypeTable, t TypeID) returns Count
-	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	let fields = typeEntry(tt, reads: reads, t: origin).fields.count()
-	if fields == 0 then return sizeofWord
-	return try sizeofWord * fields otherwise panic("a record has fewer fields than a word counts bytes")
-end 'recordByteSize'
 
 // countedType is the instance of a fixed array of the element of unsized, a runtime-sized one, that states count.
 export function countedType(mutates tt TypeSlot, reads TypeTable, unsized TypeID, count Count) returns TypeID

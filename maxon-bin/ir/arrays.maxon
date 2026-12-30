@@ -41,16 +41,24 @@ function heldArray(mutates l Lowerer, arr Reg) returns Count
 	return slot
 end 'heldArray'
 
-// elementWay is how the buffer of the array, or of the memory or cursor over it, keeps an element (holding): a byte
+// elementWay is how the buffer of the array, or of the memory or cursor over it, keeps an element: a byte
 // (ast.packsBytes), the words of a record held in place, which the rt.recs entries address with the element's size, a
 // String's two words, which the rt.strs entries address, or a word.
-function elementWay(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast.Holding
-	return holding(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box), holder: ast.Holder.inElement)
+function elementWay(p ast.Project, ms ast.ModuleState, box ArrayBox) returns ast.HoldingKind
+	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box), holder: ast.Holder.inElement)
 end 'elementWay'
 
-// elementBytes is the size of an element of words words, as the rt.recs entries take it.
-function elementBytes(mutates l Lowerer, words Count) returns Reg
-	return konst(l, value: try wordOffset(words) as Word otherwise panic("lower: an element past a word"))
+// elementWords is how many words an element of an array held in place takes.
+function elementWords(p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns Count
+	let elem = arrayElem(p, ms: ms, box: box)
+	return inPlaceWords(p, tt: ms.types, t: elem)
+end 'elementWords'
+
+// elementBytes is the size of an element of an array held in place, as the rt.recs entries take it.
+function elementBytes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox) returns Reg
+	let elem = arrayElem(p, ms: ms, box: box)
+	let bytes = ast.emittedStride(p, tt: ms.types, t: elem, holding: ast.HoldingKind.inPlace)
+	return konst(l, value: try bytes as Word otherwise panic("lower: an element past a word"))
 end 'elementBytes'
 
 // zeroWords writes 0 to words words at the address at.
@@ -73,18 +81,11 @@ end 'arrayNew'
 // arrayNewWith is a new empty array with room for count elements, which a lowering that knows how many it is about to put
 // in makes in place of a new array and its reserve: the runtime makes the box and the room one allocation where the room
 // is small (rt.array.newWith).
-function arrayNewWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, count Reg) returns Reg
-	let bytes = match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives 0 as Count
-		heldInline(words) gives wordOffset(words)
-		heldString gives stringValueBytes
-		heldWord gives wordBytes
-		heldBox gives wordBytes
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-		heldTagged gives wordBytes
-	end 'way'
-	if bytes == 0 then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
-	return newArrayOf(l, p: p, site: box.site, count: count, bytes: try bytes as Word otherwise panic("lower: an element past a word"))
+function arrayNewWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, count Reg) returns Reg
+	if arrayPacked(p, ms: ms, box: box) then return entry(l, p: p, site: box.site, symbol: Rt.rtBytesNewWith, kind: IrKind.kindManaged, args: argsOf1(count))
+	var unrecorded = ast.TargetReads.none()
+	let bytes = bufferStride(p, ms: ms, box: box, targetReads: unrecorded)
+	return newArrayOf(l, p: p, site: box.site, count: count, bytes: bytes)
 end 'arrayNewWith'
 
 // newArrayOf is a new empty array of the runtime's words, strings or records of bytes bytes each, with room for count of them.
@@ -95,15 +96,15 @@ end 'newArrayOf'
 
 // arrayReserve makes the buffer of an array hold count elements, where a lowering knows how many it is about to push: an
 // array of words reserves them, and an array of bytes grows as it is pushed to.
-function arrayReserve(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
+function arrayReserve(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count, words: words)
-		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsReserve, args: argsOf2(arr, b: count))
-		heldWord or
-		heldBox or
-		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
-		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesReserve, args: argsOf2(arr, b: count))
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		inPlace then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsReserve, arr: arr, n: count)
+		text then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsReserve, args: argsOf2(arr, b: count))
+		word or
+		box or
+		tagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayReserve, args: argsOf2(arr, b: count))
+		packed then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesReserve, args: argsOf2(arr, b: count))
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayReserve'
 
@@ -112,29 +113,29 @@ end 'arrayReserve'
 // memset), rt.array.fill for one of words. Any other element is no scalar (fillsInOneCall).
 function arrayFill(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg, v Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: v))
-		heldInline(_) panic("lower: a fill of an array of records held in place with a value, whose element is no word")
-		heldString panic("lower: a fill of an array of strings with a value, whose element is no word")
-		heldWord or
-		heldBox or
-		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: v))
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: v))
+		inPlace panic("lower: a fill of an array of records held in place with a value, whose element is no word")
+		text panic("lower: a fill of an array of strings with a value, whose element is no word")
+		word or
+		box or
+		tagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: v))
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFill'
 
 // arrayFillZero appends count zero elements, in one call that makes the room once and zeroes it in a pass: every element
 // that has a zero, and every empty slot, is all zero bytes in the buffer, whichever way it is held (a byte, a word, a
 // String's two words, the words of a record held in place), so no element is visited one at a time.
-function arrayFillZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
+function arrayFillZero(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, count Reg)
 	let zero = konst(l, value: 0 as Word)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: zero))
-		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count, words: words)
-		heldString then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsFill, args: argsOf2(arr, b: count))
-		heldWord or
-		heldBox or
-		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesFill, args: argsOf3(arr, b: count, c: zero))
+		inPlace then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsFill, arr: arr, n: count)
+		text then entryVoid(l, p: p, site: box.site, symbol: Rt.rtStrsFill, args: argsOf2(arr, b: count))
+		word or
+		box or
+		tagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayFill, args: argsOf3(arr, b: count, c: zero))
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFillZero'
 
@@ -143,13 +144,13 @@ end 'arrayFillZero'
 function fillsInOneCall(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bool
 	if ast.holdsManaged(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box)) then return false
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives true
-		heldWord gives true
-		heldBox gives false
-		heldString gives false
-		heldInline(_) gives false
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-		heldTagged gives false
+		packed or
+		word gives true
+		box or
+		text or
+		inPlace or
+		tagged gives false
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'fillsInOneCall'
 
@@ -160,25 +161,25 @@ end 'arrayLength'
 
 // arrayInsert moves v in at index, which may be the length: for an array held in place, v is the address of the words it
 // copies in.
-function arrayInsert(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+function arrayInsert(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesInsert, args: argsOf3(arr, b: index, c: v))
-		heldInline(words) then insertWords(l, p: p, box: box, arr: arr, index: index, v: v, words: words)
-		heldString then insertString(l, p: p, box: box, arr: arr, index: index, v: v)
-		heldWord or
-		heldBox or
-		heldTagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesInsert, args: argsOf3(arr, b: index, c: v))
+		inPlace then insertWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
+		text then insertString(l, p: p, box: box, arr: arr, index: index, v: v)
+		word or
+		box or
+		tagged then entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayInsert, args: argsOf3(arr, b: index, c: v))
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayInsert'
 
-// openRoom is the address of a new, zeroed element of words words at index of an array held in place.
-function openRoom(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count) returns Reg
-	let bytes = elementBytes(l, words: words)
+// openRoom is the address of a new, zeroed element at index of an array held in place.
+function openRoom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	return entry(l, p: p, site: box.site, symbol: Rt.rtRecsOpen, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes))
 end 'openRoom'
 
-function arrayPush(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, v Reg)
+function arrayPush(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, v Reg)
 	let n = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 	arrayInsert(l, p: p, ms: ms, box: box, arr: arr, index: n, v: v)
 end 'arrayPush'
@@ -187,13 +188,13 @@ end 'arrayPush'
 // checked): then the entries it calls are proven, which the interpreter reports where the index is outside.
 function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives accessEntry(l, p: p, site: box.site, symbol: Rt.rtBytesRemove, kind: IrKind.kindScalar, args: argsOf2(arr, b: index), checked: checked)
-		heldInline(words) gives removeWords(l, p: p, box: box, arr: arr, index: index, words: words, checked: checked)
-		heldString gives removeString(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldWord gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldBox gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldTagged gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		packed gives accessEntry(l, p: p, site: box.site, symbol: Rt.rtBytesRemove, kind: IrKind.kindScalar, args: argsOf2(arr, b: index), checked: checked)
+		inPlace gives removeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		text gives removeString(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		word or
+		box or
+		tagged gives removeWord(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayRemove'
 
@@ -202,13 +203,13 @@ end 'arrayRemove'
 // its room, which moves nothing for the last.
 function arrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldInline(_) gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
-		heldString gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
-		heldWord gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
-		heldBox gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
-		heldTagged gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
-		heldPacked gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		inPlace or
+		text gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
+		word or
+		box or
+		tagged or
+		packed gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayPop'
 
@@ -218,11 +219,11 @@ function popWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, b
 	return accessEntry(l, p: p, site: box.site, symbol: Rt.rtArrayPop, kind: kind, args: argsOf1(arr), checked: checked)
 end 'popWord'
 
-// removeWords moves the element of words words at index of an array held in place out, to a frame area of its own.
-function removeWords(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count, checked bool) returns Reg
-	let bytes = elementBytes(l, words: words)
+// removeWords moves the element at index of an array held in place out, to a frame area of its own.
+function removeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	let at = accessEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, kind: IrKind.kindScalar, args: argsOf3(arr, b: index, c: bytes), checked: checked)
-	let d = placedCopy(l, words: words, v: at)
+	let d = placedCopy(l, words: elementWords(p, ms: ms, box: box), v: at)
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtRecsClose, args: argsOf3(arr, b: index, c: bytes))
 	return d
 end 'removeWords'
@@ -357,13 +358,13 @@ end 'panicUnlessFilled'
 // filled reads as its words 0.
 function arrayRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool, read SlotRead) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: checked)
-		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldString gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
-		heldWord gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
-		heldBox gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
-		heldTagged gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		packed gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: checked)
+		inPlace gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		text or
+		word or
+		box or
+		tagged gives readForm(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: read)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayRead'
 
@@ -394,13 +395,13 @@ end 'slotsMayBeEmpty'
 function arrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised)
 	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldInline(words) then zeroElement(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
-		heldPacked then clearByte(l, p: p, ms: ms, box: box, arr: arr, index: index)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then clearFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index)
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		inPlace then zeroElement(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		packed then clearByte(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		text or
+		word or
+		box or
+		tagged then clearFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayClearSlot'
 
@@ -423,13 +424,13 @@ end 'clearFormSlot'
 // array (not checked).
 function arrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives byteAddress(l, p: p, box: box, arr: arr, index: index, checked: checked)
-		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged gives lendFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		packed gives byteAddress(l, p: p, box: box, arr: arr, index: index, checked: checked)
+		inPlace gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		text or
+		word or
+		box or
+		tagged gives lendFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayLend'
 
@@ -458,13 +459,13 @@ let fillSlotMessage = "fillSlot of a slot that holds an element"
 // element, a scalar or a record held in place, no slot holds anything to drop, and it writes over what is there.
 function arrayFillSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: true)
-		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: true)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then fillFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: true)
+		inPlace then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: true)
+		text or
+		word or
+		box or
+		tagged then fillFormSlot(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v)
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayFillSlot'
 
@@ -493,13 +494,13 @@ end 'arrayTakeSlot'
 function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, slot SlotMove) returns Reg
 	let zero = konst(l, value: 0 as Word)
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives takeByte(l, p: p, box: box, arr: arr, index: index, zero: zero)
-		heldInline(words) gives takeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
-		heldString gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
-		heldWord gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
-		heldBox gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
-		heldTagged gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		packed gives takeByte(l, p: p, box: box, arr: arr, index: index, zero: zero)
+		inPlace gives takeWords(l, p: p, ms: ms, box: box, arr: arr, index: index)
+		text or
+		word or
+		box or
+		tagged gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayMoveOut'
 
@@ -510,9 +511,10 @@ function takeByte(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index
 	return byte
 end 'takeByte'
 
-// takeWords copies the words words of the element at index of an array held in place to a frame area of their own and
+// takeWords copies the words of the element at index of an array held in place to a frame area of their own and
 // leaves them 0.
-function takeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, words Count) returns Reg
+function takeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
+	let words = elementWords(p, ms: ms, box: box)
 	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 	let taken = placedCopy(l, words: words, v: at)
 	zeroWords(l, at: at, words: words)
@@ -549,13 +551,13 @@ end 'arraySwap'
 // swapElements exchanges the elements at two indexes that are inside the array, with no test.
 function swapElements(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then swapBytes(l, p: p, box: box, arr: arr, i: i, j: j)
-		heldInline(words) then swapWords(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j, words: words)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then swapForms(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then swapBytes(l, p: p, box: box, arr: arr, i: i, j: j)
+		inPlace then swapWords(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
+		text or
+		word or
+		box or
+		tagged then swapForms(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'swapElements'
 
@@ -567,11 +569,11 @@ function swapBytes(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, i Re
 	byteWrite(l, p: p, box: box, arr: arr, index: j, v: first, checked: false)
 end 'swapBytes'
 
-// swapWords exchanges the words words of the elements at two indexes of an array held in place, word by word.
-function swapWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg, words Count)
+// swapWords exchanges the words of the elements at two indexes of an array held in place, word by word.
+function swapWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
 	let addrI = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: i, checked: false)
 	let addrJ = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: j, checked: false)
-	for w in 0 upto words 'words'
+	for w in 0 upto elementWords(p, ms: ms, box: box) 'words'
 		let first = readField(l, obj: addrI, offset: wordOffset(w), kind: IrKind.kindScalar)
 		let second = readField(l, obj: addrJ, offset: wordOffset(w), kind: IrKind.kindScalar)
 		emit(l, i: newStoreField(addrI, offset: wordOffset(w), src: second, borrow: false))
@@ -609,13 +611,13 @@ end 'exchangePlaces'
 // inside the array (not checked).
 function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: checked)
-		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: checked)
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then writeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		packed then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: checked)
+		inPlace then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
+		text or
+		word or
+		box or
+		tagged then writeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, checked: checked)
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayWrite'
 
@@ -639,15 +641,15 @@ end 'arrayStore'
 
 // arrayAddress is where the element at index of an array of words is, a proven call where the index is proved inside the
 // array (not checked). A byte has no address a word can be read through: its place is a slot instead.
-function arrayAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+function arrayAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives panic("lower: an element of {ast.typeName(ms.types, reads: p.types, t: box.ty)} has no word address")
-		heldInline(words) gives recordAddress(l, p: p, box: box, arr: arr, index: index, words: words, checked: checked)
-		heldString gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
-		heldWord gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
-		heldBox gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
-		heldTagged gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		packed gives panic("lower: an element of {ast.typeName(ms.types, reads: p.types, t: box.ty)} has no word address")
+		inPlace gives recordAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
+		text gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtStrsElem, args: argsOf2(arr, b: index), checked: checked)
+		word or
+		box or
+		tagged gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtArrayElem, args: argsOf2(arr, b: index), checked: checked)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayAddress'
 
@@ -656,13 +658,13 @@ end 'arrayAddress'
 // the array, so the address is taken with no check.
 function arrayPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldInline(_) gives recordPlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldString gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldWord gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldBox gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldTagged gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldPacked gives bytePlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
+		inPlace gives recordPlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		text or
+		word or
+		box or
+		tagged gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		packed gives bytePlace(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayPlace'
 
@@ -703,31 +705,18 @@ end 'lentBytePlace'
 // makes other's length 0, so that its drop frees its buffer and its box and drops no element. The checker refuses an append
 // of an array to itself, which it mutates and consumes at once.
 function arrayAppendMove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg)
-	let size = konst(l, value: try elementSpanBytes(p, ms: ms, box: box) as Word otherwise panic("lower: an element past a word"))
+	var unrecorded = ast.TargetReads.none()
+	let size = konst(l, value: bufferStride(p, ms: ms, box: box, targetReads: unrecorded))
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayAppendMoved, args: argsOf3(arr, b: other, c: size))
 	dropValue(l, p: p, ms: ms, v: other, t: box.ty)
 end 'arrayAppendMove'
-
-// elementSpanBytes is the bytes an element of the array takes in its buffer: one for a byte, a word for a word or a box, a
-// String's words and a record's held in place.
-function elementSpanBytes(p ast.Project, ms ast.ModuleState, box ArrayBox) returns Count
-	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives 1 as Count
-		heldInline(words) gives wordOffset(words)
-		heldString gives stringValueBytes
-		heldWord gives wordBytes
-		heldBox gives wordBytes
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-		heldTagged gives wordBytes
-	end 'way'
-end 'elementSpanBytes'
 
 // appendSpan pushes a copy of each of the span elements of other from start, which lie in it, to arr, which may be other.
 // An element whose copy is its bytes (plainElementBytes) is copied with the rest of the span in one entry that makes the
 // room once; any other is copied one at a time, into room reserved for the span first. Every copy of a span of an array
 // goes through here, which is the one place that chooses.
 function appendSpan(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, other Reg, start Reg, span Reg)
-	let bytes = plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: arrayElem(p, ms: ms, box: box))
+	let bytes = plainElementBytes(p, tt: ms.types, t: arrayElem(p, ms: ms, box: box))
 	if bytes > 0 and not slotsMayBeEmpty(p, ms: ms, box: box) 'plain'
 		let size = konst(l, value: try bytes as Word otherwise panic("lower: an element past a word"))
 		entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayAppendSpan, args: spanArgs(arr, other: other, start: start, span: span, size: size))
@@ -762,13 +751,13 @@ end 'spanArgs'
 // arrayPacked is whether the buffer of the array keeps each element in one byte.
 function arrayPacked(p ast.Project, ms ast.ModuleState, box ArrayBox) returns bool
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives true
-		heldInline(_) gives false
-		heldString gives false
-		heldWord gives false
-		heldBox gives false
-		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
-		heldTagged gives false
+		packed gives true
+		inPlace or
+		text or
+		word or
+		box or
+		tagged gives false
+		address gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayPacked'
 
@@ -785,7 +774,7 @@ function arrayAppendText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, b
 end 'arrayAppendText'
 
 // bytesOfText is a new byte array of the UTF-8 bytes of a String, made with room for exactly them (arrayNewWith).
-function bytesOfText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, text Reg) returns Reg
+function bytesOfText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, text Reg) returns Reg
 	let length = stringLength(l, text: text)
 	let out = arrayNewWith(l, p: p, ms: ms, box: box, count: length)
 	arrayAppendText(l, p: p, ms: ms, box: box, arr: out, text: text)
@@ -834,12 +823,12 @@ end 'arrayShrinkTo'
 // whether its place holds what a drop ends, and the type of the drop. It is worked out once, so that code emitted where the
 // types of the body can no longer be applied, the unwinding of a walk of a drain, drops the elements as a shrink does.
 type ElementDrop
-	var way as ast.Holding
+	var way as ast.HoldingKind
 	var walks as bool
 	var drops as bool
 	var ty as ast.TypeID
 
-	static function make(consumes way ast.Holding, walks bool, drops bool, ty ast.TypeID) returns ElementDrop
+	static function make(consumes way ast.HoldingKind, walks bool, drops bool, ty ast.TypeID) returns ElementDrop
 		return ElementDrop{way: way, walks: walks, drops: drops, ty: ty}
 	end 'make'
 end 'ElementDrop'
@@ -854,13 +843,13 @@ end 'elementDrop'
 // shrinkWith is arrayShrinkTo with the drop of an element worked out.
 function shrinkWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
 	match drop.way 'way'
-		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep, words: words)
-		heldPacked or
-		heldString or
-		heldWord or
-		heldBox or
-		heldTagged then shrinkForms(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
-		heldAddress(_) panic("ir: an element held as the address of words elsewhere")
+		inPlace then recordsCall(l, p: p, ms: ms, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep)
+		packed or
+		text or
+		word or
+		box or
+		tagged then shrinkForms(l, p: p, ms: ms, box: box, arr: arr, keep: keep, drop: drop)
+		address panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'shrinkWith'
 
@@ -1108,16 +1097,16 @@ function arrayEquals(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return load(l, slot: result)
 end 'arrayEquals'
 
-// recordsCall calls the rt.recs entry symbol that takes the array, a count n and the size of an element of words words.
-function recordsCall(mutates l Lowerer, p ast.Project, box ArrayBox, symbol Rt, arr Reg, n Reg, words Count)
-	let bytes = elementBytes(l, words: words)
+// recordsCall calls the rt.recs entry symbol that takes the array, a count n and the size of an element.
+function recordsCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, symbol Rt, arr Reg, n Reg)
+	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	entryVoid(l, p: p, site: box.site, symbol: symbol, args: argsOf3(arr, b: n, c: bytes))
 end 'recordsCall'
 
-// insertWords copies the words words at v into a new element at index of an array held in place.
-function insertWords(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg, words Count)
-	let at = openRoom(l, p: p, box: box, arr: arr, index: index, words: words)
-	copyWords(l, dst: at, src: v, words: words)
+// insertWords copies the words at v into a new element at index of an array held in place.
+function insertWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
+	let at = openRoom(l, p: p, ms: ms, box: box, arr: arr, index: index)
+	copyWords(l, dst: at, src: v, words: elementWords(p, ms: ms, box: box))
 end 'insertWords'
 
 // insertString moves the String v into a new element at index of an array of Strings.
@@ -1126,10 +1115,10 @@ function insertString(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, i
 	emit(l, i: newStoreAt(at, src: v))
 end 'insertString'
 
-// zeroElement writes 0 to the words words of the element at index of an array held in place.
-function zeroElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, words Count)
+// zeroElement writes 0 to the words of the element at index of an array held in place.
+function zeroElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
 	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-	zeroWords(l, at: at, words: words)
+	zeroWords(l, at: at, words: elementWords(p, ms: ms, box: box))
 end 'zeroElement'
 
 // clearByte writes 0 to the byte at index of an array of bytes.
@@ -1138,16 +1127,16 @@ function clearByte(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: index, v: empty, checked: false)
 end 'clearByte'
 
-// writeWords copies the words words at v over the element at index of an array held in place, through a proven address
+// writeWords copies the words at v over the element at index of an array held in place, through a proven address
 // where the index is proved inside the array (not checked).
-function writeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, words Count, checked bool)
+function writeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
-	copyWords(l, dst: at, src: v, words: words)
+	copyWords(l, dst: at, src: v, words: elementWords(p, ms: ms, box: box))
 end 'writeWords'
 
-// recordAddress is where the element of words words at index of an array held in place is.
-function recordAddress(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, words Count, checked bool) returns Reg
-	let bytes = elementBytes(l, words: words)
+// recordAddress is where the element at index of an array held in place is.
+function recordAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	let bytes = elementBytes(l, p: p, ms: ms, box: box)
 	return elementEntry(l, p: p, site: box.site, symbol: Rt.rtRecsElem, args: argsOf3(arr, b: index, c: bytes), checked: checked)
 end 'recordAddress'
 

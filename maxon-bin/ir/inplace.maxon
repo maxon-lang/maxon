@@ -4,22 +4,33 @@
 // which it gives up as a copy in a frame area (unboxed).
 
 // held is how a variable keeps a value of the type t, which the body names.
-function held(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.Holding
+function held(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.HoldingKind
 	let ty = applyType(l, p: p, ms: ms, t: t)
 	return heldAs(p, ms: ms, t: ty)
 end 'held'
 
 // heldAs is how a variable keeps a value of the type t, an instance's.
-function heldAs(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.Holding
-	return holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable)
+function heldAs(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.HoldingKind
+	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable)
 end 'heldAs'
 
 // fieldHeld is how the record owner, a type the body names, keeps its field at index, of the type t that the body names.
-function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID) returns ast.Holding
+function fieldHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count, t ast.TypeID) returns ast.HoldingKind
 	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
 	let ty = applyType(l, p: p, ms: ms, t: t)
-	return holding(ms.types, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(record, index: index))
+	return ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: ty, holder: ast.Holder.inField(record, index: index))
 end 'fieldHeld'
+
+// inPlaceWords is how many words a value of the type t, an instance's, takes where it is held in place, which is how lowering
+// copies one and makes its room in the frame.
+export function inPlaceWords(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns Count
+	return ast.emittedStride(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace) / wordBytes
+end 'inPlaceWords'
+
+// placedArea is a new frame area for a value of the type t, an instance's, held in place.
+function placedArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
+	return newArea(l, words: inPlaceWords(p, tt: ms.types, t: t))
+end 'placedArea'
 
 // newArea is a frame area of words words of its own, in a register of the kind kind.
 function newArea(mutates l Lowerer, words Count, kind IrKind = IrKind.kindScalar) returns Reg
@@ -59,17 +70,17 @@ end 'copyWordsAt'
 
 // placeField writes v to the field at index, of the type t, of the record owner at obj that is still being filled, as the
 // record holds it: a field whose words are the record's own is given a copy of v's words, and any other v's word or
-// String, a borrow where borrow says so.
-function placeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg, borrow bool)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
-	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'field'
-		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words, lends: borrow)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then emit(l, i: newStoreField(obj, offset: offset, src: v, borrow: borrow))
-		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
+// String, a borrow where borrow says so. layout is the contents of owner.
+function placeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, t ast.TypeID, v Reg, borrow bool)
+	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
+	match ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inField(owner, index: index)) 'field'
+		inPlace then copyWordsAt(l, dst: obj, at: offset, src: v, words: inPlaceWords(p, tt: ms.types, t: t), lends: borrow)
+		word or
+		text or
+		box or
+		tagged then emit(l, i: newStoreField(obj, offset: offset, src: v, borrow: borrow))
+		address or
+		packed panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'field'
 end 'placeField'
 
@@ -92,15 +103,15 @@ let copyPairWords = 2 as Count
 
 // pushResultArea gives the arguments args of a call whose result, of the type t that is an instance's, is not lent, the
 // frame area the callee writes the result to where it is held in place.
-function pushResultArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mutates args RegList, t ast.TypeID)
+function pushResultArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, t ast.TypeID)
 	match heldAs(p, ms: ms, t: t) 'holding'
-		heldAddress(words) then args.push(newArea(l, words: words))
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then break
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address then args.push(placedArea(l, p: p, ms: ms, t: t))
+		word or
+		text or
+		box or
+		tagged then break
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'pushResultArea'
 
@@ -132,18 +143,20 @@ end 'ownDefaultWords'
 // type's copy routine, since v may be the address of words inside another record, which is no box.
 function boxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) gives boxOfWords(l, v: v, words: words, ty: applyType(l, p: p, ms: ms, t: t))
-		heldWord gives v
-		heldString gives v
-		heldBox gives v
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives v
+		address gives boxOfWords(l, p: p, ms: ms, v: v, t: t)
+		word or
+		text or
+		box or
+		tagged gives v
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'boxed'
 
-// boxOfWords is a new box of the words words at v, a value of the type ty.
-function boxOfWords(mutates l Lowerer, v Reg, words Count, ty ast.TypeID) returns Reg
+// boxOfWords is a new box of the words at v, a value held in place of the type t that the body names.
+function boxOfWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	let words = inPlaceWords(p, tt: ms.types, t: ty)
 	let d = unfilledBox(l, words: words, ty: ty)
 	copyWords(l, dst: d, src: v, words: words)
 	return d
@@ -161,20 +174,21 @@ end 'unfilledBox'
 // frame area of their own, and the box dropped; any other value as it is.
 function unboxed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) gives unboxWords(l, p: p, ms: ms, v: v, words: words, t: t)
-		heldWord gives v
-		heldString gives v
-		heldBox gives v
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives v
+		address gives unboxWords(l, p: p, ms: ms, v: v, t: t)
+		word or
+		text or
+		box or
+		tagged gives v
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'unboxed'
 
-// unboxWords is a copy of the words words of the box v of the type t, which the body names, in a frame area of their own,
-// the box dropped.
-function unboxWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, words Count, t ast.TypeID) returns Reg
-	let area = placedCopy(l, words: words, v: v)
+// unboxWords is a copy of the words of the box v of the type t, which the body names, in a frame area of their own, the box
+// dropped.
+function unboxWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	let area = placedCopy(l, words: inPlaceWords(p, tt: ms.types, t: applied), v: v)
 	let ty = dropType(l, p: p, ms: ms, t: t)
 	emitDropReg(l, p: p, ms: ms, src: v, ty: ty)
 	return area
@@ -184,13 +198,13 @@ end 'unboxWords'
 // whose words the array copies in; any other value copied.
 function elementCopy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, v Reg, t ast.TypeID) returns Reg
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(_) gives v
-		heldWord gives copyValue(l, p: p, ms: ms, site: site, v: v, t: t)
-		heldString gives copyValue(l, p: p, ms: ms, site: site, v: v, t: t)
-		heldBox gives copyValue(l, p: p, ms: ms, site: site, v: v, t: t)
-		heldTagged gives copyValue(l, p: p, ms: ms, site: site, v: v, t: t)
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address gives v
+		word or
+		text or
+		box or
+		tagged gives copyValue(l, p: p, ms: ms, site: site, v: v, t: t)
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'elementCopy'
 
@@ -205,13 +219,13 @@ end 'arrayHeld'
 // a value held in place, and its kind otherwise.
 function holderKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrKind
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(_) gives IrKind.kindManaged
-		heldWord gives kindOf(l, p: p, ms: ms, t: t)
-		heldString gives kindOf(l, p: p, ms: ms, t: t)
-		heldBox gives kindOf(l, p: p, ms: ms, t: t)
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldTagged gives kindOf(l, p: p, ms: ms, t: t)
+		address gives IrKind.kindManaged
+		word or
+		text or
+		box or
+		tagged gives kindOf(l, p: p, ms: ms, t: t)
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'holderKind'
 
@@ -271,33 +285,25 @@ end 'placeSlot'
 // (ast.resultInPlace), so that its area holds the function's own words, and 0 otherwise. An instance has its types substituted,
 // so every call of it and its own body read the same count; the body of a closure has the type that the closure's declaration
 // writes, which the instance around it types (begin).
-function resultWords(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, result ast.ResultConv, t ast.TypeID) returns Count
-	if not ast.resultInPlace(tt, reads: reads, result: result, t: t) then return 0
-	return match holding(tt, reads: reads, b: b, t: t, holder: ast.Holder.inVariable) 'holding'
-		heldAddress(words) gives words
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged or
-		heldPacked gives panic("ir: a result held in place that a variable holds otherwise than at the address of its words")
-		heldInline(_) gives panic("ir: a result held in place that a variable holds otherwise than at the address of its words")
-	end 'holding'
+function resultWords(p ast.Project, mutates tt ast.TypeSlot, result ast.ResultConv, t ast.TypeID) returns Count
+	if not ast.resultInPlace(tt, reads: p.types, result: result, t: t) then return 0
+	return inPlaceWords(p, tt: tt, t: t)
 end 'resultWords'
 
 // lentWords is how many words a lent view or interface value of the type t takes in the area that the caller of a function
 // passes (ast.takesResultArea), and 0 for every other result: a lent tuple's area has the tuple's shape (lentTupleArea).
-function lentWords(tt ast.TypeSlot, reads ast.TypeTable, result ast.ResultConv, t ast.TypeID) returns Count
-	if result != ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: reads, result: result, t: t) or ast.isTupleType(tt, reads: reads, t: t) then return 0
-	return ifaceBoxWords if ast.isInterfaceValue(tt, reads: reads, t: t) else viewWords
+function lentWords(p ast.Project, mutates tt ast.TypeSlot, result ast.ResultConv, t ast.TypeID) returns Count
+	if result != ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: p.types, result: result, t: t) or ast.isTupleType(tt, reads: p.types, t: t) then return 0
+	return inPlaceWords(p, tt: tt, t: t)
 end 'lentWords'
 
 // callArea is a new frame area for the result, of the type t, of a call of a function that takes one (ast.takesResultArea) by
 // the convention result. A lent result's is in a register of the kind kind, the result's own, which the inlined callee
 // returns in its place; an owned one's words are the address of a record.
-function callArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, result ast.ResultConv, t ast.TypeID, kind IrKind) returns Reg
+function callArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, t ast.TypeID, kind IrKind) returns Reg
 	if ast.lentTupleElements(ms.types, reads: p.types, result: result, t: t) > 0 then return lentTupleArea(l, shape: tupleShape(p, ms: ms, t: t), kind: kind)
-	if result == ast.ResultConv.resultBorrowed then return newArea(l, words: lentWords(ms.types, reads: p.types, result: result, t: t), kind: kind)
-	return newArea(l, words: resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: t))
+	if result == ast.ResultConv.resultBorrowed then return newArea(l, words: lentWords(p, tt: ms.types, result: result, t: t), kind: kind)
+	return newArea(l, words: resultWords(p, tt: ms.types, result: result, t: t))
 end 'callArea'
 
 // resultAreaWord is the parameter word of the function fid that holds the address of the area its caller passes for the result,

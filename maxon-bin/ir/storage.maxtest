@@ -1,96 +1,236 @@
-// The current layout of ast.storageLayout and the layout table (layouts.maxon) are two readings of what the emitted code keeps,
-// and these tests hold them to one answer until every caller of the table asks the owner.
+// What ir and the back end ask of the layout owner (ast.storageLayout) for the emitted code, held to numbers written here by hand
+// from its documented layout (docs/COMPILER.md, "The layout owner"): 8 bytes to a word and to an address, 16 to a String, 1 to
+// an element that an array packs, and no gap between the parts of a box.
+
+let documentedWord = 8 as Count
+
+let documentedString = 16 as Count
+
+let documentedView = 24 as Count
+
+// documentedBytes is what a value of the type t takes held as holding.
+function documentedBytes(ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns Count
+	return match holding 'holding'
+		word or
+		box or
+		address or
+		tagged gives documentedWord
+		text gives documentedString
+		packed gives 1
+		inPlace gives documentedContents(ms, p: p, t: t)
+	end 'holding'
+end 'documentedBytes'
+
+// documentedContents is the bytes of the words of a record or a view, a word for a record of none.
+function documentedContents(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Count
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinView then return documentedView
+	let places = documentedPlaces(ms, p: p, t: t)
+	let ends = table.itemAt(places, at: table.predecessor(places.count()))
+	return documentedWord if ends == 0 else ends
+end 'documentedContents'
+
+// documentedPlaces is where each field of a record lies, one right after another, and then where they end.
+function documentedPlaces(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns ast.LayoutOffsets
+	var places = ast.LayoutOffsets.create(0)
+	var at = try ast.foreignWords(ms.types, reads: p.types, owner: t) * documentedWord otherwise panic("a record past memory")
+	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
+		places.push(at)
+		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: t, index: i)
+		let holding = ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i)
+		at = try at + documentedBytes(ms, p: p, t: field, holding: holding) otherwise panic("a record past memory")
+	end 'fields'
+	places.push(at)
+	return places
+end 'documentedPlaces'
+
+// documentedPayloads is documentedPlaces of the payloads of a case, which follow the word of its index.
+function documentedPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, caseIndex Count) returns ast.LayoutOffsets
+	var places = ast.LayoutOffsets.create(0)
+	var at = documentedWord
+	for i in 0 upto payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) 'payloads'
+		places.push(at)
+		let payload = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i)
+		at = try at + documentedBytes(ms, p: p, t: payload, holding: ast.formKind(ms.types, reads: p.types, t: payload)) otherwise panic("a case past memory")
+	end 'payloads'
+	places.push(at)
+	return places
+end 'documentedPayloads'
+
+// documentedCase is the box of a case: its word of index and at least one more.
+function documentedCase(ends Count) returns Count
+	return ends if ends > documentedWord else 2 * documentedWord
+end 'documentedCase'
 
 function currentLayout(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holding ast.HoldingKind) returns ast.StorageLayout
-	return ast.storageLayout(ms.types, reads: p.types, t: t, holding: holding, target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
+	return ast.storageLayout(ms.types, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: ast.LayoutPurpose.current)
 end 'currentLayout'
 
-function expectSame(owner Count, table Count, label String)
-	if owner != table then panic("{label}: the owner says {owner}, the table {table}")
-end 'expectSame'
+function expectCount(got Count, want Count, label String)
+	if got != want then panic("{label}: {got}, not the {want} documented")
+end 'expectCount'
 
 function drops(layout ast.StorageLayout) returns bool
 	return layout.pointers == ast.HeldPointers.owned
 end 'drops'
 
-// expectWay holds the bytes of a value of the type t that holder keeps to the owner.
+// ownsWay is whether a value held as holding is the holder's to drop.
+function ownsWay(holding ast.HoldingKind) returns bool
+	return match holding 'holding'
+		box or
+		text or
+		tagged gives true
+		word or
+		address or
+		inPlace or
+		packed gives false
+	end 'holding'
+end 'ownsWay'
+
+// expectWay holds the bytes of a value of the type t that holder keeps.
 function expectWay(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, holder ast.Holder, name String)
-	let held = holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: holder)
 	let kind = ast.holdingKind(ms.types, reads: p.types, b: p.builtins, t: t, holder: holder)
-	expectSame(currentLayout(ms, p: p, t: t, holding: kind).bytes, table: holdingBytes(held), label: "the bytes of {name} held as {kind.name}")
-	let stride = ast.storageStride(ms.types, reads: p.types, t: t, holding: kind, target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
-	expectSame(stride, table: holdingBytes(held), label: "the stride of {name} held as {kind.name}")
+	let want = documentedBytes(ms, p: p, t: t, holding: kind)
+	expectCount(currentLayout(ms, p: p, t: t, holding: kind).bytes, want: want, label: "the bytes of {name} held as {kind.name}")
+	expectCount(ast.emittedStride(p, tt: ms.types, t: t, holding: kind), want: want, label: "the stride of {name} held as {kind.name}")
 end 'expectWay'
 
-// expectHeld holds what is asked of a value of the type t, in each holder but a field, to the owner.
+// expectHeld holds what is asked of a value of the type t, in each holder but a field.
 function expectHeld(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	for holder in [ast.Holder.inVariable, ast.Holder.inElement, ast.Holder.inPayload, ast.Holder.inCapture] 'holders'
 		expectWay(ms, p: p, t: t, holder: holder, name: name)
 	end 'holders'
-	let form = currentLayout(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
-	expectSame(form.bytes, table: wordOffset(valueWords(ms.types, reads: p.types, t: t)), label: "the words of {name}")
-	if drops(form) != holderDrops(ms.types, reads: p.types, t: t) then panic("{name}: the owner and the table differ on whether a holder drops it")
-	let element = currentLayout(ms, p: p, t: t, holding: ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t))
-	expectSame(0 as Count if drops(element) else element.bytes, table: plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: t), label: "the bytes that copy an element {name}")
-	let isBoxed = element.kind == ast.StorageKind.reference
-	if isBoxed != elementIsBoxed(ms.types, reads: p.types, b: p.builtins, t: t) then panic("{name}: the owner and the table differ on whether an array boxes it")
+	let form = ast.formKind(ms.types, reads: p.types, t: t)
+	if drops(currentLayout(ms, p: p, t: t, holding: form)) != ownsWay(form) then panic("{name}: the layout is wrong on whether its holder drops it")
+	if holderDrops(ms.types, reads: p.types, t: t) != ownsWay(form) then panic("{name}: holderDrops is wrong")
+	let element = ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t)
+	let bytes = documentedBytes(ms, p: p, t: t, holding: element)
+	expectCount(plainElementBytes(p, tt: ms.types, t: t), want: 0 as Count if ownsWay(element) else bytes, label: "the bytes that copy an element {name}")
+	if elementIsBoxed(ms.types, reads: p.types, b: p.builtins, t: t) != (element == ast.HoldingKind.box) then panic("{name}: elementIsBoxed is wrong")
 	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: t)
 	var unrecorded = ast.TargetReads.none()
 	let stride = bufferStride(p, ms: ms, box: ArrayBox.make(diag.Site.make(p.rootModule, offset: 0), ty: array), targetReads: unrecorded)
-	expectSame(element.bytes, table: try stride as Count otherwise panic("a stride below 0"), label: "the stride of an array of {name}")
+	expectCount(try stride as Count otherwise panic("a stride below 0"), want: bytes, label: "the stride of an array of {name}")
 end 'expectHeld'
+
+// documentedMarker is the word that no value of the payload of the union t is: the one below a range's least, past a type's last
+// case or past true, and 0 for an address.
+function documentedMarker(ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Word
+	let payload = nichePayload(ms.types, reads: p.types, owner: t, caseIndex: payloadCase(ms.types, reads: p.types, t: t))
+	let kind = ast.typeKind(ms.types, reads: p.types, t: payload)
+	if kind == ast.TypeKind.primBool then return 2
+	if kind == ast.TypeKind.enumTy then return ast.typeEntry(ms.types, reads: p.types, t: payload).cases.count() as Word
+	if kind == ast.TypeKind.intRange then return ast.typeEntry(ms.types, reads: p.types, t: payload).minVal.sub(ast.I128.one()).toSigned() as Word
+	return 0
+end 'documentedMarker'
 
 // expectSpare holds the word that stands for the empty case of a union held as its payload, where it is one word.
 function expectSpare(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	if not ast.heldAsPayload(ms.types, reads: p.types, t: t) or ast.heldAsString(ms.types, reads: p.types, t: t) then return
 	let layout = currentLayout(ms, p: p, t: t, holding: ast.formKind(ms.types, reads: p.types, t: t))
 	let word = try layout.spareWord() otherwise panic("{name}: a union held as its payload with no spare pattern")
+	let want = documentedMarker(ms, p: p, t: t)
+	if word as Word != want then panic("{name}: the spare pattern of its layout is {word}, not the {want} documented")
 	let marker = emptyMarker(ms.types, reads: p.types, t: t)
-	if word as Word != marker then panic("{name}: the owner's spare pattern is {word}, the table's {marker}")
+	if marker != want then panic("{name}: its empty marker is {marker}, not the {want} documented")
 end 'expectSpare'
 
+// expectPlaces holds the places that a holder of a slot it may not write reads.
+function expectPlaces(ms ast.ModuleState, p ast.Project, t ast.TypeID, want ast.LayoutOffsets, name String)
+	var read = ast.LayoutOffsets.create(0)
+	ast.emittedPlaces(p, tt: ms.types, t: t, places: read)
+	expectCount(read.count(), want: want.count(), label: "the places of {name}")
+	for (i, at) in want.enumerated() 'places'
+		expectCount(table.itemAt(read, at: i as Count), want: at, label: "place {i} of {name} read from a slot")
+	end 'places'
+end 'expectPlaces'
+
 function expectFields(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
+	let want = documentedPlaces(ms, p: p, t: t)
+	// The slot may not have laid t out yet, and has once it is asked.
+	expectPlaces(ms, p: p, t: t, want: want, name: name)
 	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
-	let count = fieldsOf(ms.types, reads: p.types, owner: t)
-	for i in 0 to count 'fields'
-		expectSame(ast.partOffset(ms.types, layout: layout, index: i), table: recordFieldOffset(ms.types, reads: p.types, owner: t, index: i), label: "field {i} of {name}")
-	end 'fields'
-	expectSame(layout.bytes, table: recordBoxBytes(ms.types, reads: p.types, owner: t), label: "the box of {name}")
-	for i in 0 upto count 'ways'
+	expectPlaces(ms, p: p, t: t, want: want, name: name)
+	for (i, at) in want.enumerated() 'places'
+		expectCount(ast.partOffset(ms.types, reads: p.types, layout: layout, index: i as Count), want: at, label: "place {i} of {name}")
+		expectCount(recordFieldOffset(p, tt: ms.types, owner: t, index: i as Count), want: at, label: "the offset of field {i} of {name}")
+	end 'places'
+	expectCount(layout.bytes, want: documentedContents(ms, p: p, t: t), label: "the box of {name}")
+	expectDrops(ms, p: p, t: t, layout: layout, places: want, name: name)
+end 'expectFields'
+
+// WantedDrops are the types that a drop of a record drops, by their offsets.
+typealias WantedDrops = table.IntMap with Count
+
+// expectDrops holds each field, and what a drop of the record t drops, to the ways its fields are held.
+function expectDrops(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, layout ast.StorageLayout, places ast.LayoutOffsets, name String)
+	var wanted = WantedDrops.new()
+	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'fields'
 		let field = ast.fieldType(ms.types, reads: p.types, owner: t, index: i)
 		expectWay(ms, p: p, t: field, holder: ast.Holder.inField(t, index: i), name: "field {i} of {name}")
-	end 'ways'
+		if ownsWay(ast.fieldKind(ms.types, reads: p.types, t: field, owner: t, index: i)) then wanted.insert(table.itemAt(places, at: i), value: field as Count)
+	end 'fields'
+	if drops(layout) != (wanted.count() > 0) then panic("{name}: the layout is wrong on whether its box holds what it drops")
 	var offsets = ast.PartPlaces.create(0)
 	var types = ast.TypeIDList.create(0)
-	if recordDrops(ms.types, reads: p.types, b: p.builtins, t: t, offsets: offsets, types: types) 'drops'
-		if (offsets.count() > 0) != drops(layout) then panic("{name}: the owner and the table differ on whether its box holds what it drops")
-	end 'drops'
-end 'expectFields'
+	if not recordDrops(p, tt: ms.types, t: t, offsets: offsets, types: types) then return
+	expectCount(offsets.count(), want: wanted.count(), label: "the fields that a drop of {name} drops")
+	for (i, offset) in offsets.enumerated() 'dropped'
+		expectCount(table.itemAt(types, at: i as Count) as Count, want: wanted.expect(offset, what: "{name}: a drop of what lies at no field: "), label: "the type of what a drop of {name} drops at {offset}")
+	end 'dropped'
+end 'expectDrops'
 
 function expectPayloads(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID, name String)
 	let layout = currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace)
 	var largest = 0 as Count
 	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
-		let payloads = payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c)
-		for i in 0 to payloads 'payloads'
-			expectSame(ast.payloadOffsetIn(ms.types, layout: layout, caseIndex: c, index: i), table: payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: c, index: i), label: "payload {i} of case {c} of {name}")
+		let want = documentedPayloads(ms, p: p, t: t, caseIndex: c)
+		for (i, at) in want.enumerated() 'payloads'
+			expectCount(ast.payloadOffsetIn(ms.types, reads: p.types, layout: layout, caseIndex: c, index: i as Count), want: at, label: "place {i} of case {c} of {name}")
+			expectCount(payloadOffset(p, tt: ms.types, owner: t, caseIndex: c, index: i as Count), want: at, label: "the offset of payload {i} of case {c} of {name}")
 		end 'payloads'
-		let bytes = caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: c)
-		expectSame(ast.caseBytesIn(ms.types, layout: layout, caseIndex: c, payloads: payloads), table: bytes, label: "the box of case {c} of {name}")
+		let bytes = documentedCase(table.itemAt(want, at: table.predecessor(want.count())))
+		expectCount(ast.caseBytesIn(ms.types, reads: p.types, layout: layout, caseIndex: c), want: bytes, label: "case {c} of {name}")
+		expectCount(caseBoxBytes(p, tt: ms.types, owner: t, caseIndex: c), want: bytes, label: "the box of case {c} of {name}")
 		if bytes > largest then largest = bytes
 	end 'cases'
-	expectSame(layout.bytes, table: largest, label: "the largest box of {name}")
+	expectCount(layout.bytes, want: largest, label: "the largest box of {name}")
 end 'expectPayloads'
 
-// expectAgreed holds everything that the table says of t to the owner.
-function expectAgreed(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID)
+// expectDocumented holds everything that ir asks of t.
+function expectDocumented(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID)
 	let name = ast.typeName(ms.types, reads: p.types, t: t)
 	expectHeld(ms, p: p, t: t, name: name)
 	expectSpare(ms, p: p, t: t, name: name)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.record then expectFields(ms, p: p, t: t, name: name)
 	if kind == ast.TypeKind.unionTy then expectPayloads(ms, p: p, t: t, name: name)
-end 'expectAgreed'
+end 'expectDocumented'
+
+// told is what a value of the type t takes in its form, as an element and, of a record or a union, as a box.
+function told(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns String
+	let form = ast.formKind(ms.types, reads: p.types, t: t)
+	let element = ast.elementKind(ms.types, reads: p.types, b: p.builtins, t: t)
+	var text = "{ast.currentStride(form)}{" dropped" if holderDrops(ms.types, reads: p.types, t: t) else ""}"
+	text = "{text}; element {ast.emittedStride(p, tt: ms.types, t: t, holding: element)}{"" if plainElementBytes(p, tt: ms.types, t: t) > 0 else " copied alone"}"
+	if ast.heldAsPayload(ms.types, reads: p.types, t: t) and not ast.heldAsString(ms.types, reads: p.types, t: t) then text = "{text}; empty {emptyMarker(ms.types, reads: p.types, t: t)}"
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.record 'fields'
+		text = "{text}; fields"
+		for i in 0 to fieldsOf(ms.types, reads: p.types, owner: t) 'each'
+			text = "{text} {recordFieldOffset(p, tt: ms.types, owner: t, index: i)}"
+		end 'each'
+		return "{text} of {currentLayout(ms, p: p, t: t, holding: ast.HoldingKind.inPlace).bytes}"
+	end 'fields'
+	if kind != ast.TypeKind.unionTy then return text
+	for c in 0 upto casesOf(ms.types, reads: p.types, owner: t) 'cases'
+		text = "{text}; case"
+		for i in 0 to payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c) 'each'
+			text = "{text} {payloadOffset(p, tt: ms.types, owner: t, caseIndex: c, index: i)}"
+		end 'each'
+		text = "{text} of {caseBoxBytes(p, tt: ms.types, owner: t, caseIndex: c)}"
+	end 'cases'
+	return text
+end 'told'
 
 function rangeOf(mutates ms ast.ModuleState, p ast.Project, low FullRangeInt, high FullRangeInt) returns ast.TypeID
 	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(ast.I128.fromInt(low), hi: ast.I128.fromInt(high)), inferred: false)
@@ -146,12 +286,53 @@ function representatives(mutates ms ast.ModuleState, p ast.Project) returns ast.
 	return types
 end 'representatives'
 
-test 'the current layout is the one the layout table gives'
-	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+// representativeLayouts are what told says of each of representatives.
+function representativeLayouts() returns ast.StringList
+	var want = ast.StringList from ["8; element 8", "8; element 1", "8; element 8", "16 dropped; element 16 copied alone", "8 dropped; element 8 copied alone"]
+	want.push("8 dropped; element 24")
+	want.push("8 dropped; element 24; fields 0 8 16 24 of 24")
+	want.push("8 dropped; element 8 copied alone; fields 0 8 32 48 56 of 56")
+	want.push("8; element 1")
+	want.push("8; element 8")
+	want.push("8; element 1")
+	want.push("8; element 8")
+	want.push("8; element 8")
+	want.push("8; element 8")
+	want.push("8; element 1")
+	want.push("16 dropped; element 16 copied alone")
+	want.push("8 dropped; element 8 copied alone")
+	want.push("8 dropped; element 8 copied alone")
+	want.push("8 dropped; element 8; fields 0 of 8")
+	want.push("8 dropped; element 40; fields 0 8 32 40 of 40")
+	want.push("8 dropped; element 56; fields 0 24 32 56 of 56")
+	want.push("8 dropped; element 24; fields 0 8 16 24 of 24")
+	want.push("8 dropped; element 8 copied alone; fields 0 8 24 48 of 48")
+	for empty in [-1, 2, 4, -8] 'niches'
+		want.push("8; element 8; empty {empty}; case 8 16 of 16; case 8 of 16")
+		want.push("8; element 8; empty {empty}; case 8 of 16; case 8 16 of 16")
+	end 'niches'
+	want.push("8 dropped; element 8 copied alone; case 8 16 of 16; case 8 of 16")
+	want.push("8 dropped; element 8 copied alone; case 8 of 16; case 8 16 of 16")
+	want.push("8 dropped; element 8 copied alone; empty 0; case 8 16 of 16; case 8 of 16")
+	want.push("8 dropped; element 8 copied alone; empty 0; case 8 of 16; case 8 16 of 16")
+	want.push("16 dropped; element 16 copied alone; case 8 24 of 24; case 8 of 16")
+	want.push("16 dropped; element 16 copied alone; case 8 of 16; case 8 24 of 24")
+	want.push("8; element 8; case 8 of 16; case 8 of 16; case 8 of 16")
+	want.push("8 dropped; element 8 copied alone; case 8 16 of 16; case 8 16 of 16; case 8 of 16")
+	want.push("8 dropped; element 8 copied alone; case 8 24 of 24; case 8 16 of 16; case 8 of 16; case 8 16 of 16; case 8 16 of 16")
+	return want
+end 'representativeLayouts'
+
+test 'the emitted layout of a value held each way is the documented one'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
 	var ms = ast.lendProject(p)
 	let types = representatives(ms, p: p)
-	for t in types 'types'
-		expectAgreed(ms, p: p, t: t)
+	let want = representativeLayouts()
+	expectCount(types.count(), want: want.count(), label: "the types with a layout written here")
+	for (i, t) in types.enumerated() 'types'
+		let got = told(ms, p: p, t: t)
+		if got != table.itemAt(want, at: i as Count) then panic("{ast.typeName(ms.types, reads: p.types, t: t)}, type {i}: `{got}`, not the documented `{table.itemAt(want, at: i as Count)}`")
+		expectDocumented(ms, p: p, t: t)
 	end 'types'
 	// A generic member is a box or its argument, whichever its declaration names.
 	let crate = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: "Crate"))
@@ -163,15 +344,15 @@ test 'the current layout is the one the layout table gives'
 	ms.types.openEntry(crate).addField("last", ty: p.builtins.countTy, isVar: true, exported: true)
 	for argument in types 'arguments'
 		let instance = ast.instantiateType(ms.types, reads: p.types, origin: crate, args: ast.oneType(argument))
-		expectAgreed(ms, p: p, t: instance)
+		expectDocumented(ms, p: p, t: instance)
 	end 'arguments'
 	ast.giveBack(p, ms: ms)
-end 'the current layout is the one the layout table gives'
+end 'the emitted layout of a value held each way is the documented one'
 
-test 'the current layout of random records and unions is the one the layout table gives'
+test 'the emitted layout of random records and unions is the documented one'
 	var seed = 1 as Count
 	for at in 0 upto 60 'graphs'
-		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
 		var ms = ast.lendProject(p)
 		var pool = representatives(ms, p: p)
 		for i in 0 upto 12 'types'
@@ -183,26 +364,26 @@ test 'the current layout of random records and unions is the one the layout tabl
 				if draw mod 5 > 0 then held.push(try pool.get(pick) otherwise panic("storage: a draw past the pool"))
 			end 'members'
 			let made = recordHolding(ms, name: "Record{at}x{i}", held: held) if i mod 2 == 0 else unionHolding(ms, name: "Union{at}x{i}", payloads: held)
-			expectAgreed(ms, p: p, t: made)
+			expectDocumented(ms, p: p, t: made)
 			pool.push(made)
 		end 'types'
 		ast.giveBack(p, ms: ms)
 	end 'graphs'
-end 'the current layout of random records and unions is the one the layout table gives'
+end 'the emitted layout of random records and unions is the documented one'
 
 typealias ForeignRow = (ast.ForeignKind, Count)
 
 typealias ForeignRows = Array with ForeignRow
 
 test 'a record that belongs to a library of C starts after the words of its worker'
-	for (kind, words) in ForeignRows from [(ast.ForeignKind.library, 1), (ast.ForeignKind.pointer, 2), (ast.ForeignKind.block, 0)] 'kinds'
-		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	for (kind, first) in ForeignRows from [(ast.ForeignKind.library, 8), (ast.ForeignKind.pointer, 16), (ast.ForeignKind.block, 0)] 'kinds'
+		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
 		var ms = ast.lendProject(p)
 		let record = recordHolding(ms, name: "Foreign", held: ast.TypeIDList from [p.builtins.countTy, p.builtins.stringTy])
 		ms.types.openEntry(record).foreignKind = kind
 		expectFields(ms, p: p, t: record, name: "a foreign record")
 		let layout = currentLayout(ms, p: p, t: record, holding: ast.HoldingKind.inPlace)
-		expectSame(ast.partOffset(ms.types, layout: layout, index: 0), table: wordOffset(words), label: "the first field of a foreign record")
+		expectCount(ast.partOffset(ms.types, reads: p.types, layout: layout, index: 0), want: first, label: "the first field of a foreign record")
 		ast.giveBack(p, ms: ms)
 	end 'kinds'
 end 'a record that belongs to a library of C starts after the words of its worker'
@@ -213,12 +394,13 @@ test 'the current captures are the slots that a closure keeps'
 	let flag = ast.HeldPart.make(p.builtins.boolTy, holding: ast.HoldingKind.word)
 	let text = ast.HeldPart.make(p.builtins.stringTy, holding: ast.HoldingKind.text)
 	let place = ast.HeldPart.make(p.builtins.countTy, holding: ast.HoldingKind.address)
-	let laid = ast.captureLayout(ms.types, reads: p.types, captures: ast.HeldPartList from [flag, text, place], target: ast.Target.host(), purpose: ast.LayoutPurpose.current)
-	for (i, offset) in laid.offsets.enumerated() 'captures'
-		var loc = ast.LocalEntry.make("c", ty: p.builtins.countTy, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: 0 as ast.NodeID)
-		loc.paramIndex = i as Count
-		expectSame(offset, table: captureOffset(loc), label: "capture {i}")
+	let laid = ast.captureLayout(ms.types, reads: p.types, captures: ast.HeldPartList from [flag, text, place], target: ast.Target.linuxX64(), purpose: ast.LayoutPurpose.current)
+	let want = ast.LayoutOffsets from [24, 40, 56]
+	for (i, at) in want.enumerated() 'captures'
+		expectCount(table.itemAt(laid.offsets, at: i as Count), want: at, label: "capture {i}")
+		expectCount(ast.currentCaptureOffset(i as Count), want: at, label: "capture {i} by its place")
 	end 'captures'
-	expectSame(laid.bytes, table: wordOffset(closureBoxWords(laid.offsets.count())), label: "the box of a closure")
+	expectCount(laid.bytes, want: 72, label: "the box of a closure")
+	expectCount(closureBoxWords(want.count()), want: 9, label: "the words of the box of a closure")
 	ast.giveBack(p, ms: ms)
 end 'the current captures are the slots that a closure keeps'

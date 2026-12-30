@@ -52,10 +52,10 @@ type BoxSlots
 
 	// choose finds the classes of the boxes that f allocates to make slots of, whose fields and drops alone name them and which
 	// may share their slots, the types of f read through tt and reads, and gives whether there is any.
-	function choose(mutates self, f ir.IrFunction, mutates joins BoxJoins, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins) returns bool
+	function choose(mutates self, f ir.IrFunction, mutates joins BoxJoins, p ast.Project, tt ast.TypeSlot) returns bool
 		if not self.findBoxes(f, joins: joins) then return false
 		self.findAddresses(f)
-		self.findUses(f, tt: tt, reads: reads, b: b)
+		self.findUses(f, p: p, tt: tt)
 		self.keepOverlaps()
 		var any = false
 		for c in 0 upto kept.count() 'classes'
@@ -75,7 +75,7 @@ type BoxSlots
 	end 'sharers'
 
 	// promote makes slots of the fields of each class that choose found in f.
-	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
+	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa, p ast.Project, tt ast.TypeSlot)
 		for i in 0 upto partBox.count() 'slots'
 			if (try kept.get(partBox.get(i)) otherwise panic("kept: index out of range")) then continue 'slots'
 			let slot = f.newSlot(try partKind.get(i) otherwise panic("partKind: index out of range"))
@@ -106,7 +106,7 @@ type BoxSlots
 				end 'promoted'
 			end 'own' else if x.op == ir.Opcode.opDrop 'drop'
 				if self.promoted(ir.dropSrc(x)) 'promoted'
-					self.dropFields(f, k: k, box: ir.dropSrc(x), ty: ir.dropTy(f, x: x), tt: tt, reads: reads, b: b)
+					self.dropFields(f, k: k, box: ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 				end 'promoted'
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
 				if self.addressPromoted(x.dst) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
@@ -168,7 +168,7 @@ type BoxSlots
 
 	// findUses keeps each box whose address an instruction or a terminator of f reads as anything but the box of a field it
 	// reads, writes or drops, and records the fields of the others.
-	function findUses(mutates self, f ir.IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
+	function findUses(mutates self, f ir.IrFunction, p ast.Project, tt ast.TypeSlot)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrs.get(k).clone()
 			if x.op == ir.Opcode.opLoadField 'load'
@@ -181,7 +181,7 @@ type BoxSlots
 				self.usePart(ir.ownAtBase(x), offset: ir.ownAtOffset(x), kind: f.regAt(ir.regIndex(x.dst)))
 				self.keepRead(ir.ownedArray(x))
 			end 'own' else if x.op == ir.Opcode.opDrop 'drop'
-				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), tt: tt, reads: reads, b: b)
+				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), p: p, tt: tt)
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
 			end 'address' else if x.op != ir.Opcode.opAlloc 'other'
@@ -224,19 +224,19 @@ type BoxSlots
 
 	// useDrop records the fields that a drop of the box obj, of the type ty, drops, or keeps the box where that drop does
 	// more than drop its fields and give the box back.
-	function useDrop(mutates self, obj ir.Reg, ty ast.TypeID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
+	function useDrop(mutates self, obj ir.Reg, ty ast.TypeID, p ast.Project, tt ast.TypeSlot)
 		self.keepAddress(obj)
 		let box = try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")
 		if box == noBox then return
 		dropOffsets.clear()
 		dropTypes.clear()
-		if not ir.recordDrops(tt, reads: reads, b: b, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
+		if not ir.recordDrops(p, tt: tt, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
 			try kept.set(box - 1, value: true) otherwise panic("kept: index out of range")
 			return
 		end 'more'
 		for i in 0 upto dropOffsets.count() 'fields'
 			let offset = try dropOffsets.get(i) otherwise panic("dropOffsets: index out of range")
-			let kind = heldKind(tt, reads: reads, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
+			let kind = heldKind(tt, reads: p.types, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
 			self.usePart(obj, offset: offset, kind: kind)
 		end 'fields'
 	end 'useDrop'
@@ -347,10 +347,10 @@ type BoxSlots
 
 	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds
 	// something to drop.
-	function dropFields(mutates self, mutates f ir.IrFunction, k Count, box ir.Reg, ty ast.TypeID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins)
+	function dropFields(mutates self, mutates f ir.IrFunction, k Count, box ir.Reg, ty ast.TypeID, p ast.Project, tt ast.TypeSlot)
 		dropOffsets.clear()
 		dropTypes.clear()
-		if not ir.recordDrops(tt, reads: reads, b: b, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
+		if not ir.recordDrops(p, tt: tt, t: ty, offsets: dropOffsets, types: dropTypes) 'more'
 			panic("opt: a box made slots whose drop does more than drop its fields")
 		end 'more'
 		editor.remove(k)

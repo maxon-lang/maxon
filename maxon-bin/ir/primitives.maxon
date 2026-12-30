@@ -369,7 +369,7 @@ function literalInFlight(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return LiteralArray.make(box, arr: arr)
 end 'literalInFlight'
 
-function literalArray(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, count Count) returns Reg
+function literalArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, count Count) returns Reg
 	if count == 0 then return arrayNew(l, p: p, ms: ms, box: box)
 	let n = konst(l, value: try count as Word otherwise panic("ir: a literal of more elements than a word counts"))
 	return arrayNewWith(l, p: p, ms: ms, box: box, count: n)
@@ -561,7 +561,8 @@ function lowerManagedMemoryCreate(mutates l Lowerer, p ast.Project, mutates ms a
 	return arrayNewWith(l, p: p, ms: ms, box: a, count: argAt(args, index: 0))
 end 'lowerManagedMemoryCreate'
 
-// bufferStride is the bytes an element of the array takes in its buffer, which maxon's buffer states as its element size.
+// bufferStride is the bytes an element of the array takes in its buffer (ast.elementStride), which maxon's buffer states as its
+// element size.
 function bufferStride(p ast.Project, mutates ms ast.ModuleState, box ArrayBox, mutates targetReads ast.TargetReads) returns Word
 	let elem = arrayElem(p, ms: ms, box: box)
 	let stride = ast.elementStride(p, tt: ms.types, t: elem, targetReads: targetReads)
@@ -1072,14 +1073,15 @@ function lowerExchange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let addr = argAt(args, index: 0)
 	let value = argAt(args, index: 1)
 	let t = exprType(p, module: l.module, node: c.node)
-	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) gives exchangeWords(l, addr: addr, value: value, words: words)
-		heldWord gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
-		heldString gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
-		heldBox gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
-		heldTagged gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	return match heldAs(p, ms: ms, t: ty) 'holding'
+		address gives exchangeWords(l, addr: addr, value: value, words: inPlaceWords(p, tt: ms.types, t: ty))
+		word or
+		text or
+		box or
+		tagged gives exchangeWord(l, p: p, ms: ms, addr: addr, value: value, t: t)
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'lowerExchange'
 

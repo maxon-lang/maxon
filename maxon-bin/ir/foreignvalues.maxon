@@ -202,9 +202,9 @@ end 'givenValue'
 // copiesWhole is whether an array's buffer has elements of the type t with the very bytes that C has for them, so that all of them cross in
 // one copy: a byte, a word that C has as eight bytes, or a record of such words. An element that holds a pointer never does,
 // since the program keeps the number of its worker too.
-function copiesWhole(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns bool
+function copiesWhole(p ast.Project, mutates ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns bool
 	let value = ast.valueInC(p, ms: ms, from: from, t: t)
-	if plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: t) != value.size then return false
+	if plainElementBytes(p, tt: ms.types, t: t) != value.size then return false
 	if value.size == ast.packedElementBytes then return (try value.leaves.get(0) otherwise panic("ir: a value of C with no leaf")).cType == ast.CType.uint8
 	for leaf in value.leaves 'leaves'
 		if leaf.cType == ast.CType.pointer or leaf.cType.size() as Count != wordBytes then return false
@@ -276,7 +276,7 @@ end 'writeElements'
 
 // copiedWhole copies all the elements of the array arr at once between its buffer and where C has the first of them, the way that the
 // runtime function symbol does, and gives whether they are ones that can cross so.
-function copiedWhole(mutates l Lowerer, p ast.Project, ms ast.ModuleState, call ForeignCall, symbol Rt, place ForeignPlace, elements ForeignElements, arr Reg) returns bool
+function copiedWhole(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, symbol Rt, place ForeignPlace, elements ForeignElements, arr Reg) returns bool
 	if not copiesWhole(p, ms: ms, from: call.from, t: elements.element) then return false
 	let first = place.address(l)
 	let each = countReg(l, value: elements.step)
@@ -426,9 +426,9 @@ function newText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c
 		return runtime(l, symbol: Rt.rtForeignGivenText, kind: IrKind.kindString, args: argsOf2(call.given, b: at))
 	end 'narrow'
 	let units = ofGivenText(l, symbol: Rt.rtForeignGivenUnits, kind: IrKind.kindManaged, call: call, place: place, wide: true)
-	let text = unfilledRecord(l, p: p, ms: ms, t: t)
-	placePart(l, p: p, ms: ms, record: text, t: t, index: wideTextUnitsField, v: units)
-	return text
+	let text = NewRecord.begin(l, p: p, ms: ms, t: t)
+	text.place(l, p: p, ms: ms, index: wideTextUnitsField, v: units)
+	return text.value
 end 'newText'
 
 // The field of a WideText (stdlib/foreign/pointers.maxon).
@@ -465,19 +465,31 @@ function readValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'readValue'
 
 function readRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID, offsets ast.COffsets) returns Reg
-	let record = unfilledRecord(l, p: p, ms: ms, t: t)
+	let record = NewRecord.begin(l, p: p, ms: ms, t: t)
 	for (i, offset) in offsets.enumerated() 'fields'
 		let index = i as Count
 		let part = readValue(l, p: p, ms: ms, call: call, place: place.past(offset), t: partType(p, ms: ms, t: t, index: index))
-		placePart(l, p: p, ms: ms, record: record, t: t, index: index, v: part)
+		record.place(l, p: p, ms: ms, index: index, v: part)
 	end 'fields'
-	return record
+	return record.value
 end 'readRecord'
 
-// placePart is lentPart the other way: it gives the field at index of the new record of the type t its value v.
-function placePart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, record Reg, t ast.TypeID, index Count, v Reg)
-	placeField(l, p: p, ms: ms, obj: record, owner: t, index: index, t: partType(p, ms: ms, t: t, index: index), v: v, borrow: false)
-end 'placePart'
+// NewRecord is a record that unfilledRecord made, with the layout its fields are placed by.
+type NewRecord
+	export let value as Reg
+	let ty as ast.TypeID
+	let layout as ast.StorageLayout
+
+	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns NewRecord
+		let value = unfilledRecord(l, p: p, ms: ms, t: t)
+		return NewRecord{value: value, ty: t, layout: ast.emittedContents(p, tt: ms.types, t: t)}
+	end 'begin'
+
+	// place is lentPart the other way: it gives the record's field at index its value v.
+	function place(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, v Reg)
+		placeField(l, p: p, ms: ms, obj: value, owner: ty, layout: layout, index: index, t: partType(p, ms: ms, t: ty, index: index), v: v, borrow: false)
+	end 'place'
+end 'NewRecord'
 
 function readAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, place ForeignPlace, t ast.TypeID) returns Reg
 	let address = loadPlaced(l, place: place, cType: ast.CType.pointer)
@@ -504,14 +516,15 @@ end 'readElements'
 
 // unfilledRecord is a new value of the record t, whose fields are still to be placed: the words of one held in place, or its box.
 function unfilledRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
-	return match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) gives newArea(l, words: words)
-		heldBox gives recordAlloc(l, p: p, ms: ms, t: t)
-		heldWord gives panic("ir: a record held as no record is")
-		heldString gives panic("ir: a record held as no record is")
-		heldTagged gives panic("ir: a record held as no record is")
-		heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	return match heldAs(p, ms: ms, t: ty) 'holding'
+		address gives placedArea(l, p: p, ms: ms, t: ty)
+		box gives recordAlloc(l, p: p, ms: ms, t: t)
+		word or
+		text or
+		tagged gives panic("ir: a record held as no record is")
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'unfilledRecord'
 
@@ -519,10 +532,10 @@ end 'unfilledRecord'
 function addressValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, number Reg, address Reg, t ast.TypeID) returns Reg
 	let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
 	let owner = wrappingBin(l, op: BinOp.binMul, a: number, b: present, unsigned: true)
-	let record = unfilledRecord(l, p: p, ms: ms, t: t)
-	placePart(l, p: p, ms: ms, record: record, t: t, index: ast.pointerWorkerField, v: owner)
-	placePart(l, p: p, ms: ms, record: record, t: t, index: ast.pointerAddressField, v: address)
-	return record
+	let record = NewRecord.begin(l, p: p, ms: ms, t: t)
+	record.place(l, p: p, ms: ms, index: ast.pointerWorkerField, v: owner)
+	record.place(l, p: p, ms: ms, index: ast.pointerAddressField, v: address)
+	return record.value
 end 'addressValue'
 
 // pointerValue is a value of the type t, a foreign pointer or a ForeignMaybeNull with one, of an address that the call gave, null

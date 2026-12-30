@@ -66,10 +66,16 @@ function groupsOfCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'notGroups'
 	let first = ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 0)
 	let second = ast.typeArgAt(ms.types, reads: p.types, t: bt, index: 1)
-	let firstWords = countWord(valueWords(ms.types, reads: p.types, t: first))
-	let secondWords = countWord(valueWords(ms.types, reads: p.types, t: second))
+	let firstWords = halfWords(p, ms: ms, t: first)
+	let secondWords = halfWords(p, ms: ms, t: second)
 	return Groups.make(siteOf(l, p: p, node: c.node), first: first, second: second, firstWords: firstWords, secondWords: secondWords)
 end 'groupsOfCall'
+
+// halfWords is how many words a half of a pair of the type t takes: its bytes in its form.
+function halfWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Word
+	let form = ast.formKind(ms.types, reads: p.types, t: t)
+	return countWord(ast.emittedStride(p, tt: ms.types, t: t, holding: form) / wordBytes)
+end 'halfWords'
 
 // groupCount is the number of whole groups of the buffer arr.
 function groupCount(mutates l Lowerer, p ast.Project, g Groups, arr Reg) returns Reg
@@ -179,13 +185,13 @@ function pairLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	// points to.
 	if not lendsElementPlace(l, p: p, ms: ms, c: c) then return d
 	return match held(l, p: p, ms: ms, t: g.half(half)) 'holding'
-		heldAddress(_) gives d
-		heldWord gives addr
-		heldString gives addr
-		heldBox gives addr
-		heldInline(_) gives panic("ir: a half of a group held in place")
-		heldPacked gives panic("ir: a half of a group held in a byte")
-		heldTagged gives addr
+		address gives d
+		word or
+		text or
+		box or
+		tagged gives addr
+		inPlace gives panic("ir: a half of a group held in place")
+		packed gives panic("ir: a half of a group held in a byte")
 	end 'holding'
 end 'pairLend'
 

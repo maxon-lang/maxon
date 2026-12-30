@@ -43,8 +43,8 @@ end 'begin'
 // givesResult says how the function being lowered gives its result, of the type given by the convention result.
 function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, given ast.TypeID)
 	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
-	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
-	l.lentWords = lentWords(ms.types, reads: p.types, result: result, t: given)
+	l.resultWords = resultWords(p, tt: ms.types, result: result, t: given)
+	l.lentWords = lentWords(p, tt: ms.types, result: result, t: given)
 	l.b.f.takesArea = l.words.elementCount() == 0 and ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
 	if l.words.elementCount() == 0 then return
 	if l.resultWords != l.words.elementCount() then panic("lower: a tuple in registers whose elements are not its words")
@@ -119,14 +119,15 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 					placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
 				end 'kept'
 			end 'borrows' else 'owns'
-				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
-					heldAddress(words) then placeLocal(l, slot: slotOf(l, e: loc), words: words)
-					heldWord or
-					heldString or
-					heldBox or
-					heldTagged then continue 'each'
-					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+				let t = applyType(l, p: p, ms: ms, t: loc.ty)
+				match heldAs(p, ms: ms, t: t) 'holding'
+					address then placeLocal(l, slot: slotOf(l, e: loc), words: inPlaceWords(p, tt: ms.types, t: t))
+					word or
+					text or
+					box or
+					tagged then continue 'each'
+					inPlace or
+					packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 				end 'holding'
 			end 'owns'
 		end 'slotted'
@@ -159,7 +160,7 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let ty = applyType(l, p: p, ms: ms, t: loc.ty)
 		if loc.isCapture 'captured'
 			let byAddress = loc.captureConv != ast.Convention.convConsumes and capturesAddress(l, loc: loc)
-			l.b.f.debug.push(DebugEntry.capturedLocal(loc.name.clone(), ty: ty, past: captureOffset(loc), byAddress: byAddress, body: ownBody))
+			l.b.f.debug.push(DebugEntry.capturedLocal(loc.name.clone(), ty: ty, past: ast.currentCaptureOffset(loc.paramIndex), byAddress: byAddress, body: ownBody))
 		end 'captured' else if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
 			var word as Count
@@ -273,13 +274,13 @@ end 'adoptParams'
 // of nothing to drop.
 function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Index
 	match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(_) then return indexOf(adoptPlaced(l, p: p, ms: ms, index: index, t: t))
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then break
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+		address then return indexOf(adoptPlaced(l, p: p, ms: ms, index: index, t: t))
+		word or
+		text or
+		box or
+		tagged then break
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 	if not owning(kindOf(l, p: p, ms: ms, t: t)) then return noSlot
 	return indexOf(adopt(l, p: p, ms: ms, index: index, t: t))
@@ -356,7 +357,7 @@ end 'selfType'
 // A read through a frozen value uses the record it holds for both the offset and the interpreter's let mark.
 function fieldAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns (ast.TypeID, Count)
 	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
-	let offset = recordFieldOffset(ms.types, reads: p.types, owner: record, index: index)
+	let offset = recordFieldOffset(p, tt: ms.types, owner: record, index: index)
 	return (record, offset)
 end 'fieldAt'
 
@@ -366,13 +367,13 @@ end 'fieldAt'
 function fieldPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
 	let addr = fieldAddr(l, p: p, ms: ms, obj: obj, owner: owner, index: index)
 	return match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
-		heldInline(_) gives heldPlace(l, v: addr, kind: IrKind.kindScalar)
-		heldWord gives addr
-		heldString gives addr
-		heldBox gives addr
-		heldAddress(_) gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldPacked gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
-		heldTagged gives addr
+		inPlace gives heldPlace(l, v: addr, kind: IrKind.kindScalar)
+		word or
+		text or
+		box or
+		tagged gives addr
+		address or
+		packed gives panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 end 'fieldPlace'
 
@@ -814,13 +815,13 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		// A 'self' taken by address has a place, which is still not lent: only one held in place is.
 		if l.selfByAddress and p.moduleAt(l.mi).tree.kindOf(ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: value)) == ast.NodeKind.selfExpr then refuseSelfLent(l, p: p, ms: ms, e: value)
 		v = match held(l, p: p, ms: ms, t: exprType(p, module: l.module, node: value)) 'holding'
-			heldAddress(_) gives lowerExpr(l, p: p, ms: ms, e: value)
-			heldWord gives wordPlace(l, p: p, ms: ms, e: value)
-			heldString gives address(l, p: p, ms: ms, e: value)
-			heldBox gives address(l, p: p, ms: ms, e: value)
-			heldTagged gives address(l, p: p, ms: ms, e: value)
-			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+			address gives lowerExpr(l, p: p, ms: ms, e: value)
+			word gives wordPlace(l, p: p, ms: ms, e: value)
+			text or
+			box or
+			tagged gives address(l, p: p, ms: ms, e: value)
+			inPlace or
+			packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'changing' else if l.lentElements > 0 'lentTuple'
 		v = lentTuple(l, p: p, ms: ms, value: value)
@@ -874,6 +875,7 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let tuple = applyType(l, p: p, ms: ms, t: declared)
 	let area = areaReg(l, kind: kindOfType(p, ms: ms, t: tuple))
+	let layout = ast.emittedContents(p, tt: ms.types, t: tuple)
 	var elements = RegList.create(0)
 	if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.tupleExpr 'written'
 		let lit = structLitInfoAt(p, module: l.module, node: value)
@@ -884,7 +886,7 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		let box = lowerExpr(l, p: p, ms: ms, e: value)
 		for i in 0 upto l.lentElements 'elements'
 			let element = ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgAt(i)
-			elements.push(elementOf(l, p: p, ms: ms, obj: box, owner: tuple, index: i, t: element))
+			elements.push(elementOf(l, p: p, ms: ms, obj: box, owner: tuple, layout: layout, index: i, t: element))
 		end 'elements'
 	end 'place'
 	for i in 0 upto elements.count() 'stores'
@@ -892,16 +894,16 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		let v = elements.get(i)
 		// A tuple among them may lie in an area of this function (lenttuples.maxon).
 		if ast.isTupleType(ms.types, reads: p.types, t: element) 'tuple'
-			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element)
+			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, layout: layout, index: i, t: element)
 			fillTuple(l, dst: inner, src: v, shape: tupleShape(p, ms: ms, t: element))
 			continue 'stores'
 		end 'tuple'
 		if ast.isInterfaceValue(ms.types, reads: p.types, t: element) 'interface'
-			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element)
+			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, layout: layout, index: i, t: element)
 			copyWords(l, dst: inner, src: v, words: ifaceBoxWords, lends: true)
 			continue 'stores'
 		end 'interface'
-		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: true)
+		placeField(l, p: p, ms: ms, obj: area, owner: tuple, layout: layout, index: i, t: element, v: v, borrow: true)
 	end 'stores'
 	return area
 end 'lentTuple'
@@ -1020,14 +1022,15 @@ end 'storeAtPlace'
 
 // giveAt gives the caller's variable at addr, of the type t, the new value v.
 function giveAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, v Reg, t ast.TypeID)
-	match held(l, p: p, ms: ms, t: t) 'holding'
-		heldAddress(words) then copyToPlace(l, addr: addr, v: v, words: words)
-		heldWord or
-		heldString or
-		heldBox or
-		heldTagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: t)
-		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
-		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	let ty = applyType(l, p: p, ms: ms, t: t)
+	match heldAs(p, ms: ms, t: ty) 'holding'
+		address then copyToPlace(l, addr: addr, v: v, words: inPlaceWords(p, tt: ms.types, t: ty))
+		word or
+		text or
+		box or
+		tagged then storeAtPlace(l, p: p, ms: ms, addr: addr, v: v, t: t)
+		inPlace or
+		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 end 'giveAt'
 
@@ -1078,9 +1081,10 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		// A for over a run of keys counts from its start up to its end, read once where the loop starts.
 		let run = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
 		let runType = appliedTypeOf(l, p: p, ms: ms, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
-		let start = readField(l, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeStartField), kind: IrKind.kindScalar)
+		let layout = ast.emittedContents(p, tt: ms.types, t: runType)
+		let start = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeStartField), kind: IrKind.kindScalar)
 		emit(l, i: newStoreSlot(counter, src: start, borrow: false))
-		let past = readField(l, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeEndExclusiveField), kind: IrKind.kindScalar)
+		let past = readField(l, obj: run, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: ast.keyRangeEndExclusiveField), kind: IrKind.kindScalar)
 		emit(l, i: newStoreSlot(limit, src: past, borrow: false))
 	end 'keys' else 'bounds'
 		let counted = countedRange(l, p: p, ms: ms, s: s, characters: characters)
@@ -1222,7 +1226,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	zeroSlot(l, slot: index)
 	goTo(l, target: top)
 	let whole = load(l, slot: held)
-	let n = viewWord(l, view: whole, word: viewCountWord) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
+	let n = readField(l, obj: whole, offset: ast.viewCountOffset, kind: IrKind.kindScalar) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
 	whileBelow(l, index: index, bound: n, body: body, exit: exit)
 	let walking = load(l, slot: held)
 	let i = load(l, slot: index)
@@ -1363,14 +1367,15 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
 	var words = 0 as Count
 	if info.hasFactory 'factory'
-		words = match held(l, p: p, ms: ms, t: info.cursorTy) 'holding'
-			heldAddress(n) gives n
-			heldWord gives 0
-			heldString gives 0
-			heldBox gives 0
-			heldTagged gives 0
-			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+		let cursorTy = applyType(l, p: p, ms: ms, t: info.cursorTy)
+		words = match heldAs(p, ms: ms, t: cursorTy) 'holding'
+			address gives inPlaceWords(p, tt: ms.types, t: cursorTy)
+			word or
+			text or
+			box or
+			tagged gives 0
+			inPlace or
+			packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
 	end 'factory'
 	let placed = words > 0
