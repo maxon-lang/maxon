@@ -331,3 +331,44 @@ function bytesAppendWord(array Count, word Count, width Count, bigEndian bool)
 		__Raw.storeByte(at, offset: i, value: orderedWordByte(word as HashWord, index: i, width: width, bigEndian: bigEndian))
 	end 'bytes'
 end 'bytesAppendWord'
+
+// hashElements is hashWords of an array of elements of bytes bytes each, a number that hashWords does not take: the fold of
+// the bytes its elements take, as the array holds them.
+function hashElements(array Count, seed Count, bytes Count) returns Count
+	let length = collectionLength(array)
+	return hashSpanByTier(collectionPlace(array, index: 0, elementBytes: bytes), count: collectionBytes(length, elementBytes: bytes), seed: seed, aes: hashTierIsAes())
+end 'hashElements'
+
+// hashWidenedElements is hashWidenedBytes of an array of elements of bytes bytes each, 1, 2 or 4, with their sign where
+// signed: the fold of the words that hold the same values.
+function hashWidenedElements(array Count, seed Count, bytes Count, signed bool) returns Count
+	let length = collectionLength(array)
+	if length == 0 then return hashSpanByTier(0, count: 0, seed: seed, aes: hashTierIsAes())
+	let folding = collectionBytes(length, elementBytes: wordBytes)
+	let words = allocUncounted(folding)
+	let source = collectionPlace(array, index: 0, elementBytes: bytes)
+	for i in 0 upto length 'each'
+		__Raw.storeWord(words, offset: collectionBytes(i, elementBytes: wordBytes), value: widenedElement(source, offset: collectionBytes(i, elementBytes: bytes), bytes: bytes, signed: signed))
+	end 'each'
+	let folded = hashSpanByTier(words, count: folding, seed: seed, aes: hashTierIsAes())
+	freeUncounted(words)
+	return folded
+end 'hashWidenedElements'
+
+// widenedElement is the word that holds the value of the element of bytes bytes at offset.
+function widenedElement(source Count, offset Count, bytes Count, signed bool) returns Count
+	var value = 0 as Count
+	if bytes == byteBytes 'byte'
+		value = __Raw.loadByte(source, offset: offset) as Count
+	end 'byte' else if bytes == quarterWordBytes 'quarter'
+		value = __Raw.loadWord16(source, offset: offset)
+	end 'quarter' else if bytes == halfWordBytes 'half'
+		value = __Raw.loadWord32(source, offset: offset)
+	end 'half' else 'other'
+		panic("an element is widened from 1, 2 or 4 bytes")
+	end 'other'
+	if not signed then return value
+	// The values with the sign bit set are the top half of what the bytes hold.
+	let values = (1 as Count) shl (bytes * patternByteBits)
+	return value if value < values / 2 else __Raw.wrappingSub(value, right: values)
+end 'widenedElement'

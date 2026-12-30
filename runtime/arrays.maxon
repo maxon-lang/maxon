@@ -411,3 +411,77 @@ function copyBackward(source Count, target Count, count Count)
 		__Raw.storeByte(target, offset: left, value: __Raw.loadByte(source, offset: left))
 	end 'bytes'
 end 'copyBackward'
+
+// The entries of an array whose element's bytes the word and record entries do not take: a scalar held as a word in under a
+// word's bytes, and a record held in place whose bytes are no whole words. Each is given the bytes of an element and writes
+// no byte beside the elements it makes, so none of them touches a neighbour. The code that calls them finds, removes and
+// reserves such an element with recordsElem, recordsClose and recordsReserve, which take the bytes too.
+
+// arrayInsertSized moves an element of bytes bytes, 1, 2, 4 or 8, the low ones of word, in at an index, which may be the
+// length, after what follows moves up by one.
+function arrayInsertSized(array Count, index Count, word Count, bytes Count)
+	let at = collectionOpenGap(array, index: index, elementBytes: bytes)
+	writePattern(at, total: bytes, word: word, bytes: bytes)
+end 'arrayInsertSized'
+
+// arrayFillSized appends count elements of bytes bytes, 1, 2, 4 or 8, each the low bytes of word.
+function arrayFillSized(array Count, count Count, word Count, bytes Count)
+	if count == 0 then return
+	let at = collectionExtend(array, count: count, elementBytes: bytes)
+	writePattern(at, total: collectionBytes(count, elementBytes: bytes), word: word, bytes: bytes)
+end 'arrayFillSized'
+
+// recordsOpenSized is recordsOpen of a record of any number of bytes.
+function recordsOpenSized(array Count, index Count, bytes Count) returns Count
+	let at = collectionOpenGap(array, index: index, elementBytes: bytes)
+	fillBytes(at, count: bytes, value: 0 as Byte)
+	return at
+end 'recordsOpenSized'
+
+// recordsFillSized is recordsFill of records of any number of bytes.
+function recordsFillSized(array Count, count Count, bytes Count)
+	if count == 0 then return
+	let at = collectionExtend(array, count: count, elementBytes: bytes)
+	fillBytes(at, count: collectionBytes(count, elementBytes: bytes), value: 0 as Byte)
+end 'recordsFillSized'
+
+// writePattern writes total bytes from target on, above 0 and a whole number of elements of bytes bytes, each the low bytes
+// of word: the whole words with fillWords, and what is left in stores no wider than it, so that no byte past total is
+// written.
+function writePattern(target Count, total Count, word Count, bytes Count)
+	let pattern = spreadOverWord(word, bytes: bytes)
+	let words = __Raw.wrappingSub(total, right: total mod wordBytes)
+	fillWords(target, bytes: words, word: pattern)
+	var at = words
+	if __Raw.wrappingSub(total, right: at) >= halfWordBytes 'half'
+		__Raw.storeWord32(target, offset: at, value: pattern)
+		at = __Raw.wrappingAdd(at, right: halfWordBytes)
+	end 'half'
+	if __Raw.wrappingSub(total, right: at) >= quarterWordBytes 'quarter'
+		__Raw.storeWord16(target, offset: at, value: pattern)
+		at = __Raw.wrappingAdd(at, right: quarterWordBytes)
+	end 'quarter'
+	if at < total then __Raw.storeByte(target, offset: at, value: (pattern and byteMask) as Byte)
+end 'writePattern'
+
+let quarterWordBytes = 2 as Count
+
+// PatternWord is a word of bytes, whose shifts drop what passes its top.
+typealias PatternWord = bits(64)
+
+// spreadOverWord is the low bytes of word, 1, 2, 4 or 8 of them, repeated through a word, so that the word's bytes from any
+// element's start within it are that element's.
+function spreadOverWord(word Count, bytes Count) returns Count
+	if bytes == 0 or bytes > wordBytes or wordBytes mod bytes != 0 then panic("an element written from a word is of 1, 2, 4 or 8 bytes")
+	var pattern = word as PatternWord
+	var held = bytes
+	while held < wordBytes 'doublings'
+		let shift = held * patternByteBits
+		let low = (pattern shl (wordBits - shift)) shr (wordBits - shift)
+		pattern = low or (low shl shift)
+		held = held * 2
+	end 'doublings'
+	return pattern as Count
+end 'spreadOverWord'
+
+let patternByteBits = 8 as Count

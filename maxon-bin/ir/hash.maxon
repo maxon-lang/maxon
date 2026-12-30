@@ -49,8 +49,8 @@ end 'lowerHashArrayStorage'
 
 // storageFold is the fold of the bytes of the storage of an array that hashes as its storage under a seed: the bytes of an
 // array held one to a byte (rt.hash.bytes), or the words of one held a word to an element, each least significant first
-// (rt.hash.words). The library asks whether the array hashes so first, so an array of any other element never reaches it,
-// and traps.
+// (rt.hash.words), in under a word where its elements are (wordsFold). The library asks whether the array hashes so first,
+// so an array of any other element never reaches it, and traps.
 function storageFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, a ArrayBox, storage Reg, seed Reg) returns Reg
 	if not ast.storageHashes(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, elem: arrayElem(p, ms: ms, box: a)) 'elements'
 		seal(l, t: newTrap())
@@ -59,7 +59,7 @@ function storageFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let site = siteOf(l, p: p, node: c.node)
 	match elementWay(p, ms: ms, box: a) 'way'
 		packed then return bytesFold(l, p: p, ms: ms, site: site, a: a, storage: storage, seed: seed)
-		word then return entry(l, p: p, site: site, symbol: Rt.rtHashWords, kind: IrKind.kindScalar, args: argsOf2(storage, b: seed))
+		word then return wordsFold(l, p: p, ms: ms, site: site, a: a, storage: storage, seed: seed)
 		inPlace or
 		text or
 		box or
@@ -69,12 +69,30 @@ function storageFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	panic("lower: an array that hashes as its storage holds its elements in neither bytes nor words")
 end 'storageFold'
 
+// wordsFold is the fold of an array held a word to an element. Where an element takes under a word, its bytes are folded as
+// the array holds them (rt.hash.elements), but for those of an integer type that no alias names, which are folded as the
+// words of maxon's int (rt.hash.widenedElements), as bytesFold says.
+function wordsFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, a ArrayBox, storage Reg, seed Reg) returns Reg
+	if roomOf(p, ms: ms, box: a) == ElementRoom.word then return entry(l, p: p, site: site, symbol: Rt.rtHashWords, kind: IrKind.kindScalar, args: argsOf2(storage, b: seed))
+	var args = argsOf2(storage, b: seed)
+	args.push(elementBytes(l, p: p, ms: ms, box: a))
+	let elem = arrayElem(p, ms: ms, box: a)
+	if not isUnnamedInt(p, ms: ms, t: elem) then return entry(l, p: p, site: site, symbol: Rt.rtHashElements, kind: IrKind.kindScalar, args: args)
+	let negative = ast.typeEntry(ms.types, reads: p.types, t: elem).minVal.isNeg()
+	args.push(konst(l, value: (1 if negative else 0) as Word))
+	return entry(l, p: p, site: site, symbol: Rt.rtHashWidenedElements, kind: IrKind.kindScalar, args: args)
+end 'wordsFold'
+
+// isUnnamedInt is whether t is an integer type that no alias names, as a bare literal's, which is maxon's int.
+function isUnnamedInt(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.intRange and ast.typeEntry(ms.types, reads: p.types, t: t).name.isEmpty()
+end 'isUnnamedInt'
+
 // bytesFold is the fold of all the bytes of an array held one to a byte under a seed. An element of an integer type that no
 // alias names, as a bare literal's, is maxon's int, which its array holds in eight bytes: its bytes are folded each widened to
 // a word (rt.hash.widenedBytes), so that `[10, 20, 30]` hashes as the array of int(i64.min to i64.max) of the same values.
 function bytesFold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, a ArrayBox, storage Reg, seed Reg) returns Reg
-	let elem = arrayElem(p, ms: ms, box: a)
-	if ast.typeKind(ms.types, reads: p.types, t: elem) == ast.TypeKind.intRange and ast.typeEntry(ms.types, reads: p.types, t: elem).name.isEmpty() 'anonymous'
+	if isUnnamedInt(p, ms: ms, t: arrayElem(p, ms: ms, box: a)) 'anonymous'
 		return entry(l, p: p, site: site, symbol: Rt.rtHashWidenedBytes, kind: IrKind.kindScalar, args: argsOf2(storage, b: seed))
 	end 'anonymous'
 	let from = konst(l, value: 0 as Word)

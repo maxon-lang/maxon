@@ -1,0 +1,301 @@
+// An array entry that takes the bytes of an element writes the elements it is given and no byte beside them, whatever the
+// bytes and the count. Each array here lives in a room with a fence of a known byte on both sides: after each call its
+// elements are read back byte by byte against a model held in an array of words, and every byte of the room that no element
+// has reached still holds the fence. Arrays of the heap then take the same calls across growths, and the hash of an array's
+// elements is the hash of the same bytes, or of the same values as words.
+//> scalars of 1 bytes: ok
+//> scalars of 2 bytes: ok
+//> scalars of 4 bytes: ok
+//> scalars of 8 bytes: ok
+//> records of 1 bytes: ok
+//> records of 2 bytes: ok
+//> records of 3 bytes: ok
+//> records of 4 bytes: ok
+//> records of 6 bytes: ok
+//> records of 8 bytes: ok
+//> records of 12 bytes: ok
+//> records of 16 bytes: ok
+//> growth of 1 bytes: ok
+//> growth of 2 bytes: ok
+//> growth of 4 bytes: ok
+//> growth of 8 bytes: ok
+//> hashes of 1 bytes: ok
+//> hashes of 2 bytes: ok
+//> hashes of 4 bytes: ok
+
+let fence = 0x5A as Byte
+
+let fenceBytes = 32 as Count
+
+let roomElements = 64 as Count
+
+// testValue has every byte different and its high bits set, so a byte out of place and a store too wide both show.
+let testValue = 0x8877665544332211 as Count
+
+let testStep = 0x0101010101010101 as Count
+
+let fillCounts = [0, 1, 3, 2, 5, 17]
+
+function main() returns ExitCode
+	for bytes in [1, 2, 4, 8] 'scalars'
+		print("scalars of {bytes} bytes: {scalars(bytes as Count)}\n")
+	end 'scalars'
+	for bytes in [1, 2, 3, 4, 6, 8, 12, 16] 'records'
+		print("records of {bytes} bytes: {records(bytes as Count)}\n")
+	end 'records'
+	for bytes in [1, 2, 4, 8] 'growths'
+		print("growth of {bytes} bytes: {growth(bytes as Count)}\n")
+	end 'growths'
+	for bytes in [1, 2, 4] 'hashes'
+		print("hashes of {bytes} bytes: {hashes(bytes as Count)}\n")
+	end 'hashes'
+	return 0
+end 'main'
+
+// times is a product of two small counts.
+function times(a Count, b Count) returns Count
+	return try a * b otherwise panic("a product past a word")
+end 'times'
+
+// Fenced is an array in a room of its own, between two fences, and the model of its elements. high is the most elements it
+// has held.
+type Fenced
+	var box as Count
+	var room as Count
+	var model as Count
+	var bytes as Count
+	var record as bool
+	var high as Count
+
+	static function make(bytes Count, record bool) returns Fenced
+		let size = __Raw.wrappingAdd(times(roomElements, b: bytes), right: __Raw.wrappingAdd(fenceBytes, right: fenceBytes))
+		let room = alloc(size)
+		fillBytes(room, count: size, value: fence)
+		let box = alloc(arrayHeaderBytes)
+		__Raw.storeWord(box, offset: arrayDataOffset, value: __Raw.wrappingAdd(room, right: fenceBytes))
+		__Raw.storeWord(box, offset: arrayCapacityOffset, value: roomElements)
+		return Fenced{box: box, room: room, model: arrayWithOwnBox(), bytes: bytes, record: record, high: 0 as Count}
+	end 'make'
+
+	// check is "ok", or what differs after the call named.
+	function check(mutates self, call String) returns String
+		let length = arrayLength(model)
+		if length > high then high = length
+		let differs = differsFrom(box, model: model, bytes: bytes, record: record)
+		if not differs.isEmpty() then return "{call}: {differs}"
+		let data = __Raw.wrappingAdd(room, right: fenceBytes)
+		if not fenced(room, count: fenceBytes) then return "{call}: the fence before the room"
+		let past = times(high, b: bytes)
+		if not fenced(__Raw.wrappingAdd(data, right: past), count: __Raw.wrappingSub(__Raw.wrappingAdd(times(roomElements, b: bytes), right: fenceBytes), right: past)) then return "{call}: a byte past the elements"
+		return "ok"
+	end 'check'
+
+	function release(mutates self)
+		free(box)
+		free(room)
+		freeCollection(model)
+	end 'release'
+end 'Fenced'
+
+// fenced is whether each of the count bytes from at holds the fence.
+function fenced(at Count, count Count) returns bool
+	for i in 0 upto count 'bytes'
+		if __Raw.loadByte(at, offset: i) != fence then return false
+	end 'bytes'
+	return true
+end 'fenced'
+
+// elementByte is the byte at place of the element whose model word is value: of a scalar the word's own byte, and of a record
+// one more than the byte before it, but 0 throughout for a word of 0.
+function elementByte(value Count, place Count, record bool) returns Byte
+	if not record then return ((value shr times(place, b: 8)) and 0xFF) as Byte
+	if value == 0 then return 0 as Byte
+	return (__Raw.wrappingAdd(value, right: place) and 0xFF) as Byte
+end 'elementByte'
+
+function writeRecord(at Count, value Count, bytes Count)
+	for place in 0 upto bytes 'bytes'
+		__Raw.storeByte(at, offset: place, value: elementByte(value, place: place, record: true))
+	end 'bytes'
+end 'writeRecord'
+
+// differsFrom is empty where the array holds the elements of the model, and else what differs first.
+function differsFrom(box Count, model Count, bytes Count, record bool) returns String
+	let length = arrayLength(model)
+	if arrayLength(box) != length then return "length {arrayLength(box)}, not {length}"
+	for i in 0 upto length 'elements'
+		let value = __Raw.loadWord(arrayElem(model, index: i), offset: 0)
+		let at = recordsElem(box, index: i, bytes: bytes)
+		for place in 0 upto bytes 'bytes'
+			if __Raw.loadByte(at, offset: place) != elementByte(value, place: place, record: record) then return "byte {place} of element {i} of {length}"
+		end 'bytes'
+	end 'elements'
+	return ""
+end 'differsFrom'
+
+function scalars(bytes Count) returns String
+	var array = Fenced.make(bytes, record: false)
+	var value = testValue
+	for count in fillCounts 'fills'
+		value = __Raw.wrappingAdd(value, right: testStep)
+		arrayFillSized(array.box, count: count as Count, word: value, bytes: bytes)
+		arrayFill(array.model, count: count as Count, word: value)
+		let result = array.check("fill of {count}")
+		if result != "ok" then return result
+	end 'fills'
+	for index in [0, 5, 28, 1, 29] 'inserts'
+		value = __Raw.wrappingAdd(value, right: testStep)
+		arrayInsertSized(array.box, index: index as Count, word: value, bytes: bytes)
+		arrayInsert(array.model, index: index as Count, element: value)
+		let result = array.check("insert at {index}")
+		if result != "ok" then return result
+	end 'inserts'
+	for index in [0, 7, 30] 'removes'
+		recordsClose(array.box, index: index as Count, bytes: bytes)
+		_ = arrayRemove(array.model, index: index as Count)
+		let result = array.check("remove at {index}")
+		if result != "ok" then return result
+	end 'removes'
+	arrayShrink(array.box, length: 9)
+	arrayShrink(array.model, length: 9)
+	// A fill of 0 takes a negative value's bytes as any other's.
+	arrayFillSized(array.box, count: 3, word: __Raw.wrappingSub(0, right: 2), bytes: bytes)
+	arrayFill(array.model, count: 3, word: __Raw.wrappingSub(0, right: 2))
+	let refilled = array.check("fill after a shrink")
+	if refilled != "ok" then return refilled
+	// A span of the array appended to it, and another array moved in after it.
+	arrayAppendSpan(array.box, other: array.box, start: 1, count: 3, elementBytes: bytes)
+	arrayAppendSpan(array.model, other: array.model, start: 1, count: 3, elementBytes: wordBytes)
+	let spanned = array.check("append of a span")
+	if spanned != "ok" then return spanned
+	let other = arrayWithOwnBox()
+	let otherModel = arrayWithOwnBox()
+	arrayFillSized(other, count: 3, word: testValue, bytes: bytes)
+	arrayFill(otherModel, count: 3, word: testValue)
+	arrayAppendMoved(array.box, other: other, elementBytes: bytes)
+	arrayAppendMoved(array.model, other: otherModel, elementBytes: wordBytes)
+	freeCollection(other)
+	freeCollection(otherModel)
+	let moved = array.check("append of another array")
+	if moved != "ok" then return moved
+	recordsReserve(array.box, count: roomElements, bytes: bytes)
+	let reserved = array.check("reserve of the room")
+	array.release()
+	return reserved
+end 'scalars'
+
+function records(bytes Count) returns String
+	var array = Fenced.make(bytes, record: true)
+	var value = 1 as Count
+	for count in fillCounts 'fills'
+		recordsFillSized(array.box, count: count as Count, bytes: bytes)
+		arrayFill(array.model, count: count as Count, word: 0)
+		let filled = array.check("fill of {count}")
+		if filled != "ok" then return filled
+		value = __Raw.wrappingAdd(value, right: 16)
+		writeRecord(recordsOpenSized(array.box, index: 0, bytes: bytes), value: value, bytes: bytes)
+		arrayInsert(array.model, index: 0, element: value)
+		let opened = array.check("open before a fill of {count}")
+		if opened != "ok" then return opened
+	end 'fills'
+	for index in [3, 34, 1] 'opens'
+		value = __Raw.wrappingAdd(value, right: 16)
+		writeRecord(recordsOpenSized(array.box, index: index as Count, bytes: bytes), value: value, bytes: bytes)
+		arrayInsert(array.model, index: index as Count, element: value)
+		let result = array.check("open at {index}")
+		if result != "ok" then return result
+	end 'opens'
+	for index in [0, 7, 34] 'removes'
+		recordsClose(array.box, index: index as Count, bytes: bytes)
+		_ = arrayRemove(array.model, index: index as Count)
+		let result = array.check("remove at {index}")
+		if result != "ok" then return result
+	end 'removes'
+	// What a shrink leaves past the length is zeroed where it is opened or filled again.
+	arrayShrink(array.box, length: 2)
+	arrayShrink(array.model, length: 2)
+	_ = recordsOpenSized(array.box, index: 2, bytes: bytes)
+	arrayInsert(array.model, index: 2, element: 0)
+	recordsFillSized(array.box, count: 3, bytes: bytes)
+	arrayFill(array.model, count: 3, word: 0)
+	let refilled = array.check("open and fill after a shrink")
+	array.release()
+	return refilled
+end 'records'
+
+// growth takes the calls on arrays of the heap, one that begins with no buffer and one that begins with its elements in its
+// box, across the growths of each. No fence stands beside a buffer of the heap's, so what a growth leaves past the length is
+// filled with the fence and read back.
+function growth(bytes Count) returns String
+	for held in [0, 3] 'arrays'
+		let box = arrayWithOwnBox() if held == 0 else arrayNewWith(held as Count, elementBytes: bytes)
+		let model = arrayWithOwnBox()
+		var value = testValue
+		for count in [0, 1, 3, 1, 9, 2, 300] 'fills'
+			value = __Raw.wrappingAdd(value, right: testStep)
+			arrayFillSized(box, count: count as Count, word: value, bytes: bytes)
+			arrayFill(model, count: count as Count, word: value)
+			let differs = differsFrom(box, model: model, bytes: bytes, record: false)
+			if not differs.isEmpty() then return "fill of {count}: {differs}"
+		end 'fills'
+		recordsReserve(box, count: __Raw.wrappingAdd(arrayCapacity(box), right: 5), bytes: bytes)
+		for i in 0 upto 4 'inserts'
+			let length = arrayLength(box)
+			let used = times(length, b: bytes)
+			let spare = __Raw.wrappingSub(times(arrayCapacity(box), b: bytes), right: used)
+			fillBytes(__Raw.wrappingAdd(collectionData(box), right: used), count: spare, value: fence)
+			value = __Raw.wrappingAdd(value, right: testStep)
+			arrayInsertSized(box, index: 1, word: value, bytes: bytes)
+			arrayInsert(model, index: 1, element: value)
+			let past = __Raw.wrappingAdd(used, right: bytes)
+			if not fenced(__Raw.wrappingAdd(collectionData(box), right: past), count: __Raw.wrappingSub(spare, right: bytes)) then return "insert {i}: a byte past the elements"
+			let differs = differsFrom(box, model: model, bytes: bytes, record: false)
+			if not differs.isEmpty() then return "insert {i}: {differs}"
+		end 'inserts'
+		let full = arrayCapacity(box)
+		arrayFillSized(box, count: __Raw.wrappingSub(full, right: arrayLength(box)), word: value, bytes: bytes)
+		arrayFill(model, count: __Raw.wrappingSub(full, right: arrayLength(model)), word: value)
+		arrayInsertSized(box, index: full, word: testValue, bytes: bytes)
+		arrayInsert(model, index: full, element: testValue)
+		let grown = differsFrom(box, model: model, bytes: bytes, record: false)
+		if not grown.isEmpty() then return "insert that grows: {grown}"
+		freeCollection(box)
+		freeCollection(model)
+	end 'arrays'
+	return "ok"
+end 'growth'
+
+// hashes holds the fold of an array's elements to the fold of the same bytes in a byte array, and the fold of its elements
+// widened to the fold of the array of words that holds the same values, with their sign and without.
+function hashes(bytes Count) returns String
+	let box = arrayWithOwnBox()
+	let same = bytesWithOwnBox()
+	let signedWords = arrayWithOwnBox()
+	let unsignedWords = arrayWithOwnBox()
+	// The bits an element of 1, 2 or 4 bytes holds.
+	var held = 0xFF as Count if bytes == 1 else 0xFFFF
+	if bytes == 4 then held = 0xFFFFFFFF
+	for value in [1, 2, 3, 100, 127] 'values'
+		// Each value and its negative, whose bytes have the sign bit set.
+		for word in [value as Count, __Raw.wrappingSub(0, right: value as Count)] 'signs'
+			arrayInsertSized(box, index: arrayLength(box), word: word, bytes: bytes)
+			for place in 0 upto bytes 'bytes'
+				bytesInsert(same, index: bytesLength(same), value: elementByte(word, place: place, record: false))
+			end 'bytes'
+			arrayInsert(signedWords, index: arrayLength(signedWords), element: word)
+			arrayInsert(unsignedWords, index: arrayLength(unsignedWords), element: word and held)
+		end 'signs'
+		let seed = testValue
+		if hashElements(box, seed: seed, bytes: bytes) != hashBytes(same, at: 0, count: bytesLength(same), seed: seed) then return "the elements of {arrayLength(box)}"
+		if hashWidenedElements(box, seed: seed, bytes: bytes, signed: true) != hashWords(signedWords, seed: seed) then return "the signed values of {arrayLength(box)}"
+		if hashWidenedElements(box, seed: seed, bytes: bytes, signed: false) != hashWords(unsignedWords, seed: seed) then return "the unsigned values of {arrayLength(box)}"
+	end 'values'
+	let empty = arrayNew()
+	if hashElements(empty, seed: testValue, bytes: bytes) != hashWords(empty, seed: testValue) then return "the elements of none"
+	if hashWidenedElements(empty, seed: testValue, bytes: bytes, signed: true) != hashWords(empty, seed: testValue) then return "the values of none"
+	freeCollection(box)
+	freeCollection(same)
+	freeCollection(signedWords)
+	freeCollection(unsignedWords)
+	return "ok"
+end 'hashes'

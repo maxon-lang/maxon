@@ -996,8 +996,8 @@ function reserveWords(mutates b Fn, symbol ir.Rt, a ir.Reg, count ir.Word)
 	_ = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: room))
 end 'reserveWords'
 
-// fillRun appends count copies of word to the array or byte array a by the fill row symbol, in one call: a fill makes the room
-// for all of them at once.
+// fillRun calls the runtime entry symbol with the array or byte array a and two words: of a fill, a count and the word it
+// appends that many copies of in one call, making the room for all of them at once.
 function fillRun(mutates b Fn, symbol ir.Rt, a ir.Reg, count ir.Word, word ir.Word)
 	let room = b.konst(count)
 	let value = b.konst(word)
@@ -2431,3 +2431,101 @@ test 'a worker that finds no chunk left holds no report of another chunk back'
 		expectClean("seed {seed}", out: out, exit: 0)
 	end 'seeds'
 end 'a worker that finds no chunk left holds no report of another chunk back'
+
+// sized calls a runtime entry that takes an array, two words and then the bytes of an element.
+function sized(mutates b Fn, symbol ir.Rt, a ir.Reg, first ir.Word, second ir.Word, bytes ir.Word)
+	let one = b.konst(first)
+	let two = b.konst(second)
+	var args = regs3(a, b: one, c: two)
+	args.push(b.konst(bytes))
+	_ = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: args)
+end 'sized'
+
+// foundAt is the address that the entries of records give of the element at index of the array a.
+function foundAt(mutates b Fn, a ir.Reg, index ir.Word, bytes ir.Word) returns ir.Reg
+	let at = b.konst(index)
+	let size = b.konst(bytes)
+	return b.runtime(ir.Rt.rtRecsElem, kind: ir.IrKind.kindScalar, args: regs3(a, b: at, c: size))
+end 'foundAt'
+
+function writeScalarAt(mutates b Fn, a ir.Reg, index ir.Word)
+	let found = foundAt(b, a: a, index: index, bytes: 2)
+	let element = b.loadAt(found, kind: ir.IrKind.kindScalar)
+	b.writeAnswer(element)
+end 'writeScalarAt'
+
+function writeRecordAt(mutates b Fn, a ir.Reg, index ir.Word)
+	let found = foundAt(b, a: a, index: index, bytes: 12)
+	let word = b.loadField(found)
+	b.writeAnswer(word)
+end 'writeRecordAt'
+
+function writeArrayLength(mutates b Fn, a ir.Reg)
+	let length = b.runtime(ir.Rt.rtArrayLen, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+	b.writeAnswer(length)
+end 'writeArrayLength'
+
+// An array of scalars in under a word is the model's array of words: the entries that take an element's bytes insert and
+// fill its cells, and those of records find an element by its cell's address, close it and reserve its room. An array of
+// records of no whole words is its array of records.
+test 'the entries that take an element s bytes run on the model s arrays of words and of records'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let a = b.newArray()
+	sized(b, symbol: ir.Rt.rtArrayFillSized, a: a, first: 3, second: 7, bytes: 2)
+	sized(b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 1, second: 9, bytes: 2)
+	writeScalarAt(b, a: a, index: 0)
+	writeScalarAt(b, a: a, index: 1)
+	fillRun(b, symbol: ir.Rt.rtRecsClose, a: a, count: 0, word: 2)
+	writeScalarAt(b, a: a, index: 0)
+	fillRun(b, symbol: ir.Rt.rtRecsReserve, a: a, count: 20, word: 2)
+	writeCapacity(b, a: a)
+	writeArrayLength(b, a: a)
+	let records = b.newArray()
+	fillRun(b, symbol: ir.Rt.rtRecsFillSized, a: records, count: 2, word: 12)
+	let front = b.konst(0)
+	let twelve = b.konst(12)
+	let opened = b.runtime(ir.Rt.rtRecsOpenSized, kind: ir.IrKind.kindScalar, args: regs3(records, b: front, c: twelve))
+	let value = b.konst(5)
+	b.storeField(opened, src: value)
+	writeRecordAt(b, a: records, index: 0)
+	writeRecordAt(b, a: records, index: 1)
+	writeArrayLength(b, a: records)
+	b.drop(records)
+	b.drop(a)
+	expectOutput("sized entries", out: runMain(p, main: b.idle()), wanted: "7 9 9 20 3 5 0 3 ")
+end 'the entries that take an element s bytes run on the model s arrays of words and of records'
+
+// The words of the array hold 2 and 513, whose two low bytes are those of the byte array, so the two folds are one; the
+// fold of the words widened is that of the words themselves.
+test 'the hash of elements in under a word folds their low bytes, and widened folds their words'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let a = b.newArray()
+	for word in [513, 2] 'words'
+		sized(b, symbol: ir.Rt.rtArrayInsertSized, a: a, first: 0, second: word as ir.Word, bytes: 2)
+	end 'words'
+	let same = bytesWithRoom(b, room: 4)
+	for (at, byte) in [2, 0, 1, 2].enumerated() 'bytes'
+		fillRun(b, symbol: ir.Rt.rtBytesInsert, a: same, count: at as ir.Word, word: byte as ir.Word)
+	end 'bytes'
+	let seed = b.konst(41)
+	let width = b.konst(2)
+	let elements = b.runtime(ir.Rt.rtHashElements, kind: ir.IrKind.kindScalar, args: regs3(a, b: seed, c: width))
+	let from = b.konst(0)
+	let four = b.konst(4)
+	var args = regs3(same, b: from, c: four)
+	args.push(seed)
+	let folded = b.runtime(ir.Rt.rtHashBytes, kind: ir.IrKind.kindScalar, args: args)
+	let apart = b.binary(ir.BinOp.binXor, left: elements, right: folded, fail: ir.noBlock)
+	b.writeAnswer(apart)
+	var widening = regs3(a, b: seed, c: width)
+	widening.push(b.konst(1))
+	let widened = b.runtime(ir.Rt.rtHashWidenedElements, kind: ir.IrKind.kindScalar, args: widening)
+	let words = b.runtime(ir.Rt.rtHashWords, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: seed))
+	let widenedApart = b.binary(ir.BinOp.binXor, left: widened, right: words, fail: ir.noBlock)
+	b.writeAnswer(widenedApart)
+	b.drop(same)
+	b.drop(a)
+	expectOutput("hashes of elements", out: runMain(p, main: b.idle()), wanted: "0 0 ")
+end 'the hash of elements in under a word folds their low bytes, and widened folds their words'

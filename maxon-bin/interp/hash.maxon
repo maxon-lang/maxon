@@ -185,14 +185,29 @@ end 'entryHashBytes'
 // entryHashWords is the fold of the bytes of all the words of an array that holds a word to an element, each least
 // significant first, as the runtime's hashWords reads them where the array holds them.
 function entryHashWords(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a hash of an array's words")
+	try giveElementsHash(vm, f: f, x: x, width: ir.wordBytes)
+end 'entryHashWords'
+
+// entryHashElements is entryHashWords of elements of as many bytes as argument 2 says.
+function entryHashElements(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try giveElementsHash(vm, f: f, x: x, width: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)))
+end 'entryHashElements'
+
+// giveElementsHash gives the fold, under the seed that argument 1 is, of the width low bytes of each element of the array
+// that argument 0 is, the least significant first.
+function giveElementsHash(mutates vm Vm, f ir.IrFunction, x ir.Instr, width Count) throws Halt
+	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a hash of an array's elements")
 	var bytes = ByteArray.create(0)
 	let cells = readCells(vm, a: a, start: 0, count: collectionCount(vm, o: a))
-	for wordItem in cells 'words'
-		bytes.appendWord64(ir.bitsOfWord(vm.h.cellWords.nAt(wordItem)) as Word64)
-	end 'words'
+	for element in cells 'elements'
+		var left = ir.bitsOfWord(vm.h.cellWords.nAt(element)) as HashWord
+		for _ in 0 upto width 'bytes'
+			bytes.push((left and 0xFF) as Byte)
+			left = left shr hashBitsPerByte
+		end 'bytes'
+	end 'elements'
 	try giveSpanHash(vm, f: f, x: x, bytes: bytes, seedAt: 1, asWholeText: false)
-end 'entryHashWords'
+end 'giveElementsHash'
 
 // entryHashWidenedBytes is the fold of the bytes of a byte array each widened to a word, least significant byte first, as
 // the runtime's hashWidenedBytes folds them.
