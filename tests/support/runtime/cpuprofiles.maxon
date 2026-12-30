@@ -134,11 +134,11 @@
 		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
 	end 'sourcedCpuProfileBegun'
 
-	// cpuProfileEnded ends it, and gives the file's bytes and, at length, how many there are.
-	export function cpuProfileEnded(path String, sets length Count) returns Count
+	// cpuProfileEnded ends it, and gives the file's bytes and how many there are.
+	export function cpuProfileEnded(path String) returns (Count, Count)
 		let (stopped, osError) = stopCpuProfile()
 		if stopped != CpuProfileStop.completed then panic("the profile did not end whole: {stopped.name}, errno {osError}")
-		return fileRead(path, length: length)
+		return fileRead(path)
 	end 'cpuProfileEnded'
 
 	#if os(macOS)
@@ -311,21 +311,19 @@
 
 	// profileTold is how a profile's file ends, and how many samples it has. The file is gone after it.
 	export function profileTold(path String) returns String
-		var samples as Count
-		let way = profileEnd(path, samples: samples)
+		let (way, samples) = profileEnd(path)
 		return "{way}, {samples} samples"
 	end 'profileTold'
 
 	// profileEnd is how a profile's file ends, completed, aborted or profileUnended, and its count of samples. The file is gone after it.
-	export function profileEnd(path String, sets samples Count) returns String
-		var length as Count
-		let file = fileRead(path, length: length)
+	export function profileEnd(path String) returns (String, Count)
+		let (file, length) = fileRead(path)
 		fileRemoved(path)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
-		samples = recordsOf(first, past: past, tag: mxcpuRecSample)
-		if recordsOf(first, past: past, tag: mxcpuRecEnd) == 0 then return profileUnended
-		return "completed" if __Raw.loadWord(__Raw.wrappingSub(past, right: mxcpuEndBytes), offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted else "aborted"
+		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		if recordsOf(first, past: past, tag: mxcpuRecEnd) == 0 then return (profileUnended, samples)
+		return ("completed" if __Raw.loadWord(__Raw.wrappingSub(past, right: mxcpuEndBytes), offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted else "aborted", samples)
 	end 'profileEnd'
 
 	// The most digits of a place in the program's code as a trace gives it. An address in memory has more.
@@ -382,17 +380,17 @@
 	end 'isHexDigit'
 
 	// fileRead is the whole of a file, which the process keeps, and its length.
-	export function fileRead(path String, sets length Count) returns Count
+	export function fileRead(path String) returns (Count, Count)
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		__Raw.storeWord(words, offset: 0, value: 0)
 		__Raw.storeWord(words, offset: wordBytes, value: 0)
 		let room = readFileRoom(path, owned: false, lengthAddress: words, errorAddress: __Raw.wrappingAdd(words, right: wordBytes))
 		if __Raw.loadWord(words, offset: wordBytes) != 0 then panic("the file of a profile could not be read")
-		length = __Raw.loadWord(words, offset: 0)
+		let length = __Raw.loadWord(words, offset: 0)
 		let kept = keep(length)
 		copyBytes(room, target: kept, count: length)
 		freeUncounted(room)
-		return kept
+		return (kept, length)
 	end 'fileRead'
 
 	export function fileRemoved(path String)

@@ -1,5 +1,5 @@
-// A failure drops the value a `sets` parameter was given, once, by whatever road it leaves the function: a throw, a call that
-// passes its failure on, a match, a loop and a handler. The caller may give the variable a value again.
+// A failure drops the value a function made for its result, once, by whatever road it leaves the function: a throw, a call that
+// passes its failure on, a match, a loop and a handler. The caller may make the call again.
 //> fill 1 41 a text that is long enough for a box 41
 //> maybe failed
 //> nested 1 41
@@ -61,38 +61,41 @@ type Tag
 	end 'make'
 end 'Tag'
 
-function fill(sets t Tag, n Num) returns Num throws Fault
-	t = Tag.make(n)
+function fill(n Num) returns (Num, Tag) throws Fault
+	var t = Tag.make(n)
 	if n == 3 then throw Fault.failed
 	t = Tag.make(41)
 	if n == 4 then throw Fault.failed
-	return n
+	return (n, t)
 end 'fill'
 
-function maybe(sets t Tag, n Num) throws Fault
+function maybe(n Num) returns Tag throws Fault
+	var t as Tag
 	if n > 3 then t = Tag.make(n)
 	if n < 6 then throw Fault.failed
 	t = Tag.make(42)
+	return t
 end 'maybe'
 
-function nested(sets t Tag, n Num) returns Num throws Fault
-	let got = try fill(t, n: n)
+function nested(n Num) returns (Num, Tag) throws Fault
+	let (got, t) = try fill(n)
 	if n == 5 then throw Fault.failed
-	return got
+	return (got, t)
 end 'nested'
 
-function inMatch(sets t Tag, n Num) throws Fault
-	t = Tag.make(n)
+function inMatch(n Num) returns Tag throws Fault
+	let t = Tag.make(n)
 	match n 'k'
 		1 throws Fault.failed
 		2 then print("two\n")
 		default throws Fault.failed
 	end 'k'
+	return t
 end 'inMatch'
 
-function inLoop(sets t Tag, n Num) throws Fault
+function inLoop(n Num) returns Tag throws Fault
 	var i = 0 as Num
-	t = Tag.make(0)
+	var t = Tag.make(0)
 	while i < 4 'l'
 		t = Tag.make(i)
 		if i == n then throw Fault.failed
@@ -100,58 +103,53 @@ function inLoop(sets t Tag, n Num) throws Fault
 		if more.n == 3 and n == 7 then throw Fault.failed
 		i = i + 1
 	end 'l'
+	return t
 end 'inLoop'
 
-function inHandler(sets t Tag, n Num) throws Fault
-	var u as Tag
-	t = Tag.make(n)
-	_ = try fill(u, n: n) otherwise 'h'
+function inHandler(n Num) returns Tag throws Fault
+	var t = Tag.make(n)
+	let (_, u) = try fill(n) otherwise 'h'
 		t = Tag.make(77)
 		throw Fault.failed
 	end 'h'
 	print("handler not run {u.n}\n")
+	return t
 end 'inHandler'
 
-function caught(sets t Tag, n Num) returns Num
-	return try fill(t, n: n) otherwise 'h'
-		t = Tag.make(500)
-		return 5
+function caught(n Num) returns (Num, Tag)
+	return try fill(n) otherwise 'h'
+		let t = Tag.make(500)
+		return (5, t)
 	end 'h'
 end 'caught'
 
 function main() returns ExitCode
 	var i = 1 as Num
 	while i < 8 'all'
-		var a as Tag
-		var b as Tag
-		var c as Tag
-		var d as Tag
-		var e as Tag
-		var f as Tag
-		var g as Tag
-		if let got = try fill(a, n: i) 'one'
-			print("fill {got} {a.n} {a.text}\n")
+		if let filled = try fill(i) 'one'
+			print("fill {filled.0} {filled.1.n} {filled.1.text}\n")
 		end 'one' else 'two'
 			print("fill failed\n")
 		end 'two'
-		try maybe(b, n: i) otherwise 'five'
+		try maybe(i) otherwise 'five'
 			print("maybe failed\n")
 		end 'five'
-		if let got = try nested(c, n: i) 'three'
-			print("nested {got} {c.n}\n")
+		if let made = try nested(i) 'three'
+			print("nested {made.0} {made.1.n}\n")
 		end 'three' else 'four'
 			print("nested failed\n")
 		end 'four'
-		try inMatch(d, n: i) otherwise 'six'
+		try inMatch(i) otherwise 'six'
 			print("match failed\n")
 		end 'six'
-		try inLoop(e, n: i) otherwise 'seven'
+		try inLoop(i) otherwise 'seven'
 			print("loop failed\n")
 		end 'seven'
-		try inHandler(f, n: i) otherwise 'eight'
+		try inHandler(i) otherwise 'eight'
 			print("handler failed\n")
 		end 'eight'
-		print("caught {caught(g, n: i)} {g.n}\n")
+		let (got, g) = caught(i)
+		print("caught {got} {g.n}\n")
 		i = i + 1
 	end 'all'
 	return 0

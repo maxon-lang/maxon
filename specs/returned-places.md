@@ -2078,6 +2078,38 @@ error E2013: specs/returned-places/error.var-given-by-an-exchange-or-a-sets-para
 error E3904: specs/returned-places/error.var-given-by-an-exchange-or-a-sets-parameter.maxon:16:10: 'x' already has a value, but the 'sets' parameter 's' initialises its argument; declare a variable without a value: 'var x as T'
 ```
 
+<!-- test: error.var-given-by-an-exchange-or-a-mutates-parameter -->
+### A var of a borrowed result given a value by an exchange or a 'mutates' parameter
+Either would leave in the var what lies in no lender of it.
+
+```maxon
+typealias Names = Array with String
+
+function setText(mutates s String)
+	s = "set"
+end 'setText'
+
+function byAnExchange(all Names) returns borrowed String
+	var x = try all.get(0) otherwise panic("range")
+	_ = exchange(x, value: "exchanged")
+	return x
+end 'byAnExchange'
+
+function byAMutatesParameter(all Names) returns borrowed String
+	var x = try all.get(0) otherwise panic("range")
+	setText(x)
+	return x
+end 'byAMutatesParameter'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/returned-places/error.var-given-by-an-exchange-or-a-mutates-parameter.maxon:10:15: 'x' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds; bind it to a copy with '.clone()' to change it in place, or change the place it is bound to instead
+error E2013: specs/returned-places/error.var-given-by-an-exchange-or-a-mutates-parameter.maxon:16:10: 'x' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds; bind it to a copy with '.clone()' to change it in place, or change the place it is bound to instead
+```
+
 <!-- test: error.var-assigned-by-a-closure -->
 ### A closure that assigns a var it captures
 The closure changes the var, which owns nothing, and holds it while the closure lives.
@@ -2958,6 +2990,40 @@ end 'main'
 error E3927: specs/returned-places/error.view-given-by-an-exchange-or-a-sets-parameter.maxon:12:6: 'ArrayView with String' holds a borrow, so it cannot stand for the type parameter 'T', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
 error E3904: specs/returned-places/error.view-given-by-an-exchange-or-a-sets-parameter.maxon:18:10: 'view' already has a value, but the 'sets' parameter 'part' initialises its argument; declare a variable without a value: 'var x as T'
 error E3927: specs/returned-places/error.view-given-by-an-exchange-or-a-sets-parameter.maxon:24:2: this stores a value that borrows 'other' in 'view', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of 'other'
+```
+
+<!-- test: error.view-given-by-an-exchange-or-a-mutates-parameter -->
+### A view in a var given another by an exchange or a 'mutates' parameter
+Neither passes the store that is held to what the var borrows.
+
+```maxon
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+function setPart(mutates part Part, of Names)
+	part = try of.slice(0, endIndex: 1) otherwise panic("range")
+end 'setPart'
+
+function byAnExchange(all Names, other Names) returns borrowed String
+	var view = try all.slice(0, endIndex: 1) otherwise panic("range")
+	_ = exchange(view, value: try other.slice(0, endIndex: 1) otherwise panic("range"))
+	return try view.get(0) otherwise panic("range")
+end 'byAnExchange'
+
+function byAMutatesParameter(all Names, other Names) returns borrowed String
+	var view = try all.slice(0, endIndex: 1) otherwise panic("range")
+	setPart(view, of: other)
+	return try view.get(all.count() as ElementIndex) otherwise panic("range")
+end 'byAMutatesParameter'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/returned-places/error.view-given-by-an-exchange-or-a-mutates-parameter.maxon:12:6: 'ArrayView with String' holds a borrow, so it cannot stand for the type parameter 'T', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
+error E3927: specs/returned-places/error.view-given-by-an-exchange-or-a-mutates-parameter.maxon:18:2: this stores a value that borrows 'other' in 'view', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of 'other'
 ```
 
 <!-- test: error.view-in-a-record-given-another-source -->

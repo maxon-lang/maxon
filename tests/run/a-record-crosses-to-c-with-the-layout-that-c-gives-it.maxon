@@ -55,7 +55,7 @@ foreign type Reads has library library
 end 'Reads'
 
 foreign type Writes has library library
-	foreign function memcpy(sets to Row, from Letters, bytes CSize)
+	foreign function memcpy(mutates to Row, from Letters, bytes CSize)
 end 'Writes'
 
 #if os(Windows)
@@ -105,10 +105,14 @@ end 'Writes'
 	type Ends
 		export var reading as CInt
 		export var writing as CInt
+
+		static function unopened() returns Self
+			return Self{reading: -1, writing: -1}
+		end 'unopened'
 	end 'Ends'
 
 	foreign type Prints has library library
-		foreign function pipe(sets ends Ends) returns CInt
+		foreign function pipe(mutates ends Ends) returns CInt
 		foreign function writev(file CInt, texts Texts, count CInt) returns CLong
 		foreign function read(file CInt, mutates to Letters, size CSize) returns CLong
 		foreign function memcpy(mutates to Letters, from Printed, bytes CSize)
@@ -124,7 +128,7 @@ end 'Writes'
 	// printed is the bytes that writev reads at the addresses of the texts, each zero byte shown as a point, and whether the word of
 	// the second text of Printed is null.
 	function printed(mutates c Prints, name String, other Companion) returns String throws ForeignError
-		var ends as Ends
+		var ends = Ends.unopened()
 		if (try c.pipe(ends)) != 0 then panic("C made no pipe")
 		let written = try c.writev(ends.writing, texts: Texts.of(name, other: other), count: 2)
 		var buffer = Letters.create(64)
@@ -158,11 +162,11 @@ end 'reads'
 
 function writes(mutates c Writes, mutates bytes Letters) throws ForeignError
 	try bytes.set(0, value: 9) otherwise panic("the first byte")
-	var row as Row
+	var row = Row.sample()
 	try c.memcpy(row, from: bytes, bytes: rowBytes)
 	print("as C wrote it: {row.shown()}\n")
 	try bytes.set(24, value: 1) otherwise panic("the bool's byte")
-	var other as Row
+	var other = Row.sample()
 	try c.memcpy(other, from: bytes, bytes: rowBytes)
 	print("with one bool set: {other.shown()}\n")
 end 'writes'

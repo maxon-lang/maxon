@@ -1,5 +1,5 @@
 // Each error that ends a call of C beside every kind of argument: the number and the array that C may change have the values that they had
-// before, though C wrote them, the places that it sets have none, and the pointer that the call consumes has ended. No box is left of
+// before, though C wrote them, and the pointer that the call consumes has ended. No box is left of
 // what the call was given or what was built of its answer, on any way out. The function of the test's library writes 99 through both
 // pointers, the numbers that it is given to the two places and into its result, null for the file at the result 11, and crashes at 12: by
 // an illegal instruction on Windows, and by a write to an address that no process has elsewhere.
@@ -16,9 +16,9 @@
 // unsupported-targets: wasm32-wasi
 // native-only: foreignLibrary
 //> a call that returns: 15 15, then 99 and 99 5, 0 boxes left
-//> a number that C sets outside its range: outOfRange(which_copy), then 7 and 5 5, 0 boxes left
+//> a number that C writes outside its range: outOfRange(which_copy), then 7 and 5 5, 0 boxes left
 //> a result outside its range: outOfRange(which_copy), then 7 and 5 5, 0 boxes left
-//> null for a file that C sets: nullPointer(which_copy), then 7 and 5 5, 0 boxes left
+//> null for a file that C gives: nullPointer(which_copy), then 7 and 5 5, 0 boxes left
 //> a text that holds a zero: textHoldsZero, then 7 and 5 5, 0 boxes left
 //> a file of another value: pointerOfAnother(which_copy), then 7 and 5 5, 0 boxes left
 //> an array that is too large: tooLarge(which_copy), then 7 and 134217728 elements, 0 boxes left
@@ -62,9 +62,24 @@ typealias Small = int(0 to 100) implements CInt64
 typealias Smalls = Array with Small
 
 foreign type Beside has library besideLibraries
-	foreign function which_copy(answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, sets chosen Few, sets next Stream, consumes file Stream, name String) returns Few
+	foreign function which_copy(answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, mutates chosen Few, mutates next ForeignPointer, consumes file Stream, name String) returns Few
 	foreign function fopen(name String, mode String) returns Stream
+
+	// copied makes the call and ends the pointer that it takes from the address that C wrote.
+	function copied(mutates self, answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, mutates chosen Few, consumes file Stream, name String) returns Few throws ForeignError
+		var next = ForeignPointer.none
+		let given = try self.which_copy(answer, result: result, count: count, numbers: numbers, chosen: chosen, next: next, file: file, name: name)
+		let taken = try Stream.taking(next)
+		taken.abandon()
+		return given
+	end 'copied'
 end 'Beside'
+
+// BesideNull reads which_copy as a function that gives a pointer, which is null for a result of 0.
+foreign type BesideNull has library besideLibraries
+	foreign function which_copy(answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, mutates chosen Few, mutates next ForeignPointer, consumes file Stream, name String) returns Stream
+	foreign function fopen(name String, mode String) returns Stream
+end 'BesideNull'
 
 let tooMany = 134217728
 
@@ -101,16 +116,29 @@ function nul(mutates c Beside) returns Stream
 	return try c.fopen(emptyFile, mode: "r") otherwise panic("{emptyFile} was not opened")
 end 'nul'
 
+function nullFile(mutates c BesideNull) returns Stream
+	return try c.fopen(emptyFile, mode: "r") otherwise panic("{emptyFile} was not opened")
+end 'nullFile'
+
 // called makes the call and tells how it ended.
 function called(mutates c Beside, answer CInt, result CInt, mutates count CInt, mutates numbers Smalls, consumes file Stream, name String) returns String
-	var chosen as Few
-	var next as Stream
-	let given = try c.which_copy(answer, result: result, count: count, numbers: numbers, chosen: chosen, next: next, file: file, name: name) otherwise (e) 'failed'
+	var chosen = 10 as Few
+	let given = try c.copied(answer, result: result, count: count, numbers: numbers, chosen: chosen, file: file, name: name) otherwise (e) 'failed'
 		return callText(e)
 	end 'failed'
-	next.abandon()
 	return "{chosen} {given}"
 end 'called'
+
+// calledForNull makes the call that gives a null pointer and tells how it ended.
+function calledForNull(mutates c BesideNull, mutates count CInt, mutates numbers Smalls, consumes file Stream, name String) returns String
+	var chosen = 10 as Few
+	var next = ForeignPointer.none
+	let given = try c.which_copy(15, result: 0, count: count, numbers: numbers, chosen: chosen, next: next, file: file, name: name) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	given.abandon()
+	return "a file"
+end 'calledForNull'
 
 function shown(numbers Smalls) returns String
 	return numbers.joined(" ") if numbers.count() < 10 else "{numbers.count()} elements"
@@ -151,6 +179,21 @@ function ofAnother(mutates c Beside, mutates other Beside)
 	tell("a file of another value", how: first, left: try after - before otherwise panic("fewer boxes than before"))
 end 'ofAnother'
 
+// nullGiven makes the call whose result is null many times, after a first one whose text it keeps.
+function nullGiven(mutates c BesideNull)
+	var count = 7 as CInt
+	var numbers = [5, 5] as Smalls
+	let file = nullFile(c)
+	let first = "{calledForNull(c, count: count, numbers: numbers, file: file, name: "a name")}, then {count} and {shown(numbers)}"
+	let before = HeapStats.allocationsLive()
+	for _ in 0 upto rounds 'rounds'
+		let another = nullFile(c)
+		_ = calledForNull(c, count: count, numbers: numbers, file: another, name: "a name")
+	end 'rounds'
+	let after = HeapStats.allocationsLive()
+	tell("null for a file that C gives", how: first, left: try after - before otherwise panic("fewer boxes than before"))
+end 'nullGiven'
+
 function tooLarge(mutates c Beside)
 	var numbers = Smalls.filled(tooMany, value: 5)
 	var count = 7 as CInt
@@ -178,9 +221,11 @@ function main() returns ExitCode
 	var c = opened()
 	var other = opened()
 	several(c, title: "a call that returns", answer: 15, result: 15, name: "a name")
-	several(c, title: "a number that C sets outside its range", answer: 9, result: 15, name: "a name")
+	several(c, title: "a number that C writes outside its range", answer: 9, result: 15, name: "a name")
 	several(c, title: "a result outside its range", answer: 15, result: 21, name: "a name")
-	several(c, title: "null for a file that C sets", answer: 15, result: 11, name: "a name")
+	var nulls = try BesideNull.open() otherwise panic("a worker did not start")
+	nullGiven(nulls)
+	nulls.close()
 	several(c, title: "a text that holds a zero", answer: 15, result: 15, name: "a\0name")
 	ofAnother(c, other: other)
 	tooLarge(c)

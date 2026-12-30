@@ -60,10 +60,10 @@ named.
 ```maxon
 typealias Amount = int(0 to 1000)
 
-typealias Changer = function(mutates Amount, sets Amount)
+typealias Changer = function(mutates Amount, mutates Amount)
 
 interface Changes
-	function change(mutates held Amount, sets rest Amount)
+	function change(mutates held Amount, mutates rest Amount)
 end 'Changes'
 
 type Halver implements Changes
@@ -73,14 +73,14 @@ type Halver implements Changes
 		return Self{least: least}
 	end 'make'
 
-	function change(mutates held Amount, sets rest Amount)
+	function change(mutates held Amount, mutates rest Amount)
 		rest = held mod 2
 		held = held / 2
 		if held < least then panic("{held} is below {least}")
 	end 'change'
 end 'Halver'
 
-function thirds(mutates held Amount, sets rest Amount)
+function thirds(mutates held Amount, mutates rest Amount)
 	let halver = Halver.make(6)
 	rest = held mod 3
 	held = held / 3
@@ -88,14 +88,14 @@ function thirds(mutates held Amount, sets rest Amount)
 end 'thirds'
 
 function apply(changes Changes, mutates held Amount)
-	var rest as Amount
+	var rest = 0 as Amount
 	changes.change(held, rest: rest)
 	print("{held} {rest}\n")
 end 'apply'
 
 function through(change Changer, held Amount) returns Amount
 	var kept = held
-	var rest as Amount
+	var rest = 0 as Amount
 	change(kept, rest)
 	return kept
 end 'through'

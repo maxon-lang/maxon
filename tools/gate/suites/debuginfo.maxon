@@ -891,7 +891,7 @@ let renamedStops = ["self.count = try", "self.name = to", "_ = note(by)", "self.
 let stopsBeforeStore = 2 as Count
 
 // holdingsSteps drive the holdings program: the stop in main before its calls reads the values it holds (every holder and
-// form), and the stops in the functions read a parameter taken by value, by mutates, by sets and by consumes and a result.
+// form), and the stops in the functions read a parameter taken by value, by mutates and by consumes and a result.
 function holdingsSteps(source String) returns SessionSteps
 	var all = SessionSteps.create(0)
 	all.push(breakAt(lineOf(source, marker: "let hit = match found"), owner: "main", file: "holdings.maxon"))
@@ -955,7 +955,7 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(countOf("blank.size", display: "71"))
 	// A parameter taken by value.
 	pushStopReads(all, stop: stopIn("continue", owner: "viewed"), counts: [("p.x", "3"), ("p.y", "4")], texts: Reads.create(0))
-	// By mutates, in place, a word and a String by sets of the same address.
+	// By mutates, in place: a record, a word and a String.
 	pushStopReads(all, stop: stopIn("continue", owner: "changed"), counts: [("p.x", "70")], texts: Reads.create(0))
 	pushStopReads(all, stop: stopIn("continue", owner: "grown"), counts: [("n", "9")], texts: Reads.create(0))
 	pushStopReads(all, stop: stopIn("continue", owner: "labelled"), counts: Reads.create(0), texts: [("text", quoted("changed", length: 7))])
@@ -1417,9 +1417,8 @@ type ParamCheck
 	var words as DumpedWords
 	var unreadable as StringArray
 	var overnamed as StringArray
-	// Where held: the words that their function changes for its caller and that say at the breakpoint that nothing holds them, as a sets
-	// parameter does that its function has yet to give a value. A dump does not tell one from a mutates parameter, and one of those that
-	// comes in a register has none where its function never reads what it was passed.
+	// Where held: the words that their function changes for its caller and that say at the breakpoint that nothing holds them, as one
+	// that comes in a register does where its function never reads what it was passed.
 	var unset as StringArray
 	var held as bool
 
@@ -1562,14 +1561,15 @@ function describedParameters(dump String, what String) throws sys.Failure
 	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of {what} are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
 end 'describedParameters'
 
-// paramsGiven and paramsWeighed are the functions of the params program that give their sets parameter its value and are no copies: the
-// only parameters of the program's own functions that nothing holds a value of at their function's breakpoint.
+// paramsGiven and paramsWeighed are the functions of the params program that write a parameter whose value they never read and are no
+// copies: the only parameters of the program's own functions that nothing holds a value of at their function's breakpoint.
 let paramsGiven = "filled"
 
 let paramsWeighed = "weighed"
 
 // heldParameters fails where a parameter word of the params program, whose functions dump has, is in no register or slot at its
-// function's breakpoint, but for one by sets, which of the program's own functions are those of paramsGiven and paramsWeighed alone.
+// function's breakpoint, but for one by reference that is never read, which of the program's own functions are those of paramsGiven
+// and paramsWeighed alone.
 function heldParameters(dump String, what String) throws sys.Failure
 	let check = try checkedParameters(dump, held: true, what: what)
 	if check.unreadable.count() > 0 then throw sys.fail("debug info: {check.unreadable.count()} parameter words of {what} are not held in a register or a slot where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(check.unreadable)}")
@@ -1638,9 +1638,9 @@ let loopPasses = 6
 // placeStops are the stops, in the order the program reaches them and each as often, that read, on each pass of the loop of
 // paramsLoop, the variable that its first statement, which has no code, gives a parameter's value, and each parameter by
 // reference of the functions copied into changedInPlace before and after the stores through it: a scalar, one passed on to a copy in a copy, one that
-// two values meet in past a branch, two taken by sets, a box, an enum and a bool, whose value before the store is a comparison
+// two values meet in past a branch, two that the function only writes, a box, an enum and a bool, whose value before the store is a comparison
 // made at the branches that read it and in no register, a String, one whose value nothing
-// reads before its store, one that a loop carries, on two passes, a field of a box, on two calls, and the variable and the parameter of a call by sets that is no copy,
+// reads before its store, one that a loop carries, on two passes, a field of a box, on two calls, and the variable and the parameter of a call that only writes it and is no copy,
 // before the store and after it. Of paramsWeighed, whose words come back in registers where the target has any for them, they read what it
 // was lent in the frames around it as it stands there and once it returned, a variable and a field of a box, and what placeLender lent, as
 // it changes it, the functions called through a value and one that takes a bool also; what a call left where it has just returned or failed, and what a coroutine made of what it was
@@ -1656,7 +1656,7 @@ function placeStops(source String) returns PlaceStops
 	stops.push(PlaceStop.make("print(\"stepped", owner: "stepped", reads: [countOf("total", display: "50")]))
 	stops.push(PlaceStop.make("pick = pick", owner: "chosen", reads: [countOf("pick", display: "50")]))
 	stops.push(PlaceStop.make("print(\"chosen", owner: "chosen", reads: [countOf("pick", display: "90")]))
-	stops.push(PlaceStop.make("print(\"parting", owner: "parted", reads: [notYet("tens"), notYet("units")]))
+	stops.push(PlaceStop.make("print(\"parting", owner: "parted", reads: [countOf("tens", display: "0"), countOf("units", display: "0")]))
 	stops.push(PlaceStop.make("units = whole", owner: "parted", reads: [countOf("tens", display: "4")]))
 	stops.push(PlaceStop.make("print(\"parted", owner: "parted", reads: [countOf("tens", display: "4"), countOf("units", display: "5")]))
 	stops.push(PlaceStop.make("print(\"turning", owner: "turned", reads: [countOf("pair.first", display: "45"), countOf("pair.second", display: "5")]))
@@ -1675,11 +1675,11 @@ function placeStops(source String) returns PlaceStops
 	stops.push(PlaceStop.make("print(\"ticked", owner: "ticked", reads: [countOf("count", display: "8")]))
 	stops.push(PlaceStop.make("count = count", owner: "ticked", reads: [countOf("count", display: "8")]))
 	stops.push(PlaceStop.make("print(\"ticked", owner: "ticked", reads: [countOf("count", display: "9")]))
-	stops.push(PlaceStop.make("print(\"unfilled", owner: "changedInPlace", reads: [notYet("portion")]))
+	stops.push(PlaceStop.make("print(\"unfilled", owner: "changedInPlace", reads: [countOf("portion", display: "0")]))
 	stops.push(PlaceStop.make("print(\"filling", owner: paramsGiven, reads: [optimizedOut("share", typeName: "Count")]))
 	stops.push(PlaceStop.make("print(\"filled", owner: paramsGiven, reads: [countOf("share", display: "15")]))
 	stops.push(PlaceStop.make("print(\"portion", owner: "changedInPlace", reads: [countOf("portion", display: "16")]))
-	stops.push(PlaceStop.make("print(\"lending", owner: lender, reads: [countOf("load", display: "45"), notYet("left")]))
+	stops.push(PlaceStop.make("print(\"lending", owner: lender, reads: [countOf("load", display: "45"), countOf("left", display: "0")]))
 	stops.push(PlaceStop.make("print(\"weighing", owner: paramsWeighed, reads: [countOf("level", display: "45"), optimizedOut("rest", typeName: "Count"), aroundIn(2, owner: lender), countOf("load", display: "45")]))
 	stops.push(PlaceStop.make("print(\"weighed", owner: paramsWeighed, reads: [countOf("level", display: "50"), countOf("rest", display: "1"), aroundIn(2, owner: lender), countOf("load", display: "50")]))
 	stops.push(PlaceStop.make("print(\"load", owner: lender, reads: [countOf("load", display: "51"), countOf("left", display: "2")]))

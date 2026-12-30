@@ -1402,8 +1402,8 @@ end 'main'
 error E3919: specs/promise-must-use/error.a-tuple-assignment-that-drops-an-array-of-promises-is-refused.maxon:30:3: this assignment drops the value that 'ps' holds, but 'Array with (Promise with Resp)' cannot be dropped ('Array with (Promise with Resp)' holds 'Promise with Resp' as its elements; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); take each promise out, `await` it and end the value it gives, then end the empty collection with 'dropEmpty()', or move it on
 ```
 
-<!-- test: error.a-sets-parameter-written-twice-drops-the-first-promise -->
-The second assignment to a `sets` parameter drops the promise the first one stored.
+<!-- test: error.a-local-written-twice-drops-the-first-promise -->
+The second assignment to a local drops the promise the first one stored, though the local is then returned.
 
 ```maxon
 typealias Digit = int(0 to 99)
@@ -1427,21 +1427,21 @@ function make(code Digit) returns Resp
 	return Resp.create(code)
 end 'make'
 
-function giveP(sets p P)
-	p = async make(1)
+function giveP() returns P
+	var p = async make(1)
 	p = async make(2)
+	return p
 end 'giveP'
 
 function main() returns ExitCode
-	var p as P
-	giveP(p)
+	let p = giveP()
 	(await p).fin()
 	print("done\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3213: specs/promise-must-use/error.a-sets-parameter-written-twice-drops-the-first-promise.maxon:25:2: this drops 'p', which was never awaited, cancelled, stored or returned: `await p` and end the value it gives, store it or return it
+error E3213: specs/promise-must-use/error.a-local-written-twice-drops-the-first-promise.maxon:25:2: this drops 'p', which was never awaited, cancelled, stored or returned: `await p` and end the value it gives, store it or return it
 ```
 
 <!-- test: error.a-promise-overwritten-by-each-lap-of-a-loop-is-refused -->

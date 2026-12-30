@@ -45,6 +45,10 @@
 	type Guid
 		export let low as CUint64
 		export let high as CUint64
+
+		static function zero() returns Self
+			return Self{low: 0, high: 0}
+		end 'zero'
 	end 'Guid'
 
 	type Variant
@@ -55,6 +59,11 @@
 		static function word(value ForeignPointer) returns Self
 			return Self{tag: variantWord, value: value.clone(), rest: 0}
 		end 'word'
+
+		// empty is VT_EMPTY, which C may write over.
+		static function empty() returns Self
+			return Self{tag: 0, value: ForeignPointer.none, rest: 0}
+		end 'empty'
 	end 'Variant'
 
 	type CallResult
@@ -62,6 +71,10 @@
 		export let status as CInt
 		export let padding as CUint32
 		export let rest as CUint64
+
+		static function empty() returns Self
+			return Self{tag: 0, status: 0, padding: 0, rest: 0}
+		end 'empty'
 	end 'CallResult'
 
 	typealias Arguments = Array with ForeignPointer
@@ -73,18 +86,18 @@
 		foreign function CoInitializeEx(reserved ForeignPointer, flags CUint32) returns CInt
 		foreign function CoUninitialize()
 		foreign function CoSetProxyBlanket(proxy ForeignPointer, authentication CUint32, authorization CUint32, principal ForeignPointer, level CUint32, impersonation CUint32, identity ForeignPointer, capabilities CUint32) returns CInt
-		foreign function CLSIDFromString(text WideText, sets id Guid) returns CInt
-		foreign function CoCreateInstance(classId Guid, outer ForeignPointer, context CUint32, interfaceId Guid, sets locator ForeignPointer) returns CInt
+		foreign function CLSIDFromString(text WideText, mutates id Guid) returns CInt
+		foreign function CoCreateInstance(classId Guid, outer ForeignPointer, context CUint32, interfaceId Guid, mutates locator ForeignPointer) returns CInt
 		foreign function CoTaskMemAlloc(bytes CSize) returns ForeignPointer
 		foreign function CoTaskMemFree(memory ForeignPointer)
 		foreign function SysAllocString(text WideText) returns ForeignPointer
 		foreign function SysFreeString(text ForeignPointer)
 		foreign function SysStringLen(text ForeignPointer) returns CUint
 		foreign function VariantClear(value ForeignPointer) returns CInt
-		foreign function VariantChangeType(sets result Variant, source ForeignPointer, flags CUint16, target CUint16) returns CInt
-		foreign function DispCallFunc(instance ForeignPointer, offset CSize, convention CInt, resultType CUint16, count CUint, types VariantTypes, arguments Arguments, sets result CallResult) returns CInt
+		foreign function VariantChangeType(mutates result Variant, source ForeignPointer, flags CUint16, target CUint16) returns CInt
+		foreign function DispCallFunc(instance ForeignPointer, offset CSize, convention CInt, resultType CUint16, count CUint, types VariantTypes, arguments Arguments, mutates result CallResult) returns CInt
 		foreign function memcpy(destination ForeignPointer, source Variant, size CSize)
-		foreign function memmove(sets destination ForeignPointer, source ForeignPointer, size CSize)
+		foreign function memmove(mutates destination ForeignPointer, source ForeignPointer, size CSize)
 
 		// DispCallFunc expects pointers to VARIANTARGs, one pointer per argument. The WMI methods
 		// take only words and pointers in the Windows x64 integer argument slots.
@@ -102,7 +115,7 @@
 				words.push(word)
 				types.push(variantWord)
 			end 'args'
-			var result as CallResult
+			var result = CallResult.empty()
 			let offset = try (slot * pointerBytes) as CSize otherwise panic("the method index fits in a pointer")
 			let count = try words.count() as CUint otherwise panic("the parameter count fits in a UINT")
 			let status = try self.DispCallFunc(object, offset: offset, convention: stdcall, resultType: variantLong, count: count, types: types, arguments: words, result: result) otherwise (failure) 'failed'
@@ -119,16 +132,16 @@
 		end 'allocated'
 
 		function objectAt(mutates self, slot ForeignPointer) returns ForeignPointer throws Failure
-			var object as ForeignPointer
+			var object = ForeignPointer.none
 			try self.memmove(object, source: slot, size: pointerBytes) otherwise throw Failure.call("memmove")
 			if object == ForeignPointer.none then throw Failure.call("no WMI object")
 			return object
 		end 'objectAt'
 
 		function locator(mutates self) returns ForeignPointer throws Failure
-			var classId as Guid
-			var interfaceId as Guid
-			var object as ForeignPointer
+			var classId = Guid.zero()
+			var interfaceId = Guid.zero()
+			var object = ForeignPointer.none
 			try checkStatus(try self.CoInitializeEx(ForeignPointer.none, flags: apartmentThreaded) otherwise throw Failure.call("CoInitializeEx"), what: "CoInitializeEx")
 			try checkStatus(try self.CLSIDFromString(WideText.from(locatorClass), id: classId) otherwise throw Failure.call("CLSIDFromString"), what: "locator CLSID")
 			try checkStatus(try self.CLSIDFromString(WideText.from(locatorInterface), id: interfaceId) otherwise throw Failure.call("CLSIDFromString"), what: "locator IID")
@@ -168,7 +181,7 @@
 			try self.callWithText(object, slot: getProperty, texts: [name.clone()], tail: [null.clone(), slot.clone(), null.clone(), null.clone()], what: "Get({name})")
 			let tag = try self.readMemory(slot, count: variantTagBytes) otherwise throw Failure.call("read VARIANT")
 			if (try tag.readWord16(0) otherwise panic("a VARIANT tag is a word")) == variantNull then return Property.absent
-			var converted as Variant
+			var converted = Variant.empty()
 			let changed = try self.VariantChangeType(converted, source: slot, flags: 0, target: variantBstr) otherwise throw Failure.call("VariantChangeType")
 			let cleared = try self.VariantClear(slot) otherwise throw Failure.call("VariantClear")
 			try checkStatus(cleared, what: "VariantClear")

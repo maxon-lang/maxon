@@ -6,8 +6,8 @@
 // them, are passed on the stack on every target, which arm64's prologue loads; it never reads spare. The functions of
 // changedInPlace take parameters by reference and are copied into it, where what they are passed is in registers: a session
 // reads each before and after a store through it. climbed's is what a loop carries, which the session reads on two passes, and
-// ticked's a field of a box that stays on the heap. filled calls itself, so it is no copy, and its sets parameter has no value
-// before its store, nor has the variable that changedInPlace passes it.
+// ticked's a field of a box that stays on the heap. filled calls itself, so it is no copy, and never reads what its parameter
+// share holds before its store.
 union Refusal
 	refused
 end 'Refusal'
@@ -84,7 +84,7 @@ function chosen(mutates pick Count, high bool)
 	print("chosen\n")
 end 'chosen'
 
-function parted(whole Count, sets tens Count, sets units Count)
+function parted(whole Count, mutates tens Count, mutates units Count)
 	print("parting\n")
 	tens = whole / 10
 	units = whole mod 10
@@ -140,9 +140,11 @@ type Gear
 	end 'wind'
 end 'Gear'
 
-function filled(whole Count, sets share Count, depth Count)
+function filled(whole Count, mutates share Count, depth Count)
 	if depth > 0 'deeper'
-		filled(whole, share: share, depth: depth - 1)
+		var passed = 0 as Count
+		filled(whole, share: passed, depth: depth - 1)
+		share = passed
 		print("passed on\n")
 		return
 	end 'deeper'
@@ -153,9 +155,11 @@ function filled(whole Count, sets share Count, depth Count)
 end 'filled'
 
 // weighed is a call of its own, which a function takes back what it changed from in registers where the target has any for it.
-function weighed(mutates level Count, sets rest Count, depth Count)
+function weighed(mutates level Count, mutates rest Count, depth Count)
 	if depth > 0 'deeper'
-		weighed(level, rest: rest, depth: depth - 1)
+		var passed = 0 as Count
+		weighed(level, rest: passed, depth: depth - 1)
+		rest = passed
 		print("passed back\n")
 		return
 	end 'deeper'
@@ -167,10 +171,10 @@ function weighed(mutates level Count, sets rest Count, depth Count)
 	rest = rest mod 7 + 1
 end 'weighed'
 
-// restOf keeps what weighed sets in a local that its first statement declares with no value: like a parameter, the local has
-// records from the function's entry, one of them with a value. No run calls it, so it adds no stop to a session.
+// restOf keeps what weighed writes in a local that its first statement declares: like a parameter, the local has records from the
+// function's entry, one of them with a value. No run calls it, so it adds no stop to a session.
 function restOf(mutates level Count, by Count) returns Count
-	var rest as Count
+	var rest = 0 as Count
 	weighed(level, rest: rest, depth: by mod 2)
 	return rest
 end 'restOf'
@@ -193,12 +197,12 @@ end 'applied'
 
 function lent(seed Count)
 	var load = seed
-	var left as Count
+	var left = 0 as Count
 	print("lending\n")
 	weighed(load, rest: left, depth: 1)
 	print("load {load} {left}\n")
 	var gear = Gear.make(seed, teeth: 9)
-	var over as Count
+	var over = 0 as Count
 	weighed(gear.teeth, rest: over, depth: 0)
 	print("teeth {gear.turns} {gear.teeth} {over}\n")
 end 'lent'
@@ -223,7 +227,7 @@ function geared(mutates crate Crate, depth Count)
 		print("geared {crate.loud}\n")
 		return
 	end 'deeper'
-	var rest as Count
+	var rest = 0 as Count
 	weighed(crate.gear.teeth, rest: rest, depth: 0)
 	print("rest {rest}\n")
 end 'geared'
@@ -257,10 +261,10 @@ end 'turnedBy'
 // them through a function value, a bool, which the call changes in a slot of the frame's own, and a variable that a closure borrows.
 function lentPlaces(change Changer, seed Count)
 	var crate = Crate.make(seed)
-	var rest as Count
+	var rest = 0 as Count
 	weighed(crate.gear.turns, rest: rest, depth: 0)
 	print("nested {rest}\n")
-	var other as Count
+	var other = 0 as Count
 	weighed(try crate.counts.get(1) otherwise return, rest: other, depth: 0)
 	print("element {other}\n")
 	geared(crate, depth: 1)
@@ -298,11 +302,11 @@ end 'strains'
 
 // lentLater is a coroutine that lends on a field, an element and a word of the places that awaiting lent it.
 function lentLater(mutates crate Crate, mutates level Count) returns Count
-	var one as Count
+	var one = 0 as Count
 	weighed(crate.gear.turns, rest: one, depth: 0)
-	var two as Count
+	var two = 0 as Count
 	weighed(try crate.counts.get(1) otherwise return 0, rest: two, depth: 0)
-	var three as Count
+	var three = 0 as Count
 	weighed(level, rest: three, depth: 0)
 	return one mod 64 + two mod 64 + three mod 64
 end 'lentLater'
@@ -326,8 +330,8 @@ function changedInPlace(seed Count)
 	print("{total}\n")
 	chosen(total, high: seed > 40)
 	print("{total}\n")
-	var tens as Count
-	var units as Count
+	var tens = 0 as Count
+	var units = 0 as Count
 	parted(seed, tens: tens, units: units)
 	print("{tens} {units}\n")
 	var pair = Pair.make(seed, second: units)
@@ -355,7 +359,7 @@ function changedInPlace(seed Count)
 	var gear = Gear.make(units, teeth: 7)
 	gear.wind(units mod 4)
 	print("{gear.turns} {gear.teeth}\n")
-	var portion as Count
+	var portion = 0 as Count
 	print("unfilled\n")
 	filled(seed, share: portion, depth: 1)
 	print("portion {portion}\n")

@@ -1,0 +1,112 @@
+// A failure that leaves the function drops what the function holds, so where that may be a value that must be ended the failure
+// is refused, by whatever road it leaves: a throw, a call that passes its failure on, an arm of a match, a handler, a value that
+// a call gave, and where only one path gave the value.
+typealias Num = int(0 to 1000000)
+
+enum Fault implements Error
+	failed
+end 'Fault'
+
+type Db is noncopyable
+	export let n as Num
+
+	static function make(n Num) returns Db
+		return Db{n: n}
+	end 'make'
+
+	function abandon(destructs self)
+		print("ended {n}\n")
+	end 'abandon'
+end 'Db'
+
+// Tag is a droppable value in a heap box.
+type Tag
+	export var text as String
+	export var n as Num
+
+	static function make(n Num) returns Tag
+		return Tag{text: "a text that is long enough for a box {n}", n: n}
+	end 'make'
+end 'Tag'
+
+function check(n Num) throws Fault
+	if n == 3 then throw Fault.failed
+end 'check'
+
+function thrown(fail bool) returns Db throws Fault
+	let db = Db.make(1)
+	if fail then throw Fault.failed
+	return db
+end 'thrown'
+
+function passedOn(n Num) returns Db throws Fault
+	let db = Db.make(1)
+	try check(n)
+	return db
+end 'passedOn'
+
+function inMatch(n Num) returns Db throws Fault
+	let db = Db.make(1)
+	match n 'k'
+		1 throws Fault.failed
+		default then print("other\n")
+	end 'k'
+	return db
+end 'inMatch'
+
+function inHandler(n Num) returns Db throws Fault
+	let db = Db.make(1)
+	try check(n) otherwise throw Fault.failed
+	return db
+end 'inHandler'
+
+function givenByACall(n Num) returns Db throws Fault
+	let db = try passedOn(n)
+	if n == 4 then throw Fault.failed
+	return db
+end 'givenByACall'
+
+function givenOnOnePath(n Num) throws Fault
+	var db as Db
+	if n < 9 then db = Db.make(1)
+	throw Fault.failed
+end 'givenOnOnePath'
+
+function besideAnother(n Num) returns (Tag, Db) throws Fault
+	let db = Db.make(n)
+	let tag = Tag.make(n)
+	if n == 3 then throw Fault.failed
+	return (tag, db)
+end 'besideAnother'
+
+function generic(consumes from T, n Num) uses T returns T throws Fault
+	let x = from
+	try check(n)
+	return x
+end 'generic'
+
+function later(n Num) returns Num
+	return n
+end 'later'
+
+function started(n Num) returns Promise with Num throws Fault
+	let q = async later(n)
+	if n == 3 then throw Fault.failed
+	return q
+end 'started'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3919 at 38:15
+// expect-error: E3919 at 44:6
+// expect-error: E3919 at 51:5
+// expect-error: E3919 at 59:25
+// expect-error: E3919 at 65:17
+// expect-error: E3919 at 70:2
+// expect-error: E3919 at 78:17
+// expect-error: E3919 at 84:6
+// expect-error: E3213 at 94:17
+
+// unsupported-targets: wasm32-wasi

@@ -4402,8 +4402,8 @@ end 'main'
 error E3005: specs/enum-full/error.return-match.maxon:45:11: Value 98 is outside the range of 'Index' (int(0 to 3)) — 'Index' does not hold every value of 'int(0 to 98)': cast it with 'as Index', which fails or converts a value outside 'Index', or give it a type that 'Index' holds
 ```
 
-<!-- test: error.sets-param -->
-A program of the review of constant fits, `review-char2/b/sets-param.maxon`, is refused: throwing function requires try: 'get'.
+<!-- test: error.mutates-param-forgets-a-guard -->
+What a guard said of a variable is forgotten where a `mutates` parameter is given it: throwing function requires try: 'get'.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -4446,7 +4446,7 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function give(sets w Wide)
+function give(mutates w Wide)
 	w = Wide.big
 end 'give'
 
@@ -4460,7 +4460,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/enum-full/error.sets-param.maxon:51:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3057: specs/enum-full/error.mutates-param-forgets-a-guard.maxon:51:21: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
 ```
 
 <!-- test: error.shifts -->

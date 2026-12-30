@@ -1,4 +1,4 @@
-// A pointer that C gives, as a result, through a parameter that it sets and in a record or an array, crosses back to the worker that gave it.
+// A pointer that C gives, as a result, through a parameter that it writes and in a record or an array, crosses back to the worker that gave it.
 // A null one is `ForeignPointer.none`, or the null of a ForeignMaybeNull with a declared pointer, and fails the call with nullPointer without it. One
 // that C sets where it may be null is a ForeignPointer, which `taking` makes the declared pointer where it is not null. A call of
 // another value with it fails with pointerOfAnother before C runs, by itself, in a record and as the second element of an array: an
@@ -17,7 +17,7 @@
 //> a file: written 0, closed 0
 //> a file that is not there: nullPointer(fopen), and where null is none: none
 //> a file that C sets: 0, read "a line", closed 0
-//> one that is not there: nullPointer(fopen_s), and where null is none: 2 with none
+//> one that is not there: nullPointer(Stream.taking), and where null is none: 2 with none
 //> in a record: 5 true, 5 characters
 //> in an array: true true, 5 characters
 //> with another value: pointerOfAnother(strlen), in a record pointerOfAnother(memcpy), in an array pointerOfAnother(memmove)
@@ -63,19 +63,26 @@ foreign type Crt has library library
 	foreign function abs(n CInt) returns CInt
 	foreign function fopen(name String, mode String) returns Stream
 	foreign function _fsopen(name String, mode String, sharing CInt) returns MaybeStream
-	foreign function fopen_s(sets stream Stream, name String, mode String) returns CInt
+	foreign function fopen_s(mutates stream ForeignPointer, name String, mode String) returns CInt
 	foreign function fputs(text String, stream Stream) returns CInt
 	foreign function fgets(mutates line Letters, size CInt, stream Stream) returns ForeignPointer
 	foreign function fflush(stream MaybeStream) returns CInt
 	foreign function fclose(consumes stream Stream) returns CInt
+
+	// readable gives the file that fopen_s writes for name, and at failed what fopen_s returns.
+	export function readable(mutates self, name String, mutates failed CInt) returns Stream throws ForeignError
+		var address = ForeignPointer.none
+		failed = try self.fopen_s(address, name: name, mode: "r")
+		return try Stream.taking(address)
+	end 'readable'
 end 'Crt'
 
 foreign type OptionalCrt has library library
-	foreign function fopen_s(sets stream ForeignPointer, name String, mode String) returns CInt
+	foreign function fopen_s(mutates stream ForeignPointer, name String, mode String) returns CInt
 
 	// opened tells what fopen_s returns, and whether it set a file.
 	export function opened(mutates self, name String) returns String throws ForeignError
-		var address as ForeignPointer
+		var address = ForeignPointer.none
 		let failed = try self.fopen_s(address, name: name, mode: "r")
 		let stream = try Stream.taking(address) otherwise return "{failed} with none"
 		return abandoned(stream)
@@ -141,8 +148,8 @@ function files(mutates c Crt, name String, missing String) throws ForeignError
 end 'files'
 
 function readBack(mutates c Crt, name String) returns String
-	var stream as Stream
-	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
+	var failed = -1 as CInt
+	let stream = try c.readable(name, failed: failed) otherwise (e) 'failed'
 		return callText(e)
 	end 'failed'
 	var line = Letters.create(20)

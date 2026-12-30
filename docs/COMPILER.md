@@ -5624,7 +5624,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   `debug info` step builds programs on the four native targets with and without the flag, compares the executables, verifies the
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin` and
   each function of it to no more names marked as parameters than it is passed words, and on each target of the params program (`tests/check/debug-info-params.maxon`), to a register or a slot where a breakpoint on its
-  function stops, but for a `sets` parameter, or a `mutates` one that is never read, which nothing holds there, reads on a host the debugger serves, at each pass of a loop
+  function stops, but for a `mutates` parameter that is never read, which nothing holds there, reads on a host the debugger serves, at each pass of a loop
   after a first statement with no code, the local that statement declares, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, holds the dump of that program on each target to where
   its sessions stop (a breakpoint on a function inside it on its first statement's line, and a local held where control
@@ -5636,11 +5636,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   has one value of each way `ast.holdingKind` keeps a value in each holder: its dump on each target holds the in-place marks, the
   offsets and the strides the layout owner gives, and on such a host the debugger reads back what a local, a field (two levels
   deep), an array's element (a record held in place, a word, a String, a box, a packed enum), a union's payload, and a
-  parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. There a session of the params program also
-  reads the `mutates` and `sets` parameters of functions copied into their caller, before and after a store through each: a
+  parameter taken by value, `mutates` and `consumes` and a result hold. There a session of the params program also
+  reads the `mutates` parameters of functions copied into their caller, before and after a store through each: a
   number, an enum, a `bool` (optimized out before the store, being a comparison sunk to its branches), a String, a record, one passed on to a copy in a copy, one that two values meet in, one that a loop
-  carries, on two passes, and a field of a box; it reads that the `sets` parameter of a function that is no copy, and the variable
-  passed for it, have no value before the store, what a function that is no copy has written so far to its `mutates` and `sets`
+  carries, on two passes, and a field of a box; it reads that a `mutates` parameter which a function that is no copy never reads has
+  no value before the store, what a function that is no copy has written so far to its `mutates`
   parameters, in it and in the variable or the field that a frame around it lent, and after the call; a field of a box in a box, an element and
   a variable that a closure borrows, lent by the call of a name, by a function that calls itself and by a function value, whose address only a register has, and a `bool` field; the step into a function
   called through a value, its trace, which names no stub, and what its caller lent it; and no parameter by reference of that program on any target, or of `maxon-bin`, is at a constant address. The values are asserted, so a change of how a

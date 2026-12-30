@@ -115,14 +115,12 @@
 
 		// guardedAltStack maps guardRegionBytes of PROT_NONE immediately below a RW stack area of at least bytes, returning the
 		// stack's base address (one byte above the guard).
-		export function guardedAltStack(bytes Count, sets mapping Count, sets mappedBytes Count) returns Count
+		export function guardedAltStack(bytes Count) returns (Count, Count, Count)
 			let total = __Raw.wrappingAdd(guardRegionBytes, right: roundUpPage(bytes))
 			let base = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: total, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: u64.max as Count, arg6: 0)
 			if failed(base) then panic("mmap for guarded altstack failed")
 			if failed(__Raw.syscall3(linuxSysMprotect, arg1: base, arg2: guardRegionBytes, arg3: linuxProtNone)) then panic("mprotect for altstack guard failed")
-			mapping = base
-			mappedBytes = total
-			return __Raw.wrappingAdd(base, right: guardRegionBytes)
+			return (__Raw.wrappingAdd(base, right: guardRegionBytes), base, total)
 		end 'guardedAltStack'
 
 		export function unmapGuardedAltStack(mapping Count, mappedBytes Count)
@@ -196,9 +194,7 @@
 		function foreignThreadEntry(context Count)
 			let record = testThreadArgument(context)
 			let altBytes = __Raw.loadWord(record, offset: foreignAltBytesOffset)
-			var mapping as Count
-			var mappedBytes as Count
-			let altBase = guardedAltStack(altBytes, mapping: mapping, mappedBytes: mappedBytes)
+			let (altBase, mapping, mappedBytes) = guardedAltStack(altBytes)
 			let oldStack = __Raw.frameBuffer(linuxStackRecordBytes)
 			fillWords(oldStack, bytes: linuxStackRecordBytes, word: 0)
 			installAltStack(altBase, bytes: altBytes, oldRecord: oldStack)
@@ -327,14 +323,12 @@
 			return __Raw.wrappingAdd(bytes, right: mask) and not mask
 		end 'roundUpPage'
 
-		export function guardedAltStack(bytes Count, sets mapping Count, sets mappedBytes Count) returns Count
+		export function guardedAltStack(bytes Count) returns (Count, Count, Count)
 			let total = __Raw.wrappingAdd(guardRegionBytes, right: roundUpPage(bytes))
 			let base = mappedPages(nullPointer, bytes: total, protection: macosProtReadWrite, flags: macosMapAnonPrivate)
 			if failed(base) then panic("mmap for guarded altstack failed")
 			if failed(checkedInt(__Raw.callImport3("mprotect", arg1: base, arg2: guardRegionBytes, arg3: macosProtNone))) then panic("mprotect for altstack guard failed")
-			mapping = base
-			mappedBytes = total
-			return __Raw.wrappingAdd(base, right: guardRegionBytes)
+			return (__Raw.wrappingAdd(base, right: guardRegionBytes), base, total)
 		end 'guardedAltStack'
 
 		export function unmapGuardedAltStack(mapping Count, mappedBytes Count)
@@ -344,9 +338,8 @@
 		export function startForeignThread(scheduler Count, altBytes Count) returns Count
 			let record = keep(foreignRecordBytes)
 			fillWords(record, bytes: foreignRecordBytes, word: 0)
-			var mapping as Count
-			var mappedBytes as Count
-			__Raw.storeWord(record, offset: foreignAltBaseOffset, value: guardedAltStack(altBytes, mapping: mapping, mappedBytes: mappedBytes))
+			let (altBase, mapping, mappedBytes) = guardedAltStack(altBytes)
+			__Raw.storeWord(record, offset: foreignAltBaseOffset, value: altBase)
 			__Raw.storeWord(record, offset: foreignAltBytesOffset, value: altBytes)
 			__Raw.storeWord(record, offset: foreignMappingOffset, value: mapping)
 			__Raw.storeWord(record, offset: foreignMappedBytesOffset, value: mappedBytes)

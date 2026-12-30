@@ -16,8 +16,8 @@
 		foreign function GetFullPathNameW(path WideText, capacity CUint32, mutates expanded WideUnits, part ForeignPointer) returns CUint32
 		foreign function GetLongPathNameW(path WideText, mutates expanded WideUnits, capacity CUint32) returns CUint32
 		foreign function CompareStringOrdinal(a WideText, aUnits CInt, b WideText, bUnits CInt, ignoreCase CInt) returns CInt
-		foreign function FileTimeToSystemTime(file FileTime, sets time SystemTime) returns CInt
-		foreign function SystemTimeToFileTime(time SystemTime, sets file FileTime) returns CInt
+		foreign function FileTimeToSystemTime(file FileTime, mutates time SystemTime) returns CInt
+		foreign function SystemTimeToFileTime(time SystemTime, mutates file FileTime) returns CInt
 		foreign function WideCharToMultiByte(page CUint, flags CUint32, source WideUnits, count CInt, mutates bytes Utf8Bytes, capacity CInt, fallback ForeignPointer, used ForeignPointer) returns CInt
 
 		function text(mutates self, units WideUnits) returns String throws Failure
@@ -65,7 +65,7 @@
 		end 'samePath'
 
 		function utc(mutates self, file FileTime) returns String throws Failure
-			var time as SystemTime
+			var time = SystemTime.blank()
 			let read = try self.FileTimeToSystemTime(file, time: time) otherwise throw Failure.call("FileTimeToSystemTime")
 			if read == 0 then throw Failure.call("invalid FILETIME")
 			let fraction = file.ticks mod ticksPerSecond
@@ -75,7 +75,7 @@
 		function creationTime(mutates self, text String) returns String throws Failure
 			if text.byteLength() != cimTimestampBytes then return "unreadable"
 			let local = try SystemTime.local(text)
-			var file as FileTime
+			var file = FileTime.of(0)
 			let read = try self.SystemTimeToFileTime(local, file: file) otherwise throw Failure.call("SystemTimeToFileTime")
 			if read == 0 then throw Failure.call("invalid CIM time {text}")
 			let fraction = try Microseconds.fromDigits(text.sliceBytes(15, endPos: 21).clone()) otherwise throw Failure.call("invalid CIM fraction {text}")
@@ -126,6 +126,10 @@
 		export let minute as CUint16
 		export let second as CUint16
 		export let milliseconds as CUint16
+
+		static function blank() returns Self
+			return Self{year: 0, month: 0, weekDay: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0}
+		end 'blank'
 
 		static function local(text String) returns Self throws Failure
 			return Self{year: try digits(text, from: 0, past: 4), month: try digits(text, from: 4, past: 6), weekDay: 0, day: try digits(text, from: 6, past: 8), hour: try digits(text, from: 8, past: 10), minute: try digits(text, from: 10, past: 12), second: try digits(text, from: 12, past: 14), milliseconds: 0}

@@ -1,5 +1,5 @@
-// A requirement that throws and takes a `sets` parameter is met by a type and by an extension, and called by a bound and through an
-// interface value: a failure of either leaves the caller's variable without a value.
+// A requirement that throws and returns a value is met by a type and by an extension, and called by a bound and through an
+// interface value: a failure of either gives the caller no value.
 //> bound 1 3
 //> ended 3
 //> bound 9 4
@@ -48,8 +48,8 @@ type Tag
 end 'Tag'
 
 interface Opener
-	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
-	function link(sets db Db, n Num) throws Fault
+	function open(mutates self, n Num) returns (Num, Tag) throws Fault
+	function link(n Num) returns Db throws Fault
 end 'Opener'
 
 type Real implements Opener
@@ -59,16 +59,16 @@ type Real implements Opener
 		return Real{calls: 0}
 	end 'create'
 
-	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
+	function open(mutates self, n Num) returns (Num, Tag) throws Fault
 		calls = try calls + 1 otherwise 0
-		t = Tag.make(n)
+		let t = Tag.make(n)
 		if n > 5 then throw Fault.failed
-		return calls
+		return (calls, t)
 	end 'open'
 
-	function link(sets db Db, n Num) throws Fault
+	function link(n Num) returns Db throws Fault
 		if n > 5 then throw Fault.failed
-		db = Db.make(n)
+		return Db.make(n)
 	end 'link'
 end 'Real'
 
@@ -81,40 +81,36 @@ type Fake
 end 'Fake'
 
 extension Fake implements Opener
-	function open(mutates self, sets t Tag, n Num) returns Num throws Fault
+	function open(mutates self, n Num) returns (Num, Tag) throws Fault
 		if n > 6 then throw Fault.failed
-		t = Tag.make(try n + shift otherwise 0)
+		let t = Tag.make(try n + shift otherwise 0)
 		if n > 4 then throw Fault.failed
-		return 9
+		return (9, t)
 	end 'open'
 
-	function link(sets db Db, n Num) throws Fault
+	function link(n Num) returns Db throws Fault
 		if n > 4 then throw Fault.failed
-		db = Db.make(n)
+		return Db.make(n)
 	end 'link'
 end 'Fake'
 
 function byBound(mutates o T, n Num) uses T where T implements Opener
-	var t as Tag
-	let got = try o.open(t, n: n) otherwise 'h'
+	let (got, t) = try o.open(n) otherwise 'h'
 		print("bound failed\n")
 		return
 	end 'h'
 	print("bound {got} {t.n}\n")
-	var d as Db
-	try o.link(d, n: n) otherwise return
+	let d = try o.link(n) otherwise return
 	d.abandon()
 end 'byBound'
 
 function byValue(mutates o Opener, n Num)
-	var t as Tag
-	let got = try o.open(t, n: n) otherwise 'h'
+	let (got, t) = try o.open(n) otherwise 'h'
 		print("value failed\n")
 		return
 	end 'h'
 	print("value {got} {t.n}\n")
-	var d as Db
-	try o.link(d, n: n) otherwise return
+	let d = try o.link(n) otherwise return
 	d.abandon()
 end 'byValue'
 

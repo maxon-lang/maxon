@@ -1,5 +1,5 @@
-// A function that throws may take a `sets` parameter: past the call the variable has its value, and where the call failed it has
-// none, so a value that must be ended is ended on the one path and the other owes nothing, in every form of handler.
+// A function that throws returns a value only where it does not fail, so a value that must be ended is ended on the one path and
+// the other owes nothing, in every form of handler.
 //> ended 1
 //> 100 1
 //> block
@@ -40,22 +40,19 @@ type Db is noncopyable
 	end 'abandon'
 end 'Db'
 
-function open(sets db Db, n Num, fail bool) returns Num throws Fault
+function open(n Num, fail bool) returns (Num, Db) throws Fault
 	if fail then throw Fault.failed
-	db = Db.make(n)
-	return n
+	return (n, Db.make(n))
 end 'open'
 
 function returns1(fail bool) returns Num
-	var db as Db
-	let got = try open(db, n: 1, fail: fail) otherwise return 100
+	let (got, db) = try open(1, fail: fail) otherwise return 100
 	db.abandon()
 	return got
 end 'returns1'
 
 function block(fail bool) returns Num
-	var db as Db
-	_ = try open(db, n: 2, fail: fail) otherwise 'h'
+	let (_, db) = try open(2, fail: fail) otherwise 'h'
 		print("block\n")
 		return 100
 	end 'h'
@@ -64,20 +61,17 @@ function block(fail bool) returns Num
 end 'block'
 
 function rethrows(fail bool) throws Fault
-	var db as Db
-	_ = try open(db, n: 3, fail: fail) otherwise throw Fault.failed
+	let (_, db) = try open(3, fail: fail) otherwise throw Fault.failed
 	db.abandon()
 end 'rethrows'
 
 function passes(fail bool) throws Fault
-	var db as Db
-	_ = try open(db, n: 4, fail: fail)
+	let (_, db) = try open(4, fail: fail)
 	db.abandon()
 end 'passes'
 
 function panics()
-	var db as Db
-	_ = try open(db, n: 5, fail: false) otherwise panic("never")
+	let (_, db) = try open(5, fail: false) otherwise panic("never")
 	db.abandon()
 end 'panics'
 
@@ -85,24 +79,21 @@ function skips()
 	var i = 0 as Num
 	while i < 3 'l'
 		i = i + 1
-		var db as Db
-		_ = try open(db, n: 60 + i, fail: i == 2) otherwise continue
+		let (_, db) = try open(60 + i, fail: i == 2) otherwise continue
 		db.abandon()
 	end 'l'
-	var out as Db
 	i = 0
 	while i < 5 'm'
 		i = i + 1
-		_ = try open(out, n: 70 + i, fail: i == 3) otherwise break
+		let (_, out) = try open(70 + i, fail: i == 3) otherwise break
 		out.abandon()
 	end 'm'
 end 'skips'
 
 function retry() returns Num
-	var db as Db
-	_ = try open(db, n: 8, fail: true) otherwise 'h'
-		_ = try open(db, n: 9, fail: false) otherwise return 1
-		db.abandon()
+	let (_, db) = try open(8, fail: true) otherwise 'h'
+		let (_, second) = try open(9, fail: false) otherwise return 1
+		second.abandon()
 		return 0
 	end 'h'
 	db.abandon()
@@ -110,15 +101,15 @@ function retry() returns Num
 end 'retry'
 
 function tests(fail bool)
-	var db as Db
-	if let got = try open(db, n: 10, fail: fail) 'ok'
+	if let made = try open(10, fail: fail) 'ok'
+		let (got, db) = made
 		print("got {got}\n")
 		db.abandon()
 	end 'ok' else (e) 'bad'
 		print("{e}\n")
 	end 'bad'
 	try 'stmt'
-		_ = try open(db, n: 11, fail: fail)
+		let (_, db) = try open(11, fail: fail)
 		db.abandon()
 	end 'stmt' otherwise 'no'
 		print("no\n")
