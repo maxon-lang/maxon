@@ -99,12 +99,13 @@ function traceListOf(line String) returns TraceList
 			items.push(TraceItem.outside)
 		end 'outside' else if word.startsWith(callLead) 'call'
 			let likely = word.endsWith(likelyMark)
-			let marked = afterPrefix(word, prefix: callLead)
-			let digits = withoutSuffix(marked, suffix: likelyMark).clone() if likely else marked.clone()
+			let marked = try word.cutPrefix(callLead) otherwise panic("tracetext: a call begins with its lead")
+			var digits = marked.clone()
+			if likely then digits = (try marked.cutSuffix(likelyMark) otherwise panic("tracetext: a likely call ends with its mark")).clone()
 			let offset = try Count.fromDigits(digits, base: 16) otherwise return TraceList.wrong(word.clone())
 			items.push(TraceItem.call(offset, likely: likely))
 		end 'call' else if word.startsWith(leftOutLead) and i + 2 < words.count() and words.get(i + 1) == leftOutMiddle and words.get(i + 2) == leftOutEnd 'leftOut'
-			let calls = try Count.fromDigits(afterPrefix(word, prefix: leftOutLead), base: 10) otherwise return TraceList.wrong(word.clone())
+			let calls = try Count.fromDigits(try word.cutPrefix(leftOutLead) otherwise panic("tracetext: a count of calls left out begins with its lead"), base: 10) otherwise return TraceList.wrong(word.clone())
 			items.push(TraceItem.leftOut(calls))
 			i = i + 2
 		end 'leftOut' else if isMissingItem(words, at: i) 'missing'
@@ -133,7 +134,7 @@ function leftOutWritten(text String) returns String throws Miss
 	let words = text.split(" ")
 	if words.count() != leftOutWords then throw Miss.notFound
 	if words.get(1) != leftOutMiddle or words.get(2) != leftOutEnd or not words.get(0).startsWith(leftOutLead) then throw Miss.notFound
-	return afterPrefix(words.get(0), prefix: leftOutLead).clone()
+	return (try words.get(0).cutPrefix(leftOutLead) otherwise panic("tracetext: a count of calls left out begins with its lead")).clone()
 end 'leftOutWritten'
 
 // statedCall and statedLeftOut are the lines of a block of names that a program's calls are stated by, as a `Stack trace:`
@@ -164,10 +165,11 @@ end 'isDecimal'
 // nameLineOf is a line of a block of names without its indent and its place: `in <name>`, `outside`, the calls left out or missingItem. The name is empty where the runtime's line had no room for it (nameText).
 function nameLineOf(line String) returns String throws Miss
 	if not line.startsWith(namedCallIndent) then throw Miss.notFound
-	let body = afterPrefix(line, prefix: namedCallIndent)
+	let body = try line.cutPrefix(namedCallIndent) otherwise panic("tracetext: a named call is indented")
 	if body == outsideItem or body == missingItem or saysLeftOut(body) then return body.clone()
 	if not body.startsWith(nameCallLead) then throw Miss.notFound
-	return "{nameCallLead}{withoutPlace(afterPrefix(body, prefix: nameCallLead))}"
+	let named = try body.cutPrefix(nameCallLead) otherwise panic("tracetext: a named call begins with its lead")
+	return "{nameCallLead}{withoutPlace(named)}"
 end 'nameLineOf'
 
 function isNameLine(line String) returns bool
@@ -185,7 +187,7 @@ function withoutPlace(named String) returns String
 end 'withoutPlace'
 
 function isPlace(text String) returns bool
-	let unmarked = withoutSuffix(text, suffix: likelyMark).clone() if text.endsWith(likelyMark) else text.clone()
+	let unmarked = (try text.cutSuffix(likelyMark) otherwise text).clone()
 	var fields = unmarked.split(placeSeparator)
 	if fields.count() <= placeNumbers then return false
 	for _ in 0 upto placeNumbers 'numbers'
@@ -209,7 +211,7 @@ end 'TraceLine'
 function traceLineOf(line String, inTrace bool) returns TraceLine
 	if inTrace and (line.startsWith(mainThreadHead) or line.startsWith(runtimeStackHead) or line.startsWith(greenThreadHead)) then return TraceLine.thread
 	if line.startsWith(toolchild.traceHeaderLead) 'header'
-		let id = afterPrefix(line, prefix: toolchild.traceHeaderLead)
+		let id = try line.cutPrefix(toolchild.traceHeaderLead) otherwise panic("tracetext: a trace's header begins with its lead")
 		return TraceLine.header(id.clone()) if isLowerHex(id, digits: toolchild.traceBuildDigits) else TraceLine.cut
 	end 'header'
 	if line.startsWith(freedAtHead) or line.startsWith(allocatedAtHead) or isLeakGroup(line) then return TraceLine.section
@@ -255,8 +257,8 @@ end 'linesKeepingEnds'
 
 // lineBody is a kept line without its LF or CR LF.
 function lineBody(line String) returns String
-	let unended = withoutSuffix(line, suffix: newlineText).clone() if line.endsWith(newlineText) else line.clone()
-	return withoutSuffix(unended, suffix: "\r").clone() if unended.endsWith("\r") else unended
+	let unended = try line.cutSuffix(newlineText) otherwise line
+	return (try unended.cutSuffix("\r") otherwise unended).clone()
 end 'lineBody'
 
 // LinkedCode is what the link of an executable says of its code, which the traces it writes are held to: its build ID, as a
@@ -312,7 +314,7 @@ end 'TraceSplit'
 // address, since its status may differ between its list and its block, and any other by its label.
 function threadIdentity(line String) returns String
 	if line.startsWith(greenThreadHead) 'green'
-		let words = afterPrefix(line, prefix: greenThreadHead).split(" ")
+		let words = (try line.cutPrefix(greenThreadHead) otherwise panic("tracetext: a green thread's line begins with its head")).split(" ")
 		return "{greenThreadHead}{try words.get(0) otherwise panic("tracetext: a split line has no first part")}"
 	end 'green'
 	return (try line.split(namesHeadEnd).get(0) otherwise panic("tracetext: a split line has no first part")).clone()

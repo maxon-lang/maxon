@@ -889,7 +889,7 @@ function markedSections(source String) returns SourceSections
 		at = offsetBy(lineEnd, by: 1)
 	end 'lines'
 	if haveMarker 'last'
-		sections.push(sectionOf(kind, name: name, source: source, start: minCount(bodyStart, b: n), finish: n, lineOffset: offset))
+		sections.push(sectionOf(kind, name: name, source: source, start: backend.minCount(bodyStart, b: n), finish: n, lineOffset: offset))
 	end 'last'
 	return sections
 end 'markedSections'
@@ -1020,15 +1020,6 @@ function replaceText(text String, needle String, replacement String) returns Str
 	return String.from(out)
 end 'replaceText'
 
-// isContinuationByte is whether c continues a character of UTF-8, so that a cut before it would split the character.
-function isContinuationByte(c Byte) returns bool
-	return c >= continuationFirst and c <= continuationLast
-end 'isContinuationByte'
-
-let continuationFirst = 128 as Byte
-
-let continuationLast = 191 as Byte
-
 // oneLine is text on one line, its middle left out where it is longer than a failure shows (withoutMiddle).
 function oneLine(text String, limit Count) returns String
 	var out = ByteArray.create(0)
@@ -1047,7 +1038,7 @@ end 'oneLine'
 function firstDifference(expected String, actual String) returns String
 	let wanted = expected.split(newlineText)
 	let got = actual.split(newlineText)
-	let shared = minCount(wanted.count(), b: got.count())
+	let shared = backend.minCount(wanted.count(), b: got.count())
 	for i in 0 upto shared 'lines'
 		if (try wanted.get(i) otherwise panic("wanted: index out of range")) != (try got.get(i) otherwise panic("got: index out of range")) 'differs'
 			return "line {i + 1}: expected `{oneLine(try wanted.get(i) otherwise panic("wanted: index out of range"), limit: shownLineLimit)}`, got `{oneLine(try got.get(i) otherwise panic("got: index out of range"), limit: shownLineLimit)}`"
@@ -1058,11 +1049,6 @@ function firstDifference(expected String, actual String) returns String
 	end 'missing'
 	return "unexpected extra: `{oneLine(try got.get(wanted.count()) otherwise panic("got: index out of range"), limit: shownLineLimit)}`"
 end 'firstDifference'
-
-function minCount(a Count, b Count) returns Count
-	if a < b then return a
-	return b
-end 'minCount'
 
 function maxCount(a Count, b Count) returns Count
 	if a > b then return a
@@ -2128,8 +2114,8 @@ let byteValues = 256 as Count
 // parseShard is the part that a value of commandline.shardFlag names, `K/N`, and throws for a value that names none.
 function parseShard(value String) returns SuiteShard throws Miss
 	let at = try findText(value, needle: shardSeparator)
-	let k = try parseCount(value.sliceBytes(0, endPos: at))
-	let n = try parseCount(value.sliceBytes(offsetBy(at, by: 1), endPos: value.byteLength()))
+	let k = try Count.fromString(value.sliceBytes(0, endPos: at)) otherwise throw Miss.notFound
+	let n = try Count.fromString(value.sliceBytes(offsetBy(at, by: 1), endPos: value.byteLength())) otherwise throw Miss.notFound
 	if k < 1 or n > mostShards or k > n then throw Miss.notFound
 	return SuiteShard.of(k as ShardNumber, count: n as ShardNumber)
 end 'parseShard'
@@ -2319,8 +2305,7 @@ end 'readGivenText'
 // fileStem is the name of a file without its directory and its extension.
 function fileStem(file String) returns String
 	let name = ast.lastComponent(file)
-	if endsWith(name, suffix: specExtension) then return withoutSuffix(name, suffix: specExtension).clone()
-	return name.clone()
+	return (try name.cutSuffix(specExtension) otherwise name).clone()
 end 'fileStem'
 
 // stageSpecTest stages the test of job, test index of the run, of the spec file file: it is skipped for a reason of the runner,
@@ -2750,7 +2735,7 @@ end 'specInput'
 // expectsLeakExit is whether the test's exitcode block is the leak exit, which its sanitized run then ends as a report of a leak.
 function expectsLeakExit(test SpecTest, text String, target ast.Target) returns bool
 	let exitText = try fenceText(test, text: text, base: exitFence, target: target) otherwise return false
-	let want = try parseCount(trimSpace(exitText)) otherwise return false
+	let want = try Count.fromString(trimSpace(exitText)) otherwise return false
 	return want == backend.leakExitCode
 end 'expectsLeakExit'
 
@@ -2774,7 +2759,7 @@ end 'exitsAsStated'
 // with no such block refuses no code.
 function exitFault(test SpecTest, text String, code ExitCode, compiledFor ast.Target) throws RunFault
 	let exitText = try fenceText(test, text: text, base: exitFence, target: compiledFor) otherwise return
-	let want = try parseCount(trimSpace(exitText)) otherwise throw RunFault.failed("the exitcode block is not a number")
+	let want = try Count.fromString(trimSpace(exitText)) otherwise throw RunFault.failed("the exitcode block is not a number")
 	if want == (code as Count) then return
 	let how = "crash: exit" if target.isException(code as Count) else "wrong exit code:"
 	throw RunFault.failed("{how} {target.exitCodeText(code as Count)}, expected {want}")
@@ -2873,7 +2858,7 @@ function statedStderrOf(block String) returns StatedStderr
 	for line in linesKeepingEnds(block) 'lines'
 		let bare = lineBody(line)
 		if inBlock and isStatedCall(bare) 'call'
-			current.push(afterPrefix(bare, prefix: namedCallIndent).clone())
+			current.push((try bare.cutPrefix(namedCallIndent) otherwise panic("spec: a named call is indented")).clone())
 			continue 'lines'
 		end 'call'
 		if inBlock then calls.push(exchange(current, value: StringArray.create(0)))
@@ -2886,7 +2871,7 @@ end 'statedStderrOf'
 
 function isStatedCall(line String) returns bool
 	if not line.startsWith(namedCallIndent) then return false
-	let body = afterPrefix(line, prefix: namedCallIndent)
+	let body = try line.cutPrefix(namedCallIndent) otherwise panic("spec: a named call is indented")
 	if body.startsWith(nameCallLead) or body == missingItem then return true
 	let leftOut = try leftOutWritten(body) otherwise return false
 	return leftOut == anyCount or isDecimal(leftOut)
@@ -2927,7 +2912,7 @@ function withoutLibraryPanicLines(text String, own ast.StringList) returns Strin
 		while lineEnd < n and text.byteAt(lineEnd) != newlineByte 'scan'
 			lineEnd = offsetBy(lineEnd, by: 1)
 		end 'scan'
-		let next = minCount(offsetBy(lineEnd, by: 1), b: n)
+		let next = backend.minCount(offsetBy(lineEnd, by: 1), b: n)
 		let digits = libraryPanicLineDigits(text, start: at, lineEnd: lineEnd, own: own)
 		out.appendString(text.sliceBytes(at, endPos: digits.start))
 		out.appendString(text.sliceBytes(digits.finish, endPos: next))
@@ -2992,7 +2977,7 @@ function withoutFaultAddress(text String) returns String
 		end 'marker'
 		out.appendString(text.sliceBytes(at, endPos: cut))
 		if lineEnd < n then out.push(newlineByte)
-		at = minCount(offsetBy(lineEnd, by: 1), b: n)
+		at = backend.minCount(offsetBy(lineEnd, by: 1), b: n)
 	end 'lines'
 	return String.from(out)
 end 'withoutFaultAddress'

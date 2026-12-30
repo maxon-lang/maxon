@@ -140,15 +140,15 @@ end 'symbolClaim'
 // countClaim reads what follows `has`: `no <op>`, `some <op>`, or a number and an op.
 function countClaim(subject String, rest String) returns IrClaimParse
 	if rest.startsWith(hasNoWord) 'none'
-		return opClaim(subject, kind: IrClaimKind.absent, times: 0, op: afterPrefix(rest, prefix: hasNoWord))
+		return opClaim(subject, kind: IrClaimKind.absent, times: 0, op: try rest.cutPrefix(hasNoWord) otherwise panic("test: a claim of absence begins with its word"))
 	end 'none'
 	if rest.startsWith(hasSomeWord) 'some'
-		return opClaim(subject, kind: IrClaimKind.present, times: 0, op: afterPrefix(rest, prefix: hasSomeWord))
+		return opClaim(subject, kind: IrClaimKind.present, times: 0, op: try rest.cutPrefix(hasSomeWord) otherwise panic("test: a claim of presence begins with its word"))
 	end 'some'
 	let split = try findText(rest, needle: " ") otherwise 'noOp'
 		return IrClaimParse.malformed("write `has no <op>`, `has some <op>` or `has <N> <op>` after {subject}")
 	end 'noOp'
-	let n = try parseCount(rest.sliceBytes(0, endPos: split)) otherwise return IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
+	let n = try Count.fromString(rest.sliceBytes(0, endPos: split)) otherwise return IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
 	return opClaim(subject, kind: IrClaimKind.counted, times: n, op: rest.sliceBytes(split, endPos: rest.byteLength()))
 end 'countClaim'
 
@@ -198,7 +198,7 @@ end 'headerName'
 function headerFrameBoxes(line String) returns Count
 	let found = try findText(line, needle: headerFrameBoxesWord) otherwise return 0
 	let start = try found + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
-	return try parseCount(line.sliceBytes(start, endPos: wordEnd(line, start: start))) otherwise panic("test: the IR text has a header whose frame boxes are no count: {line}")
+	return try Count.fromString(line.sliceBytes(start, endPos: wordEnd(line, start: start))) otherwise panic("test: the IR text has a header whose frame boxes are no count: {line}")
 end 'headerFrameBoxes'
 
 // opStart is where the operation of an instruction's line starts: after the register that holds its value, when it has one.
@@ -373,14 +373,15 @@ function irCountCommand(rest StringArray) returns ExitCode
 	for arg in rest 'arguments'
 		if pastFile 'counted'
 			if arg.startsWith(commandline.irCountOpArgument) 'op'
-				let op = afterPrefix(arg, prefix: commandline.irCountOpArgument)
+				let op = try arg.cutPrefix(commandline.irCountOpArgument) otherwise panic("driver: the flag begins with its prefix")
 				if not ir.printedOpNames().contains(op) 'unknown'
 					printError("ircount: {op} is no operation of the IR\n")
 					return commandline.refusedExitCodeOf(commandline.ircountCommandName)
 				end 'unknown'
 				print("{arg} {countOps(lines, op: op)}\n")
 			end 'op' else if arg.startsWith(commandline.irCountCallArgument) 'call'
-				print("{arg} {countCalls(lines, symbol: afterPrefix(arg, prefix: commandline.irCountCallArgument))}\n")
+				let symbol = try arg.cutPrefix(commandline.irCountCallArgument) otherwise panic("driver: the flag begins with its prefix")
+				print("{arg} {countCalls(lines, symbol: symbol)}\n")
 			end 'call' else 'other'
 				printError("ircount: {arg} is neither {commandline.irCountOpArgument}NAME nor {commandline.irCountCallArgument}SYMBOL\n")
 				return commandline.refusedExitCodeOf(commandline.ircountCommandName)

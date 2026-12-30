@@ -84,7 +84,7 @@ function debugFormOf(args StringArray) returns DebugForm
 	if args.count() < 2 then return DebugForm.sidecar
 	let first = args.get(1)
 	if first == commandline.batchFlag then return DebugForm.batch
-	if hasPrefix(first, prefix: commandline.completePrefix) then return DebugForm.completion
+	if first.startsWith(commandline.completePrefix) then return DebugForm.completion
 	if first == commandline.symbolizeFlag or first == commandline.dumpInfoFlag then return DebugForm.sidecar
 	return DebugForm.conversation
 end 'debugFormOf'
@@ -130,10 +130,10 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 			i = args.count()
 			continue 'options'
 		end 'rest'
-		if batch and hasPrefix(a, prefix: commandline.commandsPrefix) 'commands'
+		if batch and a.startsWith(commandline.commandsPrefix) 'commands'
 			commands = a.sliceBytes(commandline.commandsPrefix.byteLength(), endPos: a.byteLength()).clone()
 			hasCommands = true
-		end 'commands' else if hasPrefix(a, prefix: commandline.stopTimeoutPrefix) 'timeout'
+		end 'commands' else if a.startsWith(commandline.stopTimeoutPrefix) 'timeout'
 			budgetMs = try debugger.stopTimeoutMs(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) otherwise return refuseOption(a)
 		end 'timeout' else if isLaunchOption(a) 'launch'
 			try applyLaunchOption(program, option: a) otherwise (refusal) 'refused'
@@ -214,20 +214,20 @@ end 'refuseLaunchOption'
 // isLaunchOption is whether the word is an option that describes how a program starts, which the debugger and the profile read
 // alike.
 function isLaunchOption(word String) returns bool
-	return hasPrefix(word, prefix: commandline.envPrefix) or hasPrefix(word, prefix: commandline.cwdPrefix)
+	return word.startsWith(commandline.envPrefix) or word.startsWith(commandline.cwdPrefix)
 end 'isLaunchOption'
 
 // applyLaunchOption sets what a launch option says on the program, and gives why it cannot where it names a variable or a
 // directory the program cannot start with.
 function applyLaunchOption(mutates program debugger.ProgramLaunch, option String) throws CommandRefusal
-	if hasPrefix(option, prefix: commandline.envPrefix) 'environment'
-		try program.assign(afterPrefix(option, prefix: commandline.envPrefix)) otherwise (refusal) 'refused'
+	if option.startsWith(commandline.envPrefix) 'environment'
+		try program.assign(try option.cutPrefix(commandline.envPrefix) otherwise panic("driver: the flag begins with its prefix")) otherwise (refusal) 'refused'
 			throw CommandRefusal.refused(refusal.message())
 		end 'refused'
 		return
 	end 'environment'
-	if not hasPrefix(option, prefix: commandline.cwdPrefix) then panic("driver: {option} is no launch option")
-	let directory = afterPrefix(option, prefix: commandline.cwdPrefix).clone()
+	if not option.startsWith(commandline.cwdPrefix) then panic("driver: {option} is no launch option")
+	let directory = (try option.cutPrefix(commandline.cwdPrefix) otherwise panic("driver: the flag begins with its prefix")).clone()
 	if not isDirectory(directory) then throw CommandRefusal.refused("it is not a directory")
 	program.workingDirectory = debugger.LaunchDirectory.at(directory)
 end 'applyLaunchOption'
@@ -337,7 +337,7 @@ end 'buildsApart'
 
 // describedBuild is the build ID the sidecar holds, as a trace spells it.
 function describedBuild(reader mxdbg.MxdbgReader) returns String
-	return afterPrefix(reader.buildIdHex(), prefix: buildIdHexLead).clone()
+	return (try reader.buildIdHex().cutPrefix(buildIdHexLead) otherwise panic("driver: a build ID in hex begins with its lead")).clone()
 end 'describedBuild'
 
 // sidecarNameOf is the file name of the sidecar that an executable, or the sidecar itself, named by spelled is read by.
@@ -385,8 +385,8 @@ function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns Ex
 	var code = debugSuccessExit
 	for i in symbolizedFrom upto args.count() 'offsets'
 		let spelled = args.get(i)
-		if hasPrefix(spelled, prefix: backend.faultBaseKey) then continue 'offsets'
-		let parsed = ripOffset(spelled, base: base) if hasPrefix(spelled, prefix: backend.faultRipKey) else parseCodeOffset(reader, spelled: spelled)
+		if spelled.startsWith(backend.faultBaseKey) then continue 'offsets'
+		let parsed = ripOffset(spelled, base: base) if spelled.startsWith(backend.faultRipKey) else parseCodeOffset(reader, spelled: spelled)
 		match consumes parsed 'parsed'
 			offset(at) then print(symbolized(reader, offset: at))
 			refused(reason) then code = refusedOffset(reason)
@@ -487,14 +487,14 @@ function faultBaseOf(args StringArray, from Count) returns FaultBase
 	var hasRip = false
 	for i in from upto args.count() 'bases'
 		let spelled = args.get(i)
-		if hasPrefix(spelled, prefix: backend.faultRipKey) then hasRip = true
-		if hasPrefix(spelled, prefix: backend.faultBaseKey) 'base'
+		if spelled.startsWith(backend.faultRipKey) then hasRip = true
+		if spelled.startsWith(backend.faultBaseKey) 'base'
 			match base 'held'
 				given(_) then return FaultBase.refused("two {backend.faultBaseKey}0x<address> arguments, where one serves every {backend.faultRipKey}0x<address> of the call")
 				unneeded then break
 				refused(_) then panic("symbolize: kept a refused base")
 			end 'held'
-			base = FaultBase.given(try debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultBaseKey)) otherwise return FaultBase.refused("'{spelled}' is not an address"))
+			base = FaultBase.given(try debugger.parseNumber(try spelled.cutPrefix(backend.faultBaseKey) otherwise panic("driver: a fault base begins with its key")) otherwise return FaultBase.refused("'{spelled}' is not an address"))
 		end 'base'
 	end 'bases'
 	return match consumes base 'given'
@@ -513,14 +513,14 @@ end 'SpelledOffset'
 // ripOffset is the code offset of a fault line's address, spelled rip=0x..., against base, the runtime address of the code's
 // start where the fault was.
 function ripOffset(spelled String, base Count) returns SpelledOffset
-	let address = try debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultRipKey)) otherwise return SpelledOffset.refused("'{spelled}' is not an address")
+	let address = try debugger.parseNumber(try spelled.cutPrefix(backend.faultRipKey) otherwise panic("driver: a fault address begins with its key")) otherwise return SpelledOffset.refused("'{spelled}' is not an address")
 	return SpelledOffset.offset(address - base) if address >= base else SpelledOffset.refused("'{spelled}' is below its {backend.faultBaseKey}0x{base:x}, so it is not in this program's code")
 end 'ripOffset'
 
 // parseCodeOffset is the code offset spelled: a number, or an offset from the image's start.
 function parseCodeOffset(reader mxdbg.MxdbgReader, spelled String) returns SpelledOffset
-	if hasPrefix(spelled, prefix: imagePrefix) 'image'
-		return try SpelledOffset.offset(parseImageOffset(reader, spelled: afterPrefix(spelled, prefix: imagePrefix))) otherwise SpelledOffset.refused("'{spelled}'")
+	if spelled.startsWith(imagePrefix) 'image'
+		return try SpelledOffset.offset(parseImageOffset(reader, spelled: try spelled.cutPrefix(imagePrefix) otherwise panic("driver: an image offset begins with its prefix"))) otherwise SpelledOffset.refused("'{spelled}'")
 	end 'image'
 	return SpelledOffset.offset(try debugger.parseNumber(spelled) otherwise return SpelledOffset.refused("'{spelled}'"))
 end 'parseCodeOffset'

@@ -101,25 +101,27 @@ function plantRows(text String, path String, abi String) returns PlantRows
 			if let ended = try drafts.last().clone() 'ended'
 				rows.push(ended.row(path, abi: abi))
 			end 'ended'
-			drafts.push(RowDraft.make(afterPrefix(line, prefix: "row ").clone(), line: number))
+			drafts.push(RowDraft.make((try line.cutPrefix("row ") otherwise panic("driver: the directive line begins with its prefix")).clone(), line: number))
 			continue 'lines'
 		end 'begins'
 		var current = try drafts.pop() otherwise panic("{path}:{number}: `{line}` comes before any `row` line")
 		if line.startsWith("-") 'old'
 			if not current.newText.isEmpty() then panic("{path}:{number}: an old line after a new one")
-			current.oldText = "{current.oldText}{afterPrefix(line, prefix: "-")}\n"
+			let text = try line.cutPrefix("-") otherwise panic("driver: the directive line begins with its prefix")
+			current.oldText = "{current.oldText}{text}\n"
 		end 'old' else if line.startsWith("+") 'new'
-			current.newText = "{current.newText}{afterPrefix(line, prefix: "+")}\n"
+			let text = try line.cutPrefix("+") otherwise panic("driver: the directive line begins with its prefix")
+			current.newText = "{current.newText}{text}\n"
 		end 'new' else if current.oldText.isEmpty() and line.startsWith("file ") and current.file.isEmpty() 'file'
-			current.file = afterPrefix(line, prefix: "file ").clone()
+			current.file = (try line.cutPrefix("file ") otherwise panic("driver: the directive line begins with its prefix")).clone()
 		end 'file' else if current.oldText.isEmpty() and line.startsWith("red ") and current.red.isEmpty() 'red'
-			current.red = afterPrefix(line, prefix: "red ").clone()
+			current.red = (try line.cutPrefix("red ") otherwise panic("driver: the directive line begins with its prefix")).clone()
 		end 'red' else if current.oldText.isEmpty() and line.startsWith("seeds ") and not current.seeds.isRead() 'seeds'
-			let seeds = try parseCount(afterPrefix(line, prefix: "seeds ")) otherwise 0
+			let seeds = try Count.fromString(try line.cutPrefix("seeds ") otherwise panic("driver: the directive line begins with its prefix")) otherwise 0
 			if seeds < 1 or seeds > largestPlantSeeds then panic("{path}:{number}: `seeds` takes a number from 1 to {largestPlantSeeds}")
 			current.seeds = DraftSeeds.read(seeds)
 		end 'seeds' else if current.oldText.isEmpty() and line.startsWith("steps ") and not current.steps.isLimited() 'steps'
-			let steps = try parseCount(afterPrefix(line, prefix: "steps ")) otherwise 0
+			let steps = try Count.fromString(try line.cutPrefix("steps ") otherwise panic("driver: the directive line begins with its prefix")) otherwise 0
 			if steps == 0 then panic("{path}:{number}: `steps` takes a positive number")
 			current.steps = StepLimit.most(steps)
 		end 'steps' else 'other'
@@ -153,7 +155,7 @@ function measuredPlantRed(line String, output String, bound Count) returns Batch
 		let parts = detail.split(" steps (largest ")
 		if parts.count() != 2 then continue 'lines'
 		let digits = (try parts.get(1).split(" ").get(0) otherwise panic("modelplants: missing steps in {detail}")).clone()
-		let steps = try parseCount(digits) otherwise 0
+		let steps = try Count.fromString(digits) otherwise 0
 		if steps == 0 then panic("modelplants: no measured steps in {detail}")
 		if steps > bound then return BatchRed.exceeded("{digits} steps exceed the limit of {bound} for {line}")
 		return BatchRed.found("{digits} steps of {bound}, {line}")
@@ -192,7 +194,7 @@ function abiBytes(name String, abi String, at String) returns Count
 		if cells.count() < 4 then continue 'rows'
 		if cells.get(0) != "const" or cells.get(1) != name then continue 'rows'
 		let uncounted = "{at}: the constant `{name}` of the ABI table is no count of bytes or words"
-		let value = try parseCount(cells.get(2)) otherwise panic("{uncounted}")
+		let value = try Count.fromString(cells.get(2)) otherwise panic("{uncounted}")
 		let scale = cells.get(3)
 		if scale == "plain" then return value
 		if scale == "words" then return try value * ast.wordBytes otherwise panic("{at}: `{name}` is past a word")
@@ -359,7 +361,8 @@ function plantedHarnesses(dir String, below String) returns ast.StringList
 		if project.isDirectoryPath(full) 'directory'
 			harnesses.append(plantedHarnesses(full, below: "{below}{name}/"))
 		end 'directory' else if name.endsWith(plantsExtension) 'plants'
-			harnesses.push("{below}{withoutSuffix(name, suffix: plantsExtension)}")
+			let harness = try name.cutSuffix(plantsExtension) otherwise panic("modelplants: {name} is no file of plants")
+			harnesses.push("{below}{harness}")
 		end 'plants'
 	end 'entries'
 	harnesses.sort()

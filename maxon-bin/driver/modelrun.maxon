@@ -388,7 +388,7 @@ function madeChecks(err String) returns ast.StringList
 	var made = ast.StringList.create(0)
 	for line in err.split("\n") 'lines'
 		if not line.startsWith(judgedPrefix) then continue 'lines'
-		let check = trimSpace(afterPrefix(line, prefix: judgedPrefix))
+		let check = trimSpace(try line.cutPrefix(judgedPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		if not made.contains(check) then made.push(check.clone())
 	end 'lines'
 	return made
@@ -424,7 +424,7 @@ function readModelHarness(value String) returns ModelHarnessRead
 			for i in 1 upto words.count() 'counts'
 				let word = words.get(i)
 				let refused = "`{word}` is no count of processors that the machine model runs, or is listed twice"
-				let count = try parseCount(word) otherwise return ModelHarnessRead.refused(refused)
+				let count = try Count.fromString(word) otherwise return ModelHarnessRead.refused(refused)
 				if not processors.add(count) then return ModelHarnessRead.refused(refused)
 			end 'counts'
 			continue 'clauses'
@@ -497,7 +497,7 @@ end 'clauseWords'
 
 // baselineOf is the baseline that number says: from 1, where its fourfold limit fits a word.
 function baselineOf(number String) returns HarnessBaseline throws Miss
-	let most = try parseCount(number)
+	let most = try Count.fromString(number) otherwise throw Miss.notFound
 	let limit = try most * livelockMultiple otherwise throw Miss.notFound
 	if limit < livelockMultiple then throw Miss.notFound
 	return HarnessBaseline.steps(most)
@@ -508,7 +508,7 @@ function applyModelTarget(mutates expect Expectation, line String, file String)
 		expect.refusals.push("{file}: a program has one {modelTargetPrefix} line: remove one")
 		return
 	end 'duplicate'
-	let clauses = afterPrefix(line, prefix: modelTargetPrefix).split(commaText)
+	let clauses = (try line.cutPrefix(modelTargetPrefix) otherwise panic("driver: the directive line begins with its prefix")).split(commaText)
 	if clauses.isEmpty() or trimSpace(clauses.get(0)) != commandline.windowsModelTarget or clauses.count() > 2 'invalid'
 		expect.refusals.push("{file}: malformed `{line}`: write `{modelTargetPrefix} {commandline.windowsModelTarget}[, {harnessStepsWord} <n>]` for the additional image")
 		return
@@ -535,7 +535,7 @@ function applyModelHarness(mutates expect Expectation, line String, file String)
 		expect.refusals.push("{file}: malformed `{line}`: a program has one {modelHarnessPrefix} line: remove one")
 		return
 	end 'second'
-	match consumes readModelHarness(trimSpace(afterPrefix(line, prefix: modelHarnessPrefix))) 'read'
+	match consumes readModelHarness(trimSpace(try line.cutPrefix(modelHarnessPrefix) otherwise panic("driver: the directive line begins with its prefix"))) 'read'
 		read(harness) then expect.modelHarness = StatedHarness.harness(harness)
 		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessMovesWord} <checks>][, {harnessHoldsWord} <n>][, {harnessSearchedFromWords} <function>][, {harnessGroupsWord}][, {harnessJudgesWord} <check>...][, {harnessStopsWord}]`")
 	end 'read'

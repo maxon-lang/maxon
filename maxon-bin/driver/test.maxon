@@ -641,18 +641,6 @@ enum FailedRun
 	compiler
 end 'FailedRun'
 
-// withoutSuffix is text without suffix, which it ends with.
-function withoutSuffix(text String, suffix String) returns borrowed String
-	if not text.endsWith(suffix) then panic("driver: {text} does not end with {suffix}")
-	return text.sliceBytes(0, endPos: try text.byteLength() - suffix.byteLength() otherwise panic("driver: a suffix longer than its text"))
-end 'withoutSuffix'
-
-function hasPrefix(text String, prefix String) returns bool
-	let n = prefix.byteLength()
-	if text.byteLength() < n then return false
-	return text.sliceBytes(0, endPos: n) == prefix
-end 'hasPrefix'
-
 function isSpaceByte(c Byte) returns bool
 	return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
 end 'isSpaceByte'
@@ -704,11 +692,6 @@ function joinedBy(first String, separator String, second String) returns String
 	return "{first}{separator}{second}"
 end 'joinedBy'
 
-// parseCount is the number that text writes in decimal digits.
-function parseCount(text String) returns Count throws Miss
-	return try Count.fromString(text) otherwise throw Miss.notFound
-end 'parseCount'
-
 // withoutCarriageReturns is text with each CRLF made LF, and each lone CR too when loneToo is set.
 function withoutCarriageReturns(text String, loneToo bool) returns String
 	var out = ByteArray.create(0)
@@ -738,12 +721,8 @@ end 'linesOfText'
 
 // directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
 function directiveNumber(text String, file String, directive String) returns Count
-	return try parseCount(trimSpace(text)) otherwise panic("test: {file}: malformed {directive}")
+	return try Count.fromString(trimSpace(text)) otherwise panic("test: {file}: malformed {directive}")
 end 'directiveNumber'
-
-function afterPrefix(line String, prefix String) returns borrowed String
-	return try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")
-end 'afterPrefix'
 
 // afterMarkerSpace is the text of a directive after the one space that follows its marker, so that what the directive holds may
 // start or end with spaces of its own.
@@ -758,31 +737,31 @@ end 'afterMarkerSpace'
 function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, line String, file String)
 	if applyBuildDirective(expect, line: line, file: file) then return
 	if line.startsWith(expectErrorPrefix) 'error'
-		expect.errors.push(trimSpace(afterPrefix(line, prefix: expectErrorPrefix)).clone())
+		expect.errors.push(trimSpace(try line.cutPrefix(expectErrorPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
 	end 'error' else if line.startsWith(expectIrPrefix) 'ir'
-		expect.irClaims.push(trimSpace(afterPrefix(line, prefix: expectIrPrefix)).clone())
+		expect.irClaims.push(trimSpace(try line.cutPrefix(expectIrPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
 	end 'ir' else if line.startsWith(expectFreePrefix) 'free'
-		expect.frees.push(afterMarkerSpace(afterPrefix(line, prefix: expectFreePrefix)))
+		expect.frees.push(afterMarkerSpace(try line.cutPrefix(expectFreePrefix) otherwise panic("driver: the directive line begins with its prefix")))
 	end 'free' else if line.startsWith(expectExitPrefix) 'exit'
-		let n = directiveNumber(afterPrefix(line, prefix: expectExitPrefix), file: file, directive: "expect-exit")
+		let n = directiveNumber(try line.cutPrefix(expectExitPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "expect-exit")
 		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
 	end 'exit' else if line.startsWith(expectDeadlockPrefix) 'deadlock'
-		expect.deadlock.push(trimSpace(afterPrefix(line, prefix: expectDeadlockPrefix)).clone())
+		expect.deadlock.push(trimSpace(try line.cutPrefix(expectDeadlockPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
 		expect.exit = backend.fatalExitCode
 	end 'deadlock' else if line.startsWith(expectLeftRunningPrefix) 'left'
-		let n = directiveNumber(afterPrefix(line, prefix: expectLeftRunningPrefix), file: file, directive: "expect-left-running")
+		let n = directiveNumber(try line.cutPrefix(expectLeftRunningPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "expect-left-running")
 		if n < 1 then panic("test: {file}: malformed expect-left-running: write a number of processes from 1")
 		expect.leftRunning = n
 	end 'left' else if line.startsWith(expectMemoryPrefix) 'memory'
-		let n = directiveNumber(afterPrefix(line, prefix: expectMemoryPrefix), file: file, directive: "memory-limit")
+		let n = directiveNumber(try line.cutPrefix(expectMemoryPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "memory-limit")
 		if n < 1 then panic("test: {file}: malformed memory-limit: write a number of megabytes")
 		expect.memoryLimitMB = n
 	end 'memory' else if line.startsWith(deadlineMsPrefix) 'deadline'
-		let n = directiveNumber(afterPrefix(line, prefix: deadlineMsPrefix), file: file, directive: "deadline-ms")
+		let n = directiveNumber(try line.cutPrefix(deadlineMsPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "deadline-ms")
 		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
 		expect.statedDeadlineMs = StatedDeadline.within(n)
 	end 'deadline' else if line.startsWith(schedulesPrefix) 'schedules'
-		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
+		let n = directiveNumber(try line.cutPrefix(schedulesPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "schedules")
 		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
 		expect.schedules = n
 	end 'schedules' else if line.startsWith(nativeOnlyDirective) 'native'
@@ -794,18 +773,18 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'manual' else if line == runsLongDirective 'long'
 		expect.runsLong = true
 	end 'long' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
-		let value = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix))
+		let value = trimSpace(try line.cutPrefix(unsupportedTargetsPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		if try targetListFault(value) 'passed'
 			expect.unsupportedTargets = value.clone()
 		end 'passed' else (reason) 'fault'
 			expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason.message()}")
 		end 'fault'
 	end 'targets' else if line.startsWith(hostPrefix) 'host'
-		let value = trimSpace(afterPrefix(line, prefix: hostPrefix))
+		let value = trimSpace(try line.cutPrefix(hostPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		let capability = try hostCapabilityNamed(value) otherwise panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
 		expect.hosts.push(capability)
 	end 'host' else if line.startsWith(networkPrefix) 'network'
-		if try Directive.network.valueFault(trimSpace(afterPrefix(line, prefix: networkPrefix))) 'passed'
+		if try Directive.network.valueFault(trimSpace(try line.cutPrefix(networkPrefix) otherwise panic("driver: the directive line begins with its prefix"))) 'passed'
 			expect.reachesNetwork = true
 		end 'passed' else (reason) 'fault'
 			expect.refusals.push("{file}: {reason.message()}")
@@ -813,24 +792,24 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'network' else if line.startsWith(modelTargetPrefix) 'modelTarget'
 		applyModelTarget(expect, line: line, file: file)
 	end 'modelTarget' else if line.startsWith(modelGapPrefix) 'modelGap'
-		let value = trimSpace(afterPrefix(line, prefix: modelGapPrefix))
+		let value = trimSpace(try line.cutPrefix(modelGapPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		let kind = try model.directiveKindNamed(value) otherwise panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
 		expect.modelGap = StatedModelGap.said(kind)
 	end 'modelGap' else if line.startsWith(modelEndPrefix) 'modelEnd'
-		expect.modelEnd = StatedModelEnd.said(modelEndSaid(trimSpace(afterPrefix(line, prefix: modelEndPrefix)), file: file))
+		expect.modelEnd = StatedModelEnd.said(modelEndSaid(trimSpace(try line.cutPrefix(modelEndPrefix) otherwise panic("driver: the directive line begins with its prefix")), file: file))
 	end 'modelEnd' else if line.startsWith(moveGapPrefix) 'moveGap'
-		expect.moveGap = StatedMoveGap.said(moveGapSaid(trimSpace(afterPrefix(line, prefix: moveGapPrefix)), file: file))
+		expect.moveGap = StatedMoveGap.said(moveGapSaid(trimSpace(try line.cutPrefix(moveGapPrefix) otherwise panic("driver: the directive line begins with its prefix")), file: file))
 	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
 		applyModelHarness(expect, line: line, file: file)
 	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
-		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
+		let answer = trimSpace(try line.cutPrefix(expectSchedulerPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
 		end 'malformed'
 		expect.saysScheduler = true
 		expect.scheduled = answer == schedulerUsed
 	end 'scheduler' else if line.startsWith(stdinPrefix) 'stdin'
-		stdin.appendString(afterMarkerSpace(afterPrefix(line, prefix: stdinPrefix)))
+		stdin.appendString(afterMarkerSpace(try line.cutPrefix(stdinPrefix) otherwise panic("driver: the directive line begins with its prefix")))
 		stdin.push(newlineByte)
 	end 'stdin' else if line.startsWith(expectStdoutPrefix) 'stdout'
 		var skip = stdoutMarkerBytes
@@ -861,7 +840,7 @@ function modelEndSaid(value String, file String) returns ModelEndSaid
 	let kind = kindWithReason(value, prefix: modelEndPrefix, shape: shape, file: file)
 	if kind == modelEndCosts then return ModelEndSaid.costs
 	if kind.startsWith(forgesRawRacePrefix) 'forges'
-		let name = afterPrefix(kind, prefix: forgesRawRacePrefix)
+		let name = try kind.cutPrefix(forgesRawRacePrefix) otherwise panic("driver: the directive line begins with its prefix")
 		if trimSpace(name) != "" and not name.contains(" ") then return ModelEndSaid.forgesRawRace(name.clone())
 	end 'forges'
 	panic("{malformedDirective(modelEndPrefix, file: file)}: {kind} names no kind of reason: {shape}")
@@ -1295,13 +1274,13 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
-			executables = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.executablesFlag))
+			executables = positiveFlagValue(try rest.get(i).cutPrefix(commandline.executablesFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if executables < 1 'malformed'
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
 				return refused
 			end 'malformed'
 		end 'executables' else if rest.get(i).startsWith(commandline.scheduledDirFlag) 'scheduledDir'
-			let dir = afterPrefix(rest.get(i), prefix: commandline.scheduledDirFlag)
+			let dir = try rest.get(i).cutPrefix(commandline.scheduledDirFlag) otherwise panic("driver: the flag begins with its prefix")
 			if dir == "" 'unnamed'
 				printError("test: {commandline.scheduledDirFlag} takes a directory\n")
 				return refused
@@ -1309,7 +1288,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			scheduledDir = dir.clone()
 			corpusFlags = true
 		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
-			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
+			let words = (try rest.get(i).cutPrefix(commandline.workerCountsFlag) otherwise panic("driver: the flag begins with its prefix")).split(commaText)
 			for w in 0 upto words.count() 'counts'
 				let count = positiveFlagValue(words.get(w))
 				if count < 1 'malformed'
@@ -1320,7 +1299,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'counts'
 			corpusFlags = true
 		end 'workerCounts' else if rest.get(i).startsWith(commandline.moveStacksFlag) 'moveStacks'
-			corpus.stackMoves = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.moveStacksFlag))
+			corpus.stackMoves = positiveFlagValue(try rest.get(i).cutPrefix(commandline.moveStacksFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if corpus.stackMoves < 1 'malformed'
 				printError("test: {commandline.moveStacksFlag} takes a number of entry checks from 1\n")
 				return refused
@@ -1338,7 +1317,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'noModel' else if rest.get(i) == commandline.manualFlag 'manual'
 			corpus.includesManual = true
 		end 'manual' else if rest.get(i).startsWith(commandline.slowestFlag) 'slowest'
-			corpus.slowest = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.slowestFlag))
+			corpus.slowest = positiveFlagValue(try rest.get(i).cutPrefix(commandline.slowestFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if corpus.slowest < 1 'malformed'
 				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
 				return refused
@@ -1351,7 +1330,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compareDebugInfo' else if rest.get(i) == commandline.compareAloneFlag 'compareAlone'
 			corpus.comparesAlone = true
 		end 'compareAlone' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
-			let deadlineMs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.deadlineMsFlag))
+			let deadlineMs = positiveFlagValue(try rest.get(i).cutPrefix(commandline.deadlineMsFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if deadlineMs < 1 'malformed'
 				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
 				return refused
@@ -1360,7 +1339,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
-			let runs = positiveFlagValue(afterPrefix(rest.get(i), prefix: commandline.repeatFlag))
+			let runs = positiveFlagValue(try rest.get(i).cutPrefix(commandline.repeatFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if runs < 1 'malformed'
 				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
 				return refused
@@ -1371,7 +1350,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'repeat' else if rest.get(i) == commandline.recordPassedFlag 'record'
 			options.record = true
 		end 'record' else if rest.get(i).startsWith(commandline.onlyFlag) 'only'
-			options.only.push(afterPrefix(rest.get(i), prefix: commandline.onlyFlag).clone())
+			options.only.push((try rest.get(i).cutPrefix(commandline.onlyFlag) otherwise panic("driver: the flag begins with its prefix")).clone())
 		end 'only' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
 			options.onlyScopedElsewhere = true
 		end 'scopedElsewhere' else if rest.get(i) == commandline.noSharedLibraryFlag 'unshared'
@@ -1389,16 +1368,16 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'list' else if rest.get(i) == commandline.jsonFlag 'json'
 			options.json = true
 		end 'json' else if rest.get(i).startsWith(commandline.saveResultsFlag) 'save'
-			options.savePath = afterPrefix(rest.get(i), prefix: commandline.saveResultsFlag).clone()
+			options.savePath = (try rest.get(i).cutPrefix(commandline.saveResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
 			resultsPathless = resultsPathless or options.savePath == ""
 		end 'save' else if rest.get(i).startsWith(commandline.replayResultsFlag) 'replay'
-			options.replayPath = afterPrefix(rest.get(i), prefix: commandline.replayResultsFlag).clone()
+			options.replayPath = (try rest.get(i).cutPrefix(commandline.replayResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
 			resultsPathless = resultsPathless or options.replayPath == ""
 		end 'replay' else if rest.get(i).startsWith(commandline.filterFlag) 'filter'
-			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
+			let pattern = try rest.get(i).cutPrefix(commandline.filterFlag) otherwise panic("driver: the flag begins with its prefix")
 			options.filters.push(pattern.clone())
 		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
-			options.shard = try parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) otherwise return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag), command: command)
+			options.shard = try parseShard(try rest.get(i).cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix")) otherwise return refusedShard(try rest.get(i).cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix"), command: command)
 		end 'shard' else 'positional'
 			paths.push(rest.get(i).clone())
 		end 'positional'
@@ -2072,12 +2051,14 @@ type CaseCompile
 	end 'compared'
 end 'CaseCompile'
 
-function joinErrors(errs diag.ErrorList) returns String
+// joinErrors is the errors, each as it is printed, with separator between them, and after the last too where closesLast is set.
+function joinErrors(errs diag.ErrorList, separator String = "; ", closesLast bool = false) returns String
 	var out = ByteArray.create(0)
 	for i in 0 upto errs.count() 'each'
-		if i > 0 then out.appendString("; ")
+		if i > 0 then out.appendString(separator)
 		out.appendString(errs.get(i).format())
 	end 'each'
+	if closesLast and errs.count() > 0 then out.appendString(separator)
 	return String.from(out)
 end 'joinErrors'
 
@@ -2926,7 +2907,8 @@ end 'appliedSpecFix'
 // fixCaseResult is what the fix case at file comes to when run for target: its fix is held to the file beside it with the
 // fixed extension, and a case without that file fails, naming it.
 function fixCaseResult(file String, exe String, target ast.Target, given Options) returns TestResult
-	let expected = "{withoutSuffix(file, suffix: fixCaseExtension)}{fixedExtension}"
+	let stem = try file.cutSuffix(fixCaseExtension) otherwise panic("driver: the fix case {file} does not end with {fixCaseExtension}")
+	let expected = "{stem}{fixedExtension}"
 	if not fileIsThere(expected) then return TestResult.failed("there is no {expected}, the text the fix of the case must make")
 	if file.endsWith(specFixCaseExtension) 'spec'
 		if target.name() != hostTarget().name() then return TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {target.name()}")
@@ -2946,7 +2928,8 @@ end 'fixCaseResult'
 function runSpecFixTest(file String, expected String, exe String, given Options) returns TestResult throws CommandRefusal
 	let text = withoutCarriageReturns(try readGivenText(file), loneToo: false)
 	let wanted = withoutCarriageReturns(try readGivenText(expected), loneToo: false)
-	let display = ast.lastComponent(withoutSuffix(expected, suffix: fixedExtension)).clone()
+	let fixedStem = try expected.cutSuffix(fixedExtension) otherwise panic("driver: the expected text {expected} does not end with {fixedExtension}")
+	let display = ast.lastComponent(fixedStem).clone()
 	try fixesSpec(display, text: text, wanted: wanted, exe: exe, given: given, showOut: true, differs: "fixed, it is not {expected}") otherwise (failure) 'once'
 		return TestResult.failed(failure.message())
 	end 'once'
@@ -2993,7 +2976,7 @@ end 'runFixTest'
 function caseCode(text String, prefix String) returns String throws Miss
 	if not text.startsWith(prefix) then throw Miss.notFound
 	for line in text.split(newlineText) 'first'
-		return trimSpace(afterPrefix(line, prefix: prefix)).clone()
+		return trimSpace(try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")).clone()
 	end 'first'
 	throw Miss.notFound
 end 'caseCode'
