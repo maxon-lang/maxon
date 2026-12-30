@@ -773,13 +773,18 @@ test 'the sanitizer tests no read of the frame, of a global or of a literal s by
 	end 'instrs'
 end 'the sanitizer tests no read of the frame, of a global or of a literal s bytes'
 
-test 'a proven shift of a count that is no constant below 64 is tested before it, and the form that E5001 judges has no such test'
-	var p = ir.irProject()
+// shiftsAndACheck is a function of three shifts, of which one is proven and by a count that is no constant, and of a check of
+// that count against the other parameter that reports no shift, with the register of the count.
+function shiftsAndACheck(mutates p ast.Project) returns (ir.IrFunction, ir.Reg)
 	var b = ir.BpFn.new(p)
 	let block = b.block()
 	let x = b.loadedParam(block, param: 0)
 	let count = b.loadedParam(block, param: 1)
 	let three = b.konst(block, value: 3)
+	let fail = b.block()
+	let zero = b.konst(fail, value: 0)
+	b.b.terminate(fail, t: ir.newRet(zero))
+	b.b.emit(block, i: ir.newBounds(count, length: x, fail: fail))
 	let byCount = shiftedBy(b.b, block: block, value: x, count: count, proven: true)
 	let byThree = shiftedBy(b.b, block: block, value: x, count: three, proven: true)
 	let tested = shiftedBy(b.b, block: block, value: byCount, count: count, proven: false)
@@ -787,15 +792,40 @@ test 'a proven shift of a count that is no constant below 64 is tested before it
 	b.b.terminate(block, t: ir.newRet(sum))
 	var f = b.b.finish()
 	ir.markOrigins(f)
+	return (f, count)
+end 'shiftsAndACheck'
+
+// boundsCount is how many Bounds f has.
+function boundsCount(f ir.IrFunction) returns Count
+	var found = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opBounds then found = table.successor(found)
+	end 'instrs'
+	return found
+end 'boundsCount'
+
+// expectNoShiftTest holds f, as removeShiftTests left it, to no test of a shift and to its other check.
+function expectNoShiftTest(p ast.Project, f ir.IrFunction, label String)
+	ir.expectVerified(label, p: p, f: f, optimized: true)
+	if boundsCount(f) != 1 or testsCalling(f, symbol: ir.Rt.rtSanitizeShift).count() != 0 then panic("{label}: not the other check alone:\n{orderedText(p, f: f)}")
+end 'expectNoShiftTest'
+
+test 'a proven shift of a count that is no constant below 64 is tested before it, and the form that E5001 judges has no such test, in a function or its closures'
+	var p = ir.irProject()
+	var (f, count) = shiftsAndACheck(p)
+	var (body, _) = shiftsAndACheck(p)
 	var s = Sanitizer.new()
 	s.testShifts(f, p: p, ms: ast.ModuleState.ofProject())
+	s.testShifts(body, p: p, ms: ast.ModuleState.ofProject())
 	ir.expectVerified("tested shifts", p: p, f: f, optimized: true)
 	let tests = testsCalling(f, symbol: ir.Rt.rtSanitizeShift)
 	if tests.count() != 1 then panic("{tests.count()} tests of a shift's count, not 1:\n{orderedText(p, f: f)}")
 	let test = (try f.instrs.get(tests.get(0)) otherwise panic("a test past the instructions")).clone()
 	if ir.boundsIndex(test) != count then panic("the test is not of the shift's count")
 	if tests.get(0) > accessAt(f, op: ir.Opcode.opBin, label: "tested shifts") then panic("the count is tested after its shift")
+	f.bodies.push(body.clone())
+	if testsCalling(f.bodies.get(0), symbol: ir.Rt.rtSanitizeShift).count() != 1 then panic("the closure's shift has no test")
 	removeShiftTests(f)
-	ir.expectVerified("shifts with no test", p: p, f: f, optimized: true)
-	if testsCalling(f, symbol: ir.Rt.rtSanitizeShift).count() != 0 then panic("a test of a shift's count stays:\n{orderedText(p, f: f)}")
-end 'a proven shift of a count that is no constant below 64 is tested before it, and the form that E5001 judges has no such test'
+	expectNoShiftTest(p, f: f, label: "shifts with no test")
+	expectNoShiftTest(p, f: f.bodies.get(0), label: "a closure's shifts with no test")
+end 'a proven shift of a count that is no constant below 64 is tested before it, and the form that E5001 judges has no such test, in a function or its closures'
