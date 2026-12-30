@@ -2315,6 +2315,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 14:05:23 | a65e0ffa | A hint of a foreign library's entry has the build write a method that returns what a C function writes (#1179) | 596656 | 10459 | 10274 | 10024 | 28902848 | 2189.5 | 2304.9 | eric-pc x64-windows | Lint +0.9% | 5490 | 125359 | 3.7 | 1.7 | 1.1 | 31929 | — | 282150507225 (index 94.616332, a1c9d3bb) |
 | 2026-12-30 14:19:25 | 4f26e90f | reach tells by counts which of the library's arms a seed reaches, and sets apart what nothing judges | 596656 | 10011 | 9888 | 10047 | 28902848 | 2184.4 | 2306.0 | eric-pc x64-windows | Lint +1.1% since a65e0ffa | 5499 | 125359 | 3.7 | 2.0 | 0.6 | 31995 | — | 282294161671 (index 94.606024, a1c9d3bb) |
 | 2026-12-30 14:25:18 | 77c296ac | The machine forms that loads and stores of 1, 2 and 4 bytes need (#1217) | 596923 | 9934 | 9883 | 10111 | 28911040 | 2185.4 | 2305.1 | eric-pc x64-windows | Lint +0.6% since a65e0ffa | 5422 | 125359 | 3.3 | 2.0 | 1.5 | 31874 | — | 282475276620 (index 94.673476, a1c9d3bb) |
+| 2026-12-30 14:26:43 | bb89deb0 | backend, lsp and fuzz declare no `sets` parameter (#1179, part D piece 6) | 597858 | 10137 | 10087 | 10324 | 29008448 | 2198.2 | 2314.9 | eric-pc x64-windows | Lint +0.6% since a65e0ffa | 5504 | 125359 | 5.1 | 0.9 | 0.3 | 31903 | — | 283692867804 (index 94.792619, a1c9d3bb) |
 
 ## Accepted rises
 
@@ -3799,6 +3800,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 14:05:23 | a65e0ffa | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 16015 | 1287.5 | 1.998 | 2.12 | 1.80 | — | 28315723 | 2.000 |
 | 2026-12-30 14:19:25 | 4f26e90f | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 15968 | 1288.4 | 1.998 | 2.17 | 1.81 | — | 28315723 | 2.000 |
 | 2026-12-30 14:25:18 | 77c296ac | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 15875 | 1288.2 | 1.998 | 2.22 | 1.80 | — | 28315723 | 2.000 |
+| 2026-12-30 14:26:43 | bb89deb0 | eric-pc x64-windows | 6 | 47593287 | 11605.6 | 16015 | 1289.5 | 1.998 | 1.96 | 1.77 | — | 28315723 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
