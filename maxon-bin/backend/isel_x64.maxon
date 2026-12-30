@@ -201,7 +201,7 @@ extension Selector
 		return self.define(X64Form.leaRegBaseDisp, b: src, c: noMReg, aux: disp, imm: 0)
 	end 'x64Offset'
 
-	// x64ElementAddress scales the index by at most a word, so a larger element's index is shifted up to words first.
+	// x64ElementAddress scales the index by a word or not at all, so any other element's index is shifted up to words or to bytes first.
 	function x64ElementAddress(mutates self, base MReg, index MReg, shift Count, disp ir.Word) returns MReg
 		let bytes = try elementDisp(disp, shift: shift) as Imm32 otherwise panic("backend: an element past the displacements")
 		if shift == wordElementShift 'word'
@@ -210,10 +210,13 @@ extension Selector
 		if shift == byteElementShift 'byte'
 			return self.define(X64Form.leaRegBaseIndex1Disp, b: base, c: index, aux: bytes, imm: 0)
 		end 'byte'
-		if shift <= wordElementShift then panic("backend: an element narrower than a word has no element address")
-		let words = self.newTemp()
-		self.target(X64Form.shlRegImm8, a: words, b: index, c: noMReg, aux: 0, imm: try (shift - wordElementShift) as FullRangeInt otherwise panic("backend: a shift past the word"))
-		return self.define(X64Form.leaRegBaseIndex8Disp, b: base, c: words, aux: bytes, imm: 0)
+		let scaled = self.newTemp()
+		if shift < wordElementShift 'narrow'
+			self.x64ShiftLeftInto(scaled, src: index, count: shift)
+			return self.define(X64Form.leaRegBaseIndex1Disp, b: base, c: scaled, aux: bytes, imm: 0)
+		end 'narrow'
+		self.x64ShiftLeftInto(scaled, src: index, count: shift - wordElementShift)
+		return self.define(X64Form.leaRegBaseIndex8Disp, b: base, c: scaled, aux: bytes, imm: 0)
 	end 'x64ElementAddress'
 
 	function x64MulImm(mutates self, src MReg, value Count) returns MReg

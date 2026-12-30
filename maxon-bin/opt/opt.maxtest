@@ -252,12 +252,12 @@ test 'a branch on a negation that only it reads branches on the bool with its si
 end 'a branch on a negation that only it reads branches on the bool with its sides swapped'
 
 // expectDisplaced runs the rules on the access at and says that it is rewritten to an access of the same operation with the
-// same data, the index of the sum or difference it read, the same scale and the displacement want.
+// same data, read in the same way, the index of the sum or difference it read, the same scale and the displacement want.
 function expectDisplaced(mutates f ir.IrFunction, defs ir.Defs, at Count, index ir.Reg, want ir.Word, label String)
 	let out = expectRewrittenToInstr(f, defs: defs, at: at, label: label)
 	let x = out.instr
 	let was = f.instrAt(at)
-	if out.pre.count() != 0 or x.op != was.op or x.dst != was.dst or x.a != was.a or x.b != index or x.sub() != was.sub() or x.imm != want 'shape'
+	if out.pre.count() != 0 or x.op != was.op or x.dst != was.dst or x.a != was.a or x.b != index or x.sub() != was.sub() or x.flags != was.flags or x.imm != want 'shape'
 		panic("{label}: it is not rewritten to the access at %{index} with the displacement {want}")
 	end 'shape'
 end 'expectDisplaced'
@@ -289,6 +289,7 @@ test 'an element access at an index that is a register and a constant takes the 
 	let readCounter = f.newReg(ir.IrKind.kindScalar)
 	let read = f.newReg(ir.IrKind.kindScalar)
 	let readBelow = f.newReg(ir.IrKind.kindScalar)
+	let readSigned = f.newReg(ir.IrKind.kindScalar)
 	let address = f.newReg(ir.IrKind.kindScalar)
 	let byteRead = f.newReg(ir.IrKind.kindScalar)
 	let readChecked = f.newReg(ir.IrKind.kindScalar)
@@ -296,6 +297,7 @@ test 'an element access at an index that is a register and a constant takes the 
 	let plain = f.newReg(ir.IrKind.kindScalar)
 	let readAt = emitTo(f, x: ir.newElemAt(read, data: data, index: plusReg, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false))
 	let belowAt = emitTo(f, x: ir.newElemAt(readBelow, data: data, index: minusReg, shift: ir.wordElementShift, disp: 5, filled: false))
+	let signedAt = emitTo(f, x: ir.newElemAt(readSigned, data: data, index: plusReg, shift: 1, disp: ir.noDisplacement, filled: true, signed: true))
 	let addressAt = emitTo(f, x: ir.newElemAddrAt(address, data: data, index: minusReg, shift: ir.stringElementShift, disp: ir.noDisplacement))
 	let byteAt = emitTo(f, x: ir.newByteAt(byteRead, data: data, index: plusReg, disp: 1))
 	let checkedAt = emitTo(f, x: ir.newElemAt(readChecked, data: data, index: checkedReg, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false))
@@ -306,6 +308,7 @@ test 'an element access at an index that is a register and a constant takes the 
 	let flow = oneBlockFlow(f, ret: read)
 	expectDisplaced(f, defs: flow.defs, at: readAt, index: i, want: 3, label: "an element at i + 3")
 	expectDisplaced(f, defs: flow.defs, at: belowAt, index: i, want: 2, label: "an element 5 past i - 3")
+	expectDisplaced(f, defs: flow.defs, at: signedAt, index: i, want: 3, label: "a halfword at i + 3, extended by its sign")
 	expectDisplaced(f, defs: flow.defs, at: addressAt, index: i, want: -3, label: "the address of a String element at i - 3")
 	expectDisplaced(f, defs: flow.defs, at: byteAt, index: i, want: 4, label: "a byte 1 past i + 3")
 	expectKept(f, defs: flow.defs, at: checkedAt, label: "an element at a checked i + 3")

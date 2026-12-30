@@ -1,0 +1,286 @@
+// The loads and the stores that move no word (ir.movesWord), which the rules send here before any rule of a word: those of a String, two
+// words (strings.maxon), and those of a value that memory keeps in 1, 2 or 4 bytes. A load of so few extends them to the whole register,
+// with zeros or with their sign as its access says, and a store writes the low ones and no byte past them. So they take into their own
+// address operand what the rules of a word do (NarrowAddress), and every form here is of the bytes that the access moves.
+
+// NarrowAddress is where such an access goes, as the address operand of a form or two holds it.
+union NarrowAddress
+	offset(base MReg, disp FullRangeInt)
+	// element: the elements of 1 shl shift bytes at data, at index plus disp.
+	element(data MReg, index MReg, shift Count, disp ir.Word)
+end 'NarrowAddress'
+
+extension Selector
+	// addressRead is the address that the register r holds for the access of width being selected: what makes it, where the access alone
+	// reads it and holds it whole, or the register.
+	function addressRead(f ir.IrFunction, r ir.Reg, width ir.RawWidth) returns NarrowAddress
+		let plain = NarrowAddress.offset(vregOf(r), disp: 0)
+		if not self.fuses(f, r: r) then return plain
+		let made = f.instrAt(self.defOf(r)).clone()
+		if made.op == ir.Opcode.opElemAddrAt 'element'
+			let shift = ir.elemAddrAtShift(made)
+			if not self.scalesBy(shift, width: width) then return plain
+			return self.elementRead(f, data: vregOf(ir.elemAddrAtData(made)), index: ir.elemAddrAtIndex(made), shift: shift, disp: ir.elemAddrAtDisp(made))
+		end 'element'
+		if made.op != ir.Opcode.opBin or ir.binOp(made) != ir.BinOp.binAdd or ir.binHasFail(made) then return plain
+		let left = ir.binLeft(made)
+		let right = ir.binRight(made)
+		if let c = try self.displacementOf(f, r: right) 'right'
+			return NarrowAddress.offset(vregOf(left), disp: c)
+		end 'right'
+		if let c = try self.displacementOf(f, r: left) 'left'
+			return NarrowAddress.offset(vregOf(right), disp: c)
+		end 'left'
+		if not self.scalesBy(byteElementShift, width: width) then return plain
+		return NarrowAddress.element(vregOf(left), index: vregOf(right), shift: byteElementShift, disp: ir.noDisplacement)
+	end 'addressRead'
+
+	// elementRead is the address of the element at index plus disp of the elements of 1 shl shift bytes at data: a constant one's is an
+	// offset, which gives the constant no register.
+	function elementRead(f ir.IrFunction, data MReg, index ir.Reg, shift Count, disp ir.Word) returns NarrowAddress
+		if self.definedBy(f, r: index, op: ir.Opcode.opConst) 'constant'
+			if let bytes = try elementOffset(ir.constValue(f.instrAt(self.defOf(index))), disp: disp, shift: shift) 'near'
+				return NarrowAddress.offset(data, disp: bytes)
+			end 'near'
+		end 'constant'
+		return NarrowAddress.element(data, index: vregOf(index), shift: shift, disp: disp)
+	end 'elementRead'
+
+	// displacementOf is the constant that r holds, where 32 bits hold it.
+	function displacementOf(f ir.IrFunction, r ir.Reg) returns FullRangeInt throws Miss
+		if not self.definedBy(f, r: r, op: ir.Opcode.opConst) then throw Miss.notFound
+		let c = ir.constValue(f.instrAt(self.defOf(r)))
+		if not fitsImm32(c) then throw Miss.notFound
+		return c as FullRangeInt
+	end 'displacementOf'
+
+	// scalesBy is whether an access of width takes an index of elements of 1 shl shift bytes: x64's scales it by up to a word, whatever it
+	// moves, and arm64's only by the bytes that it moves, or not at all, as a byte's.
+	function scalesBy(shift Count, width ir.RawWidth) returns bool
+		return match arch 'arch'
+			x64 gives shift < wordElementShift
+			arm64 gives shift < wordElementShift and elementWidth(shift) == width
+			wasm32 gives panic("backend: wasm32 has no scalesBy")
+		end 'arch'
+	end 'scalesBy'
+
+	// loadNarrow loads into dst what lies at address in width, extended to the word, by its sign where signed says so.
+	function loadNarrow(mutates self, dst MReg, address NarrowAddress, width ir.RawWidth, signed bool)
+		match arch 'arch'
+			x64 then self.x64LoadNarrow(dst, address: address, width: width, signed: signed)
+			arm64 then self.arm64AccessNarrow(dst, address: address, width: width, forms: arm64LoadForms(width, signed: signed))
+			wasm32 then panic("backend: wasm32 has no loadNarrow")
+		end 'arch'
+	end 'loadNarrow'
+
+	// storeNarrow stores the low bytes of src that width holds at address.
+	function storeNarrow(mutates self, src MReg, address NarrowAddress, width ir.RawWidth)
+		match arch 'arch'
+			x64 then self.x64StoreNarrow(src, address: address, width: width)
+			arm64 then self.arm64AccessNarrow(src, address: address, width: width, forms: arm64StoreForms(width))
+			wasm32 then panic("backend: wasm32 has no storeNarrow")
+		end 'arch'
+	end 'storeNarrow'
+
+	function x64LoadNarrow(mutates self, dst MReg, address NarrowAddress, width ir.RawWidth, signed bool)
+		match address 'address'
+			offset(base, disp) then self.target(x64LoadOfWidth(width, signed: signed), a: dst, b: base, c: noMReg, aux: x64Disp(disp), imm: 0)
+			element(data, index, shift, disp) then self.target(x64IndexedLoad(width, signed: signed, shift: shift), a: dst, b: data, c: index, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
+		end 'address'
+	end 'x64LoadNarrow'
+
+	function x64StoreNarrow(mutates self, src MReg, address NarrowAddress, width ir.RawWidth)
+		match address 'address'
+			offset(base, disp) then self.target(x64StoreOfWidth(width), a: base, b: src, c: noMReg, aux: x64Disp(disp), imm: 0)
+			element(data, index, shift, disp) then self.target(x64IndexedStore(width, shift: shift), a: data, b: index, c: src, aux: x64Disp(elementDisp(disp, shift: shift) as FullRangeInt), imm: 0)
+		end 'address'
+	end 'x64StoreNarrow'
+
+	// arm64AccessNarrow is the load or the store of r at address by the forms of its width (arm64LoadForms, arm64StoreForms).
+	function arm64AccessNarrow(mutates self, r MReg, address NarrowAddress, width ir.RawWidth, forms (Arm64Form, Arm64Form, Arm64Form))
+		let (scaled, unscaled, indexed) = forms
+		match address 'address'
+			offset(base, disp) then self.arm64Access(scaled, unscaledForm: unscaled, r: r, base: base, disp: disp, way: arm64NarrowOffsetWay(disp, width: width))
+			element(data, index, _, disp) then self.arm64Instr(indexed, a: r, b: data, c: self.arm64DisplacedIndex(index, disp: disp), aux: 0, imm: 0)
+		end 'address'
+	end 'arm64AccessNarrow'
+end 'Selector'
+
+// elementOffset is the offset of the element at the constant index plus disp of elements of 1 shl shift bytes, where 32 bits hold it.
+function elementOffset(index ir.Word, disp ir.Word, shift Count) returns FullRangeInt throws Miss
+	let at = try index + disp otherwise throw Miss.notFound
+	let bytes = try at * ((1 as ir.Word) shl shift) otherwise throw Miss.notFound
+	if not fitsImm32(bytes) then throw Miss.notFound
+	return bytes as FullRangeInt
+end 'elementOffset'
+
+// x64Disp is the displacement of an x64 access.
+function x64Disp(disp FullRangeInt) returns Imm32
+	return try disp as Imm32 otherwise panic("backend: a displacement past 32 bits")
+end 'x64Disp'
+
+// x64LoadOfWidth is the x64 load at a base and a displacement of the bits that width says, extended to the word: a load of 32 bits clears
+// the upper half of its register by itself.
+function x64LoadOfWidth(width ir.RawWidth, signed bool) returns X64Form
+	return match width 'width'
+		width8 gives X64Form.movsxRegByteBaseDisp if signed else X64Form.movzxRegByteBaseDisp
+		width16 gives X64Form.movsxRegWordBaseDisp if signed else X64Form.movzxRegWordBaseDisp
+		width32 gives X64Form.movsxdRegBaseDisp if signed else X64Form.loadReg32BaseDisp
+		width64 gives X64Form.loadRegBaseDisp
+	end 'width'
+end 'x64LoadOfWidth'
+
+// x64IndexedLoad is x64LoadOfWidth at a base plus an index of elements of 1 shl shift bytes, fewer than a word's.
+function x64IndexedLoad(width ir.RawWidth, signed bool, shift Count) returns X64Form
+	return match width 'width'
+		width8 gives x64OfScale(shift, one: X64Form.movsxRegByteBaseIndex1Disp, two: X64Form.movsxRegByteBaseIndex2Disp, four: X64Form.movsxRegByteBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.movzxRegByteBaseIndex1Disp, two: X64Form.movzxRegByteBaseIndex2Disp, four: X64Form.movzxRegByteBaseIndex4Disp)
+		width16 gives x64OfScale(shift, one: X64Form.movsxRegWordBaseIndex1Disp, two: X64Form.movsxRegWordBaseIndex2Disp, four: X64Form.movsxRegWordBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.movzxRegWordBaseIndex1Disp, two: X64Form.movzxRegWordBaseIndex2Disp, four: X64Form.movzxRegWordBaseIndex4Disp)
+		width32 gives x64OfScale(shift, one: X64Form.movsxdRegBaseIndex1Disp, two: X64Form.movsxdRegBaseIndex2Disp, four: X64Form.movsxdRegBaseIndex4Disp) if signed else x64OfScale(shift, one: X64Form.loadReg32BaseIndex1Disp, two: X64Form.loadReg32BaseIndex2Disp, four: X64Form.loadReg32BaseIndex4Disp)
+		width64 gives panic("backend: a load of a word among those of fewer bytes")
+	end 'width'
+end 'x64IndexedLoad'
+
+// x64IndexedStore is the x64 store of the low bytes of a register that width holds at a base plus an index, as x64IndexedLoad's.
+function x64IndexedStore(width ir.RawWidth, shift Count) returns X64Form
+	return match width 'width'
+		width8 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg8, two: X64Form.storeBaseIndex2DispReg8, four: X64Form.storeBaseIndex4DispReg8)
+		width16 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg16, two: X64Form.storeBaseIndex2DispReg16, four: X64Form.storeBaseIndex4DispReg16)
+		width32 gives x64OfScale(shift, one: X64Form.storeBaseIndex1DispReg32, two: X64Form.storeBaseIndex2DispReg32, four: X64Form.storeBaseIndex4DispReg32)
+		width64 gives panic("backend: a store of a word among those of fewer bytes")
+	end 'width'
+end 'x64IndexedStore'
+
+// x64OfScale is which of three forms scales its index by the bytes of an element, 1 shl shift.
+function x64OfScale(shift Count, one X64Form, two X64Form, four X64Form) returns X64Form
+	return match shift 'shift'
+		0 gives one
+		1 gives two
+		2 gives four
+		default panic("backend: an index of elements of a word or more in an access of fewer bytes")
+	end 'shift'
+end 'x64OfScale'
+
+// arm64LoadForms are the arm64 loads of the bits that width says, extended to the word, at the scaled offset, at the unscaled one and at a
+// register index of elements as wide, and arm64StoreForms the stores.
+function arm64LoadForms(width ir.RawWidth, signed bool) returns (Arm64Form, Arm64Form, Arm64Form)
+	return match width 'width'
+		width8 gives (Arm64Form.ldrsbOff, Arm64Form.ldrsbUnscaled, Arm64Form.ldrsbIdx) if signed else (Arm64Form.ldrbOff, Arm64Form.ldrbUnscaled, Arm64Form.ldrbIdx)
+		width16 gives (Arm64Form.ldrshOff, Arm64Form.ldrshUnscaled, Arm64Form.ldrshIdx) if signed else (Arm64Form.ldrhOff, Arm64Form.ldrhUnscaled, Arm64Form.ldrhIdx)
+		width32 gives (Arm64Form.ldrswOff, Arm64Form.ldrswUnscaled, Arm64Form.ldrswIdx4) if signed else (Arm64Form.ldr32Off, Arm64Form.ldr32Unscaled, Arm64Form.ldr32Idx)
+		width64 gives panic("backend: a load of a word among those of fewer bytes")
+	end 'width'
+end 'arm64LoadForms'
+
+function arm64StoreForms(width ir.RawWidth) returns (Arm64Form, Arm64Form, Arm64Form)
+	return match width 'width'
+		width8 gives (Arm64Form.strbOff, Arm64Form.strbUnscaled, Arm64Form.strbIdx)
+		width16 gives (Arm64Form.strhOff, Arm64Form.strhUnscaled, Arm64Form.strhIdx)
+		width32 gives (Arm64Form.str32Off, Arm64Form.str32Unscaled, Arm64Form.str32Idx)
+		width64 gives panic("backend: a store of a word among those of fewer bytes")
+	end 'width'
+end 'arm64StoreForms'
+
+// arm64NarrowOffsetWay is arm64OffsetWay for an access of width, whose scaled field counts its own bytes: a load that extends the sign has
+// the fields of the one that extends with zeros.
+function arm64NarrowOffsetWay(disp FullRangeInt, width ir.RawWidth) returns Arm64OffsetWay
+	let scaled = match width 'width'
+		width8 gives arm64LdrbOffHolds(disp)
+		width16 gives arm64LdrhOffHolds(disp)
+		width32 gives arm64Ldr32OffHolds(disp)
+		width64 gives arm64Ldr64OffHolds(disp)
+	end 'width'
+	if scaled then return Arm64OffsetWay.scaled
+	return Arm64OffsetWay.unscaled if arm64Ldr64UnscaledHolds(disp) else Arm64OffsetWay.added
+end 'arm64NarrowOffsetWay'
+
+// widthOf is how many bits the narrow access ins moves, and elementWidth those of an element of 1 shl shift bytes.
+function widthOf(ins ir.Instr) returns ir.RawWidth
+	return ir.rawWidthOfBytes(ir.placedBytes(ins.placed()))
+end 'widthOf'
+
+function elementWidth(shift Count) returns ir.RawWidth
+	return ir.rawWidthOfBytes(try (1 as Count) shl shift otherwise panic("backend: an element past memory"))
+end 'elementWidth'
+
+function signExtends(ins ir.Instr) returns bool
+	return ir.accessSigned(ir.bitsMoved(ins.placed()))
+end 'signExtends'
+
+// fieldAddress is the address of a field at offset of the box obj.
+function fieldAddress(obj ir.Reg, offset Count) returns NarrowAddress
+	return NarrowAddress.offset(vregOf(obj), disp: fullOf(offset))
+end 'fieldAddress'
+
+function emitOtherLoadField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if not ir.isNarrow(ins.placed()) 'string'
+		emitStringLoadField(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: fieldAddress(ir.loadFieldObj(ins), offset: ir.loadFieldOffset(ins)), width: widthOf(ins), signed: signExtends(ins))
+end 'emitOtherLoadField'
+
+function emitOtherStoreField(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if not ir.isNarrow(ins.placed()) 'string'
+		emitStringStoreField(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	sel.storeNarrow(vregOf(ir.storeFieldSrc(ins)), address: fieldAddress(ir.storeFieldObj(ins), offset: ir.storeFieldOffset(ins)), width: widthOf(ins))
+end 'emitOtherStoreField'
+
+function emitOtherLoadAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if not ir.isNarrow(ins.placed()) 'string'
+		emitStringLoadAt(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let width = widthOf(ins)
+	let address = sel.addressRead(fn, r: ir.loadAtAddr(ins), width: width)
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: address, width: width, signed: signExtends(ins))
+end 'emitOtherLoadAt'
+
+function emitOtherStoreAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if not ir.isNarrow(ins.placed()) 'string'
+		emitStringStoreAt(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let width = widthOf(ins)
+	sel.storeNarrow(vregOf(ir.storeAtSrc(ins)), address: sel.addressRead(fn, r: ir.storeAtAddr(ins), width: width), width: width)
+end 'emitOtherStoreAt'
+
+// emitOtherMoveAt leaves the bytes that it reads 0, and no other.
+function emitOtherMoveAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if not ir.isNarrow(ins.placed()) 'string'
+		emitStringMoveAt(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let place = NarrowAddress.offset(vregOf(ir.moveAtAddr(ins)), disp: 0)
+	let width = widthOf(ins)
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: place, width: width, signed: signExtends(ins))
+	let zero = sel.constant(0)
+	sel.storeNarrow(zero, address: place, width: width)
+end 'emitOtherMoveAt'
+
+function emitOtherElemLoad(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let shift = ir.elemLoadShift(ins)
+	if shift > wordElementShift 'string'
+		emitStringElemLoad(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let data = sel.load(vregOf(ir.elemLoadArr(ins)), disp: imm32Of(arrayDataOffset))
+	let address = sel.elementRead(fn, data: data, index: ir.elemLoadIndex(ins), shift: shift, disp: ir.noDisplacement)
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: address, width: elementWidth(shift), signed: ir.elemLoadSigned(ins))
+end 'emitOtherElemLoad'
+
+function emitOtherElemAt(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let shift = ir.elemAtShift(ins)
+	if shift > wordElementShift 'string'
+		emitStringElemAt(sel, fn: fn, ins: ins)
+		return
+	end 'string'
+	let address = sel.elementRead(fn, data: vregOf(ir.elemAtData(ins)), index: ir.elemAtIndex(ins), shift: shift, disp: ir.elemAtDisp(ins))
+	let result = sel.resultOf(ins.dst)
+	sel.loadNarrow(result, address: address, width: elementWidth(shift), signed: ir.elemAtSigned(ins))
+end 'emitOtherElemAt'

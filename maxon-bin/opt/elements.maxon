@@ -35,9 +35,10 @@ export type ElementSlots
 	// readsFilled is whether a read of the element that its slot replaces is filled, as the read before the loop then is.
 	var readsFilled as Array with bool
 	var mustRun as Array with bool
-	// The buffer and the shift of the loop's elements, and the block that alone enters the loop.
+	// The buffer and the shift of the loop's elements, whether they are read with their sign, and the block that alone enters the loop.
 	var data as ir.Reg
 	var shift as Count
+	var signed as bool
 	var preheader as Count
 	// place is that of the elements which the loop stores, one for all of a buffer.
 	var place as ir.Placed
@@ -52,7 +53,7 @@ export type ElementSlots
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, place: ir.rawAccess(), accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, signed: false, preheader: 0, place: ir.rawAccess(), accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -81,6 +82,7 @@ export type ElementSlots
 		accesses.clear()
 		data = ir.noReg
 		shift = 0
+		signed = false
 		preheader = try facts.existingPreheader(f, l: l, flow: analysis.flow) otherwise return false
 		if not facts.isInnermost(l) then return false
 		table.resetCounts(noMoves, n: analysis.flow.segCount())
@@ -92,14 +94,14 @@ export type ElementSlots
 				if ir.failTarget(f.instrAt(k)) != ir.noBlock then return false
 				let op = f.instrAt(k).op
 				if op == ir.Opcode.opElemAt 'read'
-					if not self.access(f, k: k, at: ir.elemAtData(f.instrAt(k)), i: ir.elemAtIndex(f.instrAt(k)), sh: ir.elemAtShift(f.instrAt(k)), disp: ir.elemAtDisp(f.instrAt(k)), value: f.instrAt(k).dst, store: false, filled: ir.elemAtFilled(f.instrAt(k)), runs: runs, l: l, analysis: analysis, facts: facts) 'other'
+					if not self.access(f, k: k, at: ir.elemAtData(f.instrAt(k)), i: ir.elemAtIndex(f.instrAt(k)), sh: ir.elemAtShift(f.instrAt(k)), extends: ir.elemAtSigned(f.instrAt(k)), disp: ir.elemAtDisp(f.instrAt(k)), value: f.instrAt(k).dst, store: false, filled: ir.elemAtFilled(f.instrAt(k)), runs: runs, l: l, analysis: analysis, facts: facts) 'other'
 						return false
 					end 'other'
 					continue 'instrs'
 				end 'read'
 				if op == ir.Opcode.opStoreAt and definingOp(f, defs: analysis.flow.defs, r: ir.storeAtAddr(f.instrAt(k))) == ir.Opcode.opElemAddrAt 'write'
 					let a = try analysis.flow.defs.instrAt(ir.regIndex(ir.storeAtAddr(f.instrAt(k)))) as Count otherwise panic("opt: an address with no definition")
-					if not self.access(f, k: k, at: ir.elemAddrAtData(f.instrAt(a)), i: ir.elemAddrAtIndex(f.instrAt(a)), sh: ir.elemAddrAtShift(f.instrAt(a)), disp: ir.elemAddrAtDisp(f.instrAt(a)), value: ir.storeAtSrc(f.instrAt(k)), store: true, filled: false, runs: runs, l: l, analysis: analysis, facts: facts) 'other'
+					if not self.access(f, k: k, at: ir.elemAddrAtData(f.instrAt(a)), i: ir.elemAddrAtIndex(f.instrAt(a)), sh: ir.elemAddrAtShift(f.instrAt(a)), extends: ir.accessSigned(ir.bitsMoved(ir.storeAtPlace(f.instrAt(k)))), disp: ir.elemAddrAtDisp(f.instrAt(a)), value: ir.storeAtSrc(f.instrAt(k)), store: true, filled: false, runs: runs, l: l, analysis: analysis, facts: facts) 'other'
 						return false
 					end 'other'
 					continue 'instrs'
@@ -128,9 +130,9 @@ export type ElementSlots
 	end 'decide'
 
 	// access records instruction k of loop l, which reads into or writes from value the element at index i plus disp of the
-	// buffer at, of 1 shl sh bytes, and says whether the loop may still keep its elements in slots. An element is named by
+	// buffer at, of 1 shl sh bytes, with its sign where extends says so, and says whether the loop may still keep its elements in slots. An element is named by
 	// its constant index alone, so a displaced one is no element of the loop's.
-	function access(mutates self, f ir.IrFunction, k Count, at ir.Reg, i ir.Reg, sh Count, disp ir.Word, value ir.Reg, store bool, filled bool, runs bool, l Count, analysis Analysis, facts LoopFacts) returns bool
+	function access(mutates self, f ir.IrFunction, k Count, at ir.Reg, i ir.Reg, sh Count, extends bool, disp ir.Word, value ir.Reg, store bool, filled bool, runs bool, l Count, analysis Analysis, facts LoopFacts) returns bool
 		if disp != ir.noDisplacement then return false
 		if facts.loops.holds(l, node: analysis.flow.defs.segAt(ir.regIndex(at))) or definingOp(f, defs: analysis.flow.defs, r: i) != ir.Opcode.opConst or f.regAt(ir.regIndex(value)) != ir.IrKind.kindScalar 'odd'
 			return false
@@ -138,7 +140,8 @@ export type ElementSlots
 		if data == ir.noReg 'first'
 			data = at
 			shift = sh
-		end 'first' else if data != at or shift != sh 'another'
+			signed = extends
+		end 'first' else if data != at or shift != sh or signed != extends 'another'
 			return false
 		end 'another'
 		let def = try analysis.flow.defs.instrAt(ir.regIndex(i)) as Count otherwise panic("opt: a constant with no definition")
@@ -164,8 +167,8 @@ export type ElementSlots
 		try readsFilled.set(e, value: (try readsFilled.get(e) otherwise panic("readsFilled: index out of range")) or filled) otherwise panic("readsFilled: index out of range")
 		if store 'stored'
 			place = ir.storeAtPlace(f.instrAt(k))
-			// A read of an element extends it with zeros, and one its slot holds is read as it was stored.
-			if not movesElement(place, shift: sh) or ir.accessSigned(ir.bitsMoved(place)) or not readsAsStored(place) then return false
+			// What a slot holds is read as it was stored.
+			if not movesElement(place, shift: sh) or not readsAsStored(place) then return false
 		end 'stored'
 		accesses.push(k)
 		try accessOf.set(k, value: table.successor(e)) otherwise panic("accessOf: index out of range")
@@ -251,7 +254,7 @@ export type ElementSlots
 	function elementAt(mutates self, mutates f ir.IrFunction, b Count, e Count, address bool) returns ir.Reg
 		let at = editor.appendConst(f, b: b, v: try index.get(e) otherwise panic("index: index out of range"))
 		let r = f.newReg(ir.IrKind.kindScalar)
-		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement) if address else ir.newElemAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range")), span: ir.noSpan)
+		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement) if address else ir.newElemAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range"), signed: signed), span: ir.noSpan)
 		return r
 	end 'elementAt'
 end 'ElementSlots'

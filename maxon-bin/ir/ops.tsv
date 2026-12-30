@@ -61,7 +61,9 @@
 #   terminator value, target, other, first, count, args, targetArgs, otherArgs and flags), the field that holds how many
 #   there are for a list or that holds the words a frameBox operand spans (one box where it has none), or the count of the list
 #   of the captures of the closure whose box it spans (closureBoxWords), or proof for a flag that records that something was
-#   proved (no part of what the operation computes, and false where a call leaves it out), the enum of an enum
+#   proved (no part of what the operation computes, and false where a call leaves it out), or access for one that says how the
+#   operation reads memory (false too where a call leaves it out: a rule of generic.rules whose result is the operation that it
+#   matches keeps it, tools/gen/rule), the enum of an enum
 #   operand, the flag of a flag operand or the flag that says a fail or errorReg operand is there (an operand with no flag
 #   is always there, but a routine, which is absent when its field is noRoutine), and in double quotes the text the printer
 #   writes for a flag that is set, or before an optional operand that is there.
@@ -233,6 +235,7 @@ flag	Fallible	Fallible is on a CallWitness of a method that throws, whether or n
 flag	Shell	Shell is on a Drop of a box that holds no value of its type, and only gives the box back: a literal's whose\nfields were not all computed, or one whose value a built-in has taken. The interpreter asks no destructor of it.
 flag	Vacant	Vacant is on a MoveSlot of a slot that only one side of a branch fills, which gives 0 where it holds nothing: whoever\nowns the register passes over it. The interpreter reports any other move of an empty slot.
 flag	Packed	Packed is on an Own, an OwnSlot or an OwnAt of an array of bytes, whose new box the runtime makes as one.
+flag	SignExtended	SignExtended is on an ElemLoad, and the ElemAt a native build splits it into, of an element of fewer bytes than a word whose sign the\nread extends to the word; one without it is extended with zeros.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	goes	none	drops	const {Value}	Const gives a number.
@@ -262,11 +265,11 @@ instr	LazyRead	value	Reads Writes Calls Allocates Frees	stays	none	drops	lazyrea
 operand	LazyRead	Param	int	imm	-	-	-	-
 instr	LazyRelease	-	Reads Writes Calls Frees	stays	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
 operand	LazyRelease	Param	int	imm	-	-	-	-
-instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}{Place}	LoadField reads the word at Obj + Offset.
+instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}{Place}	LoadField reads what lies at Obj + Offset, as many bytes as Place says, extended to the word.
 operand	LoadField	Obj	reg	a	-	-	-	-
 operand	LoadField	Offset	int	imm	-	-	-	-
 operand	LoadField	Place	place	place	sub	-	-	" as "
-instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}{Place}	StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}{Place}	StoreField writes Src to Obj + Offset, the low bytes that Place says, and no other. The place owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreField	Obj	reg	a	-	-	-	-
 operand	StoreField	Offset	int	imm	-	-	-	-
 operand	StoreField	Src	reg	b	-	-	-	-
@@ -276,11 +279,11 @@ instr	FieldAddr	value	-	goes	none	offsets Obj	fieldaddr {Obj}+{Offset}{Place}	Fi
 operand	FieldAddr	Obj	reg	a	-	-	-	-
 operand	FieldAddr	Offset	int	imm	-	-	-	-
 operand	FieldAddr	Place	place	place	sub	-	-	" as "
-instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}{Place}	LoadAt reads the word at an address.
+instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}{Place}	LoadAt reads what lies at an address, as LoadField does.
 operand	LoadAt	Addr	reg	a	-	-	-	-
 operand	LoadAt	Filled	flag	flags	-	-	Filled	" filled"
 operand	LoadAt	Place	place	place	sub	-	-	" as "
-instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}{Place}	StoreAt writes Src to the word at an address.
+instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}{Place}	StoreAt writes Src to an address, as StoreField does.
 operand	StoreAt	Addr	reg	a	-	-	-	-
 operand	StoreAt	Src	reg	b	-	-	-	-
 operand	StoreAt	Place	place	place	sub	-	-	" as "
@@ -424,11 +427,12 @@ instr	ElemAddr	value	Reads	goes	none	drops	elemaddr {Arr}, {Index} shl {Shift}	E
 operand	ElemAddr	Arr	reg	a	-	-	-	-
 operand	ElemAddr	Index	reg	b	-	-	-	-
 operand	ElemAddr	Shift	int	imm	-	-	-	-
-instr	ElemLoad	value	Reads	goes	none	drops	elem {Arr}, {Index} shl {Shift}{Filled}	ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a\nscalar, or a managed element or a String lent as LoadAt lends it.
+instr	ElemLoad	value	Reads	goes	none	drops	elem {Arr}, {Index} shl {Shift}{Filled}{Signed}	ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a\nscalar, or a managed element or a String lent as LoadAt lends it.
 operand	ElemLoad	Arr	reg	a	-	-	-	-
 operand	ElemLoad	Index	reg	b	-	-	-	-
 operand	ElemLoad	Shift	int	imm	-	-	-	-
-operand	ElemLoad	Filled	flag	flags	-	-	Filled	" filled"
+operand	ElemLoad	Filled	flag	flags	access	-	Filled	" filled"
+operand	ElemLoad	Signed	flag	flags	access	-	SignExtended	" signed"
 instr	LoadByte	value	Reads	goes	none	drops	byte.{Of} {Src}, {Index}	LoadByte reads the byte at Index of Src, a byte array or a string, where a Bounds has checked the index.
 operand	LoadByte	Src	reg	a	-	-	-	-
 operand	LoadByte	Index	reg	b	-	-	-	-
@@ -531,12 +535,13 @@ operand	Arm64Crc32	Value	reg	b	-	-	-	-
 # at the index; the interpreter never sees them.
 instr	Buffer	value	Reads	goes	none	drops	buffer {Src}	Buffer reads the address of the elements of Src, an array or a byte array, which a push that grows it moves.
 operand	Buffer	Src	reg	a	-	-	-	-
-instr	ElemAt	value	Reads	goes	none	drops	elemat {Data}, {Index} shl {Shift} disp {Disp}{Filled}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
+instr	ElemAt	value	Reads	goes	none	drops	elemat {Data}, {Index} shl {Shift} disp {Disp}{Filled}{Signed}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
 operand	ElemAt	Data	reg	a	-	-	-	-
 operand	ElemAt	Index	reg	b	-	-	-	-
 operand	ElemAt	Shift	int	sub	-	-	-	-
 operand	ElemAt	Disp	word	imm	-	-	-	-
-operand	ElemAt	Filled	flag	flags	-	-	Filled	" filled"
+operand	ElemAt	Filled	flag	flags	access	-	Filled	" filled"
+operand	ElemAt	Signed	flag	flags	access	-	SignExtended	" signed"
 instr	ElemAddrAt	value	-	goes	none	offsets Data	elemaddrat {Data}, {Index} shl {Shift} disp {Disp}	ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of\n1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
 operand	ElemAddrAt	Data	reg	a	-	-	-	-
 operand	ElemAddrAt	Index	reg	b	-	-	-	-

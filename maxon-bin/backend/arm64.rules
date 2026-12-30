@@ -55,11 +55,13 @@
 (takeElement) => (emitTakeWord)
 
 // Memory. An offset that the scaled field of the access does not hold, nor the unscaled one, is added to the base first.
-(loadField) && isStringReg(fn, r: ins.dst) => (emitStringLoadField)
-(storeField _ [_] v) && isStringReg(fn, r: v) => (emitStringStoreField)
-(loadAt) && isStringReg(fn, r: ins.dst) => (emitStringLoadAt)
-(storeAt _ v) && isStringReg(fn, r: v) => (emitStringStoreAt)
-(moveAt) && isStringReg(fn, r: ins.dst) => (emitStringMoveAt)
+// An access that moves more or less than a word is not selected here (otheraccesses.maxon), so each rule after these reads and
+// writes the eight bytes that its access does, whatever it folds into it.
+(loadField) && not ir.movesWord(ins.placed()) => (emitOtherLoadField)
+(storeField) && not ir.movesWord(ins.placed()) => (emitOtherStoreField)
+(loadAt) && not ir.movesWord(ins.placed()) => (emitOtherLoadAt)
+(storeAt) && not ir.movesWord(ins.placed()) => (emitOtherStoreAt)
+(moveAt) && not ir.movesWord(ins.placed()) => (emitOtherMoveAt)
 (takeAt) && isStringReg(fn, r: ins.dst) => (emitStringTakeAt)
 (loadField obj [off]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64Disp(off)) => (LdrDOff r obj [off])
 (loadField obj [off]) && arm64Ldr64OffHolds(arm64Disp(off)) => (Ldr64Off r obj [off])
@@ -152,7 +154,7 @@
 (length.string) => (emitStringLength)
 (bounds) => (emitArm64Bounds)
 (elemAddr a i [s]) => (Ldr64Off d a [arrayDataOffset]) (AddRegRegLsl r d i [s])
-(elemLoad) && isStringReg(fn, r: ins.dst) => (emitStringElemLoad)
+(elemLoad _ _ [s]) && s != wordElementShift => (emitOtherElemLoad)
 (elemLoad a i [_]) && sel.inXmm(ins.dst) => (Ldr64Off d a [arrayDataOffset]) (LdrDIdx r d i)
 (elemLoad a i [_]) => (Ldr64Off d a [arrayDataOffset]) (Ldr64Idx r d i)
 (loadByte.array a i) => (Ldr64Off d a [arrayDataOffset]) (LdrbIdx r d i)
@@ -169,7 +171,7 @@
 (tagWord x [k]) => (AddRegImm r x [k])
 (untagWord x [k]) => (SubRegImm r x [k])
 (wordTag x) => (AndRegMask r x [taggedKeyMask])
-(elemAt) && isStringReg(fn, r: ins.dst) => (emitStringElemAt)
+(elemAt _ _ [s] [_]) && s != wordElementShift => (emitOtherElemAt)
 (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64LdrDOffHolds(wordElementDisp(c) as FullRangeInt) and sel.inXmm(ins.dst) => (LdrDOff r d [wordElementDisp(c)])
 (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and arm64Ldr64OffHolds(wordElementDisp(c) as FullRangeInt) and not sel.inXmm(ins.dst) => (Ldr64Off r d [wordElementDisp(c)])
 (elemAt d i [_] [0]) && sel.inXmm(ins.dst) => (LdrDIdx r d i)

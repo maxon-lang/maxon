@@ -47,11 +47,13 @@
 (takeElement) => (emitTakeWord)
 
 // Memory.
-(loadField) && isStringReg(fn, r: ins.dst) => (emitStringLoadField)
-(storeField _ [_] v) && isStringReg(fn, r: v) => (emitStringStoreField)
-(loadAt) && isStringReg(fn, r: ins.dst) => (emitStringLoadAt)
-(storeAt _ v) && isStringReg(fn, r: v) => (emitStringStoreAt)
-(moveAt) && isStringReg(fn, r: ins.dst) => (emitStringMoveAt)
+// An access that moves more or less than a word is not selected here (otheraccesses.maxon), so each rule after these reads and
+// writes the eight bytes that its access does, whatever it folds into it.
+(loadField) && not ir.movesWord(ins.placed()) => (emitOtherLoadField)
+(storeField) && not ir.movesWord(ins.placed()) => (emitOtherStoreField)
+(loadAt) && not ir.movesWord(ins.placed()) => (emitOtherLoadAt)
+(storeAt) && not ir.movesWord(ins.placed()) => (emitOtherStoreAt)
+(moveAt) && not ir.movesWord(ins.placed()) => (emitOtherMoveAt)
 (takeAt) && isStringReg(fn, r: ins.dst) => (emitStringTakeAt)
 (loadField obj [off]) && sel.inXmm(ins.dst) => (MovsdRegBaseDisp r obj [off])
 (loadField obj [off]) => (LoadRegBaseDisp r obj [off])
@@ -138,7 +140,7 @@
 // An index scales by at most a word, so a larger element's address is emitElemAddr's.
 (elemAddr a i [s]) && s == wordElementShift => (LoadRegBaseDisp d a [arrayDataOffset]) (LeaRegBaseIndex8Disp r d i [0])
 (elemAddr) => (emitElemAddr)
-(elemLoad) && isStringReg(fn, r: ins.dst) => (emitStringElemLoad)
+(elemLoad _ _ [s]) && s != wordElementShift => (emitOtherElemLoad)
 (elemLoad a i [_]) && sel.inXmm(ins.dst) => (LoadRegBaseDisp d a [arrayDataOffset]) (MovsdRegBaseIndex8Disp r d i [0])
 (elemLoad a i [_]) => (LoadRegBaseDisp d a [arrayDataOffset]) (LoadRegBaseIndex8Disp r d i [0])
 (loadByte.array a i) => (LoadRegBaseDisp d a [arrayDataOffset]) (MovzxRegByteBaseIndex1Disp r d i [0])
@@ -155,14 +157,14 @@
 (tagWord x [k]) => (OrRegImm8 x [k])
 (untagWord x [k]) => (SubRegImm x [k])
 (wordTag x) => (AndRegImm x [taggedKeyMask])
-(elemAt) && isStringReg(fn, r: ins.dst) => (emitStringElemAt)
+(elemAt _ _ [s] [_]) && s != wordElementShift => (emitOtherElemAt)
 (elemAt d (const [c]) [_] [0]) && wordElementFits(c) and sel.inXmm(ins.dst) => (MovsdRegBaseDisp r d [wordElementDisp(c)])
 (elemAt d (const [c]) [_] [0]) && wordElementFits(c) => (LoadRegBaseDisp r d [wordElementDisp(c)])
 (elemAt d i [_] [k]) && sel.inXmm(ins.dst) => (MovsdRegBaseIndex8Disp r d i [wordElementDisp(k)])
 (elemAt d i [_] [k]) => (LoadRegBaseIndex8Disp r d i [wordElementDisp(k)])
 (byteAt d i [k]) => (MovzxRegByteBaseIndex1Disp r d i [k])
-// A word of the bytes that a buffer or a strbytes gave is read at the bytes plus a constant index or plus the index. No form
-// here reads 16 or 32 bits at a base plus an index, so those widths add the index to the bytes first.
+// A word of the bytes that a buffer or a strbytes gave is read at the bytes plus a constant index or plus the index. Those of
+// 16 and 32 bits add the index to the bytes first.
 (wordAt.8 d (const [c]) [0]) && fitsImm32(c) => (MovzxRegByteBaseDisp r d [c])
 (wordAt.8 d i [k]) => (MovzxRegByteBaseIndex1Disp r d i [k])
 (wordAt.16 d (const [c]) [0]) && fitsImm32(c) => (MovzxRegWordBaseDisp r d [c])

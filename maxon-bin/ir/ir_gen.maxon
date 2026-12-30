@@ -866,6 +866,10 @@ let flagVacant = 4096 as FlagBits
 // flagPacked is on an Own, an OwnSlot or an OwnAt of an array of bytes, whose new box the runtime makes as one.
 let flagPacked = 8192 as FlagBits
 
+// flagSignExtended is on an ElemLoad, and the ElemAt a native build splits it into, of an element of fewer bytes than a word whose sign the
+// read extends to the word; one without it is extended with zeros.
+let flagSignExtended = 16384 as FlagBits
+
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
 let flagIndexed = 1 as FlagBits
@@ -1476,7 +1480,7 @@ function newLazyRelease(param Count) returns Instr
 	return r
 end 'newLazyRelease'
 
-// LoadField reads the word at Obj + Offset.
+// LoadField reads what lies at Obj + Offset, as many bytes as Place says, extended to the word.
 export function newLoadField(dst Reg, obj Reg, offset Count, place Placed) returns Instr
 	var r = Instr.make(Opcode.opLoadField)
 	r.dst = dst
@@ -1486,7 +1490,7 @@ export function newLoadField(dst Reg, obj Reg, offset Count, place Placed) retur
 	return r
 end 'newLoadField'
 
-// StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's
+// StoreField writes Src to Obj + Offset, the low bytes that Place says, and no other. The place owns a managed Src unless Borrow is set (a cursor's
 // field that borrows the buffer it walks); a scalar Src owns nothing, and Borrow
 // says that a lend copies it.
 export function newStoreField(obj Reg, offset Count, src Reg, borrow bool, place Placed) returns Instr
@@ -1509,7 +1513,7 @@ export function newFieldAddr(dst Reg, obj Reg, offset Count, place Placed) retur
 	return r
 end 'newFieldAddr'
 
-// LoadAt reads the word at an address.
+// LoadAt reads what lies at an address, as LoadField does.
 export function newLoadAt(dst Reg, addr Reg, filled bool, place Placed) returns Instr
 	var r = Instr.make(Opcode.opLoadAt)
 	r.dst = dst
@@ -1519,7 +1523,7 @@ export function newLoadAt(dst Reg, addr Reg, filled bool, place Placed) returns 
 	return r
 end 'newLoadAt'
 
-// StoreAt writes Src to the word at an address.
+// StoreAt writes Src to an address, as StoreField does.
 export function newStoreAt(addr Reg, src Reg, place Placed) returns Instr
 	var r = Instr.make(Opcode.opStoreAt)
 	r.a = addr
@@ -1939,13 +1943,14 @@ end 'newElemAddr'
 
 // ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a
 // scalar, or a managed element or a String lent as LoadAt lends it.
-export function newElemLoad(dst Reg, arr Reg, index Reg, shift Count, filled bool) returns Instr
+export function newElemLoad(dst Reg, arr Reg, index Reg, shift Count, filled bool = false, signed bool = false) returns Instr
 	var r = Instr.make(Opcode.opElemLoad)
 	r.dst = dst
 	r.a = arr
 	r.b = index
 	r.imm = try shift as Word otherwise panic("ir: elemLoad shift is out of range")
 	if filled then r.flags = r.flags or flagFilled
+	if signed then r.flags = r.flags or flagSignExtended
 	return r
 end 'newElemLoad'
 
@@ -2239,7 +2244,7 @@ end 'newBuffer'
 
 // ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift
 // bytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
-export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, filled bool) returns Instr
+export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, filled bool = false, signed bool = false) returns Instr
 	var r = Instr.make(Opcode.opElemAt)
 	r.dst = dst
 	r.a = data
@@ -2247,6 +2252,7 @@ export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, 
 	r.setSub(try shift as Byte otherwise panic("ir: elemAt shift is out of range"))
 	r.imm = disp
 	if filled then r.flags = r.flags or flagFilled
+	if signed then r.flags = r.flags or flagSignExtended
 	return r
 end 'newElemAt'
 
@@ -3586,6 +3592,11 @@ export function elemLoadFilled(x Instr) returns bool
 	return (x.flags and flagFilled) != 0
 end 'elemLoadFilled'
 
+export function elemLoadSigned(x Instr) returns bool
+	if x.op != Opcode.opElemLoad then wrongInstr("elemLoadSigned", found: x.op)
+	return (x.flags and flagSignExtended) != 0
+end 'elemLoadSigned'
+
 export function loadByteSrc(x Instr) returns Reg
 	if x.op != Opcode.opLoadByte then wrongInstr("loadByteSrc", found: x.op)
 	return x.a
@@ -3937,6 +3948,11 @@ export function elemAtFilled(x Instr) returns bool
 	if x.op != Opcode.opElemAt then wrongInstr("elemAtFilled", found: x.op)
 	return (x.flags and flagFilled) != 0
 end 'elemAtFilled'
+
+export function elemAtSigned(x Instr) returns bool
+	if x.op != Opcode.opElemAt then wrongInstr("elemAtSigned", found: x.op)
+	return (x.flags and flagSignExtended) != 0
+end 'elemAtSigned'
 
 export function elemAddrAtData(x Instr) returns Reg
 	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtData", found: x.op)
@@ -9690,6 +9706,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opElemLoad 'opElemLoad'
 		var text = "{resultText(x.dst)}elem %{elemLoadArr(x)}, %{elemLoadIndex(x)} shl {elemLoadShift(x)}"
 		if elemLoadFilled(x) then text = "{text} filled"
+		if elemLoadSigned(x) then text = "{text} signed"
 		return text
 	end 'opElemLoad'
 	if x.op == Opcode.opLoadByte 'opLoadByte'
@@ -9759,6 +9776,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opElemAt 'opElemAt'
 		var text = "{resultText(x.dst)}elemat %{elemAtData(x)}, %{elemAtIndex(x)} shl {elemAtShift(x)} disp {elemAtDisp(x)}"
 		if elemAtFilled(x) then text = "{text} filled"
+		if elemAtSigned(x) then text = "{text} signed"
 		return text
 	end 'opElemAt'
 	if x.op == Opcode.opElemAddrAt 'opElemAddrAt'

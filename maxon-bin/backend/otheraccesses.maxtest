@@ -1,0 +1,483 @@
+// The loads and stores of 1, 2 and 4 bytes, which no build emits but those of a byte. The programs run on the host: each stores a value at
+// a place in each way that code reaches one, reads it back, and looks at the bytes around it. Then the code of each target is held to
+// instructions that were decoded by hand.
+
+// NarrowKind is a scalar that memory keeps in fewer bytes than a word, by the least and the greatest value of its type.
+type NarrowKind
+	var name as String
+	var bytes as Count
+	var signed as bool
+	var least as ir.Word
+	var greatest as ir.Word
+
+	static function make(name String, bytes Count, signed bool, least ir.Word, greatest ir.Word) returns NarrowKind
+		return NarrowKind{name: name.clone(), bytes: bytes, signed: signed, least: least, greatest: greatest}
+	end 'make'
+
+	function placed() returns ir.Placed
+		return ir.placedAt(ir.rawPlace, access: ir.scalarAccess(bytes, signed: signed))
+	end 'placed'
+
+	function shift() returns Count
+		return match bytes 'bytes'
+			1 gives 0 as Count
+			2 gives 1 as Count
+			4 gives 2 as Count
+			default panic("a kind of {bytes} bytes")
+		end 'bytes'
+	end 'shift'
+
+	// after is the offset of the element at index at.
+	function after(at ir.Word) returns ir.Word
+		return elementDisp(at, shift: self.shift())
+	end 'after'
+end 'NarrowKind'
+
+typealias NarrowKinds = Array with NarrowKind
+
+function narrowKinds() returns NarrowKinds
+	return [NarrowKind.make("u8", bytes: 1, signed: false, least: 0, greatest: 255), NarrowKind.make("i8", bytes: 1, signed: true, least: -128, greatest: 127), NarrowKind.make("u16", bytes: 2, signed: false, least: 0, greatest: 65535), NarrowKind.make("i16", bytes: 2, signed: true, least: -32768, greatest: 32767), NarrowKind.make("u32", bytes: 4, signed: false, least: 0, greatest: 4294967295), NarrowKind.make("i32", bytes: 4, signed: true, least: -2147483648, greatest: 2147483647), NarrowKind.make("bool", bytes: 1, signed: false, least: 0, greatest: 1)] as NarrowKinds
+end 'narrowKinds'
+
+// NarrowReach is how the code of a program gets to the bytes that it stores and then loads, from the address base.
+enum NarrowReach
+	// field and farField are offsets of a box, the first within every form and the second past the scaled field of arm64.
+	field
+	farField
+	// register is an address that both accesses read, so that neither makes it.
+	register
+	// constantAdded, constantTaken and indexAdded are sums that the access alone reads.
+	constantAdded
+	constantTaken
+	indexAdded
+	// The elements of a buffer: read by an ElemAt, or through the address that an ElemAddrAt gives the access alone (lent).
+	elementIndexed
+	elementDisplaced
+	elementConstant
+	elementFar
+	lentIndexed
+	lentDisplaced
+	lentConstant
+	// firstOfWord are the low bytes of an element of a word, whose index no access of fewer bytes scales by.
+	firstOfWord
+	// boxedElement is read by the ElemLoad of an array.
+	boxedElement
+	// constantStored is a field given a constant, which x64 writes in the store itself where the store has room for one.
+	constantStored
+	// emptied is a field that a MoveAt reads and leaves 0.
+	emptied
+end 'NarrowReach'
+
+typealias NarrowReaches = Array with NarrowReach
+
+// farOffset is past what the scaled field of an arm64 access of 4 bytes holds, and a multiple of every width.
+let farOffset = 16400 as Count
+
+// indexGiven is the index that the programs pass, and byteIndexGiven that of indexAdded, in bytes, a multiple of every width.
+let indexGiven = 5 as ir.Word
+
+let byteIndexGiven = 12 as ir.Word
+
+// offsetReached is where an access that reaches as reach says lands, from the base.
+function offsetReached(reach NarrowReach, kind NarrowKind) returns ir.Word
+	return match reach 'reach'
+		field or
+		constantStored gives kind.after(3)
+		farField or
+		elementFar gives farOffset as ir.Word
+		register or
+		emptied gives 0
+		constantAdded gives kind.after(9)
+		constantTaken gives kind.after(-3)
+		indexAdded gives byteIndexGiven
+		elementIndexed or
+		lentIndexed or
+		boxedElement gives kind.after(indexGiven)
+		elementDisplaced or
+		lentDisplaced gives kind.after(indexGiven - 2)
+		elementConstant or
+		lentConstant gives kind.after(6)
+		firstOfWord gives indexGiven * ir.wordBytes as ir.Word
+	end 'reach'
+end 'offsetReached'
+
+// fieldOffset is offsetReached for a reach that is no place before its base.
+function fieldOffset(reach NarrowReach, kind NarrowKind) returns Count
+	return try offsetReached(reach, kind: kind) as Count otherwise panic("a field before its box")
+end 'fieldOffset'
+
+// ProbeParams are what a program of one kind takes: the base, the index, the value and the array.
+type ProbeParams
+	var base as ir.Reg
+	var index as ir.Reg
+	var value as ir.Reg
+	var array as ir.Reg
+
+	static function load(mutates b ir.FnBuilder) returns ProbeParams
+		return ProbeParams{base: b.loadedParam(0), index: b.loadedParam(1), value: b.loadedParam(2), array: b.loadedParam(3)}
+	end 'load'
+end 'ProbeParams'
+
+// probe is the function that stores its value at the place that reach says, and returns what a load of the place gives. constant is what
+// it stores for constantStored.
+function probe(decl ast.FuncID, kind NarrowKind, reach NarrowReach, constant ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "probe", paramCount: 4)
+	let given = ProbeParams.load(b)
+	emitProbedStore(b, given: given, kind: kind, reach: reach, constant: constant)
+	let loaded = emitProbedLoad(b, given: given, kind: kind, reach: reach)
+	b.finish(ir.newRet(loaded))
+	return b.f
+end 'probe'
+
+function emitProbedStore(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind, reach NarrowReach, constant ir.Word)
+	if reach == NarrowReach.field or reach == NarrowReach.farField or reach == NarrowReach.constantStored 'field'
+		let value = b.constant(constant) if reach == NarrowReach.constantStored else given.value
+		b.emit(ir.newStoreField(given.base, offset: fieldOffset(reach, kind: kind), src: value, borrow: false, place: kind.placed()))
+		return
+	end 'field'
+	let address = probedAddress(b, given: given, kind: kind, reach: reach)
+	b.emit(ir.newStoreAt(address, src: given.value, place: kind.placed()))
+end 'emitProbedStore'
+
+function emitProbedLoad(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind, reach NarrowReach) returns ir.Reg
+	var from = given.base
+	if readsAddress(reach) then from = probedAddress(b, given: given, kind: kind, reach: reach)
+	let index = probedIndex(b, given: given, kind: kind, reach: reach)
+	let loaded = b.reg()
+	let load = match reach 'reach'
+		field or
+		farField or
+		constantStored gives ir.newLoadField(loaded, obj: from, offset: fieldOffset(reach, kind: kind), place: kind.placed())
+		elementIndexed or
+		elementConstant or
+		elementFar gives ir.newElemAt(loaded, data: from, index: index, shift: kind.shift(), disp: ir.noDisplacement, filled: false, signed: kind.signed)
+		elementDisplaced gives ir.newElemAt(loaded, data: from, index: index, shift: kind.shift(), disp: -2, filled: false, signed: kind.signed)
+		boxedElement gives ir.newElemLoad(loaded, arr: given.array, index: index, shift: kind.shift(), filled: false, signed: kind.signed)
+		emptied gives ir.newMoveAt(loaded, addr: from, place: kind.placed())
+		register or
+		constantAdded or
+		constantTaken or
+		indexAdded or
+		lentIndexed or
+		lentDisplaced or
+		lentConstant or
+		firstOfWord gives ir.newLoadAt(loaded, addr: from, filled: false, place: kind.placed())
+	end 'reach'
+	b.emit(load)
+	return loaded
+end 'emitProbedLoad'
+
+// readsAddress is whether the load of a reach reads the address that probedAddress gives.
+function readsAddress(reach NarrowReach) returns bool
+	return match reach 'reach'
+		constantAdded or
+		constantTaken or
+		indexAdded or
+		lentIndexed or
+		lentDisplaced or
+		lentConstant or
+		firstOfWord gives true
+		field or
+		farField or
+		constantStored or
+		register or
+		emptied or
+		elementIndexed or
+		elementDisplaced or
+		elementConstant or
+		elementFar or
+		boxedElement gives false
+	end 'reach'
+end 'readsAddress'
+
+// probedIndex is the index of the element that a reach accesses, a constant where the reach has one.
+function probedIndex(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind, reach NarrowReach) returns ir.Reg
+	if reach != NarrowReach.elementConstant and reach != NarrowReach.elementFar and reach != NarrowReach.lentConstant then return given.index
+	let bytes = try kind.bytes as ir.Word otherwise panic("a kind past a word")
+	return b.constant(try offsetReached(reach, kind: kind) / bytes otherwise panic("a kind of no bytes"))
+end 'probedIndex'
+
+// probedAddress is the address of a place that is no field, which what makes it gives.
+function probedAddress(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKind, reach NarrowReach) returns ir.Reg
+	if reach == NarrowReach.register or reach == NarrowReach.emptied then return given.base
+	if reach == NarrowReach.constantAdded or reach == NarrowReach.constantTaken then return b.addConstant(given.base, value: offsetReached(reach, kind: kind))
+	if reach == NarrowReach.indexAdded then return b.add(given.base, right: given.index)
+	let index = probedIndex(b, given: given, kind: kind, reach: reach)
+	let shift = ir.wordElementShift if reach == NarrowReach.firstOfWord else kind.shift()
+	let disp = -2 if reach == NarrowReach.elementDisplaced or reach == NarrowReach.lentDisplaced else ir.noDisplacement
+	let address = b.reg()
+	b.emit(ir.newElemAddrAt(address, data: given.base, index: index, shift: shift, disp: disp))
+	return address
+end 'probedAddress'
+
+// The box of the programs, an area of the frame of their main: an array's words, whose buffer is the base, room for what lies before the base, and the elements.
+let probeBase = 64 as Count
+
+let probeBoxWords = 2080 as Count
+
+// untouched is what every word around a place holds, no two bytes of it alike and the sign of some set.
+let untouched = 0x8796A5B4C3D2E1F0 as Count
+
+// allRight is the exit code of a program that finds nothing wrong, and each thing that it does adds one.
+let allRight = 42 as ir.Word
+
+// wordAfter is what the word at the offset at of the box holds once the bytes from stored on, as many as kind has, are those of value.
+function wordAfter(at Count, stored Count, kind NarrowKind, value ir.Word) returns ir.Word
+	var word = untouched
+	let bits = ir.bitsOfWord(value)
+	for i in 0 upto kind.bytes 'bytes'
+		let byte = target.sum(stored, b: i)
+		if byte < at or byte >= target.sum(at, b: ir.wordBytes) then continue 'bytes'
+		let given = (bits shr (try i * target.bitsPerByte otherwise panic("a byte past its word"))) and 0xFF
+		let place = byte - at
+		word = (word and not byteInWord(0xFF, place: place)) or byteInWord(given, place: place)
+	end 'bytes'
+	return ir.wordOfBits(word)
+end 'wordAfter'
+
+function byteInWord(byte Count, place Count) returns Count
+	let shift = try place * target.bitsPerByte otherwise panic("a byte past its word")
+	return try byte shl shift otherwise panic("a byte past its word")
+end 'byteInWord'
+
+// NarrowTrial is a program that runs a probe for each kind's least and greatest value in turn.
+type NarrowTrial
+	var p as ast.Project
+	var fns as ir.IrFunctionList
+	var b as ir.FnBuilder
+	var main as ast.FuncID
+	var box as ir.Reg
+	var base as ir.Reg
+	var wrong as ir.Reg
+
+	static function make(consumes project ast.Project) returns NarrowTrial
+		var p = project
+		let main = addFunction(p, name: "main", errTy: ast.noType)
+		var b = ir.FnBuilder.new(main, name: "main", paramCount: 0)
+		let box = b.reg()
+		let area = b.f.newFrameBoxes(ir.frameAreaBoxes(probeBoxWords))
+		b.emit(ir.newFrameArea(box, words: probeBoxWords, box: area))
+		let base = b.addConstant(box, value: probeBase as ir.Word)
+		b.storeWord(box, offset: arrayDataOffset, src: base)
+		let wrong = b.constant(allRight)
+		return NarrowTrial{p: p, fns: ir.IrFunctionList.create(0), b: b, main: main, box: box, base: base, wrong: wrong}
+	end 'make'
+
+	// holds has the program count one more wrong where r is not value.
+	function holds(mutates self, r ir.Reg, value ir.Word)
+		let expected = b.constant(value)
+		let differs = b.cmp(ir.CmpOp.cmpNe, left: r, right: expected, unsigned: false)
+		wrong = b.add(wrong, right: differs)
+	end 'holds'
+
+	function tries(mutates self, kind NarrowKind, reach NarrowReach, value ir.Word)
+		let id = addFunction(p, name: "probe{fns.count()}", errTy: ast.noType)
+		fns.push(probe(id, kind: kind, reach: reach, constant: value))
+		let at = try (probeBase as ir.Word + offsetReached(reach, kind: kind)) as Count otherwise panic("a place before the box")
+		let first = try (at / ir.wordBytes - 1) * ir.wordBytes otherwise panic("a place in the first word of the box")
+		let pattern = b.constant(ir.wordOfBits(untouched))
+		for word in 0 upto 3 'before'
+			b.storeWord(box, offset: target.sum(first, b: word * ir.wordBytes), src: pattern)
+		end 'before'
+		let index = b.constant(byteIndexGiven if reach == NarrowReach.indexAdded else indexGiven)
+		// The bits past those of the kind are no part of what a store writes.
+		let given = b.constant(value)
+		let loaded = b.call(id, args: [base, index, given, box], errReg: ir.noReg)
+		self.holds(loaded, value: value)
+		let left = 0 as ir.Word if reach == NarrowReach.emptied else value
+		for word in 0 upto 3 'after'
+			let offset = target.sum(first, b: word * ir.wordBytes)
+			let held = b.loadWord(box, offset: offset)
+			self.holds(held, value: wordAfter(offset, stored: at, kind: kind, value: left))
+		end 'after'
+	end 'tries'
+
+	// triesRecord has the program store the values in the fields that parts are, and hold what each reads back to it.
+	function triesRecord(mutates self, parts ir.NarrowParts, values FieldValues)
+		let id = addFunction(p, name: "record", errTy: ast.noType)
+		fns.push(recordProbe(id, parts: parts, values: values))
+		_ = b.call(id, args: ir.regs1(base), errReg: ir.noReg)
+		for i in 0 upto values.count() 'fields'
+			let held = b.loadWord(base, offset: target.sum(readBackOffset, b: target.product(i, b: ir.wordBytes)))
+			self.holds(held, value: values.get(i))
+		end 'fields'
+	end 'triesRecord'
+
+	function run(mutates self, name String)
+		b.finish(ir.newRet(wrong))
+		fns.push(b.f.clone())
+		runIr(p, fns: fns, entry: main, count: false, name: name, expectedCode: allRight as ExitCode, expectedOutput: "")
+	end 'run'
+end 'NarrowTrial'
+
+// runsWithExtremes runs, for each way of reaches, the program that stores and loads the extremes of every kind that way.
+function runsWithExtremes(reaches NarrowReaches)
+	for reach in reaches 'reaches'
+		var trial = NarrowTrial.make(ir.irProject())
+		for kind in narrowKinds() 'kinds'
+			trial.tries(kind, reach: reach, value: kind.least)
+			trial.tries(kind, reach: reach, value: kind.greatest)
+			if kind.signed then trial.tries(kind, reach: reach, value: -1)
+		end 'kinds'
+		trial.run("maxon_narrow_{reach.name}")
+	end 'reaches'
+end 'runsWithExtremes'
+
+test 'a narrow field is read back as it was stored, and the bytes beside it stay'
+	runsWithExtremes([NarrowReach.field, NarrowReach.farField, NarrowReach.constantStored])
+end 'a narrow field is read back as it was stored, and the bytes beside it stay'
+
+test 'a narrow place at an address is read back as it was stored, whatever makes the address, and the bytes beside it stay'
+	runsWithExtremes([NarrowReach.register, NarrowReach.constantAdded, NarrowReach.constantTaken, NarrowReach.indexAdded, NarrowReach.emptied])
+end 'a narrow place at an address is read back as it was stored, whatever makes the address, and the bytes beside it stay'
+
+test 'a narrow element is read back as it was stored, whatever its index is, and the elements beside it stay'
+	runsWithExtremes([NarrowReach.elementIndexed, NarrowReach.elementDisplaced, NarrowReach.elementConstant, NarrowReach.elementFar, NarrowReach.boxedElement])
+end 'a narrow element is read back as it was stored, whatever its index is, and the elements beside it stay'
+
+test 'a narrow element is read back through its address as it was stored, and one whose index counts words is reached by words'
+	runsWithExtremes([NarrowReach.lentIndexed, NarrowReach.lentDisplaced, NarrowReach.lentConstant, NarrowReach.firstOfWord])
+end 'a narrow element is read back through its address as it was stored, and one whose index counts words is reached by words'
+
+typealias FieldValues = Array with ir.Word
+
+// narrowRecord is a record of one field of each narrow kind, in an order that puts two fields of one width and other widths beside one
+// another, and its fields as the layout's owner proposes them for a native target.
+function narrowRecord(mutates p ast.Project) returns (NarrowKinds, ir.NarrowParts)
+	let kinds = narrowKinds()
+	var ordered = NarrowKinds.create(0)
+	var types = ast.TypeIDList.create(0)
+	for name in ["u8", "i16", "bool", "u32", "i32", "i8", "u8", "u16", "u32"] 'fields'
+		let at = try kinds.findFirstWhere(function(kind NarrowKind) gives kind.name == name) otherwise panic("no kind is named {name}")
+		let kind = (try kinds.get(at) otherwise panic("a kind past its list")).clone()
+		types.push(p.builtins.boolTy if name == "bool" else ir.rangeType(p, name: "Field{ordered.count()}", low: ast.I128.fromInt(kind.least as FullRangeInt), high: ast.I128.fromInt(kind.greatest as FullRangeInt)))
+		ordered.push(kind)
+	end 'fields'
+	let owner = ir.plainRecord(p, name: "Narrow", fields: types)
+	return (ordered, ir.narrowFields(p, owner: owner))
+end 'narrowRecord'
+
+// recordProbe stores in the fields of its first parameter the values of its others, and gives in it, as words from sum on, what each reads
+// back. Every store is made before a read, one after the other, as two words are that arm64 stores as a pair.
+function recordProbe(decl ast.FuncID, parts ir.NarrowParts, values FieldValues) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "record", paramCount: 1)
+	let box = b.loadedParam(0)
+	var given = ir.RegList.create(0)
+	for value in values 'values'
+		given.push(b.constant(value))
+	end 'values'
+	for i in 0 upto parts.count() 'stores'
+		b.emit(ir.newStoreField(box, offset: parts.get(i).offset, src: try given.get(i) otherwise panic("a field given no value"), borrow: false, place: ir.placedAt(ir.rawPlace, access: parts.get(i).access)))
+	end 'stores'
+	var read = ir.RegList.create(0)
+	for part in parts 'loads'
+		let loaded = b.reg()
+		b.emit(ir.newLoadField(loaded, obj: box, offset: part.offset, place: ir.placedAt(ir.rawPlace, access: part.access)))
+		read.push(loaded)
+	end 'loads'
+	for i in 0 upto read.count() 'results'
+		b.storeWord(box, offset: target.sum(readBackOffset, b: target.product(i, b: ir.wordBytes)), src: read.get(i))
+	end 'results'
+	b.finish(ir.newRet(box))
+	return b.f
+end 'recordProbe'
+
+let readBackOffset = 64 as Count
+
+test 'the fields of a record in the narrow layout keep their values beside one another'
+	for greatest in [false, true] 'extremes'
+		var trial = NarrowTrial.make(ir.irProject())
+		(let kinds, let parts) = narrowRecord(trial.p)
+		var values = FieldValues.create(0)
+		for kind in kinds 'values'
+			values.push(kind.greatest if greatest else kind.least)
+		end 'values'
+		trial.triesRecord(parts, values: values)
+		trial.run("maxon_narrow_record")
+	end 'extremes'
+end 'the fields of a record in the narrow layout keep their values beside one another'
+
+// expectNarrowCode holds the code of a probe of each narrow kind but bool, in the order of narrowKinds, for each of targets, to the pieces
+// of hex of codes, which are the store and then the load.
+function expectNarrowCode(targets Array with ast.Target, reach NarrowReach, codes StringArray)
+	var kinds = narrowKinds()
+	kinds.truncate(codes.count())
+	for target in targets 'targets'
+		var p = ir.irProject(target: target.clone())
+		for (i, kind) in kinds.enumerated() 'kinds'
+			let id = addFunction(p, name: "probe", errTy: ast.noType)
+			let code = Hex.encode(unitOf(p, f: probe(id, kind: kind, reach: reach, constant: 0)).asm.code)
+			for piece in (try codes.get(i) otherwise panic("a kind with no code")).split(" ") 'pieces'
+				if not code.contains(piece) then panic("{target.name()}: the code of {kind.name} by {reach.name} is {code}, without {piece}")
+			end 'pieces'
+		end 'kinds'
+	end 'targets'
+end 'expectNarrowCode'
+
+// mov of al, ax or eax to memory; movzx (0f b6, 0f b7), movsx (0f be, 0f bf) and movsxd (63) of the whole of r8, and mov of r8d (8b).
+test 'x64 selects the instruction of each narrow access, at the address that it holds'
+	let targets = [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)]
+	expectNarrowCode(targets, reach: NarrowReach.field, codes: ["884103 4c0fb64103", "884103 4c0fbe4103", "66894106 4c0fb74106", "66894106 4c0fbf4106", "89410c 448b410c", "89410c 4c63410c"])
+	expectNarrowCode(targets, reach: NarrowReach.farField, codes: ["888110400000 4c0fb68110400000", "888110400000 4c0fbe8110400000", "66898110400000 4c0fb78110400000", "66898110400000 4c0fbf8110400000", "898110400000 448b8110400000", "898110400000 4c638110400000"])
+	expectNarrowCode(targets, reach: NarrowReach.lentIndexed, codes: ["880411 4c0fb60411", "880411 4c0fbe0411", "66890451 4c0fb70451", "66890451 4c0fbf0451", "890491 448b0491", "890491 4c630491"])
+	expectNarrowCode(targets, reach: NarrowReach.elementDisplaced, codes: ["884411fe 4c0fb64411fe", "884411fe 4c0fbe4411fe", "66894451fc 4c0fb74451fc", "66894451fc 4c0fbf4451fc", "894491f8 448b4491f8", "894491f8 4c634491f8"])
+	expectNarrowCode(targets, reach: NarrowReach.firstOfWord, codes: ["488d34d18806 488d04d14c0fb600", "488d34d18806 488d04d14c0fbe00", "488d34d1668906 488d04d14c0fb700", "488d34d1668906 488d04d14c0fbf00", "488d34d18906 488d04d1448b00", "488d34d18906 488d04d14c6300"])
+end 'x64 selects the instruction of each narrow access, at the address that it holds'
+
+// strb, strh and str of w2; ldrb, ldrsb, ldrh, ldrsh, ldr of w0 and ldrsw of x0. Past the field of the offset the address is added up, and
+// before the base it is the unscaled forms'.
+test 'arm64 selects the instruction of each narrow access, at the address that it holds'
+	let targets = [ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)]
+	expectNarrowCode(targets, reach: NarrowReach.field, codes: ["020c0039 000c4039", "020c0039 000c8039", "020c0079 000c4079", "020c0079 000c8079", "020c00b9 000c40b9", "020c00b9 000c80b9"])
+	expectNarrowCode(targets, reach: NarrowReach.farField, codes: ["011040912140009122000039 001040910040009100004039", "011040912140009122000039 001040910040009100008039", "011040912140009122000079 001040910040009100004079", "011040912140009122000079 001040910040009100008079", "0110409121400091220000b9 0010409100400091000040b9", "0110409121400091220000b9 0010409100400091000080b9"])
+	expectNarrowCode(targets, reach: NarrowReach.constantTaken, codes: ["02d01f38 00d05f38", "02d01f38 00d09f38", "02a01f78 00a05f78", "02a01f78 00a09f78", "02401fb8 00405fb8", "02401fb8 00409fb8"])
+	expectNarrowCode(targets, reach: NarrowReach.lentIndexed, codes: ["02682138 00686138", "02682138 0068a138", "02782178 00786178", "02782178 0078a178", "027821b8 007861b8", "027821b8 0078a1b8"])
+	expectNarrowCode(targets, reach: NarrowReach.firstOfWord, codes: ["030c018b62000039 000c018b00004039", "030c018b62000039 000c018b00008039", "030c018b62000079 000c018b00004079", "030c018b62000079 000c018b00008079", "030c018b620000b9 000c018b000040b9", "030c018b620000b9 000c018b000080b9"])
+end 'arm64 selects the instruction of each narrow access, at the address that it holds'
+
+// i64.store8, i64.store16 and i64.store32; i64.load8_u (31), load8_s (30), load16_u (33), load16_s (32), load32_u (35) and load32_s (34),
+// each with the alignment of its bytes and its offset, after the wrap of its address.
+test 'wasm32 selects the instruction of each narrow access, with its alignment and its offset'
+	let targets = [ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)]
+	expectNarrowCode(targets, reach: NarrowReach.field, codes: ["a720063c0003 a7310003", "a720063c0003 a7300003", "a720063d0106 a7330106", "a720063d0106 a7320106", "a720063e020c a735020c", "a720063e020c a734020c"])
+	expectNarrowCode(targets, reach: NarrowReach.farField, codes: ["a720063c00908001 a73100908001", "a720063c00908001 a73000908001", "a720063d01908001 a73301908001", "a720063d01908001 a73201908001", "a720063e02908001 a73502908001", "a720063e02908001 a73402908001"])
+	expectNarrowCode(targets, reach: NarrowReach.lentIndexed, codes: ["4200867c 20063c0000 a7310000", "4200867c 20063c0000 a7300000", "4201867c 20063d0100 a7330100", "4201867c 20063d0100 a7320100", "4202867c 20063e0200 a7350200", "4202867c 20063e0200 a7340200"])
+	expectNarrowCode(targets, reach: NarrowReach.firstOfWord, codes: ["4203867c 20063c0000 a7310000", "4203867c 20063c0000 a7300000", "4203867c 20063d0100 a7330100", "4203867c 20063d0100 a7320100", "4203867c 20063e0200 a7350200", "4203867c 20063e0200 a7340200"])
+end 'wasm32 selects the instruction of each narrow access, with its alignment and its offset'
+
+// arm64PairOfWords is an stp or an ldp of two x registers at an offset, and arm64PairFixed the bits that every one of them has.
+let arm64PairOfWords = 0xA9000000 as Count
+
+let arm64PairFixed = 0xFF800000 as Count
+
+// pairsOfTwo is how many stp and ldp are in the code of arm64 that stores two values at two offsets beside one another, or that loads
+// them, as access says.
+function pairsOfTwo(mutates p ast.Project, access ir.Placed, stores bool) returns Count
+	let bytes = ir.placedBytes(access)
+	var b = ir.FnBuilder.new(addFunction(p, name: "pair", errTy: ast.noType), name: "pair", paramCount: 3)
+	let from = b.loadedParam(0)
+	var low = b.loadedParam(1)
+	var high = b.loadedParam(2)
+	if stores 'stores'
+		b.emit(ir.newStoreField(from, offset: 0, src: low, borrow: false, place: access))
+		b.emit(ir.newStoreField(from, offset: bytes, src: high, borrow: false, place: access))
+	end 'stores' else 'loads'
+		low = b.reg()
+		b.emit(ir.newLoadField(low, obj: from, offset: 0, place: access))
+		high = b.reg()
+		b.emit(ir.newLoadField(high, obj: from, offset: bytes, place: access))
+	end 'loads'
+	let sum = b.add(low, right: high)
+	b.finish(ir.newRet(sum))
+	return arm64InstructionsOf(unitOf(p, f: b.f).asm.code, mask: arm64PairFixed, bits: arm64PairOfWords)
+end 'pairsOfTwo'
+
+// One stp or ldp of x registers moves sixteen bytes from the first of two offsets on.
+test 'arm64 makes a pair of two words beside one another and none of two narrow values'
+	let narrow = ir.placedAt(ir.rawPlace, access: ir.scalarAccess(4, signed: false))
+	var p = ir.irProject(target: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+	for stores in [true, false] 'ways'
+		if pairsOfTwo(p, access: ir.rawAccess(), stores: stores) != 1 then panic("two words beside one another are no pair, stores {stores}")
+		if pairsOfTwo(p, access: narrow, stores: stores) != 0 then panic("two values of 4 bytes are a pair of words, stores {stores}")
+	end 'ways'
+end 'arm64 makes a pair of two words beside one another and none of two narrow values'

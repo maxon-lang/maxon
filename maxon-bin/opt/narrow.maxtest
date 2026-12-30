@@ -170,8 +170,9 @@ test 'a copy of a field is a move out of it only where nothing between writes a 
 	if movesField(24, back: rawAs(1)) then panic("a byte is taken for a store of the String")
 end 'a copy of a field is a move out of it only where nothing between writes a byte of the field and the whole of it is stored next'
 
-// keepsElement is whether the element of 1 shl shift bytes that a loop reads and stores, as place says, stays in a slot through the loop.
-function keepsElement(shift Count, place ir.Placed) returns bool
+// keepsElement is whether the element of 1 shl shift bytes that a loop reads, with its sign where signed says so, and stores, as place
+// says, stays in a slot through the loop, which every read that the pass leaves is then to extend as the loop's does.
+function keepsElement(shift Count, place ir.Placed, signed bool = false) returns bool
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
@@ -181,7 +182,7 @@ function keepsElement(shift Count, place ir.Placed) returns bool
 	let index = fn.konst(entry, value: 1)
 	fn.b.terminate(entry, t: ir.newJump(body))
 	let read = fn.b.f.newReg(ir.IrKind.kindScalar)
-	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false))
+	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed))
 	let next = fn.bin(body, op: ir.BinOp.binAdd, left: read, right: index, fail: ir.noBlock)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
 	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement))
@@ -190,14 +191,19 @@ function keepsElement(shift Count, place ir.Placed) returns bool
 	fn.returnsConstant(exit, value: 0)
 	(var f, let analysis, let facts) = loopsFound(fn)
 	var elements = ElementSlots.new()
-	return elements.promote(f, analysis: analysis, facts: facts)
+	let kept = elements.promote(f, analysis: analysis, facts: facts)
+	for x in f.instrs 'reads'
+		if x.op == ir.Opcode.opElemAt and ir.elemAtSigned(x) != signed then panic("the read before the loop extends the element in another way than the loop's")
+	end 'reads'
+	return kept
 end 'keepsElement'
 
 test 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
 	if not keepsElement(ir.wordElementShift, place: ir.rawAccess()) then panic("a word stays in memory")
 	if not keepsElement(1, place: typedAs(2, signed: false)) then panic("an unsigned halfword stays in memory")
-	// The read of the element extends it with zeros, and says nothing of a sign.
-	if keepsElement(1, place: typedAs(2, signed: true)) then panic("a signed halfword is read back with its sign, as no read of the element does")
+	if not keepsElement(1, place: typedAs(2, signed: true), signed: true) then panic("a signed halfword stays in memory")
+	if keepsElement(1, place: typedAs(2, signed: true)) then panic("a halfword stored as a signed one is kept for a read that extends it with zeros")
+	if keepsElement(1, place: typedAs(2, signed: false), signed: true) then panic("a halfword stored as an unsigned one is kept for a read that extends its sign")
 	if keepsElement(ir.wordElementShift, place: typedAs(2, signed: false)) then panic("two bytes of a word are taken for the word")
 	if keepsElement(1, place: rawAs(2)) then panic("the low bytes of a register are taken for all of it")
 end 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
@@ -329,6 +335,16 @@ function freedAs(place ir.Placed) returns ir.Word
 	panic("a read of a box is compared with nothing")
 end 'freedAs'
 
+// elementFreedAs is freedAs of an element of 1 shl shift bytes.
+function elementFreedAs(shift Count, signed bool) returns ir.Word
+	let read = ir.newElemAt(ir.regOf(2), data: ir.regOf(0), index: ir.regOf(1), shift: shift, disp: ir.noDisplacement, filled: false, signed: signed)
+	return match readOfElement(read) 'read'
+		loaded(_, width) gives filledAt(width)
+		none or
+		ahead gives panic("a read of an element gives nothing to compare")
+	end 'read'
+end 'elementFreedAs'
+
 // byteAddressIn is the address of the second element of the byte array that the first parameter is.
 function byteAddressIn(mutates fn ir.BpFn) returns ir.Reg
 	let bytes = heldParam(fn)
@@ -356,4 +372,7 @@ test 'a read of fewer bytes than a word is compared with as many of the freed fi
 	if freedAs(ir.rawAccess()) != 0x3F3F3F3F3F3F3F3F then panic("a word is compared with {freedAs(ir.rawAccess())}")
 	if freedAs(typedAs(2, signed: true)) != 0x3F3F then panic("a halfword is compared with {freedAs(typedAs(2, signed: true))}")
 	if freedAs(typedAs(1, signed: false)) != 0x3F then panic("a byte is compared with {freedAs(typedAs(1, signed: false))}")
+	if elementFreedAs(1, signed: true) != 0x3F3F then panic("an element of two bytes is compared with {elementFreedAs(1, signed: true)}")
+	if elementFreedAs(2, signed: false) != 0x3F3F3F3F then panic("an element of four bytes is compared with {elementFreedAs(2, signed: false)}")
+	if elementFreedAs(ir.wordElementShift, signed: false) != 0x3F3F3F3F3F3F3F3F then panic("an element of a word is compared with {elementFreedAs(ir.wordElementShift, signed: false)}")
 end 'a read of fewer bytes than a word is compared with as many of the freed fill'

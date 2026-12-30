@@ -205,6 +205,47 @@ function wasmStoreValue(mutates e WasmFn, f ir.IrFunction, src ir.Reg, address C
 	wasmValueWords(e, f: f, reg: src, address: address, disp: disp, stores: true)
 end 'wasmStoreValue'
 
+// wasmLoadPlaced loads the result of x, an access with a place, from the address in a local, plus disp: the words of its kind, or, where
+// the access is narrow, its bytes, extended to the word.
+function wasmLoadPlaced(mutates e WasmFn, f ir.IrFunction, x ir.Instr, address Count, disp FullRangeInt)
+	if ir.isNarrow(x.placed()) 'narrow'
+		wasmLoadNarrow(e, dst: x.dst, address: address, disp: disp, access: wasmLoadOf(widthOf(x), signed: signExtends(x)))
+		return
+	end 'narrow'
+	wasmLoadValue(e, f: f, dst: x.dst, address: address, disp: disp)
+end 'wasmLoadPlaced'
+
+function wasmLoadNarrow(mutates e WasmFn, dst ir.Reg, address Count, disp FullRangeInt, access WasmMemOp)
+	let at = e.pushAddressOf(address, disp: disp)
+	e.body.memory(access, offset: at)
+	e.set(dst)
+end 'wasmLoadNarrow'
+
+// wasmStorePlaced stores src, as wasmLoadPlaced loads: of a narrow access, its low bytes.
+function wasmStorePlaced(mutates e WasmFn, f ir.IrFunction, x ir.Instr, src ir.Reg, address Count, disp FullRangeInt)
+	if ir.isNarrow(x.placed()) 'narrow'
+		wasmStoreNarrow(e, x: x, src: e.localOf(src), address: address, disp: disp)
+		return
+	end 'narrow'
+	wasmStoreValue(e, f: f, src: src, address: address, disp: disp)
+end 'wasmStorePlaced'
+
+// wasmStoreNarrow stores the low bytes of the local src that the narrow access x moves.
+function wasmStoreNarrow(mutates e WasmFn, x ir.Instr, src Count, address Count, disp FullRangeInt)
+	let at = e.pushAddressOf(address, disp: disp)
+	e.body.localGet(src)
+	e.body.memory(wasmStoreOf(widthOf(x)), offset: at)
+end 'wasmStoreNarrow'
+
+// wasmLoadElement loads dst from the element of 1 shl shift bytes at the address in a local.
+function wasmLoadElement(mutates e WasmFn, f ir.IrFunction, dst ir.Reg, address Count, shift Count, signed bool)
+	if shift < wordElementShift 'narrow'
+		wasmLoadNarrow(e, dst: dst, address: address, disp: 0, access: wasmLoadOf(elementWidth(shift), signed: signed))
+		return
+	end 'narrow'
+	wasmLoadValue(e, f: f, dst: dst, address: address, disp: 0)
+end 'wasmLoadElement'
+
 // wasmZeroValue empties the place of a value of a kind at the address in a local, each of its words.
 function wasmZeroValue(mutates e WasmFn, f ir.IrFunction, kind ir.IrKind, address Count)
 	for w in 0 upto wasmKindWords(kind) 'words'
@@ -688,7 +729,13 @@ end 'wasmMoveSlot'
 
 function wasmMoveAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.moveAtAddr(x))
-	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
+	wasmLoadPlaced(e, f: f, x: x, address: e.tempC, disp: 0)
+	if ir.isNarrow(x.placed()) 'narrow'
+		e.word(0)
+		e.body.localSet(e.tempA)
+		wasmStoreNarrow(e, x: x, src: e.tempA, address: e.tempC, disp: 0)
+		return
+	end 'narrow'
 	wasmZeroValue(e, f: f, kind: f.kindAt(x.dst), address: e.tempC)
 end 'wasmMoveAt'
 
@@ -708,12 +755,12 @@ end 'wasmLoadParam'
 
 function wasmLoadField(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.loadFieldObj(x))
-	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: wasmOffsetOf(ir.loadFieldOffset(x)))
+	wasmLoadPlaced(e, f: f, x: x, address: e.tempC, disp: wasmOffsetOf(ir.loadFieldOffset(x)))
 end 'wasmLoadField'
 
 function wasmStoreField(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.storeFieldObj(x))
-	wasmStoreValue(e, f: f, src: ir.storeFieldSrc(x), address: e.tempC, disp: wasmOffsetOf(ir.storeFieldOffset(x)))
+	wasmStorePlaced(e, f: f, x: x, src: ir.storeFieldSrc(x), address: e.tempC, disp: wasmOffsetOf(ir.storeFieldOffset(x)))
 end 'wasmStoreField'
 
 function wasmFieldAddr(mutates e WasmFn, x ir.Instr)
@@ -730,12 +777,12 @@ end 'wasmPushAddress'
 
 function wasmLoadAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.loadAtAddr(x))
-	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
+	wasmLoadPlaced(e, f: f, x: x, address: e.tempC, disp: 0)
 end 'wasmLoadAt'
 
 function wasmStoreAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmAddressTemp(e, base: ir.storeAtAddr(x))
-	wasmStoreValue(e, f: f, src: ir.storeAtSrc(x), address: e.tempC, disp: 0)
+	wasmStorePlaced(e, f: f, x: x, src: ir.storeAtSrc(x), address: e.tempC, disp: 0)
 end 'wasmStoreAt'
 
 // wasmLoadWord loads a word of a width at a register's address into dst, and wasmStoreWord stores the low bytes of src.
@@ -1142,7 +1189,7 @@ function wasmElemLoad(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	e.body.i64Shl()
 	e.body.i64Add()
 	e.body.localSet(e.tempC)
-	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
+	wasmLoadElement(e, f: f, dst: x.dst, address: e.tempC, shift: ir.elemLoadShift(x), signed: ir.elemLoadSigned(x))
 end 'wasmElemLoad'
 
 // wasmLoadByte reads the byte at an index of an array's bytes, or of a String's.
@@ -1357,7 +1404,7 @@ end 'wasmBuffer'
 function wasmElemAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	wasmElementAddress(e, data: ir.elemAtData(x), index: ir.elemAtIndex(x), shift: ir.elemAtShift(x), disp: ir.elemAtDisp(x))
 	e.body.localSet(e.tempC)
-	wasmLoadValue(e, f: f, dst: x.dst, address: e.tempC, disp: 0)
+	wasmLoadElement(e, f: f, dst: x.dst, address: e.tempC, shift: ir.elemAtShift(x), signed: ir.elemAtSigned(x))
 end 'wasmElemAt'
 
 function wasmElemAddrAt(mutates e WasmFn, x ir.Instr)

@@ -436,6 +436,8 @@ function build(mutates b String, mutates e Emitter, t OpTerm, dst tsv.CellText, 
 			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{resolved.cas.held()}"
 		end 'enum' else if k == ir.Kind.flag 'flag'
 			v = "true" if resolved.flag(x.required(ir.OperandCell.flag)) else "false"
+			// What an access is said to be is no part of what a rule changes, so a rule need not name it to keep it.
+			if x.isAccess() and v == "false" then v = try keptFlag(e, t: t, o: o, x: x)
 		end 'flag' else 'positional'
 			if operandAt(pos, i: at).name != x.name then panic("rule: the positional operands are out of step at {x.name}")
 			if at >= t.args.count() 'absent'
@@ -455,6 +457,13 @@ function build(mutates b String, mutates e Emitter, t OpTerm, dst tsv.CellText, 
 	end 'operands'
 	return "ir.new{o.name}({output.joined(args, separator: ", ")})"
 end 'build'
+
+// keptFlag is a flag that says how the operation of the result t reads memory, which t does not name: the flag of the instruction
+// that the rule rewrites, where that is one of the same operation.
+function keptFlag(e Emitter, t OpTerm, o ir.Op, x ir.Operand) returns String throws Problem
+	if e.r.pattern.irOp().index != t.irOp().index then throw e.r.at.fail("{t.name} reads memory as its flag {output.lowerFirst(x.name)} says, which a result can only keep, and the rule matches {e.r.pattern.name}")
+	return "{getter(o, x: x)}({rootInstr})"
+end 'keptFlag'
 
 function buildReg(mutates b String, mutates e Emitter, a Term, tables Tables) returns String throws Problem
 	return match a 'term'
