@@ -74,18 +74,24 @@ function isShortZero(fn MirFunction, lay BlockLayout, k Count) returns bool
 	return isZeroConstant(fn.instrAt(k)) and not lay.flagsLiveAfterAt(k)
 end 'isShortZero'
 
-// isCopyAdded is whether add adds a constant to the register a copy before it wrote, the copy that allocation makes of
-// a two-address form's operand where the operand lives on.
+// isCopyAdded is whether add adds a constant that a displacement holds to the register a copy before it wrote, the copy that
+// allocation makes of a two-address form's operand where the operand lives on. No displacement holds the negation of imm32Min.
 function isCopyAdded(copy MInstr, add MInstr) returns bool
 	if copy.kind != MKind.copy or copy.a == copy.b or add.kind != MKind.target or add.a != copy.a or add.b != copy.a 'apart'
 		return false
 	end 'apart'
-	return isX64Form(add, form: X64Form.addRegImm8) or isX64Form(add, form: X64Form.addRegImm32) or isX64Form(add, form: X64Form.subRegImm8) or isX64Form(add, form: X64Form.subRegImm32)
+	if isX64Form(add, form: X64Form.addRegImm8) or isX64Form(add, form: X64Form.addRegImm32) then return true
+	return isImmediateSub(add) and add.imm != imm32Min
 end 'isCopyAdded'
 
-// addedDisp is the displacement that a lea adds for an addition or a subtraction of a constant.
+// isImmediateSub is whether x subtracts a constant from a register.
+function isImmediateSub(x MInstr) returns bool
+	return isX64Form(x, form: X64Form.subRegImm8) or isX64Form(x, form: X64Form.subRegImm32)
+end 'isImmediateSub'
+
+// addedDisp is the displacement that a lea adds for an addition or a subtraction of a constant that isCopyAdded.
 function addedDisp(add MInstr) returns Imm32
-	if isX64Form(add, form: X64Form.subRegImm8) or isX64Form(add, form: X64Form.subRegImm32) 'sub'
+	if isImmediateSub(add) 'sub'
 		return try (0 - add.imm) as Imm32 otherwise panic("backend: a subtraction of a constant whose negation is past 32 bits")
 	end 'sub'
 	return try add.imm as Imm32 otherwise panic("backend: an addition of a constant past 32 bits")
