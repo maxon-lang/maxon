@@ -155,70 +155,172 @@ test 'a conditional update converts with a counter on its side, which keeps the 
 	expectOps(plain.f, op: ir.Opcode.opBin, count: 1, label: "plain")
 end 'a conditional update converts with a counter on its side, which keeps the branch to the counter'
 
-// chainArms is how many tests of one value the chain of LoweredChain has, each of the next value from 1, to an arm of its own.
-let chainArms = 6 as Count
+// ChainPlace is the place of a test in a chain, and how many a chain has; ChainStep how far apart the values of two tests are.
+typealias ChainPlace = int(0 to 1000)
 
-// countedTest is the test of the chain of LoweredChain whose block holds a counter, the third, so that the cases from it on
-// and the fallback ran it.
-let countedTest = 2 as Count
+typealias ChainStep = int(1 to 1000)
 
-// LoweredChain is an if and else if chain of x == 1 to x == 6, each to an arm of its own that returns y plus its value, and
-// else to a fallback that returns y, lowered by the switch pass.
-type LoweredChain
-	var f as ir.IrFunction
-	var head as ir.BlockID
+// ChainArms is what the arms of a chain of tests do: each returns y plus its value; the tests take three arms in turn; each returns a
+// constant, of a progression or of none; or each goes where no test holds.
+enum ChainArms
+	own
+	shared
+	progression
+	constants
+	missed
+end 'ChainArms'
 
-	static function make(mutates p ast.Project, counts bool) returns LoweredChain
-		var b = ir.BpFn.new(p)
-		var tests = ir.BlockIDList.create(0)
-		for _ in 0 upto chainArms 'tests'
-			tests.push(b.block())
-		end 'tests'
-		let fallback = b.block()
-		let head = table.itemAt(tests, at: 0)
-		let xy = twoParams(b, block: head)
-		let x = table.itemAt(xy, at: 0)
-		let y = table.itemAt(xy, at: 1)
-		for i in 0 upto chainArms 'chain'
-			let at = table.itemAt(tests, at: i)
-			if counts and i == countedTest then countIn(b, block: at, index: 0)
-			let arm = b.block()
-			let next = fallback if i + 1 == chainArms else table.itemAt(tests, at: i + 1)
-			let value = (i + 1) as ir.Word
-			let tested = b.konst(at, value: value)
-			b.branchOn(at, op: ir.CmpOp.cmpEq, left: x, right: tested, ifTrue: arm, ifFalse: next)
-			let added = b.konst(arm, value: value)
-			let given = b.bin(arm, op: ir.BinOp.binAdd, left: y, right: added, fail: ir.noBlock)
-			b.b.terminate(arm, t: ir.newRet(given))
-		end 'chain'
+// testChain is an if and else if chain of tests of x, the first against firstTested and each of the next against step more, whose arms are
+// of arms, and else a fallback that returns y, or a constant where the arms do. Where counts, each test counts the word of its place.
+function testChain(mutates p ast.Project, tests ChainPlace, step ChainStep, arms ChainArms, counts bool) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	var blocks = ir.BlockIDList.create(0)
+	for _ in 0 upto tests 'tests'
+		blocks.push(b.block())
+	end 'tests'
+	let fallback = b.block()
+	let xy = twoParams(b, block: table.itemAt(blocks, at: 0))
+	let x = table.itemAt(xy, at: 0)
+	let y = table.itemAt(xy, at: 1)
+	var made = ir.BlockIDList.create(0)
+	for i in 0 upto tests 'chain'
+		let at = table.itemAt(blocks, at: i as Count)
+		if counts then countIn(b, block: at, index: i as Count)
+		var arm = fallback
+		if arms == ChainArms.shared and i >= 3 'again'
+			arm = table.itemAt(made, at: i mod 3)
+		end 'again' else if arms != ChainArms.missed 'new'
+			arm = b.block()
+			made.push(arm)
+			endArm(b, arm: arm, place: i, y: y, arms: arms)
+		end 'new'
+		let next = fallback if i + 1 == tests else table.itemAt(blocks, at: i + 1)
+		let tested = b.konst(at, value: i * (step as ChainPlace) + firstTested)
+		b.branchOn(at, op: ir.CmpOp.cmpEq, left: x, right: tested, ifTrue: arm, ifFalse: next)
+	end 'chain'
+	if arms == ChainArms.progression or arms == ChainArms.constants 'constant'
+		b.returnsConstant(fallback, value: 7)
+	end 'constant' else 'passed'
 		b.b.terminate(fallback, t: ir.newRet(y))
-		var f = b.b.finish()
-		var switches = Switches.new()
-		switches.lower(f)
-		return LoweredChain{f: f, head: head}
-	end 'make'
-end 'LoweredChain'
+	end 'passed'
+	return b.b.finish()
+end 'testChain'
 
-function expectIndexedJump(chain LoweredChain, label String)
-	let t = chain.f.blockAt(ir.blockIndex(chain.head)).term.clone()
-	if t.kind != ir.TermKind.termSwitch or not ir.switchIndexed(t) then panic("{label}: the chain is not an indexed jump")
-end 'expectIndexedJump'
+// endArm ends the block arm of the chain's test at place as arms says.
+function endArm(mutates b ir.BpFn, arm ir.BlockID, place ChainPlace, y ir.Reg, arms ChainArms)
+	match arms 'arms'
+		own or
+		shared then break
+		progression then b.returnsConstant(arm, value: place * 3 + 100)
+		constants then b.returnsConstant(arm, value: place * place + 100)
+		missed then panic("a chain whose tests go where none holds has no arm")
+	end 'arms'
+	if arms == ChainArms.progression or arms == ChainArms.constants then return
+	let added = b.konst(arm, value: place + 1)
+	let given = b.bin(arm, op: ir.BinOp.binAdd, left: y, right: added, fail: ir.noBlock)
+	b.b.terminate(arm, t: ir.newRet(given))
+end 'endArm'
 
-// A counter in a test of a chain is passed over as a constant, so the chain is lowered as it is without one, to an indexed
-// jump; the test's block is left unreached, and its counter goes onto each path that ran it: the cases from that test on and
-// the fallback, each through a block of its own that holds a copy.
-test 'a chain whose test counts is lowered as one that does not, and each path that ran the test counts it'
+function loweredChain(f ir.IrFunction) returns ir.IrFunction
+	var g = f.clone()
+	var switches = Switches.new()
+	switches.lower(g)
+	return g
+end 'loweredChain'
+
+// runOf is what f, of the instructions that a lowered chain is made of, does where its parameters are x and y: the word of each counter
+// that its path runs, in the order of the words, and the value that it returns.
+function runOf(f ir.IrFunction, x ir.Word, y ir.Word) returns String
+	var held = ir.WordList.create(0)
+	for _ in 0 upto f.regs.count() 'regs'
+		held.push(0)
+	end 'regs'
+	var counted = project.CountList.create(0)
+	var b = 0 as Count
+	for _ in 0 upto f.blocks.count() 'path'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let i = f.instrAt(k)
+			if ir.isCounter(i) 'counter'
+				counted.push(ir.tallyIndex(i))
+				continue 'instrs'
+			end 'counter'
+			table.setItemAt(held, at: ir.regIndex(i.dst), value: valueOf(f, x: i, held: held, params: [x, y]))
+		end 'instrs'
+		let t = f.blockAt(b).term.clone()
+		if t.kind == ir.TermKind.termRet 'returned'
+			counted.sort()
+			return "counts {counted.joined(separator: " ")}, gives {table.itemAt(held, at: ir.regIndex(ir.retValue(t)))}"
+		end 'returned'
+		b = ir.blockIndex(nextOf(f, t: t, held: held))
+	end 'path'
+	panic("the path of {x} does not end")
+end 'runOf'
+
+function valueOf(f ir.IrFunction, x ir.Instr, held ir.WordList, params ir.WordList) returns ir.Word
+	if x.op == ir.Opcode.opLoadParam then return table.itemAt(params, at: ir.loadParamParam(x))
+	if x.op == ir.Opcode.opConst then return ir.constValue(x)
+	if x.op == ir.Opcode.opDatum then return try ir.datumItem(x) as ir.Word otherwise panic("a datum past the function's")
+	if x.op == ir.Opcode.opElemAt 'element'
+		let item = try table.itemAt(held, at: ir.regIndex(ir.elemAtData(x))) as Count otherwise panic("an element of no datum")
+		// The fold takes a constant off the index into the displacement, which counts in elements.
+		let index = try (table.itemAt(held, at: ir.regIndex(ir.elemAtIndex(x))) + ir.elemAtDisp(x)) as Count otherwise panic("an element before the first")
+		return table.itemAt(table.itemAt(f.datums, at: item).words, at: index).value
+	end 'element'
+	if x.op == ir.Opcode.opCmp then return 1 if ir.evalCmp(ir.cmpOp(x), a: table.itemAt(held, at: ir.regIndex(ir.cmpLeft(x))), b: table.itemAt(held, at: ir.regIndex(ir.cmpRight(x))), unsigned: ir.cmpUnsigned(x)) else 0
+	if x.op != ir.Opcode.opBin then panic("a chain holds {ir.opcodeName(x.op)}")
+	var given as ir.Word
+	if ir.evalBin(ir.binOp(x), a: table.itemAt(held, at: ir.regIndex(ir.binLeft(x))), b: table.itemAt(held, at: ir.regIndex(ir.binRight(x))), unsigned: ir.binUnsigned(x), checked: false, value: given) != ir.Outcome.outcomeValue then panic("a chain's arithmetic fails")
+	return given
+end 'valueOf'
+
+function nextOf(f ir.IrFunction, t ir.Term, held ir.WordList) returns ir.BlockID
+	if t.kind == ir.TermKind.termJump then return ir.jumpTarget(t)
+	if t.kind == ir.TermKind.termBranch then return ir.branchIfTrue(t) if table.itemAt(held, at: ir.regIndex(ir.branchCond(t))) != 0 else ir.branchIfFalse(t)
+	if t.kind != ir.TermKind.termSwitch then panic("a path through a chain ends in no return")
+	for i in 0 upto ir.switchCasesCount(t) 'cases'
+		let c = f.caseAt(sum(ir.switchCasesStart(t), b: i))
+		if c.value == table.itemAt(held, at: ir.regIndex(ir.switchValue(t))) then return c.target
+	end 'cases'
+	return ir.switchFallback(t)
+end 'nextOf'
+
+let longChain = 40 as ChainPlace
+
+let firstTested = 5 as ChainPlace
+
+// A counter in a test of a chain is passed over as a constant, so the chain is lowered as one without counters, whatever it becomes, and
+// each value still runs, once, the counters of the tests that it ran before.
+test 'each path through a lowered chain of tests that count runs the counters that it ran, and gives what it gave'
 	var p = ir.irProject()
-	let plain = LoweredChain.make(p, counts: false)
-	let counted = LoweredChain.make(p, counts: true)
-	expectIndexedJump(plain, label: "plain")
-	expectIndexedJump(counted, label: "counted")
-	let paths = chainArms - countedTest + 1
-	expectOps(counted.f, op: ir.Opcode.opTally, count: paths, label: "chain")
-	var folded = counted.f.clone()
-	foldedChecked(p, f: folded, label: "chain")
-	expectOps(folded, op: ir.Opcode.opTally, count: paths, label: "chain folded")
-end 'a chain whose test counts is lowered as one that does not, and each path that ran the test counts it'
+	for (what, step, arms) in [("a table", 1 as ChainStep, ChainArms.own), ("a tree", 1000 as ChainStep, ChainArms.own), ("masks", 1 as ChainStep, ChainArms.shared), ("a progression", 1 as ChainStep, ChainArms.progression), ("a table of constants", 1 as ChainStep, ChainArms.constants), ("one way", 1 as ChainStep, ChainArms.missed)] 'chains'
+		let written = testChain(p, tests: longChain, step: step, arms: arms, counts: true)
+		var lowered = loweredChain(written)
+		expectOps(lowered, op: ir.Opcode.opTally, count: longChain as Count, label: what)
+		let last = longChain * (step as ChainPlace) + firstTested
+		for round in ["lowered", "folded"] 'rounds'
+			if round == "folded" then foldedChecked(p, f: lowered, label: what)
+			for x in 0 upto last + 3 'values'
+				if x > firstTested + 1 and x < last and x mod (step as ChainPlace) != firstTested mod (step as ChainPlace) then continue 'values'
+				table.assertEqStr(runOf(lowered, x: x, y: 1000), expected: runOf(written, x: x, y: 1000), label: "{what}, {round}, of {x}")
+			end 'values'
+		end 'rounds'
+	end 'chains'
+end 'each path through a lowered chain of tests that count runs the counters that it ran, and gives what it gave'
+
+// sizeOfChain is how much a lowered chain of tests holds.
+function sizeOfChain(mutates p ast.Project, tests ChainPlace, step ChainStep, arms ChainArms) returns Count
+	let f = loweredChain(testChain(p, tests: tests, step: step, arms: arms, counts: true))
+	return sum(sum(f.instrs.count(), b: f.blocks.count()), b: f.cases.count())
+end 'sizeOfChain'
+
+test 'a chain of twice as many tests that count is lowered to about twice the code'
+	var p = ir.irProject()
+	for (what, step, arms) in [("a table", 1 as ChainStep, ChainArms.own), ("a tree", 1000 as ChainStep, ChainArms.own), ("a table of constants", 1 as ChainStep, ChainArms.constants)] 'chains'
+		let once = sizeOfChain(p, tests: 200, step: step, arms: arms)
+		let twice = sizeOfChain(p, tests: 400, step: step, arms: arms)
+		if twice > sum(sum(once, b: once), b: once / 20) then panic("{what}: {once} for 200 tests, and {twice} for 400")
+	end 'chains'
+end 'a chain of twice as many tests that count is lowered to about twice the code'
 
 // foldedCounting folds plain, a function built without counters, and counted, the same built with them, holds both to the
 // verifier, and counted to tallies counters left.

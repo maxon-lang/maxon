@@ -3,8 +3,9 @@
 // fewest times. A chain is a run of blocks that each hold nothing but constants and the equality of the register with one of
 // them, and a branch on it, where the false edge is the one edge into the next block and passes nothing; it is read as a
 // switch of the cases that the branches' true edges are, and the first block that is not a test of it is where no case goes.
-// A counter in a block of the chain (ir.isCounter) is passed over as a constant is, and goes onto each path that ran past it:
-// a case's arm, or the fallback, reached through a block that holds a copy of the counters its tests ran.
+// A counter in a block of the chain (ir.isCounter) is passed over as a constant is. Where the lowered chain counted, the head goes by the
+// value to the rung of the last block that its path ran: each rung is a block with a copy of one block's counters, which goes on to the
+// rung before it, and the first to the code that decides the arm (emitCounts). So the code of a chain is as long as its tests.
 //
 // The cases are grouped by where they go: those that go where no case does are no case, and the others make runs of consecutive
 // values that one arm takes. The runs, not the values, decide the code, in this order:
@@ -76,17 +77,14 @@ end 'SwitchRun'
 
 typealias SwitchRuns = Array with SwitchRun
 
-// SwitchEdge is where an edge goes and what it passes: the registers of the pass's pool from start on, count of them. Its
-// path counts what the first counted of the chain's blocks that hold counters counted (Switches.counters), which the chain
-// ran before it took the edge and its lowering leaves unreached.
+// SwitchEdge is where an edge goes and what it passes: the registers of the pass's pool from start on, count of them.
 type SwitchEdge
 	export var target as ir.BlockID
 	export var start as Count
 	export var count as Count
-	export var counted as Count
 
 	export static function make(target ir.BlockID, start Count, count Count) returns SwitchEdge
-		return SwitchEdge{target: target, start: start, count: count, counted: 0}
+		return SwitchEdge{target: target, start: start, count: count}
 	end 'make'
 end 'SwitchEdge'
 
@@ -182,11 +180,13 @@ export type Switches
 	// whose code they are.
 	var before as Count
 	var origin as ir.BlockOrigin
-	// counters are the blocks of the chain being lowered past its first that hold counters (ir.isCounter), in its order; and
-	// the edges whose paths count them that the lowering made a block for, and those blocks.
+	// counters are the blocks of the chain being lowered past its first that hold counters (ir.isCounter), in its order; caseCounted and
+	// fallbackCounted are how many of them, from the first on, the path of each case and the fallback's ran; and rungs are the blocks
+	// that hold their copies, from the last to the first, with the block that decides the arm behind them (decidingBlock).
 	var counters as Array with Count
-	var countedEdges as SwitchEdges
-	var countedBlocks as Array with Count
+	var caseCounted as Array with Count
+	var fallbackCounted as Count
+	var rungs as Array with Count
 	// Where each counter that the last copy took was (Editor.appendCounters), which no anchor here is placed by.
 	var countersCopied as Array with Count
 	// chain is the blocks whose tests collect read, in its order; anchors is f's anchored debug entries by block.
@@ -207,7 +207,7 @@ export type Switches
 	var listed as Array with Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), countedEdges: SwitchEdges.create(0), countedBlocks: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), caseCounted: Array.create(0), fallbackCounted: 0, rungs: Array.create(0), countersCopied: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -230,6 +230,7 @@ export type Switches
 			if self.lowerCases(f, head: b) 'lowered'
 				if tested != ir.noReg then self.dropTest(f, cond: tested)
 				if f.keepsSpans then self.carryChain(f, head: b)
+				if rungs.count() > 0 then self.emitCounts(f, head: b)
 			end 'lowered' else if f.keepsSpans 'kept'
 				self.releaseEdges(f)
 			end 'kept'
@@ -330,7 +331,7 @@ export type Switches
 
 	// isPure is whether block b holds nothing but constants, counters and one comparison for equality, which the branch that
 	// ends it is on, and no register it defines is read but by them: a chain may pass through such a block, since no edge
-	// goes to it once the chain is lowered, and its counters go with the paths that ran past it (SwitchEdge.counted).
+	// goes to it once the chain is lowered, and its counters go with the paths that ran past it (emitCounts).
 	function isPure(f ir.IrFunction, b Count) returns bool
 		let block = f.blockAt(b)
 		if block.paramCount != 0 or block.term.kind != ir.TermKind.termBranch then return false
@@ -412,8 +413,9 @@ export type Switches
 		arms.clear()
 		pool.clear()
 		counters.clear()
-		countedEdges.clear()
-		countedBlocks.clear()
+		caseCounted.clear()
+		fallbackCounted = 0
+		rungs.clear()
 		chain.clear()
 		outs.clear()
 		yieldBody = ir.noBlock
@@ -425,10 +427,12 @@ export type Switches
 		while t.valid and t.value == value and not self.hasCase(t.constant) 'chain'
 			caseValue.push(t.constant)
 			chain.push(cur)
-			let arm = self.armOf(f, e: t.yes, counted: counters.count())
+			let arm = self.armOf(f, e: t.yes)
 			caseArm.push(arm)
-			let kept = self.intern(f, e: t.no, counted: counters.count())
+			caseCounted.push(counters.count())
+			let kept = self.intern(f, e: t.no)
 			fallback = kept
+			fallbackCounted = counters.count()
 			if not self.passesThrough(f, b: cur, t: t) then break 'chain'
 			cur = ir.blockIndex(t.no.target)
 			if editor.holdsCounter(f, b: cur) then counters.push(cur)
@@ -596,30 +600,27 @@ export type Switches
 		for i in 0 upto ir.switchCasesCount(t) 'cases'
 			let c = f.caseAt(sum(first, b: i))
 			caseValue.push(c.value)
-			let arm = self.armOf(f, e: SwitchEdge.make(c.target, start: c.argsStart(), count: c.argsCount()), counted: 0)
+			let arm = self.armOf(f, e: SwitchEdge.make(c.target, start: c.argsStart(), count: c.argsCount()))
 			caseArm.push(arm)
 		end 'cases'
-		let kept = self.intern(f, e: SwitchEdge.make(ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t)), counted: 0)
+		let kept = self.intern(f, e: SwitchEdge.make(ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t)))
 		fallback = kept
 		return true
 	end 'collectSwitch'
 
-	// intern copies the registers an edge of f passes into the pool, and gives the edge as it is there, whose path counts the
-	// first counted blocks of counters.
-	function intern(mutates self, f ir.IrFunction, e SwitchEdge, counted Count) returns SwitchEdge
+	// intern copies the registers an edge of f passes into the pool, and gives the edge as it is there.
+	function intern(mutates self, f ir.IrFunction, e SwitchEdge) returns SwitchEdge
 		let at = pool.count()
 		for i in 0 upto e.count 'args'
 			pool.push(table.itemAt(f.args, at: sum(e.start, b: i)))
 		end 'args'
-		var kept = SwitchEdge.make(e.target, start: at, count: e.count)
-		kept.counted = counted
-		return kept
+		return SwitchEdge.make(e.target, start: at, count: e.count)
 	end 'intern'
 
-	// armOf is the arm that goes where an edge of f goes, passing what it passes and counting the first counted blocks of
-	// counters, as its number plus 1: the arm of an earlier case, or a new one.
-	function armOf(mutates self, f ir.IrFunction, e SwitchEdge, counted Count) returns Count
-		let kept = self.intern(f, e: e, counted: counted)
+	// armOf is the arm that goes where an edge of f goes, passing what it passes, as its number plus 1: the arm of an earlier case, or a
+	// new one.
+	function armOf(mutates self, f ir.IrFunction, e SwitchEdge) returns Count
+		let kept = self.intern(f, e: e)
 		for a in 0 upto arms.count() 'arms'
 			if self.sameEdge(arms.get(a), other: kept) 'same'
 				pool.truncate(kept.start)
@@ -630,9 +631,9 @@ export type Switches
 		return arms.count()
 	end 'armOf'
 
-	// sameEdge is whether two edges of the pool go to one block, pass the same registers and count the same.
+	// sameEdge is whether two edges of the pool go to one block and pass the same registers.
 	function sameEdge(a SwitchEdge, other SwitchEdge) returns bool
-		if a.target != other.target or a.count != other.count or a.counted != other.counted then return false
+		if a.target != other.target or a.count != other.count then return false
 		for i in 0 upto a.count 'args'
 			if table.itemAt(pool, at: sum(a.start, b: i)) != table.itemAt(pool, at: sum(other.start, b: i)) then return false
 		end 'args'
@@ -647,29 +648,78 @@ export type Switches
 		let tested = value
 		let fb = fallback.clone()
 		let r = runs.count()
-		if r == 0 'none'
-			self.jumpTo(f, block: head, e: fb)
-		end 'none' else if r >= minValueRuns and self.emitYielding(f, block: head, tested: tested, fb: fb) 'values'
-			return true
-		end 'values' else if r <= maxRangeRuns 'ranges'
-			if r == caseValue.count() and f.blockAt(head).term.kind != ir.TermKind.termSwitch then return false
-			self.emitTree(f, block: head, tested: tested, fb: fb, from: 0, upTo: r)
-		end 'ranges' else if self.masksFit() 'masks'
-			self.emitMasks(f, block: head, tested: tested, fb: fb)
-		end 'masks' else if self.tableFits() 'table'
-			self.emitTable(f, block: head, tested: tested, fb: fb)
-		end 'table' else 'tree'
-			self.emitTree(f, block: head, tested: tested, fb: fb, from: 0, upTo: r)
-		end 'tree'
+		if r >= minValueRuns and self.emitYielding(f, head: head, tested: tested, fb: fb) then return true
+		if r > 0 and r <= maxRangeRuns and r == caseValue.count() and f.blockAt(head).term.kind != ir.TermKind.termSwitch then return false
+		let block = self.decidingBlock(f, head: head)
+		self.emitRuns(f, block: block, tested: tested, fb: fb)
 		return true
 	end 'lowerCases'
 
-	// emitYielding makes the code of block `block` of a switch whose every arm, and its fallback, only gives a constant, to the
+	// emitRuns ends block `block` with the tests of the runs, or the jump, that serve them best.
+	function emitRuns(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge)
+		let r = runs.count()
+		if r == 0 'none'
+			self.jumpTo(f, block: block, e: fb)
+		end 'none' else if r > maxRangeRuns and self.masksFit() 'masks'
+			self.emitMasks(f, block: block, tested: tested, fb: fb)
+		end 'masks' else if r > maxRangeRuns and self.tableFits() 'table'
+			self.emitTable(f, block: block, tested: tested, fb: fb)
+		end 'table' else 'tree'
+			self.emitTree(f, block: block, tested: tested, fb: fb, from: 0, upTo: r)
+		end 'tree'
+	end 'emitRuns'
+
+	// decidingBlock is the block that decides which arm the value takes: head, or, where the chain counted, one that the rungs go on to,
+	// which it adds with them. Each path that ran the chain's tests ran the counters of all of its blocks up to one, so a path that enters
+	// at the rung of that one runs each of them once.
+	function decidingBlock(mutates self, mutates f ir.IrFunction, head Count) returns Count
+		if fallbackCounted == 0 then return head
+		for _ in 0 upto fallbackCounted 'rungs'
+			rungs.push(editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newTrap(), origin: ir.originCount))
+		end 'rungs'
+		let deciding = self.newBlock(f)
+		rungs.push(deciding)
+		for counted in 1 upto rungs.count() 'copies'
+			let rung = self.rungOf(counted)
+			editor.appendCounters(f, from: table.itemAt(counters, at: table.predecessor(counted)), into: rung, copied: countersCopied)
+			editor.retarget(f, b: rung, t: ir.newJump(ir.blockOf(self.rungOf(table.predecessor(counted)))))
+		end 'copies'
+		return deciding
+	end 'decidingBlock'
+
+	// rungOf is the block that a path which ran the first counted of counters enters.
+	function rungOf(counted Count) returns Count
+		return table.itemAt(rungs, at: try fallbackCounted - counted otherwise panic("opt: a rung past the last"))
+	end 'rungOf'
+
+	// emitCounts ends head, whose chain is lowered in the block that decides, with the way to the rung of each value. It takes the place
+	// of the cases and the arms, which carryChain reads. Its code is none that the program wrote, and holds the value where a build that
+	// counts nothing no longer does, so its origin keeps it out of E5001.
+	function emitCounts(mutates self, mutates f ir.IrFunction, head Count)
+		let tested = value
+		self.origin = ir.originCount
+		f.blockAt(head).origin = origin
+		arms.clear()
+		pool.clear()
+		for counted in 0 upto rungs.count() 'rungs'
+			arms.push(plainEdge(self.rungOf(counted)))
+		end 'rungs'
+		caseArm.clear()
+		for counted in caseCounted 'cases'
+			caseArm.push(table.successor(counted))
+		end 'cases'
+		fallback = plainEdge(self.rungOf(fallbackCounted))
+		self.makeRuns()
+		let fb = fallback.clone()
+		self.emitRuns(f, block: head, tested: tested, fb: fb)
+	end 'emitCounts'
+
+	// emitYielding makes the code of a switch of block head whose every arm, and its fallback, only gives a constant, to the
 	// block they all go on to or from the function: the constant is computed, as the value less the first times a step plus
 	// a base where the constants are an arithmetic progression of the values, and otherwise read from a table of them, a
 	// datum. A value past the cases goes to the fallback, whose constant is what the gaps of a table hold. It gives
 	// whether it made the code.
-	function emitYielding(mutates self, mutates f ir.IrFunction, block Count, tested ir.Reg, fb SwitchEdge) returns bool
+	function emitYielding(mutates self, mutates f ir.IrFunction, head Count, tested ir.Reg, fb SwitchEdge) returns bool
 		let fallbackYield = yieldOf(f, e: fb)
 		if not fallbackYield.valid then return false
 		let low = table.itemAt(runs, at: 0).lo
@@ -692,6 +742,7 @@ export type Switches
 		var step as ir.Word
 		let progression = formsProgression(values, gaps: gaps, step: step)
 		if not progression and not self.tableFits() then return false
+		let block = self.decidingBlock(f, head: head)
 		var index as ir.Reg
 		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: values.count() as ir.Word, index: index)
 		let body = self.newBlock(f)
@@ -931,36 +982,17 @@ export type Switches
 				next = next + 1
 			end 'values'
 		end 'runs'
-		let out = self.emitted(f, e: fb)
-		let start = self.pushArgs(f, e: out)
-		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: out.target, fallbackArgsStart: start, fallbackArgsCount: ir.indexOf(out.count))
+		let start = self.pushArgs(f, e: fb)
+		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: fb.target, fallbackArgsStart: start, fallbackArgsCount: ir.indexOf(fb.count))
 		editor.retarget(f, b: block, t: t)
 		// Machine code may take one edge for the entries of an arm, which no entry can be on alone: the table's block decides.
 		outs.push(SwitchOut.make(block, slot: ir.noAnchor, kind: SwitchOutKind.everyOut, arm: 0))
 	end 'emitTable'
 
 	function pushCase(mutates self, mutates f ir.IrFunction, v ir.Word, e SwitchEdge)
-		let out = self.emitted(f, e: e)
-		let start = self.pushArgs(f, e: out)
-		f.cases.push(ir.SwitchCase.make(v, target: out.target, args: start, argCount: ir.indexOf(out.count)))
-	end 'pushCase'
-
-	// emitted is the edge that the lowered code takes for e: e itself, or one to a block that holds the counters its path
-	// counts and goes on along e, made once for every edge that counts the same.
-	function emitted(mutates self, mutates f ir.IrFunction, e SwitchEdge) returns SwitchEdge
-		if e.counted == 0 then return e.clone()
-		for i in 0 upto countedEdges.count() 'made'
-			if self.sameEdge(countedEdges.get(i), other: e) then return plainEdge(table.itemAt(countedBlocks, at: i))
-		end 'made'
 		let start = self.pushArgs(f, e: e)
-		let b = editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newJumpWith(e.target, argsStart: start, argsCount: ir.indexOf(e.count)), origin: origin)
-		for i in 0 upto e.counted 'counters'
-			editor.appendCounters(f, from: table.itemAt(counters, at: i), into: b, copied: countersCopied)
-		end 'counters'
-		countedEdges.push(e.clone())
-		countedBlocks.push(b)
-		return plainEdge(b)
-	end 'emitted'
+		f.cases.push(ir.SwitchCase.make(v, target: e.target, args: start, argCount: ir.indexOf(e.count)))
+	end 'pushCase'
 
 	// pushArgs gives an edge of the pool arguments of its own in f, and where they start.
 	function pushArgs(mutates self, mutates f ir.IrFunction, e SwitchEdge) returns ir.Index
@@ -973,20 +1005,17 @@ export type Switches
 
 	// branchTo ends block `block` with a branch on cond.
 	function branchTo(mutates self, mutates f ir.IrFunction, block Count, cond ir.Reg, yes SwitchEdge, no SwitchEdge)
-		let taken = self.emitted(f, e: yes)
-		let other = self.emitted(f, e: no)
-		let start = self.pushArgs(f, e: taken)
-		_ = self.pushArgs(f, e: other)
-		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: taken.target, trueArgsStart: start, trueArgsCount: ir.indexOf(taken.count), ifFalse: other.target, falseArgsCount: ir.indexOf(other.count)))
+		let start = self.pushArgs(f, e: yes)
+		_ = self.pushArgs(f, e: no)
+		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: yes.target, trueArgsStart: start, trueArgsCount: ir.indexOf(yes.count), ifFalse: no.target, falseArgsCount: ir.indexOf(no.count)))
 		self.noteOut(block, slot: ir.trueSlot, e: yes)
 		self.noteOut(block, slot: ir.falseSlot, e: no)
 	end 'branchTo'
 
 	// jumpTo ends block `block` with a jump along an edge.
 	function jumpTo(mutates self, mutates f ir.IrFunction, block Count, e SwitchEdge)
-		let out = self.emitted(f, e: e)
-		let start = self.pushArgs(f, e: out)
-		editor.retarget(f, b: block, t: ir.newJumpWith(out.target, argsStart: start, argsCount: ir.indexOf(out.count)))
+		let start = self.pushArgs(f, e: e)
+		editor.retarget(f, b: block, t: ir.newJumpWith(e.target, argsStart: start, argsCount: ir.indexOf(e.count)))
 		self.noteOut(block, slot: ir.jumpSlot, e: e)
 	end 'jumpTo'
 
@@ -1047,7 +1076,7 @@ end 'holdsEquality'
 // yieldOf is what the block an edge goes to does, if it only gives a constant: a block with no parameter that holds one const,
 // and returns it or jumps with it as the one argument. An edge that passes arguments does more.
 function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
-	if e.count != 0 or e.counted != 0 then return SwitchYield.none()
+	if e.count != 0 then return SwitchYield.none()
 	let target = f.blockAt(ir.blockIndex(e.target))
 	if target.paramCount != 0 or target.endAt != table.successor(target.first) then return SwitchYield.none()
 	let x = f.instrAt(target.first)

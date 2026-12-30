@@ -5679,10 +5679,13 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   threaded past a block takes that block's counters (in its predecessor when that has no other edge, else in an edge block; a
   block that holds only counters is not threaded through on one edge of a branch), a branch that is copied into its predecessor
   (`hoist`) takes the counters before it along (in a build with debug info each anchor of the block keeps its place among
-  the counters that go, `ir.amongCopies`, so that it stays ahead of its statement's), and a switch chain's arm reached
-  through counted compare blocks is written through a block that holds the copies. Where the decision cannot be the plain build's, it is made the safe way: an `if`-conversion's side that counts keeps
-  its branch, a switch's arm shared by values that reach it through different counts is several arms, and an arm whose path
-  counts is no yield.
+  the counters that go, `ir.amongCopies`, so that it stays ahead of its statement's). A chain of
+  tests that becomes a switch is lowered to what it is without counters, in a block of its own, and the chain's head first goes
+  by the value to the counters that its path ran (`Switches.emitCounts`): each block of the chain that counted has one copy, a
+  **rung**, which goes on to the rung of the block before it, and the first rung goes on to the switch. A value whose test is
+  the hundredth enters at the hundredth rung, so the code is as long as the chain and not as its square, and a value costs one
+  more dispatch than in a plain build. No edge is threaded past a rung, which would copy every rung below it. Where the decision cannot be the plain build's, it is made the safe way: an `if`-conversion's side that
+  counts keeps its branch, and a switch's arm that counts itself is no yield.
 - **The image** is the `.mxcov` file of the run, laid out by the start unit (`emitCoverageImage`) in one piece of the data: a
   40-byte header (`MXCOV`, the version 1, the build id, the point count, the status, which starts as aborted so a process that
   never reaches the door leaves no file that claims a finished run), one 64-bit counter per point of the program, the modules in
@@ -6386,8 +6389,10 @@ what a later pass such as reference counting or an optimization changes.
     is judged on its own); and a guard that rotation copies out of a loop still counts as that loop's code. The terminators
     that the program wrote no code for have no origin, each saying why: of the entry that only jumps to a loop at a
     function's start, and of selection's prologue (`originEntry`); of a trap the expansion adds (`originTrap`); of the path a
-    check of `--sanitize` fails into (`originCheck`); and of a machine block that only carries an edge, the edge blocks and
-    preheaders of `prepareBlocks` (`originEdge`). A lost origin would have E5001 accept a loop that is to be refused, so
+    check of `--sanitize` fails into (`originCheck`); of a machine block that only carries an edge, the edge blocks and
+    preheaders of `prepareBlocks` (`originEdge`); and, in a build that counts, of the rungs of a lowered chain and of the way to
+    them (`originCount`), where the tested value is held once more than in a plain build, so that a counting build is not
+    refused for it. A lost origin would have E5001 accept a loop that is to be refused, so
     `--verify-ir` holds each instruction of optimized IR to an origin, and each block without one to the shape its reason is
     for. The build cache stores a block's origin and not an instruction's, since a function read from it is never selected
     again. A machine instruction that selection makes of two of the IR has the origin of the one it is selected for.
