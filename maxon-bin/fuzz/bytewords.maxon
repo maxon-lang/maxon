@@ -36,11 +36,11 @@ enum ByteWordWidth
 		return try self.bytes() * 8 otherwise panic("fuzz: a width past every word")
 	end 'bits'
 
-	function mask() returns LoopWord
+	function mask() returns PatternWord
 		return match self 'width'
-			two gives 0xFFFF as LoopWord
-			four gives 0xFFFFFFFF as LoopWord
-			eight gives u64.max as LoopWord
+			two gives 0xFFFF as PatternWord
+			four gives 0xFFFFFFFF as PatternWord
+			eight gives u64.max as PatternWord
 		end 'width'
 	end 'mask'
 end 'ByteWordWidth'
@@ -55,7 +55,7 @@ end 'ByteWordWay'
 
 typealias ByteValues = Array with Count
 
-function lowByte(word LoopWord) returns Count
+function lowByte(word PatternWord) returns Count
 	return (word and 0xFF) as Count
 end 'lowByte'
 
@@ -68,22 +68,22 @@ type ByteModel
 	end 'make'
 
 	// write puts the size low bytes of word at at, the least significant first, where they fit, and gives whether they did.
-	function write(mutates self, at Count, word LoopWord, size Count) returns bool
+	function write(mutates self, at Count, word PatternWord, size Count) returns bool
 		let after = try at + size otherwise return false
 		if after > self.bytes.count() then return false
 		var rest = word
 		for place in at upto after 'bytes'
 			self.bytes.set(place, value: lowByte(rest))
-			rest = rest shr 8
+			rest = reckonedWord(IntegerOperator.down, left: rest, right: 8)
 		end 'bytes'
 		return true
 	end 'write'
 
-	function append(mutates self, word LoopWord, size Count)
+	function append(mutates self, word PatternWord, size Count)
 		var rest = word
 		for _ in 0 upto size 'bytes'
 			self.bytes.push(lowByte(rest))
-			rest = rest shr 8
+			rest = reckonedWord(IntegerOperator.down, left: rest, right: 8)
 		end 'bytes'
 	end 'append'
 
@@ -130,8 +130,8 @@ type ByteWordsGen
 		return ByteModel.make(bytes)
 	end 'model'
 
-	function word(mutates self, width ByteWordWidth) returns LoopWord
-		return (self.rng.uint64() as LoopWord) and width.mask()
+	function word(mutates self, width ByteWordWidth) returns PatternWord
+		return (self.rng.uint64() as PatternWord) and width.mask()
 	end 'word'
 
 	function declare(mutates self, width ByteWordWidth)
@@ -218,8 +218,7 @@ type ByteWordsGen
 		for i in 0 upto results.count() 'results'
 			given.push(braced("t{i}"))
 		end 'results'
-		self.lines.push("{tabs(1)}{printedText("{wantedLine}tried{number}={results.joined(separator: " ")} {short.shown()}")}")
-		self.lines.push("{tabs(1)}{printedText("tried{number}={given.joined(separator: " ")} {braced("byteShown(short)")}")}")
+		self.lines.append(indented(heldToLine("tried{number}={results.joined(separator: " ")} {short.shown()}", shown: [printedText("tried{number}={given.joined(separator: " ")} {braced("byteShown(short)")}")])))
 	end 'triedCell'
 
 	// appendedCell appends a word and writes over it by the proof of the function that writes, at the last index there is.
@@ -246,8 +245,7 @@ type ByteWordsGen
 			tried then self.triedCell(model, number: number, last: last, middle: middle, width: width)
 			appended then self.appendedCell(model, width: width)
 		end 'way'
-		self.lines.push("{tabs(1)}{printedText("{wantedLine}word{number}={model.shown()}")}")
-		self.lines.push("{tabs(1)}{printedText("word{number}={braced("byteShown(b)")}")}")
+		self.lines.append(indented(heldToLine("word{number}={model.shown()}", shown: [printedText("word{number}={braced("byteShown(b)")}")])))
 		self.out.push("{kwFunction} byteCell{number}()")
 		self.out.append(self.lines.clone())
 		self.out.push("{kwEnd} 'byteCell{number}'")

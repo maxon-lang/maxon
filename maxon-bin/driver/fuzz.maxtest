@@ -686,6 +686,7 @@ test 'a sample of the ownership generator programs is refused only at its cases 
 	options.schedules = 1
 	options.pins = interpreterPins()
 	let library = checkoutLibrary(options)
+	var wanted = 0 as Count
 	for seed in seedsFrom(1, count: ownershipSampleSeeds) 'seeds'
 		let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
 		var tally = UnitTally.new()
@@ -698,7 +699,9 @@ test 'a sample of the ownership generator programs is refused only at its cases 
 		try cleanRunFault(again, judged: again.oracleFailures) otherwise (fault) 'refused'
 			panic("fuzz: the ownership generator's seed {seed} with its refused cases calmed: {fault.message()}")
 		end 'refused'
+		wanted = try wanted + fuzz.wantedLines(again.stdout) otherwise panic("fuzz: more wanted lines than memory")
 	end 'seeds'
+	if wanted == 0 then panic("fuzz: no program of the ownership generator prints a line that says what the next has to be")
 	process.ended()
 end 'a sample of the ownership generator programs is refused only at its cases with their codes and accepted with those calmed'
 
@@ -737,10 +740,11 @@ test 'the supervisor reads back each count of a worker line, and the rejected co
 	worker.reject(diag.errExclusivity, programs: 24)
 	worker.warmBuilds = 25
 	worker.sharedCompared = 26
+	worker.debugTwins = 27
 	var supervisor = FuzzTally.new()
 	if not supervisor.add(worker.line()) then panic("fuzz: a worker's line is not read")
 	if supervisor.line() != worker.line() then panic("fuzz: the supervisor reads {supervisor.line()} of {worker.line()}")
-	if supervisor.warmBuilds != 25 or supervisor.sharedCompared != 26 then panic("fuzz: the counts of warm builds or compared seeds of a worker's line are lost")
+	if supervisor.warmBuilds != 25 or supervisor.sharedCompared != 26 or supervisor.debugTwins != 27 then panic("fuzz: the counts of warm builds, compared seeds or debug twins of a worker's line are lost")
 	if supervisor.judged.conservative != 23 or (try supervisor.rejectedCounts.copied(diag.errExclusivity) otherwise panic("StringMap.copied found nothing")) != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
 end 'the supervisor reads back each count of a worker line, and the rejected codes after them'
 
@@ -1981,16 +1985,16 @@ let partedSeeds = [9 as Count, 1 as Count, 4 as Count, 21 as Count]
 test 'a program that ends in a panic or an exit stands beside the main program, which has none of it, and ends with no other fault'
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: partedSeeds.count(), given: options.base)
 	let library = checkoutLibrary(options)
 	for seed in partedSeeds 'seeds'
 		let programs = seedPrograms(options, seed: seed, library: library)
 		if programs.program.onlyText().contains("parting()") or programs.program.onlyText().contains("strays()") then panic("fuzz: the main program of seed {seed} has the code that ends in a panic")
 		var found = 0 as Count
 		for held in programs.others 'beside'
-			if held.suffix != SeedForm.parted.rawValue then continue 'beside'
-			let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: SeedForm.parted)
-			try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted) otherwise (fault) 'refused'
+			let beside = try held.judge.beside() otherwise panic("fuzz: seed {seed} has a program beside it that no judge takes")
+			if beside != BesideProgram.parted then continue 'beside'
+			let outcome = runRecorded(options, program: held.program, stem: recordedStem, everySchedule: false, runs: true)
+			try besideRunFault(outcome, beside: beside) otherwise (fault) 'refused'
 				panic("fuzz: seed {seed}: {fault.message()}")
 			end 'refused'
 			found = table.successor(found)

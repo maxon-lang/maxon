@@ -234,83 +234,22 @@ function unitsText(units Array with U, numbers project.CountList) uses U returns
 	return text
 end 'unitsText'
 
-// CleanProgram is a program written to be accepted and to end with no fault, by what a fault of it is told as.
-enum CleanProgram
-	// calmed is a program of units whose refused units were calmed.
-	calmed
-	// emptied is the program of empty arrays of a seed.
-	emptied
-	// parted is the program of a seed that ends in a panic or an exit (fuzz.generateParting).
-	parted
-	// givenBack is the program of the words that come back in registers (fuzz.generateGivenBack).
-	givenBack
-	// switched is the program of switches (fuzz.generateSwitches).
-	switched
-	// expressed is the program of integer expressions (fuzz.generateExpressions).
-	expressed
-	// words is the program of words written into byte arrays (fuzz.generateByteWords).
-	words
-
-	function refusal() returns String
-		return match self 'program'
-			calmed gives "the checker refuses the program with its refused units calmed, so its verdict on one unit moves its verdict on another"
-			emptied or
-			parted or
-			givenBack or
-			switched or
-			expressed or
-			words gives "the checker refuses it"
-		end 'program'
-	end 'refusal'
-
-	function written() returns String
-		return match self 'program'
-			calmed gives "a program of units"
-			emptied gives "a program of empty arrays"
-			parted gives "a program that ends in a panic or an exit"
-			givenBack gives "a program of words that come back"
-			switched gives "a program of switches"
-			expressed gives "a program of integer expressions"
-			words gives "a program of words written into byte arrays"
-		end 'program'
-	end 'written'
-
-	// form is the one of the seed's programs that this is.
-	function form() returns SeedForm
-		return match self 'program'
-			calmed gives SeedForm.calmed
-			emptied gives SeedForm.emptied
-			parted gives SeedForm.parted
-			givenBack gives SeedForm.givenBack
-			switched gives SeedForm.switched
-			expressed gives SeedForm.expressed
-			words gives SeedForm.words
-		end 'program'
-	end 'form'
-
-	function endsInPanic() returns bool
-		return match self 'program'
-			calmed or
-			emptied or
-			givenBack or
-			switched or
-			expressed or
-			words gives false
-			parted gives true
-		end 'program'
-	end 'endsInPanic'
-end 'CleanProgram'
-
-// cleanRunFault throws why the run of a program written to be accepted and to end with no fault fails the run. judged are the
-// oracle failures that every lane judges, the lane having taken out those it judges by its own verdict. claims is whether the
-// program's own claims of its output are held to it (runFault).
-function cleanRunFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool = true, program CleanProgram = CleanProgram.calmed) throws RunFault
-	if outcome.rejected then throw RunFault.failed("{program.refusal()}: {outcome.rejectedText}")
-	try runFault(outcome, judged: judged, claims: claims)
-	if outcome.timedOut then throw RunFault.failed("the program ran out of steps, which {program.written()} is written never to do")
-	if program.endsInPanic() 'panics'
-		if outcome.exitCode == 0 then throw RunFault.failed("the program ran to its end, which {program.written()} is written never to do")
-	end 'panics' else if outcome.exitCode != 0 'failed'
-		throw RunFault.failed("the program ended with exit code {outcome.exitCode}, which {program.written()} is written never to do")
-	end 'failed'
+// cleanRunFault throws why the run of a program of units, the refused ones calmed, fails the run. judged are the oracle failures that
+// every lane judges, the lane having taken out those it judges by its own verdict, and claims whether the program's own claims of
+// its output are held to it (runFault).
+function cleanRunFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool = true) throws RunFault
+	try writtenRunFault(outcome, judged: judged, claims: claims, refusal: "the checker refuses the program with its refused units calmed, so its verdict on one unit moves its verdict on another", written: "a program of units", endsInPanic: false)
 end 'cleanRunFault'
+
+// writtenRunFault throws why the run of a program that is written to be accepted, and to end in a panic where endsInPanic is and with
+// no fault where it is not, fails the run. refusal is what a refusal of it is told as, and written what it is.
+function writtenRunFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool, refusal String, written String, endsInPanic bool) throws RunFault
+	if outcome.rejected then throw RunFault.failed("{refusal}: {outcome.rejectedText}")
+	try runFault(outcome, judged: judged, claims: claims)
+	if outcome.timedOut then throw RunFault.failed("the program ran out of steps, which {written} is written never to do")
+	if endsInPanic 'panics'
+		if outcome.exitCode == 0 then throw RunFault.failed("the program ran to its end, which {written} is written never to do")
+	end 'panics' else if outcome.exitCode != 0 'failed'
+		throw RunFault.failed("the program ended with exit code {outcome.exitCode}, which {written} is written never to do")
+	end 'failed'
+end 'writtenRunFault'

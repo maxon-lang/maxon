@@ -1,0 +1,126 @@
+// The programs that stand beside the main program of a seed, each a generator's own on the seeds that it takes. BesideProgram is the one
+// place that says of each which lane's seeds have it, who writes it, what it is kept and told as and how it ends: a run generates,
+// records, judges and lists them by it.
+
+// BesideProgram is one of them, in the order they are listed. It is written to be accepted and to end as it says, so whatever else
+// comes of it is a fault. Its raw value ends the name it is kept under.
+enum BesideProgram
+	emptied = "-emptied"
+	parted = "-parted"
+	givenBack = "-givenback"
+	switched = "-switched"
+	expressed = "-expressed"
+	words = "-words"
+
+	// lane is the lane whose seeds have it.
+	function lane() returns FuzzLane
+		return match self 'program'
+			emptied or
+			parted or
+			givenBack or
+			switched or
+			expressed gives FuzzLane.standard
+			words gives FuzzLane.ownership
+		end 'program'
+	end 'lane'
+
+	// generated is the program of the seed. It throws on a seed that takes none.
+	function generated(seed Count) returns fuzz.GeneratedProgram throws fuzz.Miss
+		return match self 'program'
+			emptied gives try fuzz.generateEmpties(seed)
+			parted gives try fuzz.generateParting(seed)
+			givenBack gives try fuzz.generateGivenBack(seed)
+			switched gives try fuzz.generateSwitches(seed)
+			expressed gives try fuzz.generateExpressions(seed)
+			words gives try fuzz.generateByteWords(seed)
+		end 'program'
+	end 'generated'
+
+	// told says which program it is, after the word program.
+	function told() returns String
+		return match self 'program'
+			emptied gives "of empty arrays"
+			parted gives "that ends in a panic or an exit"
+			givenBack gives "of the words that come back in registers"
+			switched gives "of switches"
+			expressed gives "of integer expressions"
+			words gives "of words written into byte arrays"
+		end 'program'
+	end 'told'
+
+	// endsInPanic is whether it ends in a panic or an exit, which shows only in an executable, and not in its last line.
+	function endsInPanic() returns bool
+		return match self 'program'
+			emptied or
+			givenBack or
+			switched or
+			expressed or
+			words gives false
+			parted gives true
+		end 'program'
+	end 'endsInPanic'
+
+	// untries is whether the analysis may prove a try of it needless, which is then taken out. The others are written with none, so a
+	// refusal for one is a fault as any other.
+	function untries() returns bool
+		return match self 'program'
+			emptied gives true
+			parted or
+			givenBack or
+			switched or
+			expressed or
+			words gives false
+		end 'program'
+	end 'untries'
+end 'BesideProgram'
+
+// FormJudge is who judges a program that a seed has beside its main one: the judge of its lane, which knows its form, or judgeBeside.
+union FormJudge
+	ofLane
+	besideIt(program BesideProgram)
+
+	function beside() returns BesideProgram throws Miss
+		return match self 'judge'
+			ofLane throws Miss.notFound
+			besideIt(program) gives program
+		end 'judge'
+	end 'beside'
+end 'FormJudge'
+
+// besidePrograms are the programs that stand beside the main one of a seed of the lane.
+function besidePrograms(lane FuzzLane, seed Count) returns FormPrograms
+	var programs = FormPrograms.create(0)
+	for beside in BesideProgram.allCases 'programs'
+		if beside.lane() != lane then continue 'programs'
+		let program = try beside.generated(seed) otherwise continue 'programs'
+		programs.push(FormProgram.beside(beside, program: program))
+	end 'programs'
+	return programs
+end 'besidePrograms'
+
+// besideKept is what the programs beside the main one of a failed seed of the lane are kept as, to follow what that is kept as.
+function besideKept(lane FuzzLane) returns String
+	var kept = ast.StringList.create(0)
+	for beside in BesideProgram.allCases 'programs'
+		if beside.lane() == lane then kept.push("the program {beside.told()} as seed<N>{beside.rawValue}.maxon")
+	end 'programs'
+	return ", and beside it, where the seed has one, {kept.joined(separator: ", ")}"
+end 'besideKept'
+
+// besideRunFault throws why the run of a program beside a seed's main one fails the run.
+function besideRunFault(outcome GeneratedRun, beside BesideProgram) throws RunFault
+	try writtenRunFault(outcome, judged: outcome.oracleFailures, claims: true, refusal: "the checker refuses it", written: "a program {beside.told()}", endsInPanic: beside.endsInPanic())
+end 'besideRunFault'
+
+// judgeBeside judges a program that stands beside a seed's main one. It is no program of the run's counts.
+function judgeBeside(options FuzzOptions, seed Count, program fuzz.GeneratedProgram, beside BesideProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let judged = untriedProgram(options, program: program.clone(), stem: "{recordedStem}{beside.rawValue}", libraries: libraries, runs: true, untries: beside.untries())
+	let outcome = judged.outcome
+	try besideRunFault(outcome, beside: beside) otherwise (fault) 'refused'
+		fail(tally, options: options, seed: seed, message: "a program {beside.told()}: {fault.message()}")
+		return
+	end 'refused'
+	if not options.native then return
+	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, twin: options.debugTwin, tally: tally, moves: options.movesOf(seed))
+	if check.mismatch != "" then fail(tally, options: options, seed: seed, message: "a program {beside.told()}: the executable and the interpreter differ: {check.mismatch}")
+end 'judgeBeside'

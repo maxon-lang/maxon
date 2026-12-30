@@ -1,0 +1,115 @@
+// The oracle of debug twins (DebugTwin) can fail: two builds of a program that differ are told apart, by the function that differs, and
+// two that are the same agree.
+
+let twinnedName = "twinned"
+
+// laneSeeds is how many seeds the gate gives the ownership lane, from 1.
+let laneSeeds = 200 as Count
+
+// twinnedText is a program that prints the double of number, which a function of its own gives.
+function twinnedText(number Count) returns fuzz.GeneratedProgram
+	return fuzz.GeneratedProgram.oneFile("typealias Wide = bits(64)\n\nfunction mixed(a Wide) returns Wide\n\treturn (a * 31) xor {number}\nend 'mixed'\n\nfunction main() returns ExitCode\n\tlet given = CommandLine.args().count() as Wide\n\tprint(\"\{mixed(given)\}\\n\")\n\treturn 0\nend 'main'\n")
+end 'twinnedText'
+
+// twinnedOptions are the options of a run of the ownership lane at the checkout.
+function twinnedOptions(process TestProcess) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	options.native = true
+	return options
+end 'twinnedOptions'
+
+// twinnedBuild is the executable of program on shared, in a directory of made called name, with the map of its code.
+function twinnedBuild(made TestDirectory, name String, shared SharedRuntime, program fuzz.GeneratedProgram) returns String
+	let exe = FilePath.joinedSpelling(made.madeBelow(name), name: "{twinnedName}{executableExtension(hostTarget())}")
+	let said = twinBuild(shared, program: program, lane: FuzzLane.ownership, moves: 0, exe: exe)
+	if said.diagnostics != "" then panic("debug twin: the program does not compile: {said.diagnostics}")
+	return exe
+end 'twinnedBuild'
+
+// apartOf is how twin says that the executable at exe differs from its twin.
+function apartOf(twin DebugTwin, program fuzz.GeneratedProgram, exe String) returns String throws Miss
+	try twin.hold(program, lane: FuzzLane.ownership, moves: 0, exe: exe) otherwise (difference) 'apart'
+		return difference.message()
+	end 'apart'
+	throw Miss.notFound
+end 'apartOf'
+
+function requireSame(twin DebugTwin, program fuzz.GeneratedProgram, exe String, what String)
+	let apart = try apartOf(twin, program: program, exe: exe) otherwise return
+	panic("debug twin: {what} differs: {apart}")
+end 'requireSame'
+
+function requireApart(twin DebugTwin, program fuzz.GeneratedProgram, exe String, what String)
+	let apart = try apartOf(twin, program: program, exe: exe) otherwise panic("debug twin: {what} agrees")
+	if not apart.startsWith("debug info changes the executable: ") or not apart.contains("; the first function that differs is ") then panic("debug twin: {what} is told as: {apart}")
+end 'requireApart'
+
+test 'an executable agrees with its debug twin and differs from another program, in a sanitized run too'
+	var made = TestDirectory.make("debug-twin", of: "builds")
+	let options = twinnedOptions(made.process)
+	var errs = diag.ErrorList.create(0)
+	let described = twinRuntime(options, debugInfo: true, errs: errs)
+	let plain = twinRuntime(options, debugInfo: false, errs: errs)
+	let sanitized = generatedRuntime(nativeBase(options), sanitizes: true, errs: errs)
+	if errs.count() > 0 then panic("debug twin: the runtimes do not compile: {joinErrors(errs)}")
+	let program = twinnedText(5)
+	let exe = twinnedBuild(made, name: "described", shared: described, program: program)
+	requireSame(DebugTwin.unbuilt, program: twinnedText(6), exe: exe, what: "a seed with no twin")
+	requireSame(DebugTwin.builtOn(plain.clone()), program: program, exe: exe, what: "the build of one program")
+	requireApart(DebugTwin.builtOn(plain.clone()), program: twinnedText(6), exe: exe, what: "the build of another program")
+	let checked = twinnedBuild(made, name: "sanitized", shared: sanitized, program: program)
+	requireSame(DebugTwin.builtTwice(described.clone(), plain: plain.clone()), program: program, exe: checked, what: "the program of a sanitized executable")
+	requireApart(DebugTwin.builtTwice(sanitized.clone(), plain: plain.clone()), program: program, exe: checked, what: "a program built twice with other code")
+	made.ended()
+end 'an executable agrees with its debug twin and differs from another program, in a sanitized run too'
+
+// mapped writes the map of the code of an executable called name in made, and gives the executable's path.
+function mapped(made TestDirectory, name String, lines StringArray) returns String
+	let exe = FilePath.joinedSpelling(made.path, name: name)
+	writeTestFile("{exe}{mapExtension}", text: "{lines.joined(separator: "\n")}\n")
+	return exe
+end 'mapped'
+
+test 'two maps of code are told apart by the first function that differs'
+	var made = TestDirectory.make("debug-twin", of: "maps")
+	let none = ByteArray.create(0)
+	let first = "00001000 00000010 first"
+	let described = mapped(made, name: "described", lines: [first.clone(), "00001010 00000020 second"])
+	let apart = [mapped(made, name: "longer", lines: [first.clone(), "00001010 00000030 second"]), mapped(made, name: "renamed", lines: [first.clone(), "00001010 00000020 other"]), mapped(made, name: "shorter", lines: [first.clone()]), mapped(made, name: "wider", lines: [first.clone(), "00001010 00000020 second", "00001030 00000010 third"])]
+	let told = ["second: 32 bytes with it and 48 without", "second, where the build without it has other", "second, which is in the build with it alone", "third, which is in the build without it alone"]
+	for (i, plain) in apart.enumerated() 'maps'
+		Expect.equal(functionApart(described, describedImage: none, plain: plain, plainImage: none), expected: "; the first function that differs is {told.get(i as Count)}")
+	end 'maps'
+	Expect.equal(functionApart(described, describedImage: none, plain: FilePath.joinedSpelling(made.path, name: "unmapped"), plainImage: none), expected: "")
+	made.ended()
+end 'two maps of code are told apart by the first function that differs'
+
+test 'two executables of one size are told apart by the function whose code differs, and a copy by none'
+	var made = TestDirectory.make("debug-twin", of: "code")
+	var errs = diag.ErrorList.create(0)
+	let plain = twinRuntime(twinnedOptions(made.process), debugInfo: false, errs: errs)
+	if errs.count() > 0 then panic("debug twin: the runtime does not compile: {joinErrors(errs)}")
+	let exe = twinnedBuild(made, name: "plain", shared: plain, program: twinnedText(5))
+	let image = executableBytes(exe)
+	Expect.equal(functionApart(exe, describedImage: image, plain: exe, plainImage: image), expected: "; the code of every function is the same, and the difference is outside the code")
+	let functions = try codeMapOf(exe) otherwise panic("debug twin: a build with a map of its code wrote none")
+	let last = try functions.get(functions.count() - 1) otherwise panic("debug twin: a map of code with no function")
+	let places = try debugger.imagePlacesOf(image) otherwise panic("debug twin: the headers of an executable place no code")
+	let at = try places.fileOffsetOf(last.address, count: last.bytes) otherwise panic("debug twin: a function outside its file")
+	var changed = image.clone()
+	changed.set(at, value: ((image.get(at) as Count + 1) mod 256) as Byte)
+	Expect.equal(functionApart(exe, describedImage: image, plain: exe, plainImage: changed), expected: "; the first function that differs is {last.symbol}, of {last.bytes} bytes in both")
+	made.ended()
+end 'two executables of one size are told apart by the function whose code differs, and a copy by none'
+
+test 'the seeds that the gate gives the ownership lane have debug twins, in one worker of two'
+	var twins = project.CountList.create(0)
+	for seed in seedsFrom(1, count: laneSeeds) 'seeds'
+		if hasSanitizedTwin(seed) then twins.push(seed)
+	end 'seeds'
+	if twins.isEmpty() then panic("debug twin: no seed up to {laneSeeds} has a twin in a sanitized run")
+	for seed in twins 'twins'
+		if seed > programsPerWorker then panic("debug twin: seed {seed} has the second worker prepare the runtimes of the twins too")
+	end 'twins'
+end 'the seeds that the gate gives the ownership lane have debug twins, in one worker of two'

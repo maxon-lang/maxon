@@ -1,0 +1,40 @@
+// The table of the programs that stand beside a seed's main one (BesideProgram): what is kept of a failed seed and what the documents
+// say of it name each, and a wrong one fails its seed.
+
+let compilerDocumentFromHere = "../../docs/COMPILER.md"
+
+// needlessTryText is a program with a try that the analysis proves needless (E3944).
+let needlessTryText = "typealias Small = int(0 to 10)\ntypealias Wide = int(0 to 1000)\n\nfunction summed(a Small) returns Wide\n\treturn try a + 1 otherwise panic(\"a sum past a thousand\")\nend 'summed'\n\nfunction main() returns ExitCode\n\tprint(\"\{summed(3)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'each program beside a seed is kept under a name of its own, which the lane and the documents say'
+	let document = try project.readTextFile(compilerDocumentFromHere) otherwise panic("{compilerDocumentFromHere} cannot be read")
+	var suffixes = ast.StringList.create(0)
+	for form in SeedForm.allCases 'forms'
+		suffixes.push(form.rawValue.clone())
+	end 'forms'
+	for beside in BesideProgram.allCases 'programs'
+		if suffixes.contains(beside.rawValue) or beside.rawValue.startsWith(variantMark) then panic("fuzz: two programs of a seed are kept as seed<N>{beside.rawValue}")
+		suffixes.push(beside.rawValue.clone())
+		let kept = "seed<N>{beside.rawValue}.maxon"
+		if not beside.lane().keptAs().contains("the program {beside.told()} as {kept}") then panic("fuzz: the {beside.lane().name} lane does not say that it keeps {kept}")
+		if not document.contains("`{kept}`") then panic("fuzz: docs/COMPILER.md does not name {kept}")
+	end 'programs'
+end 'each program beside a seed is kept under a name of its own, which the lane and the documents say'
+
+test 'a program beside a seed that the checker refuses for a needless try fails the seed as refused, in the ownership lane too'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	options.record = recordDirectory("beside")
+	let program = fuzz.GeneratedProgram.oneFile(needlessTryText.clone())
+	let outcome = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
+	if not outcome.rejected or outcome.rejectedCode != diag.errNeedlessTry then panic("fuzz: the program with a needless try is refused with '{outcome.rejectedCode}'")
+	try besideRunFault(outcome, beside: BesideProgram.words) otherwise (fault) 'refused'
+		if not fault.message().startsWith("the checker refuses it: ") then panic("fuzz: the refusal is told as: {fault.message()}")
+	end 'refused'
+	var tally = FuzzTally.new()
+	try judgeBeside(options, seed: 1, program: program, beside: BesideProgram.words, libraries: noFixLibraries(), shared: SharedRuntime.none(options.base.scratches), tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 1 then panic("fuzz: a refused program beside a seed counts {tally.failures} failures")
+	removeKept(options.record)
+	process.ended()
+end 'a program beside a seed that the checker refuses for a needless try fails the seed as refused, in the ownership lane too'

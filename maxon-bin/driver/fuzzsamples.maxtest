@@ -36,6 +36,14 @@ let switchSampleSeeds = [16 as Count, 17 as Count, 27 as Count, 78 as Count]
 // Seeds with a program of integer expressions beside the main one, whose forms are not the same.
 let expressionSampleSeeds = [4 as Count, 88 as Count, 172 as Count]
 
+// Seeds with a program of words written into byte arrays beside the ownership lane's.
+let byteWordSampleSeeds = [2 as Count, 11 as Count, 13 as Count]
+
+// Seeds of the main and the proof generator whose program the checker accepts.
+let mainHeldSeeds = [1 as Count, 2 as Count]
+
+let proofHeldSeeds = [1 as Count, 2 as Count]
+
 let proofSampleFirst = 1 as Count
 
 let proofSampleCount = 5 as Count
@@ -59,24 +67,37 @@ let pressureWidestSeeds = [7221022 as Count, 7233063 as Count, 7220208 as Count,
 // pressureWidestShapes is what the text of each of those seeds has, in their order, where it still draws its loop.
 let pressureWidestShapes = ["crowdPair", "crowdPair", "crowdStacked", "crowdStacked", "crowdUnrolled"]
 
-// requireSampleChecks checks the programs of the seeds as a run of the lane's generator judges them, without running them,
-// and panics at the first refusal the run fails for.
-function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
+// SampleVerdict judges what a program of a seed came to.
+typealias SampleVerdict = function(JudgedProgram, FuzzOptions, Count)
+
+// judgeSamples has verdict judge the programs of the seeds as a run of the lane's generator judges them: every one, only checked, or,
+// with runs, the main one of each seed, run too.
+function judgeSamples(lane FuzzLane, seeds project.CountList, runs bool, verdict SampleVerdict)
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.lane = lane
 	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
 	for seed in seeds 'seeds'
-		for program in seedPrograms(options, seed: seed, library: library).forms() 'forms'
-			let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: false)
-			try refusalFault(judged.outcome, options: options) otherwise (fault) 'refused'
-				panic("fuzz: the {generator}'s seed {seed}: {fault.message()}")
-			end 'refused'
-		end 'forms'
+		let written = seedPrograms(options, seed: seed, library: library)
+		let programs = [written.program.clone()] if runs else written.forms()
+		for program in programs 'programs'
+			verdict(judgedProgram(options, program: program.clone(), libraries: libraries, runs: runs), options, seed)
+		end 'programs'
 	end 'seeds'
 	process.ended()
+end 'judgeSamples'
+
+// requireSampleChecks checks the programs of the seeds, without running them, and panics at the first refusal the run fails for.
+function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
+	judgeSamples(lane, seeds: seeds, runs: false, verdict: function(judged JudgedProgram, options FuzzOptions, seed Count) gives requireAimed(judged.outcome, options: options, what: "the {generator}'s seed {seed}"))
 end 'requireSampleChecks'
+
+function requireAimed(outcome GeneratedRun, options FuzzOptions, what String)
+	try refusalFault(outcome, options: options) otherwise (fault) 'refused'
+		panic("fuzz: {what}: {fault.message()}")
+	end 'refused'
+end 'requireAimed'
 
 function requireMainSampleChecks(seeds project.CountList)
 	requireSampleChecks(FuzzLane.standard, generator: "main generator", seeds: seeds)
@@ -110,34 +131,73 @@ test 'main generator programs with a needless try in a loop pass the checker aft
 	requireMainSampleChecks(mainNeedlessSeeds)
 end 'main generator programs with a needless try in a loop pass the checker after the fix'
 
-// requireSampleRuns requires that the program of the form that stands beside each of the seeds' passes the checker and gives in the
+// requireSampleRuns requires that the program beside the main one of each of the seeds passes the checker and gives in the
 // interpreter what it was computed to give.
-function requireSampleRuns(clean CleanProgram, seeds project.CountList)
+function requireSampleRuns(beside BesideProgram, seeds project.CountList)
 	var process = TestProcess.start()
-	let options = FuzzOptions.new(process.options(checkoutHome()))
-	let library = checkoutLibrary(options)
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = beside.lane()
 	for seed in seeds 'seeds'
-		var drawn = false
-		for held in standardPrograms(seed, library: library).others 'beside'
-			if held.suffix != clean.form().rawValue then continue 'beside'
-			drawn = true
-			let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: clean.form())
-			try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, program: clean) otherwise (fault) 'faulted'
-				panic("fuzz: seed {seed}: {fault.message()}")
-			end 'faulted'
-		end 'beside'
-		if not drawn then panic("fuzz: seed {seed} has no program of the form '{clean.name}': choose one that does")
+		let program = try beside.generated(seed) otherwise panic("fuzz: seed {seed} has no program {beside.told()}: choose one that does")
+		let outcome = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
+		try besideRunFault(outcome, beside: beside) otherwise (fault) 'faulted'
+			panic("fuzz: seed {seed}: {fault.message()}")
+		end 'faulted'
+		if printsWanted(beside) then requireWanted(outcome, seed: seed, what: "program {beside.told()}")
 	end 'seeds'
 	process.ended()
 end 'requireSampleRuns'
 
+// printsWanted is whether the program prints the lines that it is held to before its own. The others compare what they compute
+// with a twin of it or with the generator's numbers, or are only held to the interpreter's run.
+function printsWanted(beside BesideProgram) returns bool
+	return match beside 'program'
+		switched or
+		words gives true
+		emptied or
+		parted or
+		givenBack or
+		expressed gives false
+	end 'program'
+end 'printsWanted'
+
+// requireWanted requires a wanted line of the run, since a run with none is held to nothing by them.
+function requireWanted(outcome GeneratedRun, seed Count, what String)
+	if fuzz.wantedLines(outcome.stdout) == 0 then panic("fuzz: the {what} of seed {seed} prints no line that says what the next has to be")
+end 'requireWanted'
+
+// requireLaneWanted runs the main program of each of the seeds, which has to be accepted, and requires that it prints lines that it
+// is held to and prints them right.
+function requireLaneWanted(lane FuzzLane, seeds project.CountList)
+	judgeSamples(lane, seeds: seeds, runs: true, verdict: function(judged JudgedProgram, options FuzzOptions, seed Count) gives requireHeldRun(judged.outcome, seed: seed, what: "{options.lane.name} lane's program"))
+end 'requireLaneWanted'
+
+function requireHeldRun(outcome GeneratedRun, seed Count, what String)
+	if outcome.rejected then panic("fuzz: the {what} of seed {seed} is refused, choose a seed whose is not: {outcome.rejectedText}")
+	try runFault(outcome, judged: outcome.oracleFailures) otherwise (fault) 'faulted'
+		panic("fuzz: the {what} of seed {seed}: {fault.message()}")
+	end 'faulted'
+	requireWanted(outcome, seed: seed, what: what)
+end 'requireHeldRun'
+
+test 'main generator programs print what their generator computed, and say what that is'
+	requireLaneWanted(FuzzLane.standard, seeds: mainHeldSeeds)
+end 'main generator programs print what their generator computed, and say what that is'
+
+test 'proof programs print what their generator computed, and say what that is'
+	requireLaneWanted(FuzzLane.proofs, seeds: proofHeldSeeds)
+end 'proof programs print what their generator computed, and say what that is'
+
+test 'programs of words written into byte arrays print what the generator computed that each array holds'
+	requireSampleRuns(BesideProgram.words, seeds: byteWordSampleSeeds)
+end 'programs of words written into byte arrays print what the generator computed that each array holds'
+
 test 'programs of switches pass the checker and give what they were computed to give in the interpreter'
-	requireSampleRuns(CleanProgram.switched, seeds: switchSampleSeeds)
+	requireSampleRuns(BesideProgram.switched, seeds: switchSampleSeeds)
 end 'programs of switches pass the checker and give what they were computed to give in the interpreter'
 
 test 'programs of integer expressions give in the interpreter what the generator computed'
-	requireSampleRuns(CleanProgram.expressed, seeds: expressionSampleSeeds)
+	requireSampleRuns(BesideProgram.expressed, seeds: expressionSampleSeeds)
 end 'programs of integer expressions give in the interpreter what the generator computed'
 
 test 'a sample of the proof generator programs passes the checker after the fix'

@@ -505,7 +505,7 @@ let computedStartBound = 1000 as Count
 
 // computedOtherStep is what the second parameter grows by from one subject to the next, so that no copy of a switch reads it
 // as a constant.
-let computedOtherStep = 9 as SwitchBits
+let computedOtherStep = 9 as PatternWord
 
 let computedOtherName = "SwOther"
 
@@ -519,40 +519,28 @@ let computedWidths = [1 as ComputedMeasure, 2] as ComputedMeasures
 
 let computedRangeStarts = [0 as SwitchWord, -7, 100] as SwitchWords
 
-typealias SwitchBits = bits(64)
-
 typealias ComputedMeasure = int(1 to 128)
 
 typealias ComputedMeasures = Array with ComputedMeasure
 
-enum ComputedOp
-	plus = "+"
-	minus = "-"
-	toggled = "xor"
-end 'ComputedOp'
-
-typealias ComputedOps = Array with ComputedOp
+// computedOperators are what an arm that computes does with the second parameter.
+let computedOperators = [IntegerOperator.plus, IntegerOperator.minus, IntegerOperator.one] as IntegerOperators
 
 // ComputedArm is what one arm does with the second parameter and its constant, which wraps.
 type ComputedArm
-	var op as ComputedOp
+	var op as IntegerOperator
 	var constant as Count
 
-	static function make(op ComputedOp, constant Count) returns ComputedArm
+	static function make(op IntegerOperator, constant Count) returns ComputedArm
 		return ComputedArm{op: op, constant: constant}
 	end 'make'
 
-	function applied(other SwitchBits) returns SwitchBits
-		let by = constant as SwitchBits
-		return match op 'op'
-			plus gives other + by
-			minus gives other - by
-			toggled gives other xor by
-		end 'op'
+	function applied(other PatternWord) returns PatternWord
+		return reckonedWord(op, left: other, right: constant as PatternWord)
 	end 'applied'
 
 	function gives() returns String
-		return "{kwGives} other {op.rawValue} {constant}"
+		return "{kwGives} other {op.text()} {constant}"
 	end 'gives'
 end 'ComputedArm'
 
@@ -579,7 +567,7 @@ type ComputedSwitch
 	end 'arms'
 
 	// given is what the switch gives for subject and other.
-	function given(subject SwitchWord, other SwitchBits) returns SwitchBits
+	function given(subject SwitchWord, other PatternWord) returns PatternWord
 		var arm = self.arms()
 		for (at, key) in keys.enumerated() 'keys'
 			if key == subject then arm = table.itemAt(armOf, at: at as Count)
@@ -594,7 +582,7 @@ function drawWorks(mutates rng Rand, arms Count) returns ComputedWorks
 	var works = ComputedWorks.create(0)
 	for arm in 0 upto table.successor(arms) 'arms'
 		let constant = try computedConstantLeast + computedConstantStep * arm otherwise panic("fuzz: a constant past the word")
-		works.push(ComputedArm.make(chosen(rng, from: ComputedOp.allCases as ComputedOps), constant: constant))
+		works.push(ComputedArm.make(chosen(rng, from: computedOperators), constant: constant))
 	end 'arms'
 	return works
 end 'drawWorks'
@@ -713,19 +701,18 @@ function computedDeclared(mutates out StringList, switched ComputedSwitch, index
 	out.push("")
 	let header = "{kwFunction} {name}(n {subject}, other {computedOtherName}) {kwReturns} {computedOtherName}"
 	eitherDeclared(out, lines: matchFunction(name, header: header, arms: computedArmLines(switched), joins: switched.joins))
-	var other = switched.start as SwitchBits
+	var other = switched.start as PatternWord
 	var values = StringList.create(0)
 	var wanted = "{index}:"
 	for value in switched.subjects 'subjects'
 		values.push("{value}")
 		wanted = "{wanted} {switched.given(value, other: other)}"
-		other = other + computedOtherStep
+		other = reckonedWord(IntegerOperator.plus, left: other, right: computedOtherStep)
 	end 'subjects'
 	let step = ["line = {quoted("{braced("line")} {braced("{name}(n, other: other)")}")}", "other = other + {computedOtherStep}"]
 	var body = ["{kwVar} other = {switched.start} {kwAs} {computedOtherName}", "{kwVar} line = {quoted("{index}:")}"]
 	body.append(labelled("{kwFor} n {kwIn} [{values.joined(separator: ", ")}] {kwAs} {subjects}", label: "each", body: step))
-	body.push(printedText("{wantedLine}{wanted}"))
-	body.push(printed("line"))
+	body.append(heldToLine(wanted, shown: [printed("line")]))
 	eitherDeclared(out, lines: block("{kwFunction} {walk}()", label: walk, body: body))
 end 'computedDeclared'
 

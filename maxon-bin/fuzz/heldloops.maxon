@@ -37,17 +37,20 @@ let heldManyExtra = 6 as Count
 let heldFewExtra = 2 as Count
 
 // heldMix is what a sum of the words read is multiplied by before the next is added.
-let heldMix = 31 as LoopWord
+let heldMix = 31 as PatternWord
+
+// heldOperators are the operators between two elements, of which a step draws one.
+let heldOperators = [IntegerOperator.plus, IntegerOperator.minus, IntegerOperator.one, IntegerOperator.either, IntegerOperator.times] as IntegerOperators
 
 // A turned word is turned within its low half, whose bits heldLowMask keeps.
 let heldHalfBits = 32 as Count
 
-let heldLowMask = 0xFFFFFFFF as LoopWord
+let heldLowMask = 0xFFFFFFFF as PatternWord
 
 let heldTurnedPlaces = 31 as Count
 
 // heldHighBit is set in every word that a turned loop starts with, so that no word of it fits its low half before a turn.
-let heldHighBit = 0x8000000000000000 as LoopWord
+let heldHighBit = 0x8000000000000000 as PatternWord
 
 // A product, and a loop that ends at a division by zero, have about this many turns at most, few enough for the unroller to
 // copy.
@@ -56,10 +59,10 @@ let heldCounterExtra = 9 as Count
 // heldLeadTurns is how many turns the loop before a counted one has.
 let heldLeadTurns = 2 as Count
 
-let heldDividend = 1000 as LoopWord
+let heldDividend = 1000 as PatternWord
 
 // heldByZero is what a division by zero in a counted loop's body gives.
-let heldByZero = 999 as LoopWord
+let heldByZero = 999 as PatternWord
 
 // A counter is multiplied or divided by heldFactorLeast at least: one of 1 would leave it where it is.
 let heldFactorLeast = 2 as Count
@@ -84,9 +87,9 @@ let heldShiftExtra = 3 as Count
 let heldShiftStartExtra = 1000000 as Count
 
 // The moduli of a stepped remainder are primes, so that every step below one meets every number below it.
-let heldModulus = 13 as LoopWord
+let heldModulus = 13 as PatternWord
 
-let heldOtherModulus = 11 as LoopWord
+let heldOtherModulus = 11 as PatternWord
 
 let heldModulusPercent = 50 as Count
 
@@ -97,9 +100,7 @@ let heldWrapShiftExtra = 5 as Count
 
 let heldWrapAddExtra = 1000 as Count
 
-typealias LoopWord = bits(64)
-
-typealias LoopWords = Array with LoopWord
+typealias PatternWords = Array with PatternWord
 
 // HeldLoopVariant is what a loop over arrays does beside reading and writing elements at constant indexes.
 enum HeldLoopVariant
@@ -137,11 +138,11 @@ enum HeldLoopWidth
 		end 'width'
 	end 'bits'
 
-	function mask() returns LoopWord
+	function mask() returns PatternWord
 		return match self 'width'
-			wide gives u64.max as LoopWord
+			wide gives u64.max as PatternWord
 			half gives heldLowMask
-			byte gives 0xFF as LoopWord
+			byte gives 0xFF as PatternWord
 		end 'width'
 	end 'mask'
 
@@ -182,34 +183,6 @@ function heldLoopCells() returns HeldLoopCells
 	return cells
 end 'heldLoopCells'
 
-enum HeldOperator
-	plus
-	minus
-	differ
-	either
-	times
-
-	function text() returns String
-		return match self 'op'
-			plus gives "+"
-			minus gives "-"
-			differ gives kwXor.clone()
-			either gives kwOr.clone()
-			times gives "*"
-		end 'op'
-	end 'text'
-
-	function apply(left LoopWord, right LoopWord) returns LoopWord
-		return match self 'op'
-			plus gives left + right
-			minus gives left - right
-			differ gives left xor right
-			either gives left or right
-			times gives left * right
-		end 'op'
-	end 'apply'
-end 'HeldOperator'
-
 // HeldPlace is one element: of the first or the second array of its loop, at a constant index.
 type HeldPlace
 	var second as bool
@@ -234,7 +207,7 @@ end 'HeldPlace'
 
 // HeldStep is one step of a turn of a loop over arrays.
 union HeldStep
-	combine(into HeldPlace, left HeldPlace, right HeldPlace, op HeldOperator)
+	combine(into HeldPlace, left HeldPlace, right HeldPlace, op IntegerOperator)
 	turn(place HeldPlace, by Count)
 	// tally adds the element to what the function returns.
 	tally(place HeldPlace)
@@ -254,15 +227,15 @@ end 'HeldAfter'
 // its turns and what a turn does.
 type HeldLoop
 	var cell as HeldLoopCell
-	var first as LoopWords
-	var other as LoopWords
+	var first as PatternWords
+	var other as PatternWords
 	var turns as Count
 	var steps as HeldSteps
 	// sum is what the loop returns, once it has run.
-	var sum as LoopWord
+	var sum as PatternWord
 
 	static function make(cell HeldLoopCell, turns Count) returns HeldLoop
-		return HeldLoop{cell: cell.clone(), first: LoopWords.create(0), other: LoopWords.create(0), turns: turns, steps: HeldSteps.create(0), sum: 0}
+		return HeldLoop{cell: cell.clone(), first: PatternWords.create(0), other: PatternWords.create(0), turns: turns, steps: HeldSteps.create(0), sum: 0}
 	end 'make'
 
 	function hasSecond() returns bool
@@ -274,12 +247,12 @@ type HeldLoop
 		return self.cell.width
 	end 'widthOf'
 
-	function valueOf(place HeldPlace) returns LoopWord
+	function valueOf(place HeldPlace) returns PatternWord
 		if place.second then return try self.other.get(place.at) otherwise panic("fuzz: a held element past its array")
 		return try self.first.get(place.at) otherwise panic("fuzz: a held element past its array")
 	end 'valueOf'
 
-	function setValue(mutates self, place HeldPlace, value LoopWord)
+	function setValue(mutates self, place HeldPlace, value PatternWord)
 		let kept = value and self.widthOf(place.second).mask()
 		if place.second 'second'
 			try self.other.set(place.at, value: kept) otherwise panic("fuzz: a held element past its array")
@@ -290,9 +263,9 @@ type HeldLoop
 
 	function runStep(mutates self, step HeldStep, number Count) returns HeldAfter
 		match step 'step'
-			combine(into, left, right, op) then self.setValue(into, value: op.apply(self.valueOf(left), right: self.valueOf(right)))
+			combine(into, left, right, op) then self.setValue(into, value: reckonedWord(op, left: self.valueOf(left), right: self.valueOf(right)))
 			turn(place, by) then self.setValue(place, value: turnedLow(self.valueOf(place), by: by))
-			tally(place) then self.sum = self.sum * heldMix + self.valueOf(place)
+			tally(place) then self.sum = heldAdded(self.sum, value: self.valueOf(place))
 			leave(at, _) then return HeldAfter.outOfLoop if number == at else HeldAfter.next
 		end 'step'
 		return HeldAfter.next
@@ -308,7 +281,7 @@ type HeldLoop
 		end 'turns'
 	end 'run'
 
-	function combineLines(into HeldPlace, left HeldPlace, right HeldPlace, op HeldOperator, index Count, mutates out StringList)
+	function combineLines(into HeldPlace, left HeldPlace, right HeldPlace, op IntegerOperator, index Count, mutates out StringList)
 		out.push("{tabs(2)}{kwLet} l{index} = {left.read()}")
 		out.push("{tabs(2)}{kwLet} r{index} = {right.read()}")
 		out.push("{tabs(2)}{into.write("l{index} {op.text()} r{index}")}")
@@ -352,12 +325,14 @@ type HeldLoop
 end 'HeldLoop'
 
 // turnedLow is value turned by by places within its low half.
-function turnedLow(value LoopWord, by Count) returns LoopWord
+function turnedLow(value PatternWord, by Count) returns PatternWord
 	let back = try heldHalfBits - by otherwise panic("fuzz: a turn past a half")
-	return ((value shl by) or (value shr back)) and heldLowMask
+	let up = reckonedWord(IntegerOperator.up, left: value, right: by as PatternWord)
+	let down = reckonedWord(IntegerOperator.down, left: value, right: back as PatternWord)
+	return reckonedWord(IntegerOperator.either, left: up, right: down) and heldLowMask
 end 'turnedLow'
 
-function heldWordsText(words LoopWords) returns String
+function heldWordsText(words PatternWords) returns String
 	var written = StringList.create(0)
 	for word in words 'words'
 		written.push("{word}")
@@ -385,21 +360,21 @@ type HeldCounted
 	var turnsOn as String
 	var adds as String
 	var steps as StringList
-	var sum as LoopWord
+	var sum as PatternWord
 
-	static function make(consumes head StringList, consumes turnsOn String, consumes adds String, consumes steps StringList, sum LoopWord) returns HeldCounted
+	static function make(consumes head StringList, consumes turnsOn String, consumes adds String, consumes steps StringList, sum PatternWord) returns HeldCounted
 		return HeldCounted{head: head, turnsOn: turnsOn, adds: adds, steps: steps, sum: sum}
 	end 'make'
 end 'HeldCounted'
 
 // HeldBound is the condition on which a counted loop turns.
 union HeldBound
-	below(limit LoopWord)
-	above(limit LoopWord)
-	atLeast(limit LoopWord)
-	other(limit LoopWord)
+	below(limit PatternWord)
+	above(limit PatternWord)
+	atLeast(limit PatternWord)
+	other(limit PatternWord)
 
-	function holds(i LoopWord) returns bool
+	function holds(i PatternWord) returns bool
 		return match self 'bound'
 			below(limit) gives i < limit
 			above(limit) gives i > limit
@@ -420,17 +395,17 @@ end 'HeldBound'
 
 // HeldStride is how a turn of a counted loop steps its counter.
 union HeldStride
-	times(by LoopWord)
-	divided(by LoopWord)
+	times(by PatternWord)
+	divided(by PatternWord)
 	shifted(by Count)
-	remaindered(by LoopWord, modulus LoopWord)
+	remaindered(by PatternWord, modulus PatternWord)
 
-	function after(i LoopWord) returns LoopWord
+	function after(i PatternWord) returns PatternWord
 		return match self 'stride'
-			times(by) gives i * by
-			divided(by) gives try i / by otherwise panic("fuzz: a step of a counter by 0")
-			shifted(by) gives i shr by
-			remaindered(by, modulus) gives try (i + by) mod modulus otherwise panic("fuzz: a modulus of 0")
+			times(by) gives reckonedWord(IntegerOperator.times, left: i, right: by)
+			divided(by) gives reckonedWord(IntegerOperator.over, left: i, right: by)
+			shifted(by) gives reckonedWord(IntegerOperator.down, left: i, right: by as PatternWord)
+			remaindered(by, modulus) gives reckonedWord(IntegerOperator.rest, left: reckonedWord(IntegerOperator.plus, left: i, right: by), right: modulus)
 		end 'stride'
 	end 'after'
 
@@ -444,22 +419,22 @@ union HeldStride
 	end 'text'
 end 'HeldStride'
 
-// heldAdded is what a counted loop's sum is once a turn added value.
-function heldAdded(sum LoopWord, value LoopWord) returns LoopWord
-	return sum * heldMix + value
+// heldAdded is what a loop's sum is once a turn added value.
+function heldAdded(sum PatternWord, value PatternWord) returns PatternWord
+	return reckonedWord(IntegerOperator.plus, left: reckonedWord(IntegerOperator.times, left: sum, right: heldMix), right: value)
 end 'heldAdded'
 
 // heldLedSum is a counted loop's sum as the loop before it leaves it.
-function heldLedSum() returns LoopWord
-	var sum = 0 as LoopWord
+function heldLedSum() returns PatternWord
+	var sum = 0 as PatternWord
 	for lead in 0 upto heldLeadTurns 'lead'
-		sum = heldAdded(sum, value: lead as LoopWord)
+		sum = heldAdded(sum, value: lead as PatternWord)
 	end 'lead'
 	return sum
 end 'heldLedSum'
 
 // steppedCounted is the loop whose counter goes from start by stride while bound holds, and adds itself in each turn.
-function steppedCounted(start LoopWord, bound HeldBound, stride HeldStride) returns HeldCounted
+function steppedCounted(start PatternWord, bound HeldBound, stride HeldStride) returns HeldCounted
 	var sum = heldLedSum()
 	var i = start
 	while bound.holds(i) 'run'
@@ -479,23 +454,22 @@ type HeldGen
 		return HeldGen{rng: Rand.new((seed mod maxWord) + heldLoopsSeedOffset), out: StringList.create(0), calls: StringList.create(0)}
 	end 'new'
 
-	function word(mutates self) returns LoopWord
-		return self.rng.uint64() as LoopWord
+	function word(mutates self) returns PatternWord
+		return self.rng.uint64() as PatternWord
 	end 'word'
 
-	function smallWord(mutates self, least Count, extra Count) returns LoopWord
-		return self.rng.atLeast(least, extra: extra) as LoopWord
+	function smallWord(mutates self, least Count, extra Count) returns PatternWord
+		return self.rng.atLeast(least, extra: extra) as PatternWord
 	end 'smallWord'
 
-	function fill(mutates self, mutates words LoopWords, count Count, width HeldLoopWidth, set LoopWord)
+	function fill(mutates self, mutates words PatternWords, count Count, width HeldLoopWidth, set PatternWord)
 		for _ in 0 upto count 'words'
 			words.push((self.word() and width.mask()) or set)
 		end 'words'
 	end 'fill'
 
-	function operator(mutates self) returns HeldOperator
-		let at = self.rng.pick(HeldOperator.allCases.count())
-		return try HeldOperator.allCases.get(at) otherwise panic("fuzz: an operator past the last")
+	function operator(mutates self) returns IntegerOperator
+		return chosen(self.rng, from: heldOperators)
 	end 'operator'
 
 	// combined writes into from itself and another of the first count elements of its array.
@@ -532,7 +506,7 @@ type HeldGen
 	function twiceBody(mutates self, mutates loop HeldLoop, count Count)
 		self.pass(loop, second: false, count: count)
 		let read = HeldPlace.make(false, at: self.rng.pick(count))
-		loop.steps.push(HeldStep.combine(HeldPlace.make(false, at: self.rng.pick(count)), left: read.clone(), right: read.clone(), op: HeldOperator.plus))
+		loop.steps.push(HeldStep.combine(HeldPlace.make(false, at: self.rng.pick(count)), left: read.clone(), right: read.clone(), op: IntegerOperator.plus))
 	end 'twiceBody'
 
 	// twoArraysBody writes each element of both arrays. Words of one width go from the second into the first too.
@@ -627,8 +601,7 @@ type HeldGen
 				wanted = "{wanted} {word}"
 			end 'other'
 		end 'twoShown'
-		self.calls.push("{tabs(1)}{printedText("{wantedLine}{wanted}")}")
-		self.calls.push("{tabs(1)}{printed("s{number}")}")
+		self.calls.append(indented(heldToLine(wanted, shown: [printed("s{number}")])))
 	end 'arrayLoop'
 
 	function productCounted(mutates self) returns HeldCounted
@@ -671,7 +644,7 @@ type HeldGen
 	function bodyByZeroCounted(mutates self) returns HeldCounted
 		let last = self.smallWord(1, extra: heldCounterExtra)
 		var sum = heldLedSum()
-		var k = 0 as LoopWord
+		var k = 0 as PatternWord
 		while k <= last 'run'
 			var quotient = heldByZero
 			if k != last then quotient = try heldDividend / (last - k) otherwise panic("fuzz: a division by 0")
@@ -687,10 +660,10 @@ type HeldGen
 		let last = self.smallWord(1, extra: heldCounterExtra)
 		var sum = heldLedSum()
 		var d = last
-		var i = 1 as LoopWord
+		var i = 1 as PatternWord
 		while i != 0 'run'
 			sum = heldAdded(sum, value: i)
-			var following = 0 as LoopWord
+			var following = 0 as PatternWord
 			if d != 0 then following = heldDividend / d
 			i = following
 			d = d - 1
@@ -730,8 +703,7 @@ type HeldGen
 		self.out.push("{tabs(1)}{kwReturn} acc")
 		self.out.push("{kwEnd} 'heldCount{number}'")
 		self.out.push("")
-		self.calls.push("{tabs(1)}{printedText("{wantedLine}count{number}={loop.sum}")}")
-		self.calls.push("{tabs(1)}{printedText("count{number}={braced("heldCount{number}()")}")}")
+		self.calls.append(indented(heldToLine("count{number}={loop.sum}", shown: [printedText("count{number}={braced("heldCount{number}()")}")])))
 	end 'countedLoop'
 
 	// declarations writes the types of the loops' arrays and the two helpers: heldSeed, which is copied where it is called, so

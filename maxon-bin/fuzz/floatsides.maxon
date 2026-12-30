@@ -19,8 +19,8 @@ let sideMost = 40 as Count
 
 let sideNoNumbersExtra = 2 as Count
 
-// Where every loop starts, far enough above 0 that no update leaves a word.
-let sideStart = 1000 as SideBits
+// Where every loop starts, far enough above 0 that no update leaves a word, so a tally has the value of a word.
+let sideStart = 1000 as PatternWord
 
 let sideLargerLeast = 2 as Count
 
@@ -36,8 +36,6 @@ let sideOrders = 2 as Count
 let sideAmounts = 2 as Count
 
 let sideNoNumber = "0.0 / 0.0"
-
-typealias SideBits = bits(64)
 
 enum SideComparison
 	less = "<"
@@ -99,27 +97,28 @@ enum SideUpdate
 		end 'update'
 	end 'typeName'
 
-	function statement(amount Count) returns String
-		return match self 'update'
-			wordPlus gives "out = out + {amount}"
-			wordMinus gives "out = out - {amount}"
-			wordOr gives "out = out or {amount}"
-			wordXor gives "out = out xor {amount}"
-			tallyPlus gives "out = {kwTry} out + {amount} {kwOtherwise} {panicking("a tally past the word")}"
-			tallyMinus gives "out = {kwTry} out - {amount} {kwOtherwise} {panicking("a tally past the word")}"
-		end 'update'
-	end 'statement'
-
-	function apply(total SideBits, amount SideBits) returns SideBits
+	function operator() returns IntegerOperator
 		return match self 'update'
 			wordPlus or
-			tallyPlus gives total + amount
+			tallyPlus gives IntegerOperator.plus
 			wordMinus or
-			tallyMinus gives total - amount
-			wordOr gives total or amount
-			wordXor gives total xor amount
+			tallyMinus gives IntegerOperator.minus
+			wordOr gives IntegerOperator.either
+			wordXor gives IntegerOperator.one
 		end 'update'
-	end 'apply'
+	end 'operator'
+
+	function statement(amount Count) returns String
+		let updated = "out {self.operator().text()} {amount}"
+		return match self 'update'
+			wordPlus or
+			wordMinus or
+			wordOr or
+			wordXor gives "out = {updated}"
+			tallyPlus or
+			tallyMinus gives "out = {kwTry} {updated} {kwOtherwise} {panicking("a tally past the word")}"
+		end 'update'
+	end 'statement'
 end 'SideUpdate'
 
 typealias SideUpdates = Array with SideUpdate
@@ -163,11 +162,11 @@ type SideLoop
 	end 'make'
 
 	// counted is what the loop returns.
-	function counted() returns SideBits
+	function counted() returns PatternWord
 		var total = sideStart
 		for element in elements 'each'
 			let held = comparison.holds(bound, right: element) if mirrored else comparison.holds(element, right: bound)
-			if not held then total = update.apply(total, amount: amount as SideBits)
+			if not held then total = reckonedWord(update.operator(), left: total, right: amount as PatternWord)
 		end 'each'
 		return total
 	end 'counted'
@@ -251,8 +250,7 @@ function floatSidesLines(seed Count) returns StringList
 	for (at, side) in sideLoops(seed).enumerated() 'loops'
 		let name = "sideCounted{at}"
 		eitherDeclared(out, lines: side.lines(name))
-		body.push(printedText("{wantedLine}{side.counted()}"))
-		body.push(printed(side.call(name)))
+		body.append(heldToLine("{side.counted()}", shown: [printed(side.call(name))]))
 	end 'loops'
 	eitherDeclared(out, lines: block("{kwFunction} {floatSidesName}()", label: floatSidesName, body: body))
 	return out

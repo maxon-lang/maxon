@@ -1,0 +1,41 @@
+// What a program's output says of itself, which the lanes judge a run by: each oracle here agrees with an output that is as the
+// generator computed it, and differs from one that is not.
+
+type OutputCase
+	var what as String
+	var output as String
+	var differs as bool
+
+	static function make(consumes what String, consumes output String, differs bool) returns Self
+		return Self{what: what, output: output, differs: differs}
+	end 'make'
+end 'OutputCase'
+
+typealias OutputCases = Array with OutputCase
+
+// wantedOutputs are outputs with the verdict on their wanted lines.
+function wantedOutputs() returns OutputCases
+	return [OutputCase.make("no line at all", output: "", differs: false), OutputCase.make("no line that is wanted", output: "3\n4\n", differs: false), OutputCase.make("lines that agree", output: "1\n{wantedLine}3\n3\n{wantedLine}a b\na b\n", differs: false), OutputCase.make("a line that differs", output: "{wantedLine}3\n4\n", differs: true), OutputCase.make("a second line that differs", output: "{wantedLine}3\n3\n{wantedLine}4\n3\n", differs: true), OutputCase.make("a line that goes on past what is wanted", output: "{wantedLine}3\n33\n", differs: true), OutputCase.make("a line between the two", output: "{wantedLine}3\n\n3\n", differs: true), OutputCase.make("an end after the wanted line", output: "{wantedLine}3\n", differs: true), OutputCase.make("an end within the wanted line", output: "{wantedLine}3", differs: true), OutputCase.make("a wanted line that does not start its line", output: "open {wantedLine}3\n3\n", differs: true)]
+end 'wantedOutputs'
+
+test 'an output differs where a line is not what the one before it says it has to be'
+	for made in wantedOutputs() 'outputs'
+		if wantedDiffers(made.output) != made.differs then panic("fuzz: {made.what} {"agrees" if made.differs else "differs"}")
+		if foldedDiffers(made.output) != made.differs then panic("fuzz: {made.what} {"agrees" if made.differs else "differs"}, as the lanes read it")
+	end 'outputs'
+end 'an output differs where a line is not what the one before it says it has to be'
+
+test 'an output differs where the program says that a value is wrong'
+	for wrong in [foldedWrong, "1\n{foldedWrong} 3\n"] 'folded'
+		if not foldedDiffers(wrong) then panic("fuzz: an output with {foldedWrong} agrees")
+	end 'folded'
+	for wrong in [tupledWrong, "1\n{tupledWrong} 3\n"] 'tupled'
+		if not tupledDiffers(wrong) then panic("fuzz: an output with {tupledWrong} agrees")
+	end 'tupled'
+	if tupledDiffers("1\n2\n") then panic("fuzz: an output with no word of a wrong value differs")
+end 'an output differs where the program says that a value is wrong'
+
+test 'the wanted lines of an output are those that start with the word'
+	Expect.equal(wantedLines("1\n{wantedLine}3\n3\nopen {wantedLine}4\n{wantedLine}5\n5\n"), expected: 2)
+	Expect.equal(wantedLines("1\n2\n"), expected: 0)
+end 'the wanted lines of an output are those that start with the word'
