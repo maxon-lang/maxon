@@ -2294,6 +2294,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 11:00:16 | d1efa2d8 | Add ast.storageLayout, the one owner of what bytes a value takes | 591461 | 10411 | 9692 | 9778 | 28535296 | 2169.5 | 2286.3 | eric-pc x64-windows | Instructions +1.01% since b8fb05af | 5540 | 124936 | 4.4 | 1.2 | 0.4 | 31796 | — | 280457017853 (index 95.140804, 7525614d) |
 | 2026-12-30 11:02:32 | 2891aef5 | The coverage tests hold on Windows | 591461 | 10202 | 10044 | 10116 | 28535296 | 2171.1 | 2288.3 | eric-pc x64-windows | Instructions +0.98% since b8fb05af | 5471 | 124936 | 3.5 | 2.6 | 0.5 | 31631 | — | 280421923840 (index 95.112205, 7525614d) |
 | 2026-12-30 11:13:14 | 06b35b53 | The server tests give each compiler they start an environment of their own | 591461 | 9694 | 10305 | 9833 | 28535296 | 2175.8 | 2289.7 | eric-pc x64-windows | Instructions +0.93% since b8fb05af | 5501 | 124936 | 1.0 | 1.5 | 0.8 | 31474 | — | 280321458664 (index 95.072612, 7525614d) |
+| 2026-12-30 11:16:20 | 2febbc39 | Give a buffer's elementSize() the stride of the current layout (#1217) | 591462 | 9954 | 10408 | 9959 | 28555136 | 2168.0 | 2289.0 | eric-pc x64-windows | Instructions +0.88% since b8fb05af | 5540 | 124930 | 5.4 | 1.0 | 0.7 | 31480 | — | 280261307656 (index 95.023391, 7525614d) |
 
 ## Accepted rises
 
@@ -3756,6 +3757,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 11:00:16 | d1efa2d8 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15421 | 1203.9 | 1.998 | 2.28 | 1.82 | — | 27570217 | 2.000 |
 | 2026-12-30 11:02:32 | 2891aef5 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15500 | 1200.3 | 1.998 | 2.09 | 1.79 | — | 27570217 | 2.000 |
 | 2026-12-30 11:13:14 | 06b35b53 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15546 | 1202.3 | 1.998 | 2.20 | 1.83 | — | 27570217 | 2.000 |
+| 2026-12-30 11:16:20 | 2febbc39 | eric-pc x64-windows | 6 | 46526086 | 11317.5 | 15375 | 1202.4 | 1.998 | 2.12 | 1.81 | — | 27570252 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
