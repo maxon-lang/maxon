@@ -1,0 +1,111 @@
+type LookupKey
+	var key as String
+	var place as String
+
+	static function make(consumes key String, consumes place String) returns LookupKey
+		return LookupKey{key: key, place: place}
+	end 'make'
+end 'LookupKey'
+
+typealias LookupKeys = Array with LookupKey
+
+type LibraryScan
+	var literals as NameSet
+	var keys as LookupKeys
+
+	static function new() returns LibraryScan
+		return LibraryScan{literals: NameSet.new(), keys: LookupKeys.create(0)}
+	end 'new'
+
+	function scan(mutates self, path String, text String)
+		var errs = diag.ErrorList.create(0)
+		let source = syntax.sourceOf(text.clone(), path: path)
+		let toks = try syntax.lexSource(source, errs: errs) otherwise panic("{path} does not lex")
+		if errs.count() != 0 then panic("{path}: {errorsSaid(errs)}")
+		let owner = ast.lastComponent(project.parentDir(path)).clone()
+		var scopes = Indices.create(0)
+		for i in 0 upto toks.count() 'tokens'
+			let token = toks.get(i)
+			if token.kind == syntax.TokenKind.indent then scopes.push(i)
+			if token.kind == syntax.TokenKind.dedent then _ = try scopes.pop() otherwise panic("{path} has an unmatched dedent")
+			if token.kind == syntax.TokenKind.kw_let 'binding'
+				let name = table.successor(i)
+				let assign = table.successor(name)
+				if table.itemAt(toks, at: assign).kind != syntax.TokenKind.assign then continue 'tokens'
+				let value = table.itemAt(toks, at: table.successor(assign))
+				if value.kind != syntax.TokenKind.string or value.text(text).contains("\{") then continue 'tokens'
+				var scope = owner.clone()
+				if let local = try scopes.last() 'local'
+					scope = "{path}:{local}"
+				end 'local'
+				literals.insert("{scope}.{table.itemAt(toks, at: name).text(text)}", value: true)
+			end 'binding'
+			if token.kind != syntax.TokenKind.lParen or i < 1 then continue 'tokens'
+			let callee = toks.get(i - 1).text(text)
+			if i >= 3 and (callee.startsWith("get") or callee == "copied" or callee == "has" or callee == "find") and toks.get(i - 3).text(text) == "names" 'raw'
+				self.note(path, owner: owner, scopes: scopes, text: text, toks: toks, at: table.successor(i))
+			end 'raw' else if declarationLookup(callee) 'call'
+				var depth = 0 as Count
+				for j in table.successor(i) upto toks.count() 'arguments'
+					let word = toks.get(j)
+					if syntax.closesBracket(word.kind) 'close'
+						if depth == 0 then break 'arguments'
+						depth = depth - 1
+					end 'close'
+					if syntax.opensBracket(word.kind) then depth = table.successor(depth)
+					if depth == 0 and word.kind == syntax.TokenKind.colon and table.itemAt(toks, at: table.predecessor(j)).text(text) == "name" then self.note(path, owner: owner, scopes: scopes, text: text, toks: toks, at: table.successor(j))
+				end 'arguments'
+			end 'call'
+		end 'tokens'
+	end 'scan'
+
+	function note(mutates self, path String, owner String, scopes Indices, text String, toks syntax.Tokens, at Count)
+		let first = table.itemAt(toks, at: at)
+		let name = first.text(text)
+		let place = "{path} at byte {first.start}"
+		if first.kind == syntax.TokenKind.string and not name.contains("\{") 'literal'
+			literals.insert(name.clone(), value: true)
+			keys.push(LookupKey.make(name.clone(), place: place))
+		end 'literal' else if first.kind == syntax.TokenKind.name 'reference'
+			for scope in scopes 'scopes'
+				let local = "{path}:{scope}.{name}"
+				if literals.has(local) then keys.push(LookupKey.make(local.clone(), place: place.clone()))
+			end 'scopes'
+			keys.push(LookupKey.make("{owner}.{name}", place: place.clone()))
+			let next = table.successor(at)
+			if table.itemAt(toks, at: next).kind == syntax.TokenKind.dot then keys.push(LookupKey.make("{name}.{table.itemAt(toks, at: table.successor(next)).text(text)}", place: place))
+		end 'reference'
+	end 'note'
+
+	function fixed() returns StringArray
+		var found = StringArray.create(0)
+		for use in keys 'uses'
+			// These names belong to the runtime, whose declarations have their own checks.
+			if use.key == "driver.sizeRefusalName" or use.key == "driver.growthStopName" then continue 'uses'
+			if literals.has(use.key) then found.push("{use.place} looks up {use.key} by text")
+		end 'uses'
+		return found
+	end 'fixed'
+end 'LibraryScan'
+
+function declarationLookup(callee String) returns bool
+	return callee == "declarationNamed" or callee == "declaredIn" or callee == "declaredBare" or callee == "functionNamed" or callee == "moduleLookup" or callee.endsWith("ModuleLookup") or callee == "libraryLookup" or callee == "libraryHider" or callee == "libraryModuleNamed" or callee == "libraryTypeNamed" or callee == "libraryDeclNamed" or callee == "isLibraryType" or callee == "isLibraryServiceType" or callee == "isLibraryInterface"
+end 'declarationLookup'
+
+test 'compiler lookups use library rows for fixed declarations'
+	var planted = LibraryScan.new()
+	planted.scan("use/test.maxon", text: "function other()\n\tlet userName = \"Unrelated\"\nend 'other'\nast.declarationNamed(p, module: m, name: userName)\nmodule.names.get(userName)\n// module.names.get(\"FalsePositive\")\n")
+	if planted.fixed().count() != 0 then panic("a dynamic name or a comment counted as a fixed declaration")
+	planted.scan("use/bad.maxon", text: "ast.declarationNamed(p, module: m, name: ast.fixedName)\nmodule.names.get(\"FutureDecl\")\n")
+	planted.scan("ast/names.maxon", text: "export let fixedName = \"Hashable\"\n")
+	if planted.fixed().count() != 2 then panic("the scan missed a planted lookup")
+	var files = ast.StringList.create(0)
+	if not collectSourceFilesOf([".."], kinds: SourceKinds.codeWithGenerated, files: files) then panic("cannot list the compiler sources")
+	var compiler = LibraryScan.new()
+	for path in files 'sources'
+		if path.endsWith(".maxon") then compiler.scan(path, text: try project.readTextFile(path) otherwise panic("cannot read {path}"))
+	end 'sources'
+	if compiler.keys.count() == 0 then panic("no compiler lookups were checked")
+	let violations = compiler.fixed()
+	if violations.count() != 0 then panic("{violations.joined(separator: "\n")}. Use a library row.")
+end 'compiler lookups use library rows for fixed declarations'

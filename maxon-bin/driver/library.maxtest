@@ -1,0 +1,107 @@
+let plainLibraryProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+function expectLibraryRefusal(errs diag.ErrorList, code String, name String)
+	let directory = foundTier(checkoutHome().library)
+	mustRefuseOnce(errs, code: code, wanted: [name.clone(), directory], label: name)
+end 'expectLibraryRefusal'
+
+function expectLibraryChangeRefused(file String, group String, name String, program String, from String, to String, code String = "E3005")
+	let original = String.from(fileBytes(librarySourcePath(file, group: group)))
+	let changed = altered(original, from: from, to: to)
+	expectLibraryRefusal(saidBeside(file, text: changed, program: program, group: group), code: code, name: name)
+end 'expectLibraryChangeRefused'
+
+test 'the reached core needs its array literal interface even without a literal'
+	let name = "InitableFromArrayLiteral"
+	expectLibraryChangeRefused("InitableFromArrayLiteral.maxon", group: "core", name: name, program: plainLibraryProgram, from: name, to: "Other{name}", code: "E3011")
+end 'the reached core needs its array literal interface even without a literal'
+
+test 'the reached core needs the kind and arity of its array literal interface'
+	let file = "InitableFromArrayLiteral.maxon"
+	let original = String.from(fileBytes(librarySourcePath(file, group: "core")))
+	for other in [altered(original, from: "interface ", to: "type "), altered(original, from: " uses Element", to: "")] 'shapes'
+		expectLibraryRefusal(saidBeside(file, text: other, program: plainLibraryProgram, group: "core"), code: "E3005", name: "InitableFromArrayLiteral")
+	end 'shapes'
+end 'the reached core needs the kind and arity of its array literal interface'
+
+test 'an array literal needs one interface element'
+	let file = "InitableFromArrayLiteral.maxon"
+	let original = String.from(fileBytes(librarySourcePath(file, group: "core")))
+	let program = "type Box implements InitableFromArrayLiteral\n\tstatic function init(consumes value Array with Count) returns Self\n\t\treturn Self\{\}\n\tend 'init'\nend 'Box'\n\nfunction main() returns ExitCode\n\t_ = Box from [1]\n\treturn 0\nend 'main'\n"
+	let missing = altered(original, from: " uses Element", to: "")
+	expectLibraryRefusal(saidBeside(file, text: missing, program: program, group: "core"), code: "E3005", name: "InitableFromArrayLiteral")
+	let local = "interface InitableFromArrayLiteral\nend 'InitableFromArrayLiteral'\n\n{program}"
+	mustSayOnly(saidBeside(file, text: original, program: local, group: "core"), code: "E3005", wanted: "InitableFromArrayLiteral", label: "local interface without an element")
+	let valid = local.replace("interface InitableFromArrayLiteral", with: "interface InitableFromArrayLiteral uses Element").replace("implements InitableFromArrayLiteral", with: "implements InitableFromArrayLiteral with Count")
+	requireClean(saidBeside(file, text: original, program: valid, group: "core"), what: "local interface with an element")
+end 'an array literal needs one interface element'
+
+test 'the range module owes both constructors only when reached'
+	let group = FilePath.joinedSpelling("collections", name: "range")
+	let file = "Range.maxon"
+	let original = String.from(fileBytes(librarySourcePath(file, group: group))).replace("\r\n", with: "\n")
+	let create = "public static function create(start RangeBound, endExclusive RangeBound) returns Self\n\t\treturn Self\{start: start, endExclusive: endExclusive\}\n\tend 'create'"
+	let missing = altered(original, from: create, to: create.replace("create", with: "other"))
+	let wrong = altered(original, from: create, to: create.replace("endExclusive RangeBound", with: "endExclusive bool").replace("endExclusive: endExclusive", with: "endExclusive: start"))
+	let reached = "function main() returns ExitCode\n\tlet r = 1 to 2\n\treturn 0 if r.start == 1 else 1\nend 'main'\n"
+	requireClean(saidBeside(file, text: missing, program: plainLibraryProgram, group: group), what: "a program that names no range")
+	expectLibraryRefusal(saidBeside(file, text: missing, program: reached, group: group), code: "E3004", name: "OpenRange.create")
+	expectLibraryRefusal(saidBeside(file, text: wrong, program: reached, group: group), code: "E3005", name: "OpenRange.create")
+end 'the range module owes both constructors only when reached'
+
+test 'the reached foreign module needs ForeignLastError without a last error call'
+	expectLibraryChangeRefused("Foreign.maxon", group: "foreign", name: "ForeignLastError", program: comparesConstant, from: "ForeignLastError", to: "OtherLastError", code: "E3011")
+end 'the reached foreign module needs ForeignLastError without a last error call'
+
+test 'the shipped library supplies every required declaration'
+	let usesLibrary = "function take(items Map with (String, Count), keys Set with String, values List with Count, span Range, reply ReplyStopped, failure TestFailure, ptr ForeignPointer)\nend 'take'\n\n"
+	let p = compiledSound(fixtureProgramFiles("{usesLibrary}{plainLibraryProgram}"))
+	var reads = ast.TargetReads.none()
+	for row in ast.LibraryDecl.allCases 'rows'
+		if not row.required(p, reads: reads) then continue 'rows'
+		_ = try ast.libraryDecl(p, row: row) otherwise panic("the program did not reach {row.module().written()}.{row.written()}")
+	end 'rows'
+end 'the shipped library supplies every required declaration'
+
+test 'the reached services module needs Discard without a service declaration'
+	let program = "function take(reply ReplyStopped)\nend 'take'\n\n{plainLibraryProgram}"
+	expectLibraryChangeRefused("Stops.maxon", group: "services", name: "Discard", program: program, from: "Discard", to: "OtherDiscard", code: "E3011")
+end 'the reached services module needs Discard without a service declaration'
+
+test 'the reached testing module needs TestFailure even outside a test'
+	let group = FilePath.joinedSpelling("testing", name: "testing")
+	let program = "function take(error TestScratchError)\nend 'take'\n\n{plainLibraryProgram}"
+	expectLibraryChangeRefused("Testing.maxon", group: group, name: "TestFailure", program: program, from: "TestFailure", to: "OtherTestFailure", code: "E3011")
+end 'the reached testing module needs TestFailure even outside a test'
+
+test 'the reached foreign module needs both limits of CFloat'
+	expectLibraryChangeRefused("Foreign.maxon", group: "foreign", name: "CFloat", program: comparesConstant, from: "float(f32.min to f32.max)", to: "float(f32.min to f32.min)")
+end 'the reached foreign module needs both limits of CFloat'
+
+test 'the reached foreign module needs the case order of ForeignMaybeNull'
+	let file = "maybeNull.maxon"
+	let original = foreignLibraryText(file).replace("\r\n", with: "\n")
+	let swapped = altered(original, from: "\tnull\n\tvalue(value T)", to: "\tvalue(value T)\n\tnull")
+	expectLibraryRefusal(saidBeside(file, text: swapped, program: comparesConstant), code: "E3005", name: "ForeignMaybeNull")
+end 'the reached foreign module needs the case order of ForeignMaybeNull'
+
+test 'the reached foreign module needs the constant constructor even when unused'
+	let file = "pointers.maxon"
+	let renamed = altered(foreignLibraryText(file), from: "constant", to: "otherConstant")
+	let program = "function take(ptr ForeignPointer)\nend 'take'\n\n{plainLibraryProgram}"
+	expectLibraryRefusal(saidBeside(file, text: renamed, program: program), code: "E3004", name: "ForeignPointer.constant")
+end 'the reached foreign module needs the constant constructor even when unused'
+
+test 'the foreign names in another library module have ordinary types'
+	var files = fixtureProgramFiles(plainLibraryProgram)
+	files.add(coreFile())
+	files.add(libraryFile("core", file: "Names.maxon", text: "type Kept\nend 'Kept'\n\ntype ForeignBlock\nend 'ForeignBlock'\n\nunion ForeignMaybeNull\n\tother\nend 'ForeignMaybeNull'\n"))
+	let p = cleanFixtureProject(files, what: "ordinary declarations in core")
+	let core = try ast.libraryModule(p, module: ast.LibraryModule.core) otherwise panic("no core")
+	let ms = ast.ModuleState.ofProject()
+	for row in [ast.LibraryDecl.kept, ast.LibraryDecl.foreignBlock, ast.LibraryDecl.foreignMaybeNull] 'names'
+		let ref = try ast.declarationNamed(p, module: core, name: row.written()) otherwise panic("no core.{row.written()}")
+		let tid = try ast.declType(p, ms: ms, ref: ref) otherwise panic("no type for core.{row.written()}")
+		if ast.foreignKindOf(p, ms: ms, t: tid) != ast.ForeignKind.ordinary then panic("core.{row.written()} was recognised as foreign")
+	end 'names'
+end 'the foreign names in another library module have ordinary types'

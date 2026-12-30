@@ -90,15 +90,15 @@ end 'joinColumn'
 
 // isLibraryMap is whether t is an instance of the standard library's Map, the type of a map literal.
 function isLibraryMap(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return isLibraryType(p, ms: ms, t: t, module: ast.libraryMapModule, name: ast.libraryMapName)
+	return isLibraryType(p, ms: ms, t: t, row: ast.LibraryDecl.map)
 end 'isLibraryMap'
 
-// isLibraryType is whether t is an instance of the standard library's type of that name, declared in its module of that
-// name.
-function isLibraryType(p ast.Project, ms ast.ModuleState, t ast.TypeID, module String, name String) returns bool
+function isLibraryType(p ast.Project, ms ast.ModuleState, t ast.TypeID, row ast.LibraryDecl) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	let holder = try ast.libraryModuleNamed(p, name: module) otherwise return false
-	return ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module == holder and ast.typeEntry(ms.types, reads: p.types, t: origin).name == name
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+	if not entry.hasDecl or not ast.isLibraryModule(p, modID: entry.decl.module) then return false
+	let ref = try ast.libraryDecl(p, row: row) otherwise return false
+	return entry.decl == ref
 end 'isLibraryType'
 
 // mapBoundOffset is where a map literal's type arguments are refused where a key or a value does not satisfy the bounds of the
@@ -108,11 +108,9 @@ function mapBoundOffset(c Checker, p ast.Project, ms ast.ModuleState, e ast.Node
 	return exprOffset(c, p: p, ms: ms, node: ms.tree().listAt(keysRef, index: 0) as ast.NodeID)
 end 'mapBoundOffset'
 
-// boundTypeOf is the type of the standard library that resolve bound the map literal or range value e to, or noType where
-// it bound it to none.
-function boundTypeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	let ref = try p.resolutionAt(ast.modIndex(c.modID)).decls.get(e as Count) otherwise return ast.noType
-	return declTypeOf(p, ms: ms, ref: ref)
+function boundTypeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
+	let ref = try p.resolutionAt(ast.modIndex(c.modID)).decls.get(e as Count) otherwise throw ast.Miss.notFound
+	return try ast.declType(p, ms: ms, ref: ref)
 end 'boundTypeOf'
 
 // checkMapLit types a map literal, which makes the standard library's Map, the type that resolve bound the literal to:
@@ -120,8 +118,7 @@ end 'boundTypeOf'
 function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let keysRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
-	let origin = boundTypeOf(c, p: p, ms: ms, e: e)
-	if origin == ast.noType then return ast.noType
+	let origin = try boundTypeOf(c, p: p, ms: ms, e: e) otherwise return ast.noType
 	var given = ast.TypeIDList.create(0)
 	if want != ast.noType and ast.originOf(ms.types, reads: p.types, t: want) == origin 'expected'
 		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
@@ -146,12 +143,7 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let off = mapBoundOffset(c, p: p, ms: ms, e: e, keysRef: keysRef)
 	let t = instantiateGeneric(c, p: p, ms: ms, off: off, orig: origin, args: args, errs: errs)
 	if t == ast.noType then return ast.noType
-	let init = declaredMember(p, ms: ms, t: t, member: LanguageMember.literalInit)
-	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic 'noInit'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "a map literal makes the standard library's '{ast.libraryMapName}' through its static '{LanguageMember.literalInit.written()}', which it does not declare", errs: errs)
-		return ast.noType
-	end 'noInit'
-	return t if recordMapLitCall(c, p: p, ms: ms, e: e, init: init, args: args, off: off, errs: errs) else ast.noType
+	return t if recordMapLitCall(c, p: p, ms: ms, e: e, t: t, args: args, off: off, errs: errs) else ast.noType
 end 'checkMapLit'
 
 // closeMapColumns joins the open columns of a map literal and makes their values what each joined at, and is whether every one
@@ -186,7 +178,9 @@ end 'inSourceOrderOf'
 
 // recordMapLitCall records at e the call of the static init of the library's map, which builds a map literal, with the type
 // arguments args; a bound the arguments miss is refused at off. It is recordCall's answer.
-function recordMapLitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, off diag.U32, mutates errs diag.ErrorList) returns bool
+function recordMapLitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, args ast.TypeIDList, off diag.U32, mutates errs diag.ErrorList) returns bool
+	let init = declaredMember(p, ms: ms, t: t, member: LanguageMember.literalInit)
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic then return false
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
 	bindCallArguments(p, ms: ms, info: info, args: args.clone())
@@ -205,13 +199,9 @@ let rangeBounds = 2 as Count
 // type that resolve bound it to: a call of the type's static create with the two bounds, as maxon's range value is, each
 // converted to its parameter, so what a range is and which bounds it takes are the library's to say.
 function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = boundTypeOf(c, p: p, ms: ms, e: e)
-	if t == ast.noType then return ast.noType
+	let t = try boundTypeOf(c, p: p, ms: ms, e: e) otherwise return ast.noType
 	let create = declaredMember(p, ms: ms, t: t, member: LanguageMember.rangeCreate)
-	if create == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).params.count() != rangeBounds 'noCreate'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "a range value makes the standard library's '{nameOfType(p, ms: ms, t: t)}' through its static '{LanguageMember.rangeCreate.written()}' of the two bounds, which it does not declare", errs: errs)
-		return ast.noType
-	end 'noCreate'
+	if create == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).params.count() != rangeBounds then return ast.noType
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).params.clone()
 	var bounds = ast.NodeIDList.create(0)
 	bounds.push(ast.rangeExprLow(ms.tree(), id: e))

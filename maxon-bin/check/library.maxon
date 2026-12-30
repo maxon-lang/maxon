@@ -1,0 +1,162 @@
+function libraryFail(c Checker, p ast.Project, off diag.U32, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: off, code: code, msg: ast.libraryMessage(p, msg: msg), errs: errs)
+end 'libraryFail'
+
+function libraryOffset(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns diag.U32
+	let node = ast.declNodeID(p, ref: ref)
+	return offsetOf(c, p: p, ms: ms, node: node)
+end 'libraryOffset'
+
+function libraryMismatch(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, consumes msg String, mutates errs diag.ErrorList)
+	let off = libraryOffset(c, p: p, ms: ms, ref: ref)
+	libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: msg, errs: errs)
+end 'libraryMismatch'
+
+function hasLibraryForm(decl ast.Decl, row ast.LibraryDecl) returns bool
+	if row != ast.LibraryDecl.constantAddress and decl.level() != ast.Visibility.everyone then return false
+	return match decl 'form'
+		typeDecl(td) gives row.kind() == ast.LibraryKind.record and not td.isService and td.typeParams.count() == row.arity()
+		interfaceDecl(id) gives row.kind() == ast.LibraryKind.interfaceType and id.typeParams.count() == row.arity()
+		unionDecl(ud) gives row.kind() == ast.LibraryKind.unionType and ud.typeParams.count() == row.arity()
+		enumDecl(_) gives row.kind() == ast.LibraryKind.enumeration
+		aliasDecl(_) gives row.kind() == ast.LibraryKind.integer or row.kind() == ast.LibraryKind.floating
+		constDecl or
+		extensionDecl or
+		funcDecl gives false
+	end 'form'
+end 'hasLibraryForm'
+
+function libraryForm(kind ast.LibraryKind) returns String
+	return match kind 'form'
+		record gives "a type"
+		interfaceType gives "an interface"
+		unionType gives "a union"
+		enumeration gives "an enum"
+		integer gives "an integer typealias"
+		floating gives "a floating-point typealias"
+	end 'form'
+end 'libraryForm'
+
+function validateLibrary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	if not p.moduleAt(c.modIdx).tier.isLibrary or ast.lostNames(p, module: c.modID) then return
+	for module in ast.LibraryModule.allCases 'modules'
+		if not (try (ast.libraryModule(p, module: module) == c.modID) otherwise false) then continue 'modules'
+		let mark = errs.count()
+		let rows = module.rows()
+		for row in rows 'rows'
+			if not row.required(p, reads: c.reads) then continue 'rows'
+			// The pointer constant check also names the range when it is absent or not an integer alias.
+			if row == ast.LibraryDecl.constantAddress then continue 'rows'
+			if let ref = try ast.libraryDecl(p, row: row) 'found'
+				let node = ast.declNodeID(p, ref: ref)
+				if ms.tree().isAbandoned(node) then return
+				if hasLibraryForm(ast.moduleDecl(p, ref: ref), row: row) then continue 'rows'
+				let parameters = "one type parameter" if row.arity() == 1 else "{row.arity()} type parameters"
+				libraryFail(c, p: p, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errTypeMismatch, msg: "the compiler requires '{module.written()}.{row.written()}' to be public and declared as {libraryForm(row.kind())} with {parameters}", errs: errs)
+			end 'found' else 'missing'
+				if module == ast.LibraryModule.foreignTypes and missingForeignType(c, p: p, row: row, errs: errs) then continue 'rows'
+				libraryFail(c, p: p, off: 0, code: diag.errUnknownType, msg: "the compiler requires '{row.written()}', and the standard library's module '{module.written()}' declares no type of that name", errs: errs)
+			end 'missing'
+		end 'rows'
+		if failedSince(errs, mark: mark) then return
+		match module 'shapes'
+			foreignTypes then requireTakenForeignTypes(c, p: p, ms: ms, errs: errs)
+			services then requireLibraryServices(c, p: p, ms: ms, errs: errs)
+			core then requireLibraryKeys(c, p: p, ms: ms, errs: errs)
+			testing then requireTestFailure(c, p: p, ms: ms, errs: errs)
+			map or
+			set or
+			list or
+			range then requireConstructors(c, p: p, ms: ms, rows: rows, errs: errs)
+			helpers then break
+		end 'shapes'
+		return
+	end 'modules'
+end 'validateLibrary'
+
+function requireTestFailure(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	let row = ast.LibraryDecl.testFailure
+	let tid = try ast.libraryType(p, ms: ms, row: row) otherwise return
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+	if entry.hasRefusal() or (entry.hasCase("assertion") and ast.reachesInterface(ms.types, reads: p.types, have: tid, want: p.builtins.errorTy)) then return
+	libraryMismatch(c, p: p, ms: ms, ref: entry.decl, msg: "the compiler requires '{row.written()}' to implement Error and declare the case 'assertion'", errs: errs)
+end 'requireTestFailure'
+
+function requireLibraryKeys(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	let row = ast.LibraryDecl.hashValue
+	let hash = try ast.libraryType(p, ms: ms, row: row) otherwise return
+	let value = ast.typeEntry(ms.types, reads: p.types, t: hash)
+	if value.kind != ast.TypeKind.intRange or not value.hasRange(ast.TargetRange.single(ast.I128.zero(), hi: ast.I128.fromInt(u32.max))) 'range'
+		let ref = try ast.libraryDecl(p, row: row) otherwise return
+		libraryMismatch(c, p: p, ms: ms, ref: ref, msg: "the compiler requires '{row.written()}' to be int(0 to u32.max)", errs: errs)
+		return
+	end 'range'
+	requireKeySignature(c, p: p, ms: ms, row: ast.LibraryDecl.hashable, member: ast.hashMember, ret: hash, errs: errs)
+	requireKeySignature(c, p: p, ms: ms, row: ast.LibraryDecl.equatable, member: ast.equalsMember, ret: p.builtins.boolTy, errs: errs)
+end 'requireLibraryKeys'
+
+function requireKeySignature(c Checker, p ast.Project, ms ast.ModuleState, row ast.LibraryDecl, member String, ret ast.TypeID, mutates errs diag.ErrorList)
+	let tid = try ast.libraryType(p, ms: ms, row: row) otherwise return
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+	if entry.hasRefusal() then return
+	let off = libraryOffset(c, p: p, ms: ms, ref: entry.decl)
+	if let place = try entry.findSig(member) 'signature'
+		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.sigAt(place).func)
+		let params = fn.params.isEmpty() if row == ast.LibraryDecl.hashable else fn.params.count() == 1 and fn.paramAt(0).ty == entry.selfParam and fn.paramAt(0).conv == ast.Convention.convLet
+		if params and fn.hasReceiver and fn.selfConv == ast.Convention.convLet and returnsOwned(fn, ret: ret) then return
+		let signature = "() returns {ast.LibraryDecl.hashValue.written()}" if row == ast.LibraryDecl.hashable else "(other Self) returns bool"
+		libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: "the compiler requires '{row.written()}.{member}{signature}' for the methods it gives enums", errs: errs)
+	end 'signature' else 'missing'
+		libraryFail(c, p: p, off: off, code: diag.errUnknownFunction, msg: "the compiler requires '{row.written()}.{member}' for the methods it gives enums", errs: errs)
+	end 'missing'
+end 'requireKeySignature'
+
+function takesEager(fn ast.FuncEntry) returns bool
+	for param in fn.params 'params'
+		if param.has(ast.ParamFlag.lazy) then return false
+	end 'params'
+	return true
+end 'takesEager'
+
+function returnsOwned(fn ast.FuncEntry, ret ast.TypeID) returns bool
+	return fn.retTy == ret and fn.result == ast.ResultConv.resultOwned and fn.errTy == ast.noType and takesEager(fn)
+end 'returnsOwned'
+
+function requireConstructors(c Checker, p ast.Project, mutates ms ast.ModuleState, rows ast.LibraryRows, mutates errs diag.ErrorList)
+	for row in rows 'constructors'
+		requireConstructor(c, p: p, ms: ms, row: row, errs: errs)
+	end 'constructors'
+end 'requireConstructors'
+
+function requireConstructor(c Checker, p ast.Project, mutates ms ast.ModuleState, row ast.LibraryDecl, mutates errs diag.ErrorList)
+	let tid = try ast.libraryType(p, ms: ms, row: row) otherwise return
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return
+	let member = LanguageMember.rangeCreate if row.module() == ast.LibraryModule.range else LanguageMember.literalInit
+	let off = libraryOffset(c, p: p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: tid).decl)
+	if let f = try ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(member.written()) 'constructor'
+		let ret = ast.selfType(ms.types, reads: p.types, declTy: tid)
+		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+		if fn.refused then return
+		if fn.isStatic and fn.generics.count() == row.arity() and returnsOwned(fn, ret: ret) and takesLiteral(p, ms: ms, fn: fn, member: member, tid: tid) then return
+		let params = "two int(i64.min to i64.max) bounds" if member == LanguageMember.rangeCreate else "one consumed Array per type parameter in declaration order"
+		libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: "the compiler requires '{row.written()}.{member.written()}' to be a static function that takes {params}, returns Self and throws nothing", errs: errs)
+	end 'constructor' else 'missing'
+		libraryFail(c, p: p, off: off, code: diag.errUnknownFunction, msg: "the compiler requires '{row.written()}.{member.written()}' to construct a literal", errs: errs)
+	end 'missing'
+end 'requireConstructor'
+
+function takesLiteral(p ast.Project, ms ast.ModuleState, fn ast.FuncEntry, member LanguageMember, tid ast.TypeID) returns bool
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: tid)
+	let count = 2 if member == LanguageMember.rangeCreate else owner.typeParams.count()
+	if fn.params.count() != count then return false
+	for i in 0 upto count 'params'
+		let param = fn.paramAt(i)
+		let taken = ast.typeEntry(ms.types, reads: p.types, t: param.ty)
+		let fits = match member 'literal'
+			rangeCreate gives param.conv == ast.Convention.convLet and taken.kind == ast.TypeKind.intRange and taken.hasRange(ast.TargetRange.single(ast.I128.i64Min(), hi: ast.I128.i64Max()))
+			literalInit gives param.conv == ast.Convention.convConsumes and taken.kind == ast.TypeKind.builtinArray and taken.typeArgs.count() == 1 and taken.typeArgAt(0) == owner.typeParamAt(i)
+		end 'literal'
+		if not fits then return false
+	end 'params'
+	return true
+end 'takesLiteral'

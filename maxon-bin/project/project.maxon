@@ -2093,7 +2093,7 @@ end 'createShellType'
 // allocUnionShell makes the type of the union ud. The message union of a generic type takes the type's own parameters, which
 // its payloads name, so it is named at an instance as the type is. Its declaration follows the type's (syntax's pushDecl).
 function allocUnionShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ud ast.UnionDecl, mutates errs diag.ErrorList)
-	allocDeclShell(ms, ref: ref, e: unionEntry(ms.source.tier.isLibrary, ud: ud), tps: ud.typeParams, errs: errs)
+	allocDeclShell(ms, ref: ref, e: unionEntry(ms.source.tier.isLibrary and ast.isForeignModule(p, module: ref.module), ud: ud), tps: ud.typeParams, errs: errs)
 	if not ast.isMessageUnion(ud.name) then return
 	let ownerName = try ast.nestedAliasOwner(ud.name) otherwise panic("project: the message union '{ud.name}' names no owner")
 	let ordinal = try ms.parsed.names.copied(ownerName) otherwise panic("project: the message union '{ud.name}' is filed with no '{ownerName}' before it")
@@ -2131,7 +2131,7 @@ function allocDeclShell(mutates ms ast.ModuleState, ref ast.DeclRef, consumes e 
 end 'allocDeclShell'
 
 function allocRecordShell(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates errs diag.ErrorList)
-	let e = recordEntry(p, inLibrary: ms.source.tier.isLibrary, td: td, targetReads: ms.targetReads)
+	let e = recordEntry(p, module: ref.module, inLibrary: ms.source.tier.isLibrary, td: td, targetReads: ms.targetReads)
 	allocDeclShell(ms, ref: ref, e: e, tps: td.typeParams, errs: errs)
 	if ast.declaresRequestUnion(td) then allocRequestShell(ms, p: p, ref: ref)
 end 'allocRecordShell'
@@ -2146,20 +2146,20 @@ function allocRequestShell(mutates ms ast.ModuleState, p ast.Project, ref ast.De
 	ms.types.openEntry(declared).requestTy = made
 end 'allocRequestShell'
 
-function recordEntry(p ast.Project, inLibrary bool, td ast.TypeDecl, mutates targetReads ast.TargetReads) returns ast.TypeEntry
+function recordEntry(p ast.Project, module diag.ModuleID, inLibrary bool, td ast.TypeDecl, mutates targetReads ast.TargetReads) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.record, name: td.name.clone())
 	e.isNoncopyable = td.isNoncopyable
 	e.isService = td.isService
-	e.foreignKind = ast.libraryForeignKind(td) if inLibrary else ast.declaredForeignKind(td)
+	e.foreignKind = ast.libraryForeignKind(td) if inLibrary and ast.isForeignModule(p, module: module) else ast.declaredForeignKind(td)
 	let name = td.name.clone()
 	e.threadBound = inLibrary and p.targetAnswerBy(targetReads, test: function(target ast.Target) gives ast.libraryThreadBoundOn(name.clone(), system: target.system))
 	return e
 end 'recordEntry'
 
-function unionEntry(inLibrary bool, ud ast.UnionDecl) returns ast.TypeEntry
+function unionEntry(inForeign bool, ud ast.UnionDecl) returns ast.TypeEntry
 	var e = ast.TypeEntry.make(ast.TypeKind.unionTy, name: ud.name.clone())
 	e.isNoncopyable = ud.isNoncopyable
-	if inLibrary then e.foreignKind = ast.libraryUnionKind(ud)
+	if inForeign then e.foreignKind = ast.libraryUnionKind(ud)
 	return e
 end 'unionEntry'
 

@@ -1,0 +1,99 @@
+function requireLibraryServices(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for row in ast.LibraryModule.services.rows() 'rows'
+		let tid = try ast.libraryType(p, ms: ms, row: row) otherwise continue 'rows'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+		if entry.hasRefusal() then continue 'rows'
+		if row == ast.LibraryDecl.postedMessage 'posted'
+			requireTakenFields(c, p: p, ms: ms, row: row, fields: [TakenField.of("record", taken: TakenType.count)], errs: errs)
+			continue 'rows'
+		end 'posted'
+		let off = libraryOffset(c, p: p, ms: ms, ref: entry.decl)
+		if row == ast.LibraryDecl.replyStopped 'reply'
+			if not entry.cases.isEmpty() and entry.caseAt(0).name == ast.serviceStoppedCaseName and ast.reachesInterface(ms.types, reads: p.types, have: tid, want: p.builtins.errorTy) then continue 'rows'
+			libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: "the compiler requires '{row.written()}' to implement Error and declare '{ast.serviceStoppedCaseName}' first", errs: errs)
+			continue 'rows'
+		end 'reply'
+		if row == ast.LibraryDecl.keep or row == ast.LibraryDecl.dropNewest or row == ast.LibraryDecl.drain or row == ast.LibraryDecl.discard or row == ast.LibraryDecl.coalescingPolicy or row == ast.LibraryDecl.sheddingPolicy 'policy'
+			let family = ast.LibraryDecl.stopPolicy if row == ast.LibraryDecl.drain or row == ast.LibraryDecl.discard else ast.LibraryDecl.backlogPolicy
+			let message = entry.typeParamAt(0)
+			let validShape = entry.fields.isEmpty() and entry.dropFunc == ast.noFunc
+			if not validShape or not (try (ast.policyMessage(p, tt: ms.types, reads: p.types, t: tid, family: family) == message) otherwise false) 'wrong'
+				let role = "extend" if row.kind() == ast.LibraryKind.interfaceType else "be stateless and implement"
+				libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: "the compiler requires '{row.written()}' to {role} '{family.written()}' with its message parameter", errs: errs)
+				continue 'rows'
+			end 'wrong'
+			if row != ast.LibraryDecl.sheddingPolicy then continue 'rows'
+		end 'policy'
+		requireServiceHook(c, p: p, ms: ms, row: row, tid: tid, off: off, errs: errs)
+	end 'rows'
+end 'requireLibraryServices'
+
+function requireServiceHook(c Checker, p ast.Project, ms ast.ModuleState, row ast.LibraryDecl, tid ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: tid)
+	var name as String
+	var signature as String
+	if row == ast.LibraryDecl.backlogPolicy 'admit'
+		name = ast.admitName.clone()
+		signature = "static function {name}(arrival Arrival, message Message) returns Admission"
+	end 'admit' else if row == ast.LibraryDecl.sheddingPolicy 'shed'
+		name = ast.shedName.clone()
+		signature = "function {name}(mutates self, pending PendingView with Message)"
+	end 'shed' else if row == ast.LibraryDecl.stopPolicy 'stop'
+		name = ast.atStopName.clone()
+		signature = "function {name}(mutates self, message Message) returns StopDecision"
+	end 'stop' else if row == ast.LibraryDecl.ends 'finish'
+		name = ast.finishName.clone()
+		signature = "function {name}(consumes self)"
+	end 'finish' else 'other'
+		panic("check: no service hook for {row.written()}")
+	end 'other'
+	let called = "the compiler requires '{row.written()}.{name}'"
+	if let place = try entry.findSig(name) 'hook'
+		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.sigAt(place).func)
+		if fn.refused or fitsServiceHook(p, ms: ms, row: row, entry: entry, fn: fn) then return
+		let requirement = "" if row == ast.LibraryDecl.ends else " on an interface that requires service"
+		libraryFail(c, p: p, off: off, code: diag.errTypeMismatch, msg: "{called} as '{signature}'{requirement}, including the layout of its arguments and result", errs: errs)
+	end 'hook' else 'missing'
+		libraryFail(c, p: p, off: off, code: diag.errUnknownFunction, msg: "{called} as '{signature}'", errs: errs)
+	end 'missing'
+end 'requireServiceHook'
+
+function fitsServiceHook(p ast.Project, ms ast.ModuleState, row ast.LibraryDecl, entry ast.TypeEntry, fn ast.FuncEntry) returns bool
+	if fn.errTy != ast.noType or fn.result != ast.ResultConv.resultOwned or not takesEager(fn) then return false
+	if row == ast.LibraryDecl.ends then return fn.hasReceiver and fn.selfConv == ast.Convention.convConsumes and fn.params.isEmpty() and fn.retTy == p.builtins.voidTy
+	if not entry.requiresService then return false
+	let message = entry.typeParamAt(0)
+	for param in fn.params 'params'
+		if param.conv != ast.Convention.convLet then return false
+	end 'params'
+	if row == ast.LibraryDecl.backlogPolicy 'admit'
+		if not fn.isStatic or fn.params.count() != 2 or fn.paramTypeAt(1) != message then return false
+		let arrival = ast.typeEntry(ms.types, reads: p.types, t: fn.paramTypeAt(0))
+		if not serviceFields(p, entry: arrival, names: ["count", "turnSize"]) then return false
+		let reply = ast.typeEntry(ms.types, reads: p.types, t: fn.retTy)
+		return reply.kind == ast.TypeKind.enumTy and reply.hasCase("queue") and reply.hasCase("replacePending")
+	end 'admit'
+	if not fn.hasReceiver or fn.selfConv != ast.Convention.convMutates or fn.params.count() != 1 then return false
+	if row == ast.LibraryDecl.stopPolicy 'stop'
+		let decision = ast.typeEntry(ms.types, reads: p.types, t: fn.retTy)
+		return fn.paramTypeAt(0) == message and decision.kind == ast.TypeKind.enumTy and decision.hasCase("run")
+	end 'stop'
+	if row != ast.LibraryDecl.sheddingPolicy then panic("check: unknown service hook {row.written()}")
+	if fn.retTy != p.builtins.voidTy then return false
+	let pending = ast.typeEntry(ms.types, reads: p.types, t: fn.paramTypeAt(0))
+	if pending.typeArgs.count() != 1 or pending.typeArgAt(0) != message then return false
+	let view = ast.typeEntry(ms.types, reads: p.types, t: pending.effectiveOrigin())
+	if not serviceFields(p, entry: view, names: ["view", "messages", "count", "turnSize", "openedAt"]) then return false
+	let messages = ast.typeEntry(ms.types, reads: p.types, t: view.fieldAt(1).ty)
+	return messages.kind == ast.TypeKind.builtinArray and messages.typeArgs.count() == 1 and messages.typeArgAt(0) == view.typeParamAt(0)
+end 'fitsServiceHook'
+
+// The sender and the shedding behaviour construct these records by position.
+function serviceFields(p ast.Project, entry ast.TypeEntry, names StringArray) returns bool
+	if entry.kind != ast.TypeKind.record or entry.fields.count() != names.count() then return false
+	for (index, name) in names.enumerated() 'fields'
+		let field = entry.fieldAt(index as Count)
+		if field.name != name or (name != "messages" and field.ty != p.builtins.countTy) then return false
+	end 'fields'
+	return true
+end 'serviceFields'

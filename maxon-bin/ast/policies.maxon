@@ -1,21 +1,7 @@
-// Backlog policies (docs/SUBSET.md, "Backlog policies"): the declarations of the library's service module that the checker and
-// the lowering of a send name, found by their module and name as a map literal's Map is.
-export let backlogPolicyName = "BacklogPolicy"
-
-export let coalescingPolicyName = "CoalescingPolicy"
-
-export let sheddingPolicyName = "SheddingPolicy"
-
 export let shedName = "shed"
-
-export let stopPolicyName = "StopPolicy"
 
 // atStopName is the hook of a stop policy.
 export let atStopName = "atStop"
-
-export let keepPolicyName = "Keep"
-
-export let dropNewestPolicyName = "DropNewest"
 
 export let admitName = "admit"
 
@@ -104,32 +90,32 @@ export function isMessageUnionDecl(p Project, decl DeclRef) returns bool
 end 'isMessageUnionDecl'
 
 // policyMessage is the message union that the policy t reads: what it binds the Message of the library's interface named family
-// to, at its own type arguments, or noType where it implements no such interface.
-export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID, family String) returns TypeID
+// to, at its own type arguments, or misses where it implements no such interface.
+export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t TypeID, family LibraryDecl) returns TypeID throws Miss
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
 	let args = typeArgsOf(tt, reads: reads, t: t)
 	var walked = BindingsWalked.new()
 	for i in 0 upto typeEntry(tt, reads: reads, t: origin).conforms.count() 'conforms'
 		let c = typeEntry(tt, reads: reads, t: origin).conformAt(i)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, family: family, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c), walked: walked)
-		if bound != noType then return substituteType(tt, reads: reads, t: bound, params: params, args: args)
+		let bound = try interfaceMessage(p, tt: tt, reads: reads, family: family, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c), walked: walked) otherwise continue 'conforms'
+		return substituteType(tt, reads: reads, t: bound, params: params, args: args)
 	end 'conforms'
-	return noType
+	throw Miss.notFound
 end 'policyMessage'
 
 // isPolicyHook is whether f is a function that compiled code calls to decide about a message of a service: the admit or the shed
 // of a type that implements the library's BacklogPolicy, or the atStop of one that implements its StopPolicy.
 export function isPolicyHook(p Project, f FuncEntry) returns bool
 	if f.ownerTy == noType then return false
-	var family = backlogPolicyName.clone()
+	var family = LibraryDecl.backlogPolicy
 	if f.name == atStopName 'stop'
-		family = stopPolicyName.clone()
+		family = LibraryDecl.stopPolicy
 	end 'stop' else if f.name != admitName and f.name != shedName 'other'
 		return false
 	end 'other'
 	var types = TypeSlot.none()
-	return policyMessage(p, tt: types, reads: p.types, t: f.ownerTy, family: family) != noType
+	return reachesLibraryInterface(p, tt: types, reads: p.types, have: f.ownerTy, want: LibraryInterface.named(family))
 end 'isPolicyHook'
 
 // policyHookKey is how a run counts the hook f (isPolicyHook): the type that declares it and its name, whatever type arguments
@@ -142,20 +128,20 @@ end 'policyHookKey'
 
 // interfaceMessage is what the interface iface, at the bindings of its associated types, binds family's Message to: its own
 // where it is family, or that of an interface it extends.
-function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, family String, iface TypeID, bindings TypeIDList, mutates walked BindingsWalked) returns TypeID
-	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, name: family) 'policy'
-		if bindings.count() == 0 then return noType
+function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, family LibraryDecl, iface TypeID, bindings TypeIDList, mutates walked BindingsWalked) returns TypeID throws Miss
+	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, row: family) 'policy'
+		if bindings.count() == 0 then throw Miss.notFound
 		return bindings.get(0)
 	end 'policy'
 	let orig = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()
-	if not walked.enters(orig, bindings: bindings) then return noType
+	if not walked.enters(orig, bindings: bindings) then throw Miss.notFound
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
 		let parent = typeEntry(tt, reads: reads, t: orig).conformAt(i)
 		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, family: family, iface: parent, bindings: parentBindings, walked: walked)
-		if bound != noType then return bound
+		let bound = try interfaceMessage(p, tt: tt, reads: reads, family: family, iface: parent, bindings: parentBindings, walked: walked) otherwise continue 'parents'
+		return bound
 	end 'parents'
-	return noType
+	throw Miss.notFound
 end 'interfaceMessage'
 
 // messageUnionOf is the message union of the type nt, `nt.Message`, or noType where it has none (declaresMessageUnion): a
@@ -240,22 +226,24 @@ export function messageCase(tt TypeSlot, reads TypeTable, u TypeID, kind String)
 	return try typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: u)).findCase(kind) otherwise panic("ast: '{kind}' is no case of the message union {typeEntry(tt, reads: reads, t: u).name}")
 end 'messageCase'
 
-// isLibraryServiceType is whether t is the declaration of the library's service module of the name.
-export function isLibraryServiceType(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns bool
-	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	return inLibraryServices(p, tt: tt, reads: reads, origin: origin) and typeEntry(tt, reads: reads, t: origin).name == name
+export function isLibraryServiceType(p Project, tt TypeSlot, reads TypeTable, t TypeID, row LibraryDecl) returns bool
+	let origin = originOf(tt, reads: reads, t: t)
+	let entry = typeEntry(tt, reads: reads, t: origin)
+	if not entry.hasDecl or row.module() != LibraryModule.services then return false
+	let ref = try libraryDecl(p, row: row) otherwise return false
+	return entry.decl == ref
 end 'isLibraryServiceType'
 
 // inLibraryServices is whether the library's service module declares the type origin.
 function inLibraryServices(p Project, tt TypeSlot, reads TypeTable, origin TypeID) returns bool
-	let holder = try libraryModuleNamed(p, name: libraryServiceModule) otherwise return false
+	let holder = try libraryModule(p, module: LibraryModule.services) otherwise return false
 	return typeEntry(tt, reads: reads, t: origin).hasDecl and typeEntry(tt, reads: reads, t: origin).decl.module == holder
 end 'inLibraryServices'
 
 // A LibraryInterface is what reachesLibraryInterface looks for among the interfaces of the library's service module: the one
 // of a name, or any of them.
 export union LibraryInterface
-	named(name String)
+	named(row LibraryDecl)
 	anyInterface
 end 'LibraryInterface'
 
@@ -270,7 +258,7 @@ end 'reachesLibraryInterface'
 function reachesLibraryWithin(p Project, tt TypeSlot, reads TypeTable, have TypeID, want LibraryInterface, mutates walked TypesWalked) returns bool
 	let orig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
 	let hit = match want 'want'
-		named(name) gives isLibraryServiceType(p, tt: tt, reads: reads, t: have, name: name)
+		named(row) gives isLibraryServiceType(p, tt: tt, reads: reads, t: have, row: row)
 		anyInterface gives typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy and inLibraryServices(p, tt: tt, reads: reads, origin: orig)
 	end 'want'
 	if hit then return true
@@ -550,8 +538,8 @@ end 'declaredServiceHeader'
 // headerPolicyNames are the names of the library's that a diagnostic writes for a header or a body to say.
 export function headerPolicyNames() returns StringList
 	var names = stopPolicyNames()
-	names.push(stopPolicyName.clone())
-	names.push(backlogPolicyName.clone())
+	names.push(LibraryDecl.stopPolicy.written())
+	names.push(LibraryDecl.backlogPolicy.written())
 	return names
 end 'headerPolicyNames'
 
@@ -575,18 +563,16 @@ end 'awaitUnsettled'
 
 // Ends (docs/SUBSET.md, "Stops"): a service type that implements the library's Ends is given its state by its finish once it has
 // stopped, or where its last handle goes, so the state's linear fields are closed rather than dropped.
-let endsName = "Ends"
-
 export let finishName = "finish"
 
 // ends is whether the service type nt implements Ends.
 export function ends(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
-	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, want: LibraryInterface.named(endsName.clone()))
+	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, want: LibraryInterface.named(LibraryDecl.ends))
 end 'ends'
 
 // isEnds is whether the type t is the library's Ends itself.
 export function isEnds(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return isLibraryServiceType(p, tt: tt, reads: reads, t: t, name: endsName.clone())
+	return isLibraryServiceType(p, tt: tt, reads: reads, t: t, row: LibraryDecl.ends)
 end 'isEnds'
 
 // finishOf is the finish of the type nt, which implements Ends: its instance method of the name, noFunc where it has none.

@@ -1997,31 +1997,9 @@ export let scriptlibQualifier = "scriptlib"
 // calls them by (ir.rtSymbol).
 export let runtimeQualifier = "runtime"
 
-// The modules of the standard library that the compiler names, each a child of the library's root (docs/COMPILER.md, "Modules"): the
-// interfaces, the conformances of the built-in types and the hashing, which every program reaches and every other module of
-// the library may name; the type that a map literal makes; the types that a range value makes; and the helpers that the
-// core names itself, whose own code can therefore name nothing of it.
 export let libraryCoreModule = "core"
 
-export let libraryMapModule = "map"
-
-export let librarySetModule = "set"
-
-export let libraryListModule = "list"
-
-let libraryRangeModule = "range"
-
 export let libraryHelpersModule = "_helpers"
-
-// libraryTestingModule declares TestFailure, the error a test throws: a module that declares a test depends on it.
-export let libraryTestingModule = "testing"
-
-// testFailureTypeName is the type of the library's testing module that every test implicitly throws, as maxon's tests do.
-export let testFailureTypeName = "TestFailure"
-
-// libraryServiceModule declares the policies that a `has` clause names, a service's stop policy and a message's backlog policy,
-// and what a send calls of the latter.
-export let libraryServiceModule = "services"
 
 // isLibraryModule is whether the module of the id is the standard library's: one of its modules, or diag.stdlibID, the module
 // of the built-in declarations, which is no module of the project.
@@ -2062,12 +2040,12 @@ export function moduleWithId(p Project, modID diag.ModuleID) returns borrowed Mo
 	return p.moduleAt(modIndex(modID))
 end 'moduleWithId'
 
-export function hasLibraryModuleNamed(p Project, name String) returns bool
+export function hasLibraryModule(p Project, module LibraryModule) returns bool
 	return match p.library 'library'
-		loaded(root) gives p.moduleAt(modIndex(root)).leaves.contains(name)
+		loaded(root) gives p.moduleAt(modIndex(root)).leaves.contains(module.written())
 		absent gives false
 	end 'library'
-end 'hasLibraryModuleNamed'
+end 'hasLibraryModule'
 
 // libraryModuleNamed is the module of the standard library whose path ends with the name, wherever its group directory is,
 // missing when the project holds no library, the library has no such module or has more than one.
@@ -2078,23 +2056,26 @@ export function libraryModuleNamed(p Project, name String) returns diag.ModuleID
 	end 'library'
 end 'libraryModuleNamed'
 
-function libraryDeclNamed(p Project, module String, name String) returns DeclRef throws Miss
-	let library = try libraryModuleNamed(p, name: module)
-	let ordinal = try p.moduleAt(modIndex(library)).names.get(name) otherwise throw Miss.notFound
-	return DeclRef.make(library, ordinal: ordinal)
-end 'libraryDeclNamed'
+export function libraryModule(p Project, module LibraryModule) returns diag.ModuleID throws Miss
+	return try libraryModuleNamed(p, name: module.written())
+end 'libraryModule'
 
-// libraryTypeNamed is the type that module of the library declares as name, or noType where it has none.
-export function libraryTypeNamed(p Project, ms ModuleState, module String, name String) returns TypeID
-	let found = try libraryDeclNamed(p, module: module, name: name) otherwise return noType
-	return try declType(p, ms: ms, ref: found) otherwise noType
-end 'libraryTypeNamed'
+export function libraryDecl(p Project, row LibraryDecl) returns DeclRef throws Miss
+	let library = try libraryModule(p, module: row.module())
+	let ordinal = try p.moduleAt(modIndex(library)).names.get(row.written()) otherwise throw Miss.notFound
+	return DeclRef.make(library, ordinal: ordinal)
+end 'libraryDecl'
+
+export function libraryType(p Project, ms ModuleState, row LibraryDecl) returns TypeID throws Miss
+	let found = try libraryDecl(p, row: row)
+	return try declType(p, ms: ms, ref: found)
+end 'libraryType'
 
 // stagedPath is the path that a program staged in the library tier is compiled at: a file of the core module, as maxon's
 // runner stages it in the library's root, so it sees what the library's modules see of one another. A library with no core
 // has only its root to stage in.
 function stagedPath(p Project) returns String
-	let core = try libraryModuleNamed(p, name: libraryCoreModule) otherwise return stdlibQualifier
+	let core = try libraryModule(p, module: LibraryModule.core) otherwise return stdlibQualifier
 	return modulePath(p, modID: core).clone()
 end 'stagedPath'
 

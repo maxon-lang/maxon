@@ -557,18 +557,11 @@ function hiddenInProgram(r Resolver, p ast.Project, name String) returns ast.Dec
 	throw Miss.notFound
 end 'hiddenInProgram'
 
-// libraryModuleLookup is the declaration of name in the one library module module, when the module sees it.
-function libraryModuleLookup(r Resolver, p ast.Project, module diag.ModuleID, name String) returns LookupResult
-	let named = p.moduleAt(ast.modIndex(module))
-	let slot = try named.names.find(name) otherwise return LookupResult.miss()
-	return visibleHit(r, p: p, ref: ast.DeclRef.make(module, ordinal: named.names.valueAt(slot)))
+function libraryModuleLookup(r Resolver, p ast.Project, row ast.LibraryDecl) returns ast.DeclRef throws Miss
+	let ref = try ast.libraryDecl(p, row: row) otherwise throw Miss.notFound
+	if not isDeclVisible(r, p: p, ref: ref) then throw Miss.notFound
+	return ref
 end 'libraryModuleLookup'
-
-// visibleHit is the lookup that found ref, when the module sees it, and a miss otherwise.
-function visibleHit(r Resolver, p ast.Project, consumes ref ast.DeclRef) returns LookupResult
-	if not isDeclVisible(r, p: p, ref: ref) then return LookupResult.miss()
-	return LookupResult.hit(ref)
-end 'visibleHit'
 
 // bareLookupAt is bareLookup that records a name it does not find, written at off, as unbound.
 function bareLookupAt(mutates r Resolver, p ast.Project, name String, off diag.U32) returns LookupResult
@@ -1293,26 +1286,25 @@ function resolveMatchCore(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 	closeBlock(r, labelRef: ast.matchCoreLabelRef(r.tree, id: mc))
 end 'resolveMatchCore'
 
-// resolveLibraryType binds an expression that makes a type of the standard library, the type named name that the
-// module of need declares, to it: a map literal makes Map (ast.libraryMapName) and a range value Range or OpenRange. It names the
-// type as a written name would, so the module depends on the library module from here on, and a declaration of the program
-// with the same name does not shadow it, since the program wrote no name. what is the expression, for the messages.
-function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, need ast.UnwrittenNeed, name String, what String, mutates errs diag.ErrorList)
+// The program writes no name for the type a literal makes, so a declaration of the same name cannot shadow it.
+function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, row ast.LibraryDecl, what String, mutates errs diag.ErrorList)
 	let off = r.tree.startOf(id)
 	if not p.library.isLoaded() or not findsLibrary(r, p: p) 'none'
-		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', and this compile has no library: build the value with code"), reaches: NameReach.noModule, errs: errs)
+		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{row.written()}', and this compile has no library: build the value with code"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'none'
-	let module = ast.neededLibraryName(need)
-	let holderModule = try ast.neededModule(p, from: r.modID, need: need) otherwise 'absent'
-		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' declares, and this library has no such module"), reaches: NameReach.noModule, errs: errs)
+	let ref = try libraryModuleLookup(r, p: p, row: row) otherwise 'missing'
+		// A reached module reports its own missing row at declaration.
+		r.res.refusedNames.insert(id as Count, value: true)
+		let holder = try ast.libraryModule(p, module: row.module()) otherwise 'absent'
+			errs.push(refusal(r, off: off, code: diag.errUnknownType, msg: ast.libraryMessage(p, msg: "for {what} {ast.missingLibraryModule(row)}")))
+			return
+		end 'absent'
+		if holder != r.modID and not r.res.namesWhole(holder, built: not r.inTests) then r.res.addDep(holder, offset: off, built: not r.inTests)
 		return
-	end 'absent'
-	if let ref = try takeLookup(r, p: p, node: id, lr: libraryModuleLookup(r, p: p, module: holderModule, name: name), off: off, errs: errs) 'hit'
-		r.res.bindDecl(id, d: ref)
-	end 'hit' else 'none'
-		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' does not declare publicly"), reaches: NameReach.into(holderModule), errs: errs)
-	end 'none'
+	end 'missing'
+	noteDependency(r, p: p, ref: ref, off: off)
+	r.res.bindDecl(id, d: ref)
 end 'resolveLibraryType'
 
 // bindLookup binds the name written at node to the declaration that its lookup lr found, or refuses it.
@@ -1520,8 +1512,8 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'slit' else if k == ast.NodeKind.collectionLitExpr 'coll'
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprElemsRef(r.tree, id: id), errs: errs)
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprValuesRef(r.tree, id: id), errs: errs)
-		if let need = try ast.nodeNeed(r.tree, id: id) 'map'
-			resolveLibraryType(r, p: p, id: id, need: need, name: ast.libraryMapName, what: "a map literal", errs: errs)
+		if (try (ast.nodeNeed(r.tree, id: id) == ast.UnwrittenNeed.map) otherwise false) 'map'
+			resolveLibraryType(r, p: p, id: id, row: ast.LibraryDecl.map, what: "a map literal", errs: errs)
 		end 'map'
 	end 'coll' else if k == ast.NodeKind.tupleExpr 'tup'
 		resolveExprList(r, p: p, ms: ms, list: ast.tupleExprElemsRef(r.tree, id: id), errs: errs)
@@ -1534,7 +1526,7 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'from' else if k == ast.NodeKind.rangeExpr 'range'
 		resolveExpr(r, p: p, ms: ms, id: ast.rangeExprLow(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.rangeExprHigh(r.tree, id: id), errs: errs)
-		resolveLibraryType(r, p: p, id: id, need: ast.UnwrittenNeed.range, name: ast.rangeTypeName(ast.rangeExprInclusive(r.tree, id: id)), what: "a range value", errs: errs)
+		resolveLibraryType(r, p: p, id: id, row: ast.LibraryDecl.range if ast.rangeExprInclusive(r.tree, id: id) else ast.LibraryDecl.openRange, what: "a range value", errs: errs)
 	end 'range' else if k == ast.NodeKind.matchExpr 'me'
 		resolveMatchCore(r, p: p, ms: ms, mc: ast.matchExprMatch(r.tree, id: id), errs: errs)
 	end 'me' else if k == ast.NodeKind.panicExpr 'pe'
@@ -1931,7 +1923,7 @@ function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 			end 'foundBound'
 		end 'record'
 	end 'cs'
-	resolveEnumKeys(r, p: p, ed: ed)
+	resolveEnumKeys(r, p: p, ed: ed, errs: errs)
 	resolveFieldlessBody(r, p: p, ms: ms, owner: ed.name, statics: ed.statics, methods: ed.methods, s: s, errs: errs)
 end 'resolveEnumDecl'
 
@@ -1953,22 +1945,20 @@ end 'resolveFieldlessBody'
 // which the declare stage gives it, as maxon makes every such enum Hashable and Equatable. Naming them makes the module
 // depend on the core, as a written name would. An enum writes none of those names, so it is a key only where its module has
 // the core unasked (ast.UnwrittenNeed.core), and where that core declares them all.
-function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl)
-	let coreModule = try ast.neededModule(p, from: r.modID, need: ast.UnwrittenNeed.core) otherwise return
-	let hashable = libraryModuleLookup(r, p: p, module: coreModule, name: hashableName)
-	let equatable = libraryModuleLookup(r, p: p, module: coreModule, name: equatableName)
-	let hashValue = libraryModuleLookup(r, p: p, module: coreModule, name: hashValueName)
-	if not hashable.found or not equatable.found or not hashValue.found then return
+function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl, mutates errs diag.ErrorList)
+	if not p.library.isLoaded() or not findsLibrary(r, p: p) or not ast.needsCore(p, from: r.modID) then return
 	let off = r.tree.startOf(ed.id)
-	noteDependency(r, p: p, ref: hashable.decl, off: off)
-	r.res.keys.insert(ed.id as Count, value: ast.KeyNames.make(hashable.decl.clone(), equatable: equatable.decl.clone(), hashValue: hashValue.decl.clone()))
+	let hashable = try libraryModuleLookup(r, p: p, row: ast.LibraryDecl.hashable) otherwise 'missing'
+		if not ast.hasLibraryModule(p, module: ast.LibraryModule.core) 'absent'
+			errs.push(refusal(r, off: off, code: diag.errUnknownType, msg: ast.libraryMessage(p, msg: "for an enum {ast.missingLibraryModule(ast.LibraryDecl.hashable)}")))
+		end 'absent'
+		return
+	end 'missing'
+	let equatable = try libraryModuleLookup(r, p: p, row: ast.LibraryDecl.equatable) otherwise return
+	let hashValue = try libraryModuleLookup(r, p: p, row: ast.LibraryDecl.hashValue) otherwise return
+	noteDependency(r, p: p, ref: hashable, off: off)
+	r.res.keys.insert(ed.id as Count, value: ast.KeyNames.make(hashable, equatable: equatable, hashValue: hashValue))
 end 'resolveEnumKeys'
-
-let hashableName = "Hashable"
-
-let equatableName = "Equatable"
-
-let hashValueName = "HashValue"
 
 // resolveUnionDecl resolves a union that the source writes. The payloads of a service's message union are the type references
 // of its messages, which are resolved with the service (resolveTypeDecl): read here, outside its scope, a name would bind again

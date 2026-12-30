@@ -26,19 +26,23 @@ end 'UnwrittenNeed'
 
 export typealias UnwrittenNeeds = Array with UnwrittenNeed
 
-// neededLibraryName is the name of the library's module that need is of, which every module that has the need depends on. The holder is
+// neededLibrary is the library's module that need is of, which every module that has the need depends on. The holder is
 // each module's own.
-export function neededLibraryName(need UnwrittenNeed) returns String
+export function neededLibrary(need UnwrittenNeed) returns LibraryModule
 	return match need 'need'
-		core gives libraryCoreModule
+		core gives LibraryModule.core
 		holder gives panic("ast: the module that a module is compiled in has no one name")
-		testing gives libraryTestingModule
-		foreign gives libraryForeignModule
-		map gives libraryMapModule
-		range gives libraryRangeModule
-		services gives libraryServiceModule
+		testing gives LibraryModule.testing
+		foreign gives LibraryModule.foreignTypes
+		map gives LibraryModule.map
+		range gives LibraryModule.range
+		services gives LibraryModule.services
 	end 'need'
-end 'neededLibraryName'
+end 'neededLibrary'
+
+export function missingLibraryModule(row LibraryDecl) returns String
+	return "the compiler requires '{row.written()}' in the standard library's missing or ambiguous '{row.module().written()}' module"
+end 'missingLibraryModule'
 
 // The helpers and the runtime tier depend on the core only by names they write. The core itself depends on the helpers.
 export function neededModule(p Project, from diag.ModuleID, need UnwrittenNeed) returns diag.ModuleID throws Miss
@@ -49,13 +53,17 @@ export function neededModule(p Project, from diag.ModuleID, need UnwrittenNeed) 
 		foreign or
 		map or
 		range or
-		services gives try libraryModuleNamed(p, name: neededLibraryName(need))
+		services gives try libraryModule(p, module: neededLibrary(need))
 	end 'need'
 end 'neededModule'
 
+export function needsCore(p Project, from diag.ModuleID) returns bool
+	return not isRuntimeModule(p, modID: from) and not (try (libraryModule(p, module: LibraryModule.helpers) == from) otherwise false)
+end 'needsCore'
+
 function neededCore(p Project, from diag.ModuleID) returns diag.ModuleID throws Miss
-	if isRuntimeModule(p, modID: from) or (try (libraryModuleNamed(p, name: libraryHelpersModule) == from) otherwise false) then throw Miss.notFound
-	return try libraryModuleNamed(p, name: libraryCoreModule)
+	if not needsCore(p, from: from) then throw Miss.notFound
+	return try libraryModule(p, module: LibraryModule.core)
 end 'neededCore'
 
 function holderOf(p Project, tier ModuleTier) returns diag.ModuleID

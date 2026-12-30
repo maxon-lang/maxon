@@ -136,7 +136,7 @@ test 'the scan of the library names every module that a module of it needs thoug
 		let module = p.moduleAt(scan.place)
 		for need in ast.unwrittenNeeds(module.tier, tree: module.tree, decls: module.decls, leftOut: false) 'needs'
 			let needed = try ast.neededModule(p, from: module.id, need: need) otherwise continue 'needs'
-			if needed != module.id and not scan.named.contains(ast.modIndex(needed)) then report = "{report}{module.path} needs the module {ast.neededLibraryName(need)}: write a name of it\n"
+			if needed != module.id and not scan.named.contains(ast.modIndex(needed)) then report = "{report}{module.path} needs the module {ast.neededLibrary(need).written()}: write a name of it\n"
 		end 'needs'
 	end 'modules'
 	if report != "" then panic("the scan of the library leaves out modules that its resolve depends on, which a program that reaches the library by its scan gives no tasks:\n{report}")
@@ -171,7 +171,7 @@ end 'libraryFile'
 // when its words reach them: `chained`, `stray` (a function), `shapes` (a type with a method, and an extension of it that adds
 // another) and `loud` (an extension of String).
 function coreFile() returns project.SourceFile
-	return libraryFile("core", file: "Core.maxon", text: "export let One = 1\n")
+	return libraryFile("core", file: "Core.maxon", text: fixtureCore("export let One = 1\n"))
 end 'coreFile'
 
 function fixtureFiles(main String) returns project.SourceFiles
@@ -194,11 +194,23 @@ end 'compileWithFixtureLibrary'
 // compileWithLibrary is the errors of a compile, with no build cache, of the program and the library that the files hold.
 function compileWithLibrary(files project.SourceFiles) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
-	var process = TestProcess.start()
-	_ = compiledFixture(files, options: process.options(ast.Home.none()), addsFixtureLibrary: true, errs: errs)
-	process.ended()
+	_ = compiledWithFixtureLibrary(files, errs: errs)
 	return errs
 end 'compileWithLibrary'
+
+function compiledWithFixtureLibrary(files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project
+	var process = TestProcess.start()
+	let p = compiledFixture(files, options: process.options(ast.Home.none()), addsFixtureLibrary: true, errs: errs)
+	process.ended()
+	return p
+end 'compiledWithFixtureLibrary'
+
+function cleanFixtureProject(files project.SourceFiles, what String) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	let p = compiledWithFixtureLibrary(files, errs: errs)
+	requireClean(errs, what: what)
+	return p
+end 'cleanFixtureProject'
 
 // compiledOnCheckout is compiledFixture with the checkout's library, in a process of its own.
 function compiledOnCheckout(files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project
@@ -258,11 +270,7 @@ test 'a library module reached only by a retroactive extension conformance compi
 	files.add(coreFile())
 	files.add(libraryFile("marker", file: "Marker.maxon", text: "public interface Marker\nend 'Marker'\n"))
 	files.add(libraryFile("retro", file: "Retro.maxon", text: "extension String implements Marker\nend 'String'\n"))
-	var errs = diag.ErrorList.create(0)
-	var process = TestProcess.start()
-	let p = compiledFixture(files, options: process.options(ast.Home.none()), addsFixtureLibrary: true, errs: errs)
-	process.ended()
-	requireClean(errs, what: "a program reaching a library module only through extension String implements Marker")
+	let p = cleanFixtureProject(files, what: "a program reaching a library module only through extension String implements Marker")
 	var retroReached = false
 	for m in 0 upto p.moduleCount() 'modules'
 		if p.moduleAt(m).path.endsWith("retro") and p.moduleAt(m).decls.count() > 0 then retroReached = true
@@ -451,7 +459,7 @@ end 'a build record holds the words of the library that decide its reach, and a 
 
 test 'a compile that scans the library records the words that a later build finds in it, for each module of it'
 	var made = TestDirectory.make("libindex-digests", of: "test")
-	_ = recordedFixtureFile(made, group: "lib/core", name: "Core.maxon", text: "export let One = 1\n\npublic function first() returns ExitCode\n\treturn 0\nend 'first'\n")
+	_ = recordedFixtureFile(made, group: "lib/core", name: "Core.maxon", text: fixtureCore("export let One = 1\n\npublic function first() returns ExitCode\n\treturn 0\nend 'first'\n"))
 	_ = recordedFixtureFile(made, group: "lib/util", name: "Util.maxon", text: "public function utilCode() returns ExitCode\n\treturn 0\nend 'utilCode'\n")
 	_ = recordedFixtureFile(made, group: "lib/idle", name: "Idle.maxon", text: "public function idleCode() returns ExitCode\n\treturn 0\nend 'idleCode'\n")
 	_ = recordedFixtureFile(made, group: "program", name: "main.maxon", text: "function main() returns ExitCode\n\treturn utilCode()\nend 'main'\n")
@@ -533,7 +541,7 @@ test 'check reads a warm libindex read-only without writing to the cache and det
 	let corePath = FilePath.joinedSpelling(coreDir, name: "Core.maxon")
 	let utilPath = FilePath.joinedSpelling(utilDir, name: "Util.maxon")
 	let initialUtil = "public function utilCode() returns ExitCode\n\treturn 0\nend 'utilCode'\n"
-	try File.writeText(FilePath.init(corePath), content: "export let One = 1\n") otherwise panic("cannot write Core.maxon")
+	try File.writeText(FilePath.init(corePath), content: fixtureCore("export let One = 1\n")) otherwise panic("cannot write Core.maxon")
 	try File.writeText(FilePath.init(utilPath), content: initialUtil) otherwise panic("cannot write Util.maxon")
 	let program = made.madeBelow("program")
 	let mainPath = FilePath.joinedSpelling(program, name: "main.maxon")

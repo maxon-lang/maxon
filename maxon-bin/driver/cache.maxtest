@@ -711,7 +711,7 @@ end 'a build that judges a given library whole keeps its staged spec cases in th
 
 // hiddenLibraryText is a module of a library whose unexported function answers a value of the type called of.
 function hiddenLibraryText(of String, value String) returns String
-	return "{stagedLibraryText}\nfunction hidden() returns {of}\n\treturn {value}\nend 'hidden'\n"
+	return fixtureCore("{stagedFunction}\nfunction hidden() returns {of}\n\treturn {value}\nend 'hidden'\n")
 end 'hiddenLibraryText'
 
 // builtAroundStagedEdit are the builds, before and after the file edited holds after, of a program of the text main with the
@@ -925,6 +925,28 @@ function linkOnlyOptions(made TestDirectory, name String) returns Options
 	options.home.runtime = ast.HomePath.located(runtime.path.clone())
 	return options
 end 'linkOnlyOptions'
+
+test 'a warm cache reports an unused core declaration removed from the library'
+	var made = TestDirectory.make("cache-core", of: "layered")
+	let options = linkOnlyOptions(made, name: "cache")
+	var cold = made.process.options(options.home.clone(), cache: TestCache.cold)
+	cold.answersErrors = true
+	let program = LayeredProgram.make(made)
+	let first = program.lowered(options, what: "first build")
+	let warm = program.lowered(options, what: "warm build")
+	let directory = foundTier(options.home.library)
+	let core = made.root.join("stdlib").join("core")
+	let missing = ast.LibraryDecl.initableFromArrayLiteral
+	writeIn(core, name: "Core.maxon", content: fixtureCore(stagedFunction, omitting: [missing]))
+	let reused = settledBuild(program.root.path, output: program.exe, options: options)
+	let fresh = settledBuild(program.root.path, output: program.exe, options: cold)
+	writeIn(core, name: "Core.maxon", content: fixtureCore(stagedFunction))
+	_ = program.lowered(options, what: "build with the complete library restored")
+	made.ended()
+	if warm >= first then panic("a warm build lowered {warm} modules after the first lowered {first}")
+	mustRefuseOnce(reused.errors, code: "E3011", wanted: [missing.written(), directory], label: "warm core")
+	if errorsSaid(reused.errors) != errorsSaid(fresh.errors) then panic("the warm build says {errorsSaid(reused.errors)}, the uncached build says {errorsSaid(fresh.errors)}")
+end 'a warm cache reports an unused core declaration removed from the library'
 
 // A module that a build compiled anew, the first build's among them, keeps its checked state for the next build in which a
 // module it is named by changes, which otherwise lowers it again though its source did not change.
@@ -2033,7 +2055,13 @@ let rangeMember = "create"
 
 // rangeLibrary is a module of a library whose half-open range starts as start says, through an unexported create.
 function rangeLibrary(start String) returns String
-	return "public type OpenRange\n\tpublic let start as Count\n\tpublic let finish as Count\n\n\tstatic function {rangeMember}(start Count, finish Count) returns OpenRange\n\t\treturn OpenRange\{start: {start}, finish: finish\}\n\tend '{rangeMember}'\nend 'OpenRange'\n"
+	var source = "public typealias RangeBound = int(i64.min to i64.max)\n".toByteArray()
+	for row in ast.LibraryModule.range.rows() 'ranges'
+		let name = row.written()
+		let lower = start.clone() if row == ast.LibraryDecl.openRange else "start"
+		source.appendString("\npublic type {name}\n\tpublic let start as RangeBound\n\tpublic let finish as RangeBound\n\n\tstatic function {rangeMember}(start RangeBound, finish RangeBound) returns Self\n\t\treturn Self\{start: {lower}, finish: finish\}\n\tend '{rangeMember}'\nend '{name}'\n")
+	end 'ranges'
+	return String.from(source)
 end 'rangeLibrary'
 
 test 'an unexported function that the library makes a range with is read by the module that writes the range'

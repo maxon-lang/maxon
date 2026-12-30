@@ -2084,10 +2084,15 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   conformances return, `ArrayIterator` and `StringIterator`, and `FilePath`'s `comparisonSpelling`, which
   its `equals` and `hash` read). The `core` is the one module that every program but a test of the runtime reaches, and every other module of the
   library depends on it (`ast.UnwrittenNeed.core`), but for `_helpers`, which is the library's own: the helpers that the
-  core names (`slotScan`, `ByteOrder`), whose every declaration is `export`, so no program names one. The names of the modules
-  that the compiler itself looks for are constants in one place (`ast.libraryCoreModule`, `libraryMapModule`,
-  `libraryRangeModule`, `libraryHelpersModule`), and `ast.libraryModuleNamed` finds each by its last name: the core holds the interfaces that a
-  payload-free enum is a key by, the `map` the type that a map literal makes and the `range` those that a range value makes.
+  core names (`slotScan`, `ByteOrder`), whose every declaration is `export`, so no program names one.
+  The compiler names its required modules and declarations through `ast.LibraryModule` and `ast.LibraryDecl`.
+  Each module is identified by its unique last name. For example, `core` holds the interfaces that make
+  a payload-free enum a key, `map` declares the type of a map literal and `range` declares the types of range values.
+  The compiler checks the declarations it needs from each module the program reaches, including when it reuses
+  cached code. A program that reaches only `core` pays for only that module's checks. If a declaration is missing
+  or has the wrong shape, the message names it and the library directory. Use a compiler and standard library
+  from the same release. When adding a compiler dependency on a library declaration, add its row and the checks
+  for the parts the compiler uses.
   The library is converted from the old compiler's `stdlib/` by the converter but for the files that have graduated (below) and the files that are this compiler's own, which
   `stdlib/files.txt` has no line for and no conversion touches: `collections/` `List.maxon`, `Map.maxon`, `Set.maxon`, `SlotMap.maxon` and `Slots.maxon`; the core's
   `Character.maxon`, `InitableFromArrayLiteral.maxon`, `Reading.maxon` and `Timestamp.maxon`; `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where
@@ -7638,7 +7643,7 @@ it declares that module (`requireTakenForeignTypes`, `maxon-bin/check/foreign.ma
 `ForeignPointer`, each of its type, and its `constant` (`E3018` for other fields, `E3005` for another type), and, on a target that has
 foreign types, `__ForeignWorker`: a missing type is `E3011`, a missing function `E3004` and a function of another shape `E3005`;
 and `Kept` and `ForeignBlock`, each of the two fields that the code writes and reads by their places (`E3011`, `E3018`, `E3005`).
-A library with no module `foreign`, or more than one, is `E3011` at each foreign type of the program. A
+A library with no module `foreign`, or more than one, is `E3011` at each foreign type or foreign pointer of the program. A
 library that does not fit is not lowered. A C
 function is `begin`, its arguments, `called` or, where the result is a text, `text` or `maybeNullText`, and then the checks and the
 values of what came back (`lowerForeignCall`). What C is lent is copied into the request before C is asked and not read again,

@@ -1,0 +1,39 @@
+let stagedFunction = "public function one() returns Count\n\treturn 1\nend 'one'\n"
+
+function coreDeclaration(row ast.LibraryDecl) returns String
+	let name = row.written()
+	if row == ast.LibraryDecl.hashValue then return "public typealias {name} = int(0 to u32.max)\n"
+	if row == ast.LibraryDecl.hashable then return "public interface {name}\n\tfunction hash() returns {ast.LibraryDecl.hashValue.written()}\nend '{name}'\n"
+	if row == ast.LibraryDecl.equatable then return "public interface {name}\n\tfunction equals(other Self) returns bool\nend '{name}'\n"
+	if row == ast.LibraryDecl.initableFromArrayLiteral then return "public interface {name} uses Element\nend '{name}'\n"
+	panic("no core fixture for {name}")
+end 'coreDeclaration'
+
+function fixtureCore(text String, omitting ast.LibraryRows = ast.LibraryRows.create(0)) returns String
+	var source = text.toByteArray()
+	for row in ast.LibraryModule.core.rows() 'rows'
+		if omitting.contains(row) then continue 'rows'
+		source.appendString("\n{coreDeclaration(row)}")
+	end 'rows'
+	return String.from(source)
+end 'fixtureCore'
+
+function stagedServices() returns String
+	var rows = StringArray.create(0)
+	rows.push("public enum Admission\n\tqueue\n\trefuse\n\tdiscard\n\treplacePending\nend 'Admission'\n")
+	rows.push("public type Arrival\n\tpublic let count as Count\n\tpublic let turnSize as Count\nend 'Arrival'\n")
+	rows.push("public type PendingView uses Message\n\tlet view as Count\n\tlet messages as Array with Message\n\tpublic let count as Count\n\tpublic let turnSize as Count\n\tlet openedAt as Count\nend 'PendingView'\n")
+	rows.push("public interface BacklogPolicy uses Message requires service\n\tstatic function admit(arrival Arrival, message Message) returns Admission\nend 'BacklogPolicy'\n")
+	rows.push("public interface CoalescingPolicy uses Message extends BacklogPolicy with Message\nend 'CoalescingPolicy'\n")
+	rows.push("public interface SheddingPolicy uses Message extends BacklogPolicy with Message requires service\n\tfunction shed(mutates self, pending PendingView with Message)\nend 'SheddingPolicy'\n")
+	rows.push("public type Keep uses Message implements BacklogPolicy with Message\n\tpublic static function admit(arrival Arrival, message Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\nend 'Keep'\n")
+	rows.push("public type DropNewest uses Message implements BacklogPolicy with Message\n\tpublic static function admit(arrival Arrival, message Message) returns Admission\n\t\treturn Admission.discard\n\tend 'admit'\nend 'DropNewest'\n")
+	rows.push("public enum StopDecision\n\trun\n\tdrop\nend 'StopDecision'\n")
+	rows.push("public interface StopPolicy uses Message requires service\n\tfunction atStop(mutates self, message Message) returns StopDecision\nend 'StopPolicy'\n")
+	rows.push("public type Drain uses Message implements StopPolicy with Message\n\tpublic function atStop(mutates self, message Message) returns StopDecision\n\t\treturn StopDecision.run\n\tend 'atStop'\nend 'Drain'\n")
+	rows.push("public type Discard uses Message implements StopPolicy with Message\n\tpublic function atStop(mutates self, message Message) returns StopDecision\n\t\treturn StopDecision.drop\n\tend 'atStop'\nend 'Discard'\n")
+	rows.push("public interface Ends\n\tfunction finish(consumes self)\nend 'Ends'\n")
+	rows.push("public enum ReplyStopped implements Error\n\tserviceStopped\nend 'ReplyStopped'\n")
+	rows.push("public type PostedMessage\n\tlet record as Count\n\n\tpublic function cancel(destructs self)\n\tend 'cancel'\nend 'PostedMessage'\n")
+	return rows.joined(separator: "\n")
+end 'stagedServices'

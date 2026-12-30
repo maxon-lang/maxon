@@ -12,15 +12,13 @@ let unreadRange = "'ForeignPointer.constant' takes the numbers of 'ConstantAddre
 // so that a compile that lowers it calls the functions of __ForeignWorker.
 let callsForeign = "typealias Visit = function(mutates Total, CInt) returns CInt\n\ntype Cell\n\texport var held as CInt\n\n\tstatic function make() returns Self\n\t\treturn Self\{held: 0\}\n\tend 'make'\nend 'Cell'\n\nforeign type Total has library \"total\"\n\tforeign function name() returns String\n\tforeign function maybe(text String) returns ForeignMaybeNull with String\n\tforeign function wide(text WideText) returns CInt\n\tforeign function moved(mutates at Cell)\n\tforeign function address(given ForeignPointer) returns ForeignPointer\n\tforeign function visit(each Visit) returns CInt\nend 'Total'\n\nfunction main() returns ExitCode\n\tvar total = try Total.open() otherwise return 1\n\tlet block = try total.allocate(1) otherwise panic(\"no block\")\n\ttry total.writeBlock(block, at: 0, bytes: \"a\".toByteArray()) otherwise ignore\n\t_ = try total.readBlock(block, at: 0, count: 1) otherwise panic(\"unread\")\n\t_ = try total.readMemory(block.pointer(), count: 1) otherwise panic(\"unread\")\n\ttry total.freeBlock(block) otherwise ignore\n\ttotal.close()\n\treturn 0\nend 'main'\n"
 
-// foreignLibraryPath is the path of the checkout's file of the library's module `foreign`, as a compile reads it.
-function foreignLibraryPath(file String) returns String
+function librarySourcePath(file String, group String) returns String
 	let library = foundTier(checkoutHome().library)
-	return FilePath.joinedSpelling(FilePath.joinedSpelling(library, name: "foreign"), name: file)
-end 'foreignLibraryPath'
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(library, name: group), name: file)
+end 'librarySourcePath'
 
-// foreignLibraryText is what that file holds.
 function foreignLibraryText(file String) returns String
-	return String.from(fileBytes(foreignLibraryPath(file)))
+	return String.from(fileBytes(librarySourcePath(file, group: "foreign")))
 end 'foreignLibraryText'
 
 // altered is text with each from replaced by to, and fails where it holds none, so that no case passes by altering nothing.
@@ -29,13 +27,11 @@ function altered(text String, from String, to String) returns String
 	return text.replace(from, with: to)
 end 'altered'
 
-// saidBeside is what a compile of program says where the file of the library's module `foreign` holds text. Where lowers, the
-// compile makes the code of what it reads, so that a library which the check passes is lowered.
-function saidBeside(file String, text String, program String, lowers bool = false) returns diag.ErrorList
+function saidBeside(file String, text String, program String, lowers bool = false, group String = "foreign") returns diag.ErrorList
 	var made = TestDirectory.make("foreignlibrary", of: file)
 	writeSource(FilePath.joinedSpelling(made.path, name: "main.maxon"), text: program)
 	var held = project.SourceFileList.create(0)
-	held.push(project.SourceFile.make(foreignLibraryPath(file), text: text.clone()))
+	held.push(project.SourceFile.make(librarySourcePath(file, group: group), text: text.clone()))
 	var options = made.process.options(checkoutHome())
 	options.generatesCode = lowers
 	var errs = diag.ErrorList.create(0)
@@ -223,6 +219,21 @@ type OtherShape
 	end 'of'
 end 'OtherShape'
 
+test 'a worker call requires eager parameters'
+	expectLibraryChangeRefused("foreignWorker.maxon", group: "foreign", name: "__ForeignWorker.loaded", program: comparesConstant, from: "loaded(worker Count, name String)", to: "loaded(lazy worker Count, name String)")
+end 'a worker call requires eager parameters'
+
+test 'foreign holds require a destructor even without a call'
+	for (file, name) in [("kept.maxon", "Kept"), ("block.maxon", "ForeignBlock")] 'holds'
+		expectLibraryChangeRefused(file, group: "foreign", name: name, program: comparesConstant, from: "ended(destructs self)", to: "ended()")
+	end 'holds'
+end 'foreign holds require a destructor even without a call'
+
+test 'posted messages require a destructor even without a call'
+	let program = "function take(reply ReplyStopped)\nend 'take'\n\n{plainLibraryProgram}"
+	expectLibraryChangeRefused("Posted.maxon", group: "services", name: "PostedMessage", program: program, from: "(destructs self)", to: "()")
+end 'posted messages require a destructor even without a call'
+
 test 'a standard library whose Kept or ForeignBlock is missing, or has other fields than the compiler writes, is refused'
 	for (file, hold, word) in [("kept.maxon", "Kept", "binding"), ("block.maxon", "ForeignBlock", "length")] 'holds'
 		let written = foreignLibraryText(file)
@@ -246,17 +257,33 @@ test 'a standard library with no __ForeignWorker, or without a function of it th
 	end 'missing'
 end 'a standard library with no __ForeignWorker, or without a function of it that the compiler calls, is refused'
 
-test 'a foreign type beside a standard library with no module foreign is refused'
+function besideMissingForeign(source String, wanted StringArray, lowers bool)
 	var made = TestDirectory.make("foreignlibrary", of: "no-module")
 	let home = stagedHome(made)
 	let program = made.root.join("program")
 	table.madeDirectory(program.clone())
-	writeIn(program, name: "main.maxon", content: "foreign type Total has library \"total\"\n\tforeign function ready() returns bool\nend 'Total'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	writeIn(program, name: "main.maxon", content: source)
+	var options = made.process.options(home.clone())
+	options.generatesCode = lowers
 	var errs = diag.ErrorList.create(0)
-	_ = compiledDeclarations(programOfDirectory(program.clone()), files: project.SourceFiles.overDisk(project.SourceFileList.create(0)), options: made.process.options(home), errs: errs)
+	_ = compiledDeclarations(programOfDirectory(program.clone()), files: project.SourceFiles.overDisk(project.SourceFileList.create(0)), options: options, errs: errs)
 	made.ended()
-	mustRefuseOnce(errs, code: "E3011", wanted: ["'Total' is a foreign type", "no one module 'foreign'", ast.ForeignWorkerMember.libraryFile()], label: "no module foreign")
+	var parts = wanted.clone()
+	parts.push(foundTier(home.library))
+	mustRefuseOnce(errs, code: "E3011", wanted: parts, label: "no module foreign")
+end 'besideMissingForeign'
+
+test 'a foreign type beside a standard library with no module foreign is refused'
+	besideMissingForeign("foreign type Total has library \"total\"\n\tforeign function ready() returns bool\nend 'Total'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", wanted: ["'Total' is a foreign type", "no one module 'foreign'", ast.ForeignWorkerMember.libraryFile()], lowers: false)
 end 'a foreign type beside a standard library with no module foreign is refused'
+
+test 'a pointer comparison beside a missing foreign module names the library'
+	besideMissingForeign("foreign pointer Stream\n\nfunction empty(s Stream) returns bool\n\treturn s.pointer() == ForeignPointer.none\nend 'empty'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", wanted: ["Stream", "foreign", "ForeignPointer"], lowers: true)
+end 'a pointer comparison beside a missing foreign module names the library'
+
+test 'a pointer read beside a missing foreign module names the library'
+	besideMissingForeign("foreign pointer Stream\n\nfunction inspect(s Stream)\n\t_ = s.pointer()\nend 'inspect'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", wanted: ["Stream", "foreign", "ForeignPointer"], lowers: true)
+end 'a pointer read beside a missing foreign module names the library'
 
 test 'a standard library with a function of __ForeignWorker in a shape the compiler does not take is refused'
 	let worker = foreignLibraryText("foreignWorker.maxon")

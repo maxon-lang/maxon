@@ -4967,57 +4967,40 @@ end 'keyMethodGiven'
 // of the type owner whose function's bounds are those of f: the parameters of owner that its declaration bounds so, and those
 // that a bound of f names. maxon's __Builtins.elementsHashAsStorage() reads the one of them, and is refused where there is none
 // or more than one (check.hashedElement).
-export function hashableParams(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, owner TypeID, f FuncID) returns TypeIDList
+export function hashableParams(p Project, ms ModuleState, hashable TypeID, owner TypeID, f FuncID) returns TypeIDList
 	var out = TypeIDList.create(0)
 	if owner != noType 'owner'
-		let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).typeParams)
+		let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: owner)).typeParams)
 		for param in params 'each'
-			if paramBoundHashable(tt, reads: reads, param: param) and not out.contains(param) then out.push(param)
+			if paramBoundHashable(ms.types, reads: p.types, hashable: hashable, param: param) and not out.contains(param) then out.push(param)
 		end 'each'
 	end 'owner'
 	if f == noFunc then return out
-	let bounds = funcEntry(ft, funcReads: funcReads, f: f).bounds.clone()
-	let conditional = funcEntry(ft, funcReads: funcReads, f: f).conditionalBounds
+	let bounds = funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.clone()
+	let conditional = funcEntry(ms.funcs, funcReads: p.funcs, f: f).conditionalBounds
 	var at = 0 as Count
 	for bound in bounds 'bounds'
 		let fromWhere = at < conditional
 		at = table.successor(at)
-		if not fromWhere and funcEntry(ft, funcReads: funcReads, f: f).generics.contains(bound.paramTy) then continue 'bounds'
-		if namesHashable(tt, reads: reads, iface: bound.ifaceTy) and not out.contains(bound.paramTy) then out.push(bound.paramTy)
+		if not fromWhere and funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics.contains(bound.paramTy) then continue 'bounds'
+		if namesHashable(ms.types, reads: p.types, hashable: hashable, iface: bound.ifaceTy) and not out.contains(bound.paramTy) then out.push(bound.paramTy)
 	end 'bounds'
 	return out
 end 'hashableParams'
 
 // paramBoundHashable is whether the declaration of the type parameter bounds it by Hashable or an interface that extends it.
-function paramBoundHashable(tt TypeSlot, reads TypeTable, param TypeID) returns bool
-	if namesHashable(tt, reads: reads, iface: typeEntry(tt, reads: reads, t: param).boundIface) then return true
+function paramBoundHashable(tt TypeSlot, reads TypeTable, hashable TypeID, param TypeID) returns bool
+	if namesHashable(tt, reads: reads, hashable: hashable, iface: typeEntry(tt, reads: reads, t: param).boundIface) then return true
 	let bounds = typeEntry(tt, reads: reads, t: param).bounds.clone()
 	for bound in bounds 'each'
-		if namesHashable(tt, reads: reads, iface: bound.ifaceTy) then return true
+		if namesHashable(tt, reads: reads, hashable: hashable, iface: bound.ifaceTy) then return true
 	end 'each'
 	return false
 end 'paramBoundHashable'
 
-// hashableName is the name of the library's interface of a key's hash.
-let hashableName = "Hashable"
-
-// namesHashable is whether the interface is Hashable or extends it, directly or through the interfaces it extends.
-function namesHashable(tt TypeSlot, reads TypeTable, iface TypeID) returns bool
-	var walked = TypesWalked.new()
-	return namesHashableWithin(tt, reads: reads, iface: iface, walked: walked)
+function namesHashable(tt TypeSlot, reads TypeTable, hashable TypeID, iface TypeID) returns bool
+	return iface != noType and extendsInterface(tt, reads: reads, have: iface, want: hashable)
 end 'namesHashable'
-
-function namesHashableWithin(tt TypeSlot, reads TypeTable, iface TypeID, mutates walked TypesWalked) returns bool
-	if iface == noType then return false
-	let origin = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()
-	if typeEntry(tt, reads: reads, t: origin).name == hashableName then return true
-	if not walked.enters(origin) then return false
-	let extended = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).conforms)
-	for parent in extended 'each'
-		if namesHashableWithin(tt, reads: reads, iface: parent, walked: walked) then return true
-	end 'each'
-	return false
-end 'namesHashableWithin'
 
 // byteEnumCases is the most cases an enum whose values a byte holds has: ordinals 0 to 255.
 let byteEnumCases = 256 as Count
@@ -5079,32 +5062,8 @@ export function isVectorType(tt TypeSlot, reads TypeTable, t TypeID) returns boo
 	return kind == TypeKind.builtinVector128 or kind == TypeKind.builtinVector256
 end 'isVectorType'
 
-// libraryMapName is the type a map literal makes, the standard library's Map (its libraryMapModule), as maxon's makes the type
-// that implements BuiltinDictionaryLiteral (docs/DIFFERENCES.md, "Where it differs from Maxon").
-export let libraryMapName = "Map"
-
-// librarySetName and libraryListName are the standard library's Set and List (its librarySetModule and libraryListModule),
-// whose `init` from a literal holds exactly the literal's elements.
-export let librarySetName = "Set"
-
-export let libraryListName = "List"
-
-// libraryRangeName and libraryOpenRangeName are the types a range value makes, `a to b` and `a upto b`, the standard
-// library's (its libraryRangeModule), as maxon's are.
-let libraryRangeName = "Range"
-
-let libraryOpenRangeName = "OpenRange"
-
-// libraryPostedName is the type `h.post(m)` gives, the standard library's PostedMessage (its libraryServiceModule), and
-// postMethodName the handle's method that makes it, whose name reaches the module.
-export let libraryPostedName = "PostedMessage"
-
+// The name of a handle's post reaches the module that declares its result.
 export let postMethodName = "post"
-
-// rangeTypeName is the library type a range value makes: Range for an inclusive one, OpenRange for a half-open one.
-export function rangeTypeName(inclusive bool) returns String
-	return libraryRangeName if inclusive else libraryOpenRangeName
-end 'rangeTypeName'
 
 // lentTupleElements is how many elements the tuple has that a function lends whose result is result, of the type t, 0 for one
 // that lends no tuple. The caller passes, after the parameters, the address of a box of borrows in its frame, laid out as the

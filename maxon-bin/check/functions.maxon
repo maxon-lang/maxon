@@ -222,7 +222,6 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var refused = ms.tree().isAbandoned(f.id)
 	if not refused 'written'
 		refuseStrayUnrun(c, p: p, ms: ms, f: f, nt: nt, errs: errs)
-		let mark = errs.count()
 		let before = declared.count()
 		// The signature of a method sees its 'where', an extension's part of it included: the bounds are the entry's once its
 		// type parameters are declared, and the checks left here for the verify are given them then.
@@ -230,7 +229,7 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if f.whereList.count() > 0 then c.boundedFn = fid
 		declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
 		c.boundedFn = wasBounded
-		refused = errs.count() != mark and declared.count() == before
+		refused = declared.count() == before
 	end 'written'
 	if not refused then return
 	ms.funcs.openEntry(fid).refused = true
@@ -286,7 +285,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	ms.funcs.openEntry(fid).selfConv = ast.Convention.convMutates if isForeign else ast.parseConvention(f.receiver)
 	var specs = ast.ParamSpecList.create(0)
 	paramSpecs(c, p: p, ms: ms, params: f.params, selfTy: selfTy, specs: specs, errs: errs)
-	if nt != ast.noType and f.name == ast.writtenNumberMember and isLibraryType(p, ms: ms, t: nt, module: ast.libraryForeignModule, name: ast.foreignPointerName) then markWrittenNumber(specs)
+	if nt != ast.noType and f.name == ast.writtenNumberMember and isLibraryType(p, ms: ms, t: nt, row: ast.LibraryDecl.foreignPointer) then markWrittenNumber(specs)
 	if not failedSince(errs, mark: mark) and nt == ast.noType and refusesUnnamedTypeParam(c, p: p, ms: ms, f: f, fid: fid, specs: specs, errs: errs) then return
 	var types = ast.TypeIDList.create(0)
 	for i in 0 upto specs.count() 'types'
@@ -302,12 +301,12 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
 	if not failedSince(errs, mark: mark) then queueSignature(c, p: p, ms: ms, params: f.params, specs: specs, returnsRef: f.returnsRef, ret: ret, places: SignaturePlaces.of(p, ms: ms, f: f, nt: nt, specs: specs, ret: ret))
 	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, requirement: false, selfTy: selfTy, errs: errs)
-	// A test implicitly throws the library's TestFailure, as maxon's tests do (ast.UnwrittenNeed.testing), and nothing in a
-	// compile with no library.
-	if f.testName != "" and f.throwsRef == 0 then err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryTestingModule, name: ast.testFailureTypeName)
 	ms.funcs.openEntry(fid).setParams(specs)
 	if failedSince(errs, mark: mark) then return
-	if isForeign then err = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
+	if f.testName != "" and f.throwsRef == 0 and p.library.isLoaded() 'testFailure'
+		err = try requiredLibraryType(c, p: p, ms: ms, off: off, row: ast.LibraryDecl.testFailure, errs: errs) otherwise return
+	end 'testFailure'
+	if isForeign then err = try ast.libraryType(p, ms: ms, row: ast.LibraryDecl.foreignError) otherwise return
 	let result = ast.parseResultConv(f.resultMode)
 	ms.funcs.openEntry(fid).result = result
 	// Of the result the header declares, which a deferring message answers through its Reply.
@@ -656,10 +655,10 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: ast.droppingPolicyText(policyName, kind: name, serviceName: serviceName, linear: ast.linearText(p, ms: ms, param: linear), other: ""), errs: errs)
 		return
 	end 'linear'
-	let coalescing = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.coalescingPolicyName.clone()))
-	let shedding = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.sheddingPolicyName.clone()))
+	let coalescing = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.LibraryDecl.coalescingPolicy))
+	let shedding = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.LibraryDecl.sheddingPolicy))
 	if ast.hasReply(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), voidTy: p.builtins.voidTy) 'reply'
-		if coalescing or ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.dropNewestPolicyName) 'unanswered'
+		if coalescing or ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, row: ast.LibraryDecl.dropNewest) 'unanswered'
 			checkFail(c.modID, off: at, code: diag.errPolicyWithReply, msg: "'{name}' has a reply, which its sender waits for, and '{policyName}' would throw the message away or replace it unanswered: name 'Refuse', whose sender is answered 'busy' at once, a shedding policy such as 'DropOldest', whose sender's await is answered 'busy', or 'Keep', or remove the reply", errs: errs)
 			return
 		end 'unanswered'
