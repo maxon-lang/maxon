@@ -35,7 +35,7 @@ package, whether a program reaches it or not.
 
 ## Visibility
 
-A top-level declaration — a function, type, enum, union, interface, typealias, `let` or `var` — written with no
+A top-level declaration — a function, type, enum, union, interface, typealias or `let` — written with no
 modifier is visible to every file in its declaring **directory** and to no other file: a subdirectory is a
 module of its own and sees none of it. A top-level name is declared once per directory, whatever its visibility: a second declaration of it in
 one directory is **E3006** (see [Bare Names and Ambiguity](#bare-names-and-ambiguity)). Two modifiers widen
@@ -197,7 +197,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Qualification works for functions, for another directory's top-level `let` and `var` (`alpha.LIMIT`), and
+Qualification works for functions, for another directory's top-level `let` (`alpha.LIMIT`), and
 for every kind of type name — typealiases, types, enums, unions and
 interfaces (`lib.fmt.format(x)`, `50 as api.Score`, `api.Point.origin()`) — at every position a type name
 is written: a declaration, a cast, a construction, a static call's base, a `spawn`'s target, an
@@ -273,7 +273,7 @@ read that reaches several declarations none nearer is an error in every form it 
 or spawned with `async` (`Ambiguous bare-name call to 'describe': more than one visible declaration matches it.
 Qualify it as one of: alpha.describe, beta.describe`) — worded for a function value, an enum case's backing or
 a read where the name is one. A call (`api.format(...)`), a function value (`let f = api.format`), a
-function-backed enum case (`plain = api.format`) and a read of another directory's top-level `let` or `var`
+function-backed enum case (`plain = api.format`) and a read of another directory's top-level `let`
 (`alpha.LIMIT`) all accept the qualified form. A bare read of a name the reader's directory declares as a
 function means that function, even where another directory exports a `let` of it; `dir.name` reads the `let`.
 A generic function resolves by the same order.

@@ -146,15 +146,22 @@ generated and hand-written page, as Astro wrote them, to the ids the sync works 
 - a file under a generated directory, or a page at the root that holds the generated line, that no source produces;
 - a page the sync does not write whose front matter holds the generated line;
 - a backtick in `docs/**/*.md` that no other of its paragraph, list item or table row closes;
-- a backticked repository path in `docs/**/*.md` (outside fenced code blocks and the append-only historical
-  log `docs/optimization-log.md`) or in `maxon-bin/diag/messages.tsv`
-  that is not a tracked path in the repository (`git ls-files`, case-sensitive; a directory counts if a
-  tracked file lies under it). A repository path is a single backticked token starting with a top-level
-  directory (`maxon-bin/`, `runtime/`, `stdlib/`, `docs/`, `tools/`, `specs/`, `tests/`, `website/`,
-  `vscode-extension/`) that has a dot-extension, a trailing `/`, or a nested path (`dir/sub/...`) — so
-  single-slash protocol names like MCP's `tools/list` and `tools/call` do not match — or a root/sibling
-  `UPPER.md` file. Tokens containing globs or placeholders (`*`, `?`, `<`, `>`, `[`, `]`, `{`, `}`, `…`,
-  `...`) and anything under the build-output directory `maxon-bin/.maxon` are skipped.
+- a citation of a missing repository path or a link to a `Design-*` page of the Maxon wiki. Cite an issue
+  or a page in `docs/` for a design decision so a checkout can verify repository paths offline.
+
+The check for wiki design links covers every tracked Markdown and MDX page except the historical pages
+listed below. The repository path check reads Markdown and MDX prose under `docs/`, `specs/` and
+`.claude/skills/`, every `AGENTS.md`,
+comments in `.maxtest` files and test sources under `tests/`, and code spans in `maxon-bin/diag/messages.tsv`.
+It leaves out fenced examples, test directives, expected output and string literals in test programs.
+Historical citations in `docs/optimization-log.md`, `docs/aes-benchmark-log.md`, `docs/self-compile-times.md`, `RELEASE_NOTES.md` and
+blog posts are outside this check.
+
+Write repository paths with their tracked spelling, including case. The check uses `git ls-files` and
+accepts a directory if it contains a tracked file. It checks paths in plain text and backticks, including
+command arguments and sibling spec names, and resolves relative Markdown links from the file that cites them.
+Use an explicit placeholder such as `tests/run/<case>.maxon` for an example path. Globs, local build
+outputs and protocol names such as `tools/list` are outside the check.
 
 **Links in a source are written for a reader of the repository**, and the sync turns each into the route
 of the page that holds its target:

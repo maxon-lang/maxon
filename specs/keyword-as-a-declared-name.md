@@ -19,9 +19,8 @@ usually opens. `function from`, `function if` and
 `function match` all compile, and to a byte-identical output size, because the name never reaches
 codegen.
 
-**`stdlib/FilePath.maxon` is the consumer** — `public static function from(path String) returns
-FilePath throws FilePathError` — and `from` is the only keyword any `stdlib/` file declares as a
-function name (4 sites, all `from`). `FilePath` gates `Process`/`File`/`Directory`.
+`FilePath.from(path String)` is a static method that returns a `FilePath` and can throw
+`FilePathError`. The keyword `from` serves as the method name.
 
 ⚠ **THE RULE IS POSITION-SENSITIVE, AND THAT IS THE WHOLE DESIGN.** A keyword accepted as a name
 where a name is *already required* takes nothing away from the keyword: `from` still opens a
@@ -68,7 +67,7 @@ end 'main'
 ```
 
 <!-- test: a-keyword-as-a-static-method-name -->
-The shape `stdlib/FilePath.maxon` declares.
+The static method uses `from` as its name, just as `FilePath.from` does.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -539,19 +538,9 @@ end 'main'
 ### A keyword-named binding OPENING a block header
 
 <!-- test: a-keyword-named-parameter-AS-THE-FIRST-TOKEN-OF-A-CONDITION -->
-⛔⛔ **A BLOCK HEADER'S CONDITION MAY *BEGIN* WITH A KEYWORD-NAMED BINDING, AND THAT PUTS AN ARM
-SEPARATOR IMMEDIATELY AFTER THE BLOCK KEYWORD.** A keyword followed by `gives`/`then`/`to`/`upto`/`or`
-is not necessarily a match-arm case name, because a control keyword CAN be followed by a match-arm
-separator in real control flow: a condition is an expression, an expression may start with a NAME, and
-five of Maxon's separators are declarable as names. So `if to >= from 'forward'` is an `if` whose next
-token is `to` — read as an arm, it would open no block, its `end` would close one that never opened, the
-extent index would shift, and `assertScanAligned` would take the compiler down on a well-formed program.
-
-⚠ **IT IS NOT A CONSTRUCTED CASE — `maxon-bin/Compiler/Targets/Shared/GlobalDataTable.maxon` declares
-`function twosComplementDistance(to ByteOffset, from ByteOffset)`.** So the arm lookahead is asked only
-where an arm can stand: at the top level of a `match` BODY, which the block-extent walk's own opener stack
-knows and no bounded lookaround can see (`keywordIsANameAt`). The case below reads `to` first in an `if`,
-in a `while` and as a `match` SCRUTINEE — the three headers whose next token is an expression.
+The parameters `to` and `from` can start expressions. In `if to >= from`, `to` names the
+first operand. Treating it as a match-arm separator would misidentify the block's end.
+The case uses `to` at the start of an `if` condition, a `while` condition and a `match` subject.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

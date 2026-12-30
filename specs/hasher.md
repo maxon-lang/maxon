@@ -9,8 +9,8 @@ category: crypto
 
 ## Documentation
 
-`stdlib/Hasher.maxon` holds two hashes that are one arithmetic and differ in who chooses the seed. Either way a
-digest depends on the seed, the steps folded and the hash tier the process runs on.
+`Hasher` uses the process seed. `KeyedHasher` takes a seed supplied by the caller.
+A digest depends on the seed, the steps folded and the hash tier the process runs on.
 
 `Hasher` is the process fold. It starts from the seed this process drew at startup, which no program can name,
 and it answers 32 bits:

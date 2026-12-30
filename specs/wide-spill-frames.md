@@ -9,84 +9,45 @@ category: register-allocator
 
 ## Documentation
 
-AArch64's `LDR`/`STR` unsigned-offset form does not carry a byte displacement. It carries a
-**12-bit count of ACCESS UNITS**, so a 64-bit spill slot reaches `4095 * 8 = 32760` bytes off
-the frame pointer and not one byte further. `arm64SlotDisplacement` is `16 + slot * 8`, so
-**slot 4094 is the first one with no form** — `16 + 4094 * 8 = 32768`, whose scaled count is
-`4096`, one past the field.
+### Addressing slots and incoming arguments
 
-x64 has no such ceiling in any reachable range: `[rsp + disp32]` takes a full 32-bit signed
-byte displacement directly, so `slotDisplacement` is a plain `Imm32` and the only limit it
-acknowledges is `i32.max`. wasm addresses locals by index and has no frame at all. **The
-ceiling is one target's, and it is the emitter that has to know it.**
+An arm64 word load or store with a scaled unsigned offset has 12 bits for the word index.
+At eight bytes per word, the largest displacement is `4095 * 8 = 32760` bytes.
+The frame record takes the first 16 bytes above `x29`, so `arm64WordDisp` gives slot
+`n` the displacement `16 + n * 8`. Slot 4094 is the first beyond the field.
 
-⚠⚠ **x64 HAS NO ADDRESSING CEILING AND A FRAME CEILING ANYWAY, AND THE TWO ARE NOT THE SAME
-QUESTION.** Reaching a slot is free there; OPENING the frame is not. Windows commits a thread
-stack one page at a time and only when the GUARD PAGE ITSELF is touched, so a `sub rsp, 32808`
-carries rsp eight pages past that page without ever accessing it, and the first write below lands
-on reserved-but-uncommitted memory: `0xC0000005`, at a frame size the arm64 ceiling happens to sit
-near for a completely unrelated reason. The prologue therefore WALKS the pages — `sub rsp, 4096` /
-touch / repeat — for any frame past one page. ⇒ **these two cases exercise both ceilings at once**:
-the arm64 imm12 displacement handling covers one target's, and the walk covers the other's. See
-`X64Backend.encodeStackProbe`.
+`arm64FrameAccess` uses the offset directly when it fits. Otherwise it computes the full
+address in `x17` and accesses the slot at offset zero. Vector loads and stores also require
+the displacement to fit their 16-byte scale.
 
-**THE THRESHOLD IS "MORE THAN ONE PAGE", AND THE EVIDENCE THAT FIXES IT IS A CASE THAT PASSES.**
-An emitted PE's optional header has `SizeOfStackReserve` = 268,435,456 (256 MiB) and
-`SizeOfStackCommit` = **4096 — exactly one page**. A thread therefore starts with ONE committed
-page and a guard page directly below it, and the guard services exactly ONE page of growth per
-fault. So the question a frame has to answer is not "how big am I" but **"do I LAND ON the guard
-page or step over it"**:
+The caller's stack pointer lies above the frame pointer by the frame size less the space
+reserved for outgoing arguments. When a function receives arguments on the stack, the
+arm64 prologue computes that address in `x16`. The function reads its incoming arguments
+relative to this base, so the size of its own frame contributes nothing to the load offsets.
 
-  • `x64-large-frame-arg7`'s frame is **6408 bytes, 1.56 pages** — and it is GREEN without a walk.
-    It lands one page below the committed region, which is the guard page itself: the fault fires,
-    the handler commits, execution resumes.
-  • These cases' frame is **32808 bytes, 8.01 pages** — it lands in the NINTH page, far below the
-    guard, in reserved address space with nothing watching it.
+On x64, `spillSlotOffset` places slot `n` at `rbp - (n + 1) * 8`. A signed 32-bit byte
+displacement covers the wide frames in these cases.
 
-⚠ **A 1.56-page frame is not UNCONDITIONALLY safe, and that is exactly why the threshold is one
-page rather than "whatever has passed so far".** Its safety depends on `rsp` sitting near the TOP
-of its committed page; the same function called with `rsp` low in that page reaches past the guard
-and faults. The only bound that holds wherever rsp sits is one page — a frame of exactly 4096
-reaches `rsp - 4096`, which is inside the guard page for every possible rsp — so the comparison is
-**strictly greater than 4096**, and a frame of exactly one page emits no walk at all. The case
-below pins the other side of that line: 4104 bytes, the smallest frame that must walk.
+### Reserving the stack
 
-⛔ **AND THE WALK MAY NOT TOUCH ONE BYTE BELOW THE FRAME BASE — A SEPARATE OBLIGATION FROM COVERING
-EVERY PAGE, AND THE ONE A GREEN THREAD COLLECTS ON.** A green thread's stack is memory of the heap with no
-guard under it: the check at a function's entry asks for the frame and no more, beside the room under the
-stack's limit. A walk that overshot the base by `4096 - (frameBytes mod 4096)` bytes, up to a whole page,
-could write past the low end of that stack. ⇒ the walk touches each page on the way down and last the base
-itself: every page is covered, consecutive touches being one page apart and the base less than a page below
-the last of them. arm64's prologue probes a frame over one page the same way (`specs/stack-guard-pages.md`).
+On Windows, touching the guard page grows a thread's stack. A single large subtraction
+from `rsp` can skip over that page and leave the first write in uncommitted memory.
+An adjustment of at most one page cannot skip the guard, wherever `rsp` starts in its page.
 
-⚠ **The cure the sibling ceilings took is not available here.** `wide-field-offsets.md`'s
-struct-field displacement is a compile-time constant at instruction selection, so the ISel
-folds it into the scratch base itself (`StdToArm64Conversion.addressFor`). A spill SLOT
-number does not exist at ISel — it is minted by the splitter, inside register allocation,
-which runs after. There is nothing for an ISel-tier fold to fold.
+For a framed x64 function, the prologue accounts for both the reserved slots and the
+registers it will push. If their combined size exceeds one page, `x64ReserveStack` touches
+each full page on the way down and the bottom of the reservation before those pushes.
+The arm64 prologue also probes a large frame (see [Stack guard pages](stack-guard-pages.md)).
 
-⚠ **And the scratch register cannot be x16.** The ISel mints `x16` producer/consumer pairs
-that later passes demonstrably splice ops between; a spill or a reload is exactly such a
-spliced op, so an encoder-tier `x16` materialisation for spill addressing would clobber a
-pending fold. `x17` — the other AAPCS64 IP scratch, outside the allocatable pool, and used
-only inside a single terminator (`arm64JumpTable`, which declares both) — is the one
-register no post-ISel splice can be sitting inside.
-
-⚠ **AND THE SPILL SLOT IS NOT THE ONLY FRAME REFERENCE THAT OUTRUNS THE FIELD.** An INCOMING
-STACK ARGUMENT is read at `[x29 + frameSize - outgoingArgSize + slot*8]`, a displacement the
-whole frame contributes to — so it passes the ceiling *sooner* than any spill slot does, and it
-is `Arm64PrologueEpilogue` rather than the encoder that mints it (only that pass knows the frame
-size). It folds the same way, into the same `x17`, through the same split.
+A green thread can use only the stack space its entry check secured. The last adjustment
+must use exactly the bytes still needed. Rounding it up to a page could put a probe below
+the stack even when every other probe is in bounds.
 
 ## Tests
 
 <!-- test: spill-slot-past-the-scaled-imm12 -->
-`sink(3)` is `4`, so `v0`..`v4110` are `5`..`4115` and their sum is
-`8468660`. Nothing about the arithmetic is the point: the point is
-**4111 values live at one program point**, which forces the splitter to spill
-4094 distinct values, whose highest slot is **4094** — the first with no
-scaled-imm12 form. It is the smallest program that reaches it: 4109 values stop
-one slot short and compile clean on every target.
+`sink(3)` returns 4. The sum uses all 4111 values from `v0` through `v4110`, putting pressure
+on the spill slots. The values range from 5 through 4115 and sum to 8468660.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -4217,14 +4178,9 @@ end 'main'
 ```
 
 <!-- test: wide-incoming-argument-past-the-scaled-imm12 -->
-`wide`'s ten arguments sum to `55`, so `v0`..`v4110` are `56`..`4166` and their
-sum is `8678321`. The arithmetic is again not the point: the point is that
-**`a8` and `a9` travel on the STACK** (AAPCS64 passes the first eight of a file in
-registers), so `wide` reads them at `[x29 + frameSize - outgoingArgSize + slot*8]`
-— and its 4111 live values put `frameSize` past the scaled field, so that
-displacement has no direct form either. It is a SECOND door on the same ceiling,
-in a second pass, and the first case cannot reach it: a function with eight
-arguments or fewer reads none of them from the caller's frame.
+The ten arguments to `wide` sum to 55. The first eight integers travel in arm64 registers.
+The caller passes `a8` and `a9` on the stack, so `wide` needs both its own spill slots and
+the caller's stack address. The 4111 values from 56 through 4166 sum to 8678321.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -8355,18 +8311,9 @@ end 'main'
 ```
 
 <!-- test: the-smallest-frame-that-walks-the-guard-pages -->
-`sink(3)` is `4`, so `v0`..`v521` are `5`..`526` and their sum is `138591`. The
-arithmetic is once more not the point: **522 values is the SMALLEST count whose x64 frame
-passes 4096**, and it passes it by 8 bytes — `4104`, one page plus a single word (521
-values reserve `4088` and emit a bare `sub rsp`). It is therefore the tightest REMAINDER
-the page walk can be handed, and the one place an off-by-one in it shows: `rsp-4096` is
-inside the frame, `rsp-8192` is 4088 bytes below its base, and the walk must touch the
-first and not the second. A walk that landed on its last PROBE rather than on the base
-would run this function on a frame 4088 bytes below its own, and the sum would come back
-wrong.
-
-The 4094-slot cases above cannot reach this edge — their remainder is 40 bytes of a
-32808-byte frame, eight pages in, where an off-by-one is one iteration among many.
+The 522 values from 5 through 526 sum to 138591. This smaller case exercises the
+page boundary. For example, a reservation of 4104 bytes needs one 4096-byte step and
+one eight-byte step. A second full step would go 4088 bytes below the reservation.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -8908,15 +8855,9 @@ end 'main'
 ```
 
 <!-- test: a-walking-frame-on-a-green-threads-stack -->
-`wide` reserves the SAME 4104-byte frame as the case above and opens it on a GREEN THREAD's stack rather
-than the process's: 64 spawns in turn, each on a first stack that has to grow before the frame passes its
-entry check, each answering `138591`. The check asks for the frame and no more, so a walk that overshot
-the base by the frame's 4088-byte remainder would write below what was asked for.
-
-⚠ **ONE SPAWN IS NOT THE GATE, AND THAT IS WHY THERE ARE 64.** Whether the page under a given green
-thread's stack happens to be mapped is the allocator's business: where it is, the overshoot silently
-corrupts a neighbour instead of faulting, and the sum still comes back right, so a single spawn can
-pass against an overshooting walk; 64 fresh stacks is what makes the fault the outcome.
+Here each call to `wide` runs on a green thread. The caller starts 64 calls in turn
+and checks that every one returns 138591. A probe outside the space reserved for the
+frame could damage an adjacent allocation even if the sum on that stack is correct.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

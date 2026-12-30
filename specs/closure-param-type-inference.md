@@ -59,13 +59,8 @@ transform passes exactly two, so `b` would read the environment POINTER as its v
 degrade to `a`. It would compile clean and print a plausible number — `sum=6` for `[1, 2, 3]`, the right answer
 to a different question.
 
-⭐ **EVERY CONTAINER'S `map` IS AN ORDINARY DECLARED FUNCTION.** `nums.map(f)` is a call to
-`stdlib/Interfaces.maxon`'s `extension Iterable` — `map(transform ElementTransform)` — so the arity half and
-the parameter-TYPE half are both what a function-typed argument's own agreement rule answers:
-**E3005 `argument type mismatch for 'transform': expected 'fn(int) returns int', got 'fn(int, int) returns
-int'`**, at the ARGUMENT's own column. No container synthesizes a `map` of its own, so there is no
-transform-specific arity diagnostic: a wrong-arity transform is the same mistake as any other function value
-of the wrong shape at a function-typed parameter, and it reads the same.
+`nums.map(f)` calls `Iterable.map`. Its `transform` parameter expects a function of one
+element. A two-argument function fails the ordinary argument-type check with E3005.
 
 This is `stdlib-loading.md`'s `print` finding one surface over, and the `sleep` precedent before it —
 *"a builtin's bespoke argument rejection, replaced by the ordinary one"* — and it is the shape a retirement

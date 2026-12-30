@@ -156,11 +156,8 @@ Stack trace:
 ```
 
 <!-- test: handler-binding-read-by-the-diverging-call -->
-The caught error is BOUND and read by the diverging call's argument — the shape
-`maxon-bin/Testing/SpecWorkerPool.maxon` writes, where the handler interpolates
-`e.displayReason()` into the abort message (spelled `{e}` here — the same rendering rule, on an error type this
-file can declare). The interpolation's temporary is the handler's own and
-must be released before the block terminates.
+The handler binds the caught error and interpolates it into the diverging call's argument.
+The temporary string belongs to the handler and must be released as the block ends.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -409,9 +406,8 @@ Stack trace:
 ```
 
 <!-- test: handler-tail-always-throwing-call -->
-An `otherwise` handler used for its VALUE whose last statement is a PROPAGATING `try` on a function
-that can only ever throw. The success path is taken, so the handler never runs. This is the shape
-`maxon-bin/Compiler/Compiler.maxon` writes at every `refuseCompile` gate.
+A value-producing `otherwise` handler ends with a propagating `try` whose callee always
+throws. This case takes the success path, so the handler never runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -495,10 +491,8 @@ worker 7 died
 ```
 
 <!-- test: handler-tail-always-throwing-sibling-method -->
-The always-throwing declaration is a METHOD, called bare from a sibling method's handler tail — the
-shape `maxon-bin/Compiler/Lexer.maxon` writes, where `failInterp` stashes the real lexer error and
-unwinds through the shared `CursorError` channel. The `try` target carries the callee's RESOLVED
-registration name (`Type.method`), so the sweep's key and the call's key are the same one.
+The handler ends with a bare call to a sibling method. Resolving that call against the
+receiver must identify the same always-throwing method as a qualified call would.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

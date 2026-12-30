@@ -836,18 +836,9 @@ error E3005: <fragment>:4:6: Value -1 is outside the range of 'ElementIndex' (in
 
 ### A negative index the compiler cannot fold
 
-A value the compiler cannot see is refused by a runtime guard instead, and that refusal is a range
-violation rather than an error the type declares — so it PANICS, uncatchably, and the `otherwise` written
-around the call is never entered. The three cases below are the three shapes that matter: a READ, a WRITE
-with an `otherwise` around it, and `insert`.
-
-⚠ **THE THREE DO NOT ALL PANIC IN THE SAME PLACE, AND THE DIFFERENCE IS WHERE THE MEMBER'S BODY IS.**
-`insert` is served from `stdlib/Array.maxon`, so its guard stands at that function's ENTRY and the panic
-names `Array.maxon` with an `Array.insert` frame — the ordinary `RangeCheckParamSite` shape.
-`get` and `set` this compiler lowers INLINE, so there is no entry to stand at: the guard
-goes at the CALL, the panic names the caller's own line, and there is no callee frame to print
-(`Parser.recordArmServedIndexRangeCheck`). The RANGE is the same one either way — both read it out of the
-same declaration in `stdlib/Array.maxon` — and only the position the failure is reported at differs.
+`get`, `set` and `insert` all take an `ElementIndex`. Converting a negative value to that
+unsigned type fails before the call. Each case handles the failed cast separately from
+any error the array operation could throw.
 
 <!-- test: get-of-a-laundered-negative-index-fails-the-cast-to-an-element-index -->
 A negative index the compiler cannot fold is refused by the cast to `ElementIndex`, which fails into its own `try`: `get`
@@ -986,18 +977,10 @@ end 'main'
 7
 ```
 
-### `appendMemory` — the same append, entered through the MEMORY instead of the array
+### `appendMemory` copies the elements of a buffer
 
-`stdlib/Array.maxon:234` declares `appendMemory(source ElementMemory)`, and `:223` builds
-`append(other Self)` out of it — `append`'s whole body is `appendMemory(other.managed)`, because the
-array half of `other` was never read. Since the envelope collapse an `Array` IS its
-`__ManagedMemory`, so a caller who already HOLDS the memory would otherwise have to wrap it in an
-`Array` record just to hand it over: `StringBuilder.appendBytes` paid one allocation PER APPEND
-(`stdlib/String.maxon:871`, this member's one corpus caller).
-
-⇒ The two spellings are ONE operation, ONE argument rule and ONE emission. What is NOT folded is the
-SENTENCE: `append` declares its parameter `other` and `appendMemory` declares it `source`, so a
-refusal names the parameter of the method the author actually wrote.
+`Array.appendMemory` takes a `__ManagedMemory` buffer directly. For a copyable element type,
+it clones the source before appending it. The caller retains the original buffer.
 
 <!-- test: appendMemory-copies-a-raw-buffers-elements -->
 <!-- tier: stdlib -->
@@ -1034,9 +1017,9 @@ end 'main'
 
 <!-- test: appendMemory-takes-another-arrays-managed-and-preserves-it -->
 <!-- tier: stdlib -->
-### `stdlib/Array.maxon`'s own spelling — `append` is a caller of this member
-The receiver gains the source's elements, and the source is only read and copied out of, exactly as
-`append`'s is: the exit code is the receiver's sum (10) times ten plus the source's two elements (7).
+### Copying from another array's buffer
+
+The receiver's sum is 10. Reading both elements of the source again adds 7 to ten times that sum.
 ```maxon
 function main() returns ExitCode
 	var a = FullRangeIntArray from [1, 2]

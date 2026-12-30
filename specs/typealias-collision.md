@@ -132,11 +132,8 @@ end 'main'
 
 
 <!-- test: project-export-shadows-stdlib-export -->
-A project file EXPORTS a typealias whose bare name the standard library also
-declares `public` (here `StringArray`, from `stdlib/Json.maxon`). A library declaration
-never takes part in ambiguity, so a bare reference from a file that declares neither
-means the project's `lib.StringArray` — an array of `ExitCode` here, which the library's
-`Array with String` could not hold.
+The project exports `lib.StringArray`, an array of `ExitCode`. The bare name in another module refers to the
+project's alias. Its elements distinguish it from the built-in `Array with String` alias.
 ```maxon
 // --- file: lib/types.maxon
 export typealias StringArray = Array with ExitCode
@@ -507,9 +504,8 @@ end 'main'
 ```
 
 <!-- test: a-user-type-beside-the-librarys-alias-is-what-the-bare-name-means -->
-The cross-KIND pair: a user `type` against `stdlib/Builtins.maxon`'s public `typealias FullRangeInt`, read from a
-third file as a static call's base. The library's declaration takes no part in ambiguity, so the bare name
-is the user's `type`, the only one of the two with a `create`.
+The program declares a record named `FullRangeInt` alongside the built-in integer alias. A third file must
+resolve the call to the record's `create` method.
 ```maxon
 // --- file: lib/p.maxon
 export type FullRangeInt
@@ -558,9 +554,8 @@ end 'main'
 ```
 
 <!-- test: a-user-type-beside-the-librarys-type-is-what-the-bare-name-means -->
-A user `type Clock` exported beside `stdlib/Clock.maxon`'s public `Clock`, read bare from a third file. The
-library's declaration moves out of the user's way (`__Clock`) and takes no part in ambiguity, so the bare
-name is the user's type, the one with a `make`.
+The program exports its own `Clock`. The bare name in a third file must identify the user's type, which has
+a `make` method.
 ```maxon
 // --- file: lib/clock.maxon
 export type Clock

@@ -9,176 +9,43 @@ category: system
 
 ## Documentation
 
-The stdlib loader loads every module under `stdlib/` into EVERY compile
-(`stdlib-loading.md`). Those modules declare ordinary English type names — `Clock`, `DurationMs`,
-`ParseError`, `Promise`, `Parsable` — so the question "what happens when a user program declares one of
-them too?" is not hypothetical for any of them.
+A program can define its own type, interface or alias with the same name as a library declaration.
+The bare name in the program selects the visible program declaration. A qualified name such as
+`stdlib.StringArray` selects the library's declaration. Library code sees only its own declarations.
 
-**THE RULE: a user declaration and a stdlib module's of one TYPE name coexist, and the library's never
-takes part in ambiguity.** The user's file means the user's declaration; a library file never sees an
-author declaration and keeps its own; any OTHER author file that sees that one author declaration means
-it too, and reaches the library's as `stdlib.Name`. Only two visible AUTHOR declarations are ambiguous
-(E3063, listing each as `dir.Name` — `export.Name` at the project root). Coexisting is
-load-bearing rather than cosmetic: `parsable-interface.md`'s cases declare their own `enum ParseError`
-while implementing the stdlib's `interface Parsable`, so a rule that refused the pair would refuse the
-specs that stdlib module exists to unblock. Every case below declares the name and reads it in ONE file,
-whose one visible author declaration is what the bare name means.
+For example, the cases in `parsable-interface.md` declare a program's own `ParseError` while implementing
+the library's `Parsable` interface.
 
-A FREE FUNCTION follows a different rule: a user free function outranks a stdlib module's of the same name
-for user code (see the bullet under *What the rule must NOT do*).
+### Resolving library references
 
-### What the rule actually requires
+A user enum named `ParseError` can coexist with the library's `ParseError`. The code for `int.fromString`
+still uses the library's `invalidFormat` case, even when the user's enum lacks it.
 
-The rule's SHAPE is not what "the user wins" suggests at first reading:
+### Calls and values across module boundaries
 
-| program | result |
-|---|---|
-| user `enum ParseError { mine }`, matched in `main` | compiles, exit 5 |
-| the same program, ALSO calling `int.fromString("41")` | compiles, exit 42 |
+A program may define its own `Clock`. A call on that type selects its own `Clock.nowMs`. The language
+reserves names beginning with `__` for internal use, so a user cannot write `__Clock.nowMs` to reach a
+library declaration. A free function declared in the program, such as `sleep`, also takes precedence in
+that program. The cases in `stdlib-loading.md` check which declaration supplies the result type.
 
-The second row is the whole story. `int.fromString` is rewritten to `stdlib/Builtins.maxon`'s
-`__int_fromString`, whose body throws `ParseError.invalidFormat` — a case the user's `ParseError` does not
-have. Both work at once, so the rule is not resolving one name to one declaration program-wide: **the
-user's declaring file sees the user's declaration and stdlib code keeps its own.** Parse ORDER would give that scoping for
-free — parse all of `stdlib/` first and every reference inside a stdlib body is bound before the user's
-declaration overwrites the registry entry.
+The result of `Directory.currentPath()` remains a library `FilePath` even when the program declares a type
+with the same name. Method calls on the result and reads of its fields use the members of the returned
+type. The program's own declaration cannot change that type's layout or the methods available on it.
 
-### Why the compiler cannot get it the same way — and what it does instead
+### Aliases and declarations in the same scope
 
-the compiler's front end is a WHOLE-PROGRAM DECLARATION SWEEP: `queryProgramSignatures` folds every file's
-declarations into one index BEFORE any file is parsed, and the real parse of every file — stdlib and user
-alike — then resolves names against that finished index. There is no "already bound" state for a stdlib
-body to have been parsed into, so reordering the files changes nothing. That is the rewrite's thesis
-working exactly as designed, and it is what makes this rule a SCOPING mechanism in the compiler rather than a
-tie-break.
+A user record named `FullRangeInt` can coexist with the built-in integer alias. A program can also
+declare a narrower `DurationMs`. The case `user-ranged-typealias-wins-over-a-listed-module` checks that
+the range of the program's own alias governs a cast in its module.
 
-The obvious rule — "a user declaration displaces a stdlib one" in every declaration registry — gets
-one half right and the other wrong:
-
-- a user `type Clock`, `enum CursorError`, `interface Parsable` or ranged `typealias DurationMs` shadowing
-  a stdlib module's — **compiles and runs, the user's declaration answering**;
-- a user `enum ParseError { Invalid = 1 }` — **`error E3034: stdlib/Builtins.maxon:222:11: unknown enum
-  case: 'invalidFormat'`**, twice, inside a file the author never opened. `Builtins.maxon` REFERENCES the
-  name it declares, so displacing its declaration retargets its own body at the user's enum.
-
-So two declarations of one name have to coexist, and the compiler identifies aggregates by NAME all the way down —
-`structRef(name)`, `aggregateNameFor`, `__destruct_<name>`, `__layout_<name>`, both enum registries, the
-interface registry. Coexisting therefore means one of them is RENAMED.
-
-**THE STDLIB ONE MOVES, into the space `E2051` already reserves.** It is the identical trade
-`ProgramSignatures.reservedIfDeclared` makes for a contested COMPILED name one namespace over, and for the
-identical reason: `__` is a prefix no declaration may take, so the moved name contests nothing and no user
-program can reach it. `stdlib/Clock.maxon`'s `type Clock` becomes `__Clock` — declaration, `Self`, methods
-(`__Clock.nowMs`) and cross-module references alike — and a user program's own `Clock` keeps the bare name.
-It happens ON CONTEST ONLY: a program that shadows nothing renames nothing.
-
-The rename is applied to the stdlib file's IDENTIFIER TOKENS, once, at `Parser.create`. That is the whole
-design rather than an implementation note: a rename that reached the declaration and missed one of the
-derived spellings above would be a SILENT WRONG ANSWER rather than a compile error, so there is deliberately
-no roster of doors to keep complete. It is sound because it is UNIFORM over stdlib source — a name renamed
-at its declaration is renamed at every stdlib use of it — so everything stdlib-internal is unchanged and
-only the cross-file reachability of the bare name moves, which is exactly the rule.
-
-### The one shape the rename cannot cover, and is refused for
-
-A MEMBER of a stdlib type spelled exactly like a contested TYPE name — a field, a method, or an argument
-label — is reachable from USER code, whose tokens are never rewritten. The stdlib declaration `var
-ParseError` would become `__ParseError` while a user's `x.ParseError` stayed bare, and the two sides would
-disagree about one name. Both shapes are token-shaped (an identifier PRECEDED by `.`, or one FOLLOWED by
-`:`), so the contest detects them and refuses the program with **E3112** rather than risking it. Nothing in
-`stdlib/` does this today; the refusal is what makes that a checked fact rather than an assumption.
-
-### ⭐⭐ What the rename must still leave WORKING: the moved declaration's own members
-
-The soundness argument above is about NAMES — *"only the cross-file reachability of the bare name moves"* —
-and a name is not the only thing that crosses that file boundary. A **VALUE** does too. A stdlib module
-whose signature mentions the contested type keeps handing user code values of it: `stdlib/Directory.maxon`'s
-`Directory.currentPath()` returns a `FilePath`, and under a user `type FilePath` that result is a
-`__FilePath`. The value is fine; what needs care is every operation on it whose callee the compiler spells
-out of the value's own TYPE.
-
-**A method call is exactly that.** `p.toString()` is dispatched by joining the receiver's resolved type name
-to the member — `__FilePath.toString` — and a reserved-CALL door that read the `__` as *"the author reached
-for a compiler intrinsic"* would refuse it with **E3004**, about a callee no author wrote and about a function
-the program plainly declares. Those are two different meanings sharing one spelling: the `__` of
-`__mm_alloc` is a PREFIX THE COMPILER RESERVED, and the `__` of `__FilePath` is a NAME THIS COMPILE MINTED.
-
-⚠ **A FIELD read has no such callee, and the difference is what pins the rule.** `info.isDirectory`
-on a `__FileInfo` reads the value's own layout and names nothing — pinned below beside the method case.
-So the hazard is not *"a renamed declaration is broken"*; it is precisely *"a callee the compiler mints
-out of a renamed type"*.
-
-⇒ The exemption keys on the **MINT**, which is the fact the name's shape cannot carry
-(`Parser.requireCalleeIsNotReservedName`, `CalleeMint.resolvedTypeQualifier`). It is deliberately NOT a
-widening of the reserved space: the head must be one THIS COMPILE minted, some file must DECLARE the
-callee, and the head must not be bytes a user file's author typed — which is why
-`error.the-mint-is-not-reachable-from-user-code` below holds. `__Clock.nowMs()` written out in a user
-file is still refused; `c.nowMs()` on a value of the moved declaration is not.
-
-### What the rule must NOT do
-
-- **A collision between two STDLIB declarations stays a collision.** Two stdlib modules declaring one type
-  name is a maintainer's bug in `stdlib/`, not a shadow, and the whole-program duplicate check exists to
-  catch it. It is not pinnable from a fragment — a fragment cannot add a module to `stdlib/` —
-  so it is stated here and enforced by that check.
-- **A collision between two USER declarations stays a collision**, exactly as `type-name-collision.md`
-  pins it. Shadowing is about PROVENANCE, not about tolerating duplicates.
-- ⛔ **A FREE-FUNCTION-name collision is NOT a collision.** A user `function sleep` compiles clean —
-  not an `E3006` naming `stdlib/Sleep.maxon` — and the USER's body is what its own
-  call sites reach, which is the rule above applied to a free function rather than an exception to it.
-  `stdlib-loading.md`'s `a-user-free-function-outranks-the-stdlib-modules` and
-  `a-value-returning-user-free-function-outranks-a-void-stdlib-one` are the pair that RUN it — the second
-  is the negative control. Where a genuine stdlib-path diagnostic does
-  arise it is documented rather than pinned in a `maxoncstderr` block, because the path is machine-dependent — the same
-  reason `stdlib-loading.md`'s collision rule gives.
-- ⚠ **A METHOD is NOT a free function, and the shadow reaches it — deliberately.** A user `Clock.nowMs`
-  requires a user `type Clock`, which IS a shadow, so the stdlib method has already moved to
-  `__Clock.nowMs` by the time the duplicate-function check runs and there is nothing to collide with.
-  A user `type Clock` declaring `static function nowMs()` compiles, and the call resolves to the
-  USER's. That is the rule working, not an exception to it — the whole point is that the user's
-  declaration answers user code — and it is why this bullet is about FREE functions: they have no type to
-  shadow, so nothing moves.
-
-### The kind that needs no rename: a `typealias`, in ANY form
-
-A typealias is resolved per reading file, so a stdlib module's alias and a user's declaration of that
-name never need to share one spelling: the shadow contest does not move an alias, and it does not need
-to — **the reading file settles it instead of a rename.** In the user's declaring file the user's own
-declaration answers; a library file never sees it; and a third author file that sees it and no other
-author declaration of the name means it too, writing `stdlib.Name` for the library's. The two are two
-types even over one range, so a value crosses between them only through a cast. A
-user's own ranged `typealias DurationMs` coexists with `stdlib/Clock.maxon`'s `public` one and answers
-for the user's file, including for its RANGE, which is what `user-ranged-typealias-wins-over-a-listed-module`
-below observes.
-
-⚠ **This holds whatever FORM either declaration takes, and a wrong answer inside `stdlib/` itself is
-what that prevents.** Asking whether the two declarations are the same alias FORM is a proxy for
-"neither can see the other" that fails in two directions:
-
-- **A user NOMINAL declaration against a stdlib module's alias.** Under that proxy `type FullRangeInt`
-  against `stdlib/Builtins.maxon`'s `typealias FullRangeInt` is `E3006` — blamed on the STDLIB line,
-  because stdlib merges last and is therefore the "newcomer" — plus `E3009` at
-  `stdlib/Builtins.maxon`'s `__FloatSignBit`, where the module's own `i64.min as FullRangeInt` resolves to the USER's
-  struct. Both diagnostics name a file the author never opened. The four nominal keywords all reach it,
-  and `enum`/`union` reach only the first: they resolve to `integer` as an alias does, so the module's
-  own uses still type-check.
-- **Two aliases in different FORMS.** Under that proxy a user `typealias DecimalDigit = function(…)`
-  against the stdlib ranged one is `E3061`, though neither file can name the other's declaration either.
-
-**The property that makes a pair legal is that each declaration can be NAMED apart from the other** —
-by its file, its directory, or its layer (`stdlib.Name`) — and the form they are written in is not a proxy
-for it. Two declarations that no spelling tells apart still collide: `type-name-collision.md`'s
-`error.crossfile-type-and-exported-typealias` pins a nameable pair in one directory, and
-`two-user-declarations-still-collide` below pins the same-file one.
+The library and the program have separate scopes. Two declarations in the same scope still collide,
+as the case `two-user-declarations-still-collide` checks.
 
 ## Tests
 
 <!-- test: stdlib-user-shadows.user-ranged-typealias-wins-over-a-listed-module -->
-`stdlib/Clock.maxon` declares `typealias DurationMs = int(0 to u64.max)` and is loaded into this compile.
-A user file declaring its own `DurationMs` over a NARROWER range is legal, and the range in force in that
-file is the USER's: `50` is outside `int(0 to 10)` and is refused against it, where the stdlib module's
-range would have accepted it. The rejection is the observation — a program that merely compiled would not
-say WHICH declaration answered.
+The library declares `DurationMs` over `int(0 to u64.max)`. The program's own `DurationMs` ranges from 0 to
+10, so the refusal of 50 identifies which declaration the program sees.
 ```maxon
 typealias DurationMs = int(0 to 10)
 
@@ -264,10 +131,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-method-shadows-a-listed-modules-method -->
-A METHOD moves with its type. `stdlib/Clock.maxon` declares `Clock.nowMs`, and a user `type Clock` that
-declares its own is NOT `E3006` against it: by the time the duplicate-function check runs the stdlib method
-is `__Clock.nowMs`, and the call resolves to the user's. A FREE function has no type to move; a user
-`function sleep` outranks `stdlib/Sleep.maxon`'s by the free-function rule instead (`stdlib-loading.md`).
+The program's `Clock.nowMs` belongs to its own `Clock`. A call on that type resolves to the user's method.
+The free function cases in `stdlib-loading.md` check resolution without a receiver.
 ```maxon
 type Clock
 	export var x as Integer
@@ -371,18 +236,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: stdlib-user-shadows.error.the-mint-is-not-reachable-from-user-code -->
-⭐ **THE MINTED NAME IS NOT A NAME USER CODE MAY *WRITE* IN A CALL, AND THAT IS THE WHOLE SAFETY ARGUMENT
-FOR MOVING THE STDLIB DECLARATION INTO THE RESERVED SPACE.** `stdlib/Clock.maxon`'s `Clock.nowMs()` becomes
-`__Clock.nowMs()` under this shadow, and the reserved-CALL door has to admit that callee wherever the
-COMPILER put those bytes there — so the exemption is scoped to the head's PROVENANCE rather than to the
-name: a stdlib file (whose identifier tokens the contest rewrote) or a `CalleeMint.resolvedTypeQualifier`
-dispatch (whose head is a resolved type). This program is neither — the author typed `__Clock` — and it
-stays refused. Unscoped, it would COMPILE AND RUN, returning the stdlib monotonic clock, while the
-identical call in a program with no shadow is refused. The diagnostic below is,
-position aside, the very one a program with no shadow gets, which is the point: whether a user may WRITE
-`__Clock.nowMs` must not depend on an unrelated declaration elsewhere in the program.
-⚠ The sibling cases above reach that same function through a VALUE, which is not this — see
-`a-method-on-a-value-of-the-moved-declaration`.
+Even when the program defines `Clock`, it cannot spell a reserved name such as `__Clock.nowMs` to call a
+library method. The receiver cases above exercise calls on actual values.
 ```maxon
 type Clock
 	export var y as Integer
@@ -399,12 +254,8 @@ error E3004: <fragment>:7:17: call to undefined function '__Clock.nowMs': the '_
 ```
 
 <!-- test: stdlib-user-shadows.error.a-user-reserved-declaration-beside-a-shadow -->
-⚠ **A USER `__` DECLARATION IS E2051 WHETHER OR NOT IT COLLIDES WITH A MINT, AND THE DIAGNOSTIC POINTS AT
-THE USER'S OWN LINE.** This case is the TYPE half, and what guards it is that the mint re-probes past every
-name a user declaration already holds — even an ILLEGAL one — so `Clock` moves past this declaration
-instead of landing on it. Without that, the E2051 would be suppressed and the program refused with
-`E3006: stdlib/Clock.maxon:10:13: duplicate definition of '__Clock'` — the mint's own collision, reported
-inside a file the author never opened. The case below is the other half.
+A type declaration beginning with `__` must produce E2051 at the user's declaration. A user type named
+`Clock` in the same file must not change that diagnostic.
 ```maxon
 type __Clock
 	export var x as Integer
@@ -480,12 +331,8 @@ error E3006: <fragment>:6:6: duplicate definition of 'Clock' — already declare
 ```
 
 <!-- test: stdlib-user-shadows.user-type-coexists-with-a-listed-modules-typealias -->
-`stdlib/Builtins.maxon` declares `public typealias FullRangeInt`, and a user program declaring its own
-`type FullRangeInt` compiles. Two refusals are what it must avoid, both inside a file the author never
-opened: `E3006` blaming the stdlib declaration as the duplicate — stdlib merges after the user's files, so
-the stdlib line is the "newcomer" — and `E3009: Cannot cast from int to struct` at `stdlib/Builtins.maxon`'s
-`__FloatSignBit`, where the module's own `i64.min as FullRangeInt` would resolve to the USER's struct if the
-bare, whole-program struct registry were consulted first.
+`FullRangeInt` denotes a built-in integer alias in library code. The program may declare a record with that
+name and invoke its own factory.
 
 The two declarations sit in two layers, so neither is a duplicate of the other: the user's file means its
 own `type`, and the library file never sees it. The same program with the type named `UserFullRangeInt`
@@ -511,11 +358,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-enum-coexists-with-a-listed-modules-typealias -->
-The same pair with an `enum` against `stdlib/Builtins.maxon`'s unmarked `typealias RepeatCount`, and it
-is the half that shows the two refusals are SEPARATE. An enum resolves to `integer` exactly as a ranged
-alias does, so `stdlib/Builtins.maxon`'s own uses of `RepeatCount` type-check and no `E3009` can arise —
-only the duplicate check could refuse it.
-Correct resolution with a registry that treats the pair as duplicates would still refuse this.
+The program's `RepeatCount` is an enum. The name resolves to that enum in its defining module.
 ```maxon
 enum RepeatCount
 	first = 1
@@ -531,9 +374,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-union-coexists-with-a-listed-modules-typealias -->
-A `union` against `stdlib/Builtins.maxon`'s `public typealias PadWidth`. Listed for the same reason the
-`enum` case is: the rule is about the KEYWORD-INDEPENDENT namespace, so every declaration kind that
-files a name has to be observed, not inferred from the one that was.
+The program may declare a union named `PadWidth` and use its cases.
 ```maxon
 union PadWidth
 	narrow
@@ -553,9 +394,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-interface-coexists-with-a-listed-modules-typealias -->
-An `interface` against a stdlib module that is NOT `Builtins.maxon`: `stdlib/testing/testing/Testing.maxon` declares
-`public typealias Tolerance = float(0.0 to f64.max)`. The rule is a property of provenance and the reading
-file, not of one module, and a case anchored only in `Builtins.maxon` could not tell the two apart.
+The testing library declares `Tolerance` as a public float alias. A user can declare an interface of that name.
 ```maxon
 interface Tolerance
 	function score() returns ExitCode
@@ -581,10 +420,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.user-function-alias-coexists-with-a-listed-modules-ranged-typealias -->
-Two `typealias` declarations of one name in two files, in DIFFERENT forms — a user function alias
-against `stdlib/Builtins.maxon`'s ranged `DecimalDigit`. A same-form test would refuse it with `E3061`,
-again blamed on the stdlib line. Both aliases are unmarked, and an unmarked alias is directory-local
-whatever its form, so the two coexist and each answers for its own file.
+The program gives `DecimalDigit` a function type. The alias must be callable where the program declares it.
 ```maxon
 typealias DecimalDigit = function(ExitCode) returns ExitCode
 
@@ -605,12 +441,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.the-listed-module-keeps-its-own-alias -->
-⭐ **The discriminating case: it is not enough that no diagnostic is raised.** Every case above would
-also pass if `stdlib/Builtins.maxon`'s `FullRangeInt` meant the user's struct and the compiler simply
-did not complain about it. Here the user owns the name AND the program runs stdlib code that depends
-on the module's own meaning of it — `stdlib/Builtins.maxon`'s `let __FloatSignBit = i64.min as
-FullRangeInt` is the sign bit float printing reads, and it is a CONST INITIALIZER, evaluated in every
-compile. A wrong answer inside the module shows up as the negative sign, not as an error.
+The program constructs its own `FullRangeInt` record and prints a positive and a negative float. The output
+checks that this declaration leaves the sign of each formatted value intact.
 ```maxon
 typealias Value = int(0 to 200)
 
@@ -638,18 +470,9 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-user-container-over-the-shadowed-name -->
-⭐⭐ **The case that witnesses the MEMORY-SAFETY half, and it is the one the case above can only reach by
-accident.** A container's ELEMENT is classified by a tier that has no reading file — `typeIsManaged`, and
-the drop and clone routers behind it — so for a name that is a `type` in one file and a `typealias` in
-another, an element left as the bare name makes them GUESS. **Without the element mint,**
-`stdlib/Builtins.maxon`'s own `typealias FullRangeIntArray = Array with FullRangeInt` has its element read as a
-user program's struct, so printing a float drops an array of INTEGERS through `__destruct_FullRangeInt` —
-**exit 0xC0000005, no diagnostic and no output.**
-
-Here BOTH containers are live at once and each must keep its own element: the user's `ValueBoxes` holds
-`FullRangeInt` STRUCTS that own their boxes, while `print("{x}")` runs the library's big-integer path over its
-own array of `FullRangeInt` LIMBS. The declaring file decides the element, so the two are two instances — and
-a compiler that fused them either faults on the limbs or leaks the boxes.
+The program uses an array of its own `FullRangeInt` records and formats a float in the same function.
+Reading the fields back checks the element type of `ValueBoxes`. The printed text checks that the same
+name in the program leaves float formatting intact.
 ```maxon
 typealias Value = int(0 to 200)
 
@@ -684,14 +507,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.the-format-spec-path-keeps-the-modules-alias -->
-⭐⭐ **The route the two cases above cannot reach, and it was still wrong when they went green.** Float
-printing enters `stdlib/Builtins.maxon` through `__float_toString`; an INTEGER format spec — `"{n:x}"`,
-`"{n:b}"`, `"{n:o}"`, `"{n:d}"` and their padded forms — enters somewhere else entirely, at
-`__int_toStringFormatted(value FullRangeInt, …)`, whose FIRST PARAMETER is the contested name. Nothing about
-a working float path constrains it: a compiler that resolved `FullRangeInt` correctly for the module's
-arrays and still let its meaning slip in this signature passes every case above and faults here —
-**exit 0xC0000005 with no diagnostic and no output at all**, the plain integer
-argument arriving at a parameter typed as the user's STRUCT.
+Integer formatting must preserve integer arguments even when the program defines a record named
+`FullRangeInt`. This case exercises hexadecimal, binary, octal and decimal formats, including padding.
 
 One case covers all four bases deliberately: they are not four features but one entry point, reached
 through one lowering, so a fix that reached only the base the case happened to name would be a fix that
@@ -730,10 +547,8 @@ beef|BEEF|137357|1011111011101111|00beef|48879
 ```
 
 <!-- test: stdlib-user-shadows.the-format-spec-path-control-under-an-uncontested-name -->
-The CONTROL for the case above, and the reason its failure can be attributed to the name rather than to
-the format specs. Byte for byte the same program with the type renamed to `UserFullRangeInt`, so nothing in
-`stdlib/Builtins.maxon` is contested — same six spellings, same expected text. A fault in the case above
-that this one does not share is therefore a fault of the SHADOW and not of `"{n:x}"`.
+The control uses the same format strings and values with a record named `UserFullRangeInt`. Both programs
+must print the same text.
 ```maxon
 typealias Value = int(0 to 200)
 
@@ -767,8 +582,8 @@ beef|BEEF|137357|1011111011101111|00beef|48879
 ```
 
 <!-- test: stdlib-user-shadows.a-library-file-is-unaffected-by-an-authors-same-named-export -->
-A user EXPORTS `Byte` over `float`; `stdlib/String.maxon`, whose own `Byte` is `int(0 to u8.max)`, still
-compiles and serves `toByteArray`, because a library file never sees an author declaration (105 + 1).
+A user exports `Byte` over `float`. The bytes returned by `String.toByteArray` retain the built-in range
+`int(0 to u8.max)`.
 ```maxon
 // --- file: wide/wide.maxon
 export typealias Byte = float(0.0 to 1.0)
@@ -789,8 +604,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-library-file-is-unaffected-by-an-authors-same-named-type -->
-A user EXPORTS `type FilePath` in another file; `stdlib/Directory.maxon`'s own `FilePath` still answers its
-return value, and the user's is named through its directory (4 + 9).
+A program exports a record named `FilePath` in a separate module. `Directory.currentPath` still returns the
+library's path type, and the program reaches its own record by its qualified name.
 ```maxon
 // --- file: lib/path.maxon
 export type FilePath
@@ -813,10 +628,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.an-authors-array-beside-an-extension-alias-leaves-the-librarys-alias-the-librarys -->
-A program declares its own `type Array` and an `extension Array` whose nested alias `SortComparator` the library's
-`stdlib/helpers/sort/insertionSort.maxon` also declares. The program sweeps first, so the only `SortComparator` filed
-when `stdlib/Array.maxon` reads the name is the author's, which a library file never sees: the library keeps its own
-and the program compiles and runs.
+The program declares its own `Array` and a nested `SortComparator` in an extension. The library's sorting
+methods keep the comparator declared on the library's `Array`.
 ```maxon
 // --- file: arr.maxon
 type Array
@@ -976,8 +789,8 @@ Stack trace:
 ```
 
 <!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-bare -->
-`stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so for an author file it does not exist: its bare
-name is an unknown type.
+The unmarked `ParentComponentRule` enum in the file path module is invisible to a program. Its bare name is
+an unknown type.
 ```maxon
 function bare(r ParentComponentRule) returns ExitCode
 	return 1

@@ -8,13 +8,15 @@ category: language
 
 ## Documentation
 
-A module-level `let`, and a `static let` in a type, is a constant of the program: it is initialized by a literal or
-by a call of a **literal factory**, a static function of a type that is not generic, itself not generic and throwing
-nothing, whose body is one `return` of a record literal over its parameters and constants (`Database.create()` with
-`return Self{n: 7}`). Any other call in its initializer is refused: **E3220** names the call and the binding it
-initializes. This holds for every other kind of callee: a generic type's `create()`, a factory whose body runs code or
-returns a tuple, a generic alias, a boxed union, an interface or a record built by another call, a factory of a stdlib
-module that is no literal factory (`FilePath.separator()`), and a call given arguments that are themselves such calls.
+A module-level `let` and a type's `static let` are constants. Their initializers can use literals,
+union cases, `create` on `Array` or `FixedArray`, and calls to **literal factories**.
+A literal factory is a static function on a non-generic type. It has no type parameters, throws
+nothing and contains one `return` of a record literal built from its parameters and constants,
+as in `Database.create()` with `return Self{n: 7}`.
+
+**E3220** names the disallowed call and the binding it initializes. For example, a user-defined
+generic type's `create()`, a factory that runs other code and `FilePath.separator()` all fail
+this check. The same rules apply to calls in the arguments of an allowed factory.
 
 A call the program could not make anywhere is refused first for that: an undefined function is `E3004`, and one that its
 module does not export `E3008`, without an `E3220` beside it. The fix for `E3220` is the one the message states: write a

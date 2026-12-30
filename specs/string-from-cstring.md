@@ -9,9 +9,8 @@ category: strings
 
 ## Documentation
 
-`stdlib/String.maxon`'s `fromCString(cs)` is `cstr()`'s inverse, and the two are the language's only
-crossing of the boundary between text and a `cstring`. It is how an answer from a `__Builtins.*`
-intrinsic **declared to return `cstring`** becomes something a program can read.
+`String.fromCString(cs)` copies the bytes up to the first NUL. A library can use it to read the result of an
+intrinsic that returns a `cstring`.
 
 `String.fromCString(cs)` is the one way a `cstring` becomes a `String`: a `__ManagedMemory` has no `fromCString` of its own
 (`error.the-managed-memory-has-no-fromcstring-static`). A `cstring`, `cstr()` and `__ManagedMemory` are library-tier: only a

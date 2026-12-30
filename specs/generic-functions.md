@@ -23,7 +23,8 @@ function larger(a T, b T) uses T returns T where T implements Comparable and Cop
 end 'larger'
 ```
 
-A call never names `T`: it is inferred from the arguments whose parameters are declared `T`.
+A call infers `T` from its arguments and the type expected of its result. For example, a parameter declared
+`xs Array with T` lets the compiler infer `T` from the element type of `xs`.
 
 - Arguments of one alias give that alias. Two different aliases give their nearest common ancestor under
   `implements`; two aliases with no common ancestor are refused (**E3180**), as are any other arguments that no one type
@@ -31,11 +32,10 @@ A call never names `T`: it is inferred from the arguments whose parameters are d
 - An argument with no alias — a literal, an arithmetic result over literals — adopts the alias of the
   other arguments, so `larger(xs.count(), b: 3)` is an `ElementIndex` and `larger(2 + 2, b: 4)` a plain
   `int`. A float literal is a `float`.
-- Every type parameter must be the declared type of at least one parameter (**E3179**).
+- Each type parameter must occur in a parameter type or the result type (**E3179**).
 - An inferred type that does not conform to a `where` interface is **E3017**.
-- A type parameter binds a number (a ranged typealias included), `String`, `bool`, `Character`, a `type`
-  declaration or an enum; an argument of any other kind, a generic instance whichever typealias names it
-  among them, is **E3181**.
+- A type parameter may bind a generic instance such as `Array with Count`. A type that holds a borrow,
+  view or iterator is refused (**E3927**).
 
 The body of a generic function is checked once, against its bounds: it may call the requirements of the interfaces
 its `where` clause names and the methods of an `extension` of them, and use what they give (`a > b` for a `Comparable`,

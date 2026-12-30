@@ -182,7 +182,7 @@ end 'main'
 ```
 
 <!-- test: a-void-leaf -->
-A void leaf writes a module-level `var` and returns nothing, so there is no result to carry.
+The void leaf writes the caller’s `total` through a `mutates` parameter. Inlining must preserve both writes even though the calls return no value.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)

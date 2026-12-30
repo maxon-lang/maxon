@@ -22,6 +22,7 @@ Create a concrete fixed array type using `typealias` with element type and size:
 ```text
 typealias Int = int(i64.min to i64.max)
 typealias Vec3 = FixedArray with 3 Int
+
 let v = Vec3.create()  // zero-initialized, 3 elements
 ```
 
@@ -40,8 +41,10 @@ function process(v Vec3) returns Int
   return v.get(0)
 end 'process'
 
-let v = Vec3 from [10, 20, 30]
-process(v)
+function firstValue() returns Int
+  let v = Vec3 from [10, 20, 30]
+  return process(v)
+end 'firstValue'
 ```
 
 On the bare `FixedArray`, the element type and size are inferred from the literal, and the bare numbers keep their range as
@@ -88,8 +91,12 @@ The `.count()` method always returns the fixed size of the fixed array:
 ```text
 typealias Int = int(i64.min to i64.max)
 typealias Vec4 = FixedArray with 4 Int
-let v = Vec4.create()
-let n = v.count()  // always 4
+
+function main() returns ExitCode
+  let v = Vec4.create()
+  print("{v.count()}\n")
+  return 0
+end 'main'
 ```
 
 ### Storage
@@ -120,14 +127,18 @@ Fixed arrays support `for-in` loops:
 ```text
 typealias Int = int(i64.min to i64.max)
 typealias Vec3 = FixedArray with 3 Int
-var v = Vec3.create()
-v.set(0, value: 10)
-v.set(1, value: 20)
-v.set(2, value: 30)
 
-for elem in v 'loop'
-  print("{elem}")
-end 'loop'
+function main() returns ExitCode
+  var v = Vec3.create()
+  v.set(0, value: 10)
+  v.set(1, value: 20)
+  v.set(2, value: 30)
+
+  for elem in v 'loop'
+    print("{elem}\n")
+  end 'loop'
+  return 0
+end 'main'
 ```
 
 ## Tests
@@ -832,18 +843,10 @@ end 'main'
 24
 ```
 
-## Every Member Is The Declaration's, And A Member It Does Not Have Is Refused Off It
+## Fixed arrays have a distinct set of members
 
-⭐⭐⭐ **THERE IS NO SYNTHESIZED ROSTER.** `create`, `count`, `get` and `set` are
-`stdlib/FixedArray.maxon`'s, so there is no synthesized surface to render a sentence from, and a member a
-`FixedArray` does not have is a METHOD MISS off the declaration (`E4006`), exactly as it is for a `List`
-or a `Map`.
-
-⛔⛔ **THE FIVE CASES BELOW PROBE A LANDMINE**: a fixed array with no dispatch arm of its own could fall
-through to `dispatchArrayMethod` and be served the GROWABLE surface — *"a fixed-size container grown
-through its own type, a WRONG ANSWER rather than a refusal"*. It is defused, and by construction rather
-than by luck: `dispatchMethodOnReceiver`'s array arm tests `isArrayInstanceAt`, which reads the base NAME,
-and a `FixedArray`'s base is not an `Array`'s. All five growth spellings are pinned.
+`FixedArray` supplies `create`, `count`, `get` and `set`. A fixed array cannot grow, so the
+following calls to members of a growable `Array` are rejected with E4006.
 
 <!-- test: error.push-is-refused-off-the-declaration -->
 The spelling `W86` named first, and the one a hijacked receiver would have ANSWERED rather than refused.
@@ -932,13 +935,8 @@ error E4006: specs/fixed-array/error.remove-is-refused-off-the-declaration.maxon
 ```
 
 <!-- test: error.a-bare-growth-call-inside-an-extension-body-is-refused -->
-⛔⛔ **THE SECOND ENTRANCE `W86`'s LANDMINE COULD HAVE COME IN BY, AND IT IS SHUT FOR A DIFFERENT REASON
-FROM THE FIVE ABOVE.** `implicitSelfTakesTheArrayRoster` gives a BARE call inside a container's own body
-the ARRAY roster, which is what makes `stdlib/Array.maxon`'s own `containsSequence(sequence)` reach `get`. Its gate
-is `declarationIsTheManagedRecord` — the GROWABLE record's declaration and not
-`declarationsValueIsTheManagedRecord`, which is the `or` that also admits the sized one — so an
-`extension FixedArray` body does not take that roster and a bare `push` resolves as an ordinary sibling call to
-a method nothing declares.
+An extension of `FixedArray` cannot use a bare `push` to reach `Array.push`. The receiver
+has no such member, so this call is an unresolved function (E3004).
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -984,26 +982,13 @@ end 'main'
 error E2004: <fragment>:8:3: Undefined variable 'managed'
 ```
 
-## The Members Are Declared FUNCTIONS, Which Is A Thing A Dispatch Arm Cannot Be
+## Calling accessors with an explicit receiver
 
-⭐⭐⭐ **THE DIFFERING-DECLARATIONS CONTROL, IN THE SUITE.** A compiler-served dispatch arm for `count`,
-`get` or `set` would give the same ANSWERS the declared members give, which makes a value-COMPARING
-control impossible to write: both roads answer 42. What separates them is not the value but the KIND of
-thing that produced it. A dispatch arm is reachable through
-one syntax and nothing else; a declared method is a function of the program, and Maxon lets an instance
-method be named statically with its receiver as the first argument (`Adder.bump(a)`, which
-`parseQualifiedCall`'s header settles as legal). **`FixedArray.get(v, index: 1)` therefore cannot compile while
-`get` is a dispatch arm — there is no such function to call — and it is a RUNTIME ANSWER rather than a
-message text.**
-
-⚠ It also exercises the corpus body end to end: sabotaging `stdlib/FixedArray.maxon`'s `get` to `throw
-ArrayError.indexOutOfBounds` turns this case red where the intact declaration answers 42, which is the
-control `stdlib-loading.md` runs for a stdlib module.
+`FixedArray.get` and `FixedArray.set` support a qualified call with the array as the first
+argument. The same index and value labels apply as in a call on the receiver.
 
 <!-- test: the-members-are-functions-and-answer-to-their-static-spelling -->
-Both declared accessors, named statically, with the receiver passed as the first argument and the
-declaration's own `index:`/`value:` labels on the rest. The index is not proven, so both calls reach the
-declared bodies.
+The qualified setter stores 41. The program adds one to the value read through the getter and returns 42.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -1095,16 +1080,12 @@ end 'main'
 error E2013: <fragment>:8:2: 'v' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
-## A Fixed Array Global Takes The Declared Generic's Road
+## Fixed Arrays at Module Scope
 
-⭐⭐ **THE DECLARED GENERIC'S ROAD, NOT THE BUILTIN ARM.** With `create` declared,
-`instanceCreateIsDeclared` routes a top-level `var g = Vec3.create()` through
-`requireDeclaredGenericGlobalCreate` rather than `containerCreateCall`'s BUILTIN arm (a runtime
-`__managed_create_fixed` handed the strides it cannot look up, which sizes the
-record). Its three premises are the ones
-[top-level-factory-globals](top-level-factory-globals.md) pins for every declared generic: the `create()`
-must EXIST, be NAMEABLE from its declaring file, and return `Self`. `__module_init` then emits a bare
-`call FixedArray.create` with no stamps at all, and the record it hands back is already published.
+A module-level `let` can use a fixed array literal such as `Vec3 from [10, 20, 30]` or call
+`Vec3.create()` for a zero-initialized array. The [module initializer rules](top-level-factory-globals.md)
+allow `create` on `FixedArray` even when a typealias names the concrete array. To change the elements,
+bind the array to a local `var`.
 
 ## The Fixed Size Is The Bound
 
@@ -3089,11 +3070,9 @@ error E3011: <fragment>:7:25: Unknown type 'ElementMemory'
 
 <!-- test: the-growable-arrays-buffer-still-changes-its-length -->
 <!-- tier: stdlib -->
-⭐⭐ **THE UNDER-REACH CONTROL — THE GROWABLE `Array`'s BUFFER KEEPS ALL FOUR, and this one cannot be
-faked green, because `stdlib/Array.maxon` itself calls `managed.setLength` five times,
-`managed.remove` twice and `managed.clear` once. A refusal that reached the growable record would fail
-the STDLIB BUILD before it ever reached this case.** An `Array`'s count IS its record's length, so
-moving the length is not a disagreement there — it is the operation.
+For a growable `Array` the buffer's length is the array's element count. The library can
+shorten the buffer, remove an element and clear it. The case checks the lengths after
+removal and after clearing.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 

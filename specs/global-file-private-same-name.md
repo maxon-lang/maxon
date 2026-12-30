@@ -472,9 +472,9 @@ end 'main'
 ```
 
 <!-- test: a-programs-export-let-shadows-a-library-binding-of-its-name -->
-`stdlib/helpers/sort/driftQuicksort.maxon` declares `public let SmallSortThreshold = 32` and its sorts read it. A
-program's own `export let SmallSortThreshold` is a different scope: the program reads its own value, and the
-library's sort of forty elements still reads the library's, so the array comes out ordered.
+The library sorts share a module-level `SmallSortThreshold`. The program's declaration
+of the same name belongs to its own module. The program must read its own value while
+the sort still uses the library threshold.
 ```maxon
 // --- file: lib/sizes.maxon
 export let SmallSortThreshold = 7

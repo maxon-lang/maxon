@@ -114,15 +114,9 @@ end 'main'
 2.3025850929940455
 ```
 
-⭐ **The pin on the ruling the Notes above state.** A sentinel `0.0` for any
-of these three would be the same thing `Math.log(1.0)` prints, which is exactly the collision the ruling
-rules out. The two zeros are BOTH `-inf` and only the negative is `nan`, so
-this case is also the pin on the guard's shape. The door has to be `<=`: spelled `x < 0.0` it would
-not catch either zero AT ALL — `-0.0 < 0.0` is false, and so is `0.0 < 0.0` — and both would fall
-through to the general path, whose `normalize_up` loop multiplies a zero by 2.0 forever. That failure
-is a **HANG, not a wrong number**, which is the harder kind to read off a test run. The sign question
-is then settled INSIDE the guard by `x == 0.0`, which is true of both zeros; `stdlib/Math.maxon`'s
-`nonPositiveLogResult` is written that way and this case is what holds it there.
+`Math.log` checks `x <= 0.0` before normalization. `Math.nonPositiveLogResult` returns
+negative infinity for both zeros and NaN for negative inputs. Letting either zero reach
+`Math.binaryNormalized` would leave its doubling loop stuck at zero.
 
 <!-- test: non-positive-is-ieee -->
 ```maxon
@@ -144,11 +138,8 @@ nan
 ```
 
 
-⭐ **The case exists because the alternative is a HANG rather than a wrong number.**
-IEEE 754 gives `log(+inf)` as `+inf`. `log` normalizes by halving x until it drops under 1.0, and
-`inf / 2.0` is `inf`, so without the guard in `stdlib/Math.maxon` that loop never exits. Without the
-guard this program does not print something wrong, it runs until it is killed — which is why the
-pin is worth more here than on an arm that merely returns the wrong digits.
+`Math.log` returns positive infinity before normalization. Halving positive infinity leaves
+it unchanged, so `Math.binaryNormalized` could never finish that loop.
 
 ⚠ **The argument is constructible only BECAUSE of the ruling above.** Maxon has no infinity literal;
 `Math.log(0.0)` answering `-inf` is what puts one within reach of a program, and negating it is the

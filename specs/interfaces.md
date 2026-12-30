@@ -168,17 +168,15 @@ This produces a compiler error listing all missing methods.
 
 ### Standard Library Interfaces
 
-The standard library (`stdlib/interfaces.maxon`) defines commonly used interfaces that are automatically imported when referenced:
+The standard library provides these interfaces.
 
-- **Hashable** - Types that can be hashed to an integer: `returns int`
-- **Equatable** - Types that can be compared for equality: `returns bool`
-- **Comparable** - Types that can be ordered: `returns Ordering`
-- **Cloneable** - Types that can be copied: `returns Self`
-- **Iterable** - Types that can be iterated over (used by for-in loops):
-  - Uses `Element` associated type
-  - `returns Element throws IterationError`
-
-The `Iterator` type in `stdlib/iter/iterator.maxon` conforms to `Iterable` and is used by `for` loops with `range()`.
+- `Hashable.hash` returns a `HashValue`.
+- `Equatable.equals` returns a `bool`.
+- `Comparable.compare` returns an `Ordering`.
+- `Cloneable.clone` returns `Self`.
+- `Iterable` takes an element type and a cursor type. Its `createIterator` method returns
+  a cursor that implements `Iterator` for that element type. The loop reads the current
+  element and advances the cursor until iteration ends.
 
 ### Example
 
@@ -551,11 +549,8 @@ end 'main'
 
 ### A conformance argument in parentheses is a USE of the alias it names
 
-`implements I with (A)` and `implements I with A` are the same binding written two ways, so both
-must count as a reference for the unused-typealias check. They did not: the parenthesized arm was
-read by a brace-skipper while the bare arm went through the type-reference reader that records the
-use, so an alias named ONLY inside the parentheses was reported unused and a legal program was
-refused. `stdlib/helpers/string/views.maxon` uses the parenthesized form three times.
+`implements I with (A)` and `implements I with A` bind the same type. Both spellings
+must count as a use of the alias `A` even if it appears nowhere else.
 
 Here `Slot` is named nowhere but the conformance argument.
 

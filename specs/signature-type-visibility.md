@@ -103,7 +103,7 @@ A service's `handle` is its service's tier, so a surface naming `Worker.handle` 
 A surface reached from another directory counts as a use of every type it names this way, and so does a surface
 of a type that is itself so used: a field of a type only an exported function returns credits the field's
 type. That keeps an `export` type that only an exported surface exposes clear of
-[E3092](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3092).
+`E3092`.
 
 ### The library is held to it too
 
@@ -565,12 +565,8 @@ error E3167: api/<fragment>:7:11: exported function 'api.Keeper.keep' names unex
 ```
 
 <!-- test: error.a-stdlib-internal-alias-is-not-nameable-from-user-code -->
-⭐⭐ **THE LIBRARY IS HELD TO THE SAME RULE, AND THIS IS WHAT THAT COSTS USER CODE.**
-`stdlib/Math.maxon:8` writes `typealias SeriesTermLimit = int(2 to 64)` with no modifier; its one
-reader is `Math.lnBySeries`, an unmarked static, and no other library file names it. It is an
-implementation detail of one function's term count, and nothing about `Math`'s public surface says it
-exists. It is unmarked, so for the author it does not exist: the compiler gives the answer it gives for a
-name that nothing declares, and says nothing of a file the author cannot edit.
+The unmarked alias `SeriesTermLimit = int(2 to 64)` bounds the term count for `Math.lnBySeries`. A program
+outside that module that names it gets the same diagnostic as for an unknown type.
 ```maxon
 // --- file: api/lib.maxon
 export function seriesLimit() returns ExitCode
@@ -1047,11 +1043,8 @@ end 'main'
 ```
 
 <!-- test: a-users-own-generic-alias-does-not-reach-the-librarys-readers -->
-⭐ **THE SAME LAYER RULE AT THE GENERIC-INSTANCE DOOR.** `api/lib.maxon` declares an `export typealias
-ByteArray` of its own, over a two-byte element, and `stdlib/File.maxon` declares the library's. `stdlib/Sha2.maxon`
-declares none of the name and its `public function sha256(data ByteArray) returns ByteArray` names it, so
-the library's own declaration has to answer there; the author's alias answers only where the author wrote
-it.
+The alias `ByteArray` in `api/lib.maxon` has two-byte elements. Library code such as `sha256` must keep the
+built-in `ByteArray` as its result type, while author code can use the alias it declared.
 ```maxon
 // --- file: api/lib.maxon
 export typealias Tally = int(0 to 1000)

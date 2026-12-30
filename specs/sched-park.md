@@ -12,7 +12,7 @@ category: system
 Go never runs one goroutine on top of another. A goroutine that waits — for a channel, a timer, a
 network read, another goroutine — `gopark`s: it switches to its machine's scheduler context, which runs
 whatever is runnable next, and whoever completes the wait `ready`s it back onto a run queue
-(`vendor/go/src/runtime/proc.go`, `gopark` and `ready`). No goroutine's progress depends on the stack of
+(`gopark` and `ready`). No goroutine's progress depends on the stack of
 another.
 
 A green thread that awaits parks the same way here, and so does one that sleeps, reads a pipe, waits for a

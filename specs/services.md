@@ -1124,10 +1124,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: a-factory-may-be-spelled-with-a-keyword -->
-⭐ A keyword may be a DECLARED NAME, and `FilePath.from` in `stdlib/FilePath.maxon` proves the shape is live corpus:
-`public static function from(path String) returns FilePath`. So `spawn Reader.from(3)` must be recognized
-as a spawn — both halves of `<Type>.<factory>` go through the same name reader every other declaration
-position uses.
+A keyword may be a declared name. For example, `FilePath.from` uses `from` as a factory name. Both parts of
+`spawn Reader.from(3)` must accept the same names as the corresponding declarations.
 
 ⚠ With an `identifier`-only test the program would earn the SHAPE refusal (*"`spawn` is followed by a
 STATIC CALL on a type"*), which is a sentence about a program the author did not write. The whole-program
@@ -1158,11 +1156,8 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: spawn-is-not-a-keyword -->
-⭐ `spawn` is a CONTEXTUAL keyword and must stay an ordinary identifier everywhere else: a declared
-static named `spawn`, a call to it, a parameter, a local, and a field all keep their meaning. Two live
-declarations in this tree depend on it (`specs/associated-types.md` declares
-`static function spawn() returns Self`; `stdlib/Subprocess.maxon` declares `Subprocess.spawn`), so a
-`TokenKind` would have retokenized both.
+`spawn` is contextual. A static method such as `Subprocess.spawn`, a parameter, a local and a field may all
+use the name.
 ```maxon
 type Job
 	var spawn as Integer

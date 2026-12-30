@@ -237,11 +237,9 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: checked-divide-in-a-loop -->
-A checked divide inside a LOOP, in expression position, with the quotient accumulated across the
-back edge — the shape `stdlib/Math.maxon` writes at fourteen sites. The fork's blocks are created per
-iteration's worth of control flow, not per iteration, and the loop-carried `sum` phi must survive
-both edges of every fork. Sum of `100 / i` for `i = 1..6` — the same 244 `div-in-loop` computes,
-reached the other way.
+The checked division occurs inside the expression that updates the loop's running sum.
+The sum must survive both branches of the check. Adding `100 / i` for `i` from 1 through 6
+with integer division yields 244.
 ```maxon
 function opaque(x Integer) returns Integer
 	return x

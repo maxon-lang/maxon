@@ -94,9 +94,8 @@ d=93
 ```
 
 <!-- test: witness-closure-inheritance.closure-witness-in-type-extension -->
-The constraint written on a TYPE EXTENSION rather than on the declaration — `stdlib/Array.maxon`'s
-`extension Array where Element implements Comparable` shape exactly. The extension body's methods reserve the
-witness parameters, so the closure inherits from the extension's clause.
+The `Array` extension that requires `Element implements core.Comparable` places the constraint on the
+extension. A closure in an extension method inherits that constraint.
 ```maxon
 typealias Code = int(0 to u32.max)
 

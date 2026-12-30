@@ -21,7 +21,7 @@ stdout/stderr into an `MxCollectedOutput`. For more control, build a
 `subprocess-builtins.md` and `streaming-subprocess.md` drive the RAW
 INTRINSIC floor — `__Builtins.subprocessSpawn`, `subprocessWaitCollect`,
 `subpReadLine` — and assert what the runtime does with a handle. This file
-drives the layer ABOVE it, `stdlib/Subprocess.maxon`'s public surface:
+drives the layer ABOVE it, the public subprocess API, including
 `Subprocess.run` and its defaulted `workingDirectory:` / `deadline:` parameters,
 `Executable.name` / `Executable.path`, `Configuration` with `InputSource`,
 `MxCollectedOutput` and `match TerminationStatus`, the `SubprocessError` arms,

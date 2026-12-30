@@ -84,8 +84,8 @@ a borrowed string long enough to force a heap allocation
 
 ### The loop form copies every borrowed element
 
-`stdlib/Array.maxon`'s `appendMemory` is this program: read element `i` out of a source the callee
-does not own, and push it. Each iteration takes its own reference and each slot releases one.
+The callee borrows the source. Each iteration clones an element before pushing it, so
+each destination slot owns a value it can release independently.
 
 <!-- test: the-loop-form-copies-every-borrowed-element -->
 ```maxon

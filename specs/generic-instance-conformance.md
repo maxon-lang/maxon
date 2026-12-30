@@ -35,18 +35,12 @@ generic-instance typealias (`Holder with IntWrapper`) — `ProgramSignatures.con
 alone, the nested spelling would compile while the ALIAS spelling — the one a user actually writes — would
 stay E3017.
 
-⚠ **A base's own `where` clause is not waived by this.** `type MapIterator uses Key, Value implements
-Iterator where Key is Hashable` still has that clause checked at the `MapIterator with (K, V)`
-instantiation SITE, by the same `checkOneInstantiation` walk that reports every E3017. The question
-answered here is a different one — *does this declaration implement that interface* — and it does not
-depend on the arguments. (`Array`'s own reduction IS conditional: `stdlib/Array.maxon` grants
-`Hashable`/`Equatable` through `extension Array … where Element is Hashable and Equatable`, a conformance
-the name-keyed registry cannot condition, so `instanceConformerReduction` reduces an `Array with E` to
-`Array` only when `E` conforms and otherwise leaves it unreduced.)
+A generic declaration's own bounds still apply. `Map` requires a hashable, equatable key.
+An extension can also constrain a particular conformance. For example, `Array` implements
+`Hashable` and `Equatable` when its element type implements both interfaces.
 
-`Set`, `List` and `Map` are declared generics (`stdlib/Set.maxon`, `stdlib/List.maxon`,
-`stdlib/Map.maxon`), so their instances reduce to their base like any other. A base with no declaration
-anywhere has no `StructLayout` to declare anything, so its instance keeps its mangled name.
+For `Set`, `List` and `Map`, the compiler uses the generic declaration and the instance's
+type arguments to resolve the interfaces the instance implements.
 
 ## Tests
 
@@ -100,10 +94,8 @@ wrapped
 ```
 
 <!-- test: nested-instance-spelling-satisfies-too -->
-**THE OTHER DOOR.** The same program with the instance spelled INLINE at the constrained position
-rather than behind an alias. It is the shape `stdlib/Interfaces.maxon` mints when an `Iterable`
-conformance is expanded onto a generic — `WithIterIterator with (MapIterator with (Key, Value), …)` —
-which is why it is pinned beside the alias spelling rather than treated as a curiosity.
+This case spells the generic instance inline at the constrained position. It must satisfy
+`Named` just as the same type written through an alias does.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)

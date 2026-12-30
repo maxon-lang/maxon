@@ -298,7 +298,7 @@ not. The emitted code (see the note above) renders this program's own functions,
 ⚠ `ExitCode` is SHADOWED: rendering the emitted code shows every type in the program's
 signature, and the stdlib's `ExitCode` is host-width —
 `u32` under `int(0 to u32.max)` on Windows, `u8` under `int(0 to 255)` on Linux, macOS and
-wasi (`stdlib/Process.maxon`). A rendering naming one of them is a HOST fact, so Windows would read
+wasi. A rendering naming one of them is a HOST fact, so Windows would read
 `-> u32` where arm64-macos reads `-> u8` from an identical compiler. A fixed range makes every lane's
 emitted code say the same thing. Do not "simplify" this back to the stdlib alias.
 ```maxon

@@ -79,11 +79,9 @@ end 'main'
 
 ### The same `containsWhere`, with the cursor named through an alias
 
-The program above with ONE thing changed: the cursor is reached through
-`typealias BagIter = BagIterator with Element` instead of by its own name. Nothing about what the loop OWNS
-differs — the element is `current()`'s bare type parameter and is released per trip — so this
-case and the one above must answer identically. It is `stdlib/List.maxon`'s spelling, so every program
-whose cone reaches `extension Iterable` depends on it.
+`BagIter` names `BagIterator with Element` in the same way that `ListIter` names
+`ListIterator with Element` inside `List`. Resolving the cursor through that alias
+must preserve the borrow from `current`.
 
 <!-- test: contains-through-an-aliased-cursor -->
 ```maxon

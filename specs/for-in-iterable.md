@@ -9,10 +9,8 @@ category: control-flow
 
 # `for … in` over an `Iterable`
 
-`stdlib/Interfaces.maxon` states the traversal protocol in two halves. **`Iterator`** is
-`current()` + a throwing `advance()`, and the compiler has walked that directly since conditional extensions.
-**`Iterable`** is `createIterator()`, *"used by for-in loops"* — a factory the loop calls ONCE, in the
-preheader, to obtain the cursor it then walks. This file is the second half.
+`Iterable.createIterator` supplies a cursor once before the loop starts. The loop uses
+`Iterator.current` to read each element and `Iterator.advance` to move to the next.
 
 The source is replaced by its cursor and the loop is the cursor loop, unchanged
 (`Parser.materializeIterableIterationSource`, the `Map`-becomes-its-entries rewrite one interface over).

@@ -9,12 +9,9 @@ category: system
 
 ## Documentation
 
-Go's idle machines do not poll. A machine that finds nothing to run gives its processor back and, if no
-other machine is already waiting in the network poller, blocks there until the earliest timer's deadline or
-an I/O event; every other idle machine parks on its own note with no timeout
-(`vendor/go/src/runtime/proc.go`, `findRunnable`'s tail and `stopm`). A timer armed earlier than the
-poller's deadline interrupts the poller (`wakeNetPoller`), so waking on time costs nothing while nothing is
-due.
+Go's `findRunnable` gives back an idle processor. One machine can wait for a network event or the next timer
+deadline, while the others park in `stopm`. Arming an earlier timer wakes the poller through
+`wakeNetPoller`.
 
 `Scheduler.counters().parkWakes` counts how many times a parked machine's wait has returned, for any
 reason — a timeout, a hand-off, a stray signal. It is the number an idle program should keep near zero.

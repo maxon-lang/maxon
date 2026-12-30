@@ -33,9 +33,8 @@ Two consequences follow from "bytes and ASCII only", and they are what these tes
 `toLower`/`toUpper`/`replace` return a NEW `String` and `split` a NEW `Array with String` whose elements
 are new `String`s; the receiver is never modified and never aliased by a result.
 
-⚠ **ALL SEVEN ARE SERVED BY `stdlib/String.maxon`, AND NONE OF THEM IS THE COMPILER'S OWN.** None is on
-`Parser.stringSurfaceMemberNames`: an unrostered member of a byte record is put to the corpus, and the
-corpus declares every one.
+These cases exercise the `String` methods through their public signatures. Each result must preserve the
+receiver's original contents.
 
 ⚠ **`split` IS THE ONLY MEMBER OF THE SEVEN THAT CONSTRUCTS A CONTAINER.** The corpus's `typealias
 StringArray = Array with String` decides the result's element size and its `element_destroy@40` stamp

@@ -603,7 +603,8 @@ end 'main'
 
 ### The same default, in a TWO-parameter generic type
 
-`stdlib/Map.maxon` is this shape: `uses Key, Value`, with one defaulted `Array` column per parameter.
+`Pairs` initializes one array for `Key` and another for `Value`. Each default must use the
+corresponding type argument.
 
 <!-- test: field-defaults.opaque-array-default-two-type-params -->
 ```maxon
@@ -649,8 +650,8 @@ end 'main'
 
 ### A method call on a `Self{…}` LOCAL forwards the layout descriptor
 
-`stdlib/Map.maxon:58-68` builds `var result = Self{…}` inside a static and then calls a
-descriptor-reading method on it. The receiver is a value of the enclosing type that is not `self`.
+The static method constructs a local `result` and calls a method on it. The receiver has
+the enclosing type even though the static method has no `self`.
 
 <!-- test: field-defaults.descriptor-forwards-from-a-self-literal-local -->
 ```maxon

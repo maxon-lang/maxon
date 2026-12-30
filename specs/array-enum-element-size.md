@@ -219,19 +219,12 @@ end 'main'
 <!-- test: narrow-signed-enum-element-reaches-user-code-through-the-corpus -->
 ### A narrow SIGNED enum element keeps its sign when the CORPUS hands it to user code
 
-⭐ **THE THIRD SIGN-EXTENSION DOOR (`enum-narrow-storage`).** A payload-free enum's array element occupies
-the narrowest slot its raw values need, so `Signal` — whose `minus` is `-1` — rides ONE SIGNED BYTE. The
-shared element load zero-extends (one compiled byte loop, strided by the record's `element_size@24`, with no
-signedness in the record to consult), so the compiler has to put the sign back. Two of the three places it
-does that are reads at a call site: `arr.get(0)` and a value a corpus body RETURNS. This case pins the
-third, which neither of those stands in front of: **a corpus body reads a slot and passes the raw word INTO
-user code as an ARGUMENT.**
+`Signal.minus` has raw value `-1` and occupies a signed byte. Passing a stored element to a
+callback must preserve its sign. A direct `get` alone cannot establish that.
 
-`stdlib/Array.maxon`'s `sortBy(cmp)` and `map(transform)` are the two cheapest reaches — `sortBy`
-carries no conformance constraint at all — and `stdlib/helpers/sort/*` reads the slot at five sites
-(`driftQuicksort.maxon:69-70`, `driftsort.maxon:143-160`, `mergeSort.maxon:52`, `pdqsort.maxon:36-128`).
-Each body is compiled ONCE against an opaque `Element` and cannot know what the instance fixed, so the
-extension has to happen at the CALLEE's entry — the one place every such arrival passes through.
+`Array.sortBy` passes two elements to `bySignal`. `Iterable.map` passes each element to
+`markNegative`. Both callbacks must see `-1` even when the library code that reads the
+slot is shared across element types.
 
 ⚠ **WITHOUT THE PARAMETER DOOR** the comparator is handed `-1` as **255**, so it sees a value no case of
 its own type has, and the resulting ORDER is wrong — `Signal.minus` sorts LAST. The exit

@@ -3422,19 +3422,9 @@ error E3113: <fragment>:12:10: 'throws Payload' names no declared enum or union.
 ```
 
 <!-- test: throws-a-stdlib-error-the-compiler-synthesizes -->
-⭐ **A `throws StringError` CLAUSE NAMES A DECLARED ENUM.**
-`StringError` is declared in `stdlib/String.maxon`, and the compiler **synthesizes** the declaration —
-`Project.builtinStringErrorEnum`, seeded with `implements Error`, exactly as it synthesizes `ArrayError`
-from `stdlib/Array.maxon:6`. The synthesized declaration is what this case's expectation rests on. The
-compiler compiles this program and it exits **2** — the byte position of the space in `"ab cd"`.
-
-⚠ **AND THE BILL `ArrayError` CARRIES IS NOT CHARGED HERE.** `ArrayError` is reserved program-wide
-(`TypeResolution.isCompilerOwnedTypeName`) because `verifyManagedMemoryRuntimeOrdinals` holds a runtime's
-literal error flags against its declared case order, and a user declaration displacing it would reroute every
-handler arm. Nothing transcribes `StringError`'s ordinals, so it is an ordinary library nominal name: a user
-program may declare its own, and `SignatureIndex.contestStdlibTypeName` shadows the library's to `__StringError`
-exactly as it does for any other contested one. `throws-a-stdlib-error-has-a-user-declared-spelling` below is
-the control and answers 2 — an author's own error enum is the spelling that can be `match`ed.
+`String.findFirst` throws the builtin `StringError`. The `throws StringError` clause lets
+`firstSpace` propagate that error directly. For `"ab cd"` the search succeeds and returns
+the byte position 2.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -3452,18 +3442,9 @@ end 'main'
 ```
 
 <!-- test: throws-a-stdlib-error-has-a-user-declared-spelling -->
-⭐ **THE CONTROL FOR THE CASE ABOVE**: the author's own `enum SearchFailed implements Error` compiles and
-answers 2 — the byte position of the space in `"ab cd"` — so nothing E3113 refuses leaves a program with
-no way to say what it meant.
-
-⛔⛔ **THE `otherwise` IS REQUIRED.** `let idx = try s.findFirst(" ")` with NO `otherwise` under a
-`throws SearchFailed` clause propagates a `StringError` out of a function that declares it throws
-something else, and the compiler refuses exactly that:
-`error E3059: try propagates 'StringError' but enclosing function throws 'SearchFailed' — add 'otherwise'
-to convert`. `findFirst` is declared in `stdlib/String.maxon`, so E3059's `try` gate reads the thrown type
-off its DECLARED signature.
-⇒ **The `otherwise` the diagnostic asks for is what converts a stdlib error into the author's own
-spelling**, which is the whole point of the control. The program below answers 2.
+`firstSpace` declares `SearchFailed`, while `String.findFirst` throws `StringError`. A bare
+`try` would propagate the wrong type (E3059). The `otherwise` handler converts a search
+failure to the declared error. A successful search still returns 2.
 ```maxon
 typealias Num = int(0 to 1000)
 
@@ -3485,20 +3466,9 @@ end 'main'
 ```
 
 <!-- test: a-user-declared-string-error-shadows-the-library-one -->
-⭐⭐ **`StringError` IS NOT RESERVED, AND THIS IS WHAT KEEPS THAT FROM OPENING A HOLE.**
-The name is a library nominal one, so the user declaration below shadows `stdlib/String.maxon`'s to
-`__StringError` (`SignatureIndex.contestStdlibTypeName`) rather than DISPLACING it. Two enums stand at once
-and neither can see the other, which is the third of `Project.typeNamePairMayCoexist`'s coexistence routes.
-
-⚠ **THE DISCRIMINATING HALF IS THE `otherwise`, NOT THE DECLARATION.** A program that merely declares the
-name proves nothing — it would compile under a displacement too. Here `findFirst` throws the LIBRARY's enum
-and the clause names the USER's, so the two must be different types for `otherwise throw` to be the required
-conversion; and the miss path has to reach `another` rather than whichever case ordinal 0 lands on. The
-program answers **9** = 2 (the space in `"ab cd"`) + 7 (the miss).
-
-⚠ `ArrayError` keeps its reservation and this is not an argument against it: a runtime transcribes that
-enum's ordinals as literal error flags and `verifyManagedMemoryRuntimeOrdinals` holds them to the declared
-case order, so a displacement there reroutes handler arms. Nothing transcribes `StringError`'s.
+A local enum named `StringError` can coexist with the builtin error type. The handler
+converts a failed search to the local `StringError.another`. Adding the successful byte
+position 2 and the fallback value 7 gives 9.
 ```maxon
 typealias Num = int(0 to 1000)
 

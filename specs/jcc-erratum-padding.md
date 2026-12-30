@@ -35,10 +35,9 @@ is one padded unit: its `cmp`/`jae` pair and its `jmp` are each kept off a windo
 `lea`/`movsxd`/`lea` between them are not branches. arm64 needs none of this: its instructions are four bytes on four-byte alignment, so none
 straddles a fetch line, and its cores carry no such erratum.
 
-The padding is bytes, not ops. The rendered Target IR shows TargetOps, so it shows the shape of the
-loop the case below compiles and its exit code records the answer; the placement itself is below the
-IR, and is read off the emitted binary with a disassembler, which is how `tests/profile`'s
-green-thread corpus measures it: two loops of the same text, sampled in proportion to their work.
+The rendered target IR shows the loop's operations, and the exit code checks their result.
+The padding affects the emitted bytes. Inspect the branch addresses in the disassembly to
+check their placement within each 32-byte window.
 
 ## Tests
 

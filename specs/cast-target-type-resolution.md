@@ -144,30 +144,9 @@ typealias Later = int(0 to 100)
 ```
 
 <!-- test: cast-to-loaded-stdlib-internal-typealias -->
-⭐ **A TYPEALIAS DECLARED INSIDE THE STDLIB IS NAMEABLE AS A CAST TARGET FROM ANY FILE, WHATEVER
-ITS VISIBILITY MODIFIER.** `stdlib/Sleep.maxon` declares `typealias Milliseconds = int(0 to
-i64.max)` with no `export`, and `RangedAliasRegistry`'s bare-name fallback is what makes it
-reachable here; that fallback exists FOR this property and its header names this test.
-
-⚠ **READ THE NEXT TEST WITH THIS ONE — ON ITS OWN THIS PROGRAM PROVES NOTHING.** Were the name to
-resolve to nothing, the cast would evaporate and the exit code would come out right anyway: green
-because the lookup FAILED.
-
-An exit code cannot tell the two apart. The emitted code can: every stdlib alias this loader lists is
-a checked QUANTITY, whose door refuses a value that arrived from a signed domain — so
-`seed() as Milliseconds` emits a guard where a cast to a name that resolved to nothing cannot.
-`stdlib/Builtins.maxon`'s roster names the aliases that are raw PATTERNS instead, and a cast to one
-of those would emit nothing.
-
-What discriminates HERE is the DIAGNOSTIC, and it is the stronger half in any case: a guard
-distinguishes a name that resolved to a NARROW range from one that resolved to nothing, while the
-pair below distinguishes a name that resolved AT ALL — which is the property this test is about,
-and the one that would survive `Milliseconds` being re-widened. It works because of the rule this
-file documents: a cast target that denotes nothing is a hard error. So the pair below IS the discrimination — two
-programs identical but for ONE CHARACTER in the name — and if `Milliseconds` ever stopped
-resolving (the module removed from `stdlib/`, the bare-name fallback narrowed, the alias
-renamed) this test would produce the next test's output and FAIL. Do not delete the negative
-half; it is what makes the positive half mean something.
+The library declares `Milliseconds` as a public alias of `int(0 to u64.max)`.
+The cast must resolve that name and check the signed input against its range. The next case
+misspells the name so that ignoring an unknown cast target cannot make both tests pass.
 ```maxon
 function seed() returns FullRangeInt
 	return 5
@@ -183,8 +162,7 @@ end 'main'
 ```
 
 <!-- test: error.cast-to-misspelled-stdlib-typealias -->
-The negative half of the pair above: `Millisecond` (singular) is not declared anywhere, and the
-program is otherwise character-for-character the same.
+The singular `Millisecond` is undeclared. The compiler must report the misspelling at the cast.
 ```maxon
 function seed() returns FullRangeInt
 	return 5

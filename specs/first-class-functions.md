@@ -515,13 +515,9 @@ end 'main'
 ```
 
 <!-- test: first-class-function.cross-file-extension-typealias-param -->
-A function-typed parameter must work even when its typealias is declared
-inside an `extension` block in a SEPARATE file that the loader hasn't reached
-yet. The stdlib loader walks `stdlib/` in whatever order the OS returns from
-`Directory.list`, so the consumer file may parse before the file that
-declares the typealias — the shape `stdlib/helpers/sort/smallSort.maxon` (which
-uses `cmp SortComparator`) has whenever `stdlib/helpers/sort/insertionSort.maxon`
-(which declares `SortComparator` inside `extension Array`) parses later.
+A function parameter can use an alias declared by an extension in another file. For example,
+`Array.smallSortRange` uses the `SortComparator` alias declared in a separate `Array` extension.
+The meaning of the parameter must be independent of which file is parsed first.
 
 A parameter type stamped at parse time, before the inner typealias is
 drained into the extended type's inner aliases, would be the wrong type —
@@ -734,12 +730,9 @@ dark
 ```
 
 <!-- test: first-class-function.interface-extension-alias-over-an-associated-type-at-two-instantiations -->
-The same alias reached through an INTERFACE extension, which is the shape `stdlib/Interfaces.maxon`'s
-`extension Iterable` wears: `ItemPredicate` names the interface's ASSOCIATED type `Item`, and the conformer
-binds that associated type to its OWN type parameter (`implements Container with Element`). Keying the
-alias per CONFORMER — which the extension fold already does — is therefore not enough on its own, because
-one conformer still spans every instantiation of itself, and here the two instantiations do not even share a
-parameter tag.
+`ItemPredicate` in the `Container` extension depends on the associated type `Item`, as
+`Iterable.ElementPredicate` depends on `Element`. Here a generic conformer binds `Item`
+to its own type parameter. Each instantiation must resolve the alias with its own argument.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1776,13 +1769,8 @@ end 'main'
 ```
 
 <!-- test: first-class-function.capturing-closure-through-a-chain-that-only-calls -->
-A capturing closure survives an arbitrarily deep pass-DOWN chain. `ping` hands `f` to `pong`, which hands it back to `ping`, which
-eventually CALLS it — a mutually recursive pass-through, which is the shape `stdlib/Array.maxon`'s sort cone
-is written in (`sort()` → `driftsortRange` → `createRun` → `stableQuicksortRange` → `smallSortRange`, all of
-them only calling the comparator).
-
-It is a RUN and not a compile: the answer proves the closure record, and the captures it holds, travelled
-the whole chain.
+`ping` and `pong` pass the capturing closure back and forth until `ping` calls it. The result
+checks that the closure and its captures survive the entire chain of calls.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

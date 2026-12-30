@@ -25,16 +25,13 @@ rule they are refused under.
 
 `Character`'s is pinned here.
 
-⚠ The member the case names has to be one **NEITHER SIDE SUPPLIES**, and that is not a free choice: with
-`stdlib/Character.maxon` listed, the corpus fall-through serves every member the corpus declares, so a name
-like `codepoint` (`stdlib/Character.maxon:123`) is RESOLVED rather than refused — which is the listing
-working, not the roster failing. `isUpperCase` is declared by neither the roster nor the corpus, so it still
-reaches the refusal this case is about.
+The loop over a string yields a `String` for each grapheme. The case uses `isUpperCase`
+because neither the builtin declarations nor a library extension supplies it on `String`.
 
 ## Tests
 
 <!-- test: error.unknown-character-method-gets-the-roster -->
-### An unknown `Character` member is answered with the roster of what is served
+### An unknown member on a grapheme lists the available string members
 ```maxon
 function main() returns ExitCode
 	let s = "hi"

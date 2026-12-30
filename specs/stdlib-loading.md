@@ -183,9 +183,8 @@ end 'main'
 
 <!-- test: stdlib-loading.target-refusal-blames-the-crossing-call -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-A stdlib body that bottoms out in a runtime entry with no wasm32-wasi lowering is refused at the USER's
-call, and names the stdlib function they wrote — never at `stdlib/Clock.maxon`, a file they never opened
-and cannot change.
+If a library function requires a runtime entry unavailable on wasm32-wasi, the diagnostic points to the
+user's call and names the library function the user wrote.
 ```maxon
 function main() returns ExitCode
 	let t = Clock.threadCpuTicks()
@@ -2367,14 +2366,9 @@ end 'main'
 mine 41
 ```
 
-⚠⚠ **THE CASE ABOVE IS A POSITIVE CONTROL AND ONE ON ITS OWN IS WORTH NOTHING.** Its user `sleep`
-returns nothing and so does `stdlib/Sleep.maxon`'s, so it cannot tell "the call reached the user's
-declaration" from "the call read whichever declaration folded last". The case below is the NEGATIVE
-control: a user `sleep` that RETURNS a value against the stdlib module's VOID one. Selection picking
-the user's while the RETURN TYPE comes from a bare key the stdlib's fold overwrote refuses a legal
-program with `E2004: Function 'sleep' does not return a value` — contradicting a signature two lines
-above it. The rule is the PAIR; see `namespaces.md`'s `root-declaration-owns-the-bare-key` cases for
-the same property with no stdlib in it at all.
+Both the user's `sleep` above and the library's `sleep` return nothing. The next case distinguishes the two
+declarations by giving the user's function a result. The call must use both the body and the return type of
+the user's declaration.
 
 <!-- test: stdlib-loading.a-value-returning-user-free-function-outranks-a-void-stdlib-one -->
 ```maxon
@@ -2397,10 +2391,8 @@ end 'main'
 r=8
 ```
 
-The two UAX #29 classifiers are declared by `stdlib/helpers/string/grapheme.maxon` rather than
-recognized as BARE-NAME BUILTINS in `parseCallNamed`, which is what makes the declaration the call
-site reaches the one the program contains: a bare builtin is matched before any registry is consulted,
-so a user's own `graphemeBreakProperty` would compile and be silently unreachable.
+The Unicode module implements the grapheme classifiers. A user function named `graphemeBreakProperty` must
+remain callable from the user's module.
 
 <!-- test: stdlib-loading.a-user-grapheme-classifier-is-the-one-that-runs -->
 ```maxon
@@ -2583,10 +2575,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-loading.ascii-classifiers-from-stdlib -->
-`stdlib/Ascii.maxon`'s six classifiers. Its bodies are `match` arms over **`Character` RANGE
-patterns** (`'0' to '9'`, `'a' to 'z' or 'A' to 'Z'`), so what this pins is not only that the module
-reaches user code, but that `Character` range patterns hold when the `match` is compiled from a STDLIB
-source rather than from a spec.
+The `Ascii` classifiers match `Character` ranges such as `'0' to '9'`. The cases check those patterns in
+library code called by a program.
 
 ⚠ The last three conditions are the ones worth having, and they are NEGATIVE: `isDigit('x')` and
 `isUpper('k')` pin that the range arms have a lower bound as well as an upper one, and
@@ -2732,17 +2722,11 @@ end 'main'
 6 6
 ```
 
-### `print` and `printError` — a bare-name retirement
+### `print` and `printError`
 
-`stdlib/Print.maxon` and `stdlib/PrintError.maxon` reach user code because `print` is not a
-compiler-recognized BARE NAME: one matched in `parseCallNamed` before any registry is consulted would
-make the module unusable by this file's own rule, since a call to the name could never reach a
-declaration of it. That harm is not a refusal: with the bare name live, `print("hi\n")` compiles clean
-and never reaches `Print.maxon`, so loading the pair would deliver nothing.
-
-The first case below is the differing-declarations control this file demands: a user's own `print` that
-does something the stdlib module's cannot be mistaken for — writing to the OTHER stream. A bare builtin
-would hide this declaration from the call site and send the text to stdout.
+The checker looks up a declared function before it recognizes the built-in output functions by name.
+Here the program's own `print` sends its argument to `printError`, so the stream that receives the
+text identifies which declaration the call reached.
 
 <!-- test: stdlib-loading.a-user-print-outranks-the-stdlib-module -->
 ```maxon
@@ -2764,8 +2748,7 @@ end 'main'
 mine: x
 ```
 
-The ARITY refusal comes from the ordinary check, which reads `stdlib/Print.maxon`'s signature and says
-so in the voice every other call gets.
+The arity check for `print` requires one argument.
 
 <!-- test: stdlib-loading.error.print-arity-comes-from-the-stdlib-declaration -->
 ```maxon
@@ -2792,10 +2775,8 @@ end 'main'
 error E2004: specs/stdlib-loading/stdlib-loading.error.print-void-result-comes-from-the-stdlib-declaration.maxon:3:10: Function 'print' does not return a value
 ```
 
-And the two streams are INDEPENDENT, asserted separately in one program — a spec that only checked
-that the text appeared somewhere would pass just as happily if `printError` were an alias for
-`print`. (`print-error-function.md` is that feature's own file; this case is here because the two
-modules are ONE facility and this is its end-to-end proof.)
+This program checks standard output and standard error separately. Sending both messages to one stream
+would still produce both strings but would fail these assertions.
 
 <!-- test: stdlib-loading.both-print-modules-from-stdlib -->
 ```maxon
@@ -2815,25 +2796,11 @@ out 2
 err 4
 ```
 
-## `stdlib/Range.maxon` — and the two things that make it real
+## `Range` and iteration
 
-`RangeIterator implements BidirectionalIterator with RangeBound`, where
-`BidirectionalIterator uses Element extends Iterator with Element`, has its inherited `current()` checked under the `RangeBound`
-binding, so the module agrees with its own `returns RangeBound` and probes `E3001` and nothing else.
-
-⚠ **A GREEN `E3001` IS EVIDENCE ONLY FOR THE DECLARATIONS THE COMPILER ACTUALLY ANALYZED**, so the
-module is checked the two ways this file's siblings demand rather than on the probe alone:
-
-- **The injection control FIRES.** `let bogus = NoSuchType.definitelyUndefined(1)` placed in
-  `RangeIterator.current()`'s body answers `E3001` **+ `E3004`** — the control the six `helpers/sort/*`
-  files fail, so this module's readiness is not the vacuous kind.
-- **The module is BYTE-NEUTRAL**: `function main() returns ExitCode / return 7` compiles to the same
-  code bytes with the module loaded as without it.
-
-⭐ **AND THE MODULE IS REACHED THROUGH THE PROTOCOL, NOT MERELY LOADED.** `Range implements Iterable with
-(RangeBound, RangeIterator)`, so the case below drives `createIterator()` -> `current()` -> `advance()`
-across the witness edge — the inherited requirement's binding doing work in a real program rather than
-in a reduction.
+`RangeIterator` implements `BidirectionalIterator with RangeBound`. Its inherited `current()` requirement
+therefore returns `RangeBound`. The example exercises `createIterator()`, `current()` and `advance()`
+through the range's `Iterable` conformance.
 
 <!-- test: stdlib-loading.range-iterates-through-its-iterable-conformance -->
 ```maxon
@@ -2876,37 +2843,11 @@ end 'main'
 25
 ```
 
-## `stdlib/Json.maxon` — and the control that proves it is not inert
+## `Json` and parsing
 
-At 1,080 lines it is the largest pure-corpus module `stdlib/` carries and a whole SUBSYSTEM rather than
-a handful of leaf functions: a recursive-descent parser (`JsonParser`), an arena of nodes (`JsonDoc` over
-`JsonNodeArray`), and 22 free emitter functions. It probes `E3001` and nothing else.
-
-⚠ **A GREEN `E3001` IS EVIDENCE ONLY FOR THE DECLARATIONS THE COMPILER ACTUALLY ANALYZED**, and for a
-module whose name the compiler might SYNTHESIZE it is not evidence at all — a synthesized twin out-votes
-the declaration and leaves the module inert. Both are checked rather than assumed:
-
-- **The injection control FIRES.** `let bogus = NoSuchType.definitelyUndefined(1)` placed in
-  `findKeyInNode`'s body answers `E3001` **+ `E3004`**, the control the six `helpers/sort/*` files fail.
-- **There is no synthesized twin to out-vote the declaration.** `Json` is on neither
-  `TypeResolution.isCompilerOwnedTypeName` nor `builtinTypeNameTag`, it is not one of the seven
-  `*BuiltinBaseName` roots (`Set`, `Map`, `List`, `FixedArray` and the three `__Managed*`), and the whole
-  compiler mentions the name only in prose. So the stdlib declaration is the only one there is.
-
-⛔ **`Json.maxon` IS BYTE-NEUTRAL ONLY BECAUSE OF `registerProgramLiteralBlobs`' UNREACHABLE-STDLIB
-GATE.** A STRING field default mints a nullary helper, and `LowerMaxonToStd.registerProgramLiteralBlobs`
-walks it — a pre-elimination door onto `GlobalDataTable.nextStringId` of its own. The two `.rdata`
-cases, `a-stdlib-modules-literals-are-byte-neutral` above and
-`ir-specs/stdlib-loading.md`'s `a-stdlib-modules-literals-cannot-reach-the-rdata-image`, are written
-against that gate.
-
-⚠ **A DISPLACED LABEL SHOWS IN THE EMITTED CODE, NOT AS A FAILING CASE.** `a-stdlib-modules-literals-are-byte-neutral`
-shifts by a label and still PASSES — it pins no emitted code. The case that turns this
-invariant red is `ir-specs/stdlib-loading.md`'s `a-stdlib-modules-literals-cannot-reach-the-rdata-image`.
-
-⭐ **AND THE TWO CASES BELOW ARE THE DIFFERING-DECLARATIONS CONTROL IN SPEC FORM.** Neither can pass
-against an inert entry and neither can pass by merely NAMING the type: each drives the module's own
-logic end to end and checks a value only that logic can produce.
+`Json.parse` builds a `JsonDoc` whose accessors read the parsed values. The cases exercise parsing,
+object membership and serialization. Reading the serialized document back checks that formatting preserves
+the values.
 
 <!-- test: stdlib-loading.json-parse-and-read-from-stdlib -->
 `Json.parse` over a document holding a number, a string, a bool and an array, then five accessors

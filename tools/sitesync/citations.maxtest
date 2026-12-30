@@ -1,0 +1,52 @@
+typealias CitationFiles = Array with ((String, StringArray))
+
+function verifyCitations(sources CitationFiles, expected StringArray) throws TestFailure
+	let root = fixtureRoot()
+	for (path, lines) in sources 'sources'
+		writeFixture(root, path: path, lines: lines)
+	end 'sources'
+	let problems = citedProblemsOf(root)
+	removeFixture(root)
+	try Expect.equal(problems, expected: expected.joined(separator: "\n"))
+end 'verifyCitations'
+
+test 'maintained citations in the checkout all have tracked targets'
+	let root = try FilePath.from("../..") otherwise panic("sitesync: invalid repository root")
+	let problems = citedProblemsOf(root)
+	try Expect.equal(problems, expected: "")
+end 'maintained citations in the checkout all have tracked targets'
+
+test 'repository citations in prose and commands resolve the exact tracked spelling'
+	try verifyCitations([("tests/run/a case.maxon", ["// example"]), ("tests/support/runtime/watch.maxon", ["// helper"]), ("docs/one.md", ["# One"]), ("specs/example.md", ["See missing-rule.md and docs/one.md:17-20.", "Run `maxon corpus 'tests/run/a case.maxon' .\\tests\\run\\gone.maxon:4:1`.", "The paths are **tools/gone/** and `maxon check tests/run/../run/`.", "Use `runtime/watch`, `tools/list`, `tests/run/*.maxon` or `maxon-bin/<target>/regs.maxon`.", "`git show abcdef:tests/run/past.maxon`, `print(\"tests/run/example.maxon\")`, https://sample.test/docs/outside.md.", "```maxon", "print(\"docs/fenced.md\")", "```"]), ("AGENTS.md", ["See docs/ONE.md, then `tools/gone`."]), ("nested/AGENTS.md", ["See `.github/workflows/old.yml`."]), (".claude/skills/check/SKILL.md", ["See maxon-bin/Compiler/Old.maxon and stdlib/gone.maxon."])], expected: [".claude/skills/check/SKILL.md:1: cited repository path `stdlib/gone.maxon` does not exist", "AGENTS.md:1: cited repository path `docs/ONE.md` does not exist", "AGENTS.md:1: cited repository path `tools/gone` does not exist", "nested/AGENTS.md:1: cited repository path `.github/workflows/old.yml` does not exist", "specs/example.md:1: cited repository path `missing-rule.md` does not exist", "specs/example.md:2: cited repository path `tests/run/gone.maxon` does not exist", "specs/example.md:3: cited repository path `tools/gone` does not exist"])
+end 'repository citations in prose and commands resolve the exact tracked spelling'
+
+test 'repository citations resolve Markdown destinations from the source directory and refuse design wiki links'
+	let root = fixtureRoot()
+	let wiki = "github.com/maxon-lang/maxon/wiki/Design-Sample"
+	let link = "[design](https://{wiki})"
+	writeFixture(root, path: "README.md", lines: ["docs/unrelated.md", link.clone()])
+	writeFixture(root, path: "docs/one file.md", lines: ["# One"])
+	writeFixture(root, path: "specs/links.md", lines: ["[one](../docs/./one%20file.md#part) and [heading](#local)", "[gone](../docs/missing.md#why \"title\")", "[page]: gone.txt", link.clone(), "```", link.clone(), "```"])
+	for history in ["docs/optimization-log.md", "docs/aes-benchmark-log.md", "docs/self-compile-times.md", "RELEASE_NOTES.md", "website/src/content/docs/blog/entry.md"] 'histories'
+		writeFixture(root, path: history, lines: [link.clone(), "docs/gone.md"])
+	end 'histories'
+	let problems = citedProblemsOf(root)
+	removeFixture(root)
+	try Expect.equal(problems, expected: ["README.md:2: link to a wiki design page `{wiki}`: cite an issue or a page in docs/ instead", "specs/links.md:2: linked repository path `../docs/missing.md#why` does not exist", "specs/links.md:3: linked repository path `gone.txt` does not exist", "specs/links.md:4: link to a wiki design page `{wiki}`: cite an issue or a page in docs/ instead"].joined(separator: "\n"))
+end 'repository citations resolve Markdown destinations from the source directory and refuse design wiki links'
+
+test 'repository citations in test comments exclude strings and the data of directives'
+	try verifyCitations([("stdlib/tests.maxtest", ["let text = \"// docs/from-a-string.md\" // docs/after.md", "/* docs/first.md", "docs/next.md */ print(\"// docs/in-program.md\")"]), ("tests/run/sample.maxon", ["// expect-error: E1234 containing docs/from-output.md", "//> docs/expected.md", "// Check `maxon-bin/Compiler/Old.maxon`.", "// maxon: check docs/user-input.md", "let x = \"\{f(\"// docs/interpolated.md\")\}\""]), ("tests/support/sample.maxon.fixture", ["// See docs/example.md"]), ("tests/support/helper.c", ["char *s = \"/* docs/literal.md */\"; /* docs/actual.md */"]), ("tests/support/bytes.txt", ["// docs/data.md"])], expected: ["stdlib/tests.maxtest:1: cited repository path `docs/after.md` does not exist", "stdlib/tests.maxtest:2: cited repository path `docs/first.md` does not exist", "stdlib/tests.maxtest:3: cited repository path `docs/next.md` does not exist", "tests/run/sample.maxon:3: cited repository path `maxon-bin/Compiler/Old.maxon` does not exist", "tests/support/helper.c:1: cited repository path `docs/actual.md` does not exist", "tests/support/sample.maxon.fixture:1: cited repository path `docs/example.md` does not exist"])
+end 'repository citations in test comments exclude strings and the data of directives'
+
+test 'repository citations distinguish quoted prose and paths from example strings'
+	try verifyCitations([("docs/one.md", ["See (\"docs/removed.md\") and \"docs/one.md and docs/two.md\".", "`print(\"docs/example.md\")` and `maxon check 'tests/run/gone case.maxon'`.", "See `.mcp.json`, `todo.md`, .editorconfig and LICENSE-MIT."])], expected: ["docs/one.md:1: cited repository path `docs/removed.md` does not exist", "docs/one.md:1: cited repository path `docs/two.md` does not exist", "docs/one.md:2: cited repository path `tests/run/gone case.maxon` does not exist", "docs/one.md:3: cited repository path `.mcp.json` does not exist", "docs/one.md:3: cited repository path `todo.md` does not exist", "docs/one.md:3: cited repository path `.editorconfig` does not exist", "docs/one.md:3: cited repository path `LICENSE-MIT` does not exist"])
+end 'repository citations distinguish quoted prose and paths from example strings'
+
+test 'repository citations resolve angled links and definitions with spaces and titles'
+	try verifyCitations([("docs/one file.md", ["# One"]), ("specs/new.md", ["[a](<../docs/gone file.md> \"title\") and [b](<../docs/one file.md>)", "[label]: <../docs/missing file.md> \"title\""])], expected: ["specs/new.md:1: linked repository path `../docs/gone file.md` does not exist", "specs/new.md:2: linked repository path `../docs/missing file.md` does not exist"])
+end 'repository citations resolve angled links and definitions with spaces and titles'
+
+test 'repository citations next to unmatched quotation marks remain prose'
+	try verifyCitations([("docs/one.md", ["docs/gone.md and '", "docs/one.md and \"", "\"unfinished docs/end.md"])], expected: ["docs/one.md:1: cited repository path `docs/gone.md` does not exist", "docs/one.md:3: cited repository path `docs/end.md` does not exist"])
+end 'repository citations next to unmatched quotation marks remain prose'

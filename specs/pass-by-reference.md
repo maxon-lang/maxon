@@ -12,13 +12,18 @@ category: core
 A parameter is passed by value and is a `let`: reassigning it is **E2013**. A parameter the function reassigns or writes is declared `mutates` before its type, and the caller hands it a `var`, or a field or element of one: the function writes the caller's variable, not a copy. Nothing is inferred; only the marker lets a function write what it was handed.
 
 ```text
+typealias Integer = int(i64.min to i64.max)
+
 function increment(mutates x Integer)
-  x = x + 1
+  x = try x + 1 otherwise panic("out of range")
 end 'increment'
 
-var n = 10 as Integer
-increment(n)
-// n is now 11
+function main() returns ExitCode
+  var n = 10 as Integer
+  increment(n)
+  print("{n}\n")
+  return 0
+end 'main'
 ```
 
 ### Reading Parameters
@@ -26,12 +31,17 @@ increment(n)
 A parameter without the marker is passed by value, whether or not the function reads it:
 
 ```text
+typealias Integer = int(i64.min to i64.max)
+
 function double(x Integer) returns Integer
-  return x * 2
+  return try x * 2 otherwise panic("out of range")
 end 'double'
 
-let n = 21 as Integer
-let result = double(n)  // result is 42
+function main() returns ExitCode
+  let n = 21 as Integer
+  print("{double(n)}\n")
+  return 0
+end 'main'
 ```
 
 ### What a `mutates` Parameter Takes

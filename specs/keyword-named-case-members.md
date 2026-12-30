@@ -65,17 +65,9 @@ spells a real piece of block syntax character for character:**
 Nothing but the preceding `.` tells any of these apart, which is why the lookbehind belongs to the one
 shared predicate and every scan that counts depth asks it rather than testing `TokenKind.end` itself.
 
-⚠⚠ **THE PAYLOAD SHAPE'S SEPARATOR SET IS NARROWER THAN THE BARE SHAPE'S — `then`/`gives` ONLY — AND
-WIDENING IT BREAKS THE STDLIB.** A **parenthesized condition** is legal Maxon, so a real `if`/`while`
-header can be followed by `(`…`)` too, and what comes after that group is whatever the surrounding
-expression needs: `if (driveByte >= 65 and driveByte <= 90) or (driveByte >= 97 and driveByte <= 122)
-'isDrive'` (`stdlib/FilePath.maxon`) puts **`or`** immediately past it. `then` and `gives` are the only
-two separators a payload-carrying arm can take AND the only two no real header can be followed by;
-`to`/`upto` belong to scalar RANGE patterns, which carry no payload. `or` is the one accepted gap —
-`end(m) or omega then …` still reads as a closer, and the compiler refuses a payload binding on an `or`-pattern
-outright, so the program stays refused either way; lifting THAT restriction must also widen this
-set. `a-parenthesized-condition-with-or-past-the-group` below is the case that turns a
-premature widening red.
+A parenthesized condition can continue with `or`. In `if (a) or (b)` the group after `if`
+belongs to the condition. A match arm with a payload instead takes `then` or `gives` after
+its binding. The case `a-parenthesized-condition-with-or-past-the-group` checks that distinction.
 
 ⚠ **AND THE PAYLOAD SHAPE MAY ONLY EVER ANSWER *YES*.** `Kw.end(20, b: 22)` — CONSTRUCTING a
 keyword-named case that carries a payload — has the `.` before the keyword AND the `(` after it, so a

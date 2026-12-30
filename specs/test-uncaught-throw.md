@@ -146,11 +146,8 @@ invoke one without the runner, and here it cannot.
 
 ## Tests
 
-⇒ What is pinned here is the relaxation's COMPILE-TIME half, which is all of it that a program can
-observe without a runner: it admits a bare `try` on a foreign error inside a `test`, and it admits
-one NOWHERE ELSE. The runtime half — the `__TestReport.threw` report itself — is visible in the
-emitted code of the first TWO cases below, and is pinned end to end through `maxon test` by
-`tests/testCommand`'s `uncaught-throw` and `implied-try` fixtures.
+The compiler accepts a bare `try` on a foreign error in a test. The first two cases below check the emitted
+report. The module case `test-reports-the-error-an-uncaught-throw-left-a-test-by` exercises the test runner.
 
 <!-- test: bare-try-on-a-foreign-error-compiles -->
 The whole relaxation in one program, and the exact counterpart of `error.function-does-not-relax`

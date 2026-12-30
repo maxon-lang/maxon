@@ -1,0 +1,139 @@
+union CitationSource
+	prose(onlyWiki bool)
+	comments(syntax CommentSyntax)
+end 'CitationSource'
+
+enum CommentSyntax
+	maxon
+	slash
+	goSource
+	assembly
+	masm
+	hashMark
+end 'CommentSyntax'
+
+let maxonSuffixes = [".maxon", ".fix", ".fixed", ".maxtasks", ".maxproj", ".program", ".maxon.fixture"]
+
+let slashSuffixes = [".h", ".c", ".cpp", ".m", ".swift"]
+
+let hashSuffixes = [".plants", ".facts", ".tsv"]
+
+function citationSource(path String) returns CitationSource throws Miss
+	if citationHistories.contains(path) then throw Miss.notFound
+	if path == "RELEASE_NOTES.md" or path.startsWith("website/src/content/docs/blog/") then throw Miss.notFound
+	for suffix in pageExtensions 'markdown'
+		if not path.endsWith(suffix) then continue 'markdown'
+		let maintained = path == "AGENTS.md" or path.endsWith("/AGENTS.md") or path.startsWith(checkedDocumentsDirectory) or path.startsWith("specs/") or path.startsWith(skillDirectory)
+		return CitationSource.prose(not maintained)
+	end 'markdown'
+	if path.endsWith(".maxtest") then return CitationSource.comments(CommentSyntax.maxon)
+	if not path.startsWith("tests/") then throw Miss.notFound
+	for suffix in maxonSuffixes 'maxon'
+		if path.endsWith(suffix) then return CitationSource.comments(CommentSyntax.maxon)
+	end 'maxon'
+	for suffix in slashSuffixes 'slash'
+		if path.endsWith(suffix) then return CitationSource.comments(CommentSyntax.slash)
+	end 'slash'
+	for suffix in hashSuffixes 'hashMark'
+		if path.endsWith(suffix) then return CitationSource.comments(CommentSyntax.hashMark)
+	end 'hashMark'
+	if path.endsWith(".go") then return CitationSource.comments(CommentSyntax.goSource)
+	if path.endsWith(".s") then return CitationSource.comments(CommentSyntax.assembly)
+	if path.endsWith(".asm") then return CitationSource.comments(CommentSyntax.masm)
+	throw Miss.notFound
+end 'citationSource'
+
+let semicolonByte = 59 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+let byteStringPrefixByte = 98 as Byte
+
+function lineComment(c Byte, syntax CommentSyntax) returns bool
+	return match syntax 'syntax'
+		masm gives c == semicolonByte
+		hashMark or
+		assembly gives c == hashByte
+		maxon or
+		slash or
+		goSource gives false
+	end 'syntax'
+end 'lineComment'
+
+function commentDirective(body String) returns bool
+	if body.startsWith(">") or body.startsWith(" expect-") then return true
+	for key in [" with:", " tier:", " stdin:", " env:", " Args:", " model-harness:", " model-target:", " unsupported-targets:", " maxon:", " build:", " run:", " test:", " execute:"] 'keys'
+		if body.startsWith(key) then return true
+	end 'keys'
+	return false
+end 'commentDirective'
+
+function checkTestComments(text String, syntax CommentSyntax, document String, paths RepoPaths, mutates problems Problems)
+	var block = false
+	var raw = false
+	var number = 0 as Count
+	for line in text.split("\n") 'lines'
+		number = past(number, count: 1)
+		if not block and not raw and not looksLikeCitation(line) and syntax != CommentSyntax.goSource then continue 'lines'
+		var at = 0 as Count
+		let length = line.byteLength()
+		while at < length 'scan'
+			if raw 'literal'
+				let close = Markdown.indexOfByte(line, c: backtickByte, at: at, until: length)
+				if close == length then break 'scan'
+				at = past(close, count: 1)
+				raw = false
+				continue 'scan'
+			end 'literal'
+			if block 'inside'
+				let endOfBlock = try pastFirst(line, needle: "*/", at: at) otherwise 'rest'
+					checkCitations(line.sliceBytes(at, endPos: length), document: document, line: number, paths: paths, problems: problems)
+					break 'scan'
+				end 'rest'
+				let until = try endOfBlock - "*/".byteLength() otherwise panic("sitesync: short block comment")
+				checkCitations(line.sliceBytes(at, endPos: until), document: document, line: number, paths: paths, problems: problems)
+				at = endOfBlock
+				block = false
+				continue 'scan'
+			end 'inside'
+			let c = line.byteAt(at)
+			at = at + 1
+			if c == quoteByte or c == apostropheByte 'quoted'
+				let interpolates = syntax == CommentSyntax.maxon and c == quoteByte and (at == 1 or line.byteAt(byteBefore(byteBefore(at))) != byteStringPrefixByte)
+				at = try afterQuoted(line, at: at, quote: c, interpolates: interpolates) otherwise length
+			end 'quoted' else if syntax == CommentSyntax.goSource and c == backtickByte 'raw'
+				raw = true
+			end 'raw' else if c == slashByte and at < length and line.byteAt(at) == asteriskByte 'multi'
+				at = at + 1
+				block = true
+			end 'multi' else if lineComment(c, syntax: syntax) or (c == slashByte and at < length and line.byteAt(at) == slashByte) 'one'
+				if c == slashByte then at = at + 1
+				let body = line.sliceBytes(at, endPos: length)
+				if syntax != CommentSyntax.maxon or not commentDirective(body) then checkCitations(body.trimStart(), document: document, line: number, paths: paths, problems: problems)
+				break 'scan'
+			end 'one'
+		end 'scan'
+	end 'lines'
+end 'checkTestComments'
+
+function afterQuoted(text String, at Count, quote Byte, interpolates bool = false) returns Count throws Miss
+	var next = at
+	var braces = 0 as Count
+	while next < text.byteLength() 'quoted'
+		let c = text.byteAt(next)
+		next = next + 1
+		if c == backslashByte and next < text.byteLength() 'escaped'
+			next = next + 1
+		end 'escaped' else if c == quote 'quotedPart'
+			if braces == 0 then return next
+			next = try afterQuoted(text, at: next, quote: c, interpolates: true)
+		end 'quotedPart' else if interpolates and c == openBraceByte 'open'
+			braces = past(braces, count: 1)
+		end 'open' else if braces > 0 and c == closeBraceByte 'close'
+			braces = braces - 1
+		end 'close'
+	end 'quoted'
+	throw Miss.notFound
+end 'afterQuoted'

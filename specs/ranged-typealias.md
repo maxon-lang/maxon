@@ -89,7 +89,7 @@ Functions with a ranged return type have their return values checked:
   lands: elided where the value's declared range provably fits the target's (`range-check-panic.md`),
   which a type whose range covers its full representation satisfies against everything; emitted
   otherwise. ⚠ **`ExitCode` is NOT such a type in general** — its range is the compile TARGET's,
-  `int(0 to u32.max)` on Windows but `int(0 to 255)` on Linux, macOS and WASI (`stdlib/Process.maxon`),
+  `int(0 to u32.max)` on Windows but `int(0 to 255)` on Linux, macOS and WASI,
   and on those three it is far narrower than the `u32` it rides in. A computed `returns ExitCode` is
   checked there like any other narrow alias.
 
@@ -795,7 +795,7 @@ some other way — and both spellings must find it, the cast of a CALL RESULT an
 LOCAL, which are recorded differently because the second leaves one value under two names.
 `ExitCode` is the same shape with a BUILTIN's name, and both spellings are exercised against it too, for
 that reason. ⚠ Its range is the compile TARGET's — `int(0 to u32.max)` on Windows, `int(0 to 255)` on
-Linux, macOS and WASI (`stdlib/Process.maxon`) — and this case is portable across that difference
+Linux, macOS and WASI — and this case is portable across that difference
 because what it needs from the alias is the SHAPE and not the bounds: non-negative, admitting zero, and
 unable to reach bit 63. Every one of those is true of both ranges, and the value cast through it is `8`.
 ```maxon
@@ -2048,7 +2048,7 @@ error E3005: <fragment>:5:12: Value 3 is outside the range of 'NegativeOne' (int
 
 <!-- test: error.negative-value-renders-signed -->
 The second diagnostic is `ExitCode`'s, and its range is the compile TARGET's — `int(0 to u32.max)` on
-Windows, `int(0 to 255)` on Linux, macOS and WASI (`stdlib/Process.maxon`). Only the rendered bounds
+Windows, `int(0 to 255)` on Linux, macOS and WASI. Only the rendered bounds
 move; **what this case pins is the SIGNED rendering of the first line's negative bounds**, which no
 target argues about.
 ```maxon
@@ -2715,11 +2715,8 @@ error E3006: <fragment>:15:11: Duplicate method 'put' in type 'Box', first decla
 
 ### The `Array` half: an element reached through a shared body's `Element` parameter
 
-⭐ This is `push`/`set`/`insert`'s shape with nothing struck to reach it. An `extension Array` method
-declaring `value Element` is compiled ONCE — exactly as `stdlib/Array.maxon`'s own three mutators are —
-so the element's range is invisible inside it and visible only at the call; without the call-site check
-the program **compiles clean, stores 300 twice and exits 2.** The roster-served `insert` beside it
-refuses the same literal; were `insert` struck from the roster, this is the door it would arrive at.
+The extension takes an `Element`, so the caller supplies the element type and its range. The same call-site
+check that protects `Array.push`, `Array.set` and `Array.insert` must reject a literal of 300 here.
 
 <!-- test: error.array-extension-element-argument-out-of-range -->
 ```maxon

@@ -30,17 +30,13 @@ terminator, so the newline is still tokenized and every line below the shebang k
 in the file. A diagnostic on line 4 of a file with a shebang says line 4 — which is what makes an
 editor's jump-to-error land on the right line in a script.
 
-Every consumer of the lexer inherits this: the compiler, the LSP server, and `maxon fmt` (which
-preserves the line verbatim — see `tests/fmt/engine-cases/ShebangFirstLine.in`).
+The compiler, language server and formatter share the lexer. The formatter preserves the shebang line
+verbatim.
 
-⛔ **WHAT THESE CASES DO AND DO NOT PROVE.** They prove the LEXER ignores the line, on every target
-this suite runs. They CANNOT prove a kernel will exec such a file: this harness compiles a program and
-runs the executable, so nothing here ever hands the SOURCE file to `execve`. NOTHING IN THIS TREE
-gates that: it needs a real file on disk with the executable bit set and a kernel that reads its first
-line, which Windows does not have. What `tests/execute/wordless.maxtest` gates is the DRIVER's half —
-that a first argument ending in `.maxon` is `run`, which is the command line such an exec produces.
-The two are different facts and neither substitutes for the other — which is also why the control
-below matters: no exec test could ever catch the rule widening past byte 0.
+These cases check that the lexer ignores a shebang at byte zero. The driver also treats a first argument
+ending in `.maxon` as an executable source file, as checked by
+`execute-wordless-maxon-file-runs-it.maxtest`. The harness runs a compiled executable, so the kernel never
+reads the source file's first line.
 
 ⚠ These cases use the `// --- file:` multi-file form for a structural reason: a single-file spec
 fragment is written with a generated `// test: <name>` comment as its first line

@@ -330,9 +330,8 @@ end 'main'
 ```
 
 <!-- test: async-sleep.unnamed-sleep-compiles-on-wasm -->
-A program that never names `sleep` compiles for wasm with `stdlib/Sleep.maxon` loaded: a stdlib body no
-path from `main` reaches is not in the program, the same exemption that keeps an unused stdlib module
-byte-neutral (`stdlib-loading.unreached-host-sibling-still-compiles-on-wasm`).
+The library's `sleep` wrapper contributes no code to a program that never calls it.
+See `stdlib-loading.unreached-host-sibling-still-compiles-on-wasm`.
 ```maxon
 function main() returns ExitCode
 	print("awake\n")

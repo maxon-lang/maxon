@@ -31,7 +31,7 @@ All methods include safety checks to prevent crashes and memory corruption:
 
 **Process / Subprocess:**
 
-User code should use the `Subprocess` stdlib type rather than calling these builtins directly. The `subprocess*` builtins back `stdlib/Subprocess.maxon`; the table below documents what is present.
+Programs use `Subprocess`. Its implementation calls the following process and stream builtins.
 
 - `__Builtins.executablePath()` returns __ManagedMemory - Absolute path to the current executable (empty buffer when unavailable; `Process.executablePath` surfaces this as `ProcessIntrospectionError.pathUnavailable`)
 - `__Builtins.currentProcessId()` returns int - Pid of the current process
@@ -53,7 +53,7 @@ User code should use the `Subprocess` stdlib type rather than calling these buil
 - `__Builtins.subprocessResultDurationMs(resultPtr)` returns int - Elapsed wall-clock time of the child
 - `__Builtins.subprocessResultRelease(resultPtr)` - Free the result struct and its captured buffers
 - `__Builtins.subprocessStdoutState(handle)` returns __SubprocessStreamState - What a streaming child's stdout reader will answer next: `open`, `atEof`, `readFailed`, `noSuchChild` for a handle naming no live child, or `held` once a deadline's end of the run (`subprocessEndAtDeadline`) came after the child's exit while a process other than it held the pipe
-- `__Builtins.subprocessStderrState(handle)` returns __SubprocessStreamState - The same for its stderr. A reader's short answer is the same bytes at end of stream and on a refusal; these two say which, and `stdlib/Subprocess.maxon` throws on the difference
+- `__Builtins.subprocessStderrState(handle)` returns `__SubprocessStreamState` for stderr. `Subprocess` checks the stream state to distinguish end of input from a read failure after a short read.
 - `__Builtins.managedIsNull(managed)` returns int - 1 if a __ManagedMemory carries an empty (NUL-terminated) buffer, else 0
 
 **Primitive:**

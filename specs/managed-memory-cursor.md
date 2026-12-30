@@ -15,10 +15,9 @@ navigation member (`advance`, `retreat`, `seek`, `peek`) is throwing and refuses
 moving. `createCursor()` itself throws on an EMPTY buffer, because there is no valid position to
 start at.
 
-`stdlib/Array.maxon`'s `ArrayIterator` is the only consumer and therefore the spec:
-it stores one in a field and forwards all six members, re-labelling the buffer's failures
-as `IterationError`. The type is library-tier surface, so every case here compiles as a
-library-tier source (`<!-- tier: stdlib -->`).
+`ArrayIterator` stores a managed cursor and forwards reads and navigation to it. It translates navigation
+failures into `IterationError`. Each case here uses the library tier (`<!-- tier: stdlib -->`) because the
+cursor is a library type.
 
 ### The cursor BORROWS its source
 
@@ -473,10 +472,8 @@ error E3106: specs/managed-memory-cursor/set-length-cannot-publish-slots-of-a-st
 
 <!-- test: a-cursor-stored-in-a-generic-struct-field -->
 <!-- tier: stdlib -->
-⭐⭐ **THIS IS `stdlib/Array.maxon:490-531`'s `ArrayIterator`, AND IT IS WHY THIS TYPE EXISTS.**
-Naming `__ManagedMemoryCursor with Element` inside a generic type, storing one in a field and
-forwarding its members is the exact shape that module needs. The iterator owns the cursor, the cursor holds the source, and the whole chain
-is released when the iterator goes out of scope — the leak gate is what says so.
+`ArrayIterator` stores a `__ManagedMemoryCursor with Element` in a generic field. The iterator owns the
+cursor, which holds the source until the iterator goes out of scope.
 ```maxon
 typealias Byte = int(0 to u8.max)
 

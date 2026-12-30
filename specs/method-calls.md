@@ -68,9 +68,8 @@ end 'main'
 
 ### Note on the four expected-error blocks
 
-The four `error-*` cases below carry the compiler's own diagnostics. Each is ratified by
-`maxon-bin/Compiler/ErrorCodeRegistry.maxon` — the single error-code registry — and by other specs,
-not decided here:
+The four `error-*` cases below use the diagnostic codes in `maxon-bin/diag/codes.tsv`. The same rules apply
+to calls in other specs.
 
 - **The two unnamed-argument cases are `E2053`, not `E3005`.** The registry defines **E2053**
   (`callArgMissingLabel`) for exactly this rule. The compiler anchors on the

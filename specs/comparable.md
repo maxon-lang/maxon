@@ -8,11 +8,8 @@ category: type-system
 
 ## Documentation
 
-`Ordering` is a compiler-known three-case enum — `lessThan`, `equalTo`, `greaterThan`, in that
-declaration order, with the auto-increment tags `0`, `1`, `2`, declared by `stdlib/Interfaces.maxon`.
-Being an ordinary enum, its cases are referenced as qualified values (`Ordering.lessThan`), it names a parameter
-or return type (`function rank(o Ordering)`), and a `match` over it is a case-name match with the usual
-exhaustiveness rule — nothing about it is a special form.
+The library declares `Ordering` with three cases. In declaration order, `lessThan`, `equalTo`
+and `greaterThan` have raw values 0, 1 and 2. A `match` must cover all three.
 
 The primitive `int` conforms to `Comparable` WITHOUT a user `implements` clause: the compiler
 synthesizes `int.compare` natively, the type-side twin of the synthesized `Comparable` interface (as it

@@ -455,11 +455,8 @@ a.count())` over an int array compiled clean and SEGFAULTED, dereferencing the i
 The arity and the parameter type are both decided whole-program, because a bare reference to a named
 function carries no closure literal to read.
 
-Every container's `map` — `Array`'s, `Set`'s and `Map`'s alike — is a call to `stdlib/Interfaces.maxon`'s
-declared `map(transform ElementTransform)`, so the ORDINARY argument-agreement check refuses a transform of
-the wrong shape, in the voice every other call gets (E3005). No container synthesizes its own `map` or its
-own sentence — see `closure-param-type-inference.md`, which carries the whole argument and the
-`print`/`sleep` precedent.
+`Array`, `Set` and `Map` use `Iterable.map`. A transform of the wrong shape fails the ordinary
+argument check with E3005, as in `closure-param-type-inference.md`.
 ```maxon
 
 function main() returns ExitCode

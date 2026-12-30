@@ -972,7 +972,7 @@ end 'main'
 ```
 
 <!-- test: receiver-method-writing-its-own-field-through-a-corpus-member -->
-### … and through `truncate`, an `Array` member declared in `stdlib/Array.maxon`
+### … and through `Array.truncate`
 ```maxon
 typealias StringArray = Array with String
 
@@ -1038,7 +1038,7 @@ end 'main'
 ```
 
 <!-- test: a-corpus-served-read-only-member-leaves-an-element-read-intact -->
-### A method calling a read-only `stdlib/Array.maxon` member
+### A method calling the read-only `Array.capacity`
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

@@ -4054,7 +4054,8 @@ end 'main'
 ```
 
 <!-- test: error.a-throws-clause-naming-a-type-the-library-keeps-private-is-refused -->
-`stdlib/FilePath.maxon`'s `ParentComponentRule` carries no `public`, so a `throws` clause cannot name it.
+The file path module keeps `ParentComponentRule` private. A program cannot name the enum in a `throws`
+clause.
 ```maxon
 function check(n ExitCode) returns ExitCode throws ParentComponentRule
 	return n

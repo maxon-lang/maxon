@@ -362,9 +362,8 @@ end 'main'
 8
 ```
 
-`float.fromString` and `"{x}"` are the two ends of ONE conversion — `stdlib/Builtins.maxon`'s
-`__float_bitsFromText`, read forwards and backwards, so print-then-parse returns the value it started
-from. These two cases pin that, and each fails against a naive `intPart + Σ digit/10^k` reader.
+Printing a finite float and reading it with `float.fromString` must recover the same value. These cases
+exercise rounding that a reader accumulating one decimal digit at a time can miss.
 
 <!-- test: parsable.float-fromstring-round-trips-interpolation -->
 A float printed, parsed back and printed again gives two identical lines, and `a == b` is true: the printer emits the shortest decimal that reads back as the same double, and `float.fromString` reads that decimal exactly. `1.7976931348623157`, the significand of the largest float, is a value a reader that sums digit by digit gets one unit in the last place wrong, so it tests the reader, which alone makes `b` move.

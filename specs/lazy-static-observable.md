@@ -352,9 +352,8 @@ end 'main'
 <!-- test: a-library-static-the-program-reads-is-built-before-main -->
 ### A library static the program reads is built
 
-`CharacterSet.whitespaces` answers with a `static let` declared by `stdlib/CharacterSet.maxon`, a file
-loaded into every compile whether the program names it or not. Reading one has to find a built record: the
-slot the trim dereferences would otherwise hold the zero the image left there.
+`CharacterSet.whitespaces` is a `static let`. The first trim must see an initialized
+character set when it reads that field.
 
 It is the observable half of the library rule above — the half where liveness KEEPS the slot. The other half
 is visible only as emitted code, which no case here compares.

@@ -8,7 +8,9 @@ category: semantics
 
 ## Documentation
 
-A receiver-writing method needs a place to write. The receiver-writing methods of the builtin containers are `push`, `set`, `insert`, `append`, `reserve`, `resize`, `clear`, `pop` and `remove` on an `Array`; a `String` is written by assigning an interpolation to it. A method of a declared type, `Set` among them, since `stdlib/Set.maxon` declares it, is receiver-writing when it is declared `mutates self`. Every method that only reads its receiver is legal on any binding.
+A method that writes its receiver requires a writable place. This applies both to builtin
+operations such as `Array.push` and to declared methods such as `Set.insert` with a
+`mutates self` parameter. A read-only method accepts an immutable receiver.
 
 A receiver-writing method is called on a `var`, on a `mutates` parameter, or on a field or an element of one. On a `let` it is refused (`E2013`: declare it with `var`), as it is on a parameter that is not `mutates`, and on a chain through a `static let` or through the result of a call, which is no variable.
 

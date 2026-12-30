@@ -282,13 +282,9 @@ second list element, long enough to need a heap record
 ```
 
 <!-- test: an-array-of-string-arrays-needs-no-copy-to-compile -->
-### An array of string ARRAYS compiles on a program that copies nothing
-⭐⭐ **AN ELEMENT THE PROGRAM NEVER COPIES IS NOT REFUSED.** `Array.clone`'s own `managed.slice(0, len)` is
-answerable for EVERY instantiation of `Array` in the program, because the corpus body is compiled once over
-an opaque `Element` — so any program that reaches `stdlib/Array.maxon` at all (here, through `for … in`)
-needs its element deep-cloneable even where it never copies one. What admits it is not a reachability
-exemption but the CLONER: a managed-element container has a per-instance one-argument `__clone_<mangled>`
-thunk, so the element is deep-cloneable and the gate has nothing left to refuse.
+### Traversing nested arrays without copying either array
+The nested loops borrow the outer and inner arrays. Only the returned string is cloned.
+An array of string arrays must support this traversal without copying either array.
 ```maxon
 typealias StringArrayArray = Array with StringArray
 

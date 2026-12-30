@@ -20,9 +20,8 @@ contract has two lines:
    program — the error gate runs after the pass, not inside it.
 2. The emitted binary does not depend on how many workers ran the passes.
 
-The first line is pinned here. The second is a property of a spawned compiler's output file, which a spec
-case cannot observe, so it is gated by the driver corpus `tests/parallelCompile/`
-(`byte-identical.maxtest`).
+These cases check diagnostic order. To check the second property, compare the binaries produced by separate
+compiler invocations with different worker counts.
 
 **Which pass the case exercises, and why.** None of the passes from `pruneDeadBlockArgs` through
 `refineVersionedRanges` has a diagnostic site: they rewrite, they never refuse. The per-function pass

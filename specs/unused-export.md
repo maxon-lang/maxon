@@ -9,55 +9,24 @@ category: diagnostics
 
 ## Documentation
 
-The compiler reports a diagnostic when a declaration is more widely visible
-than its uses require:
+An `export` makes a declaration visible in the directory tree rooted at the parent of its
+declaring directory. Lint reports **E3092** when no use outside the declaring directory
+and its subdirectories requires the export. An outside use can be indirect. For example,
+a caller may reach a type through a field of an exported record without writing the type's name.
 
-- **E3092 `semanticUnusedExportedSymbol`** — an `export` decl is never
-  referenced from any file outside its declaring directory and that
-  directory's subdirectories. Drop the modifier, so the declaration serves its
-  directory's subtree, or say `public` if it is API surface.
+Remove `export` if only files in the declaring directory need the name. A subdirectory is a
+separate module. To make a declaration part of the API visible to every module, mark it
+`public`. A public declaration needs no caller in the current program.
 
-An unmarked declaration that nothing live in its directory's subtree names is
-**E3219** (`specs/unused-unmarked-declaration.md`).
+After the export check passes, lint reports **E3219** for an unmarked declaration that
+nothing live in its directory names (see [Unused unmarked declarations](unused-file-private-declaration.md)).
 
-### `public` is the exemption, and it is what makes the family answerable
+The export check covers functions, types, typealiases and top-level constants. A method
+declared inside a type belongs to its type's check. An extension method can have its own
+finding. Entry points and tasks that the runner invokes by name need no explicit caller.
 
-`export` and `public` are the SAME visibility — both make a declaration
-nameable from every file — and they differ in exactly one thing, which is
-the claim they make about USE:
-
-- `export` — other files may see this, **and I expect this program to use
-  it**. Audited by E3092.
-- `public` — this is **API surface**. Exempt from E3092, because
-  "no caller in this compilation" is not the same fact as "dead": a shared
-  library may legitimately export a symbol this particular program never
-  reaches.
-
-The check covers functions (including methods), types (structs, unions,
-enums), typealiases, top-level constants, and top-level variables. The
-following declarations are skipped because they have no source-level caller
-or are reached through indirect dispatch:
-
-- The entry point and module-init helpers, and every task a task file declares (the task runner enters each by name)
-- Compiler-synthesized helpers (`__construct_*`, `__field_init_*`, lifted
-  closures, etc.)
-- Methods on a declared struct or enum — the declaring TYPE owns the
-  diagnostic, so an internal helper method of a public type is not reported
-  separately
-- Every `public` declaration, which is the exemption above
-
-The file count is not part of the question: a one-file program is audited
-like any other, and an `export` nothing names is reported there too.
-
-A reference is a name spelled in source, whether or not the compiler built the
-body that spells it. An identifier in a generic function nothing instantiates,
-in a branch of `#if` the target excludes, or in a standard library body no
-program path reaches counts as a reference.
-
-The pass is scheduled after `semanticCheck` and the pipeline stops at the
-first pass that reports, so a program with any lexer, parser or semantic
-error is never audited — a half-resolved reader cannot produce spurious
-findings.
+A reference in an uninstantiated generic body or an inactive `#if` branch still counts.
+A single-file program is subject to the same check as a multi-file one.
 
 ## Tests
 
@@ -510,9 +479,7 @@ end 'main'
 ```
 
 <!-- test: cross-file-alias-in-a-signature-is-a-reference -->
-⚠ **A RANGED ALIAS IS ERASED TO `integer` BEFORE ANY PASS SEES IT**, so a parameter typed by one leaves
-no trace in the declared signature. The reference is recovered from the set of type names each file wrote
-in a type position — the same set E3062 is answered from.
+The signature of `scoreOf` in `app` names `api.Score`. That use requires the typealias to be exported.
 ```maxon
 // --- file: api/lib.maxon
 export typealias Score = int(0 to 100)
@@ -838,8 +805,7 @@ error E3092: api/<fragment>:5:14: exported type 'Answer' is never referenced out
 ## Referenced, but only from inside the declaring subtree
 
 <!-- test: error.an-export-read-only-from-a-subdirectory-is-reported -->
-`pkg/sub/user.maxon` is nested under `pkg/`, so an unmarked `subtreeOnly` would reach it, and `export` was
-never needed. `Integer` is `public`, so the signature that names it owes nothing.
+The only call comes from `pkg/sub/`, inside the declaring directory’s subtree. It cannot justify an `export` under E3092. `public` would make the function available to that subdirectory without requiring a caller outside `pkg/`.
 ```maxon
 // --- file: pkg/lib.maxon
 public typealias Integer = int(i64.min to i64.max)

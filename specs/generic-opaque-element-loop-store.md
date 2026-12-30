@@ -27,9 +27,8 @@ exactly N, for **every** N — including **zero**, which is the case the move ge
 direction: a body that poisons its parameter at parse time has already decided the store happened,
 and a loop that never runs then leaks the caller's reference with nothing left to release it.
 
-`stdlib/Array.maxon`'s `growFilled` and `refill` are this shape and are why this exists: one `value`,
-N slots, and each slot destroyed exactly once by the array's own `__managed_decref` walk through
-`destroyFunc@40`.
+`fillTo` pushes a clone of the same borrowed value into each new slot. The array owns
+each of those copies and releases it when the slot is dropped.
 
 **A BORROWED element reaches the same `__retain_type_param` by the shorter road**, because it has no
 reference to give up in the first place — see `generic-opaque-borrowed-element-store`, which owns that

@@ -388,20 +388,9 @@ end 'main'
 ```
 
 <!-- test: float.panic-in-a-float-returning-function -->
-**THE CONSTRUCT `float.fromString` IS BUILT ON, PINNED IN USER CODE.** `stdlib/Builtins.maxon`'s
-`__float_fromString` divides under `try (digit / fracDiv) otherwise panic(…)`, so `parsable.float-fromstring`
-reaches a `panic()` inside a FLOAT-returning function.
-
-A diverging `panic()` still owes its block a terminator, and `Parser.emitDeadReturn` emits a `ret` whose
-value is dead. Its BITS are dead; its REGISTER FILE is not — `ret` moves the value into the return register,
-which is XMM0 here, so an integer zero would be a register-to-register move from rax to xmm0 across register
-files. `LowerMaxonToStd`'s `emitZeroConstOfReturnType` states this rule for the THROW edge, and the
-parser's dead return reads the same fact (through `floatResolvedTag`, so a `returns FullRangeFloat` ranged
-alias is XMM-classed too).
-
-⚠ **IT NEEDS NO `try` AND NO `Parsable` — THE REPRODUCER IS BELOW, AND THAT IS WHY IT LIVES HERE.** It
-reaches the compiler through `float.fromString` only because `stdlib/Builtins.maxon` happens to write
-that shape; the property is a float function's DEAD RETURN, which every `panic()` in one emits.
+A float-returning function can panic on one branch and produce a value on another.
+The panic branch never returns. The normal branch must still deliver the result through
+the floating-point calling convention.
 ```maxon
 function scaled(x Real) returns Real
 	if x < 0.0 'negative'

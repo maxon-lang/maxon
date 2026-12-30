@@ -45,14 +45,9 @@ silent no-op would be the worst outcome available — the loop would compile, ru
 nothing — and the generic "over a `interface` value" sentence the other sources share does not say what is
 actually missing.
 
-⭐ **A PARAMETERIZED interface IS an existential too, and `for … in` reaches it by the same route.**
-`Seq with Integer` resolves to the existential `Seq` (`ProgramSignatures.instanceDenotedType`), so everything
-this page says of a bare interface holds of an instance of one word for word — the loop asks the same
-requirement list and emits the same two dispatches. See `specs/parameterized-existential.md`, which owns
-that spelling and the E3125 that verifies what a use site claims its `with` arguments are. What remains out of
-reach is narrower and is refused where the binding is WRITTEN: an associated type bound to another INTERFACE
-needs a second witness table travelling with the first, which is the wall `stdlib/Array.maxon`'s
-`Iterable with (Element, ElementIterator)` stands at.
+`Seq with Integer` is an existential type. The loop resolves the iterator requirements
+using that binding, so `current` supplies an integer. See `specs/parameterized-existential.md`
+for the rules on interface arguments.
 
 ## Tests
 

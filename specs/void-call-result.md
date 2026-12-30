@@ -226,11 +226,8 @@ error E2015: specs/void-call-result/error.unknown-array-method-in-value-position
 <!-- test: error.unknown-set-method-in-value-position -->
 The same for a `Set`.
 
-⭐ **`Set` IS NOT SYNTHESIZED, SO THE SENTENCE IS THE ORDINARY ONE.** With `stdlib/Set.maxon` listed there
-is no builtin roster to quote: an unknown member of a declared type is the ordinary undefined-callee refusal,
-which is character-for-character what `Map` answers for `m.frobnicate()`
-(`error E3004: … call to undefined function 'Map.frobnicate'`). What this case is FOR is checked — the
-refusal is about the member being unknown, not about the call being in value position.
+An unknown member of `Set` must produce the ordinary undefined-function diagnostic. The call is also in a
+value position, so the case checks that the error identifies the missing member.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 

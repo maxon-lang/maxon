@@ -9,18 +9,14 @@ category: stdlib
 
 ## Documentation
 
-`stdlib/Process.maxon` is introspection of the CURRENT process. Beside `executablePath()` it answers
-one variable of this process's own environment BY NAME:
+`Process.environmentVariable` looks up one name in the current process's environment.
 
 ```maxon
 let home = try Process.environmentVariable("PATH") otherwise return 1
 ```
 
-It reads the same environment `stdlib/Subprocess.maxon` builds a child's from
-(`__Builtins.osEnvironmentEntries()`, the whole of it at one moment), so there is ONE environment
-of this process rather than two that could disagree. A name nothing in the environment
-carries throws `ProcessIntrospectionError.variableUnset` — it does NOT answer the empty string, which
-is a value a variable can genuinely hold.
+A missing name throws `ProcessIntrospectionError.variableUnset`. An empty string is a valid value. A child
+launched with `Environment.inherit` receives the parent's environment.
 
 `Process.currentEnvironmentEntries()` — the whole environment — is a throwing call: where the host hands
 over none it throws `environmentUnreadable` rather than answering that the environment is empty, and a

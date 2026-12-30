@@ -13,7 +13,8 @@ Maxon provides grapheme cluster support through the `character` type and string 
 
 ### Grapheme Boundary Detection
 
-The `stdlib/unicode/grapheme` module provides functions for grapheme segmentation:
+The library uses `graphemeBreakProperty`, `findGraphemeEnd` and `findGraphemeStart`
+to segment strings. The following pseudocode illustrates the operations.
 
 ```maxon
 import unicode/grapheme

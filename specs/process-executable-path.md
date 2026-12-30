@@ -9,17 +9,11 @@ category: stdlib
 
 ## Documentation
 
-`stdlib/Process.maxon` is introspection of the CURRENT process (for launching children, see
-`stdlib/Subprocess.maxon`). `Process.executablePath()` bottoms out in one library-tier compiler intrinsic,
-callable only from a source file under `stdlib/` or `runtime/`:
+`Process.executablePath()` reports the path of the running executable as a `FilePath`. The library converts
+the string from `__Builtins.processExecutablePath()` with `FilePath.spelledAs`. Use `Subprocess` to start
+another program.
 
-| Intrinsic | Meaning |
-|---|---|
-| `__Builtins.executablePath()` | the absolute path of the running executable, as a FRESH owned `__ManagedMemory` |
-
-`Process.executablePath()` turns that buffer into a `String`, parses it as a `FilePath`, and
-surfaces a parse failure as `ProcessIntrospectionError.pathUnavailable`. The `builtin-*` cases drive the
-intrinsic directly, so they compile as library-tier sources (`<!-- tier: stdlib -->`).
+The lookup throws `ProcessIntrospectionError.pathUnavailable` if it cannot find a name for the running image.
 
 ### The path is MACHINE-SPECIFIC, so every case here asserts a PROPERTY
 

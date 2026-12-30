@@ -130,7 +130,7 @@ end 'main'
 `atan2.third-quadrant` are the only two off-axis cases in the file — every other case either returns a
 stored `pi_half` literal or hands `Math.atan` a zero, which the series never sees. A 24-term Taylor series
 is the Leibniz series at z = 1, converging like 1/n, and is wrong by ~1e-2 near |z| = 1
-(`0.7953941713587581` where π/4 is `0.7853981633974483`). `stdlib/Math.maxon` reduces the argument so
+(`0.7953941713587581` where π/4 is `0.7853981633974483`). `Math.atan` reduces the argument so
 nothing reaches the series above `tan(π/8)`; the truncation error is far under the rounding floor and
 accumulated summation rounding leaves a few ULP.
 
@@ -190,16 +190,10 @@ end 'main'
 ⭐ **THE SIGN OF A ZERO, in all eight zero combinations.** IEEE 754 requires `atan2` to carry the sign of `y`
 through every zero case — `atan2(-0.0, x: -1.0)` is `-π`, not `+π` — and the case is easy to get wrong because
 **no comparison can see it**: `-0.0 == 0.0`, so `y < 0.0` and `y >= 0.0` both answer as though every
-zero were positive. `stdlib/Math.maxon` reads the sign from the bits (`Math.bitsOf`)
-exactly once and branches on that.
+zero were positive. `Math.atan2` reads the sign of `y` once with `Math.hasNegativeSignBit`.
 
-The rows returning a **zero** are pinned through `Math.bitsOf` rather than printed: `+0.0` and `-0.0`
-are equal, so no comparison can tell them apart, and pinning the bits makes this case INDEPENDENT of
-`__float_toString`'s treatment of the sign of zero instead of resting on it. That formatter does carry
-the sign — `stdlib/Builtins.maxon:1592` keeps it deliberately, and that is exactly what lets
-`atan2.origin`'s printed `0.0` pin a POSITIVE zero — but it is a separate fact with its own home, and
-this case is not a second copy of it. `-9223372036854775808` is the sign bit alone — the encoding
-of `-0.0`.
+`Math.bitsOf` distinguishes the zeros independently of the formatter. The sign bit alone
+encodes `-0.0` and reads as `-9223372036854775808` when treated as a signed integer.
 
 Seven of the eight zero combinations are pinned below; the eighth, `atan2(0.0, x: 0.0)`, is
 `atan2.origin` above.

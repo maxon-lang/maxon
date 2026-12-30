@@ -47,8 +47,8 @@ out.
 
 ### A conformer field named like an extension local
 
-`item` is `map`/`filter`/`containsWhere`'s own loop binding in `stdlib/Interfaces.maxon`, and `Bag.item` is this
-program's field. Nothing connects them.
+`Iterable.map`, `filter` and `containsWhere` each bind `item` inside their own loop.
+That local binding is independent of the conformer's `Bag.item` field.
 
 <!-- test: a-conformer-field-named-like-an-extension-local -->
 ```maxon

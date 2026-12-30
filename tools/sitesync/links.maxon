@@ -219,26 +219,34 @@ function definitionTarget(line String) returns LinkTarget throws Miss
 	let colon = past(close, count: 1)
 	if close == labelStart or colon >= length or line.byteAt(colon) != colonByte then throw Miss.notFound
 	let start = Markdown.indentEnd(line, begin: past(colon, count: 1), until: length)
+	return try linkDestination(line, start: start, inline: false)
+end 'definitionTarget'
+
+function linkDestination(line String, start Count, inline bool) returns LinkTarget throws Miss
+	let length = line.byteLength()
+	if start >= length then throw Miss.notFound
+	if line.byteAt(start) == lessByte 'angled'
+		let first = start + 1
+		let close = Markdown.indexOfByte(line, c: greaterByte, at: first, until: length)
+		if close == length or close == first then throw Miss.notFound
+		return LinkTarget.make(first, until: close, linkEnd: past(close, count: 1))
+	end 'angled'
 	var stop = start
-	while stop < length and not isSpaceOrTab(line.byteAt(stop)) 'target'
+	while stop < length 'target'
+		let c = line.byteAt(stop)
+		if isSpaceOrTab(c) or (inline and (c == openParenByte or c == closingParenByte)) then break 'target'
 		stop = stop + 1
 	end 'target'
 	if stop == start then throw Miss.notFound
 	return LinkTarget.make(start, until: stop, linkEnd: stop)
-end 'definitionTarget'
+end 'linkDestination'
 
 // inlineTarget is the target of the link whose `](` starts at at: `](target)` or `](target "title")`.
 function inlineTarget(line String, at Count) returns LinkTarget throws Miss
 	let length = line.byteLength()
 	if not Markdown.startsWithAt(line, at: at, until: length, prefix: linkOpening) then throw Miss.notFound
-	let start = past(at, count: linkOpening.byteLength())
-	var until = start
-	while until < length 'target'
-		let c = line.byteAt(until)
-		if c == openParenByte or c == closingParenByte or isSpaceOrTab(c) then break 'target'
-		until = until + 1
-	end 'target'
-	if until == start then throw Miss.notFound
+	let destination = try linkDestination(line, start: past(at, count: linkOpening.byteLength()), inline: true)
+	let until = destination.linkEnd
 	var close = until
 	let title = Markdown.indentEnd(line, begin: until, until: length)
 	if title > until and title < length and line.byteAt(title) == quoteByte 'titled'
@@ -246,7 +254,7 @@ function inlineTarget(line String, at Count) returns LinkTarget throws Miss
 		if second < length then close = past(second, count: 1)
 	end 'titled'
 	if close >= length or line.byteAt(close) != closingParenByte then throw Miss.notFound
-	return LinkTarget.make(start, until: until, linkEnd: past(close, count: 1))
+	return LinkTarget.make(destination.start, until: destination.until, linkEnd: past(close, count: 1))
 end 'inlineTarget'
 
 // Site is what a link is held to: the routes the site serves with their anchors, and the sources' headings.

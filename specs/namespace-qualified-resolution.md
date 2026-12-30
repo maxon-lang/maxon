@@ -3318,9 +3318,8 @@ end 'main'
 
 <!-- test: an-authors-type-beside-the-librarys-byte-pos-leaves-the-alias-one-type -->
 <!-- tier: stdlib/text/unicode -->
-`BytePos` is a public typealias of `stdlib/String.maxon`. An author's
-`type BytePos` beside it makes the same pair any other library alias makes with an author's type: the
-author's file means its own type by the bare name, and the library's positions stay one alias.
+`BytePos` is a built-in alias for a byte position. The author's file uses its own `type BytePos` by the bare
+name, while the library keeps the alias for its positions.
 ```maxon
 // --- file: app/main.maxon
 type BytePos

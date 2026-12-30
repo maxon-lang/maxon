@@ -1217,11 +1217,9 @@ Without the refusal, `implements One with (Integer, Float)` against `interface O
 
 ### ⭐⭐ AT ARITY ONE THERE IS NO REFUSAL, AND `with (A, B)` IS A TUPLE ARGUMENT
 
-`stdlib/helpers/itertools/withIterator.maxon` writes `implements Iterator with (Source, Element)` against
-a one-`uses` `Iterator`, and also declares `current() returns (Source, Element)`, so **no list reading can
-make it conform** — a LIST reading would reject a program the corpus writes. **The reading
-arity-discriminates**: against a single-`uses` interface a parenthesized multi-arg list is a TUPLE TYPE
-rather than two separate type arguments, collapsed into one `__TupleN`.
+`Iterator` takes one type argument. In `implements Iterator with (Source, Element)` that argument
+is a tuple, so `current` must supply the pair. Reading the parentheses as a list of two bindings
+would reject a valid iterator.
 
 ⚠ **THE TUPLE READING NEEDS A TOP-LEVEL COMMA, WHICH IS WHAT KEEPS THE TWO SPELLINGS PINNED BELOW** —
 `with (T)` holds none and stays one ordinary binding (the case further down pins it), and `with ((A, B))`
@@ -3657,13 +3655,9 @@ end 'main'
 error E3005: <fragment>:34:10: cannot assign a value of type 'Taker' to field 't' of 'Box', which holds 'Box.TakerOfT'
 ```
 <!-- test: associated-types.a-generic-conformers-binding-is-resolved-through-its-own-instance -->
-⭐⭐ **THE CONFORMER'S SIDE IS A SOURCE SPELLING TOO, AND A GENERIC CONFORMER'S NAMES ITS OWN PARAMETER.**
-`type Holder uses E implements Taker with E` records the binding as the STRING `E` — not a type, and not
-anything a site's `Integer` could equal. Compared raw that is a false disagreement, and it is exactly the shape
-`stdlib/Array.maxon` is made of (`type Array uses Element implements Iterable with Element`). So both sides are
-reduced before they meet: the SITE's claim through the call's instance (`Box with Integer` makes `Taker with T`
-into `Taker with Integer`) and the CONFORMER's binding through its own (`Holder with Integer` makes `E` into
-`Integer`). Returns `31`.
+`Holder with Integer` binds `E` in `Taker with E` to `Integer`. The call through
+`Box with Integer` independently binds `T` in `Taker with T` to `Integer`. The two sides
+agree once each parameter is resolved through its own instance. The call returns `31`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4562,12 +4556,9 @@ resolved instance, compares a name against a type and refuses EVERY conformer:
 E3016 … - absorb(value Array with Element) returns void (expected absorb(value Holder.ElementArray) returns void)
 ```
 
-⛔ **NAME-MATCHING THE ALIAS WOULD MAKE THE SPELLING LOAD-BEARING**: `stdlib/Set.maxon` and `stdlib/List.maxon`
-conform through `InitableFromArrayLiteral` only because two files independently wrote the member name
-`ElementArray`. And a conformer cannot avoid inventing a name: `value Array with Element` in a parameter list
-is **E2010**, and `var items as Array with Element` in a field is **E3005 … Define a typealias first** — so
-name-matching would force every conformer to guess the interface's private spelling, and refuse it with a
-diagnostic naming a type its program never wrote.
+`Set` and `List` both conform to `InitableFromArrayLiteral`. A conformer's local name for
+its array type need not coincide with the name in an interface requirement. What matters
+is the type each name denotes after substitution.
 
 ⚖ **USER RULING: conformance is decided on the UNDERLYING TYPE.**
 
@@ -4612,11 +4603,8 @@ end 'main'
 
 ### …and the case the ruling turns on: the conformer names its alias something else
 
-⭐⭐ **`stdlib/Set.maxon`'s SHAPE WITH THE COINCIDENCE REMOVED.** The conformer writes
-`typealias NumStore = Array with Num` and binds `Holder with Num`; nothing but the underlying type is
-shared with the interface's own `ElementArray`. This is the ONE program that separates name-matching from
-right-hand-side expansion — it is what the ruling requires — so it is also
-the case a regression toward name-matching would land on first.
+The conformer names its array `NumStore` and the interface names it `ElementArray`.
+Binding `Holder with Num` makes both denote `Array with Num`.
 
 <!-- test: w61.conformer-names-the-alias-differently -->
 ```maxon

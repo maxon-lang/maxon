@@ -1350,28 +1350,11 @@ end 'main'
 1
 ```
 
-### Copying an opaque array of a non-deep-cloneable instantiation is rejected
+### Cloning an array requires a copyable element type
 
-The descriptor `copyFunc@32` can hold only a SINGLE `(box) -> newBox` cloner, so an instantiation whose
-managed element has NO cloner at all — an OS handle, which cannot be deep-copied by anything (duplicating one
-hands two owners a descriptor whose `__mf_destruct` closes it once) — has nothing to stamp there. Copying such
-an opaque array in the shared body would byte-blit a managed pointer and double-free it, so the enclosing
-generic type's copy method is rejected with a positioned E2015 when SOME instantiation is not cloneable.
-(A DROP-only instantiation of the same shape is fine — it needs no `copyFunc` — and is covered below.)
-
-⛔ **THIS CASE'S ELEMENT CANNOT BE `Array with String`, WHICH IS THE POINT OF THE CASE
-ABOVE.** A managed-element container is cloneable, so that program is the POSITIVE case and this one
-needs an element the gate refuses. The refusal has to be blamed at the `NestedContainer` line, so the
-uncopyable thing must be an instance the program never WROTE (`Array with Handle`, minted by `Container`'s
-inner `typealias ElementArray = Array with Element`) — a bare `typealias HandleArray = Array with
-__ManagedFile` would be refused at its OWN line instead. One user struct around the handle buys both.
-
-⚠ **THE REFUSAL IS THE LIBRARY'S, BECAUSE `clone` IS NOT ON THE `Array` ROSTER, AND BLAME GIVES IT
-THE USER'S SPAN BACK** — `arr.clone()` is the library's own declaration, so this program is refused by the
-OPAQUE copy gate inside that body rather than by the concrete gate at the call, and the sentence printed is
-the opaque one. What the refusal is POSITIONED at is the user's own instantiation, with `stdlib/Array.maxon`'s
-line kept as a `note:`; `specs/array-conditional-conformance-withheld.md` explains that relocation and
-the blame edge once, for all four such cases.
+`Container.duplicate` calls `clone` on an `Array with Element`. The generic body must be
+valid for every allowed element type, including `Handle`, which owns a file. Without a
+`Copyable` bound, the compiler rejects the call inside `duplicate` with E3918.
 
 <!-- test: cloning-an-array-of-an-element-not-known-to-be-copyable-is-refused-in-the-generic-body -->
 <!-- tier: stdlib -->

@@ -14,30 +14,19 @@ thread** while the child runs, and returns the child's integer exit code once it
 wait: the thread parks on the child, hands control back to the scheduler, and RESUMES with its exit code once the
 child has exited — so other green threads run while a child is pending.
 
-Like every `__Builtins` member it is library-tier: only a source file under `stdlib/` or `runtime/` may call
-it, and a call from anywhere else is E3185. The cases below that call it therefore compile in the library tier
-(`<!-- tier: stdlib -->`); a program outside the library tiers runs a child through `stdlib/Subprocess.maxon`.
+The cases calling `__Builtins.runProcess` use the library tier (`<!-- tier: stdlib -->`).
+An ordinary program starts a child through `Subprocess`. Naming the builtin there is E3185.
 
-⭐ **IT IS SPELLED `__Builtins.runProcess`, AND THE BARE NAME `runProcess` IS AN ORDINARY NAME.** The entry lives in the
-reserved `__Builtins.` space, which `E2051` bars every declaration from, so no user name can contest it, and a
-program declaring its own `runProcess` reaches that declaration with its own arity — as
-`maxon-bin/Testing/SpecTestRunner.maxon`'s own four-parameter `runProcess` does.
-`the-bare-name-is-an-ordinary-declaration` below pins it.
+The compiler reserves the `__Builtins` namespace. An ordinary declaration called `runProcess`
+keeps its own arity and labels, as `the-bare-name-is-an-ordinary-declaration` shows.
 
-⚠ **UNLIKE `sleep`, IT IS NOT STDLIB SOURCE, AND THAT IS WHY ITS TARGET ANSWER DIFFERS.** `sleep`'s entry is
-`stdlib/Sleep.maxon`, where the target gate is reachability-AWARE, so a program that never names `sleep`
-compiles for wasm (`async-sleep.unnamed-sleep-compiles-on-wasm`). There is no stdlib declaration for this one:
-`stdlib/Subprocess.maxon`'s `Subprocess.run` is a different mechanism (a poll-and-`__gt_sleep` drain over
-`__Builtins.subprocess*`). `__Builtins.runProcess` therefore emits `__gt_process_run` in the program's own code, where the
-gate is reachability-BLIND — pinned by `rejected-on-wasm-when-unreached` below.
+`__Builtins.runProcess` lowers to `rt.os.runCommandLine`, which has no wasm32-wasi
+implementation. The target check covers calls in the program even in an unused function,
+as `rejected-on-wasm-when-unreached` shows.
 
-`__Builtins.runProcess` is a **throwing** builtin: a spawn failure THROWS rather than aborting, so it
-must be called under `try`, exactly as a throwing array accessor is. It rides the same dual-register error ABI
-(`errorReturn`) an ordinary throwing call uses — the exit code in R8, the error flag in R10 — so
-`try __Builtins.runProcess(cmd) otherwise <handler>` catches the spawn failure, and a program can recover from
-it instead of dying. The error is `RunProcessError` (`stdlib/Subprocess.maxon`), whose cases are
-`spawnFailed`, `statusLost` (another process took the child's exit status) and `treeNotEnded` (a start that failed
-after its child ran, whose end of the child's tree did not finish), so an `otherwise (e)` handler can `match` on it.
+`__Builtins.runProcess` throws `RunProcessError`. A handler can distinguish `spawnFailed`,
+`statusLost` (another process took the child's exit status) and `treeNotEnded` (a failed start
+left a child whose process tree could not be ended).
 
 ```text
 function runChild() returns int
@@ -1079,13 +1068,8 @@ error E3104: specs/async-subprocess/async-subprocess.error.rejected-on-wasm.maxo
 <!-- test: async-subprocess.rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
-**An unreached call is refused too, and that is the half worth pinning.** `spawner` is never called,
-yet its intrinsic is refused: `__Builtins.runProcess` emits `__gt_process_run` in the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`), where
-`SemanticCheck.requireTargetSupportsCallee` is reachability-BLIND — it visits every function, and
-dead-function elimination runs two tiers later. `async-sleep.unnamed-sleep-compiles-on-wasm` shows the
-opposite outcome for an entry written in stdlib source, where the gate is reachability-AWARE; this entry has
-no stdlib declaration (see the *Documentation* section), so it keeps the property, exactly as
-`builtins-clock.thread-cpu-ticks-rejected-on-wasm-when-unreached` does for `__Builtins.threadCpuTicks`.
+The target check rejects the call in `spawner` even though `main` never calls that function.
+The library-tier marker permits naming the builtin but does not supply a wasm32-wasi implementation.
 ```maxon
 public function spawner() returns Integer
 	return try __Builtins.runProcess("cmd /c exit 1") otherwise 9
@@ -1102,14 +1086,8 @@ error E3104: specs/async-subprocess/async-subprocess.rejected-on-wasm-when-unrea
 ```
 
 <!-- test: async-subprocess.the-bare-name-is-an-ordinary-declaration -->
-**THE BARE NAME IS THE PROGRAM'S OWN.** `runProcess` is not claimed by the parser, so a program may declare
-one and it is REACHED — with its own arity, its own `name:` labels and its own return type, none of which the
-one-argument builtin could express. A parser that claimed the name would report
-`E3036: 'runProcess' takes exactly 1 argument, but 3 were given` against the call while the declaration sat
-there unreachable and undiagnosed — the shape `maxon-bin/Testing/SpecTestRunner.maxon`'s own
-four-parameter `runProcess` would hit. Target-neutral: nothing here reaches a runtime entry.
-The three arguments carry 1, 2 and 4 so their SUM names exactly which of them arrived: a dropped or
-transposed label changes the total to a different, distinguishable number rather than to another 7.
+The unqualified call resolves to the program's own three-argument `runProcess`. Its arguments
+sum to 7. A call bound to the single-argument builtin would fail the arity check.
 ```maxon
 function runProcess(exe Integer, argv Integer, workingDirectory Integer) returns Integer
 	return try exe + argv + workingDirectory otherwise panic("out of range")

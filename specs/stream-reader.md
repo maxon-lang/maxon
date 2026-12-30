@@ -9,9 +9,8 @@ category: stdlib
 
 ## Documentation
 
-`stdlib/Stream.maxon` declares `ByteSource`, whose one requirement `readSome(most)` answers up to `most` bytes
-and an empty array only at the end of the stream, and `StreamReader uses Source where Source is ByteSource`,
-which holds one source in its public field `source` and the bytes read from it but not yet handed out.
+`ByteSource.readSome(most)` returns up to `most` bytes and an empty array only at the end of the stream.
+`StreamReader` holds the source in its public field `source` and buffers bytes the caller has yet to read.
 
 | Method | Answers |
 |---|---|

@@ -95,37 +95,13 @@ error E4006: specs/array-conditional-conformance-withheld/error.equality-operato
 <!-- test: the-cloneable-witness-route-is-opened-by-the-instance-dictionary -->
 ### An existential `Cloneable` reaches `Array.clone`'s body with no concretely-typed call site
 
-⭐⭐ **THIS CASE IS NOT THE OPAQUE COPY GATE'S TO PIN.** The program calls `.clone()` at NO concretely-typed
-site: it reaches `Array.clone`'s shared body purely through the `Cloneable` witness that
-`type Array … implements … Cloneable` promises unconditionally.
+The concrete type `Nested` implements `Cloneable` because each inner array can be cloned.
+`copyIt` sees only the interface. Its call to `clone` must still use the element layout and
+ownership operations for this particular array. A heap-allocated inner array makes a shallow
+copy observable when both copies are dropped.
 
-⛔⛔ **A WITNESS TABLE SHARED ACROSS EVERY INSTANTIATION HAS NO INSTANTIATION TO TAKE A LAYOUT DESCRIPTOR
-FROM**, so a dispatch through one cannot serve `Cloneable` at any element, and E3128 refuses such a table.
-
-⭐⭐ **THIS CASE RUNS RATHER THAN REFUSING BECAUSE ITS TABLE IS PER-INSTANCE.** A witness table minted for a
-CONCRETE instance of a dictionary-carrying conformer is keyed by that instance — `__witness_Array_StrArr.Cloneable`
-— and its slot points at an adapter that calls the one shared `Array.clone` with THAT instance's own layout
-descriptor. The dispatch has an instantiation to take the dictionary from because the TABLE has one. E3128
-refuses the residue: a table demanded where no concrete instance exists, which is what
-`stdlib/Array.maxon`'s `ArrayIterator with Element` inside `Array.withIterator()` is.
-
-⛔⛔ **THE OWNERSHIP WORD FOLLOWS THE LABEL.** A per-instance table's `destroyFunc@8` names the instance's own
-drop (`ProgramSignatures.instanceDropCallee`); a drop named off the CONFORMER (`existentialDestroyCallee("Array")`)
-does not know the element and leaks it. This case's element is a heap `Array with String` and not a literal
-because a String LITERAL element is immortal `.rdata` and would hide a missing walk.
-
-⭐⭐ **THE COPY GATE HAS NOTHING TO SAY HERE.** A managed-element container has a per-instance one-argument
-cloner thunk, so `Array with (Array with String)` is deep-cloneable.
-
-⭐⭐ **THE CONCRETE ROUTE IS CORRECT RATHER THAN REFUSED.** The CONCRETE spelling — `typealias Nested = Array
-with (Array with String)` followed by a plain `n.clone()` — copies each element through that cloner rather
-than byte-blitting a managed pointer, and
-`array-clone-managed-elements.clone-of-an-array-of-string-arrays-is-deep` is that exact program, running. A
-program that COPIES NOTHING (`for … in` over a nested array, an `isEmpty()`, a `clear()`) is accepted too,
-although `stdlib/Array.maxon:147`'s `managed.slice(0, len)` is in a body compiled once for the whole program.
-
-⚠ **WHAT THE GATE REFUSES** is a compiler-owned aggregate, a base-struct-less generic instance with no
-runtime copy of its own, an existential, or a type owning one of those — and nothing else.
+The corresponding direct call appears in
+`array-clone-managed-elements.clone-of-an-array-of-string-arrays-is-deep`.
 ```maxon
 typealias StrArr = Array with String
 
@@ -230,10 +206,8 @@ describes a program that will not exist, so the inner aliases it substitutes are
 program, and a REFUSAL may not read them (`ProgramSignatures.kindIsARefusal`, whose other bullet is the
 speculative rows — same consequence, unrelated origin).
 
-⭐ **THE RULE THIS QUOTES IS THE GENERAL ONE.** `Map` is `stdlib/Map.maxon`, declared
-`where Key is Hashable and Equatable` — so the refusal is the ordinary `where`-constraint refusal every
-generic gets, at the instantiation. It NAMES the constraint that failed, and it is one rule rather than a
-container-specific copy of one.
+`Map` requires its key to implement both `Hashable` and `Equatable`. The ordinary check of a
+generic declaration's `where` clause reports the unmet constraint at the instantiation.
 
 ⚠ **BOTH constraints are reported, and that is the clause count rather than a duplicate.** `Key` is
 constrained twice; `OpaqueArr` discharges neither, so `checkOneInstantiation` reports each. The
@@ -272,10 +246,8 @@ error E3017: specs/array-conditional-conformance-withheld/error.a-map-key-array-
 <!-- test: error.a-set-key-array-spelled-inline-is-refused-the-same-way -->
 ### A `Set` key array is refused by the ORDINARY `where`-constraint rule, at the instantiation
 
-⭐ **THE RULE THIS QUOTES IS THE GENERAL ONE, EXACTLY AS FOR `Map`.** `Set` is `stdlib/Set.maxon`, declared
-`where Element is Hashable and Equatable` — so the refusal is the ordinary `where`-constraint refusal every
-generic gets, at the INSTANTIATION. It NAMES the constraint that failed, and it is one rule rather than a
-container-specific copy of one.
+`Set` requires its element to implement both `Hashable` and `Equatable`. As for a `Map` key,
+the compiler checks these constraints at the instantiation.
 
 ⚠ **BOTH constraints are reported, and that is the clause count rather than a duplicate.** `Element` is
 constrained twice and this key discharges neither, so `checkOneInstantiation` reports each. The

@@ -1610,12 +1610,8 @@ constants the arms match on — so it names `managed`, does not name `create` am
 separately where `create` actually lives — and the fall-through past the arms is a compiler PANIC naming the
 list.
 
-⭐⭐ **THE PROBE IS AN UNKNOWN MEMBER, NOT `create`.** The corpus declares
-`export static function create() returns Self` (`stdlib/Array.maxon:127`), so `memberBelongsToTheCorpus`
-answers first and that name never reaches `requireSurfaceMember` at all. What this case exists to pin — that
-the sentence is JOINED from the roster constants, names `managed`, and omits `create` — is read straight off
-the message below. An unknown member is the BETTER vehicle for it: `create` can only probe the roster while
-no declaration claims it, so a case built on it is one listing away from silently testing a different door.
+An unknown member tests the diagnostic for instance members. Asking for `create` instead would test a static
+method called through an instance.
 
 ⚠ **`create`'s own answer is pinned by the case directly below** — the roster claim and the
 static-through-instance claim are two facts and have one case each.
@@ -3746,23 +3742,13 @@ end 'main'
 5
 ```
 
-## The two buffer members the corpus keeps to itself
+## Access to raw buffers
 
 <!-- test: error.buffer-toCString-is-library-tier -->
-### `toCString()` is LIBRARY-TIER
+### Access through an array
 
-A user file never reaches this member: the `.managed` read that would hand it a buffer is refused first, with
-**E3185**, because a raw buffer is reachable only from a source file under `stdlib/` or `runtime/`.
-
-⭐⭐ **A `cstring` IS A RAW ADDRESS WITH NO OWNER, AND THAT IS THE TYPE'S CONTRACT RATHER THAN A GAP** —
-no length, no capacity, no refcount, and no drop that could reclaim it. `__mm_to_cstring` hands the
-receiver's own buffer back when `buffer[length]` is already 0 and COPIES otherwise, and the copy is the
-half nothing owns. A zero-copy view is exactly the receiver whose next byte belongs to its parent, so the
-slice below takes the copy path on ordinary input, and the copy is never reclaimed.
-
-⇒ The member stays on the buffer roster, because the corpus DOES call it (`stdlib/String.maxon`'s
-`cstr()`), and only library code can name a buffer to call it on. The ownership question belongs to whatever
-gives `cstring` a producer and a consumer; while nothing does, no user program can be the one that asks it.
+The program is refused at the `.managed` read with E3185. Library code can obtain a `cstring`
+through `String.cstr()`.
 ```maxon
 function main() returns ExitCode
 	let bytes = "abcd".toByteArray()
@@ -3776,17 +3762,10 @@ error E3185: <fragment>:5:14: '.managed' read from outside the library tiers: a 
 ```
 
 <!-- test: error.buffer-makeCharFromBytes-is-library-tier -->
-### `makeCharFromBytes(pos, len)` is LIBRARY-TIER
+### Direct buffer access
 
-A user file is refused at the first raw door it names — here the `__ManagedMemory` type — with **E3185**.
-
-The same gate, and the second member behind it. Its corpus declaration is an unmarked function
-(`stdlib/String.maxon:321`) whose stated contract is *"callers must guarantee `pos + len <=
-byteLength()`"* — a PRECONDITION, so the graph it forwards to (`__char_at`, the one door a `Character` is
-born through) copies the window without checking it. `__char_at` is shared with `for c in s`, whose window
-comes from the segmenter and is in range by construction, so the check does not belong inside it. The window
-below runs a billion bytes past a two-byte buffer, and the copy would walk off it; library code is trusted
-with the precondition, and a user file cannot name a buffer to break it.
+The program tries to construct a character from a window extending beyond the buffer. The first
+mention of `__ManagedMemory` already produces E3185.
 ```maxon
 function main() returns ExitCode
 	let mm = try __ManagedMemory.create(4, elementSize: 1) otherwise return 1

@@ -205,11 +205,8 @@ end 'main'
 nan
 ```
 
-⭐ **The SECOND site of the same hang.** IEEE 754 gives `log2(+inf)` as `+inf`, and
-because `log2` does not delegate it needs its own guard: its `normalize_down` halves x until it drops
-under 2.0, and `inf / 2.0` is `inf`. Without that guard this program does not print a
-wrong number, it runs until it is killed, exactly as `log`'s would. Two functions, one failure mode, and
-`stdlib/Math.maxon` says so at both.
+`Math.log2` checks for positive infinity before calling `Math.binaryNormalized`. Its halving
+loop needs a value below 2.0, and halving infinity always yields infinity.
 
 <!-- test: log2.positive-infinity -->
 ```maxon

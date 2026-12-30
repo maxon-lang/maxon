@@ -2476,7 +2476,7 @@ whatever they hold. `maxon` itself is built with the flag and hashes, so every c
 without the flag draws its seed from the system's entropy and takes the best tier.
 
 To reproduce a failure, copy the command after `rerun:` into PowerShell, Git Bash or `sh` in the same working directory.
-For example, `maxon --hash-seed=0123456789abcdef --hash-tier=software --hash-env execute 'tests/run/my case.maxon'`
+For example, `maxon --hash-seed=0123456789abcdef --hash-tier=software --hash-env execute '<path to program.maxon>'`
 runs the compiler and the program with the recorded seed and tier. Give `--hash-seed=` followed by 16 hexadecimal digits
 as the first option. An optional `--hash-tier=software` or `--hash-tier=aes` follows it. The compiler starts a fresh
 process with those settings so they apply before hashing begins. Omitting the tier lets each target choose its own,

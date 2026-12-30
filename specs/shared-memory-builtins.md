@@ -5,15 +5,12 @@ keywords: [shared-memory, SharedSegment, mapping, ring, debugstream, monitor, ip
 category: system
 ---
 
-# `stdlib/SharedMemory.maxon` — a named section two processes both map
+# `SharedSegment` — a named section two processes both map
 
 ## Documentation
 
-A DebugStream trace does not travel down a pipe. The traced child writes fixed-size records into a
-ring in a NAMED shared section, and the process watching it maps the same section by name and decodes
-what it finds there. `stdlib/SharedMemory.maxon` is the door to that section, and it exists so a
-consumer of the ring can be written in Maxon at all: without it the tree holds no decoder for the
-ring.
+A traced child writes fixed-size records into a ring in a named shared section. The watcher uses
+`SharedSegment` to map the same section by name and decode the records.
 
 `SharedSegment.create(name, bytes:)` publishes a section of that many bytes under the name, or adopts
 the one already published there, and maps it into this process; `SharedSegment.publish(name, bytes:)`

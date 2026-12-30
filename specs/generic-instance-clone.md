@@ -172,14 +172,9 @@ end 'main'
 
 <!-- test: a-struct-owning-a-set-instance-clones -->
 ### The SOURCE-LEVEL `p.clone()` gate admits a struct owning a declared generic's instance
-`requireStructCloneSupported` admits `clone` on a struct owning a `Set`/`Map` field, because a declared
-generic's instance has a per-instance cloner to route the field through. `Set` is a DECLARED
-generic (`stdlib/Set.maxon`), so `__clone_Set_String` is a field cascade over its substituted columns —
-`elements` through `__managed_clone_managed` + `__str_clone`, `states` and `hashes` through
-`__managed_clone` — and a hash table copied column-for-column is a valid independent set.
-
-The source `Bucket` and its Set die inside the helper, so the clone is read alone: a column shared rather
-than copied would leave every member pointing at a freed record.
+`Bucket.clone` must copy the `Set with String` field and its backing map. The original
+bucket goes out of scope inside the helper. The returned copy must still own its entries
+and the strings they contain.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

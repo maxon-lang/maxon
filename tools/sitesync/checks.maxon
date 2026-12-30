@@ -11,11 +11,22 @@ let markdownSuffix = ".md"
 // Append-only logs of measurements, whose rows record paths as they were on the date of each row.
 let historicalDocument = "docs/optimization-log.md"
 
-// The top directories of the repository whose paths, cited in backticks, must exist.
-let citedDirectories = ["maxon-bin/", "runtime/", "stdlib/", "docs/", "tools/", "apps/", "specs/", "tests/", "website/", "vscode-extension/"]
+let citationHistories = [historicalDocument, "docs/aes-benchmark-log.md", "docs/self-compile-times.md"]
 
-// Build output under a tracked tree, left out so that a clean checkout and a built one agree.
-let buildOutputPath = "maxon-bin/.maxon"
+let skillDirectory = ".claude/skills/"
+
+let citedRootFiles = [".editorconfig", ".env.example", ".gitattributes", ".gitignore", ".mcp.json", "LICENSE-APACHE", "LICENSE-MIT", "maxon.maxtasks", "todo.md"]
+
+// A skill can point to the pre-cutover compiler for a comparison against its source in git.
+let historicalSkillPrefix = "maxon-bin/Compiler/"
+
+// Keep the roots even when a deletion takes out the last file of one.
+let citedDirectories = ["maxon-bin/", "runtime/", "stdlib/", "docs/", "tools/", "apps/", "specs/", "tests/", "website/", "vscode-extension/", "claude-code-plugin/", "examples/", "bench/", "vendor/", ".canra/", ".claude/", ".claude-plugin/", ".agents/", ".github/", ".vscode/"]
+
+// These directories hold local products even when their parent also holds source.
+let localOutputDirectories = ["maxon-bin/.maxon", ".claude/worktrees", ".canra/.lock", "vendor/wasmtime", "vendor/wasm-tools"]
+
+typealias CitationReports = Array with Problems
 
 // A directory of these names is no part of a tree that git does not list.
 let unwalkedNames = [".git", "node_modules"]
@@ -137,39 +148,29 @@ function walkFiles(root FilePath, directory String, mutates files StringArray, m
 	end 'entries'
 end 'walkFiles'
 
-// citedRepoPath is the repository path that the contents of a code span cite. Words, a glob, a placeholder, build output
-// and a name that is no path cite none.
-function citedRepoPath(span String) returns String throws Miss
-	var token = span.trim().clone()
+function citedRepoPath(word String, document String) returns String throws Miss
+	var token = withoutPlace(word)
 	if token.isEmpty() then throw Miss.notFound
-	if token.splitOn().count() > 1 then throw Miss.notFound
-	token = withoutPlace(token)
-	if token.isEmpty() then throw Miss.notFound
-	for placeholder in ["*", "?", "<", ">", "[", "]", "\{", "\}", "…", "..."] 'placeholders'
+	for placeholder in ["*", "?", "<", ">", "[", "]", "\{", "\}", "…", "...", "$", "%"] 'placeholders'
 		if token.contains(placeholder) then throw Miss.notFound
 	end 'placeholders'
 	token = token.replace("\\", with: "/")
 	if token.startsWith("./") then token = token.sliceBytes(2, endPos: token.byteLength()).clone()
+	if document.startsWith(skillDirectory) and token.startsWith(historicalSkillPrefix) then throw Miss.notFound
 	for directory in citedDirectories 'directories'
 		if token.startsWith(directory) then return try pathBelow(token)
 	end 'directories'
-	if isRootDocument(token) then return token
+	if token == "FILE.md" or token == "file.md" or token == "INSTALL.md" or token == "SKILL.md" then throw Miss.notFound
+	if isRootDocument(token) or citedRootFiles.contains(token) then return token
+	if document.startsWith("specs/") and isSourceName(token) then return token
 	throw Miss.notFound
 end 'citedRepoPath'
 
-// withoutPlace is the token without a `#anchor` and then without a `:line` or `:line-line` at its end.
+// A colon after a repository path introduces a source position or the test name of a spec.
 function withoutPlace(token String) returns String
-	let hash = try token.findLast("#") otherwise token.endIndex()
-	var stop = hash.bytePos()
-	let digits = digitsStart(token, until: stop)
-	if digits == stop or digits == 0 then return token.sliceBytes(0, endPos: stop).clone()
-	var colon = byteBefore(digits)
-	if token.byteAt(colon) == hyphenByte 'range'
-		let first = digitsStart(token, until: colon)
-		if first == colon or first == 0 then return token.sliceBytes(0, endPos: stop).clone()
-		colon = byteBefore(first)
-	end 'range'
-	if token.byteAt(colon) == colonByte then stop = colon
+	let hash = try token.findFirst("#") otherwise token.endIndex()
+	let colon = try token.findFirst(":") otherwise token.endIndex()
+	let stop = colon.bytePos() if colon.bytePos() < hash.bytePos() else hash.bytePos()
 	return token.sliceBytes(0, endPos: stop).clone()
 end 'withoutPlace'
 
@@ -178,15 +179,6 @@ function byteBefore(at Count) returns Count
 	return try at - 1 otherwise panic("sitesync: no byte before the first")
 end 'byteBefore'
 
-// digitsStart is where the digits that end at until start.
-function digitsStart(text String, until Count) returns Count
-	var start = until
-	while start > 0 and isDigit(text.byteAt(start - 1)) 'digits'
-		start = start - 1
-	end 'digits'
-	return start
-end 'digitsStart'
-
 // pathBelow is the path that a token under a cited directory names, without a slash at its end.
 function pathBelow(token String) returns String throws Miss
 	var stop = token.byteLength()
@@ -194,10 +186,12 @@ function pathBelow(token String) returns String throws Miss
 		stop = stop - 1
 	end 'slashes'
 	let path = token.sliceBytes(0, endPos: stop).clone()
-	if path == buildOutputPath or path.startsWith("{buildOutputPath}/") then throw Miss.notFound
-	// `dir/word` with no extension and no slash at its end is as likely a method name of a protocol, as MCP's `tools/list`.
-	let parts = path.split("/")
-	if stop == token.byteLength() and parts.count() == 2 and not parts.last().contains(".") then throw Miss.notFound
+	for local in localOutputDirectories 'products'
+		if path == local or path.startsWith("{local}/") then throw Miss.notFound
+	end 'products'
+	if path.endsWith("-X-Y-Z.md") then throw Miss.notFound
+	// The names of MCP methods and Go imports may start with a repository root.
+	if stop == token.byteLength() and (path == "tools/list" or path == "tools/call" or path == "runtime/trace" or path == "runtime/pprof") then throw Miss.notFound
 	return path
 end 'pathBelow'
 
@@ -217,36 +211,29 @@ function isUpperCaseByte(c Byte) returns bool
 	return c >= upperAByte and c <= upperZByte
 end 'isUpperCaseByte'
 
-// checkCitedRepoPaths holds every repository path in backticks to the tree, in the documents outside their fenced blocks
-// and in messages.tsv.
 function checkCitedRepoPaths(root FilePath, paths RepoPaths, mutates problems Problems)
-	for document in paths.checkedDocuments() 'documents'
-		if not File.exists(root.join(document)) then continue 'documents'
-		let text = try repoText(root, path: document, problems: problems) otherwise continue 'documents'
-		let source = FencedLines.read(text)
-		for index in 0 upto source.lines.count() 'lines'
-			if not source.isFenced(index) then checkCitations(source.line(index), document: document, line: past(index, count: 1), paths: paths, problems: problems)
-		end 'lines'
+	var reports = CitationReports.filled(paths.sortedFiles.count(), value: Problems.create(0))
+	parallel (index, report) in reports.enumerated() 'documents'
+		let document = try paths.sortedFiles.get(index) otherwise panic("sitesync: no document at {index}")
+		let sourceKind = try citationSource(document) otherwise continue 'documents'
+		let text = try repoText(root, path: document, problems: report) otherwise continue 'documents'
+		match sourceKind 'kind'
+			prose(onlyWiki) then checkProse(text, onlyWiki: onlyWiki, document: document, paths: paths, problems: report)
+			comments(syntax) then checkTestComments(text, syntax: syntax, document: document, paths: paths, problems: report)
+		end 'kind'
 	end 'documents'
+	for report in reports 'reports'
+		if not report.isEmpty() then problems.append(report.clone())
+	end 'reports'
 	if not File.exists(root.join(errorMessages)) then return
 	let messages = try repoText(root, path: errorMessages, problems: problems) otherwise return
 	for row in tsvRows(messages) 'rows'
-		checkCitations(row.fields.joined(separator: "\t"), document: errorMessages, line: row.line, paths: paths, problems: problems)
+		let text = row.fields.joined(separator: "\t")
+		for span in codeSpans(text) 'spans'
+			checkWords(span.content(text), document: errorMessages, line: row.line, paths: paths, problems: problems)
+		end 'spans'
 	end 'rows'
 end 'checkCitedRepoPaths'
-
-// checkCitations adds a problem for each code span of the line that cites a path the repository does not hold. A name with
-// no directory may be one of the directory of its document.
-function checkCitations(text String, document String, line Count, paths RepoPaths, mutates problems Problems)
-	for span in codeSpans(text) 'spans'
-		let path = try citedRepoPath(span.content(text)) otherwise continue 'spans'
-		if paths.holds(path) then continue 'spans'
-		if let directory = try parentPath(document) 'local'
-			if not path.contains("/") and paths.files.contains("{directory}/{path}") then continue 'spans'
-		end 'local'
-		problems.push("{document}:{line}: cited repository path `{path}` does not exist")
-	end 'spans'
-end 'checkCitations'
 
 // checkCodeSpans holds every backtick of a paragraph, list item or table row of the documents to be one of a pair: one
 // that is not swaps code and prose for the rest of its block.

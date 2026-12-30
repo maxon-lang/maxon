@@ -349,9 +349,8 @@ error E3005: <fragment>:16:3: Cannot return 'int' from function declared to retu
 
 ### COVERAGE — `Iterable.map` over an `Array with String`
 
-The downstream shape the owned-return convention serves: `stdlib/Interfaces.maxon`'s `extension Iterable`
-builds an `Array with Element` and pushes a transform's result into it, so every element crosses a
-`returns Element` boundary out of a body compiled once for every conformer.
+`Iterable.map` pushes each transform result into an `Array with Element`. The transform
+returns an owned value that the destination array can consume.
 
 ⚠ This case is COVERAGE and not a bug capture. `Array` is a
 BUILTIN container whose element accessors the compiler synthesizes rather than compiles, so the elements never

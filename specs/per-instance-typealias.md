@@ -1594,10 +1594,8 @@ statement about WHOSE member it is and not about which file it was written in. S
 in one file may spell a member `type Foo` — or another `extension Foo` — declared somewhere else,
 exactly as it may call a method declared somewhere else.
 
-`stdlib/helpers/sort/` is the case this exists for. Six files each write `public extension Array`;
-`insertionSort.maxon` declares `SortComparator` and `mergeSort.maxon` declares `MergeScratchArray`, and the
-others spell BARE from their own bodies whichever of the two they need, without regard to which file
-wrote the declaration.
+The sorting extensions of `Array` share the aliases `SortComparator` and `MergeScratchArray` across files.
+Each extension can use the bare names in its own methods.
 
 ⛔ **A FLAT, PROGRAM-WIDE NAME CANNOT DIAGNOSE TWO TYPES DECLARING ONE MEMBER NAME, AND the compiler
 DELIBERATELY DOES NOT USE ONE.** Here the widening is the ENCLOSING TYPE's
@@ -1660,10 +1658,8 @@ end 'main'
 ### A generic-instance member declared in another file's extension body
 
 <!-- test: cross-file-extension-declares-the-generic-instance-member -->
-`MergeScratchArray = Array with Element` is `stdlib/helpers/sort/mergeSort.maxon:8`'s shape, spelled
-from sibling files. Here `Bag = Array with Num` is declared in `a.maxon`'s extension body and
-named from `b.maxon`'s — a different registry from the ranged case above
-(`genericAliases`, not `innerAliases`), which is why it is its own case.
+The sorting extensions share `MergeScratchArray = Array with Element`. Here `a.maxon` declares
+`Bag = Array with Num` in an extension, and `b.maxon` uses the alias in another extension of the same type.
 ```maxon
 // --- file: a.maxon
 typealias Num = int(0 to 200)
@@ -1753,10 +1749,8 @@ error E3011: <fragment>:23:26: Unknown type 'Idx'
 ### A member declared in the TYPE's own body is spelled from an extension in another file
 
 <!-- test: extension-spells-a-member-the-type-body-declares -->
-The other direction of one rule: `stdlib/Map.maxon` declares `typealias Entry` on its first body line,
-and an `extension Map` elsewhere may name it. This direction is order-independent for a different
-reason — a `type` body's nested aliases are folded with their own file, before any extension is read —
-and it is pinned so the two directions cannot come apart.
+`Map` declares the nested alias `Entry`. An extension in another file may name that alias regardless of file
+order.
 ```maxon
 // --- file: a.maxon
 typealias Num = int(0 to 200)
@@ -1852,9 +1846,8 @@ error E3005: specs/per-instance-typealias/error.an-extension-bodys-inner-alias-i
 ```
 
 <!-- test: error.a-cross-file-extension-inner-alias-is-per-instance -->
-The same program with the second `extension Wrapper` moved to its own file — the shape
-`stdlib/helpers/sort/` has six times over. It is the construct the cross-file rule above admits, so it
-owes the same refusal: admitting the SPELLING must not quietly admit the wrong instance's value with it.
+Moving the second `extension Wrapper` to another file preserves the spelling of the member alias. A value
+for a different instance must still be refused.
 ```maxon
 // --- file: a.maxon
 export typealias Integer = int(i64.min to i64.max)
@@ -2417,7 +2410,7 @@ end 'main'
 A `type` or `interface` body is one member list, so a nested `typealias` name written twice in it is a
 duplicate whatever the two declarations denote: the compiler would otherwise keep whichever it read last and
 give the first declaration's own signatures that instance without a word. The later declaration is
-[E3061](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3061) at its name, and the rule covers the generic-instance,
+`E3061` at its name, and the rule covers the generic-instance,
 ranged, function and tuple forms alike.
 
 ### One type body declares a member twice
@@ -2672,7 +2665,7 @@ by an extension is resolved the way two methods of that name are (`interface-ext
 `a-conformers-own-declaration-still-shadows-an-extensions`):
 
 - **A type extension** (`extension Box`) that declares a member the type's own body declares would hide it,
-  so it is [E3061](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3061) at the extension's declaration, the
+  so it is `E3061` at the extension's declaration, the
   collision being found across files and for a standard-library type's members too.
 - **An interface extension** supplies a DEFAULT: a conformer whose own body declares the member keeps its own,
   and the extension's methods, compiled for that conformer, read the conformer's declaration.
@@ -2836,8 +2829,7 @@ error E3061: <fragment>:16:19: Duplicate typealias 'Items': `Box.Items` is alrea
 ```
 
 <!-- test: error.a-program-extension-of-a-library-type-declares-a-member-the-library-types-body-declares -->
-`stdlib/List.maxon`'s body declares `ElementArray`, so a program's `extension List` writing the name is held
-to the same rule as its extension of `FilePath` writing `stem`.
+`List` declares `ElementArray` in its body. A program's extension of `List` cannot redeclare that member.
 ```maxon
 extension List
 	typealias ElementArray = List with Element
@@ -3144,8 +3136,8 @@ of the type, spelled with the same name inside the program's extension bodies.
 - **A caller of the program's method** sees the program's member in its signature.
 - **A library body, and a caller of a library method, keeps the library's member**: `xs.map(…)` still returns
   an `Array`, and `xs.sortBy(…)` still takes a two-parameter comparator.
-- **An unmarked member** is spelled from its own directory's subtree only; an extension body in another
-  directory naming it is [E3008](../maxon-bin/Compiler/ErrorCodeRegistry.maxon#e3008), as for any member
+- **An unmarked member** is spelled from its own module only; an extension body in another
+  directory naming it is `E3008`, as for any member
   declared elsewhere.
 
 The rule holds for the generic-instance, function, ranged and tuple forms and for the members an interface
@@ -3658,8 +3650,7 @@ end 'main'
 ### `stdlib`'s own case — `Directory.list`'s return, named bare
 
 <!-- test: stdlib-directory-member-alias-at-file-scope -->
-`FilePathArray` is `stdlib/Directory.maxon`'s `public` alias for `Directory.list`'s return, one type for the
-whole program, so a user file writes it bare. The compiler's own spec harness spells it exactly this way.
+`Directory.list` returns the public alias `FilePathArray`, which a program may name directly.
 ```maxon
 function main() returns ExitCode
 	var paths = FilePathArray.create(0)

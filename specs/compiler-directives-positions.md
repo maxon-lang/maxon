@@ -25,8 +25,8 @@ its five cases are **all statement-position**. This file covers every other posi
 ## Tests
 
 <!-- test: directives.top-level-branches -->
-Top level, between declarations — the position the `pathSeparator` declarations at the top of `stdlib/FilePath.maxon` need. Both arms declare
-`pick`; only the live one exists, so this is not a duplicate definition.
+Both arms declare `pick` at module scope, as the platform branches for `pathSeparator` do.
+Only the selected declaration enters the module.
 ```maxon
 #if testing(false)
 	function pick() returns ExitCode
@@ -125,7 +125,7 @@ end 'main'
 ```
 
 <!-- test: directives.same-name-in-both-branches -->
-⭐ **The shape of the `pathSeparator` declarations at the top of `stdlib/FilePath.maxon`: one NAME declared in both arms, then used.**
+The platform branches for `pathSeparator` also declare one name in both arms and use it afterward.
 
 The sweep records top-level bindings FIRST-WINS and the parse reports `E3006` when the winner's
 position is not the one it dispatched. With the sweep reading both arms, the live declaration on any
@@ -233,9 +233,9 @@ end 'main'
 ```
 
 <!-- test: directives.match-arms -->
-A directive BETWEEN `match` arms, with an arm before it and one after — the shape `stdlib/AesGcm.maxon`
-uses to take a backing's arm off a target. The union gates the same case, so the exhaustive `match`
-compiles only if the dead arms are skipped and the live `cached` arm is the one taken.
+`AesGcm.usesHardware` conditionally includes a match arm for a platform-specific backing.
+This case places a directive between arms and guards the corresponding union case too.
+The selected arms must cover the live cases and choose the live `cached` arm.
 ```maxon
 union Backing
 	software

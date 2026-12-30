@@ -1223,9 +1223,8 @@ so the array and the caller would each reclaim the same thread.
 ⛔ **A CONTAINER OF PROMISES REFUSES THE READ.** Admitted, `try s.last() … ; await l` would have the
 array's element destructor and the caller's `await` each reclaim the same thread — a double free.
 
-⚠ **THE RULE IS DECIDED AT THE CALL SITE AND IT HAS TO BE.** `stdlib/Array.maxon` is compiled ONCE over an
-opaque `Element`, so inside `last()` the element is a type parameter and nothing about green threads is
-true of it yet; the caller is the only place the element type is concrete.
+`Array.last` lends its element. Awaiting the borrowed promise would consume it while the
+array still owns it. A caller that needs ownership can remove the promise first.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

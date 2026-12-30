@@ -2120,7 +2120,8 @@ empty=0 named=hello
 ```
 
 <!-- test: a-top-level-let-built-by-a-string-literal-init-of-a-library-type-whose-init-is-not-exported -->
-`stdlib/FilePath.maxon` declares its `init` static without `export`, because the construction reaches it through the type's conformance and the author never names it. The global's initializer is the compiler's call to it, so it is not refused for a file that cannot name `init`.
+`FilePath.init` constructs a path from a string. The global initializer exercises that conversion without an
+explicit call to `init`.
 ```maxon
 let source = FilePath from "input.txt"
 

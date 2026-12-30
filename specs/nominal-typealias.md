@@ -1728,9 +1728,8 @@ error E3005: specs/nominal-typealias/error.type-argument-fed-a-different-alias.m
 ```
 
 <!-- test: error.a-user-struct-named-parsedint-is-still-a-record -->
-`stdlib/Builtins.maxon` declares its full-range alias as `FullRangeInt`, so the user `type ParsedInt` is the
-only declaration of its name. The struct's identity is the bare name, so it does not decay: an `int` at a
-`Box with ParsedInt`'s `T` is refused rather than stored in the box and freed as a record.
+The built-in full-range integer alias is `FullRangeInt`. The program's `ParsedInt` is a record, so a
+`Box with ParsedInt` cannot store an integer in place of its element.
 ```maxon
 type ParsedInt
 	export var s as String

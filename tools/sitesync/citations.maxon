@@ -1,0 +1,185 @@
+let commaByte = 44 as Byte
+
+let wikiDesign = "github.com/maxon-lang/maxon/wiki/Design-"
+
+function checkProse(text String, onlyWiki bool, document String, paths RepoPaths, mutates problems Problems)
+	if onlyWiki and not text.contains(wikiDesign) then return
+	let source = FencedLines.read(text)
+	for index in 0 upto source.lines.count() 'lines'
+		if source.isFenced(index) then continue 'lines'
+		let line = source.line(index)
+		let number = past(index, count: 1)
+		if onlyWiki 'wiki'
+			checkWiki(line, document: document, line: number, problems: problems)
+		end 'wiki' else 'all'
+			checkCitations(line, document: document, line: number, paths: paths, problems: problems)
+		end 'all'
+	end 'lines'
+end 'checkProse'
+
+function checkCitations(text String, document String, line Count, paths RepoPaths, mutates problems Problems)
+	if not looksLikeCitation(text) then return
+	checkWiki(text, document: document, line: line, problems: problems)
+	if let definition = try definitionTarget(text) 'reference'
+		checkDestination(definition.of(text), document: document, line: line, paths: paths, problems: problems)
+		return
+	end 'reference'
+	var at = 0 as Count
+	var start = at
+	while at < text.byteLength() 'scan'
+		if let span = try codeSpanAt(text, at: at) 'span'
+			checkWords(text.sliceBytes(start, endPos: at), document: document, line: line, paths: paths, problems: problems)
+			checkWords(span.content(text), document: document, line: line, paths: paths, problems: problems)
+			at = span.until
+			start = at
+		end 'span' else if let link = try inlineTarget(text, at: at) 'link'
+			checkWords(text.sliceBytes(start, endPos: at), document: document, line: line, paths: paths, problems: problems)
+			checkDestination(link.of(text), document: document, line: line, paths: paths, problems: problems)
+			at = link.linkEnd
+			start = at
+		end 'link' else 'literal'
+			at = pastLiteral(text, at: at)
+		end 'literal'
+	end 'scan'
+	checkWords(text.sliceBytes(start, endPos: text.byteLength()), document: document, line: line, paths: paths, problems: problems)
+end 'checkCitations'
+
+function checkDestination(target String, document String, line Count, paths RepoPaths, mutates problems Problems)
+	if isExternalLink(target) or target.startsWith("/") or target.startsWith("#") then return
+	let (path, _) = splitAnchor(target)
+	let directory = try parentPath(document) otherwise currentDirectory
+	let query = try path.findFirst("?") otherwise path.endIndex()
+	let bare = path.sliceBytes(0, endPos: query.bytePos()).clone()
+	if bare.isEmpty() then return
+	let decoded = try PercentEncoding.decode(bare.toByteArray()) otherwise bare.toByteArray()
+	let relative = String.from(decoded).replace("\\", with: "/")
+	let resolved = normalizedCitation("{directory}/{relative}")
+	if not paths.holds(resolved) then problems.push("{document}:{line}: linked repository path `{target}` does not exist")
+end 'checkDestination'
+
+function normalizedCitation(path String) returns String
+	if not path.contains("/.") and not path.startsWith(".") and not path.endsWith("/") and not path.contains("//") then return path.clone()
+	var parts = StringArray.create(0)
+	for part in path.split("/") 'parts'
+		if part.isEmpty() or part == "." then continue 'parts'
+		if part == ".." 'parent'
+			if parts.isEmpty() then return path.clone()
+			_ = parts.pop()
+		end 'parent' else 'name'
+			parts.push(part.clone())
+		end 'name'
+	end 'parts'
+	return parts.joined(separator: "/")
+end 'normalizedCitation'
+
+function checkWiki(text String, document String, line Count, mutates problems Problems)
+	if not text.contains(wikiDesign) then return
+	var at = 0 as Count
+	while at < text.byteLength() 'links'
+		let after = try pastFirst(text, needle: wikiDesign, at: at) otherwise break 'links'
+		let start = try after - wikiDesign.byteLength() otherwise panic("sitesync: incomplete wiki link")
+		at = after
+		while at < text.byteLength() and not wordBoundary(text.byteAt(at)) and text.byteAt(at) != greaterByte 'target'
+			at = at + 1
+		end 'target'
+		let target = text.sliceBytes(start, endPos: at)
+		problems.push("{document}:{line}: link to a wiki design page `{target}`: cite an issue or a page in docs/ instead")
+	end 'links'
+end 'checkWiki'
+
+function looksLikeCitation(text String) returns bool
+	if text.contains("/") or text.contains("\\") or text.contains(".md") or text.contains(linkOpening) or text.contains("]:") then return true
+	if not text.contains(".") and not text.contains("LICENSE-") then return false
+	for name in citedRootFiles 'roots'
+		if text.contains(name) then return true
+	end 'roots'
+	return false
+end 'looksLikeCitation'
+
+function wordBoundary(c Byte) returns bool
+	return isSpaceOrTab(c) or c == commaByte or c == pipeByte or c == semicolonByte or c == openParenByte or c == closingParenByte or c == equalsByte or c == apostropheByte or c == quoteByte or c == backtickByte
+end 'wordBoundary'
+
+function citationWord(text String, start Count, until Count) returns String throws Miss
+	var first = start
+	var stop = until
+	while first < stop and (text.byteAt(first) == asteriskByte or text.byteAt(first) == openBracketByte or text.byteAt(first) == lessByte) 'prefix'
+		first = first + 1
+	end 'prefix'
+	while stop > first 'suffix'
+		let last = byteBefore(stop)
+		let c = text.byteAt(last)
+		if c == asteriskByte and first == start then break 'suffix'
+		if c != periodByte and c != colonByte and c != closeBracketByte and c != greaterByte and c != exclamationByte and c != asteriskByte then break 'suffix'
+		stop = last
+	end 'suffix'
+	if stop <= first then throw Miss.notFound
+	let token = text.sliceBytes(first, endPos: stop)
+	if not looksLikeCitation(token) then throw Miss.notFound
+	return token.clone()
+end 'citationWord'
+
+function quoteInCall(text String, at Count) returns bool
+	if at == 0 then return false
+	let open = byteBefore(at)
+	if open == 0 or text.byteAt(open) != openParenByte then return false
+	let c = text.byteAt(byteBefore(open))
+	return isAsciiLetter(c) or isDigit(c) or c == underscoreByte
+end 'quoteInCall'
+
+function quotedProse(text String, document String) returns bool
+	let words = text.splitOn()
+	if words.count() < 2 then return false
+	for (index, word) in words.enumerated() 'words'
+		if index == 0 then continue 'words'
+		if let path = try citedRepoPath(word, document: document) 'citation'
+			return true
+		end 'citation'
+	end 'words'
+	return false
+end 'quotedProse'
+
+function checkWords(text String, document String, line Count, paths RepoPaths, mutates problems Problems)
+	if not looksLikeCitation(text) then return
+	var at = 0 as Count
+	while at < text.byteLength() 'words'
+		var start = at
+		var stop = at
+		let c = text.byteAt(at)
+		if (c == quoteByte or c == apostropheByte) and (at == 0 or wordBoundary(text.byteAt(byteBefore(at)))) 'quoted'
+			let call = quoteInCall(text, at: at)
+			start = at + 1
+			at = try afterQuoted(text, at: start, quote: c) otherwise 'unmatched'
+				at = start
+				continue 'words'
+			end 'unmatched'
+			stop = byteBefore(at)
+			if call then continue 'words'
+			let content = text.sliceBytes(start, endPos: stop)
+			if quotedProse(content, document: document) 'sentence'
+				checkWords(content, document: document, line: line, paths: paths, problems: problems)
+				continue 'words'
+			end 'sentence'
+		end 'quoted' else 'word'
+			while at < text.byteLength() and not wordBoundary(text.byteAt(at)) 'token'
+				at = at + 1
+			end 'token'
+			stop = at
+			at = at + 1
+		end 'word'
+		let token = try citationWord(text, start: start, until: stop) otherwise continue 'words'
+		let path = try citedRepoPath(token, document: document) otherwise continue 'words'
+		let normalized = normalizedCitation(path)
+		if paths.holds(normalized) then continue 'words'
+		if normalized.startsWith("runtime/") and paths.files.contains("tests/support/{normalized}.maxon") then continue 'words'
+		if normalized.startsWith("docs/") and paths.files.contains("{normalized}.md") then continue 'words'
+		if normalized.startsWith("tests/") and (paths.files.contains("{normalized}.maxon") or paths.files.contains("{normalized}.fix")) then continue 'words'
+		if not path.contains("/") 'name'
+			if let directory = try parentPath(document) 'local'
+				if paths.files.contains("{directory}/{path}") then continue 'words'
+			end 'local'
+			if paths.files.contains("docs/{path}") then continue 'words'
+		end 'name'
+		problems.push("{document}:{line}: cited repository path `{path}` does not exist")
+	end 'words'
+end 'checkWords'

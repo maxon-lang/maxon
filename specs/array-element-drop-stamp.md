@@ -1,25 +1,21 @@
 ---
 feature: array-element-drop-stamp
 status: stable
-keywords: [array, element, destructor, drop, promise, global, top-level, leak, ownership]
+keywords: [array, element, destructor, drop, promise, leak, ownership]
 category: memory
 ---
 
-# An array's element destructor is the same whether the array is local or top-level
+# Dropping the elements of a local array
 
 ## Documentation
 
-An `Array`'s record is born holding the destructor its teardown walk calls on each live element. The same
-element type gets the same destructor wherever the array is created: in a function body, or as a
-top-level `var` whose record `__module_init` builds before `main`. An element that owes a drop without being
-a refcounted box (a `Promise`, whose green thread only `__gt_promise_drop` reclaims) is dropped by both, so
-`clear()` on a top-level array of promises reclaims every un-awaited element exactly as it does on a local
-array.
+An array owns its live elements. Clearing the array or dropping it at the end of its scope
+must release the resources each element owns, including those held inside a record, generic
+instance, union or tuple.
 
-Every case below holds one element that is never consumed, in a top-level array and in a local array of the
-same element type, and expects exit 0: a missed drop of a promise is the green-thread leak abort (75), and a
-missed drop of a managed element is the heap leak gate (101). The promise cases clear the array while `main`
-still runs, which is where the promises' own strand drops them.
+The promise cases call `clear()` on the strand that started the work, with a promise still in
+the array. The string case leaves the array in scope until `main` returns. The inline record
+case checks that the array also handles elements that own no resources.
 
 ## Tests
 

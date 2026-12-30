@@ -745,10 +745,8 @@ end 'main'
 ```
 
 <!-- test: push-self-assignment -->
-⛔ **`arr = arr.push(v)` IS REFUSED.**
-`stdlib/Array.maxon:305` declares `public function push(value Element)` — it returns NOTHING — so the
-assignment names a value the call does not produce. The compiler refuses it against the declared
-signature, which is the same rule it applies to every other void call in a value position.
+`Array.push` consumes its argument and returns no value. Assigning the result of `arr.push(v)` to `arr`
+therefore fails the check for a value in assignment position.
 
 What the case is about survives in the legal spelling below: the receiver of a mutating method is also
 the variable being read afterwards, which is the refcount shape that was broken.

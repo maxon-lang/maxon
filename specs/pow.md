@@ -99,9 +99,8 @@ only one that pins what `Math.pow` actually computes rather than what it truncat
 prints the SHORTEST decimal that reads back as the same double, so the value spells out in full —
 `Math.pow(4.0, 0.5)` is a software exp/log pair (`exp(exponent * log(base))`) and lands one ulp under 2.
 
-⚠ **One ulp is a property of `stdlib/Math.maxon`'s single correctly-rounded ln 2 constant.** `log`
-multiplies it by an exponent of up to ~1000, so an ln 2 a few ulp low moves this answer to
-`1.9999999999999991`, four ulp under 2. This is the only committed expectation that pins that constant.
+The result is sensitive to the rounding of `mathLn2`. The logarithm multiplies that constant by the
+exponent, so a small error in the constant can move the result by several units in the last place.
 ```maxon
 function main() returns ExitCode
 	let result = Math.pow(4.0, exponent: 0.5) // Square root
@@ -175,7 +174,7 @@ pow(-2,0)     1.0
 ⭐ **The zero base.** `pow(0.0, y)` for a NEGATIVE y is a division by zero, so IEEE 754 answers an
 infinity, not a `0.0` sentinel. The sign of the zero survives into the answer
 exactly when the exponent is an odd integer — which is why `-0.0` has to be told apart from `0.0`, and
-that cannot be done with a comparison (`-0.0 < 0.0` is false). `stdlib/Math.maxon` reads the sign bit.
+that cannot be done with a comparison (`-0.0 < 0.0` is false). `Math.pow` reads the sign bit.
 
 <!-- test: zero-base-is-ieee -->
 ```maxon
@@ -202,7 +201,7 @@ pow(-0,2)     0.0
 
 ⭐ **The non-finite classes, including the two rows that OUTRANK everything else.** IEEE 754 makes
 `pow(x, ±0)` and `pow(1.0, y)` beat every other rule *including the NaN rules* — so a NaN base with a
-zero exponent is `1.0`, not `nan`. That is why those two guards come first in `stdlib/Math.maxon` and
+zero exponent is `1.0`, not `nan`. That is why those two guards come first in `Math.pow` and
 why their order is the specification rather than a convenience: move either below the NaN test and two
 of the lines below change.
 

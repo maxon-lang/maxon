@@ -102,10 +102,8 @@ end 'main'
 
 <!-- test: bare-union-case-as-struct-field-init -->
 ### Bare payload-free boxed-union case read as a struct-literal field initializer
-Mirrors `stdlib/Subprocess.maxon`'s `Configuration.create`: a boxed
-(payload-bearing) union's payload-free case is read bare (`Env.inherit`) as a
-struct-literal field initializer. Resolving that read runs the compiler's
-byte-slice path; a mis-sized `ByteArray` there makes it spuriously unresolvable.
+`Env.inherit` names a payload-free case of a union whose other case carries a payload.
+The struct initializer must resolve that case without parentheses.
 ```maxon
 union Env
 	inherit
@@ -644,11 +642,8 @@ end 'main'
 
 <!-- test: wide-byte-program-still-round-trips-a-file -->
 ### The stdlib's own byte buffer stays byte-PACKED while the program's `Byte` is two bytes wide
-x64-windows only, and it is the ONE case here that genuinely needs a file: it is the RUNTIME proof
-that `stdlib/File.maxon`'s own read buffer strides 1 while the caller's `Byte` strides 2, so it has
-to actually read one. `File.writeText` lowers to `__mf_open_write`, which has no x64-linux or
-wasm32-wasi implementation — see `file-io.md`'s Targets section for the whole statement of that
-gate and for what unblocks it.
+The round trip checks that `File.readText` still reads one byte at a time from its buffer
+even though the program declares a wider `Byte`.
 ```maxon
 typealias Byte = int(0 to 1000)
 
@@ -707,16 +702,9 @@ end 'main'
 
 <!-- test: a-byte-two-files-disagree-about-is-two-types -->
 ### Two ranges for one name are two element types, and they are not interchangeable
-`ByteArray` is `stdlib/File.maxon`'s own `public typealias ByteArray = Array with Byte`, resolved
-against the file that DECLARED it, so its element is the library's `Byte`, `int(0 to u8.max)`; `Bytes` is this file's
-`int(0 to 1000)`. Two ranges, two element types, and the arrow between them does not exist.
-
-⚠ **IT REACHES THE STDLIB'S BYTE ARRAY THROUGH THE *TYPE*, NOT THROUGH A FILE READ.** A
-`File.readBinary(path)` spelling produces the same `Array_Byte$0_255`, but `File.writeText`/`readBinary`
-lower to `__mf_open_write`/`__mf_open_read`, and the two `E3104`s that raises on wasm32-wasi would land
-AHEAD of the E3005 in the captured stderr. The assertion here is a compile-time type identity, decided
-long before lowering and identical on every target, so the case carries no `unsupported-targets:` marker
-(`file-io.md`'s Targets section states that rule).
+The library's `ByteArray` holds `Byte` values in `0 to u8.max`. The local `Bytes` alias uses
+the program's `Byte`, whose range extends to 1000. Passing an array between those declarations
+requires a conversion. This case checks the argument type without performing file I/O.
 ```maxon
 typealias Byte = int(0 to 1000)
 
@@ -1121,10 +1109,8 @@ end 'main'
 
 <!-- test: error.the-two-string-spellings-name-their-own-corpus-types -->
 ### The two `String` spellings are refused too — at the TYPE, and each names its own corpus return
-⚠ **THE TWO `String` SPELLINGS ARE TWO THINGS.** `toByteArray()` copies into a `ByteArray` and
-`bytes()` hands back a LAZY `ByteView` holding the String (both declared in `stdlib/String.maxon`). So the
-refusal comes at the TYPE, and the two halves differ in exactly the way that is worth reading — the
-message names which one you wrote.
+`String.toByteArray` copies the bytes into a `ByteArray`. `String.bytes` supplies a `ByteView`
+that retains the string. The type error identifies which result the caller passed.
 
 ⭐ **The raw-fill reading is refused, which is the load-bearing half**: the silent **195** this section
 opens with cannot be reached through either spelling, and it needs no rule of its own to say so.
@@ -1150,9 +1136,8 @@ error E3005: specs/bytearray-element-size/error.the-two-string-spellings-name-th
 
 <!-- test: a-byte-view-is-accepted-at-the-canonical-byte -->
 ### The canonical `Byte` holds every byte, so the view is untouched
-This file's `Byte` has the library's range, so it holds every byte and the view needs no refusal. It is
-still this file's own declaration, so `Bytes` and `stdlib/String.maxon`'s `ByteArray` are two types: the
-`as Bytes` cast makes the conversion, and without it the argument is refused (the case below).
+The local `Byte` has the same range as the library type. The declarations remain distinct,
+so `as Bytes` converts the library's `ByteArray` to the required type.
 ```maxon
 typealias Byte = int(0 to u8.max)
 

@@ -43,10 +43,8 @@ Two directions have to hold, and each catches the opposite failure:
 - a **wide** file's in-range cast is still **accepted** when another file's alias is narrower
   (otherwise the narrow one invents a guard the author never wrote).
 
-The standard library answers the other way round too: a user file's own alias of a library name answers
-the casts in that file, and library files never see author declarations, so the user's alias does not
-disturb the library either. `stdlib/Sleep.maxon` declares `Milliseconds`, which is what makes it the case
-a user actually meets.
+The library uses `Milliseconds` for `sleep`. A user file can declare an alias of that name without changing
+the library's parameter type.
 
 ## An unmarked alias is per directory. A name is declared once per directory.
 
@@ -73,10 +71,8 @@ directory subtree), or, when no author one is, a `public` standard-library decla
   one.
 - **None**, while a declaration of the program that the reader may not name exists, is reported as hidden (E3008).
 
-**This is what keeps a user's unmarked alias from deciding what a STDLIB function accepts.** A user file may
-declare `typealias Codepoint = int(0 to 100)`; `stdlib/helpers/string/utf16.maxon`'s
-`utf16LeadSurrogate(codepoint Codepoint)` declares no `Codepoint` of its own and cannot see the user's,
-so it resolves to `stdlib/Character.maxon`'s public `int(0 to 1114111)` and accepts `70000`.
+A program may restrict its own `Codepoint` to `int(0 to 100)`. A module that cannot see that declaration
+still accepts 70000 through the built-in `Codepoint` range, `int(0 to 1114111)`.
 
 ## A GENERIC-INSTANCE typealias is directory-local too — `typealias Slots = Array with Big`
 
@@ -117,9 +113,8 @@ line, and no interned instance or mangled symbol moves.
 ## Tests
 
 <!-- test: user-alias-wins-over-stdlib -->
-A user file declares `Milliseconds`, the name `stdlib/Sleep.maxon` also declares. The user's own
-range governs the cast written in the user's file, so `500` is out of range and rejected, although
-`stdlib/Sleep.maxon`'s own `int(0 to u64.max)` would admit it.
+The library's `Milliseconds` ranges over `int(0 to u64.max)`. The program declares a narrower alias with
+that name and must reject a cast of 500 in its own module.
 ```maxon
 typealias Milliseconds = int(0 to 100)
 
@@ -396,22 +391,15 @@ error E3005: app/specs/typealias-file-scope/error.file-private-alias-still-binds
 
 ### ⛔⛔ AN ARM-SERVED DOOR RESOLVES ITS ALIAS IN THE *CALLEE'S* FILE, AND THE ANSWER HAS TO TRAVEL
 
-Every door above resolves the alias where it was WRITTEN, so the site's file and the alias's file are
-one. `Array.get`/`set`/`resize` are the exception: The compiler serves them from an ARM rather than a call, so
-there is no callee entry to guard and the bound is fetched from `stdlib/Array.maxon`'s declaration and
-applied at the CALL (`Parser.recordArmServedIndexRangeCheck`). The site carries the declaration it
-resolved (`RangeCheckSite.aliasFilePath`), so the emitted check reads the callee file's alias rather than
-one the CALLING file declares under the same name.
+The built-in signatures of `Array.get`, `Array.set` and `Array.resize` use `ElementIndex`. A caller cannot
+change their index range by declaring an alias of that name.
 
-⛔ **A user program's own UNMARKED `typealias ElementIndex = int(0 to 3)` does not decide what
-`stdlib/Array.maxon`'s `set` accepts**: on a 20-element array, `a.set(9, value: 42)` is legal.
+On a 20-element array, `a.set(9, value: 42)` is legal even when the program declares
+`typealias ElementIndex = int(0 to 3)`.
 
 <!-- test: a-contested-element-index-does-not-govern-the-array-door -->
-`main.maxon` and `lib.maxon` each declare an unmarked `ElementIndex` over a range of their own, and
-neither may reach `Array`'s. Index 9 is legal for `stdlib/Array.maxon`'s `int(0 to u64.max)` and illegal
-for both user declarations, so a door reading either one refuses a legal program. Each file's own alias is
-exercised beside it — `ownClamp(3)` and `libClamp()` — so the case cannot pass with directory-scoped
-resolution disabled.
+The two modules each have an `ElementIndex` with a range that excludes 9. The array's built-in
+`ElementIndex` admits 9. The calls to `ownClamp(3)` and `libClamp()` also exercise each module's own alias.
 ```maxon
 // --- file: lib/lib.maxon
 typealias ElementIndex = int(0 to 2)
@@ -2867,9 +2855,8 @@ error E3005: specs/typealias-file-scope/error.a-files-own-declaration-is-another
 ```
 
 <!-- test: a-library-alias-never-makes-an-authors-name-ambiguous -->
-`alpha/` exports `StringArray`, a name `stdlib/Json.maxon` declares `public` too. The library never takes
-part in ambiguity, so `main.maxon`, which declares none, means `alpha`'s, the one author declaration it
-sees.
+The `alpha` module exports `StringArray`. In `main.maxon` the bare name selects that one visible author
+declaration even though the library also supplies `StringArray`.
 ```maxon
 // --- file: alpha/a.maxon
 export typealias StringArray = Array with String

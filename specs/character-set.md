@@ -63,9 +63,8 @@ end 'main'
 
 <!-- test: character-set-create -->
 ### A Character-keyed Set is constructible
-`CharSet` is the builtin alias for `Set with Character` — `stdlib/CharacterSet.maxon`'s
-`typealias CharSet = Set with Character`. A member set reached only through `CharSet from [...]` never
-consults the key-type gate at all.
+`CharSet` names `Set with Character`. Constructing the set exercises the hash and equality
+requirements on `Character`.
 ```maxon
 function main() returns ExitCode
 	let cs = CharSet.create()
@@ -530,16 +529,8 @@ end 'main'
 <!-- test: error.characterset-undeclared-static-at-a-top-level-initializer -->
 ### Error: an undeclared `CharacterSet` static at a TOP-LEVEL initializer
 
-⭐ **THE TOP-LEVEL DOOR MUST NOT KEEP A ROSTER OF ITS OWN.** `stdlib/CharacterSet.maxon` declares the
-presets, and a top-level initializer resolves `CharacterSet.<name>(` through those declarations as a body
-does. A top-level arm that claimed `CharacterSet.<name>(` ahead of them would be a second transcription of
-that module, and its
-refusal would assert *"a global `CharacterSet` is one of the eleven predefined sets, whose members the
-compiler holds as data"* — a false claim, and a more confident sentence than the true one the same name gets
-inside a function.
-
-⇒ what a stdlib-declared type's undeclared static earns here is the sentence EVERY declared type's
-undeclared static earns, in the same code and words a read of it gets (E2073). Add such an arm and this case reads the roster claim instead.
+The same lookup resolves a `CharacterSet` static in a module initializer and in a function.
+The presets are declared on the type. An unknown static method receives E2073.
 ```maxon
 let bogus = CharacterSet.inverted()
 

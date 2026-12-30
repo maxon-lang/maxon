@@ -19,8 +19,7 @@ rule, `4 + flag` returns **5**, `4 * flag` returns **4**, `flag shl 4` returns *
 branches on `4 != 0` and is always taken. Every one of them is a *wrong answer*, not a crash —
 the worst kind of compiler bug, and the kind a spec exists to make impossible.
 
-The rule is ONE rule (`maxon-bin/Compiler/IR/Maxon/TypeRules.maxon` — `typesAgree`), and the
-cases below are the SYNTAXES it has to hold in:
+The following cases apply the same distinction between `bool` and `int` across language constructs.
 
 | position | what is required | example |
 |---|---|---|
@@ -507,11 +506,8 @@ count=2 on=true off=false on2=false
 An `int` is not admitted by a `bool` column. If this starts passing, the column has been folded
 back into the integral fall-through and a `1` is being stored where a `bool` is read.
 
-⭐ **THE REFUSAL IS THE ORDINARY ARGUMENT-TYPE CHECK.** `Map` is `stdlib/Map.maxon`, so
-`upsert(key Key, value Value)` is an ordinary declared method and the refusal is `E3005`, naming the
-`value:` label. `bool` and `int` are distinct at a container column, and the case goes red the moment
-they are folded together. It is anchored on the CALL rather than on the argument, which is where an
-argument-type mismatch is anchored.
+`Map.upsert` declares a `value` parameter of the map's value type. Passing a `bool` where
+that parameter expects an integer gives the ordinary argument-type error E3005.
 
 ⚠ **AND THE CALL'S ANCHOR IS THE METHOD NAME, NOT THE RECEIVER**, as on every method call —
 `per-instance-typealias.md`'s `wrong-instance-error` pins `:30:4` on one.

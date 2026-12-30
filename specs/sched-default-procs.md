@@ -50,9 +50,8 @@ anything else is ignored and the machine's count applies. On a 16-processor host
 shell script rather than by the suite, and a scheduler bug reachable only at one particular N could sit
 behind a wholly green `spec-test` run.
 
-`<!-- procs: N -->` sets `MAXON_MAX_PROCS=N` in the environment the harness gives that one case, beside
-`<!-- unsupported-targets: … -->` and `<!-- Args: … -->` on the same kind of comment line
-(`maxon-bin/Testing/SpecParser.maxon`). A case that carries none gets the process default.
+The spec runner sets `MAXON_MAX_PROCS=N` for a case carrying `<!-- procs: N -->`. A case without that
+directive gets the process default.
 
 ⭐ **THE CASE THAT ASSERTS THE DEFAULT ITSELF — `the-default-is-every-processor` — IS THE FIRST ONE
 BELOW.** Its whole subject is the ABSENCE of a marker: it sets no count and asserts that the scheduler

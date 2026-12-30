@@ -809,8 +809,8 @@ A call infers `T` from its arguments, whichever is written first:
   chooses no type argument: one that has a type by itself chooses as above, and the others are held to what it chose. This
   holds for every call that infers type arguments, a generic function, a static of a generic type and a case of a generic
   union.
-- A type parameter binds a value of any type but one that holds a borrow, a view or an iterator (**E3927**). A type
-  parameter no parameter is declared with is **E3179**. The code of an extension of an interface is checked once for every
+- A type parameter binds a value of any type but one that holds a borrow, a view or an iterator (**E3927**). The parameter
+  must occur in an argument type or the result type (**E3179**). The code of an extension of an interface is checked once for every
   type that implements it, one that holds a borrow among them, so a method there passes its own `self` to no type parameter
   (**E3927**): it calls what the interface declares on `self`, or its caller passes the value to the generic function.
 - An inferred type that does not conform to a `where` interface is **E3017**.

@@ -9,11 +9,8 @@ category: system
 
 ## Documentation
 
-`__Builtins` is the compiler's builtin TYPE, whose static methods are INTRINSICS rather than
-functions any file declares (see `builtins-clock.md` for the three clock members). `sleep` is the
-fourth member, and the one `stdlib/Sleep.maxon` is written against — the module the stdlib loader
-brings into every compile, unmodified, so that a source-level `sleep(ms)` is a call to ITS
-declaration rather than to a name the compiler claims (`async-sleep.md`):
+The library function `sleep` passes its millisecond count to `__Builtins.sleep`.
+Ordinary code calls the library function (see `async-sleep.md`).
 
 ```text
 export function sleep(milliseconds Milliseconds)
@@ -67,10 +64,8 @@ the library tier (`<!-- tier: stdlib -->`). A program calls `sleep(ms)`.
 
 <!-- test: builtins-sleep.statement-position -->
 <!-- tier: stdlib -->
-A void wrapper shaped exactly like `stdlib/Sleep.maxon` — one `__Builtins.sleep(…)` statement and
-nothing else — compiles, and the sleep is OBSERVABLE: the elapsed time measured across it with
-stdlib's `Clock` is at least most of the requested duration. Two stdlib-loading mechanisms in one
-program: a `Clock` reading out of stdlib and a void intrinsic in statement position.
+The wrapper calls `__Builtins.sleep` as a statement, as the library's `sleep` does.
+The case measures the elapsed time with `Clock`.
 ```maxon
 typealias Millis = int(0 to u64.max)
 

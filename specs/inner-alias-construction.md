@@ -58,9 +58,8 @@ end 'main'
 
 ### An inner array alias over the type's own parameter is constructible in its body
 
-The generic form `stdlib/Set.maxon` and `stdlib/Map.maxon` are written in: `typealias ElementArray = Array
-with Element` inside `type Holder uses Element`, constructed by `Holder`'s own `create`. The value is the
-OPAQUE-element array `ElementArray.create(0)` builds, so it resizes and counts exactly as that one does.
+Inside `Holder uses Element`, `ElementArray` names `Array with Element`. Calling
+`ElementArray.create(0)` from `Holder.create` must use the enclosing element type.
 
 <!-- test: generic-inner-array-alias -->
 ```maxon
@@ -140,10 +139,8 @@ end 'main'
 
 ### An inner `Set` alias's `{}` is E3076 — because `Set` is a DECLARED generic
 
-⭐⭐ **`Set` IS NOT A BUILTIN CONTAINER, SO IT DOES NOT ANSWER `{}` THE WAY ONE DOES.** `stdlib/Set.maxon`
-declares it as an ordinary generic whose fields are unexported, so `Nums{}` from another type's body takes
-the ordinary refusal, which is **exactly** `user-generic-inner-alias-keeps-e3076` below with `Pair`
-replaced by `Set`.
+`Set` is a declared generic with private storage. `Nums{}` attempts to construct that
+type outside its own methods, which gives E3076 just as for `Pair` below.
 
 ⭐ **AND THE CURE THAT DIAGNOSTIC PRESCRIBES IS PINNED GREEN, ONE CASE DOWN**
 (`inner-set-alias-create`, `exitcode 8`) — which is this file's own standing rule that *"a diagnostic that
@@ -510,11 +507,8 @@ end 'main'
 instance goes through the same arm that recognises an inner alias, which serves user types and the
 containers this compiler owns alike. It is one door, so it is one rule.
 
-⚠ **THE STDLIB ALREADY DEPENDS ON THIS SHAPE.** `stdlib/Interfaces.maxon` declares
-`typealias WithIterSelf = WithIterIterator with Iter, Element` inside `extension Iterable` and returns
-`WithIterSelf.create(iter)` from `:223` — over `WithIterIterator`, a user `type` — and a program driving
-it runs (`arr.withIterator()` prints `0:10 1:20 2:30`). The stdlib is the witness for what the
-language means here, and the compiler answers it uniformly at every declaration site.
+The extension of `Tagged` binds `WrappedTag` to `Wrapped with Tag`. Its `wrapped` method
+calls `WrappedTag.create` using the type supplied by the conformer.
 
 <!-- test: extension-body-user-generic-inner-alias-create -->
 ```maxon
@@ -936,8 +930,7 @@ typealiases and keys each one under the CONFORMER it is expanded onto
 (`Parser.foldExtensionDeclarationInto`), so `TagArray` inside `extension Tagged` is `Box.TagArray` and the
 literal has an interned instance to build. The program answers **6**.
 
-⚠ `stdlib/Interfaces.maxon`'s `extension Iterable` depends on it — `map`/`filter` open with
-`var result = ElementArray{}`.
+`Iterable.map` and `Iterable.filter` both initialize their result with `var result = ElementArray{}`.
 
 <!-- test: extension-body-inner-alias-builds-the-container -->
 ```maxon

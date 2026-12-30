@@ -9,10 +9,8 @@ category: system
 
 ## Documentation
 
-`__Builtins` is the compiler's builtin TYPE: a name reserved for the compiler, whose static
-methods are INTRINSICS rather than functions any file declares. `stdlib/Clock.maxon` is written
-against all four (the fourth through `Clock.threadCpuTicks()`). All four
-are what this spec pins:
+`__Builtins` exposes the clock intrinsics used by library code. For example,
+`Clock.threadCpuTicks` calls `__Builtins.threadCpuTicks`. This spec covers four readings.
 
 | Intrinsic | Meaning |
 |---|---|

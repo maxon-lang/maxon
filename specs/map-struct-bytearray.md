@@ -114,7 +114,8 @@ new
 ```
 
 <!-- test: multi-file-struct-param-after-global-branch -->
-Multi-file version: accessing struct fields inside an untaken if branch must not corrupt function parameters across file boundaries. The exported aliases use names that don't clash with stdlib (which itself exports `ByteArray` from `stdlib/File.maxon`) — bare cross-file references to a name with multiple visible declarations would otherwise raise E3063.
+Reading a struct field in an untaken branch must preserve the function parameters across file boundaries.
+The example uses `EntryBytes` to distinguish its alias from the built-in `ByteArray`.
 ```maxon
 // --- file: api/0-Types.maxon
 export typealias EntryBytes = Array with Byte

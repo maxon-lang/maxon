@@ -396,10 +396,8 @@ readOut=0 readErr=0 voidsReturned=true
 
 <!-- test: subprocess-builtins.result-pointer-guards -->
 <!-- tier: stdlib -->
-The six `subprocessResult*` readers take the struct POINTER `subprocessWaitCollect` answers, and that
-answer is `-1` on failure. `stdlib/Subprocess.maxon` tests for it before reading — but a caller need
-not, and unguarded, one line is an ACCESS VIOLATION. Each reader guards with its own `nullValue`; these are
-those answers.
+`Subprocess.runConfiguration` checks for a failed `subprocessWaitCollect` before reading any result. These
+cases pass the failure value directly to the result readers to check their handling of an invalid result.
 ```maxon
 function main() returns ExitCode
 	let kind = __Builtins.subprocessResultStatusKind(-1)
@@ -2673,12 +2671,9 @@ built there, and dead code elimination cannot drop what the stdlib's spawn path 
 `__env_entry`, which reads the inherited environment — so the environment-block ops must lower on
 this lane.
 
-⭐ **WHY IT NEEDS A CASE OF ITS OWN.** The `posix-*` cases above drive
-`__Builtins.subprocessSpawn` DIRECTLY, so none of them reaches `stdlib/Subprocess.maxon`'s
-`spawnEnvironmentFor` — and `spawnEnvironmentFor` is what keeps the environment reader alive, for
-`Environment.inherit` as much as for the other two arms. This is the case on this lane that goes
-through the stdlib's own API. ⚠ `maxon-bin/Testing/SpecTestRunner.maxon` calls `runConfiguration`, so the compiler
-binary itself is inside this blast radius.
+The `posix-*` cases call `__Builtins.subprocessSpawn` directly. This case goes through
+`Subprocess.runConfiguration`, which uses `spawnEnvironmentFor` to select an inherited environment or supply
+an explicit environment block.
 
 ⚠ **THE ANSWER IS THE CHILD'S, NOT THE COMPILE'S**, so this is a run case rather than a compile-only
 one: `/bin/sh -c 'printf ok'` is echoed back through a collected stdout. On a host that cannot execute

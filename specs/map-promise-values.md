@@ -9,11 +9,9 @@ category: memory
 
 ## Documentation
 
-A `Map`'s value column is an `Array` of the value type inside `stdlib/Map.maxon`, so a value that owes a drop
-without being a refcounted box (a `Promise`, whose green thread only `__gt_promise_drop` reclaims) is dropped
-by the map exactly as an array drops it, and a record or union that holds a promise is dropped through its own
-destructor. The `[key: value]` literal desugars to `Map.create()` plus one `upsert` per pair, so a pair is
-stored by the same call a written `upsert` makes, and the map owns its value however the pair was written.
+`Map.init` takes the keys and values of a map literal in separate arrays and moves each pair into the map
+with `upsert`. A value can own a resource directly, as a `Promise` does, or inside a record or union. The
+map must drop that resource exactly once.
 
 Every case below stores one promise, directly or inside a record or union, in a map that is never awaited
 from, and expects exit 0: a missed drop of a promise is the green-thread leak abort (75), and a missed drop of

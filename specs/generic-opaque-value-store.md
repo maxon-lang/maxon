@@ -5608,10 +5608,9 @@ pair a heap key long enough to allocate 7
 
 ### The stdlib chain the same drop runs through — `Map`'s `Entry` tuple
 
-`stdlib/Interfaces.maxon`'s `extension Iterable` gives `Map` a `map` whose per-trip element is
-`MapIterator.current()`'s `(Key, Value)` — the tuple of parameters above, built by one shared body and
-freed by another. The keys here are HEAP Strings (a `Map` copies a literal key into an owned record), so a
-stranded reference is a real leak and the runner's exit code says so.
+`Iterable.map` visits each `Map` entry as a `(Key, Value)` pair borrowed from
+`MapIterator.current`. The transform clones the pair for the result array, which must
+release it when dropped.
 
 ⚠ **A SECOND DECLARED INSTANTIATION IS PART OF THE CASE.** `typealias EnvMap = Map with String, String`
 instantiates `Map` by a declaration beside the literal. `Map.map` carries a descriptor under both, because

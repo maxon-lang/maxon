@@ -90,10 +90,8 @@ end 'main'
 ```
 
 <!-- test: int.hash.chained -->
-`hash()` returns a `HashValue`, and a `HashValue` IS an int — so a hash of a hash is an ordinary chained
-dispatch, and so are `.equals`/`.compare` on a binding that holds one. `HashValue` is the stdlib's ranged
-int alias (`stdlib/Interfaces.maxon`), so the receiver classifier reduces it to `int` through the alias
-registry like any other ranged alias.
+`HashValue` is a ranged integer alias, so the result of `hash()` can itself receive `hash()`, `equals` and
+`compare`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

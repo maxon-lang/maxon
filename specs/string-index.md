@@ -412,10 +412,8 @@ Stack trace:
 ```
 
 <!-- test: an-index-inside-a-type-method -->
-### The whole family works inside a `type`'s METHOD BODY
-⚠ **THE TYPE IS `stdlib/String.maxon`'s DECLARATION, FOLDED IN EVERY PROGRAM**, so no per-file decision
-registers its layout and a producer inside a method body cannot be missed. The case pins that the family
-composes inside a method.
+### The whole family works inside a method body
+A method that produces a `StringIndex` must return the same type that the other string operations accept.
 ```maxon
 type Label
 	var text as String
@@ -456,16 +454,9 @@ aé 6 aéb
 ```
 
 <!-- test: char-at-and-index-after-walk-the-clusters -->
-### `charAt` and `indexAfter` walk a string one CLUSTER at a time
-⭐ **`charAt` IS THE CORPUS'S AND SO IS EVERY PRODUCER IT IS FED FROM.** The compiler has no `charAt`
-arm — it needs `makeCharFromBytes`, which the `__ManagedMemory` surface does not serve — and the corpus
-declares it (`stdlib/String.maxon`). The five producers are the corpus's too, so there is ONE
-`StringIndex` declaration and `charAt` resolves against it; a producer minting a box of a separate
-compiler-owned type would make the call `E3005 argument type mismatch for 'idx'` — two declarations of
-one type, and no program could hold a value satisfying both.
-⚠ The three interpolations are three `print`s rather than one, and that is E5001 rather than style: this
-loop's working set does not fit the register file as one statement (`needs 5 more register(s)`), which is
-the allocator's standing limit.
+### `charAt` and `indexAfter` walk a string one cluster at a time
+`String.charAt` and `String.indexAfter` take the same built-in `StringIndex`. The walk checks that each
+position produced by the string operations can be passed to both methods.
 ```maxon
 function main() returns ExitCode
 	let uni = "aéb👨‍👩‍👧cd"
@@ -494,11 +485,9 @@ d 5,23
 ```
 
 <!-- test: index-before-steps-back-one-cluster -->
-### `indexBefore` steps BACKWARD, and it is the corpus's too
-`indexBefore` is the one member of this family that needs a BACKWARD segmenter:
-`stdlib/helpers/string/grapheme.maxon`'s `findGraphemeStart`. One index at a time from the END, over the
-same six clusters, so a backward step that answered a byte position where a grapheme index belongs would
-disagree with the forward walk above at the ZWJ family.
+### `indexBefore` steps backward
+`String.indexBefore` walks forward from the start to find the preceding cluster boundary. The backward
+sequence must match the forward walk in reverse, including the family joined with zero-width joiners.
 ```maxon
 function main() returns ExitCode
 	let uni = "aéb👨‍👩‍👧cd"
@@ -555,9 +544,8 @@ end 'main'
 ```
 
 <!-- test: error.slice-needs-an-index-not-an-integer -->
-### `slice`'s start must be a `StringIndex`
-⚠ **THE SENTENCE IS THE ORDINARY DECLARED-PARAMETER CHECK'S.** The member is
-`stdlib/String.maxon:487`'s, so the refusal is the ordinary declared-parameter check.
+### `slice` requires a `StringIndex` as its start
+The built-in signature of `String.slice` requires a `StringIndex` for each endpoint.
 ```maxon
 function main() returns ExitCode
 	let s = "hello"
@@ -606,9 +594,7 @@ error E2015: <fragment>:5:12: Unsupported: `StringIndex` member 'offset' — the
 ⭐ **THE SAME E3057 RULE, AND THE NOUN COMES FROM THE DECLARATION ITSELF.** `findFirst` throws
 `StringError.notFound`, so a bare call reads only the value register and takes a miss for an answer.
 
-⚠ **THE SENTENCE SAYS `'String.findFirst'`.** `findFirst` is `stdlib/String.maxon:477`'s ordinary
-declared method, so the diagnostic reads the callee's REAL name with no translation map to drift, and
-the qualified form matches `int.fromString`'s in `parsable-interface.md`.
+The diagnostic names `String.findFirst`, so the case checks both the argument and the qualified method name.
 ```maxon
 function main() returns ExitCode
 	let s = "a b"

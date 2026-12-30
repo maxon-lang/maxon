@@ -9,21 +9,19 @@ category: diagnostics
 
 ## Documentation
 
-A top-level `function`, `let`, `type`, `enum`, `union` or `interface` with no visibility modifier is visible only in its
-declaring directory and its subdirectories. When nothing live there names it, the declaration is dead and the
-compiler reports it (**E3219**). Delete it, or use it.
+An unmarked top-level `function`, `let`, `type`, `enum`, `union` or `interface` is visible only in
+its declaring directory. When nothing live there names it, lint reports **E3219**. Delete it or use it.
 
-"Live" is decided by reachability inside that subtree. An unmarked declaration is live when it is named
+An unmarked declaration is live when it is named
 by code that is not itself an unmarked declaration (an `export` or `public` declaration, a
 test, `main`, a method), or by a live unmarked declaration. A group of unmarked declarations that
 only name each other, including a function that only names itself, is dead as a whole and is reported
 together.
 
-A name is judged by where it is spelled, in the tokens of the subtree's files. A spelling in a branch of `#if` the
-target excludes counts, so a declaration used only under one `#if os(...)` branch is live on every target.
+A name spelled in a branch of `#if` that the target excludes still counts. A declaration used only
+under `#if os(...)` can therefore be live on every target.
 
-`typealias` is not part of this check: an alias nothing names is E3062. Members of a type, a `static let`
-included, are not part of it either.
+This check excludes typealiases and members of a type, including `static let` bindings.
 
 ## Tests
 

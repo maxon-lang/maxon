@@ -409,9 +409,9 @@ end 'main'
 ```
 
 <!-- test: contains-and-containsCharacter -->
-### BOTH `contains` and `containsCharacter`, from one program
-`contains(needle String)` (`stdlib/String.maxon:456`) and
-`containsCharacter(character Character)` (`:464`) are two declarations, and neither is synthesized by the compiler.
+### Both `contains` and `containsCharacter` in one program
+`String.contains` takes a string and `String.containsCharacter` takes a character. Both calls must select
+the matching signature.
 
 ⚠ **THE CHARACTER MEMBER IS PINNED HERE**, with the non-ASCII case that distinguishes a GRAPHEME search from a byte one: `containsCharacter`'s body
 converts to a String and searches, so a multi-byte cluster must match itself and not its first byte.

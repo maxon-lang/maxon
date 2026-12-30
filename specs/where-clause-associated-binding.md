@@ -533,8 +533,7 @@ static table exists to pass. `tally` carries `Outer`'s layout descriptor, and th
 descriptor minted for `Outer with Leaf` holds `Box with Leaf`'s table, and the call loads it from there. A
 frame with no descriptor passes a ZERO instead, and the compiler PROVES the callee reads none of it
 (`Holder.create` is a bare `Self` literal; `Holder.tag` returns a constant) — the fallback this case's id
-names. This is the shape `stdlib/Interfaces.maxon`'s `extension Iterable.withIterator` is, without the
-stdlib.
+names.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

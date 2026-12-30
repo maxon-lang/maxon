@@ -10,7 +10,7 @@ category: codegen
 
 A `for v in a` over an `Array with` an 8-byte element would otherwise reload two words of the array's header on
 **every element**: the LENGTH, read in the loop header to test the index, and the BUFFER BASE, read in
-the body to address the slot. Neither can change while the loop runs. `hoistLoopInvariants` moves both
+the body to address the slot. Neither can change while the loop runs. `Licm.hoist` moves both
 into the block that runs once before the loop, which takes the anchor loop's executed body from eight
 x64 instructions per element to **six**:
 
@@ -216,21 +216,13 @@ end 'main'
 ```
 
 <!-- test: a-loop-that-writes-keeps-its-loads-inside -->
-⭐ **RULE 1's CONTROL, AND IT IS A WRONG ANSWER RATHER THAN AN EMITTED-CODE DIFFERENCE.** The loop's exit test
-READS a field the loop's body WRITES, so that load is not invariant at all: hoisted, the condition would
-test the value the field held before the loop for ever. Make `loopWritesNoMemory`
-answer `true` unconditionally and this program answers `trips=5 left=2` where `trips=3 left=0` is
-correct, so the case returns 1.
+The loop condition reads `c.value` through the same address on each trip. The body writes to
+that address, so the compiler must reload the field. Starting with `c.value = 3` and `room = 2`,
+the sums are 5, 3, 1 and then −1. Hoisting the field read would keep its value at 3 in the
+condition and allow five trips.
 
-⚠⚠ **TWO OTHER SPELLINGS OF THIS CASE STAY GREEN UNDER THAT SABOTAGE, AND BOTH PASS FOR
-SOMETHING OTHER THAN THEIR SUBJECT.** A module-level `var` fails to reach Rule 1 because a global's read
-is `globalAddr` + `loadIndirect` and the `globalAddr` is minted INSIDE the loop — the load is already
-refused for having a loop-defined ADDRESS. A field read in the loop's BODY fails to reach it because
-Rule 2a refuses a block that does not dominate the loop's exit, which in the compiler's loop shapes is every
-block but the header. ⇒ **the load has to be in the loop's own CONDITION, through an address computed
-before the loop**, and that is what this program is. The two terms of `c.value + room > 0` are summed
-rather than `and`ed on purpose: a short-circuit `and` would put the field read in its own block, which
-Rule 2a then refuses and Rule 1 is never asked.
+The sum puts the read in the loop header. A read in the body or the second operand of a
+short-circuit `and` could stay inside the loop simply because it need not execute on every path.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 

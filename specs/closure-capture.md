@@ -386,32 +386,15 @@ end 'main'
 2
 ```
 
-### A closure literal is an expression, not a declaration
+### Declarations after a closure literal
 
-`function` opens a DECLARATION only in the three-token shape `function <name> (`. A closure literal
-spells the same keyword and declares nothing: it has no name, no `end`, and opens no block of its
-own. That distinction is load-bearing outside the parser proper, in the whole-file **declaration
-sweep** that runs before any file is parsed: the sweep counts a declaration's block open so it can
-tell a type's FIELD (`export var x as Integer` at the type's top level) from a method's local
-binding one level down, and every `type` / `enum` / `interface` / top-level `let`-`var` it records
-is gated on that counter reading zero.
-
-A closure literal counted as a declaration leaves the counter permanently one too deep, and every
-depth-0 gate after it silently stops firing — so the declarations BELOW the closure are never
-recorded at all. What the compiler then does is never "compile it anyway": the drift guards that
-exist for exactly this mismatch (`requireConstructible`, `ProgramSignatures.recordedDeclFor`) fire
-as an internal PANIC on a program that is completely correct. Inside a type body the overshoot is
-worse than absent — it runs past the type's own `end` and reads the NEXT declaration's members into
-THIS type's layout, so a field of one type is reported missing from another, and the swallowed
-type's factory is registered under the swallowing type's name, which types its callers' results
-from the wrong signature.
-
-None of the cases below is a diagnostics test. Each is a correct program that must simply compile
-and run.
+The `function` in `function(k Integer) gives k + 1` begins an expression. Its body ends
+with the expression, so the enclosing function or method still ends at its own `end`.
+Subsequent fields belong to the enclosing type, and declarations after that type belong
+to the module.
 
 <!-- test: closure-capture.type-declared-after-a-closure-in-a-free-function -->
-A closure literal in a FREE function's body, with a `type` declared after it. The sweep must leave
-its block depth at zero across the closure, or `type Box` is never recorded and `Self{…}` panics.
+`Box` is declared at module scope after the function that creates the closure.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -439,8 +422,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.type-declared-after-a-closure-bearing-type -->
-The same overshoot one level in: the closure sits in a METHOD body, so the sweep runs past `type
-Counter`'s `end` and consumes `type Box` as though it were more of `Counter`.
+`Counter` and `Box` have separate fields and methods even when a method of `Counter` creates a closure.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -472,9 +454,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.field-declared-after-a-closure-bearing-method -->
-A field declared BELOW a method that contains a closure literal. The overshoot puts the field one
-level too deep for the sweep's depth-0 field gate, so it is dropped from the layout and every use of
-it is refused as "no field named …" — a wrong answer about a field that is right there.
+A field following a method that contains a closure still belongs to the same type.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -499,8 +479,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.top-level-binding-after-a-closure -->
-A top-level `let` and `var` declared after a closure literal. Both are recorded only at depth zero,
-so both go missing — and `dispatchTopLevel` then meets a binding the sweep never saw.
+The two module-level `let` bindings following `bumped` must both be visible to `main`.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -523,9 +502,7 @@ end 'main'
 ```
 
 <!-- test: closure-capture.enum-declared-after-a-closure -->
-An `enum` declared after a closure literal — the third depth-0 gate, and the one whose failure is a
-parse-level diagnostic (an unrecorded `Color.green` is read as a ranged-alias bound) rather than a
-panic.
+The `Color` enum after `bumped` supplies the cases matched by `shade`.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -2348,8 +2325,7 @@ end 'main'
 ### Module-level function values
 
 <!-- test: closure-capture.module-level-function-values -->
-A module-level `let` and `var` hold function values: a plain function, and a capturing closure the `var` is
-rebound to and releases at exit.
+The module-level `let doubler` names a function. The local `var current` holds two capturing closures in turn and then the same function as `doubler`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

@@ -14,20 +14,25 @@ category: types
 Use the `static` keyword to declare a method that doesn't operate on an instance:
 
 ```text
+typealias Integer = int(i64.min to i64.max)
+
 type Counter
-  var value as int
+  var value as Integer
 
   static function create() returns Counter
     return Counter{value: 0}
   end 'create'
 
-  function increment()
-    self.value = self.value + 1
+  function increment(mutates self)
+    self.value = try self.value + 1 otherwise panic("out of range")
   end 'increment'
 end 'Counter'
 
-var c = Counter.create()
-c.increment()
+function main() returns ExitCode
+  var c = Counter.create()
+  c.increment()
+  return 0
+end 'main'
 ```
 
 Static methods are commonly used for:

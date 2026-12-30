@@ -167,7 +167,7 @@ s=3
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **THE MOST RECENTLY READIED GREEN THREAD RUNS NEXT, AHEAD OF THE RING** — Go's `runnext`
-(`vendor/go/src/runtime/proc.go`, `runqput` with `next`). A `spawn` readies its service at once, so of three
+(`runqput` with `next`). A `spawn` readies its service at once, so of three
 spawned in order the third holds the slot and the first two wait in the ring. Each service answers its
 message the moment it runs, so the index `awaitAny()` names is the one that ran first: the third, then the
 ring in its own order. The slot is what keeps a reply beside the thread that woke it, where its data is.
