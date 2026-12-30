@@ -56,8 +56,7 @@ function pastOther(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let most = boxedBounds(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk) if boxed else follow(c, p: p, ms: ms, fn: fn, keyed: args, at: at, walk: walk)
 	if module == diag.stdlibID or walk.stops() then return most
-	var slot as Count
-	if not publishedFacts(c, p: p, module: module).past.find(fn as Count, slot: slot) then return most
+	let slot = try publishedFacts(c, p: p, module: module).past.find(fn as Count) otherwise return most
 	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: args, at: at, boxed: boxed, walk: walk))
 end 'pastOther'
 
@@ -66,8 +65,7 @@ function pastStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code a
 	walk.witnessDepth = 1 if witnessed else 0
 	let most = followStoredAt(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 	if walk.stops() then return most
-	var slot as Count
-	if not publishedFacts(c, p: p, module: code.module).storedPast.find(code.node as Count, slot: slot) then return most
+	let slot = try publishedFacts(c, p: p, module: code.module).storedPast.find(code.node as Count) otherwise return most
 	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
 end 'pastStored'
 
@@ -93,14 +91,13 @@ end 'notedPast'
 function waitsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk) returns bool
 	let key = f as Count
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	var slot as Count
 	if module == c.modID 'own'
-		if not c.pastCauses.find(key, slot: slot) then return false
+		let slot = try c.pastCauses.find(key) otherwise return false
 		walk.why.noteFrom(c.pastCauses.valueAt(slot))
 		return true
 	end 'own'
 	if module == diag.stdlibID then return false
-	if not typingOf(p, module: module).facts.past.find(key, slot: slot) then return false
+	let slot = try typingOf(p, module: module).facts.past.find(key) otherwise return false
 	let waits = typingOf(p, module: module).facts.past.valueAt(slot).waits
 	if waits then _ = notedPast(typingOf(p, module: module).facts.past.valueAt(slot), place: f, walk: walk)
 	if walk.stops() then return true
@@ -131,8 +128,7 @@ function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		c.typing.facts.past.insert(f as Count, value: table.itemAt(graph.nodes, at: place).facts())
 	end 'published'
 	for code in c.storedCode.clone() 'stored'
-		var slot as Count
-		if not graph.storedPlaces.find(code.node as Count, slot: slot) then continue 'stored'
+		let slot = try graph.storedPlaces.find(code.node as Count) otherwise continue 'stored'
 		let place = graph.storedPlaces.valueAt(slot)
 		if table.itemAt(graph.nodes, at: place).waiting != ast.Waiting.waitsNever and ownStoredWaiting(c, node: code.node) == ast.Waiting.waitsNever then c.storedParks.insert(code.node as Count, value: true)
 		if not table.itemAt(graph.nodes, at: place).isPast() then continue 'stored'
@@ -154,8 +150,7 @@ function publishPastSends(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		c.pastSends.insert(f as Count, value: sends)
 	end 'functions'
 	for code in c.storedCode.clone() 'stored'
-		var slot as Count
-		if not graph.storedPlaces.find(code.node as Count, slot: slot) then continue 'stored'
+		let slot = try graph.storedPlaces.find(code.node as Count) otherwise continue 'stored'
 		let sends = sortedSends(p, ms: ms, sends: table.itemAt(graph.nodes, at: graph.storedPlaces.valueAt(slot)).pastSends())
 		if not sends.isEmpty() then publishPastKinds(c.typing.facts.storedPast, key: code.node as Count, kinds: kindsOf(sends))
 	end 'stored'

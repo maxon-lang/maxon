@@ -1637,15 +1637,16 @@ end 'emitCallCode'
 
 function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let symbol = sel.calleeSymbol(ir.callCallee(fn, x: ins))
-	var slot as Count
-	let givesWords = sel.calleeWords.find(ir.callCallee(fn, x: ins) as Count, slot: slot)
-	if givesWords 'words'
+	let callee = ir.callCallee(fn, x: ins) as Count
+	var givesWords = false
+	if let slot = try sel.calleeWords.find(callee) 'words'
+		givesWords = true
 		sel.addPassed(fn, ins: ins, words: slot)
 	end 'words' else 'arguments'
 		sel.addArgs(fn, start: ir.callArgsStart(ins), count: ir.callArgsCount(ins), floats: ir.callFloats(fn, x: ins), first: 0)
 	end 'arguments'
 	sel.callSymbol(symbol)
-	if givesWords then takeWords(sel, fn: fn, count: sel.calleeWords.valueAt(slot).registers())
+	if givesWords then takeWords(sel, fn: fn, count: sel.calleeWords.expect(callee, what: "words of a callee").registers())
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
 	sel.takeError(try ir.callErrReg(ins) otherwise ir.noReg)
 end 'emitCall'
@@ -2895,8 +2896,9 @@ end 'firstSeen'
 
 // firstNamed is whether seen did not hold item under symbol, which it holds after.
 function firstNamed(mutates seen table.StringMap with (Array with T), symbol String, item T) uses T returns bool where T implements Equatable and Copyable and Droppable
-	var slot as Count
-	if seen.find(symbol, slot: slot) and seen.valueAt(slot).contains(item) then return false
+	if let slot = try seen.find(symbol) 'listed'
+		if seen.valueAt(slot).contains(item) then return false
+	end 'listed'
 	var list as Array with T
 	list = try seen.remove(symbol) otherwise Array.create(0)
 	list.push(item.clone())

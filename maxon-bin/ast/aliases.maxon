@@ -12,8 +12,7 @@ end 'SizedInteger'
 
 // sizedBounds are the ranges a bound can name as, for example i64.min: the sized integer's lowest and highest value.
 function sizedBounds(name String) returns IntBounds throws Miss
-	var integer as SizedInteger
-	if not findSizedInteger(name, integer: integer) then throw Miss.notFound
+	let integer = try SizedInteger.fromName(name) otherwise throw Miss.notFound
 	return match integer 'sized'
 		u8 gives IntBounds.make(I128.zero(), hi: I128.fromCount(255 as Count))
 		u16 gives IntBounds.make(I128.zero(), hi: I128.fromCount(65535 as Count))
@@ -26,12 +25,6 @@ function sizedBounds(name String) returns IntBounds throws Miss
 	end 'sized'
 end 'sizedBounds'
 
-function findSizedInteger(name String, sets integer SizedInteger) returns bool
-	integer = SizedInteger.u8
-	integer = try SizedInteger.fromName(name) otherwise return false
-	return true
-end 'findSizedInteger'
-
 // isSizedTypeName is whether name is a sized numeric type's, which names a width and no range: one of the sized integers that
 // a bound names, or f32 or f64.
 export function isSizedTypeName(name String) returns bool
@@ -39,8 +32,7 @@ export function isSizedTypeName(name String) returns bool
 end 'isSizedTypeName'
 
 function isSizedInteger(name String) returns bool
-	var integer as SizedInteger
-	return findSizedInteger(name, integer: integer)
+	return SizedInteger.allCaseNames.contains(name)
 end 'isSizedInteger'
 
 function sizedLimit(modID diag.ModuleID, off diag.U32, b Bound, mutates errs diag.ErrorList) returns I128 throws Miss
@@ -375,8 +367,7 @@ export function indexFileScopeMembers(mutates m ParsedModule)
 	var counts = MemberCounts.new()
 	for entry in m.nestedAliases 'count'
 		if not isFileScopeMember(m, nested: entry) then continue 'count'
-		var slot as Count
-		if counts.find(entry.member, slot: slot) 'again'
+		if let slot = try counts.find(entry.member) 'again'
 			counts.insert(entry.member.clone(), value: try counts.valueAt(slot) + 1 otherwise panic("more members than memory"))
 		end 'again' else 'first'
 			counts.insert(entry.member.clone(), value: 1 as Count)
@@ -392,8 +383,7 @@ end 'indexFileScopeMembers'
 // isFileScopeMember is whether the typealias nested is one that indexFileScopeMembers files: in the body of a type with no type
 // parameters, and of a form that names an instance or a function.
 function isFileScopeMember(m ParsedModule, nested NestedMember) returns bool
-	var ownerSlot as Count
-	if not m.names.find(nested.owner, slot: ownerSlot) then return false
+	let ownerSlot = try m.names.find(nested.owner) otherwise return false
 	var a as AliasDecl
 	var named = false
 	match m.declAt(nested.ordinal as Count) 'alias'
@@ -522,31 +512,29 @@ end 'nestedAliasOwner'
 export function languageHead(p Project, res Resolution, tree Tree, head NodeID) returns String throws Miss
 	if tree.kindOf(head) != NodeKind.nameExpr or res.valueHeads.has(head as Count) or res.typeParamSlots.has(head as Count) then throw Miss.notFound
 	if res.refusedNames.has(head as Count) then throw Miss.notFound
-	var slot as Count
-	if res.decls.find(head as Count, slot: slot) and declIsConst(p, ref: res.decls.valueAt(slot)) then throw Miss.notFound
+	if let slot = try res.decls.find(head as Count) 'declared'
+		if declIsConst(p, ref: res.decls.valueAt(slot)) then throw Miss.notFound
+	end 'declared'
 	return nameExprName(tree, id: head).clone()
 end 'languageHead'
 
+// isSizedLimitRead is whether head.member reads a limit of a sized integer, as `u16.max` does.
 export function isSizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns bool
-	var name as String
-	return findSizedLimit(p, res: res, tree: tree, head: head, member: member, name: name)
+	let name = try limitHead(p, res: res, tree: tree, head: head, member: member) otherwise return false
+	return isSizedInteger(name)
 end 'isSizedLimitRead'
 
 export function sizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns I128 throws Miss
-	var name as String
-	if not findSizedLimit(p, res: res, tree: tree, head: head, member: member, name: name) then throw Miss.notFound
+	let name = try limitHead(p, res: res, tree: tree, head: head, member: member)
 	let r = try sizedBounds(name)
 	return try limitOf(r, member: member)
 end 'sizedLimitRead'
 
-// findSizedLimit is whether head.member reads a limit of a sized integer, as `u16.max` does, and then name is that
-// integer's.
-function findSizedLimit(p Project, res Resolution, tree Tree, head NodeID, member String, sets name String) returns bool
-	name = ""
-	if member != lowestLimitMember and member != highestLimitMember then return false
-	name = try languageHead(p, res: res, tree: tree, head: head) otherwise return false
-	return isSizedInteger(name)
-end 'findSizedLimit'
+// limitHead is the word of the language that head names, where member is a limit's.
+function limitHead(p Project, res Resolution, tree Tree, head NodeID, member String) returns String throws Miss
+	if member != lowestLimitMember and member != highestLimitMember then throw Miss.notFound
+	return try languageHead(p, res: res, tree: tree, head: head)
+end 'limitHead'
 
 function limitOf(r IntBounds, member String) returns I128 throws Miss
 	if member == lowestLimitMember then return r.lo.clone()

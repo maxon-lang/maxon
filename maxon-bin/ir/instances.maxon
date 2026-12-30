@@ -656,8 +656,7 @@ function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	_ = ast.enterBody(p, ms: ms, f: fn)
 	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).declNode()
 	var recorded = ast.NodeIDList.create(0)
-	var recordedSlot as Count
-	if p.typingAt(ast.modIndex(module)).funcUses.find(node as Count, slot: recordedSlot) 'foundRecorded'
+	if let recordedSlot = try p.typingAt(ast.modIndex(module)).funcUses.find(node as Count) 'foundRecorded'
 		let list = p.typingAt(ast.modIndex(module)).funcUses.valueAt(recordedSlot)
 		recorded = list.clone()
 	end 'foundRecorded'
@@ -1001,8 +1000,7 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 		let passes = inPlace and (code.isDefault() or ast.readsBuiltRaw(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), tree: p.moduleAt(ast.modIndex(module)).tree, site: site))
 		let counts = inPlace and code.isDefault() and not ast.makesNothing(p, ms: ms, code: code)
 		ast.enterExpr(p, module: code.module, node: code.node)
-		var slot as Count
-		if not p.typingAt(ast.modIndex(code.module)).fieldUses.find(code.node as Count, slot: slot) 'leaf'
+		let slot = try p.typingAt(ast.modIndex(code.module)).fieldUses.find(code.node as Count) otherwise 'leaf'
 			found.countRead(0, passes: passes, counts: counts)
 			continue 'each'
 		end 'leaf'
@@ -1917,16 +1915,19 @@ function isUnsoundValue(p ast.Project, module diag.ModuleID, node ast.NodeID) re
 	return module != diag.stdlibID and p.typingAt(ast.modIndex(module)).unsoundValues.has(node as Count)
 end 'isUnsoundValue'
 
+// recordedCallRefused is whether the call that calls records at node reaches a refused declaration (callReachesRefused).
+function recordedCallRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, calls ast.NodeCallMap, node ast.NodeID, mutates walk BodyWalk, mutates reach RefusedReach) returns bool
+	let slot = try calls.find(node as Count) otherwise return false
+	return callReachesRefused(p, ms: ms, module: module, info: calls.valueAt(slot), walk: walk, reach: reach)
+end 'recordedCallRefused'
+
 // nodeCallsRefused is whether a call that node makes, as a call, a part of an interpolation or a loop, reaches a refused
 // declaration (callReachesRefused).
 function nodeCallsRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk BodyWalk, mutates reach RefusedReach) returns bool
 	let typing = p.typingAt(ast.modIndex(module))
-	var call as Count
-	if typing.calls.find(node as Count, slot: call) and callReachesRefused(p, ms: ms, module: module, info: typing.calls.valueAt(call), walk: walk, reach: reach) then return true
-	var hook as Count
-	if typing.hooks.find(node as Count, slot: hook) and callReachesRefused(p, ms: ms, module: module, info: typing.hooks.valueAt(hook), walk: walk, reach: reach) then return true
-	var loop as Count
-	if not typing.iterations.find(node as Count, slot: loop) then return false
+	if recordedCallRefused(p, ms: ms, module: module, calls: typing.calls, node: node, walk: walk, reach: reach) then return true
+	if recordedCallRefused(p, ms: ms, module: module, calls: typing.hooks, node: node, walk: walk, reach: reach) then return true
+	let loop = try typing.iterations.find(node as Count) otherwise return false
 	for info in typing.iterations.valueAt(loop).calls() 'calls'
 		if callReachesRefused(p, ms: ms, module: module, info: info, walk: walk, reach: reach) then return true
 	end 'calls'

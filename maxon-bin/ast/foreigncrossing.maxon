@@ -373,10 +373,14 @@ type NullableType
 		return NullableType.of(p, ms: ms, t: t)
 	end 'concrete'
 
-	function isText(p Project, ms ModuleState, sets wide bool) returns bool
-		wide = held != p.builtins.stringTy
-		return not wide or held == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName)
+	function isText(p Project, ms ModuleState) returns bool
+		return not self.isWideText(p) or held == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName)
 	end 'isText'
+
+	// isWideText is whether a text (isText) is the library's wide one.
+	function isWideText(p Project) returns bool
+		return held != p.builtins.stringTy
+	end 'isWideText'
 end 'NullableType'
 
 // consumesPointer is whether the parameter param of a C function ends a value of the foreign pointer pointer, by itself or in
@@ -386,8 +390,7 @@ export function consumesPointer(p Project, ms ModuleState, param ParamSpec, poin
 end 'consumesPointer'
 
 function isForeignText(p Project, ms ModuleState, t TypeID) returns bool
-	var wide as bool
-	return NullableType.of(p, ms: ms, t: t).isText(p, ms: ms, wide: wide)
+	return NullableType.of(p, ms: ms, t: t).isText(p, ms: ms)
 end 'isForeignText'
 
 // foreignParameter is how the parameter param of a C function of the foreign type library, which the scope from declares, crosses.
@@ -479,9 +482,8 @@ function valueParameter(p Project, ms ModuleState, from ForeignScope, param Para
 		if param.conv == Convention.convMutates then return refusedAt(place, kind: ForeignFaultKind.pointerChanged, t: t)
 		return ForeignCrossing.pointer(given.nullable)
 	end 'pointer'
-	var wide as bool
-	if given.isText(p, ms: ms, wide: wide) 'text'
-		return ForeignCrossing.text(wide, nullable: given.nullable) if param.conv == Convention.convLet else refusedAt(place, kind: ForeignFaultKind.textChanged, t: t)
+	if given.isText(p, ms: ms) 'text'
+		return ForeignCrossing.text(given.isWideText(p), nullable: given.nullable) if param.conv == Convention.convLet else refusedAt(place, kind: ForeignFaultKind.textChanged, t: t)
 	end 'text'
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	if origin == p.builtins.arrayOrigin then return foreignArray(p, ms: ms, from: from, param: param, place: place)
@@ -537,8 +539,7 @@ export function foreignShape(p Project, ms ModuleState, from ForeignScope, t Typ
 		return ForeignShape.address if cType == CType.pointer else ForeignShape.scalar(cType)
 	end 'scalar'
 	let given = NullableType.of(p, ms: ms, t: t)
-	var wide as bool
-	if given.isText(p, ms: ms, wide: wide) then return ForeignShape.text(wide, nullable: given.nullable)
+	if given.isText(p, ms: ms) then return ForeignShape.text(given.isWideText(p), nullable: given.nullable)
 	if originOf(ms.types, reads: p.types, t: t) == p.builtins.fixedArrayOrigin 'repeated'
 		let element = typeArgAt(ms.types, reads: p.types, t: t, index: 0)
 		return ForeignShape.repeated(element, count: statedCount(ms.types, reads: p.types, t: t), step: valueInC(p, ms: ms, from: from, t: element).size)
@@ -587,9 +588,8 @@ function resultAt(place String, p Project, ms ModuleState, from ForeignScope, t 
 	if t == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: t)
 	let given = try NullableType.concrete(p, ms: ms, t: t) otherwise return refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) then return ForeignCrossing.pointer(given.nullable)
-	var wide as bool
-	if given.isText(p, ms: ms, wide: wide) 'text'
-		return refusedAt(place, kind: ForeignFaultKind.wideResult, t: t) if wide else ForeignCrossing.text(false, nullable: given.nullable)
+	if given.isText(p, ms: ms) 'text'
+		return refusedAt(place, kind: ForeignFaultKind.wideResult, t: t) if given.isWideText(p) else ForeignCrossing.text(false, nullable: given.nullable)
 	end 'text'
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	if origin == p.builtins.arrayOrigin then return refusedAt(place, kind: ForeignFaultKind.arrayResult, t: t)
@@ -658,8 +658,7 @@ function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk
 		return faultAt(place, kind: ForeignFaultKind.enderItself, t: t)
 	end 'ender'
 	let given = NullableType.of(p, ms: ms, t: t)
-	var wide as bool
-	if given.isText(p, ms: ms, wide: wide) then return faultAt(place, kind: ForeignFaultKind.textElement, t: t)
+	if given.isText(p, ms: ms) then return faultAt(place, kind: ForeignFaultKind.textElement, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) then return faultAt(place, kind: ForeignFaultKind.pointerHeld, t: t)
 	if given.nullable then return faultAt(place, kind: ForeignFaultKind.nullableElsewhere, t: t)
 	let origin = originOf(ms.types, reads: p.types, t: t)

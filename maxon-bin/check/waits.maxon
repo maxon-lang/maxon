@@ -326,8 +326,9 @@ type TypeNestings
 	function ofType(mutates self, t ast.TypeID, p ast.Project, ms ast.ModuleState) returns ast.TypeNesting
 		let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
 		if count == 0 then return 0 as ast.TypeNesting
-		var slot as Count
-		if self.known.find(t as Count, slot: slot) then return self.known.valueAt(slot)
+		if let slot = try self.known.find(t as Count) 'held'
+			return self.known.valueAt(slot)
+		end 'held'
 		var most = 0 as ast.TypeNesting
 		for i in 0 upto count 'args'
 			let below = self.ofType(ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), p: p, ms: ms)
@@ -342,8 +343,9 @@ type TypeNestings
 	function isClosed(mutates self, t ast.TypeID, p ast.Project, ms ast.ModuleState) returns bool
 		let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
 		if count == 0 then return ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.typeParam and ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0
-		var slot as Count
-		if self.closed.find(t as Count, slot: slot) then return self.closed.valueAt(slot)
+		if let slot = try self.closed.find(t as Count) 'held'
+			return self.closed.valueAt(slot)
+		end 'held'
 		var all = true
 		for i in 0 upto count 'args'
 			if not self.isClosed(ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), p: p, ms: ms) then all = false
@@ -402,11 +404,12 @@ type InstanceMemo
 	// that a cycle that reaches no wait waits nowhere; where the walk reached key already, it sets what key may wait for there.
 	function enters(mutates self, key InstanceKey, sets verdict ast.Waiting) returns bool
 		verdict = ast.Waiting.waitsNever
-		var slot as Count
-		if self.places.find(key as Count, slot: slot) and table.itemAt(self.epochs, at: self.places.valueAt(slot)) == self.epoch 'reached'
-			verdict = table.itemAt(self.verdicts, at: self.places.valueAt(slot))
-			return false
-		end 'reached'
+		if let slot = try self.places.find(key as Count) 'known'
+			if table.itemAt(self.epochs, at: self.places.valueAt(slot)) == self.epoch 'reached'
+				verdict = table.itemAt(self.verdicts, at: self.places.valueAt(slot))
+				return false
+			end 'reached'
+		end 'known'
 		self.mark(key, verdict: ast.Waiting.waitsNever)
 		self.entered = table.successor(self.entered)
 		return true
@@ -447,8 +450,7 @@ type InstanceIds
 	function keyOf(mutates self, head Count, node Count, args ast.TypeIDList) returns InstanceKey
 		var hash = instanceHash(head, node: node, args: args)
 		while true 'probe'
-			var slot as Count
-			if not self.byHash.find(hash, slot: slot) then break 'probe'
+			let slot = try self.byHash.find(hash) otherwise break 'probe'
 			let id = self.byHash.valueAt(slot)
 			if table.itemAt(self.heads, at: id) == head and table.itemAt(self.nodes, at: id) == node and sameArgs(table.itemAt(self.argLists, at: id), args: args) then return internedKey(id)
 			hash = table.successor(hash)
@@ -837,8 +839,9 @@ end 'functionWritten'
 // namedFunction is the function that value names, where it is a function named as a value, and noFunc otherwise.
 function namedFunction(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.FuncID
 	if ms.tree().kindOf(value) != ast.NodeKind.nameExpr then return ast.noFunc
-	var nameSlot as Count
-	if c.typing.names.find(value as Count, slot: nameSlot) then return c.typing.names.valueAt(nameSlot).func if c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameFunc else ast.noFunc
+	if let nameSlot = try c.typing.names.find(value as Count) 'held'
+		return c.typing.names.valueAt(nameSlot).func if c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameFunc else ast.noFunc
+	end 'held'
 	return ast.noFunc
 end 'namedFunction'
 
@@ -846,8 +849,9 @@ end 'namedFunction'
 // parameters and captures are no parameters of it.
 function isOwnParam(c Checker, ms ast.ModuleState, value ast.NodeID) returns bool
 	if c.inClosure or ms.tree().kindOf(value) != ast.NodeKind.nameExpr then return false
-	var nameSlot as Count
-	if c.typing.names.find(value as Count, slot: nameSlot) then return c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameLocal and isPlainParam(c.typing.localAt(c.typing.names.valueAt(nameSlot).local as Count))
+	if let nameSlot = try c.typing.names.find(value as Count) 'held'
+		return c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameLocal and isPlainParam(c.typing.localAt(c.typing.names.valueAt(nameSlot).local as Count))
+	end 'held'
 	return false
 end 'isOwnParam'
 
@@ -932,22 +936,20 @@ export type ParamUses
 	end 'keyOf'
 
 	function known(key Count) returns ParamUse throws ast.Miss
-		var slot as Count
-		if not places.find(key, slot: slot) or repeated.has(table.itemAt(rounds, at: places.valueAt(slot))) then throw ast.Miss.notFound
+		let slot = try places.find(key) otherwise throw ast.Miss.notFound
+		if repeated.has(table.itemAt(rounds, at: places.valueAt(slot))) then throw ast.Miss.notFound
 		return table.itemAt(found, at: places.valueAt(slot)).clone()
 	end 'known'
 
 	// foundSoFar is what the rounds found of the parameter key, which is being judged.
 	function foundSoFar(mutates self, key Count) returns ParamUse
 		self.reenters = true
-		var slot as Count
-		if not self.places.find(key, slot: slot) then return ParamUse.none()
+		let slot = try self.places.find(key) otherwise return ParamUse.none()
 		return table.itemAt(self.found, at: self.places.valueAt(slot)).clone()
 	end 'foundSoFar'
 
 	function keep(mutates self, key Count, use ParamUse)
-		var slot as Count
-		if not self.places.find(key, slot: slot) 'first'
+		let slot = try self.places.find(key) otherwise 'first'
 			if not use.isNone() then self.grew = true
 			self.places.insert(key, value: self.found.count())
 			self.found.push(use.clone())
@@ -1096,8 +1098,7 @@ function ownParamUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
 	if module == diag.stdlibID then return ParamUse.none()
 	if module != c.modID then return publishedUse(typingOf(p, module: module).facts, f: f, place: place)
-	var slot as Count
-	if not c.waits.find(f as Count, slot: slot) then return ParamUse.none()
+	let slot = try c.waits.find(f as Count) otherwise return ParamUse.none()
 	if c.waits.valueAt(slot).params.contains(place) then return ParamUse.call()
 	if c.waits.valueAt(slot).passes.count() == 0 then return ParamUse.none()
 	let key = walk.paramUses.keyOf(f, args: ast.TypeIDList.create(0), place: place, given: ownGiven)
@@ -1135,11 +1136,11 @@ function roundUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.Fu
 end 'roundUse'
 
 function publishedUse(facts ast.CallFacts, f ast.FuncID, place Count) returns ParamUse
-	var slot as Count
 	var use = ParamUse.none()
-	if facts.paramCalls.find(f as Count, slot: slot) and facts.paramCalls.valueAt(slot).contains(place) then use = ParamUse.call()
-	var givens as Count
-	if not facts.paramGivens.find(f as Count, slot: givens) then return use
+	if let slot = try facts.paramCalls.find(f as Count) 'calling'
+		if facts.paramCalls.valueAt(slot).contains(place) then use = ParamUse.call()
+	end 'calling'
+	let givens = try facts.paramGivens.find(f as Count) otherwise return use
 	for given in facts.paramGivens.valueAt(givens) 'givens'
 		if given.param == place then use.given.add(given.bound)
 	end 'givens'
@@ -1174,8 +1175,7 @@ union WrittenTo
 end 'WrittenTo'
 
 function writtenTo(c Checker, p ast.Project, ms ast.ModuleState, passed PassedValue, call ast.NodeID) returns WrittenTo
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return WrittenTo.unplaced
+	let slot = try c.typing.calls.find(call as Count) otherwise return WrittenTo.unplaced
 	let info = share(c.typing.calls.valueAt(slot))
 	let place = try argumentPlace(info.ordered, value: passed.value) otherwise return WrittenTo.unplaced
 	if info.kind != ast.CallKind.callBound then return WrittenTo.parameter(calleeArgs(p, ms: ms, info: info), place: place)
@@ -1207,8 +1207,7 @@ end 'paramsUse'
 function mayCallParams(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
 	let fid = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module != c.modID then return true
-	var slot as Count
-	if not c.waits.find(fid as Count, slot: slot) then return false
+	let slot = try c.waits.find(fid as Count) otherwise return false
 	return c.waits.valueAt(slot).params.count() > 0 or c.waits.valueAt(slot).passes.count() > 0
 end 'mayCallParams'
 
@@ -1481,14 +1480,25 @@ end 'foundOf'
 // found, or a call of fn for each kind that another module published of it.
 function noteSendsFound(c Checker, p ast.Project, module diag.ModuleID, fn ast.FuncID, mutates walk WaitWalk)
 	let key = fn as Count
-	var slot as Count
 	if module == c.modID 'own'
-		if c.sends.find(key, slot: slot) then walk.noteSends(c.sends.valueAt(slot))
+		noteOwnSends(c.sends, key: key, walk: walk)
 		return
 	end 'own'
 	if module == diag.stdlibID then return
-	if typingOf(p, module: module).facts.unpoliced.find(key, slot: slot) then walk.noteSent(typingOf(p, module: module).facts.unpoliced.valueAt(slot), place: fn, depth: ast.CallDepth.within)
+	notePublishedSends(typingOf(p, module: module).facts.unpoliced, key: key, place: fn, walk: walk)
 end 'noteSendsFound'
+
+// noteOwnSends notes the sends that the module being checked found under key.
+function noteOwnSends(sends SendsMap, key Count, mutates walk WaitWalk)
+	let slot = try sends.find(key) otherwise return
+	walk.noteSends(sends.valueAt(slot))
+end 'noteOwnSends'
+
+// notePublishedSends notes, as sent by place, the kinds that another module published under key.
+function notePublishedSends(kinds table.IntMap with ast.SentKinds, key Count, place ast.FuncID, mutates walk WaitWalk)
+	let slot = try kinds.find(key) otherwise return
+	walk.noteSent(kinds.valueAt(slot), place: place, depth: ast.CallDepth.within)
+end 'notePublishedSends'
 
 // runsBody walks the code of place whose facts are fact, once, at its own type parameters params, for the walk's goal, and is what it may
 // wait for: what it does by itself, and what it runs (factSuccessors).
@@ -1608,8 +1618,9 @@ function followStoredAt(c Checker, p ast.Project, mutates ms ast.ModuleState, co
 	verdict = foundOfStored(c, p: p, code: code, walk: walk)
 	if walk.stops() then return verdict
 	if walk.looksPast and leavesPastStored(c, p: p, code: code, walk: walk) then leaveStored(walk, code: code, args: args, at: at)
-	var slot as Count
-	if publishedFacts(c, p: p, module: code.module).storedBoundCalls.find(code.node as Count, slot: slot) then verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: code.module).storedBoundCalls.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
+	if let slot = try publishedFacts(c, p: p, module: code.module).storedBoundCalls.find(code.node as Count) 'held'
+		verdict = mostOf(verdict, b: publishedBounds(c, p: p, ms: ms, bounds: publishedFacts(c, p: p, module: code.module).storedBoundCalls.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
+	end 'held'
 	walk.instances.mark(key, verdict: verdict)
 	return verdict
 end 'followStoredAt'
@@ -1640,12 +1651,11 @@ end 'meetsStoredEntry'
 // noteStoredSends is noteSendsFound for stored code.
 function noteStoredSends(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk)
 	let node = code.node as Count
-	var slot as Count
 	if code.module == c.modID 'own'
-		if c.storedSends.find(node, slot: slot) then walk.noteSends(c.storedSends.valueAt(slot))
+		noteOwnSends(c.storedSends, key: node, walk: walk)
 		return
 	end 'own'
-	if typingOf(p, module: code.module).facts.storedUnpoliced.find(node, slot: slot) then walk.noteSent(typingOf(p, module: code.module).facts.storedUnpoliced.valueAt(slot), place: code.declaredBy, depth: ast.CallDepth.within)
+	notePublishedSends(typingOf(p, module: code.module).facts.storedUnpoliced, key: node, place: code.declaredBy, walk: walk)
 end 'noteStoredSends'
 
 // leavesPastStored is leavesPast for stored code.
@@ -1843,8 +1853,8 @@ end 'targetPlace'
 // insideOf is the place past the call bound on the type on, made where chain is.
 function insideOf(chain ChainPlace, on MetType, bound ast.BoundCall, p ast.Project, ms ast.ModuleState, mutates targets BoundTargets) returns ChainPlace
 	let key = targetKey(targets, t: ast.contentType(ms.types, reads: p.types, t: on.t), requirement: bound.requirement, conformance: on.conformance)
-	var slot as Count
-	return chain.inside(table.itemAt(targets.found, at: targets.places.valueAt(slot)).given if targets.places.find(key, slot: slot) else ownGiven)
+	let slot = try targets.places.find(key) otherwise return chain.inside(ownGiven)
+	return chain.inside(table.itemAt(targets.found, at: targets.places.valueAt(slot)).given)
 end 'insideOf'
 
 // arePartsOf is whether each of args that is an instance is a part of t.

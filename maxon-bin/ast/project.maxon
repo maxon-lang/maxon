@@ -341,26 +341,22 @@ export type ModuleTables
 		seal(n)
 	end 'sealAll'
 
-	function findDeclType(ord DeclOrdinal, sets result TypeID) returns bool
+	export function declType(ord DeclOrdinal) returns TypeID throws Miss
 		let i = ord as Count
 		var k = partCount()
 		while k > 0 'parts'
 			k = k - 1
-			if i >= part(k).declTypes.count() then continue 'parts'
-			let value = part(k).declTypeAt(i)
-			if value == noType then continue 'parts'
-			result = value
-			return true
+			if part(k).typesDecl(i) then return part(k).declTypeAt(i)
 		end 'parts'
-		result = noType
-		return false
-	end 'findDeclType'
-
-	export function declType(ord DeclOrdinal) returns TypeID throws Miss
-		var result as TypeID
-		if not findDeclType(ord, result: result) then throw Miss.notFound
-		return result
+		throw Miss.notFound
 	end 'declType'
+
+	export function hasDeclType(ord DeclOrdinal) returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).typesDecl(ord as Count) then return true
+		end 'parts'
+		return false
+	end 'hasDeclType'
 
 	export function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
 		let k = written()
@@ -372,8 +368,9 @@ export type ModuleTables
 		while k > 0 'parts'
 			k = k - 1
 			if part(k).paramTypes.isEmpty() then continue 'parts'
-			var slot as Count
-			if part(k).paramTypes.find(node as Count, slot: slot) then return part(k).paramTypes.valueAt(slot)
+			if let slot = try part(k).paramTypes.find(node as Count) 'held'
+				return part(k).paramTypes.valueAt(slot)
+			end 'held'
 		end 'parts'
 		throw Miss.notFound
 	end 'paramType'
@@ -383,26 +380,22 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).paramTypes.insert(node as Count, value: t)
 	end 'setParamType'
 
-	function findDeclFunc(ord DeclOrdinal, sets result FuncID) returns bool
+	export function declFunc(ord DeclOrdinal) returns FuncID throws Miss
 		let i = ord as Count
 		var k = partCount()
 		while k > 0 'parts'
 			k = k - 1
-			if i >= part(k).declFuncs.count() then continue 'parts'
-			let value = part(k).declFuncAt(i)
-			if value == noFunc then continue 'parts'
-			result = value
-			return true
+			if part(k).makesFunc(i) then return part(k).declFuncAt(i)
 		end 'parts'
-		result = noFunc
-		return false
-	end 'findDeclFunc'
-
-	export function declFunc(ord DeclOrdinal) returns FuncID throws Miss
-		var result as FuncID
-		if not findDeclFunc(ord, result: result) then throw Miss.notFound
-		return result
+		throw Miss.notFound
 	end 'declFunc'
+
+	export function hasDeclFunc(ord DeclOrdinal) returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).makesFunc(ord as Count) then return true
+		end 'parts'
+		return false
+	end 'hasDeclFunc'
 
 	export function setDeclFunc(mutates self, ord DeclOrdinal, f FuncID)
 		let k = written()
@@ -414,8 +407,9 @@ export type ModuleTables
 		while k > 0 'parts'
 			k = k - 1
 			if part(k).nodeFuncs.isEmpty() then continue 'parts'
-			var slot as Count
-			if part(k).nodeFuncs.find(node as Count, slot: slot) then return part(k).nodeFuncs.valueAt(slot)
+			if let slot = try part(k).nodeFuncs.find(node as Count) 'held'
+				return part(k).nodeFuncs.valueAt(slot)
+			end 'held'
 		end 'parts'
 		throw Miss.notFound
 	end 'nodeFunc'
@@ -490,8 +484,9 @@ export type ModuleTables
 		while k > 0 'parts'
 			k = k - 1
 			if part(k).rawTypes.isEmpty() then continue 'parts'
-			var slot as Count
-			if part(k).rawTypes.find(t as Count, slot: slot) then return part(k).rawTypes.valueAt(slot)
+			if let slot = try part(k).rawTypes.find(t as Count) 'held'
+				return part(k).rawTypes.valueAt(slot)
+			end 'held'
 		end 'parts'
 		return noType
 	end 'rawType'
@@ -506,8 +501,9 @@ export type ModuleTables
 		while k > 0 'parts'
 			k = k - 1
 			if part(k).rawFolds.isEmpty() then continue 'parts'
-			var slot as Count
-			if part(k).rawFolds.find(t as Count, slot: slot) then return part(k).rawFolds.valueAt(slot)
+			if let slot = try part(k).rawFolds.find(t as Count) 'held'
+				return part(k).rawFolds.valueAt(slot)
+			end 'held'
 		end 'parts'
 		throw Miss.notFound
 	end 'rawFold'
@@ -610,8 +606,8 @@ export type ModuleTables
 	export function composeParts(mutates self, consumes parts BrandColumn) returns NodeID
 		requireScratch("composedAt")
 		var hash = brandsHash(parts)
-		var slot as Count
-		while composedAt.find(hash, slot: slot) 'probe'
+		while true 'probe'
+			let slot = try composedAt.find(hash) otherwise break 'probe'
 			let held = composedAt.valueAt(slot)
 			if self.composedBrands(held).equals(parts) then return composedNode(held)
 			hash = table.successor(hash)
@@ -752,16 +748,16 @@ export type ModuleTables
 	// appendMemberBounds appends to out the region bounds that a call of method holds.
 	export function appendMemberBounds(method FuncID, mutates out MemberRegionBoundList)
 		for k in 0 upto partCount() 'parts'
-			var slot as Count
-			if part(k).memberBounds.find(method as Count, slot: slot) then out.append(part(k).memberBounds.valueAt(slot).clone())
+			if let slot = try part(k).memberBounds.find(method as Count) 'held'
+				out.append(part(k).memberBounds.valueAt(slot).clone())
+			end 'held'
 		end 'parts'
 	end 'appendMemberBounds'
 
 	// holdsMemberBound is whether a call of method holds the bound that held writes at arg.
 	export function holdsMemberBound(method FuncID, arg TypeID, held MemberRegionBound) returns bool
 		for k in 0 upto partCount() 'parts'
-			var slot as Count
-			if not part(k).memberBounds.find(method as Count, slot: slot) then continue 'parts'
+			let slot = try part(k).memberBounds.find(method as Count) otherwise continue 'parts'
 			for known in part(k).memberBounds.valueAt(slot) 'known'
 				if known.arg == arg and known.writesAs(held) then return true
 			end 'known'
@@ -809,28 +805,20 @@ export type ModuleTables
 	// conformanceHead is the head of the conformance of the type declared at ord to the interface iface that the aliases stage
 	// typed (ConformanceHead).
 	export function conformanceHead(ord DeclOrdinal, iface TypeID) returns TypeID throws Miss
-		var head as TypeID
-		if not findConformanceHead(ord, iface: iface, head: head) then throw Miss.notFound
-		return head
+		for k in 0 upto partCount() 'parts'
+			for entry in part(k).heads 'heads'
+				if entry.isOf(ord, asked: iface) then return entry.head
+			end 'heads'
+		end 'parts'
+		throw Miss.notFound
 	end 'conformanceHead'
 
 	export function hasConformanceHead(ord DeclOrdinal, iface TypeID) returns bool
-		var head as TypeID
-		return findConformanceHead(ord, iface: iface, head: head)
-	end 'hasConformanceHead'
-
-	function findConformanceHead(ord DeclOrdinal, iface TypeID, sets head TypeID) returns bool
 		for k in 0 upto partCount() 'parts'
-			for entry in part(k).heads 'heads'
-				if entry.ordinal == ord and entry.iface == iface 'found'
-					head = entry.head
-					return true
-				end 'found'
-			end 'heads'
+			if part(k).heads.containsWhere(function(entry ConformanceHead) gives entry.isOf(ord, asked: iface)) then return true
 		end 'parts'
-		head = noType
 		return false
-	end 'findConformanceHead'
+	end 'hasConformanceHead'
 
 	export function pushConformanceHead(mutates self, consumes h ConformanceHead)
 		let k = written()
@@ -971,6 +959,15 @@ type TablesPart
 		return at
 	end 'localsFor'
 
+	// typesDecl and makesFunc are whether the part records a type or a function for the declaration at the ordinal at.
+	function typesDecl(at Count) returns bool
+		return at < declTypes.count() and self.declTypeAt(at) != noType
+	end 'typesDecl'
+
+	function makesFunc(at Count) returns bool
+		return at < declFuncs.count() and self.declFuncAt(at) != noFunc
+	end 'makesFunc'
+
 	function declFuncAt(at Count) returns borrowed FuncID
 		return try declFuncs.get(at) otherwise panic("TablesPart.declFuncs: an index past the end")
 	end 'declFuncAt'
@@ -998,8 +995,7 @@ function requireOwn(ms ModuleState, module diag.ModuleID)
 end 'requireOwn'
 
 export function hasDeclType(p Project, ms ModuleState, ref DeclRef) returns bool
-	var result as TypeID
-	return tablesOf(p, ms: ms, module: ref.module).findDeclType(ref.ordinal, result: result)
+	return tablesOf(p, ms: ms, module: ref.module).hasDeclType(ref.ordinal)
 end 'hasDeclType'
 
 // declType is the type that the module which declares ref gave it.
@@ -1052,8 +1048,7 @@ export function setParamType(mutates ms ModuleState, module diag.ModuleID, node 
 end 'setParamType'
 
 export function hasDeclFunc(p Project, ms ModuleState, ref DeclRef) returns bool
-	var result as FuncID
-	return tablesOf(p, ms: ms, module: ref.module).findDeclFunc(ref.ordinal, result: result)
+	return tablesOf(p, ms: ms, module: ref.module).hasDeclFunc(ref.ordinal)
 end 'hasDeclFunc'
 
 // declFunc is the function that the declaration ref is.
@@ -1205,8 +1200,7 @@ export function stageReads(p Project, m Count) returns StageReads
 	for dep in res.deps 'deps'
 		let d = modIndex(dep.module)
 		let named = not res.isNamedByTestsAlone(dep.module)
-		var slot as Count
-		if res.aliasDeps.find(try dep.module as Count otherwise panic("a module named by none of its handles"), slot: slot) 'aliases'
+		if let slot = try res.aliasDeps.find(try dep.module as Count otherwise panic("a module named by none of its handles")) 'aliases'
 			var reached = ModuleIndexes.create(0)
 			if aliasReach(p, module: d, aliases: res.aliasDeps.valueAt(slot), reached: reached) 'reach'
 				for k in reached 'reached'
@@ -1236,8 +1230,7 @@ function aliasReach(p Project, module Count, aliases OrdinalList, mutates reache
 		let ord = pending.pop()
 		if visited.contains(ord) then continue 'aliases'
 		visited.push(ord)
-		var slot as Count
-		if not res.aliasReaches.find(ord as Count, slot: slot) 'unrecorded'
+		let slot = try res.aliasReaches.find(ord as Count) otherwise 'unrecorded'
 			panic("the typealias at ordinal {ord} of module {module}, which another module names, has no reach recorded by its resolve")
 		end 'unrecorded'
 		if res.aliasReaches.valueAt(slot).local then return false
@@ -1711,13 +1704,11 @@ export type Project
 		for i in 0 upto std.decls.count() 'stdReg'
 			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
 			let name = std.decls.get(i).name()
-			var tmSlot as Count
-			if bs.stdlibTypeMap.find(name, slot: tmSlot) 'foundTm'
+			if let tmSlot = try bs.stdlibTypeMap.find(name) 'foundTm'
 				let tid = bs.stdlibTypeMap.valueAt(tmSlot)
 				std.tables.setDeclType(ord, t: tid)
 			end 'foundTm'
-			var fmSlot as Count
-			if bs.stdlibFuncMap.find(name, slot: fmSlot) 'foundFm'
+			if let fmSlot = try bs.stdlibFuncMap.find(name) 'foundFm'
 				let fid = bs.stdlibFuncMap.valueAt(fmSlot)
 				std.tables.setDeclFunc(ord, f: fid)
 			end 'foundFm'
@@ -2803,28 +2794,23 @@ function qualifierRoot(p Project, module diag.ModuleID) returns diag.ModuleID
 end 'qualifierRoot'
 
 export function hasScriptlibRootFor(p Project, module diag.ModuleID) returns bool
-	var root as diag.ModuleID
-	return findScriptlibRoot(p, module: module, root: root)
+	if isLibraryModule(p, modID: module) then return false
+	return match p.scriptlib 'library'
+		loaded(_) gives true
+		absent gives false
+	end 'library'
 end 'hasScriptlibRootFor'
 
 // scriptlibRootFor is the scriptlib's root, which a qualified name written in module may start from by its qualifier
 // (scriptlibQualifier): from a package or a module of the program of a project that holds the scriptlib, and never from the
 // library, which no layer above it reaches.
 function scriptlibRootFor(p Project, module diag.ModuleID) returns diag.ModuleID throws Miss
-	var root as diag.ModuleID
-	if not findScriptlibRoot(p, module: module, root: root) then throw Miss.notFound
-	return root
-end 'scriptlibRootFor'
-
-function findScriptlibRoot(p Project, module diag.ModuleID, sets root diag.ModuleID) returns bool
-	root = module
-	if isLibraryModule(p, modID: module) then return false
-	match p.scriptlib 'library'
-		loaded(held) then root = held
-		absent then return false
+	if isLibraryModule(p, modID: module) then throw Miss.notFound
+	return match p.scriptlib 'library'
+		loaded(held) gives held
+		absent throws Miss.notFound
 	end 'library'
-	return true
-end 'findScriptlibRoot'
+end 'scriptlibRootFor'
 
 // A QualifiedHead is what the first name of a qualified name stands for: no module, one module (a group directory of the
 // library among them), or, in the library, a last name that more than one module has.
@@ -2908,8 +2894,9 @@ end 'notVisibleText'
 
 // functionNamed is the function that a module declares by name at its top level, or noFunc when the name is not one.
 export function functionNamed(p Project, ms ModuleState, module diag.ModuleID, name String) returns FuncID
-	var declaredSlot as Count
-	if p.moduleAt(modIndex(module)).names.find(name, slot: declaredSlot) then return declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declaredSlot))
+	if let declaredSlot = try p.moduleAt(modIndex(module)).names.find(name) 'held'
+		return declaredFunction(p, ms: ms, module: module, ord: p.moduleAt(modIndex(module)).names.valueAt(declaredSlot))
+	end 'held'
 	return noFunc
 end 'functionNamed'
 

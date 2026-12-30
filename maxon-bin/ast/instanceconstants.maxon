@@ -22,25 +22,28 @@ end 'InstanceCondition'
 
 // instanceCondition is what decides the condition cond of an `if`, where that is an instance constant, or `not` of one.
 export function instanceCondition(t Tree, typing Typing, cond NodeID) returns InstanceCondition throws Miss
-	var call as NodeID
-	var negated as bool
-	if not findInstanceCondition(t, typing: typing, cond: cond, call: call, negated: negated) then throw Miss.notFound
+	let (call, negated) = underNots(t, cond: cond)
+	if not callsInstanceConstant(typing, call: call) then throw Miss.notFound
 	return InstanceCondition.make(call, negated: negated)
 end 'instanceCondition'
 
 export function hasInstanceCondition(t Tree, typing Typing, cond NodeID) returns bool
-	var call as NodeID
-	var negated as bool
-	return findInstanceCondition(t, typing: typing, cond: cond, call: call, negated: negated)
+	let (call, _) = underNots(t, cond: cond)
+	return callsInstanceConstant(typing, call: call)
 end 'hasInstanceCondition'
 
-function findInstanceCondition(t Tree, typing Typing, cond NodeID, sets call NodeID, sets negated bool) returns bool
-	call = cond
-	negated = false
-	while t.kindOf(call) == NodeKind.unaryExpr and unaryExprOp(t, id: call) == "not" 'negations'
-		call = unaryExprE(t, id: call)
+// underNots is the expression that the `not`s of cond stand over, and whether there is an odd number of them.
+function underNots(t Tree, cond NodeID) returns (NodeID, bool)
+	var inner = cond
+	var negated = false
+	while t.kindOf(inner) == NodeKind.unaryExpr and unaryExprOp(t, id: inner) == "not" 'negations'
+		inner = unaryExprE(t, id: inner)
 		negated = not negated
 	end 'negations'
-	var slot as Count
-	return typing.calls.find(call as Count, slot: slot) and isInstanceConstant(typing.calls.valueAt(slot).intrinsic)
-end 'findInstanceCondition'
+	return (inner, negated)
+end 'underNots'
+
+function callsInstanceConstant(typing Typing, call NodeID) returns bool
+	let slot = try typing.calls.find(call as Count) otherwise return false
+	return isInstanceConstant(typing.calls.valueAt(slot).intrinsic)
+end 'callsInstanceConstant'

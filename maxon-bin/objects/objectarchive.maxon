@@ -102,8 +102,7 @@ export type ObjectArchive
 
 	// definerOf is the member that a name is taken from, and throws where the archive has none that is wished for.
 	function definerOf(name String, wish NameWish = NameWish.definition) returns Count throws Miss
-		var found as Count
-		if not definers.find(name, slot: found) then throw Miss.notFound
+		let found = try definers.find(name) otherwise throw Miss.notFound
 		let definer = definers.valueAt(found)
 		return match wish 'wish'
 			definition gives definer.member
@@ -116,8 +115,7 @@ export type ObjectArchive
 	// the target.
 	function addDefinedNames(mutates names ast.StringList)
 		for slot in definers.inTableOrder() 'definers'
-			var found as Count
-			if not unread.find(definers.valueAt(slot).member, slot: found) then names.push(definers.keyAt(slot).clone())
+			if not unread.has(definers.valueAt(slot).member) then names.push(definers.keyAt(slot).clone())
 		end 'definers'
 	end 'addDefinedNames'
 
@@ -199,9 +197,12 @@ export function readObjectArchive(consumes file ByteArray, platform ast.Target) 
 			unread(why) then unread.insert(i, value: why.clone())
 		end 'names'
 		for defined in defines 'defines'
-			var found as Count
 			let own = Definer.make(i, defined: defined)
-			definers.insert(defined.name.clone(), value: definers.valueAt(found).joined(own) if definers.find(defined.name, slot: found) else own.clone())
+			if let found = try definers.find(defined.name) 'again'
+				definers.insert(defined.name.clone(), value: definers.valueAt(found).joined(own))
+			end 'again' else 'first'
+				definers.insert(defined.name.clone(), value: own.clone())
+			end 'first'
 		end 'defines'
 	end 'members'
 	if definers.has(cStartRoutine) then throw ObjectRefusal.cLibrary

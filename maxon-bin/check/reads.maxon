@@ -131,15 +131,15 @@ function collectReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID
 		if ms.tree().kindOf(node) == ast.NodeKind.typeRef then continue 'nodes'
 		if ms.tree().kindOf(node) == ast.NodeKind.typeQueryExpr then markMentioned(p, ms: ms, t: ast.nodeType(c.typing, node: ast.typeQueryExprType(ms.tree(), id: node)), generics: generics, start: start, marks: facts.marks)
 		markMentioned(p, ms: ms, t: ast.nodeType(c.typing, node: node), generics: generics, start: start, marks: facts.marks)
-		var instanceSlot as Count
-		var nameSlot as Count
-		if c.typing.staticInstances.find(n, slot: instanceSlot) 'instance'
+		if let instanceSlot = try c.typing.staticInstances.find(n) 'instance'
 			markMentioned(p, ms: ms, t: c.typing.staticInstances.valueAt(instanceSlot), generics: generics, start: start, marks: facts.marks)
-		end 'instance' else if c.typing.names.find(n, slot: nameSlot) and c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameConst 'bareConstant'
-			for t in ast.storedConstantParams(p, ms: ms, ref: c.typing.names.valueAt(nameSlot).decl) 'params'
-				markMentioned(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
-			end 'params'
-		end 'bareConstant'
+		end 'instance' else if let nameSlot = try c.typing.names.find(n) 'named'
+			if c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameConst 'bareConstant'
+				for t in ast.storedConstantParams(p, ms: ms, ref: c.typing.names.valueAt(nameSlot).decl) 'params'
+					markMentioned(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
+				end 'params'
+			end 'bareConstant'
+		end 'named'
 	end 'nodes'
 	collectUsesReads(c, p: p, ms: ms, uses: c.typing.funcUses, node: entry.declNode(), generics: generics, start: start, facts: facts)
 end 'collectReads'
@@ -159,8 +159,7 @@ end 'collectDefaultReads'
 
 // collectUsesReads notes what the sites that uses records on the function, or the stored code, at node read.
 function collectUsesReads(c Checker, p ast.Project, ms ast.ModuleState, uses ast.NodeUsesMap, node ast.NodeID, generics ast.TypeIDList, start Count, mutates facts ReadFacts)
-	var usesSlot as Count
-	if not uses.find(node as Count, slot: usesSlot) then return
+	let usesSlot = try uses.find(node as Count) otherwise return
 	for site in uses.valueAt(usesSlot) 'uses'
 		collectSiteReads(c, p: p, ms: ms, site: site, generics: generics, start: start, facts: facts)
 	end 'uses'
@@ -283,17 +282,15 @@ function calleeReads(c Checker, p ast.Project, ms ast.ModuleState, facts ReadFac
 end 'calleeReads'
 
 function functionReads(c Checker, p ast.Project, ms ast.ModuleState, facts ReadFacts, callee ast.FuncID, position Count) returns bool
-	var placeSlot as Count
-	if facts.functionPlaces.find(callee as Count, slot: placeSlot) 'own'
+	if let placeSlot = try facts.functionPlaces.find(callee as Count) 'own'
 		return markedAt(facts, settled: table.itemAt(facts.functions, at: facts.functionPlaces.valueAt(placeSlot)), position: position)
 	end 'own'
 	return ast.readsPosition(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: callee, position: position)
 end 'functionReads'
 
 function storedReads(c Checker, p ast.Project, facts ReadFacts, module diag.ModuleID, node ast.NodeID, position Count) returns bool
-	var placeSlot as Count
 	if module == c.modID 'sameModule'
-		if facts.defaultPlaces.find(node as Count, slot: placeSlot) 'own'
+		if let placeSlot = try facts.defaultPlaces.find(node as Count) 'own'
 			return markedAt(facts, settled: table.itemAt(facts.defaults, at: facts.defaultPlaces.valueAt(placeSlot)), position: position)
 		end 'own'
 	end 'sameModule'

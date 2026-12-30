@@ -248,8 +248,9 @@ export type Memory
 
 	// ownPage is the arena's page of a page of the space that is no file's, made at its first touch.
 	function ownPage(mutates self, page Count) returns Count
-		var slot as Count
-		if slots.find(page, slot: slot) then return slots.valueAt(slot)
+		if let slot = try slots.find(page) 'held'
+			return slots.valueAt(slot)
+		end 'held'
 		let made = self.newPage()
 		if races.started then races.pageMade(pageStart(made), address: pageStart(page))
 		slots.insert(page, value: made)
@@ -459,8 +460,9 @@ export type Memory
 
 	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, and throws where nothing touched it.
 	function heldPage(address Count, view Count) returns Count throws Miss
-		var slot as Count
-		if slots.find(pageOf(address), slot: slot) then return slots.valueAt(slot)
+		if let slot = try slots.find(pageOf(address)) 'held'
+			return slots.valueAt(slot)
+		end 'held'
 		if view == noView then throw Miss.notFound
 		return try self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
 	end 'heldPage'
@@ -603,8 +605,7 @@ export type Memory
 	function wipe(mutates self, address Count, length Count)
 		if not races.watching then return
 		for page in self.touchedPages(address, length: length) 'pages'
-			var slot as Count
-			if not slots.find(page, slot: slot) then panic("model: a touched page with no memory")
+			let slot = try slots.find(page) otherwise panic("model: a touched page with no memory")
 			races.note(pageStart(slots.valueAt(slot)), address: pageStart(page), count: linuxPageBytes, access: Access.write, how: AccessClass.plain)
 		end 'pages'
 		races.wipesDiscarded(address, length: length)
@@ -625,9 +626,8 @@ export type Memory
 		let past = pageOf(try address + length otherwise panic("model: a range past the address space"))
 		var held = Counts.create(0)
 		if (try past - first otherwise panic("model: a range that ends before it starts")) <= slots.count() 'span'
-			var slot as Count
 			for page in first upto past 'pages'
-				if slots.find(page, slot: slot) then held.push(page)
+				if slots.has(page) then held.push(page)
 			end 'pages'
 			return held
 		end 'span'

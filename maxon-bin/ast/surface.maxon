@@ -637,30 +637,21 @@ end 'requireMethodFoundByText'
 
 // hidesAcross is whether the surface of another module hides the function f from the task that reads p.
 export function hidesAcross(p Project, ms ModuleState, f FuncID) returns bool
-	var module as diag.ModuleID
-	return hiddenFrom(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f), module: module)
+	_ = try hidingModule(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)) otherwise return false
+	return true
 end 'hidesAcross'
 
 // hidingModule is the other module whose surface hides from the task of view the function of entry, or the generic that entry is
 // an instance of, where it hides it.
 function hidingModule(view TaskView, entry FuncEntry) returns diag.ModuleID throws Miss
-	var module as diag.ModuleID
-	if not hiddenFrom(view, entry: entry, module: module) then throw Miss.notFound
-	return module
-end 'hidingModule'
-
-function hiddenFrom(view TaskView, entry FuncEntry, sets module diag.ModuleID) returns bool
 	if entry.genericOrigin == noFunc 'declared'
-		module = entry.module
-		return entry.declNode() != 0 and hidesNodeFrom(view, module: entry.module, node: entry.declNode())
+		if entry.declNode() == 0 or not hidesNodeFrom(view, module: entry.module, node: entry.declNode()) then throw Miss.notFound
+		return entry.module
 	end 'declared'
 	let h = entry.genericOrigin as Count
-	if handleSlot(h) == view.held 'held'
-		module = entry.module
-		return false
-	end 'held'
-	return hiddenFrom(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)), module: module)
-end 'hiddenFrom'
+	if handleSlot(h) == view.held then throw Miss.notFound
+	return try hidingModule(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)))
+end 'hidingModule'
 
 function hidesNodeFrom(view TaskView, module diag.ModuleID, node NodeID) returns bool
 	if not compilesBeside(view, module: module) then return false
@@ -701,8 +692,7 @@ function showsBody(t Tree, f FuncDecl) returns bool
 		foreign or
 		cFunction then return false
 	end 'body'
-	var literal as NodeID
-	if returnsLiteral(t, statements: text.statements, clauses: text.requiresList, value: literal) then return true
+	if returnsLiteral(t, statements: text.statements, clauses: text.requiresList) then return true
 	for param in f.params 'params'
 		if param.lazy != "" then return true
 	end 'params'
@@ -870,23 +860,26 @@ end 'merged'
 
 // holding is the place of the one of extents, in the order of the text and apart from one another, that holds at.
 function holding(extents Extents, at Count) returns Count throws Miss
-	var index as Count
-	if not holdsOffset(extents, at: at, index: index) then throw Miss.notFound
-	return index
+	let started = startedBy(extents, at: at)
+	if not lastStartedHolds(extents, started: started, at: at) then throw Miss.notFound
+	return table.predecessor(started)
 end 'holding'
 
 function includesOffset(extents Extents, at Count) returns bool
-	var index as Count
-	return holdsOffset(extents, at: at, index: index)
+	return lastStartedHolds(extents, started: startedBy(extents, at: at), at: at)
 end 'includesOffset'
 
-function holdsOffset(extents Extents, at Count, sets index Count) returns bool
+// startedBy is how many of extents, in the order of the text and apart from one another, start at or before at.
+function startedBy(extents Extents, at Count) returns Count
 	let (after, _) = extents.binarySearchBy(function(e Extent) gives Ordering.lessThan if (e.begin as Count) <= at else Ordering.greaterThan)
-	index = after as Count
-	if after == 0 then return false
-	index = table.predecessor(after as Count)
-	return ((try extents.get(index) otherwise panic("extents: index out of range")).until as Count) > at
-end 'holdsOffset'
+	return after as Count
+end 'startedBy'
+
+// lastStartedHolds is whether the last of the started first of extents holds at, which no other of them can.
+function lastStartedHolds(extents Extents, started Count, at Count) returns bool
+	if started == 0 then return false
+	return ((try extents.get(table.predecessor(started)) otherwise panic("extents: index out of range")).until as Count) > at
+end 'lastStartedHolds'
 
 // firstAfter is the place of the first of extents, from the place from on, that ends after at.
 function firstAfter(extents Extents, from Count, at Count) returns Count

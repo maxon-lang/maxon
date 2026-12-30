@@ -61,36 +61,34 @@ export function isUnrunName(name String) returns bool
 end 'isUnrunName'
 
 export function hasUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns bool
-	var unrun as FuncID
-	return findUnrun(tt, reads: reads, ft: ft, funcReads: funcReads, kind: kind, unrun: unrun)
+	let entry = listedFuncEntry(ft, funcReads: funcReads, f: kind)
+	let owner = declaringOrigin(tt, reads: reads, f: entry)
+	return typeEntry(tt, reads: reads, t: owner).hasMethod(unrunName(entry.name))
 end 'hasUnrun'
 
 export function unrunOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns FuncID throws Miss
-	var unrun as FuncID
-	if not findUnrun(tt, reads: reads, ft: ft, funcReads: funcReads, kind: kind, unrun: unrun) then throw Miss.notFound
-	return unrun
+	let entry = listedFuncEntry(ft, funcReads: funcReads, f: kind)
+	let owner = declaringOrigin(tt, reads: reads, f: entry)
+	return try typeEntry(tt, reads: reads, t: owner).findMethod(unrunName(entry.name)) otherwise throw Miss.notFound
 end 'unrunOf'
 
-function findUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID, sets unrun FuncID) returns bool
-	let entry = listedFuncEntry(ft, funcReads: funcReads, f: kind)
-	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
-	unrun = noFunc
-	unrun = try typeEntry(tt, reads: reads, t: owner).findMethod(unrunName(entry.name)) otherwise return false
-	return true
-end 'findUnrun'
+// declaringOrigin is the type that declares the method f, or the generic that its type is an instance of.
+function declaringOrigin(tt TypeSlot, reads TypeTable, f FuncEntry) returns TypeID
+	return typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()
+end 'declaringOrigin'
 
 // messageOfUnrun is the message whose unrun body the function f is, or f itself for any other function.
 export function messageOfUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
 	let entry = listedFuncEntry(ft, funcReads: funcReads, f: f)
 	let named = try unrunMessageName(entry.name) otherwise return f
-	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
+	let owner = declaringOrigin(tt, reads: reads, f: entry)
 	return try typeEntry(tt, reads: reads, t: owner).findMethod(named) otherwise panic("ast: an unrun body with no message of its name")
 end 'messageOfUnrun'
 
 // isServiceUnrun is whether the function f is the unrun body of a service's message.
 function isServiceUnrun(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
 	if f.ownerTy == noType or not isUnrunName(f.name) then return false
-	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()).isService
+	return typeEntry(tt, reads: reads, t: declaringOrigin(tt, reads: reads, f: f)).isService
 end 'isServiceUnrun'
 
 // isMessageUnion is whether the union named so is the message union of a type, which only the parser declares: no name written

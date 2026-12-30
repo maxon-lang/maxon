@@ -1954,19 +1954,18 @@ end 'textPartsOwn'
 function textPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts diag.U32, index Count, consumes s OwnState) returns OwnState
 	let part = ms.tree().strPartExpr(parts, index: index)
 	var out = s
-	var slot as Count
-	let hooked = o.c.typing.hooks.find(part as Count, slot: slot)
+	let hooked = o.c.typing.hooks.has(part as Count)
 	// A lender that a call leaves out is found by the call's node (omittedValue), and a hook has none: its method takes nothing,
 	// or the specifier, which lowering passes (check.fitsProtocol).
-	if hooked and o.c.typing.hooks.valueAt(slot).ordered.count() > 0 then panic("ownership: the toString() of an interpolation has arguments")
-	if hooked and o.c.typing.hooks.valueAt(slot).selfConv != ast.Convention.convLet 'changing'
-		let call = share(o.c.typing.hooks.valueAt(slot))
+	if hooked and o.c.typing.hooks.expect(part as Count, what: "toString() hook").ordered.count() > 0 then panic("ownership: the toString() of an interpolation has arguments")
+	if hooked and o.c.typing.hooks.expect(part as Count, what: "toString() hook").selfConv != ast.Convention.convLet 'changing'
+		let call = share(o.c.typing.hooks.expect(part as Count, what: "toString() hook"))
 		out = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: part), e: part, call: call, receiver: part, s: out)
 	end 'changing' else 'reading'
 		out = expr(o, p: p, ms: ms, e: part, s: out)
 	end 'reading'
-	if hooked and o.c.typing.hooks.valueAt(slot).result == ast.ResultConv.resultBorrowed 'lent'
-		let hook = share(o.c.typing.hooks.valueAt(slot))
+	if hooked and o.c.typing.hooks.expect(part as Count, what: "toString() hook").result == ast.ResultConv.resultBorrowed 'lent'
+		let hook = share(o.c.typing.hooks.expect(part as Count, what: "toString() hook"))
 		let lent = hookLentPaths(o, p: p, ms: ms, part: part, hook: hook)
 		holdLent(o, lent: lent, at: part, kind: OwnProjectionKind.projectPart, ty: ownType(o, node: part))
 		return out
@@ -2046,8 +2045,9 @@ end 'operatorOwn'
 // that a comparison calls.
 function failed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	var fails = ast.failNone
-	var slot as Count
-	if o.c.typing.arith.find(e as Count, slot: slot) then fails = o.c.typing.arith.valueAt(slot).fails
+	if let slot = try o.c.typing.arith.find(e as Count) 'held'
+		fails = o.c.typing.arith.valueAt(slot).fails
+	end 'held'
 	let raises = recordedErrorType(p, ms: ms, typing: o.c.typing, e: e) != ast.noType
 	if fails != ast.failNone or raises or recovers(o, p: p, ms: ms, e: e) then failure(o, p: p, ms: ms, e: e, s: s)
 	return s
@@ -2187,8 +2187,8 @@ end 'frameClosures'
 // The statement must end it too: it hands none of its temporaries on (Ownership.handing), as the reader of what a declaration holds,
 // which is lowered where it is read, might.
 function framesClosure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns bool
-	var captured as Count
-	if not o.c.typing.closures.find(arg as Count, slot: captured) or o.c.typing.closures.valueAt(captured).capturesNothing() then return false
+	let captured = try o.c.typing.closures.find(arg as Count) otherwise return false
+	if o.c.typing.closures.valueAt(captured).capturesNothing() then return false
 	if o.handing > 0 or o.fn == ast.noFunc then return false
 	if not (call.kind.runsItsFunction() or call.kind == ast.CallKind.callBound) or call.intrinsic != ast.Intrinsic.intrNone then return false
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()))
@@ -2531,8 +2531,9 @@ end 'argument'
 // changes a variable, borrows to change: either is held while the closure lives, which is where it is bound or passed. Its
 // body is checked as a function of its own.
 function closureOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	var closureSlot as Count
-	if o.c.typing.closures.find(e as Count, slot: closureSlot) then return closureCaptures(o, p: p, ms: ms, e: e, info: o.c.typing.closures.valueAt(closureSlot).clone(), s: s)
+	if let closureSlot = try o.c.typing.closures.find(e as Count) 'held'
+		return closureCaptures(o, p: p, ms: ms, e: e, info: o.c.typing.closures.valueAt(closureSlot).clone(), s: s)
+	end 'held'
 	return s
 end 'closureOwn'
 
@@ -2731,8 +2732,9 @@ end 'isFactoryOfPlaces'
 // functionLocalIDs are the locals that the function being checked declares.
 function functionLocalIDs(o Ownership, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
 	if o.fn == ast.noFunc then return ast.LocalIDList.create(0)
-	var localsSlot as Count
-	if o.c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).declNode() as Count, slot: localsSlot) then return o.c.typing.funcLocals.valueAt(localsSlot).clone()
+	if let localsSlot = try o.c.typing.funcLocals.find(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).declNode() as Count) 'held'
+		return o.c.typing.funcLocals.valueAt(localsSlot).clone()
+	end 'held'
 	return ast.LocalIDList.create(0)
 end 'functionLocalIDs'
 

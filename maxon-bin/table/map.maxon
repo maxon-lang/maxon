@@ -3,7 +3,7 @@ enum SlotState
 	occupied = 1
 end 'SlotState'
 
-// MapMiss is the failure of a map's get of a key it holds no value for.
+// MapMiss is the failure of a map's lookup of a key it holds no value for.
 export enum MapMiss implements Error
 	keyNotFound
 end 'MapMiss'
@@ -223,9 +223,8 @@ export type StringMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// slotOf is the slot that holds key, and fails where none does: the probe of every lookup. It gives the slot as its result,
-	// where a `sets` argument would be a slot of the caller's frame, lent at every call.
-	function slotOf(key String) returns Count throws MapMiss
+	// find is the slot that holds key, which valueAt reads, and fails where none does: the probe of every lookup.
+	export function find(key String) returns Count throws MapMiss
 		let cap = states.count()
 		if cap == 0 then throw MapMiss.keyNotFound
 		let mask = cap - 1
@@ -239,37 +238,30 @@ export type StringMap uses V
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
 		throw MapMiss.keyNotFound
-	end 'slotOf'
-
-	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
-	export function find(key String, sets slot Count) returns bool
-		slot = states.count()
-		slot = try self.slotOf(key) otherwise return false
-		return true
 	end 'find'
 
 	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
 	// (E3064).
 	export function has(key String) returns bool
-		let slot = try self.slotOf(key) otherwise return false
+		let slot = try self.find(key) otherwise return false
 		return slot < states.count()
 	end 'has'
 
 	// get lends the value of key where it lies, which the map still owns, and fails with keyNotFound where it holds none; a
 	// caller that keeps the value copies it, .clone().
 	export function get(key String) returns borrowed V throws MapMiss
-		return vals.lendSlot(try self.slotOf(key))
+		return vals.lendSlot(try self.find(key))
 	end 'get'
 
 	// copied is a copy of the value of key, for a caller that keeps it; a reader is lent it by get.
 	export function copied(key String) returns V throws MapMiss where V implements Copyable
-		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		let slot = try self.find(key) otherwise throw MapMiss.keyNotFound
 		return vals.lendSlot(slot).clone()
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
 	export function getOr(key String, fallback V) returns borrowed V
-		let slot = try self.slotOf(key) otherwise return fallback
+		let slot = try self.find(key) otherwise return fallback
 		return vals.lendSlot(slot)
 	end 'getOr'
 
@@ -329,7 +321,7 @@ export type StringMap uses V
 	end 'insert'
 
 	export function remove(mutates self, key String) returns V throws MapMiss where V implements Droppable
-		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		let slot = try self.find(key) otherwise throw MapMiss.keyNotFound
 		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 		len = try len - 1 otherwise 0 as Count
 		self.closeHole(slot)
@@ -419,9 +411,8 @@ export type IntMap uses V
 		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
-	// slotOf is the slot that holds key, and fails where none does: the probe of every lookup. It gives the slot as its result,
-	// where a `sets` argument would be a slot of the caller's frame, lent at every call.
-	function slotOf(key Count) returns Count throws MapMiss
+	// find is the slot that holds key, which valueAt reads, and fails where none does: the probe of every lookup.
+	export function find(key Count) returns Count throws MapMiss
 		let cap = states.count()
 		if cap == 0 then throw MapMiss.keyNotFound
 		let mask = cap - 1
@@ -435,44 +426,37 @@ export type IntMap uses V
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
 		throw MapMiss.keyNotFound
-	end 'slotOf'
-
-	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
-	export function find(key Count, sets slot Count) returns bool
-		slot = states.count()
-		slot = try self.slotOf(key) otherwise return false
-		return true
 	end 'find'
 
 	// The slot is read, though its being there is the answer: the probe has no effect, and lint refuses a discard of its result
 	// (E3064).
 	export function has(key Count) returns bool
-		let slot = try self.slotOf(key) otherwise return false
+		let slot = try self.find(key) otherwise return false
 		return slot < states.count()
 	end 'has'
 
 	// expect is the value of key, lent where it lies, for a caller to whom a missing key is a broken invariant: what names
 	// what the map should have held, for the panic.
 	export function expect(key Count, what String) returns borrowed V
-		let slot = try self.slotOf(key) otherwise panic("table: no {what} was recorded for key {key}")
+		let slot = try self.find(key) otherwise panic("table: no {what} was recorded for key {key}")
 		return vals.lendSlot(slot)
 	end 'expect'
 
 	// get lends the value of key where it lies, which the map still owns, and fails with keyNotFound where it holds none; a
 	// caller that keeps the value copies it, .clone().
 	export function get(key Count) returns borrowed V throws MapMiss
-		return vals.lendSlot(try self.slotOf(key))
+		return vals.lendSlot(try self.find(key))
 	end 'get'
 
 	// copied is a copy of the value of key, for a caller that keeps it; a reader is lent it by get.
 	export function copied(key Count) returns V throws MapMiss where V implements Copyable
-		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		let slot = try self.find(key) otherwise throw MapMiss.keyNotFound
 		return vals.lendSlot(slot).clone()
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
 	export function getOr(key Count, fallback V) returns borrowed V
-		let slot = try self.slotOf(key) otherwise return fallback
+		let slot = try self.find(key) otherwise return fallback
 		return vals.lendSlot(slot)
 	end 'getOr'
 
@@ -532,7 +516,7 @@ export type IntMap uses V
 	end 'insert'
 
 	export function remove(mutates self, key Count) returns V throws MapMiss where V implements Droppable
-		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		let slot = try self.find(key) otherwise throw MapMiss.keyNotFound
 		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 		len = try len - 1 otherwise 0 as Count
 		self.closeHole(slot)
@@ -585,8 +569,9 @@ export typealias Places = Array with Count
 // placeFor is the place that byKey gives key, or where it gives none, fresh, which it then holds: a caller that keeps a list
 // beside the map appends the row of a key that is given fresh, the count of its list.
 export function placeFor(mutates byKey IntMap with Count, key Count, fresh Count) returns Count
-	var slot as Count
-	if byKey.find(key, slot: slot) then return byKey.valueAt(slot)
+	if let slot = try byKey.find(key) 'held'
+		return byKey.valueAt(slot)
+	end 'held'
 	byKey.insert(key, value: fresh)
 	return fresh
 end 'placeFor'

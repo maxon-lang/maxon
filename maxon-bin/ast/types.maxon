@@ -700,6 +700,11 @@ export type ConformanceHead
 	export static function make(ordinal DeclOrdinal, iface TypeID, head TypeID) returns ConformanceHead
 		return ConformanceHead{ordinal: ordinal, iface: iface, head: head}
 	end 'make'
+
+	// isOf is whether this is the head of the conformance to asked of the type declared at at.
+	export function isOf(at DeclOrdinal, asked TypeID) returns bool
+		return ordinal == at and iface == asked
+	end 'isOf'
 end 'ConformanceHead'
 
 typealias ConformanceHeadList = Array with ConformanceHead
@@ -2048,33 +2053,23 @@ function readAt(tt TypeSlot, k Count) returns Count
 	return tt.readAt(k - leadingReads)
 end 'readAt'
 
-// findShape finds the entry of the structure under word in a slot the running task reads, and sets place to its slot and
-// position, as the bits of a nominal handle are.
-function findShape(tt TypeSlot, reads TypeTable, word Count, sets place Count) returns bool
+// findShape is the slot and position, as the bits of a nominal handle are, of the entry of the structure under word in a slot
+// the running task reads.
+function findShape(tt TypeSlot, reads TypeTable, word Count) returns Count throws Miss
 	tt.requireScratch("shapeIndex")
 	let at = tt.shapeIndex.probe(word)
-	if tt.shapeIndex.holds(at, word: word) 'own'
-		place = tt.shapeIndex.placeAt(at)
-		return true
-	end 'own'
+	if tt.shapeIndex.holds(at, word: word) then return tt.shapeIndex.placeAt(at)
 	// A task of a module and sharedSlot took in at their start every shape they may read. Work that holds no slot or a
 	// scratch slot reads every slot as it stands.
-	if tt.slot != noneSlot and tt.slot != scratchSlot 'frozen'
-		place = 0 as Count
-		return false
-	end 'frozen'
+	if tt.slot != noneSlot and tt.slot != scratchSlot then throw Miss.notFound
 	for s in 0 upto reads.slotCount() 'slots'
 		// sharedSlot finds the shapes of the slots of the frozen prefix, which have no index (freezePrefix).
 		if s != tt.slot and not reads.slotAt(s).scratchCleared 'other'
 			let other = reads.slotAt(s).shapeIndex.probe(word)
-			if reads.slotAt(s).shapeIndex.holds(other, word: word) 'hit'
-				place = reads.slotAt(s).shapeIndex.placeAt(other)
-				return true
-			end 'hit'
+			if reads.slotAt(s).shapeIndex.holds(other, word: word) then return reads.slotAt(s).shapeIndex.placeAt(other)
 		end 'other'
 	end 'slots'
-	place = 0 as Count
-	return false
+	throw Miss.notFound
 end 'findShape'
 
 // shapePlace is where the entry of the structural type of handle word is: the task that reads it got it from its own
@@ -2088,11 +2083,7 @@ function shapePlace(tt TypeSlot, reads TypeTable, word Count) returns Count
 		if tt.shapeIndex.cellAt(at) == word then return tt.shapeIndex.cellAt(table.successor(at))
 		at = (try at + shapeCell otherwise 0 as Count) and mask
 	end 'probe'
-	var place as Count
-	if not findShape(tt, reads: reads, word: word, place: place) 'lost'
-		panic("the structural type {word} is in none of the slots that slot {tt.slot} reads")
-	end 'lost'
-	return place
+	return try findShape(tt, reads: reads, word: word) otherwise panic("the structural type {word} is in none of the slots that slot {tt.slot} reads")
 end 'shapePlace'
 
 // openList is the index in tt.lists of the list of kind of segment of the slot tt, made with the lists before it where the
@@ -2391,8 +2382,7 @@ function typeListsSeen(slot TypeSlot, waited Count) returns Array with frozen wi
 		lists.push(share(slot.sealed.get(l)))
 	end 'complete'
 	for l in shared upto slot.listCount() 'later'
-		var shell as Count
-		if latestShell(slot, list: l, before: segments, at: shell) 'shell'
+		if let shell = try latestShell(slot, list: l, before: segments) 'shell'
 			lists.push(share(slot.shellAt(shell).entries))
 		end 'shell' else 'none'
 			lists.push(share(empty))
@@ -2401,10 +2391,10 @@ function typeListsSeen(slot TypeSlot, waited Count) returns Array with frozen wi
 	return lists
 end 'typeListsSeen'
 
-// latestShell finds the shell of list of slot that the last stage before segment before left, and sets at to its place.
-function latestShell(slot TypeSlot, list Count, before Count, sets at Count) returns bool
+// latestShell is the place of the shell of list of slot that the last stage before segment before left.
+function latestShell(slot TypeSlot, list Count, before Count) returns Count throws Miss
 	slot.requireScratch("shells")
-	at = 0 as Count
+	var at = 0 as Count
 	var found = false
 	for k in 0 upto slot.shells.count() 'shells'
 		if slot.shells.get(k).list == list and slot.shells.get(k).stage < before 'earlier'
@@ -2414,7 +2404,8 @@ function latestShell(slot TypeSlot, list Count, before Count, sets at Count) ret
 			end 'later'
 		end 'earlier'
 	end 'shells'
-	return found
+	if not found then throw Miss.notFound
+	return at
 end 'latestShell'
 
 // funcListsSeen are the lists of the function slot that a task that waited on its first waited segments reads, shared.
@@ -2825,18 +2816,15 @@ export function substituteType(mutates tt TypeSlot, reads TypeTable, t TypeID, p
 	return substitutedInstance(tt, reads: reads, t: t, params: params, args: args, made: made)
 end 'substituteType'
 
-// foundMade is whether made, which holds each argument rebuilt followed by what it was rebuilt as, holds t, and gives the latter.
-function foundMade(made TypeIDList, t TypeID, sets result TypeID) returns bool
-	result = t
+// foundMade is what t was rebuilt as, where made, which holds each argument rebuilt followed by what it was rebuilt as,
+// holds t.
+function foundMade(made TypeIDList, t TypeID) returns TypeID throws Miss
 	var at = 0 as Count
 	while at < made.count() 'each'
-		if table.itemAt(made, at: at) == t 'found'
-			result = table.itemAt(made, at: table.successor(at))
-			return true
-		end 'found'
+		if table.itemAt(made, at: at) == t then return table.itemAt(made, at: table.successor(at))
 		at = table.successor(table.successor(at))
 	end 'each'
-	return false
+	throw Miss.notFound
 end 'foundMade'
 
 // substitutedInstance is substituteType of t, which has type arguments. made holds what the walk rebuilt each argument with
@@ -2851,11 +2839,10 @@ function substitutedInstance(mutates tt TypeSlot, reads TypeTable, t TypeID, par
 	var changed = false
 	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'eachArg'
 		let arg = typeEntry(tt, reads: reads, t: t).typeArgAt(i)
-		var rebuilt as TypeID
 		var sub = arg
 		if typeEntry(tt, reads: reads, t: arg).typeArgs.count() == 0 'leaf'
 			sub = substituteType(tt, reads: reads, t: arg, params: params, args: args)
-		end 'leaf' else if foundMade(made, t: arg, result: rebuilt) 'met'
+		end 'leaf' else if let rebuilt = try foundMade(made, t: arg) 'met'
 			sub = rebuilt
 		end 'met' else 'unmet'
 			sub = substitutedInstance(tt, reads: reads, t: arg, params: params, args: args, made: made)
@@ -3281,28 +3268,28 @@ end 'closesShape'
 // two types with arguments side by side, at some depth, can name a type twice in many places, so only its walks keep what they
 // have met and visit each distinct type once. A walk of any other allocates nothing.
 
-// isChain is whether no type that t names, t among them, has two arguments with arguments of their own, and then levels is how
-// many types with arguments stand one in another.
-function isChain(tt TypeSlot, reads TypeTable, t TypeID, sets levels Count) returns bool
-	levels = 0
+// chainDown walks down the arguments of t: whether it reached the bottom without meeting a type, t among them, that has two
+// arguments with arguments of their own, and how many types with arguments, one in another, it walked through.
+function chainDown(tt TypeSlot, reads TypeTable, t TypeID) returns (bool, Count)
+	var levels = 0 as Count
 	var at = t
 	while typeEntry(tt, reads: reads, t: at).typeArgs.count() > 0 'down'
 		levels = table.successor(levels)
 		var inner = noType
 		for arg in typeEntry(tt, reads: reads, t: at).typeArgs 'args'
 			if typeEntry(tt, reads: reads, t: arg).typeArgs.count() == 0 then continue 'args'
-			if inner != noType then return false
+			if inner != noType then return (false, levels)
 			inner = arg
 		end 'args'
 		if inner == noType then break 'down'
 		at = inner
 	end 'down'
-	return true
-end 'isChain'
+	return (true, levels)
+end 'chainDown'
 
 export function forks(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	var levels as Count
-	return not isChain(tt, reads: reads, t: t, levels: levels)
+	let (isChain, _) = chainDown(tt, reads: reads, t: t)
+	return not isChain
 end 'forks'
 
 // Descent says whether a walk goes into the arguments of a part.
@@ -3409,8 +3396,8 @@ end 'collectTypeParams'
 
 // typeNesting is how many levels deep instances nest in t: 0 for a type with no type argument (TypeNesting).
 function typeNesting(tt TypeSlot, reads TypeTable, t TypeID) returns TypeNesting
-	var levels as Count
-	if isChain(tt, reads: reads, t: t, levels: levels) then return nestingStops if levels > nestingStops as Count else try levels as TypeNesting otherwise panic("ast: a count of levels within the stop that no TypeNesting holds")
+	let (isChain, levels) = chainDown(tt, reads: reads, t: t)
+	if isChain then return nestingStops if levels > nestingStops as Count else try levels as TypeNesting otherwise panic("ast: a count of levels within the stop that no TypeNesting holds")
 	var met = TypeIDList.create(0)
 	var below = TypeNestingList.create(0)
 	return nestingBelow(tt, reads: reads, t: t, depth: 0 as TypeNesting, met: met, below: below)
@@ -3418,14 +3405,14 @@ end 'typeNesting'
 
 typealias TypeNestingList = Array with TypeNesting
 
-// foundType is whether list holds t, and gives its place.
-function foundType(list TypeIDList, t TypeID, sets at Count) returns bool
-	at = 0
+// foundType is the place of t in list.
+function foundType(list TypeIDList, t TypeID) returns Count throws Miss
+	var at = 0 as Count
 	for each in list 'each'
-		if each == t then return true
+		if each == t then return at
 		at = table.successor(at)
 	end 'each'
-	return false
+	throw Miss.notFound
 end 'foundType'
 
 // nestingBelow is the deepest level that instances nest to in t, which stands depth levels deep.
@@ -3436,8 +3423,7 @@ function nestingBelow(tt TypeSlot, reads TypeTable, t TypeID, depth TypeNesting,
 	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
 		var reached = next
 		if typeEntry(tt, reads: reads, t: arg).typeArgs.count() > 0 'instance'
-			var at as Count
-			if foundType(met, t: arg, at: at) 'met'
+			if let at = try foundType(met, t: arg) 'met'
 				reached = nestedDeeper(next, deeper: table.itemAt(below, at: at))
 			end 'met' else 'unmet'
 				reached = nestingBelow(tt, reads: reads, t: arg, depth: next, met: met, below: below)
@@ -3701,8 +3687,9 @@ end 'carriesFunction'
 function carriesFunctionWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates walked TypesWalked, mutates sawCycle bool) returns bool
 	if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) then return true
 	if not isTupleType(tt, reads: reads, t: t) then return false
-	var slot as Count
-	if tt.carriesFunctionCache.find(t as Count, slot: slot) then return tt.carriesFunctionCache.valueAt(slot)
+	if let slot = try tt.carriesFunctionCache.find(t as Count) 'held'
+		return tt.carriesFunctionCache.valueAt(slot)
+	end 'held'
 	if not walked.enters(t) 'cycle'
 		sawCycle = true
 		return false
@@ -3727,24 +3714,16 @@ end 'carriesFunctionWithin'
 // standsForFunction is the type parameter in declared, the type a function declares a parameter with, that a function value in
 // an argument of the type given stands for, alone or as an element of a tuple.
 export function standsForFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns TypeID throws Miss
-	var param as TypeID
-	if not findFunctionParam(tt, reads: reads, declared: declared, given: given, param: param) then throw Miss.notFound
-	return param
+	if not carriesFunction(tt, reads: reads, t: given) then throw Miss.notFound
+	var walked = BindingsWalked.new()
+	var carried = TypesWalked.new()
+	return try standsForFunctionWithin(tt, reads: reads, declared: declared, given: given, walked: walked, carried: carried)
 end 'standsForFunction'
 
 export function standsForAnyFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns bool
-	var param as TypeID
-	return findFunctionParam(tt, reads: reads, declared: declared, given: given, param: param)
-end 'standsForAnyFunction'
-
-function findFunctionParam(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, sets param TypeID) returns bool
-	param = noType
-	if not carriesFunction(tt, reads: reads, t: given) then return false
-	var walked = BindingsWalked.new()
-	var carried = TypesWalked.new()
-	param = try standsForFunctionWithin(tt, reads: reads, declared: declared, given: given, walked: walked, carried: carried) otherwise return false
+	_ = try standsForFunction(tt, reads: reads, declared: declared, given: given) otherwise return false
 	return true
-end 'findFunctionParam'
+end 'standsForAnyFunction'
 
 // standsForFunctionWithin is standsForFunction for a part of the two types. walked are the tuples it has entered, each with what it
 // was given, and carried the types that it found no function value in: one that has any where a type parameter stands ends the walk.
@@ -4695,8 +4674,9 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	if args.count() == 0 then return origin
 	ft.requireScratch("instCache")
 	let key = funcInstanceKey(origin, args: args, witnesses: witnesses)
-	var slot as Count
-	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
+	if let slot = try ft.instCache.find(key) 'held'
+		return ft.instCache.valueAt(slot)
+	end 'held'
 	let origName = funcEntry(ft, funcReads: funcReads, f: origin).name.clone()
 	let origVis = funcEntry(ft, funcReads: funcReads, f: origin).visibility.clone()
 	let origMod = funcEntry(ft, funcReads: funcReads, f: origin).module
@@ -4924,39 +4904,25 @@ enum ElementwiseMethod
 end 'ElementwiseMethod'
 
 export function hasElementwiseMethod(op Intrinsic) returns bool
-	var method as ElementwiseMethod
-	return findElementwise(op, method: method)
+	return op == Intrinsic.intrArrayEquals or op == Intrinsic.intrArrayContains or op == Intrinsic.intrArrayContainsSequence
 end 'hasElementwiseMethod'
 
 function elementwiseMethod(op Intrinsic) returns String throws Miss
-	var method as ElementwiseMethod
-	if not findElementwise(op, method: method) then throw Miss.notFound
-	return method.name
+	if not hasElementwiseMethod(op) then throw Miss.notFound
+	if op == Intrinsic.intrArrayEquals then return ElementwiseMethod.equalsByElements.name
+	if op == Intrinsic.intrArrayContains then return ElementwiseMethod.containsByElements.name
+	if op == Intrinsic.intrArrayContainsSequence then return ElementwiseMethod.containsSequenceByElements.name
+	panic("ast: an operation with an elementwise method that ElementwiseMethod does not name")
 end 'elementwiseMethod'
 
-function findElementwise(op Intrinsic, sets method ElementwiseMethod) returns bool
-	method = ElementwiseMethod.equalsByElements
-	if op == Intrinsic.intrArrayContains then method = ElementwiseMethod.containsByElements
-	if op == Intrinsic.intrArrayContainsSequence then method = ElementwiseMethod.containsSequenceByElements
-	return method != ElementwiseMethod.equalsByElements or op == Intrinsic.intrArrayEquals
-end 'findElementwise'
-
 export function isElementwiseName(name String) returns bool
-	var method as ElementwiseMethod
-	return findElementwiseNamed(name, method: method)
+	return ElementwiseMethod.allCaseNames.contains(name)
 end 'isElementwiseName'
 
 export function builtinOfElementwise(name String) returns String throws Miss
-	var method as ElementwiseMethod
-	if not findElementwiseNamed(name, method: method) then throw Miss.notFound
+	let method = try ElementwiseMethod.fromName(name) otherwise throw Miss.notFound
 	return method.rawValue
 end 'builtinOfElementwise'
-
-function findElementwiseNamed(name String, sets method ElementwiseMethod) returns bool
-	method = ElementwiseMethod.equalsByElements
-	method = try ElementwiseMethod.fromName(name) otherwise return false
-	return true
-end 'findElementwiseNamed'
 
 // runsBuiltin is whether a call of the built-in method fid of the type t runs it: every one but a method that compares
 // the elements of an instance of Array whose elements it does not compare in place, for which the call runs the library's
@@ -5484,29 +5450,26 @@ end 'addKept'
 
 // placedLocal is the local that locals holds for the parameter or the field at place of site. It throws Miss where it holds none.
 export function placedLocal(locals NodeLocalListMap, site NodeID, place Count) returns LocalID throws Miss
-	var local as LocalID
-	if not findPlacedLocal(locals, site: site, place: place, local: local) then throw Miss.notFound
+	let slot = try locals.find(site as Count) otherwise throw Miss.notFound
+	let local = localAtPlace(locals, slot: slot, place: place)
+	if local == noLocal then throw Miss.notFound
 	return local
 end 'placedLocal'
 
 export function hasPlacedLocal(locals NodeLocalListMap, site NodeID, place Count) returns bool
-	var local as LocalID
-	return findPlacedLocal(locals, site: site, place: place, local: local)
+	let slot = try locals.find(site as Count) otherwise return false
+	return localAtPlace(locals, slot: slot, place: place) != noLocal
 end 'hasPlacedLocal'
 
-function findPlacedLocal(locals NodeLocalListMap, site NodeID, place Count, sets local LocalID) returns bool
-	local = noLocal
-	var slot as Count
-	if not locals.find(site as Count, slot: slot) then return false
-	local = try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
-	return local != noLocal
-end 'findPlacedLocal'
+// localAtPlace is the element at place of the site whose row locals holds at slot, noLocal where nothing is placed there.
+function localAtPlace(locals NodeLocalListMap, slot Count, place Count) returns LocalID
+	return try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
+end 'localAtPlace'
 
 // placeLocal makes local what locals holds for the parameter or the field at place of site, which has count of them.
 export function placeLocal(mutates locals NodeLocalListMap, site NodeID, place Count, count Count, local LocalID)
 	var placed = LocalIDList.create(0)
-	var slot as Count
-	if locals.find(site as Count, slot: slot) 'known'
+	if let slot = try locals.find(site as Count) 'known'
 		placed = locals.valueAt(slot).clone()
 	end 'known' else 'first'
 		for _ in 0 upto count 'each'
@@ -5637,8 +5600,7 @@ function lentRecordOf(p Project, typing Typing, module diag.ModuleID, ft FuncSlo
 end 'lentRecordOf'
 
 function lentRecordIn(facts CallFacts, f FuncID, position Count) returns LentRecord
-	var slot as Count
-	if not facts.lentFrom.find(f as Count, slot: slot) then return LentRecord.none
+	let slot = try facts.lentFrom.find(f as Count) otherwise return LentRecord.none
 	return LentRecord.holds if facts.lentFrom.valueAt(slot).contains(position) else LentRecord.lacks
 end 'lentRecordIn'
 
@@ -5727,8 +5689,9 @@ end 'sendStubKey'
 export function sendStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, handler FuncID, sendTy TypeID, ifaceHandle TypeID, reply TypeID, sendError TypeID, consumes name String) returns FuncID
 	ft.requireScratch("instCache")
 	let key = sendStubKey(handler, sendTy: sendTy, ifaceHandle: ifaceHandle, reply: reply)
-	var slot as Count
-	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
+	if let slot = try ft.instCache.find(key) 'held'
+		return ft.instCache.valueAt(slot)
+	end 'held'
 	let generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: handler).generics)
 	let args = stubTypeArgs(ft, funcReads: funcReads, tt: tt, reads: reads, handler: handler, sendTy: sendTy)
 	var stub = deriveEntry(tt, reads: reads, name: name, visibility: "export", module: module, params: funcEntry(ft, funcReads: funcReads, f: handler).params, generics: generics, args: args)
@@ -5798,8 +5761,9 @@ end 'addressStub'
 function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns FuncID
 	ft.requireScratch("instCache")
 	let key = "adapt;{method};{owner};{does}"
-	var slot as Count
-	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
+	if let slot = try ft.instCache.find(key) 'held'
+		return ft.instCache.valueAt(slot)
+	end 'held'
 	let m = funcEntry(ft, funcReads: funcReads, f: method).clone()
 	var generics = TypeIDList.create(0)
 	if m.genericOrigin != noFunc 'instance'

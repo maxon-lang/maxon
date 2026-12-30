@@ -17,17 +17,18 @@ function moduleProject(path String) returns Project
 end 'moduleProject'
 
 // compiledHome is the home of the compiled module at path as its bodies left it, whose declare made the type named name, made.
-function compiledHome(module diag.ModuleID, path String, name String, sets made TypeID) returns ModuleHome
+function compiledHome(module diag.ModuleID, path String, name String) returns (ModuleHome, TypeID)
 	let slot = moduleSlot(module)
 	var types = TypeSlot.make(slot)
 	types.phase = Phase.declare.ordinal
-	made = allocType(types, module: module, e: TypeEntry.make(TypeKind.record, name: name.clone()))
+	let made = allocType(types, module: module, e: TypeEntry.make(TypeKind.record, name: name.clone()))
 	types.seal(segmentList(Phase.bodies.ordinal, kind: nominalTypes))
 	var funcs = FuncSlot.make(slot)
 	funcs.seal(Phase.bodies.ordinal)
 	var tables = ModuleTables.new()
 	tables.seal(Phase.bodies.ordinal)
-	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: Module.new(module, path: path.clone(), files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
+	let home = ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: Module.new(module, path: path.clone(), files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
+	return (home, made)
 end 'compiledHome'
 
 // expectCount stops the test where got is not expected, naming what label counts.
@@ -64,10 +65,8 @@ test 'a view reads sharedSlot and a kept module in the base, the held module in 
 	marks.push(true)
 	let compiled = CompiledSet.of(marks)
 	sealProject(p, compiled: compiled)
-	var heldType as TypeID
-	let heldHome = compiledHome(held, path: heldPath, name: "Held", made: heldType)
-	var otherType as TypeID
-	let otherHome = compiledHome(other, path: otherPath, name: "Other", made: otherType)
+	let (heldHome, heldType) = compiledHome(held, path: heldPath, name: "Held")
+	let (otherHome, otherType) = compiledHome(other, path: otherPath, name: "Other")
 	var models = ModelList.create(0)
 	models.push(freeze(publish(heldHome, segments: Phase.bodies.ordinal)))
 	models.push(freeze(publish(otherHome, segments: Phase.bodies.ordinal)))
@@ -154,8 +153,7 @@ function modulesView(first Module, second Module, held Count, rule ReadRule, mix
 	var models = ModelList.create(0)
 	for original in [first.clone(), second.clone()] 'modules'
 		let module = addModule(p, m: original.clone())
-		var made as TypeID
-		var home = compiledHome(module, path: original.path, name: "Made", made: made)
+		var (home, _) = compiledHome(module, path: original.path, name: "Made")
 		home.record = original.clone()
 		home.record.id = module
 		models.push(freeze(publish(home, segments: Phase.bodies.ordinal)))

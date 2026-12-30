@@ -198,8 +198,7 @@ end 'calledNode'
 // (directCallDefining), and its call through a value is an indirect call it never judges.
 function recordedCallee(c Checker, t ast.Tree, call ast.NodeID) returns ast.FuncID
 	if t.kindOf(call) != ast.NodeKind.callExpr then return ast.noFunc
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return ast.noFunc
+	let slot = try c.typing.calls.find(call as Count) otherwise return ast.noFunc
 	return c.typing.calls.valueAt(slot).fn
 end 'recordedCallee'
 
@@ -338,8 +337,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		// (E3944): only a statement with no try is held to being a call.
 		if not requireCallStatement(c, p: p, ms: ms, s: s, e: e, errs: errs) then return
 	end 'bare'
-	var slot as Count
-	let inferred = c.divergingCalls.find(s as Count, slot: slot) and c.divergingCalls.valueAt(slot)
+	let inferred = c.divergingCalls.getOr(s as Count, fallback: false)
 	let outerCall = c.statementCall
 	c.statementCall = e
 	let checked = checkExpr(c, p: p, ms: ms, e: whole, errs: errs)
@@ -380,8 +378,7 @@ end 'callAlwaysThrows'
 // calledEntryFact is, of the function the call e calls, whether it can only throw (throws) or never comes back.
 function calledEntryFact(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, throws bool) returns bool
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return false
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return false
+	let slot = try c.typing.calls.find(call as Count) otherwise return false
 	if not c.typing.calls.valueAt(slot).kind.runsItsFunction() then return false
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.valueAt(slot).fn)
 	return entry.facts.alwaysThrows if throws else entry.facts.diverges
@@ -429,8 +426,7 @@ function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	var refused = false
 	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true, parts: false) 'calls'
 		let callee = try ast.memberCallee(ms.tree(), call: call) otherwise continue 'calls'
-		var slot as Count
-		if not c.typing.calls.find(call as Count, slot: slot) then continue 'calls'
+		let slot = try c.typing.calls.find(call as Count) otherwise continue 'calls'
 		let member = ast.memberExprName(ms.tree(), id: callee)
 		let receiver = c.typing.calls.valueAt(slot).receiverTy
 		if c.typing.calls.valueAt(slot).kind == ast.CallKind.callSend and not ast.isInterfaceHandle(ms.types, reads: p.types, t: receiver) 'send'
@@ -1465,8 +1461,7 @@ function wideLetsNamed(c Checker, ms ast.ModuleState, e ast.NodeID) returns ast.
 	var lets = ast.LocalIDList.create(0)
 	let node = ast.through(ms.tree(), e: e)
 	if ms.tree().kindOf(node) != ast.NodeKind.nameExpr then return lets
-	var infoSlot as Count
-	if not c.typing.names.find(node as Count, slot: infoSlot) then return lets
+	let infoSlot = try c.typing.names.find(node as Count) otherwise return lets
 	let info = c.typing.names.valueAt(infoSlot)
 	if info.kind != ast.NameKind.nameLocal then return lets
 	var local = info.local
@@ -1660,8 +1655,9 @@ function addOperandAliases(c Checker, p ast.Project, ms ast.ModuleState, e ast.N
 	if info.kind != ast.NameKind.nameLocal then return false
 	let defined = c.typing.localAt(info.local as Count).definedAt
 	if defined == 0 or ms.tree().kindOf(defined) != ast.NodeKind.letStmt then return false
-	var seen as Count
-	if read.find(defined as Count, slot: seen) then return read.valueAt(seen)
+	if let seen = try read.find(defined as Count) 'held'
+		return read.valueAt(seen)
+	end 'held'
 	let init = ast.letStmtInit(ms.tree(), id: defined)
 	if init == 0 then return false
 	let named = addOperandAliases(c, p: p, ms: ms, e: init, aliases: aliases, read: read)

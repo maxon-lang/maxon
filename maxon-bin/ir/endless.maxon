@@ -66,8 +66,9 @@ type EvalGraph
 
 	// bodyStep is the step of the body of fn, which it adds where the graph has none.
 	function bodyStep(mutates self, fn ast.FuncID) returns Count
-		var known as Count
-		if bodies.find(fn as Count, slot: known) then return bodies.valueAt(known)
+		if let known = try bodies.find(fn as Count) 'held'
+			return bodies.valueAt(known)
+		end 'held'
 		let at = steps.count()
 		bodies.insert(fn as Count, value: at)
 		steps.push(EvalStep.body(fn))
@@ -77,9 +78,8 @@ type EvalGraph
 	// storedStep is the step of code given witnesses, which it adds where the graph has none.
 	function storedStep(mutates self, consumes code ast.StoredCode, consumes witnesses ast.WitnessList) returns Count
 		let key = table.pairKey(ast.modIndex(code.module), value: code.node as Count)
-		var known as Count
-		if stored.find(key, slot: known) 'read'
-			for at in stored.valueAt(known) 'steps'
+		if let earlier = try stored.find(key) 'read'
+			for at in stored.valueAt(earlier) 'steps'
 				let step = table.itemAt(steps, at: at)
 				let known = try step.run.storedCode() otherwise panic("ir: a step recorded as stored code runs a body")
 				if known.args == code.args and ast.sameWitnesses(step.witnesses, b: witnesses) then return at

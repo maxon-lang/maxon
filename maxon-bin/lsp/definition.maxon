@@ -328,8 +328,7 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 	let kind = m.tree.kindOf(id)
 	let key = id as Count
 	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
-		var slot as Count
-		if reading.callees.find(key, slot: slot) 'called'
+		if let slot = try reading.callees.find(key) 'called'
 			if let called = try calledReferent(m.tree, typing: typing, call: reading.callees.valueAt(slot), callee: id) 'found'
 				return called
 			end 'found'
@@ -345,8 +344,7 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 end 'referentOf'
 
 function calledReferent(tree ast.Tree, typing ast.Typing, call ast.NodeID, callee ast.NodeID) returns Referent throws Miss
-	var slot as Count
-	if not typing.calls.find(call as Count, slot: slot) then throw Miss.notFound
+	let slot = try typing.calls.find(call as Count) otherwise throw Miss.notFound
 	let info = typing.calls.valueAt(slot)
 	if info.kind == ast.CallKind.callCopy then return Referent.supplied(ast.SuppliedMember.deepCopy, owner: SuppliedOwner.type(info.receiverTy), read: info.receiverTy)
 	if info.kind == ast.CallKind.callUnionCtor 'constructed'
@@ -360,8 +358,7 @@ end 'calledReferent'
 
 function namedReferent(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, reading ModuleReading, id ast.NodeID) returns Referent throws Miss
 	let key = id as Count
-	var slot as Count
-	if typing.names.find(key, slot: slot) 'named'
+	if let slot = try typing.names.find(key) 'named'
 		let info = typing.names.valueAt(slot)
 		match info.kind 'kind'
 			nameLocal then return try localReferent(p, m: m, typing: typing, reading: reading, id: id, local: info.local)
@@ -394,8 +391,7 @@ end 'localReferent'
 function capturedLocal(typing ast.Typing, captures CaptureOrigins, local ast.LocalID) returns ast.LocalID
 	var found = local
 	while typing.localAt(found as Count).isCapture 'capture'
-		var slot as Count
-		if not captures.find(found as Count, slot: slot) then break 'capture'
+		let slot = try captures.find(found as Count) otherwise break 'capture'
 		found = captures.valueAt(slot)
 	end 'capture'
 	return found
@@ -434,8 +430,7 @@ end 'selfFieldReferent'
 function memberReferent(p ast.Project, m ast.Module, typing ast.Typing, reading ModuleReading, id ast.NodeID) returns Referent throws Miss
 	let tree = share(m.tree)
 	let key = id as Count
-	var slot as Count
-	if typing.members.find(key, slot: slot) 'member'
+	if let slot = try typing.members.find(key) 'member'
 		let info = typing.members.valueAt(slot)
 		if info.hasMethod then return Referent.function(info.method)
 		if info.kind == ast.MemberKind.memberField then return try fieldWritten(p, tree: tree, id: id, info: info)
@@ -495,9 +490,8 @@ end 'viewReferent'
 
 function typeReferent(p ast.Project, typing ast.Typing, resolution ast.Resolution, id ast.NodeID) returns Referent throws Miss
 	let key = id as Count
-	var slot as Count
 	// An alias of an instance has the instance's type, but its written name belongs to the alias.
-	if resolution.decls.find(key, slot: slot) 'resolved'
+	if let slot = try resolution.decls.find(key) 'resolved'
 		let ref = resolution.decls.valueAt(slot)
 		if ref.module != diag.stdlibID 'source'
 			let m = moduleOf(p, id: ref.module)
@@ -505,8 +499,9 @@ function typeReferent(p ast.Project, typing ast.Typing, resolution ast.Resolutio
 			if at < m.decls.count() and m.tree.kindOf(m.decls.get(at).nodeID()) == ast.NodeKind.aliasDecl then return try declRefReferent(p, ref: ref)
 		end 'source'
 	end 'resolved'
-	var literal as Count
-	if typing.structLits.find(key, slot: literal) then return Referent.type(typing.structLits.valueAt(literal).ty)
+	if let literal = try typing.structLits.find(key) 'held'
+		return Referent.type(typing.structLits.valueAt(literal).ty)
+	end 'held'
 	if let typed = try typedReferent(typing, key: key) 'found'
 		return typed
 	end 'found'
@@ -520,8 +515,9 @@ function typedReferent(typing ast.Typing, key Count) returns Referent throws Mis
 end 'typedReferent'
 
 function resolvedReferent(p ast.Project, resolution ast.Resolution, key Count) returns Referent throws Miss
-	var declSlot as Count
-	if resolution.decls.find(key, slot: declSlot) then return try declRefReferent(p, ref: resolution.decls.valueAt(declSlot))
+	if let declSlot = try resolution.decls.find(key) 'held'
+		return try declRefReferent(p, ref: resolution.decls.valueAt(declSlot))
+	end 'held'
 	throw Miss.notFound
 end 'resolvedReferent'
 
@@ -538,12 +534,15 @@ end 'declRefReferent'
 // declaredReferent is what a declaration's own name stands for: the local it binds, where it binds one, the member of a
 // type it declares, or the declaration.
 function declaredReferent(m ast.Module, typing ast.Typing, reading ModuleReading, id ast.NodeID) returns Referent
-	var slot as Count
-	if typing.nodeLocals.find(id as Count, slot: slot) then return Referent.local(m.id, local: typing.nodeLocals.valueAt(slot))
-	var bound as Count
-	if reading.locals.find(id as Count, slot: bound) and m.tree.kindOf(id) != ast.NodeKind.funcDecl then return Referent.local(m.id, local: reading.locals.valueAt(bound))
-	var member as Count
-	if reading.members.find(id as Count, slot: member) then return reading.members.valueAt(member).clone()
+	if let slot = try typing.nodeLocals.find(id as Count) 'held'
+		return Referent.local(m.id, local: typing.nodeLocals.valueAt(slot))
+	end 'held'
+	if let bound = try reading.locals.find(id as Count) 'bound'
+		if m.tree.kindOf(id) != ast.NodeKind.funcDecl then return Referent.local(m.id, local: reading.locals.valueAt(bound))
+	end 'bound'
+	if let member = try reading.members.find(id as Count) 'held'
+		return reading.members.valueAt(member).clone()
+	end 'held'
 	return Referent.declaration(m.id, node: id)
 end 'declaredReferent'
 

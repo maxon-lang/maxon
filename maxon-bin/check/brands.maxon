@@ -20,8 +20,7 @@ end 'declaredBrandKey'
 function brandOfDeclaredType(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Brand
 	if tr == 0 then return ast.noBrand
 	let key = declaredBrandKey(tr, nested: nested)
-	var slot as Count
-	if ms.declaredBrands.find(key, slot: slot) 'cached'
+	if let slot = try ms.declaredBrands.find(key) 'cached'
 		let hit = ms.declaredBrands.valueAt(slot)
 		if hit.ty == t then return hit.brand
 	end 'cached'
@@ -410,10 +409,9 @@ end 'isWholeBrand'
 function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
 	let k = ms.tree().kindOf(e)
 	if (k != ast.NodeKind.callExpr and k != ast.NodeKind.memberExpr) or not isPartedType(p, ms: ms, t: t) then return
-	var slot as Count
 	var used as MemberTake
 	if k == ast.NodeKind.callExpr 'call'
-		if not c.typing.calls.find(e as Count, slot: slot) then return
+		let slot = try c.typing.calls.find(e as Count) otherwise return
 		let kind = c.typing.calls.valueAt(slot).kind
 		if kind != ast.CallKind.callBound and not kind.runsItsFunction() then return
 		let fn = calledFunc(c, call: e)
@@ -427,7 +425,8 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 		if value.instanceOf == ast.noType then return
 		used = MemberTake.make(value.ty, declared: value.brand, owner: Through.typealiased(headBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))))
 	end 'static' else 'field'
-		if not c.typing.members.find(e as Count, slot: slot) or c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField then return
+		let slot = try c.typing.members.find(e as Count) otherwise return
+		if c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField then return
 		let holder = c.typing.members.valueAt(slot).ownerTy
 		// A tuple's item is read out of the brand of the tuple (partBrandAt).
 		if ast.isTupleType(ms.types, reads: p.types, t: holder) then return
@@ -608,8 +607,7 @@ function thrownBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, sourc
 	if k == ast.NodeKind.throwStmt then return brandOf(c, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: source))
 	if k == ast.NodeKind.awaitExpr then return partBrandAt(c, p: p, ms: ms, b: brandOf(c, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: source)), index: failedPart)
 	if k != ast.NodeKind.callExpr then return ast.noBrand
-	var slot as Count
-	if not c.typing.calls.find(source as Count, slot: slot) then return ast.noBrand
+	let slot = try c.typing.calls.find(source as Count) otherwise return ast.noBrand
 	let kind = c.typing.calls.valueAt(slot).kind
 	// The failure of a send gives back arguments whose types the instance of the handle binds.
 	if kind == ast.CallKind.callSend then return calleeThrough(c, p: p, ms: ms, call: source).brand
@@ -1023,8 +1021,7 @@ end 'typeNameBrand'
 // callBrand is the brand of a call's result: the one its function declares, seen through what it is called on (seenBrand,
 // callTake), and the typealias at the head of the construction of a case.
 function callBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return ast.noBrand
+	let slot = try c.typing.calls.find(call as Count) otherwise return ast.noBrand
 	let kind = c.typing.calls.valueAt(slot).kind
 	if kind == ast.CallKind.callCopy then return receiverBrand(c, p: p, ms: ms, call: call)
 	if kind == ast.CallKind.callSend then return madePromiseBrand(p, ms: ms, node: call)
@@ -1096,8 +1093,7 @@ end 'staticBaseBrand'
 
 // memberBrand is the brand of a read of a field, as the field is declared, and of a view, the view of its value's brand.
 function memberBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.Brand
-	var slot as Count
-	if not c.typing.members.find(e as Count, slot: slot) then return ast.noBrand
+	let slot = try c.typing.members.find(e as Count) otherwise return ast.noBrand
 	// A handle of an owner's service is of the instance the owner is.
 	if c.typing.members.valueAt(slot).kind == ast.MemberKind.memberOwnerHandle then return brandOf(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e))
 	if c.typing.members.valueAt(slot).kind == ast.MemberKind.memberView 'view'
@@ -1874,8 +1870,8 @@ function viewArray(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) r
 			at = ast.tryExprE(ms.tree(), id: at)
 		end 'try' else 'slice'
 			if ms.tree().kindOf(at) != ast.NodeKind.callExpr then return 0
-			var slot as Count
-			if not c.typing.calls.find(at as Count, slot: slot) or c.typing.calls.valueAt(slot).kind != ast.CallKind.callMethod then return 0
+			let slot = try c.typing.calls.find(at as Count) otherwise return 0
+			if c.typing.calls.valueAt(slot).kind != ast.CallKind.callMethod then return 0
 			let callee = ast.callExprCallee(ms.tree(), id: at)
 			if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return 0
 			let fn = c.typing.calls.valueAt(slot).fn
@@ -2036,8 +2032,7 @@ end 'refuseJoinedBrand'
 
 // setLocalBrand gives the local that the let at node binds the brand b.
 function setLocalBrand(mutates c Checker, node ast.NodeID, brand ast.Brand)
-	var slot as Count
-	if not c.typing.nodeLocals.find(node as Count, slot: slot) then return
+	let slot = try c.typing.nodeLocals.find(node as Count) otherwise return
 	let local = c.typing.nodeLocals.valueAt(slot) as Count
 	c.typing.localAt(local).brand = brand
 end 'setLocalBrand'
@@ -2147,8 +2142,8 @@ end 'functionOfValue'
 function calledFunction(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.FuncID
 	let value = ast.through(ms.tree(), e: e)
 	if ms.tree().kindOf(value) != ast.NodeKind.closureExpr then return functionOfValue(c, p: p, ms: ms, e: value)
-	var slot as Count
-	return c.typing.closures.valueAt(slot).fn if c.typing.closures.find(value as Count, slot: slot) else ast.noFunc
+	let closure = try c.typing.closures.get(value as Count) otherwise return ast.noFunc
+	return closure.fn
 end 'calledFunction'
 
 // valueParamBrand is the brand of the parameter at index of the named function (functionOfValue) that a call of a function

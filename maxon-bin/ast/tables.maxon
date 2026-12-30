@@ -764,8 +764,7 @@ export type Resolution
 		if dep == module or dep == diag.stdlibID then return
 		let key = dep as Count
 		noteBuilt(key, built: built)
-		var slot as Count
-		if aliasDeps.find(key, slot: slot) 'aliases'
+		if let slot = try aliasDeps.find(key) 'aliases'
 			if aliasDeps.valueAt(slot).contains(ordinal) then return
 			var named = try aliasDeps.remove(key) otherwise OrdinalList.create(0)
 			named.push(ordinal)
@@ -783,8 +782,8 @@ export type Resolution
 	// built says so in a file that a build reads, so that what else of dep it names adds nothing to what it reads of dep.
 	export function namesWhole(dep diag.ModuleID, built bool) returns bool
 		let key = try dep as Count otherwise return false
-		var slot as Count
-		if not depSeen.find(key, slot: slot) or (built and not depSeen.valueAt(slot)) then return false
+		let slot = try depSeen.find(key) otherwise return false
+		if built and not depSeen.valueAt(slot) then return false
 		return aliasDeps.isEmpty() or not aliasDeps.has(key)
 	end 'namesWhole'
 
@@ -829,8 +828,7 @@ export type Resolution
 	end 'addMemberRef'
 
 	export function memberSlotOf(node NodeID) returns Count throws Miss
-		var slot as Count
-		if not memberSlots.find(node as Count, slot: slot) then throw Miss.notFound
+		let slot = try memberSlots.find(node as Count) otherwise throw Miss.notFound
 		return memberSlots.valueAt(slot)
 	end 'memberSlotOf'
 
@@ -841,8 +839,8 @@ export type Resolution
 	// policySpelling is how the header of the type declaration at td writes the library's policy name policy: bare, or
 	// qualified where the bare name means something else there.
 	export function policySpelling(td NodeID, policy String) returns String
-		var slot as Count
-		if not hiddenPolicyNames.find(td as Count, slot: slot) or not hiddenPolicyNames.valueAt(slot).contains(policy) then return policy.clone()
+		let slot = try hiddenPolicyNames.find(td as Count) otherwise return policy.clone()
+		if not hiddenPolicyNames.valueAt(slot).contains(policy) then return policy.clone()
 		return "{stdlibQualifier}.{policy}"
 	end 'policySpelling'
 
@@ -859,8 +857,7 @@ export type Resolution
 
 	// sendErrorBarsOf are what bars a built-in send error at node, nothing where the resolve noted nothing there.
 	export function sendErrorBarsOf(node NodeID) returns SendErrorBars
-		var slot as Count
-		if not sendErrorBars.find(node as Count, slot: slot) then return SendErrorBars.make(false, busyShadowed: false, aliasTarget: false)
+		let slot = try sendErrorBars.find(node as Count) otherwise return SendErrorBars.make(false, busyShadowed: false, aliasTarget: false)
 		return sendErrorBars.valueAt(slot).clone()
 	end 'sendErrorBarsOf'
 end 'Resolution'
@@ -1479,11 +1476,15 @@ end 'readsPosition'
 
 // sparesFlag is whether facts hold that the function f has flag at position after all (CallFacts.sparedTables).
 export function sparesFlag(facts CallFacts, f FuncID, position Count, flag ParamFlag) returns bool
-	var slot as Count
-	if flag == ParamFlag.keepsTables then return facts.sparedTables.find(f as Count, slot: slot) and facts.sparedTables.valueAt(slot).contains(position)
+	if flag == ParamFlag.keepsTables then return publishedSpared(facts.sparedTables, key: f as Count, position: position)
 	if flag != ParamFlag.storesNoKeys then panic("ast: no flag {flag.name} is spared")
-	return facts.sparedKeys.find(f as Count, slot: slot) and facts.sparedKeys.valueAt(slot).contains(position)
+	return publishedSpared(facts.sparedKeys, key: f as Count, position: position)
 end 'sparesFlag'
+
+function publishedSpared(spared FuncSparedMap, key Count, position Count) returns bool
+	let slot = try spared.find(key) otherwise return false
+	return spared.valueAt(slot).contains(position)
+end 'publishedSpared'
 
 // flagSpared is sparesFlag of the generic function or the function that f is, by what its module published, or own where
 // ownModule declares it.
@@ -1503,8 +1504,7 @@ export function readsStored(p Project, ownModule diag.ModuleID, own CallFacts, m
 end 'readsStored'
 
 function publishedRead(reads FuncReadsMap, key Count, position Count) returns bool
-	var slot as Count
-	if not reads.find(key, slot: slot) then return true
+	let slot = try reads.find(key) otherwise return true
 	return reads.valueAt(slot).contains(position)
 end 'publishedRead'
 

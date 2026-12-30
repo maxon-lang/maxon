@@ -171,12 +171,13 @@ export type DiscardFact
 	static function of(site ast.DiscardSite, calls ir.CallRecord, places RecordPlaces, consumes ops LoweredEffectsList, acts bool, stays bool, consumes callParams ParamNeeds, consumes statementParams ParamNeeds, mutates refs EffectRefs) returns DiscardFact
 		let named = site.door != ast.DiscardDoor.boundValue
 		var callees = FuncRefs.create(0)
-		var slot as Count
-		if places.called.find(site.call as Count, slot: slot) and named 'called'
-			for at in places.called.valueAt(slot) 'calls'
-				let ref = refs.funcRef(table.itemAt(calls.called, at: at).callee)
-				if not callees.contains(ref) then callees.push(ref)
-			end 'calls'
+		if let slot = try places.called.find(site.call as Count) 'called'
+			if named 'named'
+				for at in places.called.valueAt(slot) 'calls'
+					let ref = refs.funcRef(table.itemAt(calls.called, at: at).callee)
+					if not callees.contains(ref) then callees.push(ref)
+				end 'calls'
+			end 'named'
 		end 'called'
 		let witnessed = named and places.witnessed.has(site.call as Count)
 		if named and callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.callee))
@@ -229,16 +230,18 @@ type EffectRefs
 	end 'new'
 
 	function releases(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-		var slot as Count
-		if releasing.find(t as Count, slot: slot) then return releasing.valueAt(slot)
+		if let slot = try releasing.find(t as Count) 'held'
+			return releasing.valueAt(slot)
+		end 'held'
 		let answer = ast.releasesOnDrop(ms.types, reads: p.types, t: t)
 		releasing.insert(t as Count, value: answer)
 		return answer
 	end 'releases'
 
 	function copiesThroughTable(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-		var slot as Count
-		if copying.find(t as Count, slot: slot) then return copying.valueAt(slot)
+		if let slot = try copying.find(t as Count) 'held'
+			return copying.valueAt(slot)
+		end 'held'
 		let answer = ast.copiesThroughTable(ms.types, reads: p.types, t: t)
 		copying.insert(t as Count, value: answer)
 		return answer
@@ -275,8 +278,9 @@ end 'EffectRefs'
 
 // placeOf is the place that at gives key, or next, which it then gives key, where it gives none yet.
 function placeOf(mutates at table.IntMap with Count, key Count, next Count) returns Count
-	var slot as Count
-	if at.find(key, slot: slot) then return at.valueAt(slot)
+	if let slot = try at.find(key) 'held'
+		return at.valueAt(slot)
+	end 'held'
 	at.insert(key, value: next)
 	return next
 end 'placeOf'
@@ -301,8 +305,7 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 		if calls.refusedDiscards.has(site.statement as Count) then continue 'discards'
 		if onErrorLine(p.moduleAt(mi).tree, errorSites: errorSites, at: site.offset) then continue 'discards'
 		var ops = LoweredEffectsList.create(0)
-		var slot as Count
-		if places.statements.find(site.statement as Count, slot: slot) 'statements'
+		if let slot = try places.statements.find(site.statement as Count) 'statements'
 			for at in places.statements.valueAt(slot) 'records'
 				ops.push(LoweredEffects.of(p, ms: ms, call: table.itemAt(calls.statements, at: at), refs: refs))
 			end 'records'

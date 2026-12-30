@@ -585,49 +585,44 @@ end 'qualifyHint'
 
 // E3008 can name the declaration only if exactly one module hides it and no other module makes it accessible.
 function hiddenElsewhere(p Project, e diag.CompileError) returns String throws Miss
-	var owner as diag.ModuleID
-	var visibility as Visibility
-	if not findHider(p, e: e, owner: owner, visibility: visibility) then throw Miss.notFound
+	let hiders = hidersOf(p, e: e)
+	// A name that two modules keep to themselves is no one declaration's.
+	if hiders.count() != 1 then throw Miss.notFound
+	let owner = table.itemAt(hiders, at: 0)
+	let visibility = levelOf(p.moduleAt(modIndex(owner)), name: e.unqualified)
 	return try notVisible(p, name: e.unqualified, v: visibility, owner: owner, from: e.site.module) otherwise panic("ast: the hidden name is concealed")
 end 'hiddenElsewhere'
 
 export function isHiddenElsewhere(p Project, e diag.CompileError) returns bool
-	var owner as diag.ModuleID
-	var visibility as Visibility
-	return findHider(p, e: e, owner: owner, visibility: visibility)
+	return hidersOf(p, e: e).count() == 1
 end 'isHiddenElsewhere'
 
-function findHider(p Project, e diag.CompileError, sets owner diag.ModuleID, sets visibility Visibility) returns bool
-	owner = e.site.module
-	visibility = Visibility.unexported
+// hidersOf are the other modules that hide the name e names, none where the name is not one that a module hides from it: where
+// some module declares it within reach, or e is of no program's module.
+function hidersOf(p Project, e diag.CompileError) returns ModuleIDList
+	var hiders = ModuleIDList.create(0)
 	let m = e.site.module
-	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= p.moduleCount() or p.moduleAt(modIndex(m)).tier.isLibrary 'notProgram'
-		return false
-	end 'notProgram'
+	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= p.moduleCount() or p.moduleAt(modIndex(m)).tier.isLibrary then return hiders
 	let from = modIndex(m)
-	var found = false
 	for i in 0 upto p.moduleCount() 'each'
 		if i == from or p.moduleAt(i).tier.isLibrary then continue 'each'
 		if not p.moduleAt(i).names.has(e.unqualified) then continue 'each'
 		let level = levelOf(p.moduleAt(i), name: e.unqualified)
 		if isConcealed(p, v: level, owner: p.moduleAt(i).id, from: m) then continue 'each'
 		if declaresConstant(p.moduleAt(i), name: e.unqualified) or isVisible(level, owner: p.moduleAt(i).id, ownerPath: p.moduleAt(i).path, from: m, fromPath: p.moduleAt(from).path) 'reached'
-			return false
+			return ModuleIDList.create(0)
 		end 'reached'
-		// A name that two modules keep to themselves is no one declaration's.
-		if found then return false
-		found = true
-		owner = p.moduleAt(i).id
-		visibility = level
+		hiders.push(p.moduleAt(i).id)
 	end 'each'
-	return found
-end 'findHider'
+	return hiders
+end 'hidersOf'
 
 // declaresConstant is whether what the module declares under the name is a module-level 'let' or 'var', which maxon does not
 // find from where its visibility does not reach, so its bare name stays unknown there.
 function declaresConstant(module Module, name String) returns bool
-	var declaredSlot as Count
-	if module.names.find(name, slot: declaredSlot) then return module.declAt(module.names.valueAt(declaredSlot) as Count).isConst()
+	if let declaredSlot = try module.names.find(name) 'held'
+		return module.declAt(module.names.valueAt(declaredSlot) as Count).isConst()
+	end 'held'
 	return false
 end 'declaresConstant'
 

@@ -83,8 +83,7 @@ end 'boundNames'
 
 function addFieldNames(p ast.Project, module Count, file ModuleFile, literal ast.NodeID, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
-	var slot as Count
-	if not p.typingAt(module).structLits.find(literal as Count, slot: slot) then return
+	let slot = try p.typingAt(module).structLits.find(literal as Count) otherwise return
 	let owner = p.typingAt(module).structLits.valueAt(slot).ty
 	let fields = ast.structLitExprFieldsRef(tree, id: literal)
 	for i in 0 upto tree.listLen(fields) 'fields'
@@ -97,8 +96,7 @@ end 'addFieldNames'
 
 function addLabels(p ast.Project, module Count, file ModuleFile, call ast.NodeID, mutates parameters ParameterMaps, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
-	var slot as Count
-	if not p.typingAt(module).calls.find(call as Count, slot: slot) then return
+	let slot = try p.typingAt(module).calls.find(call as Count) otherwise return
 	let args = ast.callExprArgsRef(tree, id: call)
 	for i in 0 upto tree.listLen(args) 'args'
 		let arg = tree.listAt(args, index: i) as ast.NodeID
@@ -116,8 +114,7 @@ end 'addLabels'
 // rename of the case rewrites between its quotes: the name is what the literal holds, however its bytes spell it.
 function addCaseLiteral(p ast.Project, module Count, file ModuleFile, call ast.NodeID, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
-	var slot as Count
-	if not p.typingAt(module).calls.find(call as Count, slot: slot) then return
+	let slot = try p.typingAt(module).calls.find(call as Count) otherwise return
 	let info = p.typingAt(module).calls.valueAt(slot).clone()
 	let callee = ast.callExprCallee(tree, id: call)
 	if tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(tree, id: callee) != ast.SuppliedMember.caseByName.word() then return
@@ -153,8 +150,7 @@ function parameterNamed(p ast.Project, info ast.CallInfo, place Count, mutates p
 	let key = moduleIndex(module)
 	if not parameters.has(key) then parameters.insert(key, value: parametersOf(p, module: key))
 	let declared = parameters.expect(key, what: "the parameters of the module")
-	var slot as Count
-	if not declared.find(node as Count, slot: slot) then throw Miss.notFound
+	let slot = try declared.find(node as Count) otherwise throw Miss.notFound
 	let names = declared.valueAt(slot)
 	if place >= names.count() then throw Miss.notFound
 	return names.get(place).clone()
@@ -195,8 +191,9 @@ end 'localBindings'
 
 // parameterReferent is the local that the parameter at node of module binds, or its declaration where no body does.
 function parameterReferent(locals LocalBindings, module diag.ModuleID, node ast.NodeID) returns Referent
-	var slot as Count
-	if locals.find(node as Count, slot: slot) then return Referent.local(module, local: locals.valueAt(slot))
+	if let slot = try locals.find(node as Count) 'held'
+		return Referent.local(module, local: locals.valueAt(slot))
+	end 'held'
 	return Referent.declaration(module, node: node)
 end 'parameterReferent'
 
@@ -246,8 +243,7 @@ function addCaseNames(p ast.Project, module Count, file ModuleFile, core ast.Nod
 		let patterns = ast.matchArmPatternsRef(tree, id: tree.listAt(arms, index: i) as ast.NodeID)
 		for j in 0 upto tree.listLen(patterns) 'patterns'
 			let pattern = tree.listAt(patterns, index: j) as ast.NodeID
-			var slot as Count
-			if not p.typingAt(module).patterns.find(pattern as Count, slot: slot) then continue 'patterns'
+			let slot = try p.typingAt(module).patterns.find(pattern as Count) otherwise continue 'patterns'
 			if p.typingAt(module).patterns.valueAt(slot).kind != ast.PatternKind.patCase then continue 'patterns'
 			let qualified = ast.patternMemberRef(tree, id: pattern)
 			let start = try ast.textStart(ast.patternCaseNameRef(tree, id: pattern) if qualified == 0 else qualified) otherwise continue 'patterns'
@@ -287,8 +283,9 @@ function typeParamReferent(p ast.Project, module Count, copied CopiedParams, par
 	let m = p.moduleAt(module)
 	let declared = try p.resolutionAt(module).typeParams.get(param) otherwise panic("typeParamReferent: a type parameter past the resolution's")
 	if nameWrittenAt(m.tree, start: m.tree.startOf(declared.id) as Count) == declared.name then return Referent.declaration(m.id, node: declared.id)
-	var slot as Count
-	if copied.find(param, slot: slot) then return copied.valueAt(slot).clone()
+	if let slot = try copied.find(param) 'held'
+		return copied.valueAt(slot).clone()
+	end 'held'
 	throw Miss.notFound
 end 'typeParamReferent'
 
@@ -528,8 +525,7 @@ function addMemberQualifier(p ast.Project, module Count, file ModuleFile, member
 	if tree.kindOf(named) != ast.NodeKind.memberExpr then return
 	// A tag read needs no payload, so the check records the case on the outer member alone.
 	let typing = p.typingAt(module)
-	var slot as Count
-	if typing.members.find(member as Count, slot: slot) 'member'
+	if let slot = try typing.members.find(member as Count) 'member'
 		let info = typing.members.valueAt(slot)
 		let kind = info.kind
 		if kind == ast.MemberKind.memberCaseRawField or kind == ast.MemberKind.memberCaseName or kind == ast.MemberKind.memberCaseRaw or kind == ast.MemberKind.memberCaseOrdinal 'tag'

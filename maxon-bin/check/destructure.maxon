@@ -10,14 +10,13 @@ function isPurePlace(tree ast.Tree, typing ast.Typing, e ast.NodeID) returns boo
 	let k = tree.kindOf(e)
 	if k == ast.NodeKind.selfExpr then return true
 	if k == ast.NodeKind.nameExpr 'name'
-		var hitSlot as Count
-		if typing.names.find(e as Count, slot: hitSlot) then return typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal or typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField
-		return false
+		let hitSlot = try typing.names.find(e as Count) otherwise return false
+		return typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal or typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField
 	end 'name'
 	if k == ast.NodeKind.memberExpr 'member'
-		var hitSlot as Count
-		let isField = typing.members.find(e as Count, slot: hitSlot) and typing.members.valueAt(hitSlot).kind == ast.MemberKind.memberField
-		return isField and isPurePlace(tree, typing: typing, e: ast.memberExprObj(tree, id: e))
+		let hitSlot = try typing.members.find(e as Count) otherwise return false
+		if typing.members.valueAt(hitSlot).kind != ast.MemberKind.memberField then return false
+		return isPurePlace(tree, typing: typing, e: ast.memberExprObj(tree, id: e))
 	end 'member'
 	return false
 end 'isPurePlace'
@@ -109,8 +108,9 @@ function placeLends(c Checker, tree ast.Tree, e ast.NodeID) returns bool
 	if k == ast.NodeKind.memberExpr then return placeLends(c, tree: tree, e: ast.memberExprObj(tree, id: e))
 	if k == ast.NodeKind.selfExpr then return receiverLends(c)
 	if k == ast.NodeKind.nameExpr 'name'
-		var hitSlot as Count
-		if c.typing.names.find(e as Count, slot: hitSlot) then return (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal and isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))) or (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField and (receiverLends(c) if c.typing.names.valueAt(hitSlot).local == ast.noLocal else isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))))
+		if let hitSlot = try c.typing.names.find(e as Count) 'held'
+			return (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameLocal and isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))) or (c.typing.names.valueAt(hitSlot).kind == ast.NameKind.nameSelfField and (receiverLends(c) if c.typing.names.valueAt(hitSlot).local == ast.noLocal else isBorrowed(c.typing.localAt(c.typing.names.valueAt(hitSlot).local as Count))))
+		end 'held'
 		return false
 	end 'name'
 	panic("destructure: a place of kind {k.name} is no pure place")
@@ -216,8 +216,7 @@ function bindElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// An element keeps the brand its tuple gives it, as a let of it would.
 	let brand = brandOf(c, p: p, ms: ms, e: elem)
 	if brand != ast.noBrand then setLocalBrand(c, node: bound, brand: brand)
-	var localSlot as Count
-	if c.typing.nodeLocals.find(bound as Count, slot: localSlot) 'foundLocal'
+	if let localSlot = try c.typing.nodeLocals.find(bound as Count) 'foundLocal'
 		let local = c.typing.nodeLocals.valueAt(localSlot)
 		c.typing.elementLocals.insert(local as Count, value: true)
 		// An element that is no managed value, a view among them, is a copy of its words, whose borrows go by its type.

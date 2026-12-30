@@ -336,8 +336,9 @@ end 'bareLookup'
 // such code names the library by bare names, which mean the library's whatever the program declares, and the program's own by
 // reserved names alone, which no declaration of the program's takes.
 function compilerLookup(r Resolver, p ast.Project, name String) returns LookupResult
-	var slot as Count
-	if p.stdlib.names.find(name, slot: slot) then return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(slot)))
+	if let slot = try p.stdlib.names.find(name) 'held'
+		return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(slot)))
+	end 'held'
 	for module in p.names().libraryDeclarers(name) 'declarers'
 		if let declared = try ast.declarationNamed(p, module: module, name: name) 'declared'
 			if isDeclVisible(r, p: p, ref: declared) then return LookupResult.hit(declared)
@@ -559,8 +560,7 @@ end 'hiddenInProgram'
 // libraryModuleLookup is the declaration of name in the one library module module, when the module sees it.
 function libraryModuleLookup(r Resolver, p ast.Project, module diag.ModuleID, name String) returns LookupResult
 	let named = p.moduleAt(ast.modIndex(module))
-	var slot as Count
-	if not named.names.find(name, slot: slot) then return LookupResult.miss()
+	let slot = try named.names.find(name) otherwise return LookupResult.miss()
 	return visibleHit(r, p: p, ref: ast.DeclRef.make(module, ordinal: named.names.valueAt(slot)))
 end 'libraryModuleLookup'
 
@@ -738,8 +738,7 @@ end 'enterTypeBody'
 function enterConstraints(mutates r Resolver, p ast.Project, owner String, s ast.DeclSurface, constraints ast.ConstraintList, ofExtension bool, mutates errs diag.ErrorList)
 	for i in 0 upto constraints.count() 'cons'
 		let c = constraints.get(i).clone()
-		var hitSlot as Count
-		if r.typeParams.find(c.param, slot: hitSlot) 'hit'
+		if let hitSlot = try r.typeParams.find(c.param) 'hit'
 			let slot = r.typeParams.valueAt(hitSlot)
 			r.res.bindTypeParam(c.id, slot: slot)
 		end 'hit' else 'noHit'
@@ -783,8 +782,7 @@ function resolveTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeID, mutate
 	let off = r.tree.startOf(tr)
 	if qualCount == 0 'unqual'
 		if isTablesTypeName(tName) then r.res.namesTables = true
-		var tp as Count
-		if r.typeParams.find(tName, slot: tp) 'tp'
+		if let tp = try r.typeParams.find(tName) 'tp'
 			let slot = r.typeParams.valueAt(tp)
 			r.res.bindTypeParam(tr, slot: slot)
 		end 'tp' else 'decl'
@@ -1897,8 +1895,7 @@ function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 		resolveRawValue(r, p: p, ms: ms, raw: ed.cases.get(i).raw, errs: errs)
 		// A record that backs the cases is handed out by rawValue, so it is held to the enum's surface.
 		if ed.cases.get(i).raw != 0 and r.tree.kindOf(ed.cases.get(i).raw) == ast.NodeKind.structLitExpr 'record'
-			var boundSlot as Count
-			if r.res.decls.find(ed.cases.get(i).raw as Count, slot: boundSlot) 'foundBound'
+			if let boundSlot = try r.res.decls.find(ed.cases.get(i).raw as Count) 'foundBound'
 				let ref = r.res.decls.valueAt(boundSlot).clone()
 				r.surfaces.holdRef(p, s: s, position: "in its backing record", ref: ref, errs: errs)
 			end 'foundBound'
@@ -2119,8 +2116,7 @@ function refuseSiblingAliases(mutates r Resolver, p ast.Project, owner String, a
 end 'refuseSiblingAliases'
 
 function refuseSiblingIn(mutates r Resolver, p ast.Project, tr ast.NodeID, owner String, aliases ast.AliasDeclList, mutates errs diag.ErrorList)
-	var boundSlot as Count
-	if r.res.decls.find(tr as Count, slot: boundSlot) 'bound'
+	if let boundSlot = try r.res.decls.find(tr as Count) 'bound'
 		let ref = r.res.decls.valueAt(boundSlot).clone()
 		refuseIfSibling(r, p: p, tr: tr, ref: ref, owner: owner, aliases: aliases, errs: errs)
 	end 'bound'
@@ -2153,8 +2149,7 @@ function refuseLayerCollisions(mutates r Resolver, p ast.Project, layer String, 
 		let name = ast.declName(p, ref: ref)
 		for m in 0 upto own 'earlier'
 			if not p.moduleAt(m).tier.sharesLayer(p.moduleAt(own).tier) then continue 'earlier'
-			var declaredSlot as Count
-			if p.moduleAt(m).names.find(name, slot: declaredSlot) 'foundDeclared'
+			if let declaredSlot = try p.moduleAt(m).names.find(name) 'foundDeclared'
 				let ord = p.moduleAt(m).names.valueAt(declaredSlot)
 				refuseCollision(r, p: p, ref: ref, other: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ord), layer: layer, errs: errs)
 			end 'foundDeclared'
@@ -2246,8 +2241,9 @@ end 'notedFirst'
 
 // addMemberDeps makes the module depend on the modules of the library that members files under key.
 function addMemberDeps(mutates r Resolver, p ast.Project, members ast.LibraryMemberMap, key String)
-	var slot as Count
-	if members.find(key, slot: slot) then addModuleDeps(r, p: p, modules: members.valueAt(slot))
+	if let slot = try members.find(key) 'held'
+		addModuleDeps(r, p: p, modules: members.valueAt(slot))
+	end 'held'
 end 'addMemberDeps'
 
 // A Receiver is what the resolve tells of what a member is written after: a value, a module that qualifies a name of its
@@ -2522,8 +2518,7 @@ end 'noteAliasReach'
 // a value, which the module's constants give, and a qualified name the resolve did not bind is one the check finds.
 function reachOfTypeRef(r Resolver, p ast.Project, tr ast.NodeID, mutates reach ast.AliasReach)
 	if ast.typeRefCount(r.tree, id: tr) != 0 then reach.local = true
-	var boundSlot as Count
-	if r.res.decls.find(tr as Count, slot: boundSlot) 'bound'
+	if let boundSlot = try r.res.decls.find(tr as Count) 'bound'
 		let ref = r.res.decls.valueAt(boundSlot)
 		reachOfDecl(r, p: p, ref: ref, reach: reach)
 	end 'bound' else 'noBound'

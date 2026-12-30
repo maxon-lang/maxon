@@ -122,8 +122,7 @@ type HeldBody
 	// paramRead is the parameter that node names.
 	function paramRead(program ReadProgram, node ast.NodeID) returns ast.Param throws Miss
 		let name = try program.nameOf(node)
-		var slot as Count
-		if not params.find(name, slot: slot) then throw Miss.notFound
+		let slot = try params.find(name) otherwise throw Miss.notFound
 		return params.valueAt(slot).clone()
 	end 'paramRead'
 
@@ -136,15 +135,15 @@ type HeldBody
 	end 'statementAt'
 
 	function initOf(name String) returns ast.NodeID throws Unread
-		var slot as Count
-		if not inits.find(name, slot: slot) then throw undeclared(name)
+		let slot = try inits.find(name) otherwise throw undeclared(name)
 		return inits.valueAt(slot)
 	end 'initOf'
 
 	// madeAs is the value that the name stands for: what its declaration gives it, or what the caller's does.
 	function madeAs(name String) returns ast.NodeID throws Unread
-		var slot as Count
-		if given.find(name, slot: slot) then return given.valueAt(slot)
+		if let slot = try given.find(name) 'held'
+			return given.valueAt(slot)
+		end 'held'
 		return try self.initOf(name)
 	end 'madeAs'
 
@@ -234,8 +233,9 @@ function eagerReading(program ReadProgram, name String, decl ast.FuncDecl) retur
 			for (at, arg) in program.listed(ast.callExprArgsRef(program.parsed.tree, id: call)).enumerated() 'passed'
 				let param = try paramOf(program.parsed.tree, decl: holding, arg: arg, at: at as Count)
 				let passed = try program.nameOf(ast.argValue(program.parsed.tree, id: arg)) otherwise continue 'passed'
-				var slot as Count
-				if caller.inits.find(passed, slot: slot) then given.insert(param.name.clone(), value: caller.inits.valueAt(slot))
+				if let slot = try caller.inits.find(passed) 'held'
+					given.insert(param.name.clone(), value: caller.inits.valueAt(slot))
+				end 'held'
 			end 'passed'
 			lent = true
 		end 'run'
@@ -343,16 +343,14 @@ end 'printedRead'
 
 // isStarted is whether the name is bound to an 'async' call.
 function isStarted(program ReadProgram, body HeldBody, name String) returns bool
-	var slot as Count
-	if not body.inits.find(name, slot: slot) then return false
+	let slot = try body.inits.find(name) otherwise return false
 	return program.kindOf(body.inits.valueAt(slot)) == ast.NodeKind.asyncExpr
 end 'isStarted'
 
 // startsOverLender is whether the name is bound to a start of a function that is given the lender, whose await gives a number:
 // the promise is what is held, and not the coroutine that a destination lends it to.
 function startsOverLender(program ReadProgram, body HeldBody, name String) returns bool
-	var slot as Count
-	if not body.inits.find(name, slot: slot) then return false
+	let slot = try body.inits.find(name) otherwise return false
 	let started = body.inits.valueAt(slot)
 	if program.kindOf(started) != ast.NodeKind.asyncExpr then return false
 	let declared = try program.calleeOf(ast.asyncExprCall(program.parsed.tree, id: started)) otherwise return false
@@ -941,14 +939,12 @@ end 'assignedPlace'
 function lenderOf(program ReadProgram, body HeldBody, place String, lent bool) returns HeldLender throws Unread
 	let parts = place.split(".")
 	let base = (try parts.get(0) otherwise panic("fuzz: a place with no name")).clone()
-	var slot as Count
-	let isParam = body.params.find(base, slot: slot)
 	if parts.count() == 1 'whole'
-		if isParam then throw Unread.unrecognised("the lender '{place}' is a whole parameter")
+		if body.params.has(base) then throw Unread.unrecognised("the lender '{place}' is a whole parameter")
 		return HeldLender.variable
 	end 'whole'
 	// A field that a record's default made is the lender of a case that holds it in a variable.
-	if not isParam then return HeldLender.variable if try isDefaulted(program, body: body, name: base) else HeldLender.localField
+	let slot = try body.params.find(base) otherwise return HeldLender.variable if try isDefaulted(program, body: body, name: base) else HeldLender.localField
 	if not lent or body.params.valueAt(slot).convention != "mutates" then throw Unread.unrecognised("the lender '{place}' is a field of a parameter not given 'mutates'")
 	return HeldLender.parameterPart
 end 'lenderOf'
@@ -1053,8 +1049,7 @@ end 'readShape'
 // has the form that its last value tells, where a try keeps what its fallback makes. A second name is bound to what a call lends
 // of such a one. Any other name lends nothing.
 function lentSource(program ReadProgram, body HeldBody, name String) returns HeldOrigin throws Miss
-	var slot as Count
-	if not body.inits.find(name, slot: slot) then throw Miss.notFound
+	let slot = try body.inits.find(name) otherwise throw Miss.notFound
 	let bound = body.inits.valueAt(slot)
 	if not isLentCall(program, e: bound) then throw Miss.notFound
 	if let at = try body.lastAssignment(program, target: name) 'assigned'
@@ -1187,8 +1182,8 @@ function readsLazily(program ReadProgram, body HeldBody, e ast.NodeID) returns b
 end 'readsLazily'
 
 function isLazyParameter(body HeldBody, name String) returns bool
-	var slot as Count
-	return body.params.find(name, slot: slot) and body.params.valueAt(slot).lazy != ""
+	let slot = try body.params.find(name) otherwise return false
+	return body.params.valueAt(slot).lazy != ""
 end 'isLazyParameter'
 
 // traceRoots appends to roots the places that the value of e borrows of what outlives its statement: none for what the
@@ -1250,14 +1245,12 @@ end 'traceRoots'
 // traceName: a name whose value makes its own storage is itself the lender; any other borrows what its value does. A parameter
 // that is a number lends nothing.
 function traceName(program ReadProgram, body HeldBody, name String, mutates roots StringList) throws Unread
-	var slot as Count
-	if body.params.find(name, slot: slot) 'param'
+	if let slot = try body.params.find(name) 'param'
 		if ast.typeRefName(program.parsed.tree, id: body.params.valueAt(slot).typeRef) != "Tag" then roots.push(name.clone())
 		return
 	end 'param'
 	var under = StringList.create(0)
-	var walk as Count
-	if body.walked.find(name, slot: walk) 'element'
+	if let walk = try body.walked.find(name) 'element'
 		try traceRoots(program, body: body, e: body.walked.valueAt(walk), roots: roots)
 		return
 	end 'element'
@@ -1385,8 +1378,9 @@ function writtenKind(program ReadProgram, body HeldBody, e ast.NodeID) returns H
 	end 'call'
 	if kind == ast.NodeKind.nameExpr 'name'
 		let name = ast.nameExprName(program.parsed.tree, id: e).clone()
-		var walk as Count
-		if body.walked.find(name, slot: walk) then return try walkedKind(program, body: body, subject: body.walked.valueAt(walk))
+		if let walk = try body.walked.find(name) 'held'
+			return try walkedKind(program, body: body, subject: body.walked.valueAt(walk))
+		end 'held'
 		return try heldKind(program, body: body, e: try body.madeAs(name))
 	end 'name'
 	return try declaredKind(program, body: body, e: e)
@@ -1444,8 +1438,7 @@ function isLender(program ReadProgram, body HeldBody, e ast.NodeID) returns bool
 		let owner = try madeByOwner(program, body: body, e: e)
 		record = try program.nameOf(owner) otherwise return false
 	end 'made'
-	var at as Count
-	if not program.records.find(record, slot: at) then return false
+	let at = try program.records.find(record) otherwise return false
 	for field in program.records.valueAt(at).fields 'fields'
 		if field.typeRef != 0 and ast.typeRefName(program.parsed.tree, id: field.typeRef) == "Texts" then return true
 	end 'fields'
@@ -1478,8 +1471,7 @@ end 'walkedKind'
 
 // elementKind is what an element of the array that a typealias names is, and a String for any other type.
 function elementKind(program ReadProgram, type ast.NodeID) returns HeldKind throws Unread
-	var slot as Count
-	if not program.aliases.find(ast.typeRefName(program.parsed.tree, id: type).clone(), slot: slot) then return HeldKind.place
+	let slot = try program.aliases.find(ast.typeRefName(program.parsed.tree, id: type).clone()) otherwise return HeldKind.place
 	let instance = program.aliases.valueAt(slot).instance
 	if instance == 0 then return HeldKind.place
 	let args = program.listed(ast.typeRefTypeArgsRef(program.parsed.tree, id: instance))
@@ -1489,8 +1481,7 @@ function elementKind(program ReadProgram, type ast.NodeID) returns HeldKind thro
 end 'elementKind'
 
 function heldMethodOf(program ReadProgram, record String, method String) returns ast.FuncDecl throws Unread
-	var at as Count
-	if not program.records.find(record, slot: at) then throw Unread.unrecognised("'{record}' is no record")
+	let at = try program.records.find(record) otherwise throw Unread.unrecognised("'{record}' is no record")
 	for one in program.records.valueAt(at).methods 'methods'
 		if one.name == method then return one.clone()
 	end 'methods'
@@ -1567,8 +1558,7 @@ end 'typeOf'
 // defaultedType is the type of a field of a record that a call makes, which the cast of its default writes.
 function defaultedType(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldType throws Unread
 	let record = try madeRecordOf(program, body: body, e: ast.memberExprObj(program.parsed.tree, id: e))
-	var at as Count
-	if not program.records.find(record, slot: at) then throw Unread.unrecognised("'{record}' is no record")
+	let at = try program.records.find(record) otherwise throw Unread.unrecognised("'{record}' is no record")
 	let member = ast.memberExprName(program.parsed.tree, id: e).clone()
 	for field in program.records.valueAt(at).fields 'fields'
 		if field.name != member then continue 'fields'
@@ -1581,8 +1571,7 @@ end 'defaultedType'
 function fieldType(program ReadProgram, body HeldBody, e ast.NodeID) returns HeldType throws Unread
 	let base = try boundName(program, node: ast.memberExprObj(program.parsed.tree, id: e))
 	var record = ""
-	var slot as Count
-	if body.params.find(base, slot: slot) 'param'
+	if let slot = try body.params.find(base) 'param'
 		record = ast.typeRefName(program.parsed.tree, id: body.params.valueAt(slot).typeRef).clone()
 	end 'param' else 'local'
 		let made = try body.initOf(base)
@@ -1594,8 +1583,7 @@ function fieldType(program ReadProgram, body HeldBody, e ast.NodeID) returns Hel
 			end 'owned'
 		end 'method'
 	end 'local'
-	var at as Count
-	if not program.records.find(record, slot: at) then throw Unread.unrecognised("a field of '{base}', which is no record")
+	let at = try program.records.find(record) otherwise throw Unread.unrecognised("a field of '{base}', which is no record")
 	let member = ast.memberExprName(program.parsed.tree, id: e).clone()
 	for field in program.records.valueAt(at).fields 'fields'
 		if field.name == member then return HeldType.make(field.typeRef, borrowed: false)
@@ -1606,8 +1594,7 @@ end 'fieldType'
 // funcTypeOf is the function type that a name of a typealias stands for.
 function funcTypeOf(program ReadProgram, typeRef ast.NodeID) returns ast.NodeID throws Unread
 	let name = ast.typeRefName(program.parsed.tree, id: typeRef).clone()
-	var slot as Count
-	if not program.aliases.find(name, slot: slot) then throw Unread.unrecognised("'{name}' is no typealias")
+	let slot = try program.aliases.find(name) otherwise throw Unread.unrecognised("'{name}' is no typealias")
 	let written = program.aliases.valueAt(slot).fn
 	if written == 0 then throw Unread.unrecognised("'{name}' is no function type")
 	return written
@@ -1634,8 +1621,7 @@ end 'heldKindOf'
 // recordKind is what a value of the record is: the record of a view, or with a number beside the view the element that a
 // cursor of the program lends. A view with a default is typed by its cast.
 function recordKind(program ReadProgram, name String) returns HeldKind throws Unread
-	var slot as Count
-	if not program.records.find(name, slot: slot) then throw Unread.unrecognised("'{name}' is no record")
+	let slot = try program.records.find(name) otherwise throw Unread.unrecognised("'{name}' is no record")
 	let fields = program.records.valueAt(slot).fields.clone()
 	for field in fields 'fields'
 		if field.typeRef == 0 or ast.typeRefName(program.parsed.tree, id: field.typeRef) == "ArrayView" then return HeldKind.element if fields.count() > 1 else HeldKind.holder

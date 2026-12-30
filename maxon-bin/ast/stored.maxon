@@ -98,49 +98,40 @@ export type StoredWalk
 	// placeOf is where code stands among those the walk is in: the same text at the same type arguments. Such code runs
 	// inside itself, so a walk that followed it would not end.
 	export function placeOf(code StoredCode) returns Count throws Miss
-		var index as Count
-		if not self.findPlace(code, index: index) then throw Miss.notFound
-		return index
+		for i in 0 upto inside.count() 'outer'
+			if inside.get(i).isSameText(code) then return i
+		end 'outer'
+		throw Miss.notFound
 	end 'placeOf'
 
 	export function hasPlace(code StoredCode) returns bool
-		var index as Count
-		return self.findPlace(code, index: index)
+		return inside.containsWhere(function(each StoredCode) gives each.isSameText(code))
 	end 'hasPlace'
-
-	function findPlace(code StoredCode, sets index Count) returns bool
-		for i in 0 upto inside.count() 'outer'
-			if not inside.get(i).isSameText(code) then continue 'outer'
-			index = i
-			return true
-		end 'outer'
-		index = inside.count()
-		return false
-	end 'findPlace'
 
 	// noteOf is what the walk noted of code, given witnesses, where it has gone through it since it entered the outermost code it
 	// is in.
 	export function noteOf(mutates self, code StoredCode, witnesses WitnessList) returns StoredNote throws Miss
-		var index as Count
-		if not self.findNote(code, witnesses: witnesses, index: index) then throw Miss.notFound
+		let index = try self.followedPlace(code, witnesses: witnesses)
 		return try followed.get(index).note.clone() otherwise panic("ast: a stored note lies outside the walk")
 	end 'noteOf'
 
 	export function hasNote(mutates self, code StoredCode, witnesses WitnessList) returns bool
-		var index as Count
-		return self.findNote(code, witnesses: witnesses, index: index)
+		self.forgetLeft()
+		return followed.containsWhere(function(each FollowedCode) gives each.isOf(code, given: witnesses))
 	end 'hasNote'
 
-	function findNote(mutates self, code StoredCode, witnesses WitnessList, sets index Count) returns bool
+	// forgetLeft drops what was followed within outermost code that the walk has left.
+	function forgetLeft(mutates self)
 		if inside.count() == 0 then followed.clear()
+	end 'forgetLeft'
+
+	function followedPlace(mutates self, code StoredCode, witnesses WitnessList) returns Count throws Miss
+		self.forgetLeft()
 		for i in 0 upto followed.count() 'each'
-			if not followed.get(i).isOf(code, given: witnesses) then continue 'each'
-			index = i
-			return true
+			if followed.get(i).isOf(code, given: witnesses) then return i
 		end 'each'
-		index = followed.count()
-		return false
-	end 'findNote'
+		throw Miss.notFound
+	end 'followedPlace'
 
 	// follow notes that the walk has gone through code, given witnesses, to its end.
 	export function follow(mutates self, consumes code StoredCode, consumes witnesses WitnessList, consumes note StoredNote)
@@ -182,13 +173,11 @@ end 'readsRawValues'
 // a `let` whose value names one. Any other expression may hold any case of its type.
 export function namedCase(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Count throws Miss
 	let read = through(tree, e: e)
-	var member as Count
-	if typing.members.find(read as Count, slot: member) 'member'
+	if let member = try typing.members.find(read as Count) 'member'
 		let kind = typing.members.valueAt(member).kind
 		if kind == MemberKind.memberEnumCase or kind == MemberKind.memberUnionCase then return typing.members.valueAt(member).enumCase
 	end 'member'
-	var name as Count
-	if not typing.names.find(read as Count, slot: name) then throw Miss.notFound
+	let name = try typing.names.find(read as Count) otherwise throw Miss.notFound
 	if typing.names.valueAt(name).kind == NameKind.nameConst 'constant'
 		return try (try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(name).decl) otherwise throw Miss.notFound).namedCaseIndex()
 	end 'constant'
@@ -202,8 +191,7 @@ end 'namedCase'
 // namedRawCase is the case whose raw value the member read at site of tree answers with, where the read names it
 // (namedCase). A read through any other value answers with whichever case that value holds.
 export function namedRawCase(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Count throws Miss
-	var slot as Count
-	if not typing.members.find(site as Count, slot: slot) then throw Miss.notFound
+	let slot = try typing.members.find(site as Count) otherwise throw Miss.notFound
 	let kind = typing.members.valueAt(slot).kind
 	if not readsRawValues(kind) then throw Miss.notFound
 	if kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField then return typing.members.valueAt(slot).enumCase
@@ -424,8 +412,7 @@ end 'constantRead'
 export function constantCode(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef) returns StoredCode
 	let node = constValueNode(p, ref: ref)
 	let params = storedConstantParams(p, ms: ms, ref: ref)
-	var slot as Count
-	if typing.staticInstances.find(site as Count, slot: slot) 'instance'
+	if let slot = try typing.staticInstances.find(site as Count) 'instance'
 		return StoredCode.ofValue(ref.module, node: node, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: typing.staticInstances.valueAt(slot)).typeArgs))
 	end 'instance'
 	let args = params.clone()

@@ -333,21 +333,24 @@ export type Tree
 	end 'rewind'
 
 	export function writtenOverOf(id NodeID) returns WrittenOver throws Miss
-		var at as Count
-		if not findWrittenOver(id, at: at) then throw Miss.notFound
+		let at = self.writtenOverPlace(id)
+		if not self.holdsWrittenOver(id, at: at) then throw Miss.notFound
 		let held = try writtenOver.get(at) otherwise panic("ast: a written expression is outside the table")
 		return WrittenOver.make(held.node, root: held.root, begin: held.begin, until: held.until)
 	end 'writtenOverOf'
 
 	export function hasWrittenOver(id NodeID) returns bool
-		var at as Count
-		return findWrittenOver(id, at: at)
+		return self.holdsWrittenOver(id, at: self.writtenOverPlace(id))
 	end 'hasWrittenOver'
 
-	function findWrittenOver(id NodeID, sets at Count) returns bool
-		at = table.firstPlace(writtenOver, key: id as Count)
+	// writtenOverPlace is where the row of id lies, or goes where there is none.
+	function writtenOverPlace(id NodeID) returns Count
+		return table.firstPlace(writtenOver, key: id as Count)
+	end 'writtenOverPlace'
+
+	function holdsWrittenOver(id NodeID, at Count) returns bool
 		return at < writtenOver.count() and writtenOver.get(at).node == id
-	end 'findWrittenOver'
+	end 'holdsWrittenOver'
 
 	// inOneWritten is whether a and b each stand for a part of one written await or cancel.
 	export function inOneWritten(a NodeID, b NodeID) returns bool
@@ -364,8 +367,8 @@ export type Tree
 	// standFor records that the node id stands for what written does.
 	export function standFor(mutates self, id NodeID, written WrittenOver)
 		let over = WrittenOver.make(id, root: written.root, begin: written.begin, until: written.until)
-		var at as Count
-		if findWrittenOver(id, at: at) 'again'
+		let at = self.writtenOverPlace(id)
+		if self.holdsWrittenOver(id, at: at) 'again'
 			try writtenOver.set(at, value: over) otherwise panic("ast: a written expression is outside the table")
 		end 'again' else 'first'
 			writtenOver.insert(at, value: over)
@@ -693,8 +696,8 @@ export type Tree
 	end 'restore'
 
 	function forgetWrittenOver(mutates self, id NodeID)
-		var at as Count
-		if findWrittenOver(id, at: at) then _ = try writtenOver.remove(at) otherwise panic("ast: a written expression is outside the table")
+		let at = self.writtenOverPlace(id)
+		if self.holdsWrittenOver(id, at: at) then _ = try writtenOver.remove(at) otherwise panic("ast: a written expression is outside the table")
 	end 'forgetWrittenOver'
 
 	export function appendCaptureRefs(mutates self, useNode NodeID, depth Count)

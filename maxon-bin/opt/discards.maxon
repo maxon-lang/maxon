@@ -126,8 +126,7 @@ typealias InertRefs = Array with bool
 typealias InertNames = table.StringMap with bool
 
 function isInert(inert InertNames, name String) returns bool
-	var slot as Count
-	return inert.find(name, slot: slot) and inert.valueAt(slot)
+	return inert.getOr(name, fallback: false)
 end 'isInert'
 
 // settledInert are the inert functions of modules over those of base: the greatest set of their candidates
@@ -285,10 +284,12 @@ type EffectJoin
 
 	// nodeNamed is the node of the function that name gives: the join's own, or else the base's, or else the unknown body's.
 	function nodeNamed(name String) returns Count
-		var ownSlot as Count
-		if named.find(name, slot: ownSlot) then return named.valueAt(ownSlot)
-		var settled as Count
-		if base.named.find(name, slot: settled) then return try own + base.named.valueAt(settled) otherwise panic("opt: nodes past memory")
+		if let ownSlot = try named.find(name) 'held'
+			return named.valueAt(ownSlot)
+		end 'held'
+		if let settled = try base.named.find(name) 'held'
+			return try own + base.named.valueAt(settled) otherwise panic("opt: nodes past memory")
+		end 'held'
 		return self.unknownNode()
 	end 'nodeNamed'
 
@@ -746,8 +747,7 @@ end 'unreadValue'
 // builtinAt is the record of the lowering of the call of a built-in at the node call of facts' module, if the call is one, by
 // builtins, the place of facts' first record of each node (builtinPlaces).
 function builtinAt(facts ModuleEffects, builtins BuiltinPlaces, call ast.NodeID) returns LoweredEffects throws Miss
-	var slot as Count
-	if not builtins.find(call as Count, slot: slot) then throw Miss.notFound
+	let slot = try builtins.find(call as Count) otherwise throw Miss.notFound
 	return table.itemAt(facts.builtins, at: builtins.valueAt(slot)).copy()
 end 'builtinAt'
 

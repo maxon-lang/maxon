@@ -177,8 +177,7 @@ type CallIndex
 	// implements every interface of the set, and a send runs none but a message.
 	function runs(requirement Count, method Count, among Count, sends bool) returns bool
 		if sends and not messages.has(method) then return false
-		var slot as Count
-		if not witnesses.find(requirement, slot: slot) then return false
+		let slot = try witnesses.find(requirement) otherwise return false
 		for witness in witnesses.valueAt(slot) 'witnesses'
 			if witness.method == method and self.implementsAll(witness.owner, set: among) then return true
 		end 'witnesses'
@@ -186,8 +185,7 @@ type CallIndex
 	end 'runs'
 
 	function implementsAll(owner Count, set Count) returns bool
-		var slot as Count
-		if not implemented.find(owner, slot: slot) then panic("CallIndex: a witness of a type whose interfaces are not held")
+		let slot = try implemented.find(owner) otherwise panic("CallIndex: a witness of a type whose interfaces are not held")
 		for iface in try receivers.get(set) otherwise panic("CallIndex: a set past the list") 'needed'
 			if not implemented.valueAt(slot).contains(iface) then return false
 		end 'needed'
@@ -265,8 +263,7 @@ type Holders
 		while low > 0 'outward'
 			low = table.predecessor(low)
 			let key = try keys.get(low) otherwise panic("Holders: a key past the list")
-			var slot as Count
-			if not index.declarations.find(key, slot: slot) then panic("Holders: a declaration the index does not hold")
+			let slot = try index.declarations.find(key) otherwise panic("Holders: a declaration the index does not hold")
 			if offset < index.declarations.valueAt(slot).until then return key
 		end 'outward'
 		panic("Holders: a call outside every declaration of its module")
@@ -529,8 +526,7 @@ function addModuleCalls(p ast.Project, mutates ms ast.ModuleState, walk ModuleCa
 	for slot in typing.calls.inKeyOrder() 'calls'
 		let key = typing.calls.keyAt(slot)
 		let node = ast.nodeOf(key)
-		var walked as Count
-		if lent.find(key, slot: walked) 'factory'
+		if let walked = try lent.find(key) 'factory'
 			walk.call(p, ms: ms, index: index, info: typing.calls.valueAt(slot), node: node, form: CallForm.iteration, site: Bytes.expression(tree, node: lent.valueAt(walked)))
 			continue 'calls'
 		end 'factory'
@@ -659,15 +655,15 @@ function addWitness(mutates witnesses table.IntMap with Witnesses, requirement C
 end 'addWitness'
 
 function pushOnce(mutates into table.IntMap with table.Places, key Count, place Count)
-	var slot as Count
-	if into.find(key, slot: slot) and into.valueAt(slot).contains(place) then return
+	if let slot = try into.find(key) 'listed'
+		if into.valueAt(slot).contains(place) then return
+	end 'listed'
 	table.pushPlace(into, key: key, place: place)
 end 'pushOnce'
 
 // placesUnder are the places listed under the key, in their order.
 function placesUnder(map table.IntMap with table.Places, key Count) returns table.Places
-	var slot as Count
-	if not map.find(key, slot: slot) then return table.Places.create(0)
+	let slot = try map.find(key) otherwise return table.Places.create(0)
 	var places = map.valueAt(slot).clone()
 	places.sort()
 	return places
@@ -761,8 +757,9 @@ type AnswerFiles
 	end 'located'
 
 	function locationIn(mutates self, asked Asked, module ast.Module, key Count, from Count, until Count) returns Located throws Miss
-		var slot as Count
-		if read.find(key, slot: slot) then return try read.valueAt(slot).located(from, until: until)
+		if let slot = try read.find(key) 'held'
+			return try read.valueAt(slot).located(from, until: until)
+		end 'held'
 		let file = try PlacedFile.holding(module, at: from)
 		let entry = try AnswerFile.named(file.clone(), uri: try asked.uriOf(file.path)) otherwise AnswerFile.unnamed
 		read.insert(key, value: entry)
@@ -772,8 +769,7 @@ end 'AnswerFiles'
 
 // A declaration that no document names contributes only to the incomplete answer.
 function declarationItem(asked Asked, index CallIndex, key Count, consumes detail CallDetail, mutates files AnswerFiles, mutates incomplete IncompleteModules) returns CallItem throws Miss
-	var slot as Count
-	if not index.declarations.find(key, slot: slot) then panic("declarationItem: a callee or caller that no declaration is")
+	let slot = try index.declarations.find(key) otherwise panic("declarationItem: a callee or caller that no declaration is")
 	let declared = index.declarations.valueAt(slot)
 	let selection = try files.located(asked, module: declared.module, from: declared.at, until: declared.nameUntil, unplaced: incomplete)
 	let whole = try files.located(asked, module: declared.module, from: declared.start, until: declared.until, unplaced: incomplete)
@@ -798,14 +794,12 @@ function keyOfDeclaration(index CallIndex, place Place) returns Count throws Mis
 end 'keyOfDeclaration'
 
 function kindAt(index CallIndex, key Count) returns DeclaredKind
-	var slot as Count
-	if not index.declarations.find(key, slot: slot) then panic("kindAt: no declaration is at the key")
+	let slot = try index.declarations.find(key) otherwise panic("kindAt: no declaration is at the key")
 	return index.declarations.valueAt(slot).kind
 end 'kindAt'
 
 function nameOfDeclaration(index CallIndex, key Count) returns String
-	var slot as Count
-	if not index.declarations.find(key, slot: slot) then panic("nameOfDeclaration: no declaration is at the key")
+	let slot = try index.declarations.find(key) otherwise panic("nameOfDeclaration: no declaration is at the key")
 	return index.declarations.valueAt(slot).name.clone()
 end 'nameOfDeclaration'
 
@@ -881,8 +875,7 @@ type Listing
 					direct gives ""
 				end 'via'
 				let group = "{edge.form.ordinal} {via} {otherKey(one.other, site: site)}"
-				var held as Count
-				if groups.find(group, slot: held) 'known'
+				if let held = try groups.find(group) 'known'
 					pushSite(site, into: (try entries.get(groups.valueAt(held)) otherwise panic("Listing: a group past the entries")).sites)
 					continue 'edges'
 				end 'known'
@@ -1283,9 +1276,10 @@ end 'ItemCandidates'
 // A moved declaration can be recovered by name and kind only if the file has just one.
 function declarationOfItem(file Asked, item ExpandedItem, index CallIndex) returns Count throws Miss
 	let held = try moduleFileOf(file.snapshot, path: file.checkedPath)
-	var slot as Count
 	let written = table.pairKey(held.module, value: held.offsetOf(file.document.lines().byteOf(item.position)))
-	if index.declarations.find(written, slot: slot) and item.names(index.declarations.valueAt(slot)) then return written
+	if let slot = try index.declarations.find(written) 'declared'
+		if item.names(index.declarations.valueAt(slot)) then return written
+	end 'declared'
 	var matches = ItemCandidates.unmatched
 	for each in index.declarations.inKeyOrder() 'declarations'
 		let candidate = index.declarations.valueAt(each)

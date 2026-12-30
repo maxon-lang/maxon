@@ -212,8 +212,10 @@ end 'judgeExit'
 // judgeValue judges a node that makes a value, or passes one on: a value of a type that names a type parameter has another
 // drop, copy and comparison at another type argument. A view owns nothing, and a place that a call lends is not made.
 function judgeValue(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID, caught bool)
-	var slot as Count
-	let lent = typing.calls.find(node as Count, slot: slot) and typing.calls.valueAt(slot).result == ast.ResultConv.resultBorrowed
+	var lent = false
+	if let slot = try typing.calls.find(node as Count) 'called'
+		lent = typing.calls.valueAt(slot).result == ast.ResultConv.resultBorrowed
+	end 'called'
 	let t = ast.nodeType(typing, node: node)
 	if not lent and namesParam(p, ms: ms, t: t) and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinView then walk.found.varies = true
 	judgeBelow(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, caught: caught)
@@ -251,8 +253,7 @@ function judgeTypeQuery(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleStat
 end 'judgeTypeQuery'
 
 function judgeName(mutates walk DeedsWalk, typing ast.Typing, node ast.NodeID)
-	var slot as Count
-	if not typing.names.find(node as Count, slot: slot) then return
+	let slot = try typing.names.find(node as Count) otherwise return
 	if typing.names.valueAt(slot).kind != ast.NameKind.nameLocal then return
 	if typing.localAt(typing.names.valueAt(slot).local as Count).isLazy then walk.found.readsLazy = true
 end 'judgeName'
@@ -299,8 +300,7 @@ end 'judgeIfTry'
 // Making a closure reads and moves what it captures, and runs none of its body, whose needs alone are the code's: its
 // instances are made where the closure is.
 function judgeClosure(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
-	var slot as Count
-	if typing.closures.find(node as Count, slot: slot) 'captured'
+	if let slot = try typing.closures.find(node as Count) 'captured'
 		for capture in typing.closures.valueAt(slot).captures 'captures'
 			let outer = typing.localAt(capture.outerLocal as Count)
 			if outer.isLazy then walk.found.readsLazy = true
@@ -328,16 +328,14 @@ function judgeRecorded(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState
 	let kind = tree.kindOf(node)
 	judgeCallAt(walk, p: p, ms: ms, calls: typing.calls, node: node, written: kind == ast.NodeKind.callExpr, caught: caught)
 	judgeCallAt(walk, p: p, ms: ms, calls: typing.hooks, node: node, written: false, caught: caught)
-	var loop as Count
-	if typing.iterations.find(at, slot: loop) 'loop'
+	if let loop = try typing.iterations.find(at) 'loop'
 		for info in typing.iterations.valueAt(loop).calls() 'calls'
 			judgeCallDeeds(walk, p: p, ms: ms, info: info, written: false, caught: caught)
 		end 'calls'
 	end 'loop'
 	judgeStored(walk, p: p, ms: ms, tree: tree, typing: typing, node: node)
 	if ast.boxedTo(typing, node: node) != ast.noType and namesParam(p, ms: ms, t: ast.nodeType(typing, node: node)) then walk.found.varies = true
-	var arith as Count
-	if typing.arith.find(at, slot: arith) 'operation'
+	if let arith = try typing.arith.find(at) 'operation'
 		if not caught and operationFails(walk, p: p, ms: ms, tree: tree, typing: typing, node: node, fails: typing.arith.valueAt(arith).fails) then walk.found.leaves = true
 	end 'operation'
 	if (kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.memberExpr) and typing.consumed.has(at) then noteMoved(walk, p: p, ms: ms, t: ast.nodeType(typing, node: node))
@@ -361,8 +359,9 @@ end 'operationFails'
 
 // judgeCallAt is judgeCallDeeds of the call that calls records at node, where it records one.
 function judgeCallAt(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, calls ast.NodeCallMap, node ast.NodeID, written bool, caught bool)
-	var slot as Count
-	if calls.find(node as Count, slot: slot) then judgeCallDeeds(walk, p: p, ms: ms, info: calls.valueAt(slot), written: written, caught: caught)
+	if let slot = try calls.find(node as Count) 'held'
+		judgeCallDeeds(walk, p: p, ms: ms, info: calls.valueAt(slot), written: written, caught: caught)
+	end 'held'
 end 'judgeCallAt'
 
 // judgeCallDeeds judges the call info, which the source writes as one where written; a case of a union is made, not called.
@@ -419,9 +418,11 @@ end 'keptRuns'
 function judgeStored(mutates walk DeedsWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, node ast.NodeID)
 	var codes = ast.StoredCodeList.create(0)
 	ast.storedCodeAt(p, ms: ms, tree: tree, typing: typing, site: node, out: codes)
-	var slot as Count
-	let constant = typing.names.find(node as Count, slot: slot) and typing.names.valueAt(slot).kind == ast.NameKind.nameConst
-	if constant and typing.names.valueAt(slot).decl.module != typing.module and keptRuns(p, ms: ms, ref: typing.names.valueAt(slot).decl) then walk.found.runs = true
+	var constant = false
+	if let slot = try typing.names.find(node as Count) 'named'
+		constant = typing.names.valueAt(slot).kind == ast.NameKind.nameConst
+		if constant and typing.names.valueAt(slot).decl.module != typing.module and keptRuns(p, ms: ms, ref: typing.names.valueAt(slot).decl) then walk.found.runs = true
+	end 'named'
 	for code in codes 'codes'
 		for t in code.args 'args'
 			if namesParam(p, ms: ms, t: t) then walk.found.varies = true

@@ -216,7 +216,29 @@ export enum SuppliedMember
 		end 'member'
 	end 'takesName'
 
+	export function hasCaseProperty() returns bool
+		return match self 'member'
+			caseName or
+			casePlace or
+			caseRawValue gives true
+			deepCopy or
+			caseByName or
+			caseByRawValue or
+			caseList or
+			caseNameList or
+			keyHash or
+			keyEquality or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion gives false
+		end 'member'
+	end 'hasCaseProperty'
+
 	export function caseProperty() returns CaseProperty throws Miss
+		if not self.hasCaseProperty() then throw Miss.notFound
 		return match self 'member'
 			caseName gives CaseProperty.caseName
 			casePlace gives CaseProperty.casePlace
@@ -233,7 +255,7 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion throws Miss.notFound
+			caseCompanion gives panic("ast: a member that reads no case property")
 		end 'member'
 	end 'caseProperty'
 
@@ -268,46 +290,30 @@ function suppliesName(member SuppliedMember, kind TypeKind, name String) returns
 end 'suppliesName'
 
 export function hasSuppliedMember(kind TypeKind, name String) returns bool
-	var member as SuppliedMember
-	return findSuppliedMember(kind, name: name, member: member)
+	return SuppliedMember.allCases.containsWhere(function(each SuppliedMember) gives suppliesName(each, kind: kind, name: name))
 end 'hasSuppliedMember'
 
 export function suppliedMember(kind TypeKind, name String) returns SuppliedMember throws Miss
-	var member as SuppliedMember
-	if not findSuppliedMember(kind, name: name, member: member) then throw Miss.notFound
-	return member
+	for each in SuppliedMember.allCases 'members'
+		if suppliesName(each, kind: kind, name: name) then return each
+	end 'members'
+	throw Miss.notFound
 end 'suppliedMember'
 
-function findSuppliedMember(kind TypeKind, name String, sets member SuppliedMember) returns bool
-	for each in SuppliedMember.allCases 'members'
-		if not suppliesName(each, kind: kind, name: name) then continue 'members'
-		member = each
-		return true
-	end 'members'
-	member = SuppliedMember.caseName
-	return false
-end 'findSuppliedMember'
-
 export function casePropertyNamed(kind TypeKind, name String) returns CaseProperty throws Miss
-	var property as CaseProperty
-	if not findCaseProperty(kind, name: name, property: property) then throw Miss.notFound
-	return property
+	for member in SuppliedMember.allCases 'members'
+		if namesCaseProperty(member, kind: kind, name: name) then return try member.caseProperty() otherwise panic("ast: a member that reads a case's property names none")
+	end 'members'
+	throw Miss.notFound
 end 'casePropertyNamed'
 
 export function hasCasePropertyNamed(kind TypeKind, name String) returns bool
-	var property as CaseProperty
-	return findCaseProperty(kind, name: name, property: property)
+	return SuppliedMember.allCases.containsWhere(function(member SuppliedMember) gives namesCaseProperty(member, kind: kind, name: name))
 end 'hasCasePropertyNamed'
 
-function findCaseProperty(kind TypeKind, name String, sets property CaseProperty) returns bool
-	for member in SuppliedMember.allCases 'members'
-		if member.word() != name or not member.ofKind(kind) then continue 'members'
-		property = try member.caseProperty() otherwise continue 'members'
-		return true
-	end 'members'
-	property = CaseProperty.caseName
-	return false
-end 'findCaseProperty'
+function namesCaseProperty(member SuppliedMember, kind TypeKind, name String) returns bool
+	return member.word() == name and member.ofKind(kind) and member.hasCaseProperty()
+end 'namesCaseProperty'
 
 export function suppliedRunning(op Intrinsic) returns SuppliedMember throws Miss
 	for member in SuppliedMember.allCases 'members'
@@ -352,23 +358,15 @@ export union TakenName
 end 'TakenName'
 
 export function isTakenName(kind TypeKind, foreign ForeignKind, name String) returns bool
-	var taken as TakenName
-	return findTakenName(kind, foreign: foreign, name: name, taken: taken)
+	return namesCompanion(kind, name: name) or suppliesForeign(foreign, name: name) or hasSuppliedMember(kind, name: name)
 end 'isTakenName'
 
 export function takenName(kind TypeKind, foreign ForeignKind, name String) returns TakenName throws Miss
-	var taken as TakenName
-	if not findTakenName(kind, foreign: foreign, name: name, taken: taken) then throw Miss.notFound
-	return taken
+	if namesCompanion(kind, name: name) then return TakenName.companion
+	if suppliesForeign(foreign, name: name) then return TakenName.ofForeign
+	return TakenName.ofEvery(try suppliedMember(kind, name: name))
 end 'takenName'
 
-function findTakenName(kind TypeKind, foreign ForeignKind, name String, sets taken TakenName) returns bool
-	taken = TakenName.companion
-	if kind == TypeKind.unionTy and name == unionCasesMember then return true
-	taken = TakenName.ofForeign
-	if suppliesForeign(foreign, name: name) then return true
-	var member as SuppliedMember
-	if not findSuppliedMember(kind, name: name, member: member) then return false
-	taken = TakenName.ofEvery(member)
-	return true
-end 'findTakenName'
+function namesCompanion(kind TypeKind, name String) returns bool
+	return kind == TypeKind.unionTy and name == unionCasesMember
+end 'namesCompanion'

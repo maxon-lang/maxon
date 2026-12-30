@@ -133,11 +133,9 @@ export type FirstReaching
 	end 'file'
 
 	export function find(param TypeID, origin TypeID) returns Count throws Miss
-		var slot as Count
-		if not params.find(param as Count, slot: slot) then throw Miss.notFound
+		let slot = try params.find(param as Count) otherwise throw Miss.notFound
 		let of = params.valueAt(slot)
-		var held as Count
-		if not table.itemAt(declarations, at: of).find(origin as Count, slot: held) then throw Miss.notFound
+		let held = try table.itemAt(declarations, at: of).find(origin as Count) otherwise throw Miss.notFound
 		return table.itemAt(declarations, at: of).valueAt(held)
 	end 'find'
 end 'FirstReaching'
@@ -347,34 +345,34 @@ export type BoundsAsked
 	// argument and bound are the brands of the type and of the interface that a bound holds it at, noBrand for a question
 	// that reads none.
 	export function answerOf(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Brand = noBrand, bound Brand = noBrand) returns Count throws Miss
-		var answer as Count
-		if not findAnswer(what, t: t, iface: iface, by: by, argument: argument, bound: bound, answer: answer) then throw Miss.notFound
-		return answer
+		var past = self.latestRow(t)
+		while past > 0 'rows'
+			let row = table.itemAt(rows, at: past - 1)
+			if row.isFor(what, at: iface, via: by, held: argument, under: bound) then return row.answer
+			past = row.before
+		end 'rows'
+		throw Miss.notFound
 	end 'answerOf'
 
 	export function hasAnswer(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Brand = noBrand, bound Brand = noBrand) returns bool
-		var answer as Count
-		return findAnswer(what, t: t, iface: iface, by: by, argument: argument, bound: bound, answer: answer)
-	end 'hasAnswer'
-
-	function findAnswer(what AskedFor, t TypeID, iface TypeID, by TypeID, argument Brand, bound Brand, sets answer Count) returns bool
-		answer = 0
-		if latest.count() == 0 then return false
-		var past = table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+		var past = self.latestRow(t)
 		while past > 0 'rows'
 			let row = table.itemAt(rows, at: past - 1)
-			if row.what == what and row.iface == iface and row.by == by and row.argument == argument and row.bound == bound 'found'
-				answer = row.answer
-				return true
-			end 'found'
+			if row.isFor(what, at: iface, via: by, held: argument, under: bound) then return true
 			past = row.before
 		end 'rows'
 		return false
-	end 'findAnswer'
+	end 'hasAnswer'
+
+	// latestRow is one more than the place of the last row noted of t, or 0, as a row's before is.
+	function latestRow(t TypeID) returns Count
+		if latest.count() == 0 then return 0
+		return table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+	end 'latestRow'
 
 	export function note(mutates self, what AskedFor, t TypeID, iface TypeID, by TypeID = noType, answer Count, argument Brand = noBrand, bound Brand = noBrand)
 		if latest.count() == 0 then latest.push(table.IntMap.new())
-		let before = table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+		let before = self.latestRow(t)
 		rows.push(AskedRow.make(what, iface: iface, by: by, argument: argument, bound: bound, answer: answer, before: before))
 		latest.get(0).insert(t as Count, value: rows.count())
 	end 'note'
@@ -404,6 +402,10 @@ type AskedRow
 	static function make(what AskedFor, iface TypeID, by TypeID, argument Brand, bound Brand, answer Count, before Count) returns Self
 		return Self{what: what, iface: iface, by: by, argument: argument, bound: bound, answer: answer, before: before}
 	end 'make'
+
+	function isFor(asked AskedFor, at TypeID, via TypeID, held Brand, under Brand) returns bool
+		return what == asked and iface == at and by == via and argument == held and bound == under
+	end 'isFor'
 end 'AskedRow'
 
 typealias AskedRows = Array with AskedRow
