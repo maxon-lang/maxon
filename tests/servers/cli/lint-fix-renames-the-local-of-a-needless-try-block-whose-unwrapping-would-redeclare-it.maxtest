@@ -1,0 +1,29 @@
+let LintFixRedeclareShadowingCaseDirName = "cli-lint-fix-renames-a-try-block-s-local-that-shadows-an-outer-one"
+
+let LintFixRedeclareShadowing = "function announce(word String)\n\tprint(\"\{word\}\\n\")\nend 'announce'\n\nfunction main() returns ExitCode\n\tlet n = 1\n\ttry 'work'\n\t\tlet n = 2\n\t\tannounce(\"\{n\}\")\n\tend 'work' otherwise 'failed'\n\t\tprint(\"failed\\n\")\n\tend 'failed'\n\tannounce(\"\{n\}\")\n\treturn 0\nend 'main'\n"
+
+let LintFixRedeclareShadowingRepaired = "function announce(word String)\n\tprint(\"\{word\}\\n\")\nend 'announce'\n\nfunction main() returns ExitCode\n\tlet n = 1\n\tlet n2 = 2\n\tannounce(\"\{n2\}\")\n\tannounce(\"\{n\}\")\n\treturn 0\nend 'main'\n"
+
+let LintFixRedeclaredCaseDirName = "cli-lint-fix-renames-a-try-block-s-local-that-a-later-declaration-reuses"
+
+let LintFixRedeclared = "function announce(word String)\n\tprint(\"\{word\}\\n\")\nend 'announce'\n\nfunction main() returns ExitCode\n\ttry 'work'\n\t\tlet n = 1\n\t\tannounce(\"\{n\}\")\n\tend 'work' otherwise 'failed'\n\t\tprint(\"failed\\n\")\n\tend 'failed'\n\tlet n = 2\n\tannounce(\"\{n\}\")\n\treturn 0\nend 'main'\n"
+
+let LintFixRedeclaredRepaired = "function announce(word String)\n\tprint(\"\{word\}\\n\")\nend 'announce'\n\nfunction main() returns ExitCode\n\tlet n2 = 1\n\tannounce(\"\{n2\}\")\n\tlet n = 2\n\tannounce(\"\{n\}\")\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix unwraps a needless try block whose local shadows an outer one, and renames the local'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixRedeclareShadowing)]
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixRedeclareShadowingRepaired)]
+	let treeCase = harness.TreeCase.staged(LintFixRedeclareShadowingCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program whose needless try block declares the name an enclosing block declares and reads after the try")
+	treeCase.expectRun(["execute", "app"], exitCode: 0, stdout: "2\n1\n", stderr: "", left: repaired, what: "the program that `maxon lint --fix app` wrote, whose names mean what they did")
+	treeCase.discard()
+end 'lint --fix unwraps a needless try block whose local shadows an outer one, and renames the local'
+
+test 'lint --fix unwraps a needless try block whose local a later declaration of the enclosing block reuses, and renames the local'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixRedeclared)]
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixRedeclaredRepaired)]
+	let treeCase = harness.TreeCase.staged(LintFixRedeclaredCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program whose needless try block declares a name the enclosing block declares again after the try")
+	treeCase.expectRun(["execute", "app"], exitCode: 0, stdout: "1\n2\n", stderr: "", left: repaired, what: "the program that `maxon lint --fix app` wrote, whose names mean what they did")
+	treeCase.discard()
+end 'lint --fix unwraps a needless try block whose local a later declaration of the enclosing block reuses, and renames the local'
