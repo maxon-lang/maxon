@@ -1,0 +1,49 @@
+// How far the declarations that are added are seen: as far as those that name them need (E3167).
+
+// declaringStarts are what starts the line that declares a type.
+let declaringStarts = ["typealias ", "foreign pointer ", "type ", "union "]
+
+// seenAs is text, the declaration of a type, with word before the line of each of its declarations: none where word is
+// empty.
+function seenAs(text String, word String) returns String
+	if word.isEmpty() then return text.clone()
+	var lines = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		let code = line.trim()
+		var isDeclaring = false
+		for start in declaringStarts 'starts'
+			isDeclaring = isDeclaring or code.startsWith(start)
+		end 'starts'
+		lines.push("{indentationAt(line, at: line.byteLength())}{word} {code}" if isDeclaring else line.clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'seenAs'
+
+// seenBlocks are blocks, the declarations of the types called names, each as far seen as shown says of it, and as far as
+// another of them that is seen names it.
+function seenBlocks(blocks StringArray, names StringArray, shown TextByName) returns StringArray
+	var words = StringArray.create(0)
+	for name in names 'named'
+		words.push(shown.getOr(name, fallback: "").clone())
+	end 'named'
+	var widened = true
+	while widened 'widening'
+		widened = false
+		for (at, block) in blocks.enumerated() 'blocks'
+			let word = table.itemAt(words, at: at as Count).clone()
+			if word.isEmpty() then continue 'blocks'
+			for part in codeOf(block).split(" ") 'parts'
+				for (other, name) in names.enumerated() 'names'
+					if name != part or not isWider(word, than: table.itemAt(words, at: other as Count)) then continue 'names'
+					table.setItemAt(words, at: other as Count, value: word.clone())
+					widened = true
+				end 'names'
+			end 'parts'
+		end 'blocks'
+	end 'widening'
+	var seen = StringArray.create(0)
+	for (at, block) in blocks.enumerated() 'seen'
+		seen.push(seenAs(block, word: table.itemAt(words, at: at as Count)))
+	end 'seen'
+	return seen
+end 'seenBlocks'

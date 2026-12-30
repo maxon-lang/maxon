@@ -101,10 +101,15 @@ export type DirectoryDeclarations implements Cloneable
 	// conditioned are the names that a file declares under a `#if`, and the foreign functions of the foreign type there, by
 	// keyOf, each with where it first stands: `in decls.maxon under `#if os(Linux)``.
 	var conditioned as ConditionsByName
+	// shown are, by name, the widest word of visibility of the declarations whose users must see the types that they write
+	// (E3167): a type that is added under one of those names has it.
+	var shown as TextByName
+	// unfit are the types that a value of C's may be none of.
+	export var unfit as UnfitTypes
 
 	// none is what a new file is written beside.
 	export static function none() returns DirectoryDeclarations
-		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), unions: NameSet.new(), raws: RawByName.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new()}
+		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), unions: NameSet.new(), raws: RawByName.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new(), shown: TextByName.new(), unfit: UnfitTypes.none()}
 	end 'none'
 
 	// digest is that of what the directory declares for the target. What only other branches declare is part of it where
@@ -116,6 +121,9 @@ export type DirectoryDeclarations implements Cloneable
 		// A signature decides nothing that is lacking, a member being known by its name, and what of it crosses to C is held to
 		// the compiled program.
 		held.raws = RawByName.new()
+		// Neither how far a type is seen nor what it holds lacks anything.
+		held.shown = TextByName.new()
+		held.unfit = UnfitTypes.none()
 		var h = table.Hasher.new()
 		digestDirectoryDeclarations(h, v: held)
 		return h.digest()
@@ -346,6 +354,65 @@ export type DirectoryDeclarations implements Cloneable
 		end 'methods'
 	end 'takeSignatures'
 
+	// takeShown keeps how far each type that the module m writes is to be seen. A function's result is free.
+	function takeShown(mutates self, m ast.ParsedModule)
+		for d in m.decls 'decls'
+			match d 'd'
+				funcDecl(f) then self.showSignature(m.tree, f: f)
+				constDecl(c) then self.show(m.tree, root: c.id, word: c.visibility)
+				typeDecl(td) then self.showType(m.tree, td: td)
+				unionDecl(u) then self.showUnion(m.tree, u: u)
+				enumDecl(e) then self.showMembers(m.tree, methods: e.methods, statics: e.statics)
+				extensionDecl(x) then self.showMembers(m.tree, methods: x.methods, statics: x.statics)
+				aliasDecl(a) then self.show(m.tree, root: a.id, word: a.visibility)
+				interfaceDecl(i) then self.show(m.tree, root: i.id, word: i.visibility)
+			end 'd'
+		end 'decls'
+	end 'takeShown'
+
+	function showType(mutates self, tree ast.Tree, td ast.TypeDecl)
+		for field in td.fields 'fields'
+			if field.typeRef != 0 as ast.NodeID then self.show(tree, root: field.typeRef, word: narrowerWord(field.visibility, b: td.visibility))
+		end 'fields'
+		for a in td.aliases 'aliases'
+			self.show(tree, root: a.id, word: narrowerWord(a.visibility, b: td.visibility))
+		end 'aliases'
+		self.showMembers(tree, methods: td.methods, statics: td.statics)
+	end 'showType'
+
+	function showUnion(mutates self, tree ast.Tree, u ast.UnionDecl)
+		for held in u.cases 'cases'
+			for payload in held.fields 'payloads'
+				self.show(tree, root: payload.typeRef, word: u.visibility)
+			end 'payloads'
+		end 'cases'
+		self.showMembers(tree, methods: u.methods, statics: u.statics)
+	end 'showUnion'
+
+	function showMembers(mutates self, tree ast.Tree, methods ast.FuncDeclList, statics ast.ConstDeclList)
+		for method in methods 'methods'
+			self.showSignature(tree, f: method)
+		end 'methods'
+		for held in statics 'statics'
+			self.show(tree, root: held.id, word: held.visibility)
+		end 'statics'
+	end 'showMembers'
+
+	function showSignature(mutates self, tree ast.Tree, f ast.FuncDecl)
+		for param in f.params 'params'
+			if param.typeRef != 0 as ast.NodeID then self.show(tree, root: param.typeRef, word: f.visibility)
+		end 'params'
+		if f.throwsRef != 0 as ast.NodeID then self.show(tree, root: f.throwsRef, word: f.visibility)
+	end 'showSignature'
+
+	function show(mutates self, tree ast.Tree, root ast.NodeID, word String)
+		if word.isEmpty() then return
+		for name in writtenTypes(tree, root: root) 'names'
+			let held = shown.getOr(name, fallback: "")
+			if isWider(word, than: held) then shown.insert(name.clone(), value: word.clone())
+		end 'names'
+	end 'show'
+
 	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, typeName String, mutates starts DeclarationStarts)
 		if x.isInt or ast.typeRefName(tree, id: x.target) != typeName then return
 		self.takeNames(tree, methods: x.methods, statics: x.statics, aliases: x.aliases, starts: starts)
@@ -353,7 +420,10 @@ export type DirectoryDeclarations implements Cloneable
 
 	// takeSource is take of m, the module of source, which is kept for its marks.
 	function takeSource(mutates self, consumes m ast.ParsedModule, source DirectorySource, mutates modules ParsedModules, typeName String, isTests bool)
-		if not isTests then self.takeRaws(m, source: source, typeName: typeName)
+		if not isTests 'sources'
+			self.takeRaws(m, source: source, typeName: typeName)
+			self.takeShown(m)
+		end 'sources'
 		var starts = DeclarationStarts.new()
 		self.take(m, typeName: typeName, isTests: isTests, starts: starts)
 		modules.push(m)
@@ -364,10 +434,24 @@ export type DirectoryDeclarations implements Cloneable
 		var every = DirectoryDeclarations.none()
 		var starts = DeclarationStarts.new()
 		every.take(m, typeName: typeName, isTests: isTests, starts: starts)
+		if not isTests then self.takeShown(m)
 		let lines = SourceLines.of(source.text)
 		let file = ast.lastComponent(source.path)
 		keepConditions(conditioned, starts: starts.nodes, tree: m.tree, lines: lines, file: file)
 	end 'takeBranches'
+
+	// judgeTypes keeps unfit, of the types that modules declare in the files of sources, which are in that order.
+	function judgeTypes(mutates self, modules ParsedModules, sources DirectorySources, typeName String, target ast.Target)
+		var written = JudgedTypes.new()
+		for (at, m) in modules.enumerated() 'modules'
+			let source = try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source")
+			if not source.path.endsWith(ast.testFileExtension) then written.take(m, at: at as Count, typeName: typeName)
+		end 'modules'
+		unfit = written.judged(modules, system: target.system)
+		for at in tops.inKeyOrder() 'tops'
+			if tops.valueAt(at) == Declared.foreignPointer then unfit.takePointer(tops.keyAt(at))
+		end 'tops'
+	end 'judgeTypes'
 
 	// marksOf are the marks that stand in the module m of source. A name that the directory declares is no mark.
 	function marksOf(m ast.ParsedModule, source DirectorySource) returns OpenMarks
@@ -683,6 +767,7 @@ export function besideDeclarations(others DirectorySources, typeName String, tar
 			unparsed(errors) then return ReadBeside.unparsed(source.path.clone(), errors: errors)
 		end 'source'
 	end 'sources'
+	declared.judgeTypes(modules, sources: others, typeName: typeName, target: target)
 	return ReadBeside.read(declared)
 end 'besideDeclarations'
 
@@ -704,6 +789,7 @@ export function presentDeclarations(declarations DirectorySource, others Directo
 	let own = try modules.get(0) otherwise panic("safeffigen: the declarations are not parsed")
 	let foreignType = try foreignTypeOf(own, typeName: typeName) otherwise return withoutType(declarations, typeName: typeName)
 	present.written.placeEnd(declarations, tree: own.tree, foreignType: foreignType)
+	present.declared.judgeTypes(modules, sources: sources, typeName: typeName, target: target)
 	// After every file is taken: a name that one of them declares is no mark in another.
 	for (at, m) in modules.enumerated() 'marks'
 		let source = try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source")
@@ -751,6 +837,14 @@ export function foreignTypePlace(source DirectorySource, typeName String, target
 	let td = try foreignTypeOf(m, typeName: typeName)
 	return ast.locateTextOffset(m.tree.lineTable, files: m.files, offset: m.tree.startOf(td.id))
 end 'foreignTypePlace'
+
+function isWider(word String, than String) returns bool
+	return ast.visibilityOf(word).ordinal > ast.visibilityOf(than).ordinal
+end 'isWider'
+
+function narrowerWord(a String, b String) returns String
+	return b.clone() if isWider(a, than: b) else a.clone()
+end 'narrowerWord'
 
 function typeKind(td ast.TypeDecl) returns Declared
 	return match ast.declaredForeignKind(td) 'kind'

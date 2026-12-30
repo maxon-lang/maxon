@@ -173,8 +173,8 @@ end 'readableName'
 
 // requireHintedName throws where a function that the hint of the function called hint speaks of cannot have name, saying
 // why between lead and tail.
-function requireHintedName(name String, hint String, lead String, tail String) throws HintRefusal
-	try requireWritableName(name) otherwise (left) 'unwritable'
+function requireHintedName(name String, typeName String, hint String, lead String, tail String) throws HintRefusal
+	try requireWritableName(name, typeName: typeName) otherwise (left) 'unwritable'
 		match left 'why'
 			because(why) then throw refusedHint(hint, why: "{lead}{why}{tail}")
 		end 'why'
@@ -223,7 +223,7 @@ extension Writer
 				throw refusedHint(hint.name, why: "it names no function that the library's own headers declare: correct its `name:`, or take the hint out")
 			end 'absent'
 			let f = table.itemAt(shapes.d.functions, at: id).clone()
-			try requireHintedName(f.name, hint: f.name, lead: "no method can be called `{f.name}`, since it ", tail: "; take the hint out")
+			try requireHintedName(f.name, typeName: request.typeName, hint: f.name, lead: "no method can be called `{f.name}`, since it ", tail: "; take the hint out")
 			let outputs = try self.requireOutputs(hint, f: f)
 			try self.requireStatus(hint, f: f)
 			try self.requireEnding(hint, f: f, outputs: outputs, ended: ended)
@@ -234,7 +234,7 @@ extension Writer
 	// requireOutputs gives the outputs of hint among the parameters of f, each of which is of a kind that a hint takes.
 	function requireOutputs(hint FunctionHint, f cheader.CFunction) returns TakenOutputs throws HintRefusal
 		let names = parameterNamesOf(shapes.d, f: f)
-		let outputs = try outputPositions(hint, names: names) otherwise (unplaced) 'unplaced'
+		let outputs = try outputPositions(hint, names: names, by: NamedBy.header) otherwise (unplaced) 'unplaced'
 			match unplaced 'why'
 				because(why) then throw refusedHint(hint.name, why: why.clone())
 			end 'why'
@@ -304,7 +304,7 @@ extension Writer
 	function requireEnder(hint FunctionHint, id Count) returns cheader.CRecordId throws HintRefusal
 		let f = table.itemAt(shapes.d.functions, at: id).clone()
 		if f.symbol != f.name then throw refusedHint(hint.name, why: "`endsWith:` names `{f.name}`, which the library calls `{f.symbol}`: a hint does not take such a function yet")
-		try requireHintedName(f.symbol, hint: hint.name, lead: "`endsWith:` names `{f.name}`, which ", tail: "")
+		try requireHintedName(f.symbol, typeName: request.typeName, hint: hint.name, lead: "`endsWith:` names `{f.name}`, which ", tail: "")
 		let record = try shapes.endedRecord(f) otherwise 'other'
 			var types = StringArray.create(0)
 			for parameter in shapes.d.types.signatureAt(f.signature).parameters 'parameters'
@@ -399,6 +399,16 @@ extension Writer
 		return declared
 	end 'runDeclarations'
 
+	// runUnfit are the types that a value of C's may be none of, among those that are there and the foreign pointers that
+	// this run writes.
+	function runUnfit() returns UnfitTypes
+		var unfit = present.unfit.clone()
+		for item in reach.items 'items'
+			if item.key.kind == ItemKind.foreignPointer then unfit.takePointer(shapes.nameOf(item.key))
+		end 'items'
+		return unfit
+	end 'runUnfit'
+
 	// prepareMethods makes the method of each hint that the declarations lack: none where a member has C's name already,
 	// whatever it is, and none yet where a mark stands in what it is written from.
 	function prepareMethods(mutates self, bare ast.Project) throws HintRefusal
@@ -406,6 +416,7 @@ extension Writer
 		try self.requireNamesFree(bare)
 		try self.requireHintedFunctions()
 		let declared = self.runDeclarations()
+		let unfit = self.runUnfit()
 		for hint in request.hints.clone() 'hints'
 			let id = try self.ownFunction(hint.name) otherwise continue 'hints'
 			let f = table.itemAt(shapes.d.functions, at: id).clone()
@@ -417,7 +428,7 @@ extension Writer
 				self.keepApart(hint.name.clone(), why: self.conditionToChange(present.whereMethodElsewhere(hint.name)))
 				continue 'hints'
 			end 'elsewhere'
-			let text = try methodText(hint, declared: declared, typeName: request.typeName) otherwise (no) 'unwritten'
+			let text = try methodText(hint, declared: declared, typeName: request.typeName, unfit: unfit) otherwise (no) 'unwritten'
 				match no 'why'
 					undeclared or
 					undecided then continue 'hints'

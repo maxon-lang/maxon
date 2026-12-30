@@ -1,0 +1,214 @@
+// A call checks what C wrote against its declared type after C has run, and one that fails there gives the program nothing
+// that C made. These are the types of the directory of which a value of C's may be none.
+
+// WrittenAlias is a number type of the directory that implements another.
+type WrittenAlias
+	let alias as ast.AliasDecl
+	// base is the name of the type that it `implements`.
+	let base as String
+	let module as Count
+
+	static function make(consumes alias ast.AliasDecl, consumes base String, module Count) returns WrittenAlias
+		return WrittenAlias{alias: alias, base: base, module: module}
+	end 'make'
+end 'WrittenAlias'
+
+typealias WrittenAliases = Array with WrittenAlias
+
+typealias AliasByName = table.StringMap with Count
+
+typealias TextByName = table.StringMap with String
+
+// ForeignQualifier is what a name of a C scalar may be written after.
+let foreignQualifier = "foreign."
+
+// UnfitFound is why a value of C's may be none of a type.
+union UnfitFound
+	// narrowed is a number type that lacks values of the C scalar that it is over.
+	narrowed(name String, scalar String)
+	// holder is a record with such a number in it, and pointer a foreign pointer, which is never null.
+	holder(name String)
+	pointer(name String)
+	// elsewhere is a type that another module declares, which nothing here holds to C's.
+	elsewhere(name String)
+
+	function fault() returns String
+		return match self 'found'
+			narrowed(name, scalar) gives "`{name}` is narrower than C's `{scalar}`"
+			holder(name) gives "`{name}` holds a number narrower than its C type"
+			pointer(name) gives "a `{name}` that C leaves null fails the call"
+			elsewhere(name) gives "`{name}` is of another module, where it cannot be held to C's type"
+		end 'found'
+	end 'fault'
+
+	// remedy is what to do at written, the status's type or the parameter's name.
+	function remedy(written String) returns String
+		return match self 'found'
+			narrowed(name, scalar) gives "write `{scalar}`, or give `{name}` the whole range of `{scalar}`"
+			holder(name) gives "give each number of `{name}` the whole range of its C type"
+			pointer(_) gives "name `{written}` in `outputs:`, or take the hint out"
+			elsewhere(_) gives "write the C type that it stands for"
+		end 'found'
+	end 'remedy'
+end 'UnfitFound'
+
+export type UnfitTypes implements Cloneable
+	// narrowed are the number types that lack values of the C scalar that they are over, each with that scalar.
+	var narrowed as TextByName
+	// holders are the records that hold such a number, however deep.
+	var holders as NameSet
+	var pointers as NameSet
+
+	static function none() returns UnfitTypes
+		return UnfitTypes{narrowed: TextByName.new(), holders: NameSet.new(), pointers: NameSet.new()}
+	end 'none'
+
+	function takePointer(mutates self, name String)
+		pointers.insert(name.clone(), value: true)
+	end 'takePointer'
+
+	// foundIn is why a value of the type that typeText writes may be none of it. One of which every value of C's is one is a
+	// miss.
+	function foundIn(typeText String) returns UnfitFound throws Miss
+		for word in spelledType(typeText).split(" ") 'words'
+			let name = (try word.cutPrefix(foreignQualifier) otherwise word).clone()
+			if narrowed.has(name) then return UnfitFound.narrowed(name.clone(), scalar: narrowed.getOr(name, fallback: "").clone())
+			if holders.has(name) then return UnfitFound.holder(name.clone())
+			if pointers.has(name) then return UnfitFound.pointer(name.clone())
+			if name.contains(".") then return UnfitFound.elsewhere(name.clone())
+		end 'words'
+		throw Miss.notFound
+	end 'foundIn'
+end 'UnfitTypes'
+
+// JudgedTypes gathers the number types and the records that the files of the directory declare for the target.
+type JudgedTypes
+	var aliases as WrittenAliases
+	var aliasAt as AliasByName
+	var records as StringArray
+	// fields are, of each of records, the names that the types of its fields write.
+	var fields as Array with StringArray
+
+	static function new() returns JudgedTypes
+		return JudgedTypes{aliases: WrittenAliases.create(0), aliasAt: AliasByName.new(), records: StringArray.create(0), fields: Array.create(0)}
+	end 'new'
+
+	// take keeps what the module m, the one of the number at, declares: typeName's member types are named as they stand.
+	function take(mutates self, m ast.ParsedModule, at Count, typeName String)
+		for d in m.decls 'decls'
+			match d 'd'
+				aliasDecl(a) then self.takeAlias(m.tree, a: a, module: at)
+				typeDecl(td) then self.takeType(m.tree, td: td, module: at, typeName: typeName)
+				extensionDecl(x) then self.takeExtension(m.tree, x: x, module: at, typeName: typeName)
+				funcDecl or
+				constDecl or
+				enumDecl or
+				unionDecl or
+				interfaceDecl then continue 'decls'
+			end 'd'
+		end 'decls'
+	end 'take'
+
+	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, module Count, typeName String)
+		if x.isInt or ast.typeRefName(tree, id: x.target) != typeName then return
+		self.takeAliases(tree, declared: x.aliases, module: module)
+	end 'takeExtension'
+
+	function takeAliases(mutates self, tree ast.Tree, declared ast.AliasDeclList, module Count)
+		for a in declared 'declared'
+			self.takeAlias(tree, a: a, module: module)
+		end 'declared'
+	end 'takeAliases'
+
+	function takeAlias(mutates self, tree ast.Tree, a ast.AliasDecl, module Count)
+		// A range that implements nothing crosses to no C.
+		if a.parent == 0 as ast.NodeID or aliasAt.has(a.name) then return
+		aliasAt.insert(a.name.clone(), value: aliases.count())
+		aliases.push(WrittenAlias.make(a.clone(), base: unqualified(ast.typeRefWritten(tree, tr: a.parent)), module: module))
+	end 'takeAlias'
+
+	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, module Count, typeName String)
+		match ast.declaredForeignKind(td) 'kind'
+			library then self.takeLibraryType(tree, td: td, module: module, typeName: typeName)
+			ordinary then self.takeRecord(tree, td: td)
+			pointer or
+			kept or
+			block or
+			maybeNull then return
+		end 'kind'
+	end 'takeType'
+
+	function takeLibraryType(mutates self, tree ast.Tree, td ast.TypeDecl, module Count, typeName String)
+		if td.name == typeName then self.takeAliases(tree, declared: td.aliases, module: module)
+	end 'takeLibraryType'
+
+	function takeRecord(mutates self, tree ast.Tree, td ast.TypeDecl)
+		var written = StringArray.create(0)
+		for field in td.fields 'fields'
+			if field.typeRef == 0 as ast.NodeID then continue 'fields'
+			for name in writtenTypes(tree, root: field.typeRef) 'names'
+				written.push(unqualified(name))
+			end 'names'
+		end 'fields'
+		records.push(td.name.clone())
+		fields.push(written)
+	end 'takeRecord'
+
+	// judged are the types of these that a value of C's may be none of on system, modules being those that were taken.
+	function judged(modules ParsedModules, system ast.TargetSystem) returns UnfitTypes
+		var unfit = UnfitTypes.none()
+		for held in aliases 'aliases'
+			let scalar = try self.scalarOf(held) otherwise continue 'aliases'
+			let m = try modules.get(held.module) otherwise panic("safeffigen: a type of a module that was not taken")
+			if not ast.coversForeignScalar(held.alias, scalar: scalar, modID: 0 as diag.ModuleID, tree: m.tree, system: system) then unfit.narrowed.insert(held.alias.name.clone(), value: scalar.name.clone())
+		end 'aliases'
+		var found = true
+		while found 'holders'
+			found = false
+			for (at, record) in records.enumerated() 'records'
+				if unfit.holders.has(record) then continue 'records'
+				for name in table.itemAt(fields, at: at as Count) 'fields'
+					if not unfit.narrowed.has(name) and not unfit.holders.has(name) then continue 'fields'
+					unfit.holders.insert(record.clone(), value: true)
+					found = true
+					break 'fields'
+				end 'fields'
+			end 'records'
+		end 'holders'
+		return unfit
+	end 'judged'
+
+	// scalarOf is the C scalar that held is over, through the types that it implements. One over none is a miss.
+	function scalarOf(held WrittenAlias) returns ast.ForeignScalar throws Miss
+		var base = held.base.clone()
+		// Types that implement each other are over no scalar.
+		for _ in 0 upto aliases.count() 'chain'
+			if not aliasAt.has(base) then break 'chain'
+			base = table.itemAt(aliases, at: aliasAt.getOr(base, fallback: 0)).base.clone()
+		end 'chain'
+		for scalar in ast.ForeignScalar.allCases 'scalars'
+			if scalar.name == base then return scalar
+		end 'scalars'
+		throw Miss.notFound
+	end 'scalarOf'
+end 'JudgedTypes'
+
+// spelledType is a type as it is written, where the words of a signature stand its `.` apart.
+function spelledType(typeText String) returns String
+	return typeText.replace(" . ", with: ".")
+end 'spelledType'
+
+function unqualified(name String) returns String
+	return (try name.cutPrefix(foreignQualifier) otherwise name).clone()
+end 'unqualified'
+
+// writtenTypes are the names that the type at root, and each type within it, is written with.
+function writtenTypes(tree ast.Tree, root ast.NodeID) returns StringArray
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(tree, root: root, out: nodes)
+	var names = StringArray.create(0)
+	for node in nodes 'nodes'
+		if tree.kindOf(node) == ast.NodeKind.typeRef then names.push(ast.typeRefWritten(tree, tr: node))
+	end 'nodes'
+	return names
+end 'writtenTypes'

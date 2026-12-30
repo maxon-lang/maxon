@@ -115,6 +115,18 @@ function integerAliasBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) ret
 	return try writtenBounds(modID, tree: tree, alias: alias, errs: errs)
 end 'integerAliasBounds'
 
+// numberAliasBounds are the numbers that an integer alias holds, by its range or its bit pattern. An alias of no integer,
+// or of a bit pattern of no legal width, is a miss.
+function numberAliasBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns IntBounds throws Miss
+	if alias.number != bitsKeyword or alias.high.id != (0 as NodeID) then return try integerAliasBounds(modID, tree: tree, alias: alias)
+	if not isLegalBitWidth(alias.low.value) then throw Miss.notFound
+	return bitsBounds(alias.low.value.lo)
+end 'numberAliasBounds'
+
+function bitsBounds(width Count) returns IntBounds
+	return IntBounds.make(I128.zero(), hi: I128.fromCount(u64MaxCount shr (try 64 - width otherwise 0 as Count)))
+end 'bitsBounds'
+
 // The lowest is above the highest where the range holds no number.
 function writtenBounds(modID diag.ModuleID, tree Tree, alias AliasDecl, mutates errs diag.ErrorList) returns IntBounds throws Miss
 	let lo = try boundValue(modID, tree: tree, b: alias.low, errs: errs)
@@ -221,7 +233,8 @@ function declareBitsAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Ali
 	end 'illegal'
 	let width = ad.low.value.lo
 	var e = TypeEntry.make(TypeKind.intRange, name: ad.name.clone())
-	e.setRange(TargetRange.single(I128.zero(), hi: I128.fromCount(u64MaxCount shr (try 64 - width otherwise 0 as Count))))
+	let bounds = bitsBounds(width)
+	e.setRange(TargetRange.single(bounds.lo.clone(), hi: bounds.hi.clone()))
 	e.bitsWidth = width
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareBitsAlias'

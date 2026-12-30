@@ -15,6 +15,11 @@ export type ForeignScope
 		return ForeignScope{module: module, longIsWide: longIsWide, wideTextIsUtf32: wideTextIsUtf32}
 	end 'of'
 
+	// onSystem is the scope of module for a system that is named, which no record of the module reads.
+	static function onSystem(module diag.ModuleID, system TargetSystem) returns ForeignScope
+		return ForeignScope{module: module, longIsWide: hasWideLong(system), wideTextIsUtf32: hasUtf32WideText(system)}
+	end 'onSystem'
+
 	// wideUnit is the alias of 'foreign' that has the width of a `wchar_t` and no sign.
 	export function wideUnit() returns String
 		return self.wideScalar().name
@@ -90,6 +95,37 @@ export enum ForeignScalar
 		end 'scalar'
 	end 'cType'
 end 'ForeignScalar'
+
+// coversForeignScalar is whether the range or the bit pattern that alias writes holds every value of C's scalar on system.
+// It reads the declaration alone, so that a program which is not checked answers too.
+export function coversForeignScalar(alias AliasDecl, scalar ForeignScalar, modID diag.ModuleID, tree Tree, system TargetSystem) returns bool
+	let scope = ForeignScope.onSystem(modID, system: system)
+	return match scalar.cType(scope) 'type'
+		int8 gives coversNumbers(alias, lo: I128.fromInt(i8.min), hi: I128.fromInt(i8.max), modID: modID, tree: tree)
+		int16 gives coversNumbers(alias, lo: I128.fromInt(i16.min), hi: I128.fromInt(i16.max), modID: modID, tree: tree)
+		int32 gives coversNumbers(alias, lo: I128.fromInt(i32.min), hi: I128.fromInt(i32.max), modID: modID, tree: tree)
+		int64 gives coversNumbers(alias, lo: I128.i64Min(), hi: I128.i64Max(), modID: modID, tree: tree)
+		uint8 gives coversNumbers(alias, lo: I128.zero(), hi: I128.fromInt(u8.max), modID: modID, tree: tree)
+		uint16 gives coversNumbers(alias, lo: I128.zero(), hi: I128.fromInt(u16.max), modID: modID, tree: tree)
+		uint32 gives coversNumbers(alias, lo: I128.zero(), hi: I128.fromInt(u32.max), modID: modID, tree: tree)
+		uint64 gives coversNumbers(alias, lo: I128.zero(), hi: I128.u64Max(), modID: modID, tree: tree)
+		float32 gives writesWholeFloat(alias, sized: "f32")
+		float64 gives writesWholeFloat(alias, sized: "f64")
+		byteBool or
+		pointer panic("ast: a C scalar alias of no number")
+	end 'type'
+end 'coversForeignScalar'
+
+function coversNumbers(alias AliasDecl, lo I128, hi I128, modID diag.ModuleID, tree Tree) returns bool
+	let held = try numberAliasBounds(modID, tree: tree, alias: alias) otherwise return false
+	return not held.lo.gt(lo) and not held.hi.lt(hi)
+end 'coversNumbers'
+
+// writesWholeFloat is whether alias is the float range from one limit of sized to the other. A range of any other bounds
+// refuses an infinity, which C may give.
+function writesWholeFloat(alias AliasDecl, sized String) returns bool
+	return alias.number == Primitive.floating.word() and alias.low.sized == sized and alias.high.sized == sized
+end 'writesWholeFloat'
 
 // ForeignCrossing is how a parameter or the result of a C function crosses.
 export union ForeignCrossing

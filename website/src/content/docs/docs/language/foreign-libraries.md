@@ -1556,6 +1556,8 @@ end 'main'
 
 `value.lastError()` gives a `ForeignLastError`: what C's `errno` was right after the last call that C returned from, as
 its field `errno`, a `CInt`. It calls nothing, needs no `try` and does not wait. `errno` is cleared before each call.
+A method that a [hint](/docs/language/build-system/#what-a-function-writes) with `success:` writes may call its `endsWith:` function before it throws,
+and `lastError` then gives what that call left.
 
 On Windows it also has `windowsError`, a `CUint32`, as `GetLastError` was then. `windowsError` exists on Windows alone: a
 program that reads it elsewhere does not compile. `GetLastError` is not cleared before a call, so read `windowsError`
@@ -2083,9 +2085,9 @@ process and back, as does each call that C makes of the program, and `open` star
 ## Names That Collide
 
 The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
-`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). A C function of such a
-name, and one whose name Maxon cannot write or keeps for itself, as a name that starts with `__`, is declared under a
-name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
+`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). Nor has a member the
+name of its type (**E2081**). A C function of such a name, and one whose name Maxon cannot write or keeps for itself, as a
+name that starts with `__`, is declared under a name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
 
 ```maxon
 foreign type Device has library "device.dll"

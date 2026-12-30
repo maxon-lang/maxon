@@ -73,3 +73,28 @@ test 'a foreign function under the name of a hinted one is told, and a hint that
 	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3939", wanted: ["`Handles`", "the hint of `mx_missing`"], what: "the check of a hint of no function")
 	project.discard()
 end 'a foreign function under the name of a hinted one is told, and a hint that the header does not bear out is refused'
+
+test 'a deleted union that an exported method throws is written so that the build compiles'
+	let project = ForeignBuild.handlesStagedIn("union-deleted")
+	_ = try project.built("the build before the union was deleted")
+	project.editDeclarations("\tfunction mx_open(", made: "\texport function mx_open(")
+	project.editDeclarations("union HandlesError implements Error\n\tcall(error ForeignError)\n\tstatus(code CInt64)\nend 'HandlesError'\n", made: "")
+	_ = try project.built("the build after the union was deleted")
+	let written = project.declarations()
+	try Expect.isTrue(written.contains("export union HandlesError"), message: "the union is not exported:\n{written}")
+	try project.expectRuns(OpenResults, what: "the build after the union was deleted")
+	project.discard()
+end 'a deleted union that an exported method throws is written so that the build compiles'
+
+test 'a status type narrowed by hand is told at the raw line, and widened as it says the build compiles'
+	let project = ForeignBuild.handlesStagedIn("status-narrowed")
+	_ = try project.built("the build before the status was narrowed")
+	project.editDeclarations("returns CInt has symbol \"mx_open\"", made: "returns Opened has symbol \"mx_open\"")
+	project.write(ForeignDeclarationsName, content: "{project.declarations()}\ntypealias Opened = int(-1 to 8) implements CInt\n")
+	let wanted = [project.declarationPlace("foreign function ", named: "raw_mx_open("), "`Opened` is narrower than C's `CInt`", "the whole range of `CInt`"]
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the build of a narrowed status")
+	project.editDeclarations("int(-1 to 8)", made: "int(i32.min to i32.max)")
+	_ = try project.built("the build after the status was widened")
+	try project.expectRuns(OpenResults, what: "the build after the status was widened")
+	project.discard()
+end 'a status type narrowed by hand is told at the raw line, and widened as it says the build compiles'

@@ -170,24 +170,25 @@ function endingOf(hint FunctionHint, declared RawDeclarations) returns Ending th
 end 'endingOf'
 
 // methodText is the method that hint gives its function in the foreign type called typeName, a tab deep, written from the
-// declarations of declared.
-export function methodText(hint FunctionHint, declared RawDeclarations, typeName String) returns String throws NoMethod
+// declarations of declared, whose types unfit judges.
+export function methodText(hint FunctionHint, declared RawDeclarations, typeName String, unfit UnfitTypes) returns String throws NoMethod
 	let raw = try rawOf(declared, name: hint.name) otherwise throw NoMethod.undeclared(rawName(hint.name))
 	if not raw.isDecided() then throw NoMethod.undecided(raw.name.clone())
 	let ending = try endingOf(hint, declared: declared)
-	let outputs = try outputPositions(hint, names: raw.parameterNames()) otherwise (no) 'unnamed'
+	let outputs = try outputPositions(hint, names: raw.parameterNames(), by: NamedBy.declaration(raw.name.clone())) otherwise (no) 'unnamed'
 		match no 'why'
 			because(why) then throw NoMethod.differs(raw.name.clone(), why: why.clone())
 		end 'why'
 	end 'unnamed'
-	try requireCallable(raw, hint: hint, outputs: outputs, ending: ending, typeName: typeName)
+	try requireCallable(raw, hint: hint, outputs: outputs, ending: ending, typeName: typeName, unfit: unfit)
 	var writer = MethodWriter.of(raw, hint: hint, outputs: outputs, ending: ending, typeName: typeName)
 	return writer.text()
 end 'methodText'
 
 // requireCallable throws where the method of hint cannot call the declaration raw: an output that C does not write, a
-// parameter that the body cannot read, or a result that the method cannot return.
-function requireCallable(raw RawDeclaration, hint FunctionHint, outputs ParameterPositions, ending Ending, typeName String) throws NoMethod
+// parameter that the body cannot read, a result that the method cannot return, or a value of C's that may fail the call
+// with something left unended.
+function requireCallable(raw RawDeclaration, hint FunctionHint, outputs ParameterPositions, ending Ending, typeName String, unfit UnfitTypes) throws NoMethod
 	var ended = StringArray.create(0)
 	if let call = try ending.call() 'ends'
 		ended.push(call.ended.clone())
@@ -205,9 +206,15 @@ function requireCallable(raw RawDeclaration, hint FunctionHint, outputs Paramete
 	match hint.status 'status'
 		unsaid then try requireTupled(raw)
 		success or
-		successOrEnded then try requireStatus(raw)
+		successOrEnded then try requireReadable(raw, outputs: outputs, unfit: unfit)
 	end 'status'
 end 'requireCallable'
+
+// requireReadable throws where `success:` cannot have the method read the status and end what C gave.
+function requireReadable(raw RawDeclaration, outputs ParameterPositions, unfit UnfitTypes) throws NoMethod
+	try requireStatus(raw, unfit: unfit)
+	try requireEndable(raw, outputs: outputs, unfit: unfit)
+end 'requireReadable'
 
 function isMaybeNull(typeText String) returns bool
 	return typeText.split(" ").contains(ast.foreignMaybeNullName)
@@ -219,9 +226,28 @@ function requireTupled(raw RawDeclaration) throws NoMethod
 	if isMaybeNull(result) then throw NoMethod.differs(raw.name.clone(), why: "it returns `{result}`, which no tuple holds: write `{pointerText}`")
 end 'requireTupled'
 
-function requireStatus(raw RawDeclaration) throws NoMethod
-	if not raw.isReturned() then throw NoMethod.differs(raw.name.clone(), why: "it returns no status for `success:` to read: delete the line and build")
+function requireStatus(raw RawDeclaration, unfit UnfitTypes) throws NoMethod
+	let status = try raw.resultText() otherwise throw NoMethod.differs(raw.name.clone(), why: "it returns no status for `success:` to read: delete the line and build")
+	let found = try unfit.foundIn(status) otherwise return
+	let written = spelledType(status)
+	throw NoMethod.differs(raw.name.clone(), why: "`{raw.name}` returns its status as `{written}`, and {found.fault()}: a status outside it fails the call after C ran, which gives the method nothing that C wrote: {found.remedy(written)}")
 end 'requireStatus'
+
+// requireEndable throws where the check of something else that C writes may fail the call, which then gives no foreign
+// pointer of outputs to end.
+function requireEndable(raw RawDeclaration, outputs ParameterPositions, unfit UnfitTypes) throws NoMethod
+	var unended = StringArray.create(0)
+	for at in outputs 'outputs'
+		let part = table.itemAt(raw.words.parameters, at: at)
+		if part.typeText == pointerText then unended.push("`{part.name}`")
+	end 'outputs'
+	if unended.isEmpty() then return
+	for part in raw.words.parameters 'parameters'
+		if part.convention != ast.Convention.convMutates.keyword() and part.convention != ast.Convention.convSets.keyword() then continue 'parameters'
+		let found = try unfit.foundIn(part.typeText) otherwise continue 'parameters'
+		throw NoMethod.differs(raw.name.clone(), why: "C writes `{part.name}` of `{raw.name}`, a `{spelledType(part.typeText)}`, and {found.fault()}: a call that fails there, after C ran, leaves {listedNames(unended)} unended: {found.remedy(part.name)}")
+	end 'parameters'
+end 'requireEndable'
 
 // The labels of the blocks of a method, and the words that its locals want.
 enum MethodLabel
@@ -247,6 +273,8 @@ type MethodWriter
 	let outputs as ParameterPositions
 	let ending as Ending
 	let thrownName as String
+	// enclosing are the names of the method and of its type, which no block of its body may be labelled with.
+	let enclosing as ScopeNames
 	var scope as ScopeNames
 	var locals as StringArray
 	var caught as String
@@ -275,7 +303,10 @@ type MethodWriter
 		end 'locals'
 		let caught = localName(scope, wanted: caughtLocal)
 		let made = localName(scope, wanted: MethodLabel.made.rawValue)
-		return MethodWriter{raw: raw.clone(), hint: hint.clone(), outputs: outputs.clone(), ending: ending.clone(), thrownName: errorUnionName(typeName), scope: scope, locals: locals, caught: caught, made: made}
+		var enclosing = ScopeNames.new()
+		enclosing.take(hint.name)
+		enclosing.take(typeName)
+		return MethodWriter{raw: raw.clone(), hint: hint.clone(), outputs: outputs.clone(), ending: ending.clone(), thrownName: errorUnionName(typeName), enclosing: enclosing, scope: scope, locals: locals, caught: caught, made: made}
 	end 'of'
 
 	function text(mutates self) returns String
@@ -402,7 +433,7 @@ type MethodWriter
 
 	function writeStatus(mutates self, mutates body StringArray)
 		let status = localName(scope, wanted: statusLocal)
-		body.append(self.handled("let {status} = {self.call()}", label: MethodLabel.called.rawValue.clone()))
+		body.append(self.handled("let {status} = {self.call()}", label: self.freeLabel(MethodLabel.called.rawValue)))
 		let codes = try hint.successCodes() otherwise panic("safeffigen: a status of a hint that says nothing of it")
 		var others = StringArray.create(0)
 		for code in codes 'codes'
@@ -421,7 +452,7 @@ type MethodWriter
 			failed.append(self.endAddress(at))
 		end 'pointers'
 		failed.push(thrownStatus)
-		body.append(block("if {condition}", label: MethodLabel.failed.rawValue.clone(), lines: failed))
+		body.append(block("if {condition}", label: self.freeLabel(MethodLabel.failed.rawValue), lines: failed))
 		if outputs.count() == 1 'alone'
 			body.append(block("return {self.taking(table.itemAt(pointers, at: 0))} otherwise ({caught})", label: self.label(MethodLabel.given, at: table.itemAt(pointers, at: 0)), lines: [self.thrown()]))
 			return
@@ -452,9 +483,13 @@ type MethodWriter
 
 	// label is that of a block of the output at, which its name tells from those of the other foreign pointers.
 	function label(word MethodLabel, at Count) returns String
-		if self.pointerOutputs().count() == 1 then return word.rawValue.clone()
-		return "{word.rawValue}_{table.itemAt(locals, at: at)}"
+		if self.pointerOutputs().count() == 1 then return self.freeLabel(word.rawValue)
+		return self.freeLabel("{word.rawValue}_{table.itemAt(locals, at: at)}")
 	end 'label'
+
+	function freeLabel(wanted String) returns String
+		return enclosing.renamed(WantedName.made(wanted.clone(), place: syntax.NamedPlace.local), takes: takesLocal)
+	end 'freeLabel'
 
 	function taking(at Count) returns String
 		return "try {self.enderCall().ended}.taking({table.itemAt(locals, at: at)})"

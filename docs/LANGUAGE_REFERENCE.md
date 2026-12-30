@@ -8596,14 +8596,24 @@ The declaration of C's function is called `raw_<name>` and [`has symbol`](#decla
 method takes C's name. The program calls `try lib.store_open("data")` and `let (rows, columns) = try lib.store_size(open)`.
 
 - **An output** is a parameter of type `T *`, with `T` a number, an enum or `_Bool`, or a pointer to a pointer of a type
-  that is a [foreign pointer](#foreign-pointers). The hint names it as the header does, or gives its position from 1. A hint
-  of any other parameter is refused, saying that it does not take it yet.
+  that is a [foreign pointer](#foreign-pointers). The hint names it as the header does, or as the declaration writes it
+  where that is another name (`self_` for a parameter `self`), or gives its position from 1. A hint of any other
+  parameter is refused, saying that it does not take it yet.
+- **The outputs come back in the order that `outputs:` lists them**, whatever their order in C. A changed order is a
+  changed hint.
 - **With no `success:`** the method returns C's result, where the function has one, and then the outputs, and throws a
   [`ForeignError`](#errors-of-a-call). A foreign pointer is returned as a [`ForeignPointer`](#foreignpointer).
 - **With `success:`** the method returns the outputs, a foreign pointer as its own type, and throws `<Type>Error`: `call`
   with the `ForeignError` of a call that did not return, and `status` with a status that is not one of those listed. Where
   an output is a foreign pointer, `endsWith:` names the C function that ends it, and the method ends what C gave before it
   throws `status`. Where that function fails itself, its error is thrown, as `call`, in place of the status.
+- **The error carries the status alone.** Where the method ends an output before it throws `status`,
+  [`lastError()`](#the-last-error-of-c) is that of the `endsWith:` call. A program that wants C's last error takes the hint
+  out and calls the `raw_<name>` declaration in a method of its own, which reads `lastError()` before it ends anything.
+- **A range narrowed by hand** in the declarations is checked after C has run, and a call that fails there gives nothing
+  that C wrote ([What C Writes](#what-c-writes)). So with `success:` the status is of a type that holds every value of its
+  C type, and where a foreign pointer is ended, so is each number that C writes; a foreign pointer that C writes there is
+  an output. A declaration that is otherwise is [E3937](../maxon-bin/diag/codes.tsv#e3937) at its line.
 - **An output that C may leave null.** A method with `success:` throws `call` with `nullPointer` where the status means
   success and C set no pointer. Where null is an answer of the function, leave `success:` out: the method gives the
   `ForeignPointer`, which may be `ForeignPointer.none`, and a method of your own
@@ -8618,6 +8628,8 @@ method takes C's name. The program calls `try lib.store_open("data")` and `let (
   ([E3937](../maxon-bin/diag/codes.tsv#e3937)) is at the method, so delete it and build again. Comments and an `export` or
   `public` word are yours; an exported method that throws `<Type>Error` needs the union exported too. To write the body
   yourself, take the hint out: the method is then a member of your own, which nothing holds to anything.
+- **What the build adds is seen as far as it has to be.** A union or a type that a build writes, and that an `export` or
+  `public` declaration of the directory names where its users must see it, has that word too.
 
 A function whose other parameters the header leaves open is declared with its [marks](CLI_REFERENCE.md#writing-foreign-declarations),
 and its method is written by the build that follows the decision.
@@ -11561,6 +11573,8 @@ end 'main'
 
 `value.lastError()` gives a `ForeignLastError`: what C's `errno` was right after the last call that C returned from, as
 its field `errno`, a `CInt`. It calls nothing, needs no `try` and does not wait. `errno` is cleared before each call.
+A method that a [hint](#what-a-function-writes) with `success:` writes may call its `endsWith:` function before it throws,
+and `lastError` then gives what that call left.
 
 On Windows it also has `windowsError`, a `CUint32`, as `GetLastError` was then. `windowsError` exists on Windows alone: a
 program that reads it elsewhere does not compile. `GetLastError` is not cleared before a call, so read `windowsError`
@@ -12088,9 +12102,9 @@ process and back, as does each call that C makes of the program, and `open` star
 ### Names That Collide
 
 The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
-`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). A C function of such a
-name, and one whose name Maxon cannot write or keeps for itself, as a name that starts with `__`, is declared under a
-name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
+`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**). Nor has a member the
+name of its type (**E2081**). A C function of such a name, and one whose name Maxon cannot write or keeps for itself, as a
+name that starts with `__`, is declared under a name of the program's own, with [`has symbol`](#declaring-a-foreign-type):
 
 ```maxon
 foreign type Device has library "device.dll"

@@ -161,7 +161,7 @@ type Writer
 		if f.isInline then throw LeftOut.because("is an inline function")
 		try self.requireExported(f)
 		// A function that is declared has the name that its declaration gives it.
-		if not present.declaresFunction(f.symbol) and not isHinted(request.hints, name: f.name) then try requireWritableName(f.symbol)
+		if not present.declaresFunction(f.symbol) and not isHinted(request.hints, name: f.name) then try requireWritableName(f.symbol, typeName: request.typeName)
 		try shapes.requireSignature(shapes.d.types.signatureAt(f.signature))
 		if let why = try f.undecided.why() 'undecided'
 			throw LeftOut.because(shapes.undecidedText(why))
@@ -418,7 +418,7 @@ type Writer
 		if self.throwsStatuses() 'thrown'
 			file.topNames.push(thrown.clone())
 			if not present.declares(thrown) 'undeclared'
-				blocks.push(errorUnionText(request.typeName))
+				blocks.push(seenAs(errorUnionText(request.typeName), word: present.shown.getOr(thrown, fallback: "")))
 				file.writtenNames.push(thrown.clone())
 			end 'undeclared'
 		end 'thrown'
@@ -456,7 +456,7 @@ type Writer
 		if self.throwsStatuses() and not present.declares(thrown) 'thrown'
 			if present.declaresElsewhere(thrown) then self.keepApart(thrown.clone(), why: self.conditionToChange(present.whereElsewhere(thrown, isFunction: false)))
 			if not present.declaresElsewhere(thrown) 'here'
-				blocks.push(errorUnionText(request.typeName))
+				blocks.push(seenAs(errorUnionText(request.typeName), word: present.shown.getOr(thrown, fallback: "")))
 				declarations.push(thrown.clone())
 			end 'here'
 		end 'thrown'
@@ -548,6 +548,7 @@ type Writer
 	// the file's lists.
 	function itemBlocks(mutates self) returns StringArray
 		var blocks = StringArray.create(0)
+		var names = StringArray.create(0)
 		for at in order 'items'
 			let item = table.itemAt(reach.items, at: at).clone()
 			let name = shapes.nameOf(item.key)
@@ -555,9 +556,10 @@ type Writer
 			if item.key.kind == ItemKind.alias or item.key.kind == ItemKind.enumeration then file.numberTypes.push(name.clone())
 			if not self.isWritten(item.key) then continue 'items'
 			file.writtenNames.push(name.clone())
+			names.push(name.clone())
 			blocks.push(shapes.itemText(item, name: name, reach: reach, notes: file))
 		end 'items'
-		return blocks
+		return seenBlocks(blocks, names: names, shown: present.shown)
 	end 'itemBlocks'
 
 	// assumeOfKinds says what the header does not settle about the kinds of the items that are written.
@@ -890,14 +892,16 @@ function isNumber(value cheader.CMacroValue, text String) returns bool
 end 'isNumber'
 
 // requireWritableName throws where symbol, which a new declaration has for its name, is no name of a foreign function.
-function requireWritableName(symbol String) throws LeftOut
+function requireWritableName(symbol String, typeName String) throws LeftOut
 	if ast.isReservedName(symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {declaredByHand}")
 	if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: symbol) then throw LeftOut.because("has a name that Maxon cannot write, {declaredByHand}")
 	if ast.isTakenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: symbol) then throw LeftOut.because("has the name of a member that every foreign type has, {declaredByHand}")
+	// A member of the type's name is E2081.
+	if symbol == typeName then throw LeftOut.because("has the name of the foreign type, which none of its members can have: give the foreign type another name, or declare it yourself under another name, with `has symbol`")
 end 'requireWritableName'
 
 // isWritableName is whether a declaration that is written for symbol can have it for its name.
-function isWritableName(symbol String) returns bool
-	try requireWritableName(symbol) otherwise return false
+function isWritableName(symbol String, typeName String) returns bool
+	try requireWritableName(symbol, typeName: typeName) otherwise return false
 	return true
 end 'isWritableName'

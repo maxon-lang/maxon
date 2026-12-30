@@ -149,7 +149,7 @@ end 'app'
 | Field | Type | Description |
 |-------|------|-------------|
 | `name` | `String` | The C function's name. |
-| `outputs` | `StringArray` | The parameters that the function writes its results to, at least one, each once: by its name, or by its position, from 1, written in digits. |
+| `outputs` | `StringArray` | The parameters that the function writes its results to, at least one, each once: by its name, or by its position, from 1, written in digits. The method returns them in this order. |
 | `success` | `ForeignStatusArray` | The statuses that the function returns where it succeeds. Empty means that the hint does not say. |
 | `endsWith` | `String` | The C function that ends an output where the status means no success, stated only with `success`. Empty means that the hint names none. |
 

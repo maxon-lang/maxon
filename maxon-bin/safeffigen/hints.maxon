@@ -106,48 +106,101 @@ end 'refusedHint'
 
 typealias ParameterPositions = Array with Count
 
+// NamedBy is what has the parameter names that a hint's outputs are held to, which says how one that names none is mended.
+union NamedBy
+	header
+	// declaration is the declaration that a method calls, by its name, whose parameters a person may have renamed.
+	declaration(name String)
+end 'NamedBy'
+
 // outputPositions are the places, among the parameters called names, of those that the hint says are outputs, in the order
-// of the parameters. An output of digits is a position from 1, and any other a name.
-function outputPositions(hint FunctionHint, names StringArray) returns ParameterPositions throws HintRefusal
+// that the hint lists them. An output of digits is a position from 1, and any other a name.
+function outputPositions(hint FunctionHint, names StringArray, by NamedBy) returns ParameterPositions throws HintRefusal
 	if hint.outputs.isEmpty() then throw HintRefusal.because("`outputs:` lists none: name the parameters that `{hint.name}` writes its results to")
 	var written = table.IntMap.new() as table.IntMap with String
+	var positions = ParameterPositions.create(0)
 	for output in hint.outputs 'outputs'
-		let at = try outputPosition(hint, output: output, names: names)
+		let at = try outputPosition(hint, output: output, names: names, by: by)
 		if written.has(at) then throw HintRefusal.because("`outputs:` names the parameter `{table.itemAt(names, at: at)}` twice, as `{written.getOr(at, fallback: "")}` and as `{output}`: name it once")
 		written.insert(at, value: output.clone())
+		positions.push(at)
 	end 'outputs'
-	var positions = ParameterPositions.create(0)
-	for at in 0 upto names.count() 'parameters'
-		if written.has(at) then positions.push(at)
-	end 'parameters'
 	return positions
 end 'outputPositions'
 
-function outputPosition(hint FunctionHint, output String, names StringArray) returns Count throws HintRefusal
+function outputPosition(hint FunctionHint, output String, names StringArray, by NamedBy) returns Count throws HintRefusal
 	if isDigits(output) 'position'
 		var position = 0 as Count
 		for i in 0 upto output.byteLength() 'digits'
 			position = try position * 10 + (output.byteAt(i) - '0') as Count otherwise panic("safeffigen: a position past every parameter and past Count")
 			if position > names.count() then break 'digits'
 		end 'digits'
-		if position == 0 or position > names.count() then throw refusedOutput(hint, output: "position {output}", names: names)
+		if position == 0 or position > names.count() 'outside'
+			match by 'by'
+				header then throw untakenOutput(hint, output: "position {output}", names: names)
+				declaration(raw) then throw HintRefusal.because("`outputs:` names position {output}, and the declaration `{raw}` has {names.count()} parameters: delete the line and build")
+			end 'by'
+		end 'outside'
 		return position - 1
 	end 'position'
 	for (at, name) in names.enumerated() 'names'
 		if name == output then return at as Count
 	end 'names'
-	throw refusedOutput(hint, output: "`{output}`", names: names)
+	let renamed = renamedPositions(output, names: names)
+	if renamed.count() == 1 then return table.itemAt(renamed, at: 0)
+	if renamed.count() > 1 'several'
+		let writtenAs = quotedNames(renamed, names: names).joined(separator: " or ")
+		throw HintRefusal.because("`outputs:` names `{output}`, and {writtenAs} may be how it is written: give the output's position instead")
+	end 'several'
+	match by 'by'
+		header then throw untakenOutput(hint, output: "`{output}`", names: names)
+		declaration(raw) then throw HintRefusal.because("`outputs:` names `{output}`, and the declaration `{raw}` has no parameter of that name, its parameters being {everyName(names)}: give the renamed one its name back, or give the output's position instead, from 1 to {names.count()}")
+	end 'by'
 end 'outputPosition'
 
-// refusedOutput is that the function has no parameter that the hint names as output does.
-function refusedOutput(hint FunctionHint, output String, names StringArray) returns HintRefusal
-	var listed = StringArray.create(0)
-	for name in names 'listed'
-		listed.push("`{name}`")
-	end 'listed'
-	let taken = "it takes none" if listed.isEmpty() else "its parameters are {listed.joined(separator: ", ")}: name one of them, or give its position from 1 to {names.count()}"
+// renamedPositions are the places of the names that the generator may write for C's name, where no parameter can be called
+// that: without the underscores that Maxon reserves, and with as many after it as make it free.
+function renamedPositions(name String, names StringArray) returns ParameterPositions
+	var positions = ParameterPositions.create(0)
+	let writable = writableName(name)
+	if writable.isEmpty() or (writable == name and syntax.takesName(syntax.NamedPlace.parameter, name: name)) then return positions
+	for (at, written) in names.enumerated() 'names'
+		let added = try written.cutPrefix(writable) otherwise continue 'names'
+		if isUnderscores(added.clone()) then positions.push(at as Count)
+	end 'names'
+	return positions
+end 'renamedPositions'
+
+function isUnderscores(text String) returns bool
+	for i in 0 upto text.byteLength() 'bytes'
+		if text.byteAt(i) != '_' then return false
+	end 'bytes'
+	return true
+end 'isUnderscores'
+
+function quotedNames(positions ParameterPositions, names StringArray) returns StringArray
+	var quoted = StringArray.create(0)
+	for at in positions 'quoted'
+		quoted.push("`{table.itemAt(names, at: at)}`")
+	end 'quoted'
+	return quoted
+end 'quotedNames'
+
+// everyName are all of names as a message lists them.
+function everyName(names StringArray) returns String
+	var every = ParameterPositions.create(0)
+	for at in 0 upto names.count() 'every'
+		every.push(at)
+	end 'every'
+	return quotedNames(every, names: names).joined(separator: ", ")
+end 'everyName'
+
+// untakenOutput is that the header's function has no parameter that the hint names as output does.
+function untakenOutput(hint FunctionHint, output String, names StringArray) returns HintRefusal
+	let listed = everyName(names)
+	let taken = "it takes none" if names.isEmpty() else "its parameters are {listed}: name one of them, or give its position from 1 to {names.count()}"
 	return HintRefusal.because("`outputs:` names {output}, which `{hint.name}` does not take: {taken}")
-end 'refusedOutput'
+end 'untakenOutput'
 
 function isDigits(text String) returns bool
 	for i in 0 upto text.byteLength() 'bytes'
