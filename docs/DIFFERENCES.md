@@ -1149,7 +1149,7 @@
   run less the time it waited) and no other figure.
 - **`Process.list()` and `Process.entry(pid)` are this compiler's, additions beyond the old compiler, which cannot list the processes of the host.**
   They give `ProcessEntry` values (id and parent as fields, the parent an `Option`; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
-  throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list (or gave what the runtime's row does not), and
+  throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list, or not the whole of it for want of a descriptor or memory (or gave what the runtime's row does not), and
   `entry(pid)` throws that, and `notFound` where no listed process has the id; see "The
   OS". The interpreter halts on the row (`hostProcesses`), so a program that lists
   is `// native-only: hostProcesses`. On Linux the resident memory of a listing's entry is the kernel's approximate figure (the `rss` of

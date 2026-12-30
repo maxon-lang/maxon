@@ -14,7 +14,7 @@ The interpreter runs the process's own handle and the signals the program sends 
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists under a process id, as it was at the moment of the call. An entry whose id is no `Pid` is left out, as the one the host lists for the system itself under id 0 is: the kernel's on macOS, the System Idle Process on Windows. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. |
+| `Process.list()` | `ProcessEntryArray` | `ProcessError.failed` | Every process the host lists under a process id, as it was at the moment of the call. An entry whose id is no `Pid` is left out, as the one the host lists for the system itself under id 0 is: the kernel's on macOS, the System Idle Process on Windows. One buffer holds the whole listing and every entry reads its figures from it, so a listing of hundreds of processes copies no name. A listing that the host does not let the program read whole is `failed` and never a shorter one: on Linux, where each process is a file to open, a program at its limit of open files meets that. |
 | `Process.entry(pid)` | `ProcessEntry` | `ProcessError.notFound`, `.failed` | The process of a listing taken now that has the id `pid`. |
 
 `ProcessEntryArray` is `Array with ProcessEntry`:

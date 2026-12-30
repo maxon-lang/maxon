@@ -1271,6 +1271,11 @@ release's version as its heading when the release is cut.
   the child ended although nobody has read the trace's reports, where 0.7.0 ran to its deadline and threw `timeout`.
   Fix: none.
 
+- `Process.list()` and `Process.entry(pid)` throw `ProcessError.failed` where the host does not let the program read the
+  whole listing. On Linux 0.7.0 left out each process whose file it could not open for want of a file descriptor or memory,
+  so that a program near its limit of open files got a short or an empty list, and `notFound` for a process that ran.
+  Fix: handle `failed`, and close files or raise the limit of open files before the listing.
+
 - On macOS, `MachTask.attach` of the program's own process throws `notAttachable`, as a trace of its own thread is refused on
   Linux. 0.7.0 gave the task, whose `suspend` stopped the caller for good.
   Fix: attach to another process, which may be the program started again as a child.

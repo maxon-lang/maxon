@@ -4827,7 +4827,8 @@ end 'endHold'
 			listerAdd(lister, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: __Raw.wrappingAdd(buffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 		end 'addListed'
 
-		// hostList adds every process of /proc to the listing, and gives whether /proc could be listed. A process that ends between
+		// hostList adds every process of /proc to the listing, and gives whether it is whole: a directory that could not be read, or a stat that the
+		// system refuses for now (refusedForNow), leaves out processes that run. A process that ends between
 		// the listing of the directory and the read of its stat is not in the listing, which is a listing of the moment it was taken.
 		function hostList(lister Count) returns bool
 			let entries = listerScratch(lister)
@@ -4862,8 +4863,11 @@ end 'endHold'
 							if not failed(fd) 'opened'
 								let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: stat, arg3: statListBytes)
 								closeFd(fd)
+								if failed(length) and refusedForNow(errnoOf(length)) then listed = false
 								if not failed(length) and length > 0 then addListed(lister, pid: pid, buffer: stat, length: length, numbers: numbers, tickNanos: tickNanos, pageBytes: pageBytes)
-							end 'opened'
+							end 'opened' else if refusedForNow(errnoOf(fd)) 'refused'
+								listed = false
+							end 'refused'
 						end 'process'
 						at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 					end 'records'
@@ -8052,7 +8056,7 @@ end 'endHold'
 		end 'listFromSystem'
 
 		// listFromSnapshot adds the processes to the listing from a snapshot, which gives no time, memory or start, and gives whether it
-		// began.
+		// went to its end, which Process32NextW says by ERROR_NO_MORE_FILES.
 		function listFromSnapshot(lister Count) returns bool
 			let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: windowsTh32csSnapProcess, arg2: 0)
 			if snapshot == invalidHandle then return false
@@ -8060,14 +8064,16 @@ end 'endHold'
 			__Raw.storeWord32(entry, offset: 0, value: windowsProcessEntry32Bytes)
 			let began = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
 			var present = began
+			var whole = false
 			while present 'entries'
 				let name = __Raw.wrappingAdd(entry, right: windowsProcessEntry32NameOffset)
 				let nameLength = listedName(lister, units: wideLength(name), name: name)
 				listerAdd(lister, pid: __Raw.loadWord32(entry, offset: windowsProcessEntry32PidOffset), parent: __Raw.loadWord32(entry, offset: windowsProcessEntry32ParentOffset), start: 0, known: processKnownThreads, userNanos: 0, systemNanos: 0, resident: 0, threads: __Raw.loadWord32(entry, offset: windowsProcessEntry32ThreadsOffset), name: listerScratch(lister), nameLength: nameLength)
 				present = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+				if not present then whole = dword(win32Error()) == win32NoMoreFiles
 			end 'entries'
 			closeHandle(snapshot)
-			return began
+			return whole
 		end 'listFromSnapshot'
 
 		// querySystemInformation is the address of ntdll's NtQuerySystemInformation, found by name at the first listing and kept in
