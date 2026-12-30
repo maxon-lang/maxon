@@ -1478,13 +1478,24 @@ function isAmong(lets WideLetList, local ast.LocalID) returns bool
 	return false
 end 'isAmong'
 
-// refuseUnadmittedLets refuses each literal above i64.max that a let of the body is bound to and that no use admitted,
-// at the literal, as maxon refuses the literal. A body with a call into another module leaves them to the verify.
-function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+// A failed body drops its pending calls. An unrelated call must not take the error of a wide let with it.
+function awaitsWideUse(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
+	for i in c.bodyMarks.of(Left.pendingCalls) upto c.pendingCalls.count() 'calls'
+		let call = table.itemAt(c.pendingCalls, at: i).callNode
+		let args = ast.callExprArgsRef(ms.tree(), id: call)
+		for j in 0 upto ms.tree().listLen(args) 'args'
+			let value = ast.argValue(ms.tree(), id: ms.tree().listAt(args, index: j) as ast.NodeID)
+			if wideLetsNamed(c, ms: ms, e: value).contains(local) then return true
+		end 'args'
+	end 'calls'
+	return false
+end 'awaitsWideUse'
+
+function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, failed bool, mutates errs diag.ErrorList)
 	let awaits = c.pendingCalls.count() > c.bodyMarks.of(Left.pendingCalls)
 	for wide in c.wideLets 'lets'
 		if c.wideAdmissions.contains(wide.local) then continue 'lets'
-		if awaits 'awaits'
+		if awaits and (not failed or awaitsWideUse(c, ms: ms, local: wide.local)) 'awaits'
 			c.awaitedWideLets.push(wide.clone())
 		end 'awaits' else 'now'
 			refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
@@ -1907,10 +1918,14 @@ end 'checkReturn'
 // of its place could type, which no place here has.
 function checkGivesNothing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList)
 	let mark = errs.count()
+	let from = leftNow(c)
 	let given = checkStanding(c, p: p, ms: ms, value: value, errs: errs)
 	let untyped = given == ast.noType and failsForPlaceAlone(errs, mark: mark)
 	if untyped then errs.truncate(mark)
 	if untyped or (given != ast.noType and given != p.builtins.voidTy and given != p.builtins.neverTy) 'valued'
+		// A forbidden return supplies no use that admits a wide let, here or when an imported call is bound.
+		dropLeftSince(c, marks: from, until: LeftUntil.bodyEnd)
+		dropLeftSince(c, marks: from, until: LeftUntil.verify)
 		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: diag.closureReturnsValue(), errs: errs)
 	end 'valued' else 'nothing'
 		requireReplyHandled(c, p: p, ms: ms, e: value, errs: errs)

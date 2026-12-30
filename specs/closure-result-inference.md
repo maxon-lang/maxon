@@ -443,6 +443,97 @@ end 'main'
 error E3005: specs/closure-result-inference/error.a-closure-read-again-holds-its-return.maxon:15:53: Value 4000 is outside the range of 'Percent' (int(0 to 100))
 ```
 
+<!-- test: error.a-void-return-cannot-admit-a-wide-let -->
+```maxon
+enum Bad implements Error
+	fail
+end 'Bad'
+
+function save() throws Bad
+	throw Bad.fail
+end 'save'
+
+function wrap(consumes a T) uses T returns Array with T where T implements Droppable
+	return [a]
+end 'wrap'
+
+function named()
+	let k = 18446744073709551615
+	try save() otherwise return wrap(k)
+end 'named'
+
+function take(n Count)
+	print("{n}\n")
+end 'take'
+
+function main() returns ExitCode
+	let k = 18446744073709551615
+	let f = function() gives try save() otherwise return wrap(k)
+	f()
+	let before = 18446744073709551614
+	take(before)
+	let g = function() gives try save() otherwise return wrap(before)
+	g()
+	let after = 18446744073709551613
+	let h = function() gives try save() otherwise return wrap(after)
+	h()
+	take(after)
+	let valid = 18446744073709551612
+	let call = function() gives try save() otherwise return take(valid)
+	call()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2011: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:15:10: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
+error E3005: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:16:23: type mismatch: 'named' declares no return type, so it cannot return a value
+error E2011: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:24:10: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
+error E3005: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:25:55: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E3005: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:29:55: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+error E3005: specs/closure-result-inference/error.a-void-return-cannot-admit-a-wide-let.maxon:32:55: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+```
+
+<!-- test: error.an-imported-call-in-a-void-return-cannot-admit-a-wide-let -->
+```maxon
+// --- file: helper/helper.maxon
+export function wrap(consumes a T) uses T returns Array with T where T implements Droppable
+	return [a]
+end 'wrap'
+
+export function take(n Count)
+	print("{n}\n")
+end 'take'
+
+// --- file: main.maxon
+enum Bad implements Error
+	fail
+end 'Bad'
+
+function save() throws Bad
+	throw Bad.fail
+end 'save'
+
+function named()
+	let k = 18446744073709551615
+	try save() otherwise return helper.wrap(k)
+end 'named'
+
+function main() returns ExitCode
+	let k = 18446744073709551615
+	let valid = 18446744073709551614
+	helper.take(valid)
+	let f = function() gives try save() otherwise return helper.wrap(k)
+	f()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2011: specs/closure-result-inference/error.an-imported-call-in-a-void-return-cannot-admit-a-wide-let.maxon:21:10: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
+error E3005: specs/closure-result-inference/error.an-imported-call-in-a-void-return-cannot-admit-a-wide-let.maxon:22:23: type mismatch: 'named' declares no return type, so it cannot return a value
+error E2011: specs/closure-result-inference/error.an-imported-call-in-a-void-return-cannot-admit-a-wide-let.maxon:26:10: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
+error E3005: specs/closure-result-inference/error.an-imported-call-in-a-void-return-cannot-admit-a-wide-let.maxon:29:62: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result
+```
+
 <!-- test: error.a-closure-that-gives-nothing-returns-a-value -->
 ```maxon
 enum Bad implements Error
