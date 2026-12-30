@@ -278,11 +278,15 @@ end 'emitCoverage'
 
 // emitCoverageImage lays out the image in one piece of the data, whose zeroed counters the increments of each owner reach by
 // its symbol, and the status of a run that never reaches the exit door says it was aborted; the link stamps the code's build id
-// in it (stampBuildIds). rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes
-// the image and its path to rt.dumpCoverage with the status it was given.
+// in it (stampBuildIds). The word below the image is where rt.openCoverage says where the counts go, which rt.dumpCoverage
+// reads. rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes the image and its path
+// to rt.dumpCoverage with the status it was given, and rt.openCoverageAtStart, in place of the start's rt.coverageAtStart, passes
+// the image to rt.openCoverage.
 function emitCoverageImage(mutates u CodeUnit, platform ast.Target, image CoverageImage)
 	let points = image.points()
-	let head = u.data.startPiece(false)
+	let piece = u.data.startPiece(false)
+	target.pushU64(u.data.bytes, v: 0)
+	let head = target.sum(piece, b: wordBytes)
 	u.data.bytes.append(mxdbg.mxcovHeader(points))
 	u.defineDataAt(coverageImageSymbol, offset: head)
 	var base = 0 as Count
@@ -295,6 +299,9 @@ function emitCoverageImage(mutates u CodeUnit, platform ast.Target, image Covera
 	end 'counters'
 	emitSidecarPath(u, symbol: coveragePathSymbol, path: image.path, system: platform.system)
 	let a = platform.arch
+	beginLeafRoutine(u, symbol: ir.openCoverageAtStartSymbol)
+	RoutineOp.address(rArg, symbol: coverageImageSymbol).emit(u, a: a)
+	RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtOpenCoverage)).emit(u, a: a)
 	beginLeafRoutine(u, symbol: ir.dumpCoverageAtExitSymbol)
 	RoutineOp.address(rArgWord, symbol: coverageImageSymbol).emit(u, a: a)
 	RoutineOp.address(rArgThird, symbol: coveragePathSymbol).emit(u, a: a)

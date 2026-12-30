@@ -131,12 +131,17 @@ export type MxdbgReader
 
 	// buildIdHex is the build id as maxon prints it, 0x and sixteen hexadecimal digits.
 	export function buildIdHex() returns String
-		return "0x{Hex.encode(readBuildId(image, offset: MxdbgOffBuildId))}"
+		return "{buildIdPrefix}{Hex.encode(self.buildId())}"
 	end 'buildIdHex'
+
+	// buildId is the build id's bytes, in the digest's order.
+	function buildId() returns ByteArray
+		return readBuildId(image, offset: MxdbgOffBuildId)
+	end 'buildId'
 
 	// buildIdMatches is whether the build id is the one whose bytes, in their order, are id.
 	export function buildIdMatches(id ByteArray) returns bool
-		return sameBytes(readBuildId(image, offset: MxdbgOffBuildId), other: id)
+		return sameBytes(self.buildId(), other: id)
 	end 'buildIdMatches'
 
 	export function target() returns String
@@ -164,7 +169,7 @@ export type MxdbgReader
 		let flags = self.word(coverage, i: i, field: MxdbgCovFlags)
 		let kind = try mxdbgCovKindOf(flags) otherwise panic("MxdbgReader.coveragePoint: point {i} has flags {flags}, which parse refuses")
 		let file = self.word(coverage, i: i, field: MxdbgCovFileId)
-		return MxdbgCoveragePoint.make(kind, eliminated: (flags and MxdbgCovFlagEliminated) != 0, file: self.nameOf(files, i: file as Count), line: self.word(coverage, i: i, field: MxdbgCovLine), column: self.word(coverage, i: i, field: MxdbgCovCol), branchLine: self.word(coverage, i: i, field: MxdbgCovBranchLine), branchColumn: self.word(coverage, i: i, field: MxdbgCovBranchCol), owner: self.text(self.word(coverage, i: i, field: MxdbgCovOwnerNameOff), len: self.word(coverage, i: i, field: MxdbgCovOwnerNameLen)), codeOffset: self.word(coverage, i: i, field: MxdbgCovCodeOffset))
+		return MxdbgCoveragePoint.make(kind, eliminated: (flags and MxdbgCovFlagEliminated) != 0, file: self.nameOf(files, i: file as Count), line: self.word(coverage, i: i, field: MxdbgCovLine), column: self.word(coverage, i: i, field: MxdbgCovCol), branchLine: self.word(coverage, i: i, field: MxdbgCovBranchLine), branchColumn: self.word(coverage, i: i, field: MxdbgCovBranchCol), module: self.text(self.word(coverage, i: i, field: MxdbgCovModuleNameOff), len: self.word(coverage, i: i, field: MxdbgCovModuleNameLen)), owner: self.text(self.word(coverage, i: i, field: MxdbgCovOwnerNameOff), len: self.word(coverage, i: i, field: MxdbgCovOwnerNameLen)), codeOffset: self.word(coverage, i: i, field: MxdbgCovCodeOffset))
 	end 'coveragePoint'
 
 	export function typeCount() returns Count
@@ -410,7 +415,8 @@ export type MxdbgReader
 end 'MxdbgReader'
 
 // MxdbgCoveragePoint is a coverage point as a report reads it: its kind, whether it is eliminated, its place, the place of
-// the branch it is an arm of (0 and 0 for a statement), the owner whose counters hold it, and the code of its first row.
+// the branch it is an arm of (0 and 0 for a statement), the owner whose counters hold it, by its module's name
+// and its own there, and the code of its first row.
 export type MxdbgCoveragePoint
 	export var kind as MxdbgCovKind
 	export var eliminated as bool
@@ -419,13 +425,17 @@ export type MxdbgCoveragePoint
 	export var column as MxdbgIndex
 	export var branchLine as MxdbgIndex
 	export var branchColumn as MxdbgIndex
+	export var module as String
 	export var owner as String
 	export var codeOffset as MxdbgIndex
 
-	static function make(kind MxdbgCovKind, eliminated bool, consumes file String, line MxdbgIndex, column MxdbgIndex, branchLine MxdbgIndex, branchColumn MxdbgIndex, consumes owner String, codeOffset MxdbgIndex) returns MxdbgCoveragePoint
-		return MxdbgCoveragePoint{kind: kind, eliminated: eliminated, file: file, line: line, column: column, branchLine: branchLine, branchColumn: branchColumn, owner: owner, codeOffset: codeOffset}
+	static function make(kind MxdbgCovKind, eliminated bool, consumes file String, line MxdbgIndex, column MxdbgIndex, branchLine MxdbgIndex, branchColumn MxdbgIndex, consumes module String, consumes owner String, codeOffset MxdbgIndex) returns MxdbgCoveragePoint
+		return MxdbgCoveragePoint{kind: kind, eliminated: eliminated, file: file, line: line, column: column, branchLine: branchLine, branchColumn: branchColumn, module: module, owner: owner, codeOffset: codeOffset}
 	end 'make'
 end 'MxdbgCoveragePoint'
+
+// buildIdPrefix is how the text of a build id starts.
+let buildIdPrefix = "0x"
 
 // A figure whose sign bit is set is a negative word, whose high half is all ones.
 let figureSignBit = 0x80000000 as Count

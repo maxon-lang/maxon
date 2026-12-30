@@ -1,0 +1,103 @@
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let childWord = "child"
+
+// A covered program that starts copies of itself and other programs, as its first argument says: `pair` two copies that run at
+// the same time, `killed` one that it ends by a signal, `panics` one that panics, `without` one whose
+// environment lacks MAXON_COVERAGE_DIR, `deserted` that one and then an end by a signal, `mangled` that one and then a byte more in
+// the file that it wrote, and `other` the program of the second argument.
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let mode = try args.get(1) otherwise ""
+	print("{mode} runs\n") // anchor: everyProcess
+	if mode == childWord then return child(try args.get(2) otherwise "")
+	let own = try Process.executablePath() otherwise return 10
+	if mode == "pair" then return pair(own)
+	if mode == "killed" then return killed(own)
+	if mode == "panics" then return ended(own, arguments: [childWord.clone(), "panics"])
+	if mode == "without" then return without(own)
+	if mode == "deserted" 'deserted'
+		_ = without(own)
+		let running = try Process.open(Process.id()) otherwise return 18
+		try running.kill() otherwise 'refused'
+			print("not ended\n")
+		end 'refused'
+		running.close()
+		return 19
+	end 'deserted'
+	if mode == "mangled" 'mangled'
+		_ = without(own)
+		let counts = FilePath.init("{own.path}.mxcov")
+		var bytes = try File.readBinary(counts) otherwise return 20
+		bytes.push(0)
+		try File.writeBinary(counts, content: bytes) otherwise return 21
+		return 0
+	end 'mangled'
+	if mode == "other" 'other'
+		let other = try FilePath.from(try args.get(2) otherwise "") otherwise return 11
+		return ended(other, arguments: StringArray.create(0))
+	end 'other'
+	return 0
+end 'main'
+
+// child waits for the end of its standard input, so that whoever started it says when it goes on.
+function child(ending String) returns ExitCode
+	if ending == "panics" then panic("the child panics")
+	print("up\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise return 17
+	print("goes on\n") // anchor: childGoesOn
+	return 0
+end 'child'
+
+// started is a copy that has come to its wait.
+function started(own FilePath) returns StreamingSubprocess
+	var copy = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: [childWord.clone()]) otherwise panic("the copy does not start")
+	var out = try copy.takeStdout() otherwise panic("the copy's output is taken")
+	_ = try out.readLine() otherwise panic("the copy says nothing")
+	_ = try out.readLine() otherwise panic("the copy does not come to its wait")
+	return copy
+end 'started'
+
+function pair(own FilePath) returns ExitCode
+	var first = started(own)
+	var second = started(own)
+	first.closeStdin()
+	second.closeStdin()
+	_ = try first.wait() otherwise return 12
+	_ = try second.wait() otherwise return 13
+	first.release()
+	second.release()
+	print("both ended\n") // anchor: pairEnded
+	return 0
+end 'pair'
+
+function killed(own FilePath) returns ExitCode
+	var copy = started(own)
+	try copy.kill() otherwise return 14
+	_ = try copy.wait() otherwise return 15
+	copy.release()
+	print("the copy is gone\n") // anchor: afterKill
+	return 0
+end 'killed'
+
+function ended(program FilePath, arguments StringArray) returns ExitCode
+	let run = try MxSubprocess.run(Executable.path(program.clone()), arguments: arguments, deadline: childRunDeadlineMs) otherwise return 16
+	print("it said {run.stdout}\n")
+	return 0
+end 'ended'
+
+// without runs a copy whose environment is this process's without the variable.
+function without(own FilePath) returns ExitCode
+	var kept = EnvMap.create()
+	for entry in try Process.currentEnvironmentEntries() otherwise return 22 'entries'
+		let name = Process.envEntryName(entry)
+		if name == "" or Process.envNameKey(name) == "MAXON_COVERAGE_DIR" then continue 'entries'
+		try kept.insert(name.clone(), value: Process.envEntryValue(entry)) otherwise return 23
+	end 'entries'
+	var config = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs)
+	config.arguments = ["quick".clone()]
+	config.environment = Environment.custom(kept)
+	let run = try config.run() otherwise return 24
+	return 0 if run.succeeded() else 25
+end 'without'

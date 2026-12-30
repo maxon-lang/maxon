@@ -1,8 +1,9 @@
 // `maxon coverage run|report`, after maxon's CoverageCommand and CoverageReport (maxon-bin/Debug/): a report joins the
 // executable's code, the sidecar's coverage points and the .mxcov counters the program wrote at its exit door. A counter is an
 // anonymous index, so a join that is not exactly right names real lines with other lines' counts: every disagreement is a
-// refusal. Stdout is the report alone, and this command's exit code says only whether the measured run completed; the
-// program's own exit code is data in the report.
+// refusal. A run of several processes leaves a file of each in one directory (runtime/coverage.maxon), whose counts are added.
+// Stdout is the report alone, and this command's exit code says only whether the measured run completed; the program's own exit
+// code is data in the report.
 
 // coverageFailureExit is the exit of a refusal, or of a report of a run that did not complete.
 let coverageFailureExit = 1 as ExitCode
@@ -16,6 +17,9 @@ let countColumnWidth = 7 as Count
 let lineNumberColumnWidth = 4 as Count
 
 let implicitArmSuffix = "(implicit)"
+
+// coverageScratchPrefix starts the name of the directory that a run's processes write their counts into.
+let coverageScratchPrefix = "maxon-coverage-"
 
 let carriageReturn = "\r"
 
@@ -46,18 +50,18 @@ union CoverageParse
 	refused(exit ExitCode)
 end 'CoverageParse'
 
-// coverageCommand is `coverage <run|report> <exe> [--json] [--data=<file>] [--timeout=<ms>] [-- <args>...]`: args are the
+// coverageCommand is `coverage <run|report> <exe> [--json] [--data=<file|directory>] [--timeout=<ms>] [-- <args>...]`: args are the
 // command's word and the words after it, the program's arguments after the exe or after commandline.programArgumentsMark.
-function coverageCommand(args StringArray) returns ExitCode
+function coverageCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
 	return match consumes coverageRequestOf(args) 'parsed'
 		refused(exit) gives exit
-		read(request) gives coverageOf(request)
+		read(request) gives coverageOf(request, scratches: scratches)
 	end 'parsed'
 end 'coverageCommand'
 
-function coverageOf(request CoverageRequest) returns ExitCode
-	if request.verb == commandline.reportVerb then return printCoverageReport(request.exe, dataPath: request.dataPath(), target: ReportedEnd.unwatched, json: request.json)
-	if request.verb == commandline.runVerb then return runAndReport(request)
+function coverageOf(request CoverageRequest, scratches scratch.Registry.handle) returns ExitCode
+	if request.verb == commandline.reportVerb then return printCoverageReport(request.exe, source: countsSourceAt(request.dataPath()), target: ReportedEnd.unwatched, json: request.json)
+	if request.verb == commandline.runVerb then return runAndReport(request, scratches: scratches)
 	panic("coverage: {request.verb} is no verb of the roster")
 end 'coverageOf'
 
@@ -92,10 +96,8 @@ function coverageRequestOf(args StringArray) returns CoverageParse
 	if request.verb == commandline.reportVerb and request.arguments.count() > 0 'reportArguments'
 		return refusedCoverageLine("'{commandline.reportVerb}' takes no program arguments: use '{commandline.runVerb}' to launch the program")
 	end 'reportArguments'
-	// The program writes the path baked into it at build time, so a run told to read elsewhere would report on a file
-	// nothing wrote.
 	if request.verb == commandline.runVerb and request.data != "" 'runData'
-		return refusedCoverageLine("'{commandline.dataFlagPrefix}' names where to read counters, so it belongs to '{commandline.reportVerb}': '{commandline.runVerb}' reports on the file the program itself just wrote")
+		return refusedCoverageLine("'{commandline.dataFlagPrefix}' names where to read counters, so it belongs to '{commandline.reportVerb}': '{commandline.runVerb}' reports on the counts its own run just wrote")
 	end 'runData'
 	if request.verb == commandline.reportVerb and request.deadlineStated 'reportDeadline'
 		return refusedCoverageLine("'{commandline.testTimeoutFlagPrefix}' bounds a run, so it belongs to '{commandline.runVerb}': '{commandline.reportVerb}' launches nothing to wait for")
@@ -112,15 +114,203 @@ function refuseCoverage(reason String) returns ExitCode
 	return coverageFailureExit
 end 'refuseCoverage'
 
-// runAndReport runs the program through the test runner's launcher, which deletes the counters of an earlier run first, and
-// reports on what it wrote.
-function runAndReport(request CoverageRequest) returns ExitCode
-	let dataPath = request.dataPath()
-	return match consumes runForReport(request.exe, dataPath: dataPath, directory: inheritedDirectory, environment: StringArray.create(0), arguments: request.arguments, deadlineMs: request.deadlineMs, wrote: "counters") 'run'
-		ran(code) gives printCoverageReport(request.exe, dataPath: dataPath, target: ReportedEnd.ended(code), json: request.json)
-		refused(reason) gives refuseCoverage(reason)
-	end 'run'
+// runAndReport runs the program through the test runner's launcher, which deletes the counters of an earlier run first, with a
+// directory of the run's own for the counts of each process of it, and reports on their sum, which stays beside the executable. A
+// caller's own directory is refused: the run would have to leave it empty of counts, or take another run's there for its own.
+function runAndReport(request CoverageRequest, scratches scratch.Registry.handle) returns ExitCode
+	let asked = try Process.environmentVariable(ir.coverageDirVariable) otherwise ""
+	if asked != "" then return refuseCoverage("{ir.coverageDirVariable} is set, and '{commandline.runVerb}' sets it for the program itself: unset it, or start the program without '{commandline.runVerb}' and use '{commandline.programName} {commandline.coverageCommandName} {commandline.reportVerb} {request.exe} {commandline.dataFlagPrefix}{asked}'")
+	let area = try ast.temporaryFolderPath() otherwise (e) 'nowhere'
+		return refuseCoverage(e.message())
+	end 'nowhere'
+	let made = try madeInArea(scratches, area: area, prefix: coverageScratchPrefix, command: commandline.coverageCommandName) otherwise (e) 'unmade'
+		return refuseCoverage(e.message())
+	end 'unmade'
+	let directory = FilePath.init(made)
+	let exit = runInto(directory, request: request)
+	_ = removeNamingStuck(scratches, directory: directory, command: commandline.coverageCommandName, where: "in the directory of a coverage run")
+	return exit
 end 'runAndReport'
+
+function runInto(directory FilePath, request CoverageRequest) returns ExitCode
+	let assignment = "{ir.coverageDirVariable}{assignedValueSeparator}{directory.path}"
+	return match consumes runForReport(request.exe, dataPath: request.dataPath(), directory: inheritedDirectory, environment: [assignment.clone()], arguments: request.arguments, deadlineMs: request.deadlineMs, wrote: "counters") 'run'
+		ran(code, processId) gives printCoverageReport(request.exe, source: CountsSource.processesOf(directory.clone(), first: processId, sumPath: request.dataPath()), target: ReportedEnd.ended(code), json: request.json)
+		refused(reason) gives refuseCoverage("{reason}{outsideRemoved(request.dataPath())}")
+	end 'run'
+end 'runInto'
+
+// outsideRemoved removes what a process without the variable wrote during a run that is refused, so that no later report takes it for the
+// run's, and says so after the refusal.
+function outsideRemoved(dataPath String) returns String
+	let path = try FilePath.from(dataPath) otherwise return ""
+	try table.deleteFileOrLink(path) otherwise return ""
+	return "; a process ran without {ir.coverageDirVariable} and wrote {dataPath}, which is removed"
+end 'outsideRemoved'
+
+// CountsSource is where the counts of a report are: one file; a directory of a file of each process, of which none is known to have been
+// the first; or the directory of a run that has just ended, whose first process had the id, and whose sum is written to sumPath.
+union CountsSource
+	file(path String)
+	directory(path FilePath)
+	processesOf(path FilePath, first Count, sumPath String)
+end 'CountsSource'
+
+function countsSourceAt(path String) returns CountsSource
+	if isDirectory(path) then return CountsSource.directory(FilePath.init(path))
+	return CountsSource.file(path.clone())
+end 'countsSourceAt'
+
+// CountsRefusal is why the counts of a report are refused.
+union CountsRefusal implements Error
+	refused(reason String)
+
+	function text() returns String
+		return match self 'reason'
+			refused(reason) gives reason.clone()
+		end 'reason'
+	end 'text'
+end 'CountsRefusal'
+
+// reportedCounts is the counts at source, held to the sidecar's build and points.
+function reportedCounts(source CountsSource, exe String, reader mxdbg.MxdbgReader) returns mxdbg.MxcovData throws CountsRefusal
+	return match source 'source'
+		file(path) gives try countsInFile(path, reader: reader)
+		directory(path) gives try countsInDirectory(path, exe: exe, reader: reader)
+		processesOf(path, first, sumPath) gives try countsOfRun(path, exe: exe, reader: reader, first: first, sumPath: sumPath)
+	end 'source'
+end 'reportedCounts'
+
+function countsInFile(path String, reader mxdbg.MxdbgReader) returns mxdbg.MxcovData throws CountsRefusal
+	match consumes writtenData(path, absent: absentCounts(path)) 'written'
+		read(bytes) then return try parsedCounts(path, image: bytes, reader: reader)
+		refused(reason) then throw CountsRefusal.refused(reason)
+	end 'written'
+end 'countsInFile'
+
+function absentCounts(path String) returns String
+	return "no coverage data at {path} — the program wrote none, so the run did not complete"
+end 'absentCounts'
+
+function parsedCounts(path String, image ByteArray, reader mxdbg.MxdbgReader) returns mxdbg.MxcovData throws CountsRefusal
+	let data = try mxdbg.MxcovData.parse(image) otherwise (e) 'unread'
+		throw CountsRefusal.refused(mxcovRefusal(path, error: e))
+	end 'unread'
+	if not data.isOf(reader) then throw CountsRefusal.refused("{path}: the .mxcov data was written by a different build of this binary — re-run it")
+	if not data.countsEvery(reader) then throw CountsRefusal.refused("{path}: the .mxcov holds {data.counters.count()} counters but this binary has {reader.coveragePointCount()} coverage points")
+	return data
+end 'parsedCounts'
+
+// The parts of the name of a process's file of counts, `<build id>-<process id>-<n>.mxcov` (runtime/coverage.maxon's
+// coverageFileMade), n counting the processes that the system gave one id.
+let processCountsMark = "-"
+
+let buildIdDigits = 16 as Count
+
+let buildIdPrefix = "0x"
+
+// processCountsBuild is the build id, as MxdbgReader.buildIdHex spells it, in the name of a process's file of counts.
+function processCountsBuild(name String) returns String throws Miss
+	let stem = try name.cutSuffix(mxdbg.MxcovDataExtension) otherwise throw Miss.notFound
+	let parts = stem.split(processCountsMark)
+	if parts.count() != 3 then throw Miss.notFound
+	if not isLowerHex(parts.get(0), digits: buildIdDigits) or not isDecimal(parts.get(1)) or not isDecimal(parts.get(2)) then throw Miss.notFound
+	return "{buildIdPrefix}{parts.get(0)}"
+end 'processCountsBuild'
+
+// firstCountsName is the name of the file of the first process of an id to write into an empty directory.
+function firstCountsName(reader mxdbg.MxdbgReader, processId Count) returns String
+	return "{afterPrefix(reader.buildIdHex(), prefix: buildIdPrefix)}{processCountsMark}{processId}{processCountsMark}1{mxdbg.MxcovDataExtension}"
+end 'firstCountsName'
+
+// countsInDirectory is the sum of the files of the sidecar's build in a directory, whose processes all completed or the run did
+// not: nothing there says which was the first.
+function countsInDirectory(directory FilePath, exe String, reader mxdbg.MxdbgReader) returns mxdbg.MxcovData throws CountsRefusal
+	var sum = try summedCounts(directory, reader: reader)
+	let seen = sum.processes.clone()
+	if seen.started() == 0 'none'
+		let others = seen.filesOfOtherBuilds
+		throw CountsRefusal.refused("{directory.path} holds no coverage data of this build of {exe}{", and {others} file{"" if others == 1 else "s"} of other builds" if others > 0 else ""}")
+	end 'none'
+	sum.ends(seen.aborted == 0 and seen.withoutCounts == 0)
+	return sum
+end 'countsInDirectory'
+
+// countsOfRun is the sum of the files that the processes of a run left, which it writes to sumPath. The run ended as its first process
+// did, which is refused where it left no counts, whatever others left.
+function countsOfRun(directory FilePath, exe String, reader mxdbg.MxdbgReader, first Count, sumPath String) returns mxdbg.MxcovData throws CountsRefusal
+	// First of all: the sum goes to the same path, and a refusal is to leave nothing there.
+	let outside = outsideTaken(sumPath, reader: reader)
+	let absent = "{absentCounts(sumPath)}{"" if outside == mxdbg.MxcovOutside.none else "; {outsideWords(outside)}"}"
+	let firstFile = directory.join(firstCountsName(reader, processId: first))
+	let image = try File.readBinary(firstFile) otherwise throw CountsRefusal.refused(absent)
+	if leftNone(image, reader: reader) then throw CountsRefusal.refused(absent)
+	let main = try parsedCounts(firstFile.path, image: image, reader: reader)
+	var sum = try summedCounts(directory, reader: reader)
+	sum.ends(main.runCompleted())
+	sum.processes.outside = outside
+	try File.writeBinary(FilePath.init(sumPath), content: sum.sumImage()) otherwise (e) 'unwritten'
+		throw CountsRefusal.refused("cannot write the counts of the run to {sumPath}: {e.name}")
+	end 'unwritten'
+	return sum
+end 'countsOfRun'
+
+// outsideTaken is what the file at path is, which it removes. A run removes an earlier one before its program starts, so one that stands
+// there after it is of a process that ran without the variable. Whatever it holds, it is told and no refusal.
+function outsideTaken(path String, reader mxdbg.MxdbgReader) returns mxdbg.MxcovOutside
+	let file = FilePath.init(path)
+	let image = try File.readBinary(file) otherwise ByteArray.create(0)
+	try table.deleteFileOrLink(file) otherwise (e) 'kept'
+		if e.failure() == FileFailure.notFound then return mxdbg.MxcovOutside.none
+	end 'kept'
+	let data = try mxdbg.MxcovData.parse(image) otherwise return mxdbg.MxcovOutside.damaged
+	if not data.isOf(reader) then return mxdbg.MxcovOutside.otherBuild
+	return mxdbg.MxcovOutside.thisBuild if data.countsEvery(reader) else mxdbg.MxcovOutside.damaged
+end 'outsideTaken'
+
+// outsideWords says what is known of the processes outside a run's directory, and nothing where none is.
+function outsideWords(outside mxdbg.MxcovOutside) returns String
+	return match outside 'outside'
+		unknown or
+		none gives ""
+		thisBuild gives "at least one process of this build ran without {ir.coverageDirVariable}, and its counts are not in the sums"
+		otherBuild gives "at least one process ran without {ir.coverageDirVariable} and left counts of another build beside the executable, which are not in the sums"
+		damaged gives "at least one process ran without {ir.coverageDirVariable} and left a damaged file of counts beside the executable, which is not in the sums"
+	end 'outside'
+end 'outsideWords'
+
+// leftNone is whether a process's own file is of one that left no counts: the file is made empty at the process's start and written
+// at its end, so it is short of what the build's points take where the process never came to its end, or could not write it whole.
+function leftNone(image ByteArray, reader mxdbg.MxdbgReader) returns bool
+	return image.count() < mxdbg.covCounterOffset(reader.coveragePointCount())
+end 'leftNone'
+
+// summedCounts is the sum of the files of the sidecar's build in a directory of processes' files, in no order that shows. A program that
+// is covered may start another that is, which writes into the same directory, so a file of another build is counted and left out.
+function summedCounts(directory FilePath, reader mxdbg.MxdbgReader) returns mxdbg.MxcovData throws CountsRefusal
+	var sum = mxdbg.MxcovData.noneOf(reader)
+	let entries = try Directory.list(directory) otherwise throw CountsRefusal.refused("cannot list {directory.path}")
+	var paths = ast.StringList.create(0)
+	for entry in entries 'entries'
+		paths.push(entry.path.clone())
+	end 'entries'
+	paths.sort()
+	for path in paths 'files'
+		let build = try processCountsBuild(FilePath.init(path).filename()) otherwise throw CountsRefusal.refused("{path} is not a file of counts that a process of a program built with {commandline.coverageFlag} makes, and nothing else belongs in the directory")
+		if build != reader.buildIdHex() 'other'
+			sum.processes.filesOfOtherBuilds = oneMore(sum.processes.filesOfOtherBuilds)
+			continue 'files'
+		end 'other'
+		let image = try File.readBinary(FilePath.init(path)) otherwise throw CountsRefusal.refused("cannot read {path}")
+		if leftNone(image, reader: reader) 'none'
+			sum.processes.withoutCounts = oneMore(sum.processes.withoutCounts)
+			continue 'files'
+		end 'none'
+		let counts = try parsedCounts(path, image: image, reader: reader)
+		try sum.add(counts) otherwise throw CountsRefusal.refused("{directory.path}: the counts of a point by its processes add up to more than a word holds")
+	end 'files'
+	return sum
+end 'summedCounts'
 
 enum CovLineState
 	covered
@@ -148,28 +338,32 @@ end 'CovLine'
 
 typealias CovLines = Array with CovLine
 
-// CovArm is an arm of a branch, at the branch's place; point is its index among the points, which orders a branch's arms.
-type CovArm
+// CovPoint is a point of the report: its file, its owner's module and name, its kind and place, the place of its branch, where it is an
+// arm, and index, its place among the build's points, which orders a branch's arms and an owner's points.
+type CovPoint
 	var file as Count
-	var branchLine as Count
-	var branchColumn as Count
-	var point as Count
-	var kind as mxdbg.MxdbgCovKind
-	var line as Count
-	var column as Count
+	var index as Count
+	var point as mxdbg.MxdbgCoveragePoint
 	var count as Count
-	var eliminated as bool
 
-	static function of(point mxdbg.MxdbgCoveragePoint, index Count, file Count, count Count) returns CovArm
-		return CovArm{file: file, branchLine: point.branchLine as Count, branchColumn: point.branchColumn as Count, point: index, kind: point.kind, line: point.line as Count, column: point.column as Count, count: count, eliminated: point.eliminated}
-	end 'of'
+	static function make(file Count, index Count, consumes point mxdbg.MxdbgCoveragePoint, count Count) returns CovPoint
+		return CovPoint{file: file, index: index, point: point, count: count}
+	end 'make'
 
-	function sameBranch(other CovArm) returns bool
-		return file == other.file and branchLine == other.branchLine and branchColumn == other.branchColumn
+	function isArm() returns bool
+		return point.kind != mxdbg.MxdbgCovKind.statement
+	end 'isArm'
+
+	function sameBranch(other CovPoint) returns bool
+		return file == other.file and point.branchLine == other.point.branchLine and point.branchColumn == other.point.branchColumn
 	end 'sameBranch'
-end 'CovArm'
 
-typealias CovArms = Array with CovArm
+	function sameOwner(other CovPoint) returns bool
+		return file == other.file and point.module == other.point.module and point.owner == other.point.owner
+	end 'sameOwner'
+end 'CovPoint'
+
+typealias CovPoints = Array with CovPoint
 
 // CovIndexOf is the index of a file or a line by its key.
 typealias CovIndexOf = table.StringMap with Count
@@ -183,17 +377,20 @@ union ReportedEnd
 end 'ReportedEnd'
 
 // CovReport is the join of a sidecar and its counters: the files by the index the lines and arms name, each line's state in
-// file and line order, and the arms in file, branch and point order.
+// file and line order, the points in file and point order, and the arms among them in file, branch and point order; and what the
+// counts say of the processes that left them.
 type CovReport
 	var exe as String
 	var runCompleted as bool
 	var target as ReportedEnd
 	var files as StringArray
 	var lines as CovLines
-	var arms as CovArms
+	var points as CovPoints
+	var arms as CovPoints
+	var processes as mxdbg.MxcovProcesses
 
-	static function make(consumes exe String, runCompleted bool, consumes target ReportedEnd, consumes files StringArray, consumes lines CovLines, consumes arms CovArms) returns CovReport
-		return CovReport{exe: exe, runCompleted: runCompleted, target: target, files: files, lines: lines, arms: arms}
+	static function make(consumes exe String, runCompleted bool, consumes target ReportedEnd, consumes files StringArray, consumes lines CovLines, consumes points CovPoints, consumes arms CovPoints, consumes processes mxdbg.MxcovProcesses) returns CovReport
+		return CovReport{exe: exe, runCompleted: runCompleted, target: target, files: files, lines: lines, points: points, arms: arms, processes: processes}
 	end 'make'
 
 	function fileAt(file Count) returns String
@@ -224,7 +421,7 @@ type CovSummary
 		end 'lines'
 		for arm in report.arms 'arms'
 			if arm.count > 0 then s.armsTaken = oneMore(s.armsTaken)
-			if not arm.eliminated then s.armsInstrumented = oneMore(s.armsInstrumented)
+			if not arm.point.eliminated then s.armsInstrumented = oneMore(s.armsInstrumented)
 		end 'arms'
 		return s
 	end 'of'
@@ -238,7 +435,8 @@ function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.
 	var fileOf = CovIndexOf.new()
 	var lines = CovLines.create(0)
 	var lineOf = CovIndexOf.new()
-	var arms = CovArms.create(0)
+	var points = CovPoints.create(0)
+	var arms = CovPoints.create(0)
 	for i in 0 upto reader.coveragePointCount() 'points'
 		let point = reader.coveragePoint(i)
 		var file = files.count()
@@ -261,11 +459,14 @@ function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.
 			lineOf.insert(key.clone(), value: lines.count())
 			lines.push(incoming)
 		end 'first'
-		if point.kind != mxdbg.MxdbgCovKind.statement then arms.push(CovArm.of(point, index: i, file: file, count: count))
+		let joined = CovPoint.make(file, index: i, point: point, count: count)
+		if joined.isArm() then arms.push(joined.clone())
+		points.push(joined)
 	end 'points'
 	lines.sortBy(function(a CovLine, b CovLine) gives lineOrder(a, b: b))
-	arms.sortBy(function(a CovArm, b CovArm) gives armOrder(a, b: b))
-	return CovReport.make(exe, runCompleted: data.runCompleted(), target: target.clone(), files: files, lines: lines, arms: arms)
+	points.sortBy(function(a CovPoint, b CovPoint) gives table.countOrderAfter(table.countOrder(a.file, b: b.file), a: a.index, b: b.index))
+	arms.sortBy(function(a CovPoint, b CovPoint) gives armOrder(a, b: b))
+	return CovReport.make(exe, runCompleted: data.runCompleted(), target: target.clone(), files: files, lines: lines, points: points, arms: arms, processes: data.processes.clone())
 end 'joinCoverage'
 
 function lineStateOf(eliminated bool, count Count) returns CovLineState
@@ -277,9 +478,9 @@ function lineOrder(a CovLine, b CovLine) returns Ordering
 	return table.countOrderAfter(table.countOrder(a.file, b: b.file), a: a.line, b: b.line)
 end 'lineOrder'
 
-function armOrder(a CovArm, b CovArm) returns Ordering
-	let byLine = table.countOrderAfter(table.countOrder(a.file, b: b.file), a: a.branchLine, b: b.branchLine)
-	return table.countOrderAfter(table.countOrderAfter(byLine, a: a.branchColumn, b: b.branchColumn), a: a.point, b: b.point)
+function armOrder(a CovPoint, b CovPoint) returns Ordering
+	let byLine = table.countOrderAfter(table.countOrder(a.file, b: b.file), a: a.point.branchLine as Count, b: b.point.branchLine as Count)
+	return table.countOrderAfter(table.countOrderAfter(byLine, a: a.point.branchColumn as Count, b: b.point.branchColumn as Count), a: a.index, b: b.index)
 end 'armOrder'
 
 // sourcePathOf is where the file the sidecar names is read, as the debugger reads it, and its name where this compiler has no
@@ -288,15 +489,26 @@ function sourcePathOf(places mxdbg.MxdbgSourcePlaces, name String) returns Strin
 	return try places.sourcePath(name) otherwise name.clone()
 end 'sourcePathOf'
 
+// armKindName is how the text names an arm, and pointKindName how the document names a point.
 function armKindName(kind mxdbg.MxdbgCovKind) returns String
 	return match kind 'kind'
 		thenArm gives "then"
-		elseArm or
-		implicitElse gives "else"
+		elseArm gives "else"
+		implicitElse gives "else{implicitArmSuffix}"
 		caseArm gives "case"
 		statement gives panic("coverage: a statement point is no arm")
 	end 'kind'
 end 'armKindName'
+
+function pointKindName(kind mxdbg.MxdbgCovKind) returns String
+	return match kind 'kind'
+		statement gives "statement"
+		thenArm gives "then"
+		elseArm gives "else"
+		implicitElse gives "implicitElse"
+		caseArm gives "case"
+	end 'kind'
+end 'pointKindName'
 
 function lineMarker(line CovLine) returns String
 	return match line.state 'state'
@@ -314,12 +526,12 @@ function lineStateName(state CovLineState) returns String
 	end 'state'
 end 'lineStateName'
 
-// printCoverageReport holds the sidecar beside the executable, then the counters at dataPath, to each other in the order
+// printCoverageReport holds the sidecar beside the executable, then the counts at source, to each other in the order
 // maxon refuses them, and prints the report.
-function printCoverageReport(exe String, dataPath String, target ReportedEnd, json bool) returns ExitCode
+function printCoverageReport(exe String, source CountsSource, target ReportedEnd, json bool) returns ExitCode
 	return match consumes loadSidecar(exe) 'loaded'
 		refused(reason) gives refuseCoverage("{exe}: {reason}")
-		loaded(reader, _) gives reportAgainst(exe, reader: reader, dataPath: dataPath, target: target, json: json)
+		loaded(reader, _) gives reportAgainst(exe, reader: reader, source: source, target: target, json: json)
 	end 'loaded'
 end 'printCoverageReport'
 
@@ -327,18 +539,11 @@ function mxcovRefusal(dataPath String, error mxdbg.MxcovReadError) returns Strin
 	return "{dataPath}: {error.text()}"
 end 'mxcovRefusal'
 
-function reportAgainst(exe String, reader mxdbg.MxdbgReader, dataPath String, target ReportedEnd, json bool) returns ExitCode
+function reportAgainst(exe String, reader mxdbg.MxdbgReader, source CountsSource, target ReportedEnd, json bool) returns ExitCode
 	if reader.coveragePointCount() == 0 then return refuseCoverage("{exe} was not built with coverage instrumentation — it has no coverage points to report on")
-	var image as ByteArray
-	match consumes writtenData(dataPath, absent: "no coverage data at {dataPath} — the program wrote none, so the run did not complete") 'written'
-		read(bytes) then image = bytes
-		refused(reason) then return refuseCoverage(reason)
-	end 'written'
-	let data = try mxdbg.MxcovData.parse(image) otherwise (e) 'unread'
-		return refuseCoverage(mxcovRefusal(dataPath, error: e))
-	end 'unread'
-	if not data.isOf(reader) then return refuseCoverage("{dataPath}: the .mxcov data was written by a different build of this binary — re-run it")
-	if not data.countsEvery(reader) then return refuseCoverage("{dataPath}: the .mxcov holds {data.counters.count()} counters but this binary has {reader.coveragePointCount()} coverage points")
+	let data = try reportedCounts(source, exe: exe, reader: reader) otherwise (refusal) 'refused'
+		return refuseCoverage(refusal.text())
+	end 'refused'
 	let report = joinCoverage(exe.clone(), reader: reader, data: data, target: target)
 	print("{renderCoverageJson(report)}\n" if json else renderCoverageText(report))
 	return 0 if report.runCompleted else coverageFailureExit
@@ -352,7 +557,8 @@ function renderCoverageText(report CovReport) returns String
 		ended(code) then out.appendString("target exit code: {code}\n")
 		unwatched then break
 	end 'target'
-	if not report.runCompleted then out.appendString("PARTIAL: the run did not complete — these counts stop where the program died\n")
+	if not report.runCompleted then out.appendString("PARTIAL: the run did not complete — the counts of a process that died stop where it did\n")
+	out.appendString(processesText(report.processes))
 	out.appendString("lines: {totals.linesCovered}/{totals.linesInstrumented} covered  branches: {totals.armsTaken}/{totals.armsInstrumented} arms taken  eliminated: {totals.linesEliminated} lines\n")
 	out.appendString("legend: a count = executed, {notCoveredMarker} = never executed, {eliminatedMarker} = no code emitted (optimized away), blank = no coverage point\n")
 	var first = 0 as Count
@@ -371,16 +577,31 @@ function renderCoverageText(report CovReport) returns String
 		out.appendString("\n=== branches ===\n")
 		for i in 0 upto report.arms.count() 'arms'
 			let arm = report.arms.get(i)
+			let point = arm.point.clone()
 			if i == 0 or not arm.sameBranch(report.arms.get(i - 1)) 'opens'
 				if i > 0 then out.appendString("\n")
-				out.appendString("  {report.fileAt(arm.file)}:{arm.branchLine}:{arm.branchColumn}")
+				out.appendString("  {report.fileAt(arm.file)}:{point.branchLine}:{point.branchColumn}")
 			end 'opens'
-			out.appendString("  {armKindName(arm.kind)}{implicitArmSuffix if arm.kind == mxdbg.MxdbgCovKind.implicitElse else ""}@{arm.line}={eliminatedMarker if arm.eliminated else "{arm.count}"}")
+			out.appendString("  {armKindName(point.kind)}@{point.line}={eliminatedMarker if point.eliminated else "{arm.count}"}")
 		end 'arms'
 		out.appendString("\n")
 	end 'branches'
 	return String.from(out)
 end 'renderCoverageText'
+
+// processesText says what became of the processes whose counts are in the report, where there was more than one or one left none, and
+// how many files of other builds lay beside theirs, and what ran outside the run's directory.
+function processesText(processes mxdbg.MxcovProcesses) returns String
+	var text = ""
+	let started = processes.started()
+	if started > 1 or processes.withoutCounts > 0 then text = "processes: {started} started, {processes.completed} completed, {processes.aborted} aborted, {processes.withoutCounts} left no counts\n"
+	if processes.withoutCounts > 0 then text = "{text}what a process that left no counts ran is not in these counts: a line marked {notCoveredMarker} may have run there\n"
+	let others = processes.filesOfOtherBuilds
+	if others > 0 then text = "{text}other builds: {others} file{"" if others == 1 else "s"} left out\n"
+	let outside = outsideWords(processes.outside)
+	if outside != "" then text = "{text}not counted: {outside}\n"
+	return text
+end 'processesText'
 
 // fileListing is the source of the file at path with each line's marker and number, or the markers alone where the source
 // cannot be read; lines first up to stop are the file's.
@@ -419,37 +640,60 @@ function sourceLinesOf(path String) returns StringArray throws Miss
 	return lines
 end 'sourceLinesOf'
 
+// renderCoverageJson is the report as one document: each file with the states of its lines and with its functions, each of which has
+// its points.
 function renderCoverageJson(report CovReport) returns String
 	let totals = CovSummary.of(report)
+	let processes = report.processes.clone()
 	var out = ByteArray.create(0)
 	out.appendString("\{\"exe\":{jsonrpc.quotedText(report.exe)},\"runCompleted\":{"true" if report.runCompleted else "false"},")
 	match report.target 'target'
 		ended(code) then out.appendString("\"targetExitCode\":{code},")
 		unwatched then break
 	end 'target'
+	out.appendString("\"processes\":\{\"started\":{processes.started()},\"completed\":{processes.completed},\"aborted\":{processes.aborted},\"withoutCounts\":{processes.withoutCounts}\},\"filesOfOtherBuilds\":{processes.filesOfOtherBuilds},\"outsideDirectory\":\"{processes.outside.name}\",")
 	out.appendString("\"linesCovered\":{totals.linesCovered},\"linesInstrumented\":{totals.linesInstrumented},\"linesEliminated\":{totals.linesEliminated},\"armsTaken\":{totals.armsTaken},\"armsInstrumented\":{totals.armsInstrumented},\"files\":[")
-	for i in 0 upto report.lines.count() 'lines'
-		let line = report.lines.get(i)
-		let opens = i == 0 or report.lines.get(i - 1).file != line.file
-		if opens and i > 0 then out.appendString("]\},")
-		if opens then out.appendString("\{\"path\":{jsonrpc.quotedText(report.fileAt(line.file))},\"lines\":[")
-		if not opens then out.appendString(",")
-		let count = "" if line.state == CovLineState.eliminated else ",\"count\":{line.count}"
-		out.appendString("\{\"line\":{line.line},\"state\":{jsonrpc.quotedText(lineStateName(line.state))}{count}\}")
-	end 'lines'
-	if report.lines.count() > 0 then out.appendString("]\}")
-	out.appendString("],\"branches\":[")
-	for i in 0 upto report.arms.count() 'arms'
-		let arm = report.arms.get(i)
-		let opens = i == 0 or not arm.sameBranch(report.arms.get(i - 1))
-		if opens and i > 0 then out.appendString("]\},")
-		if opens then out.appendString("\{\"file\":{jsonrpc.quotedText(report.fileAt(arm.file))},\"line\":{arm.branchLine},\"col\":{arm.branchColumn},\"arms\":[")
-		if not opens then out.appendString(",")
-		let implicit = ",\"implicit\":true" if arm.kind == mxdbg.MxdbgCovKind.implicitElse else ""
-		let outcome = ",\"state\":\"eliminated\"" if arm.eliminated else ",\"count\":{arm.count}"
-		out.appendString("\{\"kind\":{jsonrpc.quotedText(armKindName(arm.kind))},\"line\":{arm.line},\"col\":{arm.column}{implicit}{outcome}\}")
-	end 'arms'
-	if report.arms.count() > 0 then out.appendString("]\}")
+	var line = 0 as Count
+	var point = 0 as Count
+	for file in 0 upto report.files.count() 'files'
+		if file > 0 then out.appendString(",")
+		let first = try report.points.get(point) otherwise panic("coverage: a file with no point")
+		out.appendString("\{\"path\":{jsonrpc.quotedText(report.fileAt(file))},\"module\":{jsonrpc.quotedText(first.point.module)},\"lines\":[")
+		appendLines(out, report: report, file: file, at: line)
+		out.appendString("],\"functions\":[")
+		appendFunctions(out, report: report, file: file, at: point)
+		out.appendString("]\}")
+	end 'files'
 	out.appendString("]\}")
 	return String.from(out)
 end 'renderCoverageJson'
+
+// appendLines appends the lines of a file, which start at at among the report's, and moves at past them.
+function appendLines(mutates out ByteArray, report CovReport, file Count, mutates at Count)
+	let first = at
+	while at < report.lines.count() and report.lines.get(at).file == file 'lines'
+		let line = report.lines.get(at)
+		if at > first then out.appendString(",")
+		let count = "" if line.state == CovLineState.eliminated else ",\"count\":{line.count}"
+		out.appendString("\{\"line\":{line.line},\"state\":{jsonrpc.quotedText(lineStateName(line.state))}{count}\}")
+		at = oneMore(at)
+	end 'lines'
+end 'appendLines'
+
+// appendFunctions is appendLines of the points of a file, under the functions that own them.
+function appendFunctions(mutates out ByteArray, report CovReport, file Count, mutates at Count)
+	let first = at
+	while at < report.points.count() and report.points.get(at).file == file 'points'
+		let joined = report.points.get(at)
+		let point = joined.point.clone()
+		let opens = at == 0 or not joined.sameOwner(report.points.get(at - 1))
+		if opens and at > first then out.appendString("]\},")
+		if opens then out.appendString("\{\"name\":{jsonrpc.quotedText(point.owner)},\"points\":[")
+		if not opens then out.appendString(",")
+		let branch = ",\"branch\":\{\"line\":{point.branchLine},\"col\":{point.branchColumn}\}" if joined.isArm() else ""
+		let outcome = ",\"state\":\"eliminated\"" if point.eliminated else ",\"count\":{joined.count}"
+		out.appendString("\{\"kind\":{jsonrpc.quotedText(pointKindName(point.kind))},\"line\":{point.line},\"col\":{point.column}{branch}{outcome}\}")
+		at = oneMore(at)
+	end 'points'
+	out.appendString("]\}")
+end 'appendFunctions'

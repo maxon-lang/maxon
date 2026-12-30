@@ -1,0 +1,48 @@
+// A coverage build that Linux says to have privileges that its starter has not, as of a set-user-id file (AT_SECURE), makes no file in the
+// directory of MAXON_COVERAGE_DIR and refuses no value of it either: its counts go beside the executable, as with the variable unset. The
+// program writes both over the words of its own start, which the system gave it, and looks at them as a start does.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: none
+//> .: beside the executable
+//> /no/such/directory: beside the executable
+
+let testEntryBytes = 64 as Count
+
+let testImageBytes = 48 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		testSecureMade()
+		testAsked(".")
+		testAsked("/no/such/directory")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testSecureMade()
+		var at = __Raw.wrappingAdd(environmentEnd(startEnvironment()), right: wordBytes)
+		while __Raw.loadWord(at, offset: 0) != linuxAtSecure 'pairs'
+			if __Raw.loadWord(at, offset: 0) == auxiliaryEnd then panic("the kernel says nothing of privileges")
+			at = __Raw.wrappingAdd(at, right: 2 * wordBytes)
+		end 'pairs'
+		__Raw.storeWord(at, offset: wordBytes, value: set)
+	end 'testSecureMade'
+
+	function testAsked(value String)
+		let entries = startEnvironment()
+		if __Raw.loadWord(entries, offset: 0) == terminatorWord then panic("the start has no entry")
+		let entry = __Raw.frameBuffer(testEntryBytes)
+		let text = "{coverageDirVariable}={value}"
+		if __Raw.stringLength(text) >= testEntryBytes then panic("the entry has no room")
+		copyBytes(__Raw.stringBytes(text), target: entry, count: __Raw.stringLength(text))
+		__Raw.storeByte(entry, offset: __Raw.stringLength(text), value: terminatorByte)
+		__Raw.storeWord(entries, offset: 0, value: entry)
+		if not environmentIsSet(coverageDirVariable) then panic("the variable is not set")
+		let image = __Raw.wrappingAdd(__Raw.frameBuffer(testImageBytes + wordBytes), right: wordBytes)
+		__Raw.storeWord(image, offset: coverageBuildIdOffset, value: 1)
+		openCoverage(image)
+		let beside = __Raw.loadWord(coveragePlace(image), offset: 0) == coverageBesideExecutable
+		print("{value}: {"beside the executable" if beside else "a file of its own"}\n")
+	end 'testAsked'
+#endif

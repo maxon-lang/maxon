@@ -380,9 +380,10 @@ function refusedCommandLine(command String, problem String) returns ExitCode
 	return commandline.refusedExitCodeOf(command)
 end 'refusedCommandLine'
 
-// ReportedRun is how a run that a report is made from ended: the program's exit code, or why the run is refused.
+// ReportedRun is how a run that a report is made from ended: the program's exit code and the id of its first process, or why the
+// run is refused.
 union ReportedRun
-	ran(exitCode ExitCode)
+	ran(exitCode ExitCode, processId Count)
 	refused(reason String)
 end 'ReportedRun'
 
@@ -399,9 +400,11 @@ function runForReport(exe String, dataPath String, directory String, environment
 	end 'stale'
 	let launched = exe.clone() if project.isAbsolutePath(exe) else FilePath.joinedSpelling(table.workingDirectory().path, name: exe)
 	var unshown = ""
-	let started = startedRun(launched, runner: TargetRunner.native, directory: directory, assignments: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), token: trackingToken(0), runEnd: HeldRunEnd.unheld)
+	let start = try runStartOf(launched, runner: TargetRunner.native, directory: directory, assignments: environment, arguments: arguments, deadlineMs: deadlineMs, pins: HashPins.forRun(), token: trackingToken(0), runEnd: HeldRunEnd.unheld) otherwise return ReportedRun.refused("{exe} is not a path")
+	var processId = 0 as Count
+	let started = collectedRun(start, text: "", processId: processId)
 	return match consumes executableRunOf(asShown(started, unshown: unshown), deadlineMs: deadlineMs, environment: environment) 'run'
-		ran(out) gives forwardedRun(out, unshown: unshown)
+		ran(out) gives forwardedRun(out, unshown: unshown, processId: processId)
 		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
 		cannotStart(reason) gives ReportedRun.refused("could not run {exe}: {reason}")
 		timedOut(report) gives ReportedRun.refused("{exe}: {report}. It wrote no {wrote}: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
@@ -442,11 +445,11 @@ function writtenData(dataPath String, absent String) returns WrittenData
 	return WrittenData.read(try File.readBinary(path) otherwise return WrittenData.refused("cannot read {dataPath}"))
 end 'writtenData'
 
-function forwardedRun(out ProgramOutput, unshown String) returns ReportedRun
+function forwardedRun(out ProgramOutput, unshown String, processId Count) returns ReportedRun
 	printError(out.stdout)
 	printError(out.stderr)
 	printError(unshown)
-	return ReportedRun.ran(target.shellExitCodeOf(out.status))
+	return ReportedRun.ran(target.shellExitCodeOf(out.status), processId: processId)
 end 'forwardedRun'
 
 // StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
@@ -531,15 +534,21 @@ end 'toldCut'
 // frames it with that token; the run's route carries the end of a RunEnd, and of the transport's backstop, to the Linux program
 // and its tree, which the Windows run's own process, wsl.exe, reaches neither of.
 function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd HeldRunEnd) returns StartedRun
-	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
-	let arms = childGateArmed(runner)
-	let given = programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms)
-	let start = RunStart.make(exePath, module: exe, launch: runnerLaunch(runner, exe: exe, arguments: arguments, forwarded: given, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: arms)), deadlineMs: deadlineMs, runner: runner, runEnd: runEnd)
+	let start = try runStartOf(exe, runner: runner, directory: directory, assignments: assignments, arguments: arguments, deadlineMs: deadlineMs, pins: pins, token: token, runEnd: runEnd) otherwise return StartedRun.unstarted("{exe} is not a path")
+	var processId = 0 as Count
 	return match input 'input'
-		text(bytes) gives collectedRun(start, text: bytes)
+		text(bytes) gives collectedRun(start, text: bytes, processId: processId)
 		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine)
 	end 'input'
 end 'startedRun'
+
+// runStartOf is what startedRun starts, and throws where exe is not a path.
+function runStartOf(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, deadlineMs Count, pins HashPins, token String, runEnd HeldRunEnd) returns RunStart throws Miss
+	let exePath = try FilePath.from(exe) otherwise throw Miss.notFound
+	let arms = childGateArmed(runner)
+	let given = programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms)
+	return RunStart.make(exePath, module: exe, launch: runnerLaunch(runner, exe: exe, arguments: arguments, forwarded: given, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: arms)), deadlineMs: deadlineMs, runner: runner, runEnd: runEnd)
+end 'runStartOf'
 
 // endsTreeAtExit is whether the run of runner ends the tree of what it starts at its exit (Configuration.endsTreeAtExit). Through
 // WSL the program's tree is the Linux one, which the launcher ends, and wsl.exe's tree holds WSL's own host process
@@ -632,8 +641,9 @@ end 'fillsKept'
 	end 'libraryRunEnd'
 #endif
 
-// collectedRun runs start, given text as its standard input, and collects its output.
-function collectedRun(start RunStart, text String) returns StartedRun
+// collectedRun runs start, given text as its standard input, and collects its output. processId becomes that of the process it started,
+// where one ended by itself.
+function collectedRun(start RunStart, text String, mutates processId Count) returns StartedRun
 	var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
 	config.arguments = start.launch.arguments.clone()
 	config.launcherRoute = libraryRoute(start.launch.reach)
@@ -647,6 +657,7 @@ function collectedRun(start RunStart, text String) returns StartedRun
 	let out = try config.run() otherwise (e) 'failed'
 		return unranOf(start, e: e)
 	end 'failed'
+	processId = out.pid as Count
 	return toldCut(exitedRun(start, status: out.status, stdout: out.stdout, stderr: out.stderr, treeEnd: out.exitTreeEnd, held: ast.StringList.create(0)), collectedOut: out.stdout, collectedErr: out.stderr)
 end 'collectedRun'
 

@@ -1,6 +1,6 @@
 // How a run ends is part of its report: a panic leaves counts that stop where the program died, which the report calls
-// PARTIAL and the tool fails; Process.exit ends a run that completed, whose exit code is data in the report; and a child the
-// program runs leaves the parent's counts its own.
+// PARTIAL and the tool fails; Process.exit ends a run that completed, whose exit code is data in the report; and the counts of a
+// copy of itself that the program runs are added to its own (processes.maxtest).
 
 let PanicCaseLabel = "status-panic"
 
@@ -35,24 +35,12 @@ test 'a run that ends by Process.exit reports a complete run and its exit code'
 	harness.discardStaged(staged)
 end 'a run that ends by Process.exit reports a complete run and its exit code'
 
-#if os(Linux)
-	test 'a covered program that runs a child reports its own counts'
-		let staged = harness.stagedFixture(SpawnCaseLabel, fixture: "spawn")
-		let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
-		harness.requireBuilt(staged, output: executable, covered: true)
-		let report = harness.requireCompletedReport(executable, dir: staged)
-		Expect.equal(markerOf(report, line: harness.anchorLine(staged, anchor: ParentOnlyAnchor)), expected: "1", message: "the line only the parent runs is not counted once: {report}")
-		Expect.equal(markerOf(report, line: harness.anchorLine(staged, anchor: ChildOnlyAnchor)), expected: harness.NotCoveredMarker, message: "the line only the child runs is counted in the parent's report: {report}")
-		harness.discardStaged(staged)
-	end 'a covered program that runs a child reports its own counts'
-#endif
-
-// markerOf is the marker of the listing's row for line, or empty when it has none.
-function markerOf(report String, line harness.PrintedNumber) returns String
-	for text in harness.outputLines(report) 'eachLine'
-		let columns = text.split("|")
-		if columns.count() < 3 then continue 'eachLine'
-		if harness.decimalValue(columns.get(1)) == line then return columns.get(0).trim().clone()
-	end 'eachLine'
-	return ""
-end 'markerOf'
+test 'a covered program that runs a child of itself reports the counts of both'
+	let staged = harness.stagedFixture(SpawnCaseLabel, fixture: "spawn")
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let report = harness.requireCompletedReport(executable, dir: staged)
+	Expect.equal(harness.markerOf(report, line: harness.anchorLine(staged, anchor: ParentOnlyAnchor)), expected: "1", message: "the line only the parent runs is not counted once: {report}")
+	Expect.equal(harness.markerOf(report, line: harness.anchorLine(staged, anchor: ChildOnlyAnchor)), expected: "1", message: "the line only the child runs is not counted once: {report}")
+	harness.discardStaged(staged)
+end 'a covered program that runs a child of itself reports the counts of both'

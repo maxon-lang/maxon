@@ -1,0 +1,237 @@
+// The counts of a program that starts other processes: each process of a coverage build writes a file of its own into the directory
+// that MAXON_COVERAGE_DIR names, `coverage run` names one of its own and adds the files up, and `coverage report --data=` takes such a
+// directory. What a process that left no counts ran is not in the sum, and the report says that there was one.
+
+let CoverageDirVariable = "MAXON_COVERAGE_DIR"
+
+let FamilyFixture = "family"
+
+let CountsDirectoryName = "counts"
+
+let EveryProcessAnchor = "everyProcess"
+
+let ChildGoesOnAnchor = "childGoesOn"
+
+let PairEndedAnchor = "pairEnded"
+
+let AfterKillAnchor = "afterKill"
+
+let ProcessesKey = "processes: "
+
+let OtherBuildsKey = "other builds: "
+
+let NotCountedKey = "not counted: "
+
+let OutsideWording = "at least one process of this build ran without MAXON_COVERAGE_DIR, and its counts are not in the sums"
+
+let LacksCountsWording = "what a process that left no counts ran is not in these counts"
+
+// Family is the staged and built program that starts copies of itself.
+type Family
+	var dir as FilePath
+	var executable as FilePath
+
+	static function make(caseLabel String) returns Family throws TestFailure
+		let dir = harness.stagedFixture(caseLabel, fixture: FamilyFixture)
+		let executable = harness.executableIn(dir, stem: harness.CoveredOutputStem)
+		try harness.requireBuilt(dir, output: executable, covered: true)
+		return Family.at(dir, executable: executable)
+	end 'make'
+
+	static function at(dir FilePath, executable FilePath) returns Family
+		return Family{dir: dir.clone(), executable: executable.clone()}
+	end 'at'
+
+	function markerAt(report String, anchor String) returns String
+		return harness.markerOf(report, line: harness.anchorLine(dir, anchor: anchor))
+	end 'markerAt'
+
+	// countsDirectory is a new empty directory for the counts of its processes.
+	function countsDirectory() returns FilePath
+		let directory = dir.join(CountsDirectoryName)
+		try Directory.createAll(directory) otherwise panic("the gate could not run — could not create {directory.path}")
+		return directory
+	end 'countsDirectory'
+
+	// ranInto runs the program itself with the variable naming directory.
+	function ranInto(directory String, arguments StringArray) returns MxCollectedOutput
+		var variables = EnvMap.create()
+		try variables.insert(CoverageDirVariable.clone(), value: directory.clone()) otherwise panic("a second entry of the variable")
+		return harness.spawnedUnder(executable, arguments: arguments, dir: dir, environment: Environment.inheritUpdating(variables))
+	end 'ranInto'
+
+	function reportOf(directory FilePath) returns MxCollectedOutput
+		return harness.compilerRun([harness.CoverageCommandName, harness.ReportVerbName, "{executable.path}", "{harness.DataFlagPrefix}{directory.path}"], dir: dir)
+	end 'reportOf'
+end 'Family'
+
+test 'the counts of a program and of two copies of it that run at once are added'
+	let family = Family.make("processes-pair")
+	let report = harness.requireCompletedReportOf(family.executable, arguments: ["pair"], dir: family.dir)
+	Expect.contains(report, needle: "{ProcessesKey}3 started, 3 completed, 0 aborted, 0 left no counts\n", message: "the report does not tell of the three processes: {report}")
+	Expect.equal(family.markerAt(report, anchor: EveryProcessAnchor), expected: "3", message: "the line that each process runs once: {report}")
+	Expect.equal(family.markerAt(report, anchor: ChildGoesOnAnchor), expected: "2", message: "the line that each copy runs once: {report}")
+	Expect.equal(family.markerAt(report, anchor: PairEndedAnchor), expected: "1", message: "the line that the program alone runs: {report}")
+	let again = harness.compilerRun([harness.CoverageCommandName, harness.ReportVerbName, "{family.executable.path}"], dir: family.dir)
+	Expect.equal(harness.withoutCarriageReturns(again.stdout), expected: report.replace("{harness.TargetExitCodeKey}0\n", with: ""), message: "`coverage report` after the run does not report the sum that the run left")
+	harness.discardStaged(family.dir)
+end 'the counts of a program and of two copies of it that run at once are added'
+
+test 'a report says that a process which a signal ended left no counts'
+	let family = Family.make("processes-killed")
+	let report = harness.requireCompletedReportOf(family.executable, arguments: ["killed"], dir: family.dir)
+	Expect.contains(report, needle: "{ProcessesKey}2 started, 1 completed, 0 aborted, 1 left no counts\n", message: "the report does not tell of the killed process: {report}")
+	Expect.contains(report, needle: LacksCountsWording, message: "the report does not say what its counts lack: {report}")
+	Expect.isFalse(report.contains(harness.PartialMarker), message: "the program itself completed: {report}")
+	Expect.equal(family.markerAt(report, anchor: EveryProcessAnchor), expected: "1", message: "the counts of the killed process are not known: {report}")
+	Expect.equal(family.markerAt(report, anchor: AfterKillAnchor), expected: "1", message: "the program went on: {report}")
+	harness.discardStaged(family.dir)
+end 'a report says that a process which a signal ended left no counts'
+
+test 'the counts of a process that panicked are added and told as aborted'
+	let family = Family.make("processes-panics")
+	let report = harness.requireCompletedReportOf(family.executable, arguments: ["panics"], dir: family.dir)
+	Expect.contains(report, needle: "{ProcessesKey}2 started, 1 completed, 1 aborted, 0 left no counts\n", message: "the report does not tell of the process that panicked: {report}")
+	Expect.isFalse(report.contains(harness.PartialMarker), message: "the program itself completed: {report}")
+	Expect.equal(family.markerAt(report, anchor: EveryProcessAnchor), expected: "2", message: "the counts of the process that panicked are not in the sum: {report}")
+	harness.discardStaged(family.dir)
+end 'the counts of a process that panicked are added and told as aborted'
+
+test 'a process that a run\'s program starts without the variable is not counted, and the report says that there was one'
+	let family = Family.make("processes-without")
+	let report = harness.requireCompletedReportOf(family.executable, arguments: ["without"], dir: family.dir)
+	Expect.contains(report, needle: "{NotCountedKey}{OutsideWording}\n", message: "the report does not tell of the process: {report}")
+	Expect.equal(family.markerAt(report, anchor: EveryProcessAnchor), expected: "1", message: "the counts of the process are in the sum: {report}")
+	let again = harness.compilerRun([harness.CoverageCommandName, harness.ReportVerbName, "{family.executable.path}", "--json"], dir: family.dir)
+	Expect.contains(again.stdout, needle: "\"outsideDirectory\":\"thisBuild\"", message: "the report after the run has lost it: {again.stdout}{again.stderr}")
+	let mangled = harness.requireCompletedReportOf(family.executable, arguments: ["mangled"], dir: family.dir)
+	Expect.contains(mangled, needle: "{NotCountedKey}at least one process ran without {CoverageDirVariable} and left a damaged file", message: "the report does not tell of the damaged file: {mangled}")
+	let clean = harness.requireCompletedReportOf(family.executable, arguments: StringArray.create(0), dir: family.dir)
+	Expect.isFalse(clean.contains(NotCountedKey), message: "a run with no such process tells of one: {clean}")
+	harness.discardStaged(family.dir)
+end 'a process that a run\'s program starts without the variable is not counted, and the report says that there was one'
+
+test 'a refused run leaves no counts of a process without the variable to be taken for its own'
+	let family = Family.make("processes-deserted")
+	let run = harness.coverageRunOf(family.executable, arguments: ["deserted"], dir: family.dir)
+	requireRefused(run, reason: OutsideWording)
+	Expect.isFalse(File.exists(harness.coverageDataPath(family.executable)), message: "the counts of the other process stand as the run's")
+	harness.discardStaged(family.dir)
+end 'a refused run leaves no counts of a process without the variable to be taken for its own'
+
+test 'the counts of another covered program that a covered program starts stay out and are told'
+	let family = Family.make("processes-other")
+	let other = harness.stagedFixture("processes-other-exit", fixture: "exit")
+	let otherExecutable = harness.executableIn(other, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(other, output: otherExecutable, covered: true)
+	let report = harness.requireCompletedReportOf(family.executable, arguments: ["other", "{otherExecutable.path}"], dir: family.dir)
+	Expect.contains(report, needle: "{OtherBuildsKey}1 file left out\n", message: "the report does not tell of the other program's counts: {report}")
+	Expect.isFalse(report.contains(ProcessesKey), message: "the other program is counted among the processes: {report}")
+	let directory = family.countsDirectory()
+	let run = family.ranInto("{directory.path}", arguments: ["other", "{otherExecutable.path}"])
+	Expect.isTrue(run.succeeded(), message: "the program {run.status.description()}: {run.stderr}")
+	let reported = family.reportOf(directory)
+	Expect.isTrue(reported.succeeded(), message: "the report of the directory {reported.status.description()}: {reported.stderr}")
+	Expect.contains(reported.stdout, needle: "{OtherBuildsKey}1 file left out", message: "the report of the directory does not tell of the other program's counts: {reported.stdout}")
+	harness.discardStaged(other)
+	harness.discardStaged(family.dir)
+end 'the counts of another covered program that a covered program starts stay out and are told'
+
+test 'a directory adds the counts of runs one after another and its report is partial where a process left none'
+	let family = Family.make("processes-directory")
+	let directory = family.countsDirectory()
+	for _ in 0 upto 2 'runs'
+		let run = family.ranInto("{directory.path}", arguments: StringArray.create(0))
+		Expect.isTrue(run.succeeded(), message: "the program {run.status.description()}: {run.stderr}")
+	end 'runs'
+	Expect.isFalse(File.exists(harness.coverageDataPath(family.executable)), message: "a process with a file of its own wrote beside the executable too")
+	let whole = family.reportOf(directory)
+	Expect.isTrue(whole.succeeded(), message: "the report of two runs {whole.status.description()}: {whole.stderr}")
+	Expect.contains(whole.stdout, needle: "{ProcessesKey}2 started, 2 completed, 0 aborted, 0 left no counts", message: "the report does not tell of the two runs: {whole.stdout}")
+	_ = family.ranInto("{directory.path}", arguments: ["killed"])
+	let lacking = family.reportOf(directory)
+	Expect.isTrue(lacking.status.exitedWith(1), message: "the report of a directory where a process left no counts {lacking.status.description()}: {lacking.stderr}")
+	Expect.contains(lacking.stdout, needle: harness.PartialMarker, message: "the report is not partial: {lacking.stdout}")
+	Expect.contains(lacking.stdout, needle: "{ProcessesKey}4 started, 3 completed, 0 aborted, 1 left no counts", message: "the report does not tell of the process that left none: {lacking.stdout}")
+	harness.discardStaged(family.dir)
+end 'a directory adds the counts of runs one after another and its report is partial where a process left none'
+
+test 'a report refuses a directory with no counts of its build, a damaged file and a file of another name'
+	let family = Family.make("processes-refused")
+	let directory = family.countsDirectory()
+	requireRefused(family.reportOf(directory), reason: "holds no coverage data of this build")
+	let other = harness.stagedFixture("processes-refused-exit", fixture: "exit")
+	let otherExecutable = harness.executableIn(other, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(other, output: otherExecutable, covered: true)
+	let otherFamily = Family.at(other.clone(), executable: otherExecutable)
+	_ = otherFamily.ranInto("{directory.path}", arguments: StringArray.create(0))
+	requireRefused(family.reportOf(directory), reason: "and 1 file of other builds")
+	requireRefused(family.reportOf(onlyFileOf(directory)), reason: "written by a different build")
+	_ = family.ranInto("{directory.path}", arguments: StringArray.create(0))
+	Expect.isTrue(family.reportOf(directory).succeeded(), message: "the counts of the build are there")
+	let stray = directory.join("notes.txt")
+	try File.writeText(stray, content: "") otherwise panic("the gate could not run — could not write {stray.path}")
+	requireRefused(family.reportOf(directory), reason: "notes.txt is not a file of counts")
+	try File.delete(stray) otherwise panic("the gate could not run — could not remove {stray.path}")
+	for entry in try Directory.list(directory) otherwise panic("the gate could not run — could not list {directory.path}") 'files'
+		var bytes = try File.readBinary(entry) otherwise panic("the gate could not run — could not read {entry.path}")
+		bytes.push(0)
+		try File.writeBinary(entry, content: bytes) otherwise panic("the gate could not run — could not write {entry.path}")
+	end 'files'
+	requireRefused(family.reportOf(directory), reason: "is too long")
+	harness.discardStaged(other)
+	harness.discardStaged(family.dir)
+end 'a report refuses a directory with no counts of its build, a damaged file and a file of another name'
+
+test 'a program refuses to start where its directory of counts takes no file'
+	let family = Family.make("processes-missing")
+	let missing = family.dir.join("missing")
+	let run = family.ranInto("{missing.path}", arguments: StringArray.create(0))
+	Expect.isTrue(run.status.exitedWith(1), message: "a program with a directory of counts that is not there {run.status.description()}")
+	Expect.equal(run.stdout, expected: "", message: "the program ran")
+	Expect.contains(run.stderr, needle: "{CoverageDirVariable}=", message: "the refusal does not name the variable: {run.stderr}")
+	Expect.contains(run.stderr, needle: "takes no file of counts", message: "the refusal does not say why: {run.stderr}")
+	let long = family.ranInto("a".repeated(5000), arguments: StringArray.create(0))
+	Expect.isTrue(long.status.exitedWith(1), message: "a program with a longer directory of counts than it takes {long.status.description()}")
+	Expect.contains(long.stderr, needle: "is too long", message: "the refusal does not say why: {long.stderr}")
+	let file = family.dir.join(harness.ProgramFileName)
+	let beneath = family.ranInto("{file.path}", arguments: StringArray.create(0))
+	Expect.isTrue(beneath.status.exitedWith(1), message: "a program with a file for a directory of counts {beneath.status.description()}")
+	Expect.isFalse(File.exists(harness.coverageDataPath(family.executable)), message: "a program that refused its directory wrote beside the executable")
+	harness.discardStaged(family.dir)
+end 'a program refuses to start where its directory of counts takes no file'
+
+test 'a program writes beside its executable where the variable is unset or empty'
+	let family = Family.make("processes-unset")
+	let run = family.ranInto("", arguments: StringArray.create(0))
+	Expect.isTrue(run.succeeded(), message: "the program {run.status.description()}: {run.stderr}")
+	let data = harness.coverageDataPath(family.executable)
+	Expect.isTrue(File.exists(data), message: "the program left no {data.path}")
+	let report = harness.compilerRun([harness.CoverageCommandName, harness.ReportVerbName, "{family.executable.path}"], dir: family.dir)
+	Expect.isTrue(report.succeeded(), message: "the report {report.status.description()}: {report.stderr}")
+	Expect.isFalse(report.stdout.contains(ProcessesKey), message: "one process is told as several: {report.stdout}")
+	harness.discardStaged(family.dir)
+end 'a program writes beside its executable where the variable is unset or empty'
+
+test '`coverage run` refuses a caller\'s own directory of counts'
+	let family = Family.make("processes-own")
+	let directory = family.countsDirectory()
+	var variables = EnvMap.create()
+	try variables.insert(CoverageDirVariable.clone(), value: "{directory.path}") otherwise panic("a second entry of the variable")
+	let run = harness.spawnedUnder(harness.testedCompilerPath(), arguments: [harness.CoverageCommandName, harness.RunVerbName, "{family.executable.path}"], dir: family.dir, environment: Environment.inheritUpdating(variables))
+	requireRefused(run, reason: "{CoverageDirVariable} is set")
+	Expect.isFalse(File.exists(harness.coverageDataPath(family.executable)), message: "the program ran")
+	harness.discardStaged(family.dir)
+end '`coverage run` refuses a caller\'s own directory of counts'
+
+function requireRefused(run MxCollectedOutput, reason String) throws TestFailure
+	try Expect.isTrue(run.status.exitedWith(1), message: "a refusal {run.status.description()}: {run.stdout}")
+	try Expect.equal(run.stdout, expected: "", message: "a refusal printed a report")
+	try Expect.contains(run.stderr, needle: reason, message: "the refusal does not say why: {run.stderr}")
+end 'requireRefused'
+
+function onlyFileOf(directory FilePath) returns FilePath
+	let listed = try Directory.list(directory) otherwise panic("the gate could not run — could not list {directory.path}")
+	if listed.count() != 1 then panic("{directory.path} holds {listed.count()} files, not one")
+	return listed.get(0).clone()
+end 'onlyFileOf'

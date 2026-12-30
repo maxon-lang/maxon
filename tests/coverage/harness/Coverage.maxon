@@ -12,9 +12,15 @@ public let ProgramFileName = "main.maxon"
 
 public let StatesFixture = "states"
 
+public let BuildCommandName = "build"
+
 public let CoverageCommandName = "coverage"
 
 public let RunVerbName = "run"
+
+public let ReportVerbName = "report"
+
+public let DataFlagPrefix = "--data="
 
 public let CoverageBuildFlag = "--coverage"
 
@@ -73,12 +79,20 @@ public function stagedFixture(caseLabel String, fixture String) returns FilePath
 	let dir = scratch.join(caseLabel)
 	_ = Directory.removeTree(dir)
 	try Directory.createAll(dir) otherwise panic("the gate could not run — could not create {dir.path}")
-	let spelled = "{FixturesDirName}/{fixture}/{ProgramFileName}{StoredFixtureSuffix}"
-	let stored = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
-	let text = try File.readText(stored) otherwise panic("the gate could not run — could not read {stored.path} from {(try Directory.currentPath() otherwise panic("no working directory")).path}: run these tests with `maxon test`, which starts each in its file's directory")
-	try File.writeText(dir.join(ProgramFileName), content: text) otherwise panic("the gate could not run — could not write {dir.path}")
+	stageFile(dir, fixture: fixture, name: ProgramFileName)
 	return dir.resolve(try Directory.currentPath() otherwise panic("no working directory"))
 end 'stagedFixture'
+
+// stageFile copies a file of the fixture to its place below dir, whose directory it makes.
+public function stageFile(dir FilePath, fixture String, name String)
+	let spelled = "{FixturesDirName}/{fixture}/{name}{StoredFixtureSuffix}"
+	let stored = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
+	let text = try File.readText(stored) otherwise panic("the gate could not run — could not read {stored.path} from {(try Directory.currentPath() otherwise panic("no working directory")).path}: run these tests with `maxon test`, which starts each in its file's directory")
+	let place = dir.join(name)
+	let holder = try place.parent() otherwise panic("the gate could not run — {place.path} has no directory")
+	try Directory.createAll(holder) otherwise panic("the gate could not run — could not create the directory of {place.path}")
+	try File.writeText(place, content: text) otherwise panic("the gate could not run — could not write {place.path}")
+end 'stageFile'
 
 public function discardStaged(dir FilePath)
 	let left = Directory.removeTree(dir, waitForBusy: WaitDeadline.within(10000))
@@ -87,12 +101,18 @@ end 'discardStaged'
 
 // spawned runs executable in dir to its end, and panics when it could not be started.
 public function spawned(executable FilePath, arguments StringArray, dir FilePath) returns MxCollectedOutput
+	return spawnedUnder(executable, arguments: arguments, dir: dir, environment: Environment.inherit)
+end 'spawned'
+
+// spawnedUnder is spawned with an environment.
+public function spawnedUnder(executable FilePath, arguments StringArray, dir FilePath, environment Environment) returns MxCollectedOutput
 	var config = Configuration.create(Executable.path(executable.clone()), deadline: ChildRunDeadlineMs, workingDirectory: WorkingDirectory.at(dir.clone()))
 	config.arguments = arguments.clone()
+	config.environment = environment.clone()
 	return try config.run() otherwise (e) 'spawnFailed'
 		panic("the gate could not run — could not spawn {executable.path} ({e.displayReason()})")
 	end 'spawnFailed'
-end 'spawned'
+end 'spawnedUnder'
 
 public function compilerRun(arguments StringArray, dir FilePath) returns MxCollectedOutput
 	return spawned(testedCompilerPath(), arguments: arguments, dir: dir)
@@ -100,7 +120,7 @@ end 'compilerRun'
 
 // built is the build of the staged program in dir to output, with --coverage when covered.
 public function built(dir FilePath, output FilePath, covered bool) returns MxCollectedOutput
-	var arguments = ["build", "{dir.join(ProgramFileName).path}", "--output={output.path}"].clone()
+	var arguments = [BuildCommandName, "{dir.join(ProgramFileName).path}", "--output={output.path}"].clone()
 	if covered then arguments.push(CoverageBuildFlag)
 	return compilerRun(arguments, dir: dir)
 end 'built'
@@ -123,17 +143,38 @@ public function requireBuilt(dir FilePath, output FilePath, covered bool) throws
 end 'requireBuilt'
 
 public function coverageRun(executable FilePath, dir FilePath) returns MxCollectedOutput
-	return compilerRun([CoverageCommandName, RunVerbName, "{executable.path}"], dir: dir)
+	return coverageRunOf(executable, arguments: StringArray.create(0), dir: dir)
 end 'coverageRun'
+
+// coverageRunOf is coverageRun of the program with arguments.
+public function coverageRunOf(executable FilePath, arguments StringArray, dir FilePath) returns MxCollectedOutput
+	var words = [CoverageCommandName, RunVerbName, "{executable.path}"].clone()
+	words.append(arguments.clone())
+	return compilerRun(words, dir: dir)
+end 'coverageRunOf'
 
 // requireCompletedReport is the report of a run that completed: the tool exits 0 only then, and its stdout is the report.
 public function requireCompletedReport(executable FilePath, dir FilePath) returns String throws TestFailure
-	let run = coverageRun(executable, dir: dir)
+	return try requireCompletedReportOf(executable, arguments: StringArray.create(0), dir: dir)
+end 'requireCompletedReport'
+
+public function requireCompletedReportOf(executable FilePath, arguments StringArray, dir FilePath) returns String throws TestFailure
+	let run = coverageRunOf(executable, arguments: arguments, dir: dir)
 	try Expect.isTrue(run.succeeded(), message: "`{CoverageCommandName} {RunVerbName}` {run.status.description()} over a program built with `{CoverageBuildFlag}`. It wrote to stderr: {run.stderr}")
 	let report = withoutCarriageReturns(run.stdout)
 	try Expect.isFalse(report.isEmpty(), message: "`{CoverageCommandName} {RunVerbName}` exited 0 and printed no report")
 	return report
-end 'requireCompletedReport'
+end 'requireCompletedReportOf'
+
+// markerOf is the marker of the listing's row for line, or empty when it has none.
+public function markerOf(report String, line PrintedNumber) returns String
+	for text in outputLines(report) 'eachLine'
+		let columns = text.split("|")
+		if columns.count() < 3 then continue 'eachLine'
+		if decimalValue(columns.get(1)) == line then return columns.get(0).trim().clone()
+	end 'eachLine'
+	return ""
+end 'markerOf'
 
 public function withoutCarriageReturns(text String) returns String
 	return text.replace(CarriageReturn, with: "")

@@ -1,9 +1,10 @@
-// The dump of a coverage build's counts (maxon build --coverage): the exit door (exitProgram) calls coverageAtExit, which such a
-// build settles as the stub's routine that passes the .mxcov image and its path to dumpCoverage. The image is the start
-// unit's: the header (maxon-bin/mxdbg/mxcov.maxon), one word per point, and right after the last counter the path, which the
-// compiler wrote absolute, NUL-terminated, in UTF-16 on Windows. The dump runs on the signal stack of a fault and before the
-// scheduler exists, so it calls the system directly: it allocates nothing, takes no lock, keeps to a few words of stack, and
-// a failure is silent, since the program is ending.
+// The counts of a coverage build (maxon build --coverage). The start calls coverageAtStart and the exit door (exitProgram)
+// coverageAtExit, which such a build settles as the stub's routines that pass the .mxcov image to openCoverage, and the image and
+// its path to dumpCoverage. The image is the start unit's: a word that says where the counts go, then the header
+// (maxon-bin/mxdbg/mxcov.maxon), one word per point, and right after the last counter the path, which the compiler wrote absolute,
+// NUL-terminated, in UTF-16 on Windows. The dump runs on the signal stack of a fault and before the scheduler exists, so it calls
+// the system directly: it allocates nothing, takes no lock, keeps to a few words of stack, and a failure is silent, since the
+// program is ending. So what may be refused, the variable and the file, is settled at the start.
 
 // The status words the dump stores, and where: mxcov.maxon's MxcovStatusCompleted, MxcovStatusAborted and MxcovOffStatus.
 let coverageCompleted = 1 as Count
@@ -12,21 +13,185 @@ let coverageAborted = 0 as Count
 
 let coverageStatusOffset = 32 as Count
 
+// coverageAtStart is what the start calls once the runtime's own roles are served, whose processes have no counts: it does nothing,
+// and a build given --coverage settles it as the stub's routine that calls openCoverage (ir.keyedSwaps).
+function coverageAtStart()
+end 'coverageAtStart'
+
 // coverageAtExit is what the exit door calls with the run's status: it does nothing, and a build given --coverage settles it
 // as the stub's routine that calls dumpCoverage (ir.keyedSwaps).
 function coverageAtExit(status Count)
 end 'coverageAtExit'
 
-// dumpCoverage stores the status in the image and writes the image, up to its path, to the file the path names. The entry is
-// missing on wasm32-wasi (runtime_entries.tsv), which has no file to write it to.
+// openCoverage and dumpCoverage are missing on wasm32-wasi (runtime_entries.tsv), which has no file to write to.
 #if os(Windows) or os(Linux) or os(macOS)
+	// What the word below the image holds: that no counts are written, as before the start has decided and in a process that it
+	// refuses, that they go to the path after the image, or else the handle of this process's own file, which is neither.
+	let coverageNowhere = 0 as Count
+
+	let coverageBesideExecutable = 1 as Count
+
+	let coverageBuildIdOffset = 16 as Count
+
+	// coverageLongestDirectory is the most bytes of the variable's value, or units of UTF-16 on Windows.
+	let coverageLongestDirectory = 4095 as Count
+
+	// coveragePathBytes is the room for the path of a process's file, and for its extended form on Windows, which is no longer than the
+	// longest path that Windows takes.
+	let coveragePathBytes = 65536 as Count
+
+	// coverageNameBytes is more than the longest name takes: the build id's digits, two numbers, two separators and the extension.
+	let coverageNameBytes = 72 as Count
+
+	// coverageMostFiles is how many files of one build and process id the directory takes.
+	let coverageMostFiles = 9999 as Count
+
+	let coverageExtension = ".mxcov"
+
+	#if os(Windows)
+		let coverageLongTail = " is too long: expected a directory of at most 4095 UTF-16 units\n"
+	#else
+		let coverageLongTail = " is too long: expected a directory of at most 4095 bytes\n"
+	#endif
+
+	let coverageFileTail = " takes no file of counts: expected a directory that is there and may be written to; the system's error is "
+
+	// openCoverage decides where this process's counts go. With MAXON_COVERAGE_DIR set that is a file of its own in the directory it
+	// names, as Go's GOCOVERDIR (internal/coverage/cfile/emit.go) has each process of `go build -cover` write there. Go names its
+	// file at the end, by the process id and the time, and says nothing of a process that never comes to its end. This one makes the
+	// file at the start and leaves it empty, so that a process which a signal ends has said that it was there; and it takes no name
+	// that is taken (coverageFileMade). The variable stays in the environment, so that the processes this one starts have it too. A
+	// program with privileges that its starter has not obeys none (secureExecution).
+	function openCoverage(image Count)
+		__Raw.storeWord(coveragePlace(image), offset: 0, value: coverageBesideExecutable)
+		if secureExecution() then return
+		#if os(Windows)
+			var value as Count
+			var length as Count
+			let copy = try environmentValueInCopy(coverageDirVariable, value: value, units: length) otherwise return
+			if length != 0 then openCoverageIn(value, length: length, image: image)
+			_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		#else
+			let value = heldValue(coverageDirVariable)
+			if value == noBox then return
+			let length = cLength(value)
+			if length != 0 then openCoverageIn(value, length: length, image: image)
+		#endif
+	end 'openCoverage'
+
+	function coveragePlace(image Count) returns Count
+		return __Raw.wrappingSub(image, right: wordBytes)
+	end 'coveragePlace'
+
+	// openCoverageIn makes this process's file in the directory of the variable's value, or ends the process over it.
+	function openCoverageIn(directory Count, length Count, image Count)
+		// Before a refusal, which ends the process through the exit door.
+		__Raw.storeWord(coveragePlace(image), offset: 0, value: coverageNowhere)
+		if length > coverageLongestDirectory 'long'
+			refuseSystemValue(coverageDirRefusalPrefix, value: directory, length: length, tail: coverageLongTail, osError: 0)
+			return
+		end 'long'
+		var osError = 0 as Count
+		let file = coverageFileMade(directory, directoryBytes: length * profileCharacterBytes, buildId: __Raw.loadWord(image, offset: coverageBuildIdOffset), osError: osError)
+		if newFileFailed(file) then refuseSystemValue(coverageDirRefusalPrefix, value: directory, length: length, tail: coverageFileTail, osError: osError)
+		__Raw.storeWord(coveragePlace(image), offset: 0, value: file)
+	end 'openCoverageIn'
+
+	// coverageFileMade makes a new file in a directory, `<build id>-<process id>-<n>.mxcov`, which `maxon coverage` reads
+	// back (processCountsBuild), and gives its handle. The system uses a process id again, so n is the first from 1 on whose name is free.
+	function coverageFileMade(directory Count, directoryBytes Count, buildId Count, mutates osError Count) returns Count
+		// The system's own pages: there is no heap yet, and a program without one has none.
+		let path = pagesTaken(coveragePathBytes)
+		copyBytes(directory, target: path, count: directoryBytes)
+		var nameAt = __Raw.wrappingAdd(path, right: directoryBytes)
+		if not isPathSeparator(profileCharacter(__Raw.wrappingSub(nameAt, right: profileCharacterBytes))) 'apart'
+			#if os(Windows)
+				storeUnit(nameAt, index: 0, value: pathSeparator)
+			#else
+				__Raw.storeByte(nameAt, offset: 0, value: pathSeparator as Byte)
+			#endif
+			nameAt = __Raw.wrappingAdd(nameAt, right: profileCharacterBytes)
+		end 'apart'
+		let name = __Raw.frameBuffer(coverageNameBytes)
+		var numberAt = writeHex(name, at: 0, past: wordHexDigits, n: buildId)
+		numberAt = storeNextByte(name, offset: numberAt, value: minusSign)
+		numberAt = storeNextDecimal(name, offset: numberAt, n: osProcessId())
+		numberAt = storeNextByte(name, offset: numberAt, value: minusSign)
+		var file as Count
+		var n = 1 as Count
+		while true 'names'
+			let nameBytes = storeNextText(name, offset: storeNextDecimal(name, offset: numberAt, n: n), text: coverageExtension)
+			#if os(Windows)
+				_ = utf16FromUtf8(name, byteLength: nameBytes, dst: nameAt)
+			#else
+				copyBytes(name, target: nameAt, count: nameBytes)
+				__Raw.storeByte(nameAt, offset: nameBytes, value: terminatorByte)
+			#endif
+			file = openNewCounts(path, osError: osError)
+			if not newFileFailed(file) or osError != fileIsThere or n == coverageMostFiles then break 'names'
+			n = __Raw.wrappingAdd(n, right: 1)
+		end 'names'
+		pagesRelease(path, bytes: coveragePathBytes)
+		return file
+	end 'coverageFileMade'
+
+	// openNewCounts opens a new file for the user alone, which an exec closes, by the system's own open: the start is before the
+	// scheduler, whose blocking bracket has nothing to give up there.
+	function openNewCounts(path Count, mutates osError Count) returns Count
+		#if os(Windows)
+			let half = coveragePathBytes / 2
+			let system = systemWidePathIn(path, room: __Raw.wrappingAdd(path, right: half), capacity: half / wideUnitBytes)
+			var win32 = 0 as Count
+			let file = createOwnerFile(system, win32Address: __Raw.addressOf(win32))
+			osError = win32
+			return file
+		#else
+			#if os(Linux)
+				let opened = syscallRetrying(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCreateNew, arg4: privateFileMode)
+			#else
+				let opened = openHeld(path, flags: macosOpenCreateNew, mode: privateFileMode)
+			#endif
+			let fd = pastStandardFds(opened, path: path)
+			osError = osErrorOf(fd)
+			return fd
+		#endif
+	end 'openNewCounts'
+
+	#if os(Windows)
+		let fileIsThere = win32FileExists as Count
+	#else
+		let fileIsThere = eexist as Count
+	#endif
+
+	// dumpCoverage stores the status in the image and writes the image, up to its path, where openCoverage said. The process's own
+	// file stays open to the end, since a fault in the exit comes here again, and then the counts are written over the first ones.
 	function dumpCoverage(status Count, image Count, path Count)
+		let place = __Raw.loadWord(coveragePlace(image), offset: 0)
+		if place == coverageNowhere then return
 		__Raw.storeWord(image, offset: coverageStatusOffset, value: status)
 		let slot = __Raw.frameBuffer(slotBytes)
-		if not openSidecar(path, slot: slot) then return
+		if place == coverageBesideExecutable 'beside'
+			if not openSidecar(path, slot: slot) then return
+		end 'beside' else 'own'
+			if not rewound(place) then return
+			initSlot(slot, handle: place)
+		end 'own'
 		_ = writeSlot(slot, data: image, length: __Raw.wrappingSub(path, right: image))
-		closeSidecar(slot)
+		if place == coverageBesideExecutable then closeSidecar(slot)
 	end 'dumpCoverage'
+
+	// rewound moves a file's position to its start and says whether it did.
+	function rewound(file Count) returns bool
+		#if os(Windows)
+			return setFilePointer(file, position: 0) == 0
+		#endif
+		#if os(Linux)
+			return not failed(__Raw.syscall3(linuxSysLseek, arg1: file, arg2: 0, arg3: linuxSeekSet))
+		#endif
+		#if os(macOS)
+			return not failed(checked(__Raw.callImport3("lseek", arg1: file, arg2: 0, arg3: macosSeekSet)))
+		#endif
+	end 'rewound'
 #endif
 
 // openSidecar opens the file at a path that the start unit holds, one the exit door writes beside the executable (.mxcov,

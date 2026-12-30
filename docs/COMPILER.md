@@ -5180,7 +5180,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   address is the closure's environment's. The word at the place of a capture by address, a variable that the closure may change,
   is the variable's address, which `byAddress` (this compiler's) says. `parameter` (this compiler's) marks each record of a
   parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 20: a 184-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 21: a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -5203,7 +5203,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`lent`), or that it is optimized out; over a call, a word of any place that the call has), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
   holds each word past its record's figure and what each constant address names, laid out as the executable's data would
-  hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 36-byte record each, in the order
+  hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 44-byte record each, with the names of its module and its owner, in the order
   of the `.mxcov` counters: the code offset of the first live row that carries its span, or 0 when none does, its file, line
   and column, its branch's line and column, its owner's name, and flags for its kind and for Eliminated; a row of the line
   table whose span is a point's has the `coverage` flag; see "Coverage"), the places of the statements that have no code (32-byte
@@ -5622,7 +5622,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 ## Coverage
 
 `maxon build --coverage` builds an executable that counts the statements and the branch arms of the program's own modules that it
-runs, and writes the counts to `<out>.mxcov` as it ends; `maxon coverage run` and `coverage report` join them to the sidecar
+runs, and writes the counts to `<out>.mxcov` as it ends, or, with `MAXON_COVERAGE_DIR` set, to a file of the process's own in that
+directory; `maxon coverage run` and `coverage report` add the files up and join them to the sidecar
 (`maxon-bin/driver/coverage.maxon`). The library's and the runtime's modules have no points. The flag needs the sidecar, which
 says where each point is, so it is refused with `--no-debug-info` and with `debug_info: false` in the project file, and only
 `build` takes it. A coverage build accepts and refuses exactly the programs a plain build does, and the program prints and exits
@@ -5690,11 +5691,28 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   40-byte header (`MXCOV`, the version 1, the build id, the point count, the status, which starts as aborted so a process that
   never reaches the door leaves no file that claims a finished run), one 64-bit counter per point of the program, the modules in
   order, each one's owners' runs in tree order (the order of the sidecar's records), and the path the dump writes, the absolute
-  `<out>.mxcov`, NUL-terminated UTF-8 (UTF-16 on Windows). Each `cov.<module>.<owner>` symbol is defined at its run's offset
+  `<out>.mxcov`, NUL-terminated UTF-8 (UTF-16 on Windows). The word below the header is no part of the file: it says where the
+  counts of this process go (nowhere, to that path, or to a file that is open already). Each `cov.<module>.<owner>` symbol is defined at its run's offset
   (`CodeUnit.defineDataAt`, a symbol at an offset of a piece, which starts none: the link keeps or drops a piece whole, and the
   exit door's reference to the head of the image keeps it). The link stamps the code's build id in the header, the first eight
   bytes of the SHA-256 of the code that the sidecar names too (`stampBuildIds`), so that a report joins the counts only to
   the points of the build that counted them. The format is `maxon-bin/mxdbg/mxcov.maxon`, with `MxcovData.parse` to read it.
+  A file that `coverage run` leaves is of version 2: the sum of the counts of a run's processes, and after them how many
+  completed, how many aborted, how many left no counts, how many files of other builds were left out and what ran outside the directory (`MxcovProcesses`).
+- **A file for each process.** A program that starts copies of itself, or that runs twice at once, has one baked path for all of
+  its processes, where the last to end would leave its counts alone. So the start calls `coverageAtStart()`, once the runtime's own
+  roles are served (a watcher, a reaper and a worker of a foreign library have no counts), which a build with `--coverage`
+  settles as the stub's routine that calls `openCoverage`. With `MAXON_COVERAGE_DIR` set it makes
+  `<build id>-<process id>-<n>.mxcov` in the directory that the variable names, for the user alone and never over a file that is
+  there: the system uses a process id again, so `n` is the first number from 1, to 9999, whose name is free. The variable stays in the
+  environment, so the processes that this one starts write there too, and the build id in the name keeps the files of two
+  programs apart. One that is started with an environment without the variable writes `<out>.mxcov`, where only `coverage run`
+  finds it; `coverage report --data=<dir>` cannot know of it. As with Go's `GOCOVERDIR`, whose files are named by the build, the process id and the time; but Go makes the file as the
+  program ends, and this start makes it empty and holds it open, so a process that a signal ends, or whose write fails, is known by
+  a file shorter than its points take. Everything that may be refused is refused at the start, before `main`, with exit
+  code 1 and the system's error: a directory that is missing or not writable and a value that is too long. The exit door only writes at
+  the start of the open file, twice where a fault meets it there, with the last status over the first. The variable is ignored, with the counts beside the
+  executable, by a program that runs with privileges its starter has not (`secureExecution`), and an empty value is as none.
 - **The exit door** is `exitProgram(code, ending)` in `runtime/output.maxon`, which every end of the program but one by a signal
   goes through: it takes the exit claim (on every system), ends a CPU profile that runs ("A CPU profile"), calls `boundsTestsAtExit` when the end is `exited`, then
   `coverageAtExit(status)`, then, unless the program aborted, on Linux waits for a start on its way (`startsHeldAtExit`,
@@ -5709,9 +5727,9 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   Windows Ctrl handler, the scheduler's dump, the reaper and a failed child before its `exec` (the helper processes), a fault
   on a thread with no context and the testing stubs end the process without it. A build without `--coverage` settles
   `coverageAtExit` to nothing, and one with it to the stub's routine that passes the image and its path to `dumpCoverage`
-  (`runtime/coverage.maxon`), which stores the status and writes the image to the path by the system's own open, write and
+  (`runtime/coverage.maxon`), which stores the status and writes the image to the process's own file, or to the path by the system's own open, write and
   close: it allocates nothing, takes no lock, keeps to a few words of stack and fails silently, since it runs on a fault's
-  signal stack and before the scheduler exists. A program that ends by a signal, or whose dump fails, leaves no file, and
+  signal stack and before the scheduler exists. A program that ends by a signal, or whose dump fails, leaves no file beside the executable, and
   the report refuses it. A panic leaves counts that stop where the program died, which the report marks PARTIAL.
 - **The sidecar's coverage records** are made by `sidecarBytes` (`backend/sidecar.maxon`): one for each point, in the
   image's order, each placed by `SourcePlace` as the line rows are, and a row of the line table whose span is a point's
@@ -5723,14 +5741,24 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   is refused.
 - **`coverage run <exe> [args]` and `coverage report <exe>`** (`maxon-bin/driver/coverage.maxon`; see CLI_REFERENCE.md). `run`
   deletes `<exe>.mxcov`, runs the program through the launcher of `maxon test` with a deadline in milliseconds
-  (`--timeout=`), its output on standard error, and reports; a program that outlives it is ended and the command refuses, naming
+  (`--timeout=`), its output on standard error and `MAXON_COVERAGE_DIR` naming a directory of its own, adds the files of the
+  executable's build there up (`summedCounts`, which refuses a sum past a word), writes the sum to `<exe>.mxcov`, where `report`
+  finds it, and reports; a caller's own `MAXON_COVERAGE_DIR` is refused. A
+  file that stands at `<exe>.mxcov` before the sum is written came from a process without the variable: it is taken away first
+  (`outsideTaken`), and the report says that there was at least one, as all of them share the path, and whether the file was of this build,
+  of another or damaged. It changes no exit code; a run that is refused says it too and leaves no file. The run ended as its first process did, whose file is
+  known by its process id, and the report tells of the others beside it. `report --data=<dir>` adds a directory up the same way;
+  nothing there says which process was the first, so that run completed only if each of them did. A file of another build is
+  counted, left out and told, since a covered program may start another one; a file that is damaged or that has no name of a
+  process's counts is refused, as is a directory with none of this build. A program that outlives the deadline is ended and the command refuses, naming
   the deadline. A report holds the sidecar (present and of this executable's build), the points (at least one), the counters
   (present, readable, of the sidecar's build and one for each point) to one another, and every disagreement is a refusal, since
   a counter is an anonymous index and a join that is not exact would name lines with other lines' counts. A line is the state of
   its busiest point: a count (greater than 0), `#####` (never run: every point of the line at 0) or `-----` (Eliminated, which
   reads no count); an arm is listed under its branch's place with its own line. The summary counts the lines covered of
   those with code, the arms taken of those not eliminated and the eliminated lines. Standard output is the report alone
-  (`--json` for a document); the exit code is 0 for a completed run, 1 for a partial one or a refusal and 2 for a command line
+  (`--json` for a document, which gives each point with its kind, its place, its branch, its count and the function and module it
+  belongs to); the exit code is 0 for a completed run, 1 for a partial one or a refusal and 2 for a command line
   refused, and the program's own exit code is data in the report.
 
 ## Heap profile

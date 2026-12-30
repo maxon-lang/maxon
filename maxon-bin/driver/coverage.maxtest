@@ -21,7 +21,7 @@ function covTestReader(points Array with CovTestPoint) returns mxdbg.MxdbgReader
 	for p in points 'points'
 		var flags = mxdbg.mxdbgCovKindFlags(p.kind)
 		if p.eliminated then flags = flags or mxdbg.MxdbgCovFlagEliminated
-		w.addCoveragePoint(0, fileId: 0, line: p.line, column: 2, branchLine: p.branchLine, branchColumn: p.branchColumn, owner: "main", flags: flags)
+		w.addCoveragePoint(0, fileId: 0, line: p.line, column: 2, branchLine: p.branchLine, branchColumn: p.branchColumn, module: "export", owner: "main", flags: flags)
 	end 'points'
 	return match consumes mxdbg.MxdbgReader.parse(w.build(covTestBuildId.toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"), targets: target.debugInfoTargets()) 'parsed'
 		read(r) gives r
@@ -68,9 +68,9 @@ test 'the join keeps the busiest point of a line, orders lines and arms, and the
 	table.assertEqStr(lines, expected: "3:##### 4:1 5:2 6:----- 7:4 9:----- ", label: "the lines")
 	var arms = ""
 	for arm in report.arms 'arms'
-		arms = "{arms}{arm.branchLine}:{armKindName(arm.kind)}@{arm.line}={arm.count} "
+		arms = "{arms}{arm.point.branchLine}:{armKindName(arm.point.kind)}@{arm.point.line}={arm.count} "
 	end 'arms'
-	table.assertEqStr(arms, expected: "4:case@4=1 4:case@6=0 7:then@7=4 7:else@7=0 ", label: "the arms")
+	table.assertEqStr(arms, expected: "4:case@4=1 4:case@6=0 7:then@7=4 7:else(implicit)@7=0 ", label: "the arms")
 	let s = CovSummary.of(report)
 	table.assertEqStr("{s.linesCovered}/{s.linesInstrumented} {s.linesEliminated} {s.armsTaken}/{s.armsInstrumented}", expected: "3/4 2 2/3", label: "the summary")
 end 'the join keeps the busiest point of a line, orders lines and arms, and the summary counts each state'
@@ -204,11 +204,11 @@ function checkDamagedMxcov(reader mxdbg.MxdbgReader, dataPath String, image Byte
 	writeFileBytes(dataPath, bytes: image)
 	let parsed = try mxdbg.MxcovData.parse(image) otherwise (e) 'refused'
 		if e.text() == "" then panic("mxcov damage sweep ({what}): empty MxcovReadError")
-		let code = reportAgainst("main", reader: reader, dataPath: dataPath, target: ReportedEnd.unwatched, json: false)
+		let code = reportAgainst("main", reader: reader, source: CountsSource.file(dataPath.clone()), target: ReportedEnd.unwatched, json: false)
 		if code != coverageFailureExit then panic("mxcov damage sweep ({what}): reportAgainst returned {code}, expected {coverageFailureExit}")
 		return
 	end 'refused'
-	let code = reportAgainst("main", reader: reader, dataPath: dataPath, target: ReportedEnd.unwatched, json: false)
+	let code = reportAgainst("main", reader: reader, source: CountsSource.file(dataPath.clone()), target: ReportedEnd.unwatched, json: false)
 	if not parsed.isOf(reader) or not parsed.countsEvery(reader) 'mismatch'
 		if code != coverageFailureExit then panic("mxcov damage sweep ({what}): mismatched reportAgainst returned {code}, expected {coverageFailureExit}")
 		return
@@ -234,6 +234,62 @@ test 'byte-flipped, truncated, and extreme-header mxcov files are refused cleanl
 		end 'values'
 	end 'offsets'
 	let missing = FilePath.joinedSpelling(dir, name: "missing.mxcov")
-	if reportAgainst("main", reader: reader, dataPath: missing, target: ReportedEnd.unwatched, json: false) != coverageFailureExit then panic("mxcov damage sweep: missing file did not fail")
+	if reportAgainst("main", reader: reader, source: CountsSource.file(missing.clone()), target: ReportedEnd.unwatched, json: false) != coverageFailureExit then panic("mxcov damage sweep: missing file did not fail")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("coverage test: {dir} is not a path"))
 end 'byte-flipped, truncated, and extreme-header mxcov files are refused cleanly by MxcovData.parse and reportAgainst'
+
+test 'the name of a process\'s file of counts is told from any other, and gives the build'
+	let build = "0123456789abcdef"
+	table.assertEqStr(try processCountsBuild("{build}-42-1.mxcov") otherwise "refused", expected: "0x{build}", label: "a process's file")
+	for name in ["{build}-42-1", "{build}-42.mxcov", "{build}-42-1-1.mxcov", "0123456789ABCDEF-42-1.mxcov", "0123-42-1.mxcov", "{build}-x-1.mxcov", "{build}--1.mxcov", "{build}-42-.mxcov", "main.mxcov", ""] 'names'
+		table.assertEqStr(try processCountsBuild(name) otherwise "refused", expected: "refused", label: "'{name}'")
+	end 'names'
+end 'the name of a process\'s file of counts is told from any other, and gives the build'
+
+test 'a directory whose counts add up past a word is refused, and so is one with a file cut to another build\'s points'
+	let dir = storeDir("mxcov-overflow")
+	let reader = mxcovDamageReader()
+	var image = mxcovValidImage(reader.coveragePointCount())
+	for at in mxdbg.covCounterOffset(0) upto mxdbg.covCounterOffset(1) 'counter'
+		try image.set(at, value: 255) otherwise panic("a counter past the image")
+	end 'counter'
+	let first = FilePath.joinedSpelling(dir, name: firstCountsName(reader, processId: 1))
+	let second = FilePath.joinedSpelling(dir, name: firstCountsName(reader, processId: 2))
+	writeFileBytes(first, bytes: image)
+	table.assertEqStr(directoryAnswer(dir, reader: reader), expected: "1 of 1", label: "a count that a word just holds")
+	writeFileBytes(second, bytes: mxcovValidImage(reader.coveragePointCount()))
+	table.assertEqStr(directoryAnswer(dir, reader: reader), expected: "{dir}: the counts of a point by its processes add up to more than a word holds", label: "the sum past a word")
+	writeFileBytes(second, bytes: ByteArray.create(0))
+	table.assertEqStr(directoryAnswer(dir, reader: reader), expected: "1 of 2", label: "a process that left none")
+	writeFileBytes(second, bytes: mxcovValidImage(3))
+	let refused = directoryAnswer(dir, reader: reader)
+	if not refused.endsWith("the .mxcov holds 3 counters but this binary has 2 coverage points") then panic("a file of other points: {refused}")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("coverage test: {dir} is not a path"))
+end 'a directory whose counts add up past a word is refused, and so is one with a file cut to another build\'s points'
+
+// directoryAnswer is how many processes of those that started completed, by the counts in dir, or why they are refused.
+function directoryAnswer(dir String, reader mxdbg.MxdbgReader) returns String
+	let sum = try countsInDirectory(FilePath.init(dir), exe: "main", reader: reader) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	return "{sum.processes.completed} of {sum.processes.started()}"
+end 'directoryAnswer'
+
+test 'a file beside the executable after a run is told by its build and taken away'
+	let dir = storeDir("mxcov-outside")
+	let reader = mxcovDamageReader()
+	let path = FilePath.joinedSpelling(dir, name: "main.mxcov")
+	table.assertEqStr(outsideTaken(path, reader: reader).name, expected: "none", label: "no file")
+	let own = mxcovValidImage(reader.coveragePointCount())
+	var other = own.clone()
+	try other.set(mxdbg.MxcovOffBuildId, value: 1) otherwise panic("a build id past the image")
+	var long = own.clone()
+	long.push(0)
+	let images = [own, other, long, mxcovValidImage(3), ByteArray.create(0)]
+	for (i, expected) in ["thisBuild", "otherBuild", "damaged", "damaged", "damaged"].enumerated() 'images'
+		writeFileBytes(path, bytes: try images.get(i) otherwise panic("no image {i}"))
+		table.assertEqStr(outsideTaken(path, reader: reader).name, expected: expected, label: "image {i}")
+		if File.exists(FilePath.init(path)) then panic("image {i} is still there")
+	end 'images'
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("coverage test: {dir} is not a path"))
+end 'a file beside the executable after a run is told by its build and taken away'

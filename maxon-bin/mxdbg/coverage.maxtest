@@ -3,8 +3,8 @@
 function sidecarOfPoints(buildId ByteArray) returns ByteArray
 	var w = writerOfMain()
 	w.addFile("main.maxon")
-	w.addCoveragePoint(4, fileId: 0, line: 3, column: 2, branchLine: 0, branchColumn: 0, owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.statement))
-	w.addCoveragePoint(0, fileId: 0, line: 3, column: 2, branchLine: 3, branchColumn: 2, owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.implicitElse) or MxdbgCovFlagEliminated)
+	w.addCoveragePoint(4, fileId: 0, line: 3, column: 2, branchLine: 0, branchColumn: 0, module: "export", owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.statement))
+	w.addCoveragePoint(0, fileId: 0, line: 3, column: 2, branchLine: 3, branchColumn: 2, module: "export", owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.implicitElse) or MxdbgCovFlagEliminated)
 	return w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")
 end 'sidecarOfPoints'
 
@@ -91,7 +91,7 @@ test 'a .mxcov file round-trips its counters, its status and its build id'
 	if mxcovOf(mxcovImage(buildIdOf(1), counters: 3, status: MxcovStatusCompleted)).countsEvery(readerOf(sidecarOfPoints(buildIdOf(1)))) then panic("a counter more than the points")
 end 'a .mxcov file round-trips its counters, its status and its build id'
 
-test 'a .mxcov file of the wrong magic, of another version or cut short is refused'
+test 'a .mxcov file of the wrong magic, of another version, cut short or too long is refused'
 	var magic = mxcovImage(buildIdOf(1), counters: 1, status: MxcovStatusCompleted)
 	try magic.set(5, value: 1) otherwise panic("magic: index out of range")
 	expectReason(mxcovRefusal(magic), want: "not a .mxcov file (bad magic)")
@@ -99,7 +99,46 @@ test 'a .mxcov file of the wrong magic, of another version or cut short is refus
 	_ = try short.pop() otherwise panic("a header of no bytes")
 	expectReason(mxcovRefusal(short), want: "not a .mxcov file (bad magic)")
 	var version = mxcovImage(buildIdOf(1), counters: 1, status: MxcovStatusCompleted)
-	patchDword(version, offset: MxcovOffVersion, value: 2)
-	expectReason(mxcovRefusal(version), want: ".mxcov format version 2 is not supported (this build speaks 1)")
+	patchDword(version, offset: MxcovOffVersion, value: 3)
+	expectReason(mxcovRefusal(version), want: ".mxcov format version 3 is not supported (this build speaks 1 and 2)")
 	expectReason(mxcovRefusal(mxcovHeader(2)), want: ".mxcov is truncated: 2 counters need 56 bytes, file has 40")
-end 'a .mxcov file of the wrong magic, of another version or cut short is refused'
+	var long = mxcovImage(buildIdOf(1), counters: 1, status: MxcovStatusCompleted)
+	long.push(0)
+	expectReason(mxcovRefusal(long), want: ".mxcov is too long: 1 counters take 48 bytes, file has 49")
+end 'a .mxcov file of the wrong magic, of another version, cut short or too long is refused'
+
+test 'a sum round-trips with what became of its processes'
+	let r = readerOf(sidecarOfPoints(buildIdOf(1)))
+	var sum = MxcovData.noneOf(r)
+	try sum.add(mxcovOf(mxcovImage(buildIdOf(1), counters: 2, status: MxcovStatusCompleted))) otherwise panic("the first")
+	try sum.add(mxcovOf(mxcovImage(buildIdOf(1), counters: 2, status: MxcovStatusAborted))) otherwise panic("the second")
+	sum.processes.withoutCounts = 3
+	sum.processes.filesOfOtherBuilds = 4
+	sum.processes.outside = MxcovOutside.thisBuild
+	for completed in [true, false] 'ends'
+		sum.ends(completed)
+		let read = mxcovOf(sum.sumImage())
+		if not read.isOf(r) or not read.countsEvery(r) then panic("the sum is not of the build")
+		if read.runCompleted() != completed then panic("the end of the run")
+		if read.processes.outside != MxcovOutside.thisBuild then panic("what ran outside the directory")
+		let p = read.processes.clone()
+		table.assertEqStr("{read.counters.get(0)} {read.counters.get(1)}, {p.started()} started: {p.completed} {p.aborted} {p.withoutCounts}, {p.filesOfOtherBuilds}", expected: "2 4, 5 started: 1 1 3, 4", label: "the sum read back")
+	end 'ends'
+	var short = sum.sumImage()
+	_ = try short.pop() otherwise panic("a sum of no bytes")
+	expectReason(mxcovRefusal(short), want: ".mxcov is truncated: 2 counters need 96 bytes, file has 95")
+	var strange = sum.sumImage()
+	patchQword(strange, offset: covCounterOffset(6), value: 9)
+	expectReason(mxcovRefusal(strange), want: ".mxcov tells of what ran outside the directory as 9, which this build does not know")
+	sum.processes.withoutCounts = 0xFFFFFFFFFFFFFFFF
+	expectReason(mxcovRefusal(sum.sumImage()), want: ".mxcov tells of more processes than a word counts")
+end 'a sum round-trips with what became of its processes'
+
+test 'a sum that a word does not hold is refused'
+	var image = mxcovImage(buildIdOf(1), counters: 2, status: MxcovStatusCompleted)
+	patchQword(image, offset: covCounterOffset(1), value: 0xFFFFFFFFFFFFFFFF)
+	var sum = MxcovData.noneOf(readerOf(sidecarOfPoints(buildIdOf(1))))
+	try sum.add(mxcovOf(image)) otherwise panic("one process's count that a word just holds")
+	try sum.add(mxcovOf(mxcovImage(buildIdOf(1), counters: 2, status: MxcovStatusCompleted))) otherwise return
+	panic("a sum past a word was taken")
+end 'a sum that a word does not hold is refused'

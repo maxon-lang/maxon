@@ -2,7 +2,8 @@
 // ported with its names and its figures: a 40-byte header, then one little-endian word per coverage point, in the order of
 // the points. The header carries the build id of the code it counts, so a file of another build is refused rather than joined
 // to this build's points. The status is the one field the running program writes (runtime/coverage.maxon, which holds its own
-// copy of the status words and of where the status is).
+// copy of the status words and of where the status is). A file that `coverage run` leaves holds the sum of the counts of a run's
+// processes, and after them what became of those (MxcovProcesses).
 
 // MXCOV and three zero bytes, so that the header stays 8-byte aligned.
 let MxcovMagicByte0 = 77 as Byte
@@ -18,8 +19,17 @@ let MxcovMagicByte4 = 86 as Byte
 // MxcovFormatVersion is maxon's version of what the file means; a reader refuses one it does not know.
 let MxcovFormatVersion = 1 as Count
 
+// MxcovSumVersion is the version of a file that holds a sum.
+let MxcovSumVersion = 2 as Count
+
+// The words after a sum's counters: a word of each figure of MxcovProcesses, in its order.
+let MxcovSumFigures = 5 as Count
+
+// MxcovMostProcesses is the most that a word counts.
+let MxcovMostProcesses = 0xFFFFFFFFFFFFFFFF as Count
+
 // MxcovDataExtension is appended to the executable's path with its extension still on: foo.exe -> foo.exe.mxcov.
-let MxcovDataExtension = ".mxcov"
+export let MxcovDataExtension = ".mxcov"
 
 let MxcovOffVersion = 8 as Count
 
@@ -90,37 +100,145 @@ export union MxcovReadError implements Error
 	notCoverageData
 	unsupportedVersion(version Count)
 	truncated(pointCount Count, need Count, held Count)
+	overlong(pointCount Count, need Count, held Count)
+	processesOverflow
+	unknownOutside(word Count)
 
 	export function text() returns String
 		return match self 'reason'
 			notCoverageData gives "not a {MxcovDataExtension} file (bad magic)"
-			unsupportedVersion(version) gives "{MxcovDataExtension} format version {version} is not supported (this build speaks {MxcovFormatVersion})"
+			unsupportedVersion(version) gives "{MxcovDataExtension} format version {version} is not supported (this build speaks {MxcovFormatVersion} and {MxcovSumVersion})"
 			truncated(pointCount, need, held) gives "{MxcovDataExtension} is truncated: {pointCount} counters need {need} bytes, file has {held}"
+			overlong(pointCount, need, held) gives "{MxcovDataExtension} is too long: {pointCount} counters take {need} bytes, file has {held}"
+			processesOverflow gives "{MxcovDataExtension} tells of more processes than a word counts"
+			unknownOutside(word) gives "{MxcovDataExtension} tells of what ran outside the directory as {word}, which this build does not know"
 		end 'reason'
 	end 'text'
 end 'MxcovReadError'
 
 export typealias MxcovCounters = Array with Count
 
+// MxcovOutside is what a run found of processes that wrote their counts beside the executable, and not into the run's directory. They
+// share the one path there, so a file says that there was at least one. A sum holds the ordinal.
+export enum MxcovOutside
+	unknown = 0
+	none = 1
+	thisBuild = 2
+	otherBuild = 3
+	damaged = 4
+end 'MxcovOutside'
+
+// MxcovProcesses is what became of the processes whose counts are in a sum: those that reached the exit door by main's return or
+// Process.exit, those that a panic or a fault ended, and those that left no counts, which a signal ended or whose write failed;
+// and how many files of other builds lay beside theirs, whose counts are in no sum;
+// and what ran outside the directory, which only a run can know.
+export type MxcovProcesses
+	export var completed as Count
+	export var aborted as Count
+	export var withoutCounts as Count
+	export var filesOfOtherBuilds as Count
+	export var outside as MxcovOutside
+
+	export static function none() returns MxcovProcesses
+		return MxcovProcesses{completed: 0, aborted: 0, withoutCounts: 0, filesOfOtherBuilds: 0, outside: MxcovOutside.unknown}
+	end 'none'
+
+	static function single(completed bool) returns MxcovProcesses
+		return MxcovProcesses{completed: 1 if completed else 0, aborted: 0 if completed else 1, withoutCounts: 0, filesOfOtherBuilds: 0, outside: MxcovOutside.unknown}
+	end 'single'
+
+	// started is how many processes of the build are known to have started, which parse holds to a word.
+	export function started() returns Count
+		return try self.ended() + withoutCounts otherwise panic("mxcov: more processes than a word counts")
+	end 'started'
+
+	function ended() returns Count
+		return try completed + aborted otherwise panic("mxcov: more ended processes than a word counts")
+	end 'ended'
+
+	function fitWord() returns bool
+		if aborted > MxcovMostProcesses - completed then return false
+		return withoutCounts <= MxcovMostProcesses - self.ended()
+	end 'fitWord'
+end 'MxcovProcesses'
+
+// MxcovSumError is that a figure of a sum passes what a word holds.
+export enum MxcovSumError implements Error
+	overflows
+end 'MxcovSumError'
+
 // MxcovData is a .mxcov file read back: the build id of the code that wrote it, in the digest's order, whether the run
-// reached the exit door, and one counter per coverage point, in the order of the sidecar's points.
+// reached the exit door, one counter per coverage point, in the order of the sidecar's points, and the processes they are of.
 export type MxcovData
 	export var buildId as ByteArray
 	var status as Count
 	export var counters as MxcovCounters
+	export var processes as MxcovProcesses
+
+	// noneOf is the sum of no process's counts of the build whose sidecar reader reads.
+	export static function noneOf(reader MxdbgReader) returns MxcovData
+		return MxcovData{buildId: reader.buildId(), status: MxcovStatusAborted, counters: MxcovCounters.filled(reader.coveragePointCount(), value: 0), processes: MxcovProcesses.none()}
+	end 'noneOf'
+
+	// add adds the counts of one process, which has a counter for each of this sum's.
+	export function add(mutates self, other MxcovData) throws MxcovSumError
+		for i in 0 upto counters.count() 'counters'
+			let more = try other.counters.get(i) otherwise panic("mxcov: a process with fewer counters than the sum")
+			let sum = try counters.get(i) + more otherwise throw MxcovSumError.overflows
+			counters.set(i, value: sum)
+		end 'counters'
+		processes.completed = try processes.completed + other.processes.completed otherwise throw MxcovSumError.overflows
+		processes.aborted = try processes.aborted + other.processes.aborted otherwise throw MxcovSumError.overflows
+	end 'add'
+
+	// ends says whether the run that the counts are of completed.
+	export function ends(mutates self, completed bool)
+		status = MxcovStatusCompleted if completed else MxcovStatusAborted
+	end 'ends'
+
+	// sumImage is the file that holds the sum.
+	export function sumImage() returns ByteArray
+		var image = mxcovHeader(counters.count())
+		patchDword(image, offset: MxcovOffVersion, value: mxdbgWord(MxcovSumVersion))
+		stampBuildId(image, at: MxcovOffBuildId, buildId: buildId)
+		patchQword(image, offset: MxcovOffStatus, value: status)
+		writeZeros(image, n: try (counters.count() + MxcovSumFigures) * MxcovCounterSize otherwise panic("mxcov: a sum past memory"))
+		for i in 0 upto counters.count() 'counters'
+			patchQword(image, offset: covCounterOffset(i), value: counters.get(i))
+		end 'counters'
+		let figures = [processes.completed, processes.aborted, processes.withoutCounts, processes.filesOfOtherBuilds, processes.outside.rawValue as Count]
+		for i in 0 upto figures.count() 'figures'
+			patchQword(image, offset: covCounterOffset(sumOf(counters.count(), b: i)), value: figures.get(i))
+		end 'figures'
+		return image
+	end 'sumImage'
 
 	export static function parse(image ByteArray) returns MxcovData throws MxcovReadError
 		if not mxcovMagicMatches(image) then throw MxcovReadError.notCoverageData
 		let version = readDword(image, offset: MxcovOffVersion) as Count
-		if version != MxcovFormatVersion then throw MxcovReadError.unsupportedVersion(version)
+		if version != MxcovFormatVersion and version != MxcovSumVersion then throw MxcovReadError.unsupportedVersion(version)
+		let isSum = version == MxcovSumVersion
 		let pointCount = readDword(image, offset: MxcovOffPointCount) as Count
-		let need = covCounterOffset(pointCount)
+		let figuresAt = covCounterOffset(pointCount)
+		let need = covCounterOffset(sumOf(pointCount, b: MxcovSumFigures)) if isSum else figuresAt
 		if image.count() < need then throw MxcovReadError.truncated(pointCount, need: need, held: image.count())
+		if image.count() > need then throw MxcovReadError.overlong(pointCount, need: need, held: image.count())
 		var counters = MxcovCounters.create(0)
 		for index in 0 upto pointCount 'counters'
 			counters.push(readQword(image, offset: covCounterOffset(index)))
 		end 'counters'
-		return MxcovData{buildId: readBuildId(image, offset: MxcovOffBuildId), status: readQword(image, offset: MxcovOffStatus), counters: counters}
+		let status = readQword(image, offset: MxcovOffStatus)
+		var processes = MxcovProcesses.single(status == MxcovStatusCompleted)
+		if isSum 'sum'
+			processes.completed = readQword(image, offset: figuresAt)
+			processes.aborted = readQword(image, offset: covCounterOffset(sumOf(pointCount, b: 1)))
+			processes.withoutCounts = readQword(image, offset: covCounterOffset(sumOf(pointCount, b: 2)))
+			processes.filesOfOtherBuilds = readQword(image, offset: covCounterOffset(sumOf(pointCount, b: 3)))
+			let outside = readQword(image, offset: covCounterOffset(sumOf(pointCount, b: 4)))
+			processes.outside = try MxcovOutside.fromRawValue(outside) otherwise throw MxcovReadError.unknownOutside(outside)
+			if not processes.fitWord() then throw MxcovReadError.processesOverflow
+		end 'sum'
+		return MxcovData{buildId: readBuildId(image, offset: MxcovOffBuildId), status: status, counters: counters, processes: processes}
 	end 'parse'
 
 	// runCompleted is whether the run reached the exit door by main's return or Process.exit; the counts of one that did not

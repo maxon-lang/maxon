@@ -1,0 +1,76 @@
+// The file that a process of a coverage build makes for its counts in the directory of MAXON_COVERAGE_DIR has the build id, the process
+// id and the first number whose name is free: the system uses a process id again, and an earlier process's counts stay. The program calls
+// the start's and the exit door's functions on an image of its own, twice each, so that the second start meets its own process id. The
+// file is empty until the exit door writes it, and a second time through the door, as a fault within the exit makes, writes the same
+// bytes over the first and not after them.
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: none
+//> started: 1 has 0 bytes, 2 is not there
+//> started again: 1 has 0 bytes, 2 has 0 bytes, 3 is not there
+//> ended: 1 has 0 bytes, 2 has 48 bytes, status 1
+//> ended again: 1 has 0 bytes, 2 has 48 bytes, status 0
+
+let testBuildId = 0xFEDCBA9876543210 as Count
+
+let testImageBytes = 48 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let room = __Raw.frameBuffer(testImageBytes + wordBytes)
+		let image = __Raw.wrappingAdd(room, right: wordBytes)
+		var at = 0 as Count
+		while at < testImageBytes 'zeros'
+			__Raw.storeWord(image, offset: at, value: 0)
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'zeros'
+		__Raw.storeWord(image, offset: coverageBuildIdOffset, value: testBuildId)
+		testStarted(image)
+		let first = __Raw.loadWord(coveragePlace(image), offset: 0)
+		print("started: 1 {testFile(1)}, 2 {testFile(2)}\n")
+		testStarted(image)
+		print("started again: 1 {testFile(1)}, 2 {testFile(2)}, 3 {testFile(3)}\n")
+		testEnded(image, status: coverageCompleted, said: "ended")
+		testEnded(image, status: coverageAborted, said: "ended again")
+		testRemoved(first, n: 1)
+		testRemoved(__Raw.loadWord(coveragePlace(image), offset: 0), n: 2)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testStarted(image Count)
+		let here = "."
+		#if os(Windows)
+			let directory = __Raw.frameBuffer(wordBytes)
+			let length = utf16FromUtf8(__Raw.stringBytes(here), byteLength: __Raw.stringLength(here), dst: directory)
+			openCoverageIn(directory, length: length, image: image)
+		#else
+			openCoverageIn(__Raw.stringBytes(here), length: __Raw.stringLength(here), image: image)
+		#endif
+	end 'testStarted'
+
+	function testEnded(image Count, status Count, said String)
+		dumpCoverage(status, image: image, path: __Raw.wrappingAdd(image, right: testImageBytes))
+		let bytes = try File.readBinary(testPath(2)) otherwise panic("the file cannot be read")
+		print("{said}: 1 {testFile(1)}, 2 {testFile(2)}, status {try bytes.get(coverageStatusOffset) otherwise panic("the file has no status")}\n")
+	end 'testEnded'
+
+	function testRemoved(file Count, n Count)
+		#if os(Windows)
+			closeHandle(file)
+		#else
+			closeFd(file)
+		#endif
+		try File.delete(testPath(n)) otherwise panic("the file cannot be removed")
+	end 'testRemoved'
+
+	function testPath(n Count) returns FilePath
+		return FilePath.init("fedcba9876543210-{osProcessId()}-{n}.mxcov")
+	end 'testPath'
+
+	function testFile(n Count) returns String
+		if not File.exists(testPath(n)) then return "is not there"
+		let bytes = try File.readBinary(testPath(n)) otherwise panic("the file cannot be read")
+		return "has {bytes.count()} bytes"
+	end 'testFile'
+#endif
