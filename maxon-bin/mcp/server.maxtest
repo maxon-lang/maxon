@@ -114,8 +114,18 @@ function assertFinishOutcome(mutates session Session, key CallKey, expectAnswer 
 	if got != expectAnswer then panic("unexpected finishOutput outcome ({what}): got {got}, expected {expectAnswer}")
 end 'assertFinishOutcome'
 
+type UnreadResults implements SavedResults
+	static function make() returns UnreadResults
+		return UnreadResults{}
+	end 'make'
+
+	function put(text String, source String, includeCases bool, mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns ResultsPut
+		panic("a unit test reads no results file, and {source} was given")
+	end 'put'
+end 'UnreadResults'
+
 function unitSession() returns Session
-	return Session.make(ServerScratch.missing("no scratch in unit test"))
+	return Session.make(ServerScratch.missing("no scratch in unit test"), savedResults: UnreadResults.make())
 end 'unitSession'
 
 test 'a call owner matches only the same client and request id'
@@ -224,7 +234,7 @@ end 'the answer of a spec call that the server ended past the bound whose client
 test 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
 	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.timedOut, role: CallRole.answers(ChildCommand.spec, product: Product.nothing))
 	let request = testRequest(1 as ClientId, id: 1, tool: "spec_update", agedMs: 0)
-	let reply = childAnswer(call, request: request, command: ChildCommand.spec, product: Product.nothing, exitCode: ChildExit.unreported)
+	let reply = childAnswer(call, request: request, command: ChildCommand.spec, product: Product.nothing, exitCode: ChildExit.unreported, savedResults: UnreadResults.make())
 	endChild(call)
 	Expect.contains(reply.text, needle: "the call ran past its deadline of 1000 ms, and its requests to canra.dev were stopped; its process was ended and its report is lost: spec_outdated tells where each spec stands", message: "the late answer of spec_update")
 end 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'

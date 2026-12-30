@@ -59,11 +59,16 @@ end 'expectChosenBy'
 
 // casesOf are the cases that a change of the paths selects on the host, each as its kind and its path.
 function casesOf(changed String, host String) returns String
-	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
+	return casesAt(repositoryRoot, changed: changed, host: host)
+end 'casesOf'
+
+// casesAt is casesOf for the repository at root.
+function casesAt(root String, changed String, host String) returns String
+	let selection = try Selection.of(root, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
 		panic("{changed}: {error.text()}")
 	end 'refused'
 	return selection.lines().joined(separator: "; ")
-end 'casesOf'
+end 'casesAt'
 
 function expectCases(changed String, host String, want String)
 	let got = casesOf(changed, host: host)
@@ -263,6 +268,47 @@ test 'a test of the runtime the host skips is given to the host run for its run 
 	end 'targets'
 end 'a test of the runtime the host skips is given to the host run for its run on the machine model'
 
+// The Windows image of the model runs a test that names it, on every host, whether or not the Linux image does.
+test 'a test that only the Windows model runs is given to the run of a host that skips it'
+	let windowsOnly = "tests/runtime/model/calls/windows-clocks.maxon"
+	for host in ["x64-linux", "arm64-linux", "arm64-macos"] 'hosts'
+		expectCases(windowsOnly, host: host, want: "corpus {windowsOnly}; corpus but the host {windowsOnly}")
+	end 'hosts'
+	expectCases(windowsOnly, host: "x64-windows", want: "corpus {windowsOnly}")
+end 'a test that only the Windows model runs is given to the run of a host that skips it'
+
+// judgeSkipped writes a program at the path below root and adds to wrong what a change of it selects on a Mac, which its text
+// says it does not run on, unless the selection is that of a program the model runs or does not run, as runsOnModel says.
+function judgeSkipped(root String, path String, text String, runsOnModel bool, mutates wrong StringArray)
+	let file = FilePath.joinedSpelling(root, name: path)
+	try sys.makeDirectories(try sys.directoryOf(file) otherwise panic("{file} has no directory")) otherwise panic("cannot make the directory of {file}")
+	try sys.writeText(file, text: text) otherwise panic("cannot write {file}")
+	let got = casesAt(root, changed: path, host: "arm64-macos")
+	let want = "corpus {path}; corpus but the host {path}" if runsOnModel else "corpus but the host {path}"
+	if got != want then wrong.push("\"{got}\"")
+end 'judgeSkipped'
+
+// A fixture, since the repository need hold no test of each shape.
+test 'the host run takes a skipped test of the runtime exactly when an image of the machine model runs it'
+	let root = try sys.scratchDirectory("focused-model-") otherwise panic("no scratch directory")
+	let macSkipped = "// unsupported-targets: arm64-macos\n"
+	let linuxSkipped = "// unsupported-targets: x64-linux, arm64-macos\n"
+	let windows = "// model-target: x64-windows\n"
+	var wrong = StringArray.create(0)
+	judgeSkipped(root, path: "tests/runtime/both-images.maxon", text: macSkipped, runsOnModel: true, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/windows-image.maxon", text: "{linuxSkipped}{windows}", runsOnModel: true, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/windows-image-with-steps.maxon", text: "{linuxSkipped}  // model-target: x64-windows, steps 5\n", runsOnModel: true, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/a-byte-order-mark.maxon", text: "\uFEFF{linuxSkipped}{windows}", runsOnModel: true, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/lone-carriage-returns.maxon", text: "// a test\r// unsupported-targets: x64-linux, arm64-macos\r// model-target: x64-windows\r", runsOnModel: true, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/no-image.maxon", text: linuxSkipped, runsOnModel: false, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/no-windows.maxon", text: "// unsupported-targets: x64-linux, x64-windows, arm64-macos\n{windows}", runsOnModel: false, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/expects-errors.maxon", text: "{macSkipped}// expect-error: E3104 at 1:1\n", runsOnModel: false, wrong: wrong)
+	judgeSkipped(root, path: "tests/runtime/a-command.maxon", text: "{macSkipped}// run:\n", runsOnModel: false, wrong: wrong)
+	judgeSkipped(root, path: "tests/run/no-test-of-the-runtime.maxon", text: macSkipped, runsOnModel: false, wrong: wrong)
+	sys.removeTree(root)
+	if wrong.count() > 0 then panic("the selections that are wrong: {wrong.joined(separator: ", ")}")
+end 'the host run takes a skipped test of the runtime exactly when an image of the machine model runs it'
+
 // wasmCasesOf are the cases that the step `wasm cases` runs for a change of the paths on the host, separated by commas.
 function wasmCasesOf(changed String, host String) returns String
 	let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host, passedBefore: "", passedAfter: "") otherwise (error) 'refused'
@@ -401,7 +447,7 @@ end 'layout and single-line ifs check the changed files that are there'
 // What a spec-test run reads, skips and refuses is pinned by server tests, which CI runs: a change of the runner runs only the
 // files of tests that it changes.
 test 'a source of the spec runner selects no test'
-	expectCases("maxon-bin/driver/spec.maxon maxon-bin/driver/specread.maxon maxon-bin/driver/test.maxon", host: "x64-windows", want: "")
+	expectCases("maxon-bin/driver/spec.maxon maxon-bin/driver/casefile.maxon maxon-bin/driver/test.maxon", host: "x64-windows", want: "")
 	expectCases("maxon-bin/driver/spec.maxtest", host: "x64-windows", want: "test maxon-bin/driver/spec.maxtest")
 end 'a source of the spec runner selects no test'
 
@@ -439,10 +485,10 @@ test 'the steps whose output is committed are chosen by the paths'
 		if not chooses(path, step: suites.duplicationLedgerStep) then panic("{path} chose no {suites.duplicationLedgerStep}")
 	end 'ledger'
 	if chooses("tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon", step: suites.duplicationLedgerStep) then panic("a program of the corpus chose {suites.duplicationLedgerStep}")
-	for path in suites.words("tests/run/generics.maxon tests/support/looks.maxon tests/servers/lsp/WorkGate.maxon specs/abs.md maxon-bin/check/check.maxtest stdlib/no-such-module/a.maxtest tools/gate/check/focused.maxtest tests/.maxonignore tools/waits/waits.tsv tools/gate/waits/waits.maxon maxon-bin/waitscan/waits.maxon maxon-bin/driver/spec.maxon tests/servers/dap/fixtures/livespin/main.maxon.fixture") 'waits'
+	for path in suites.words("tests/run/generics.maxon tests/support/looks.maxon tests/servers/lsp/WorkGate.maxon specs/abs.md maxon-bin/check/check.maxtest stdlib/no-such-module/a.maxtest tools/gate/check/focused.maxtest tests/.maxonignore tools/waits/waits.tsv tools/gate/waits/waits.maxon maxon-bin/waitscan/waits.maxon maxon-bin/driver/casefile.maxon tests/servers/dap/fixtures/livespin/main.maxon.fixture") 'waits'
 		if not chooses(path, step: suites.waitsLedgerStep) then panic("{path} chose no {suites.waitsLedgerStep}")
 	end 'waits'
-	for path in suites.words("docs/COMPILER.md stdlib/bytes/bytes.maxon maxon-bin/check/access.maxon tools/dupes/gate.txt") 'noWaits'
+	for path in suites.words("docs/COMPILER.md stdlib/bytes/bytes.maxon maxon-bin/check/access.maxon maxon-bin/driver/spec.maxon tools/dupes/gate.txt") 'noWaits'
 		if chooses(path, step: suites.waitsLedgerStep) then panic("{path} chose {suites.waitsLedgerStep}")
 	end 'noWaits'
 	if not chooses("docs/WRITING_MAXON_CODE.md", step: "generators") then panic("the agent rules did not choose the generators")

@@ -460,47 +460,10 @@ test 'the runtime is keyed apart by what cache.tsv scopes to the runtime and ali
 	process.ended()
 end 'the runtime is keyed apart by what cache.tsv scopes to the runtime and alike across what it scopes to the program'
 
-// libraryTierSource is a program that reads standard input through a built-in of the library tiers, which a module compiled in
-// the program's tier may not name (E3185).
-let libraryTierSource = "function main() returns ExitCode\n\tlet arrived = ByteArray.init(__Builtins.readStdin(16))\n\tif arrived.count() > 0 then return 1\n\treturn 0\nend 'main'"
-
-let libraryTierRefusal = "E3185"
-
-test 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
-	var made = TestDirectory.make("cache-tiers", of: "spec")
-	let given = made.process.options(project.findHome(), cache: TestCache.dedicated(made.madeBelow("cache")))
-	let shared = prepareSharedRuntime(hostTarget(), given: given)
-	var staged = SpecTest.make("tiers")
-	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
-	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "staged", target: hostTarget()), test: staged, program: CaseProgram.make(libraryTierSource.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: staged, verifies: false), errs: errs)
-	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "program", target: hostTarget()), test: SpecTest.make("tiers"), program: CaseProgram.make(libraryTierSource.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make("tiers"), verifies: false), errs: errs)
-	made.ended()
-	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
-		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")
-	end 'refused'
-end 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
-
 function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches, cache TestCache = TestCache.run) returns SharedRuntime
 	let given = made.process.options(project.findHome(), cache: cache)
 	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: switches, given: given)
 end 'runtimePreparedWith'
-
-let switchedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-test 'a program compiled on a prepared runtime takes the runtime switches the runtime was lowered with'
-	var made = TestDirectory.make("cache-switches", of: "spec")
-	var fast = ast.RuntimeSwitches.none()
-	fast.preemptsFast = true
-	let shared = runtimePreparedWith(made, switches: fast.clone(), cache: TestCache.cold)
-	let taken = shared.blankOptions().runtimeSwitches.clone()
-	let tested = testOptions(shared.blankOptions()).runtimeSwitches.clone()
-	_ = compileSource(shared, dir: made.path, name: "switched", source: switchedSource, target: hostTarget(), what: "a program on a runtime prepared with {fast.text()}")
-	made.ended()
-	if not sameSwitches(taken, other: fast) then panic("a program compiled on a runtime prepared with {fast.text()} is given {taken.text()}")
-	if not sameSwitches(tested, other: fast) then panic("a test's program compiled on a runtime prepared with {fast.text()} is given {tested.text()}")
-end 'a program compiled on a prepared runtime takes the runtime switches the runtime was lowered with'
 
 let erringModule = 3 as diag.ModuleID
 

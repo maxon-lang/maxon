@@ -1,0 +1,24 @@
+// The entries that a target lacks, reached by a case compiled in the library tier as the spec runner compiles one.
+
+// A call of the processor's own AES, SHA or ChaCha20 routines (a `__Builtins` member of the library tiers) lowers to an entry whose
+// code uses vector operations that WebAssembly has no instruction for, so wasm32-wasi refuses it at the call and the host takes it.
+function refusedForWasmAlone(name String, source String, callee String, symbol String)
+	var made = TestDirectory.make("target-reach-vector", of: "spec")
+	var staged = SpecTest.make(name.clone())
+	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
+	for target in [wasmTarget(), hostTarget()] 'targets'
+		let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+		var errs = diag.ErrorList.create(0)
+		_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: target), test: staged, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: staged, verifies: false), errs: errs)
+		let wasm = target.isWasm()
+		if wasm and (errs.count() != 1 or errs.get(0).code != "E3104" or not joinErrors(errs).contains(refusalOf(callee, symbol: symbol))) then panic("{name}: the call for wasm32-wasi is not refused with E3104 naming {symbol}: {joinErrors(errs)}")
+		if not wasm and errs.count() != 0 then panic("{name}: the call for {target.name()} is refused: {joinErrors(errs)}")
+	end 'targets'
+	made.ended()
+end 'refusedForWasmAlone'
+
+test 'a direct call of an AES, SHA or ChaCha20 routine is refused for wasm32-wasi, naming its entry, and not for the host'
+	refusedForWasmAlone("aes", source: "function main() returns ExitCode\n\tvar schedule = ByteArray.create(0)\n\tvar key = ByteArray.create(0)\n\t__Builtins.aesExpandKey(schedule, key)\n\treturn 0\nend 'main'\n", callee: "'__Builtins.aesExpandKey'", symbol: "rt.aes.expandKey")
+	refusedForWasmAlone("sha", source: "function main() returns ExitCode\n\tvar state = ByteArray.create(0)\n\tvar data = ByteArray.create(0)\n\t__Builtins.sha256Blocks(state, data, 0, 0)\n\treturn 0\nend 'main'\n", callee: "'__Builtins.sha256Blocks'", symbol: "rt.sha.blocks256")
+	refusedForWasmAlone("chacha", source: "function main() returns ExitCode\n\tvar output = ByteArray.create(0)\n\tvar key = ByteArray.create(0)\n\tvar nonce = ByteArray.create(0)\n\tvar data = ByteArray.create(0)\n\t__Builtins.chacha20Xor(output, 0, key, nonce, 0, data)\n\treturn 0\nend 'main'\n", callee: "'__Builtins.chacha20Xor'", symbol: "rt.chacha.xorSpans")
+end 'a direct call of an AES, SHA or ChaCha20 routine is refused for wasm32-wasi, naming its entry, and not for the host'

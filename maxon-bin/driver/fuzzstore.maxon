@@ -50,7 +50,7 @@ function sequenceDifference(options FuzzOptions, states fuzz.EditStates, checkEd
 		let snapshot = checkEdit(store, files, version)
 		var fresh = generatedStore(options)
 		let expected = checkedBy(fresh, files: files, version: version)
-		try snapshotDifference("step {version}", version: version, snapshot: snapshot, expected: expected, source: source)
+		try editorDifference("step {version}", version: version, snapshot: snapshot, expected: expected, source: source)
 	end 'steps'
 end 'sequenceDifference'
 
@@ -65,61 +65,12 @@ function refusalOfStep(what String, errs diag.ErrorList) throws StageFault
 	end 'faulted'
 end 'refusalOfStep'
 
-function snapshotDifference(what String, version Count, snapshot frozen with lsp.Snapshot, expected frozen with lsp.Snapshot, source String = "") throws StageFault
-	let step = what.clone() if source.isEmpty() else "{what} of {source}"
+// editorDifference throws the finding of the step what: a refusal that the store's check or the fresh one hid, or else the first answer in
+// which the two differ.
+function editorDifference(what String, version Count, snapshot frozen with lsp.Snapshot, expected frozen with lsp.Snapshot, source String) throws StageFault
 	try editorRefusal(what, kept: snapshot.errors, fresh: expected.errors)
-	if snapshot.version != version or expected.version != version then throw StageFault.found(FindingEvidence.editor(step.clone(), answer: "version"), message: "{what}: requested version {version}, store returned {snapshot.version}, fresh check returned {expected.version}")
-	let got = joinErrors(snapshot.errors, separator: newlineText, closesLast: true)
-	let want = joinErrors(expected.errors, separator: newlineText, closesLast: true)
-	if got != want then throw StageFault.found(FindingEvidence.editor(step.clone(), answer: "diagnostics"), message: "{what}: the store reports\n{got}\nwhere a fresh check reports\n{want}")
-	let gotFixes = writtenFixes(snapshot.errors)
-	let wantFixes = writtenFixes(expected.errors)
-	if gotFixes != wantFixes then throw StageFault.found(FindingEvidence.editor(step.clone(), answer: "fixes"), message: "{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}")
-	if refusesBuild(snapshot.errors) then return
-	let locals = localsText(snapshot)
-	let wanted = localsText(expected)
-	if locals != wanted then throw StageFault.found(FindingEvidence.editor(step.clone(), answer: "locals"), message: "{what}: the store holds the locals\n{locals}\nwhere a fresh check holds\n{wanted}")
-end 'snapshotDifference'
-
-// localsText are the locals of each of the program's modules, each with the name of its type as the server's answers read it: in no slot of
-// a module, so that a structural type is found in whichever slot tells of it first.
-function localsText(snapshot frozen with lsp.Snapshot) returns String
-	var lines = ast.StringList.create(0)
-	for m in 0 upto snapshot.project.moduleCount() 'modules'
-		if snapshot.project.moduleAt(m).tier.isLibrary then continue 'modules'
-		for local in snapshot.project.typingAt(m).locals 'locals'
-			lines.push("{snapshot.project.moduleAt(m).path}: {local.name} {ast.typeName(ast.TypeSlot.none(), reads: snapshot.project.types, t: local.ty)}")
-		end 'locals'
-	end 'modules'
-	return lines.joined(separator: "\n")
-end 'localsText'
-
-// checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
-function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
-	let records = spawn lsp.DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
-	let snapshot = checkedThrough(store, files: files, version: version, records: records.handle)
-	records.stop()
-	return snapshot
-end 'checkedBy'
-
-// checkedThrough is the snapshot of a check of the store whose stop never ends, which reads the disk through records.
-function checkedThrough(mutates store CheckStore, files project.SourceFiles, version Count, records lsp.DiskRecords.handle) returns frozen with lsp.Snapshot
-	let request = spawn projectfile.StopRequest.create()
-	let answer = store.check(files.clone(), version: version, stop: request.handle, records: records)
-	request.stop()
-	return match consumes answer 'answer'
-		checked(snapshot) gives snapshot
-		stopped panic("store: a check whose stop never ended was stopped")
-	end 'answer'
-end 'checkedThrough'
-
-// writtenFixes are the edits of the code fixes of errs, a line each: where each stands and what it writes there.
-function writtenFixes(errs diag.ErrorList) returns String
-	var lines = ast.StringList.create(0)
-	for e in errs 'errors'
-		for edit in e.fix.edits 'edits'
-			lines.push("{e.code}: {edit.file}:{edit.fileBegin}-{edit.fileUntil} {edit.text}")
-		end 'edits'
-	end 'errors'
-	return lines.joined(separator: "\n")
-end 'writtenFixes'
+	try snapshotDifference(what, version: version, snapshot: snapshot, expected: expected) otherwise (difference) 'differs'
+		let step = what.clone() if source.isEmpty() else "{what} of {source}"
+		throw StageFault.found(FindingEvidence.editor(step, answer: difference.answer()), message: difference.message())
+	end 'differs'
+end 'editorDifference'

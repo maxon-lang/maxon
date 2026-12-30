@@ -493,7 +493,7 @@ function interpHandlers() returns InterpHeaders
 	headers.upsert("giveNum", value: "function giveNum(mutates vm Vm, x ir.Instr, n ir.Word)")
 	headers.upsert("giveFlag", value: "function giveFlag(mutates vm Vm, x ir.Instr, b bool)")
 	headers.upsert("haltRow", value: "function haltRow(mutates vm Vm, row String) returns Halt")
-	headers.upsert("unmodelled", value: "function unmodelled(mutates vm Vm, why HaltReason, row String, reached Option with String) returns Halt")
+	headers.upsert("unmodelled", value: "function unmodelled(mutates vm Vm, why casewords.HaltReason, row String, reached Option with String) returns Halt")
 	headers.upsert("entryOwn", value: "function entryOwn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt")
 	return headers
 end 'interpHandlers'
@@ -529,15 +529,17 @@ end 'expectInterpRefused'
 
 test 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'
 	let arm = "\tend 'rt"
-	let want = "{header(entriesPath)}{interpReasons}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtStopped 'rtStopped'\n\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.stopped\", reached: Reaching.rowAlone)\n{arm}Stopped'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
+	let want = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtStopped 'rtStopped'\n\t\tthrow unmodelled(vm, why: casewords.HaltReason.debugger, row: \"rt.stopped\", reached: Reaching.rowAlone)\n{arm}Stopped'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 	Expect.equal(interpDispatch(interpEntries, headers: interpHandlers()), expected: want, message: "the dispatch")
+	let small = try parseEntries(interpEntries) otherwise panic("the small table")
+	Expect.equal(haltReasonText(small), expected: interpReasons, message: "the reasons")
 	let tables = Tables.read()
 	let b = tables.loaded()
 	let headers = try interpHeaders(repositoryRoot) otherwise panic("the interpreter's source")
 	let dispatch = try interpText(tables.runtime, runs: b.interpRuns, headers: headers) otherwise (error) 'emit'
 		panic("{error.text()}")
 	end 'emit'
-	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.debug.launch\", reached: Reaching.rowAlone)\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
+	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow unmodelled(vm, why: casewords.HaltReason.debugger, row: \"rt.debug.launch\", reached: Reaching.rowAlone)\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
 		if not dispatch.contains(each) then panic("the dispatch of the tables has no {output.quoted(each)}")
 	end 'arms'
 end 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'

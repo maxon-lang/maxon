@@ -218,51 +218,6 @@ export function damageText(seed Count, text String, mode DamageMode) returns Str
 	end 'mode'
 end 'damageText'
 
-export typealias BytePayloads = Array with ByteArray
-
-let sweepZeroByte = 0 as Byte
-
-let sweepHighByte = 128 as Byte
-
-let sweepMaxByte = 255 as Byte
-
-function byteWithAt(src ByteArray, at Count, value Byte) returns ByteArray
-	var out = src.clone()
-	try out.set(at, value: value) otherwise panic("fuzz: byte sweep offset {at} past length {out.count()}")
-	return out
-end 'byteWithAt'
-
-// byteSweep returns deterministic truncated and byte-flipped variants of base for reader damage tests.
-export function byteSweep(base ByteArray, maxFlips Count, maxTruncations Count) returns BytePayloads
-	var out = BytePayloads.create(0)
-	out.push(ByteArray.create(0))
-	let total = base.count()
-	let truncSteps = total if total < maxTruncations else maxTruncations
-	if truncSteps > 0 'hasTrunc'
-		for i in 1 upto truncSteps 'truncs'
-			let length = try (i * total) / truncSteps otherwise panic("fuzz: truncation length overflow")
-			if length < total then out.push(table.copiedBytes(base, start: 0, stop: length))
-		end 'truncs'
-	end 'hasTrunc'
-	if total > 1 'ends'
-		out.push(table.copiedBytes(base, start: 0, stop: 1))
-		out.push(table.copiedBytes(base, start: 0, stop: total - 1))
-	end 'ends'
-	let flipSteps = total if total < maxFlips else maxFlips
-	if flipSteps > 0 'hasFlips'
-		for i in 0 upto flipSteps 'flips'
-			let at = try (i * total) / flipSteps otherwise panic("fuzz: flip offset overflow")
-			let before = try base.get(at) otherwise panic("fuzz: byte {at} past length {total}")
-			let inverted = (sweepMaxByte - before) as Byte
-			out.push(byteWithAt(base, at: at, value: inverted))
-			if before != sweepZeroByte then out.push(byteWithAt(base, at: at, value: sweepZeroByte))
-			if before != sweepHighByte then out.push(byteWithAt(base, at: at, value: sweepHighByte))
-			if before != sweepMaxByte then out.push(byteWithAt(base, at: at, value: sweepMaxByte))
-		end 'flips'
-	end 'hasFlips'
-	return out
-end 'byteSweep'
-
 // hexBytes formats bytes as commented hex lines for readable findings and --dump output.
 export function hexBytes(bytes ByteArray) returns String
 	var out = ByteArray.create(0)

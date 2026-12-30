@@ -1,7 +1,6 @@
-// The cases of the spec file of let fields through lends, run by the interpreter. Options.missesLetFields makes the checker
-// take every let field for a var, so the programs it refuses compile and their writes happen, and the interpreter reports
-// each as a change of a let field. A run stops at its first violation, so a case whose main writes several times is one
-// program for each write. The tests here run a program for each kind of write; letfields.manual.maxtest runs them all.
+// The cases of the spec file of let fields through lends, as the checker reads them: each refused case is refused, and
+// makes a program for each write it lists. A run stops at its first violation, so a case whose main writes several times
+// is one program for each write. letfieldsinterp.maxtest runs them under the interpreter.
 
 let letLendsSpecName = "let-fields-through-lends.md"
 
@@ -167,19 +166,9 @@ type LendsCompiler
 		var options = process.options(checkoutHome())
 		options.missesLetFields = missesLetFields
 		var p = projectFor(options)
-		project.loadSourceInto(p, path: "{name}{sourceExtension}", text: source, errs: errs)
-		if errs.count() > 0 then return CompiledProgram.make(p, generated: Generated.nothing())
-		let generated = lowerForInterpreter(p, options: options, errs: errs)
+		let generated = loweredOneFile(p, path: "{name}{sourceExtension}", text: source, options: options, errs: errs)
 		return CompiledProgram.make(p, generated: generated)
 	end 'lowered'
-
-	// runOf is the interpreter's run of source, the program name, lowered as lowered says, which must not refuse it.
-	function runOf(name String, source String, missesLetFields bool) returns interp.Outcome
-		var errs = diag.ErrorList.create(0)
-		let program = self.lowered(name, source: source, missesLetFields: missesLetFields, errs: errs)
-		if errs.count() > 0 then panic("let fields: {name} does not compile: {joinErrors(errs)}")
-		return interpretedRun(program)
-	end 'runOf'
 
 	// refusalFault is why the case is not refused as it stands, or empty where it is.
 	function refusalFault(spec LendsSpec, refused LendsCase) returns String
@@ -188,44 +177,7 @@ type LendsCompiler
 		if errs.count() > 0 then return ""
 		return "\n{refused.name} is not refused"
 	end 'refusalFault'
-
-	// reportFaults is what keeps the first count programs of the case from being reported for their writes where the checker
-	// takes a let field for a var.
-	function reportFaults(spec LendsSpec, refused LendsCase, count Count) returns String
-		var faults = ""
-		let programs = spec.programsOf(refused)
-		for i in 0 upto count 'programs'
-			let name = "{refused.name}-{i}"
-			let out = self.runOf(name, source: try programs.get(i) otherwise panic("let fields: a case of no program"), missesLetFields: true)
-			let write = try refused.writes.get(i) otherwise panic("let fields: a program of no write")
-			if try unreported(name, write: write, out: out) 'passed'
-				continue 'programs'
-			end 'passed' else (fault) 'fault'
-				faults = "{faults}\n{fault.message()}"
-			end 'fault'
-		end 'programs'
-		return faults
-	end 'reportFaults'
 end 'LendsCompiler'
-
-function departureText(out interp.Outcome) returns String
-	return "exit {interpretedExitCode(out)}:\n{interp.violationReportsText(out.violations, separator: newlineText)}{interp.oracleFailuresText(out.oracleFailures)}{out.stderr}"
-end 'departureText'
-
-function unreported(name String, write LetWrite, out interp.Outcome) throws RunFault
-	let named = write.named("{name}{sourceExtension}")
-	if out.violations.count() == 1 'one'
-		let report = out.violations.get(0)
-		if report.kind == ir.letFieldViolation and report.text.contains(named) then return
-	end 'one'
-	throw RunFault.failed("{name} is not reported as one change {named} but ends with {departureText(out)}")
-end 'unreported'
-
-function uncleanRun(name String, out interp.Outcome) throws RunFault
-	let code = interpretedExitCode(out)
-	if code == 0 and out.stderr == "" and out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and not out.deadlocked and not out.unmodelled.isMet() then return
-	throw RunFault.failed("{name} does not run clean: {departureText(out)}")
-end 'uncleanRun'
 
 // sampledCases are the refused cases that sampledCaseNames names.
 function sampledCases() returns LendsCases
@@ -236,17 +188,6 @@ function sampledCases() returns LendsCases
 	if sampled.count() != sampledCaseNames.count() then panic("let fields: {sampled.count()} of the {sampledCaseNames.count()} sampled cases are listed as refused")
 	return sampled
 end 'sampledCases'
-
-test 'a write of each kind through a let field is reported where the checker takes a let field for a var'
-	let spec = LendsSpec.read()
-	let compiler = LendsCompiler.start()
-	var faults = ""
-	for refused in sampledCases() 'cases'
-		faults = "{faults}{compiler.reportFaults(spec, refused: refused, count: 1)}"
-	end 'cases'
-	compiler.process.ended()
-	if faults != "" then panic("let fields:{faults}")
-end 'a write of each kind through a let field is reported where the checker takes a let field for a var'
 
 test 'a sampled case of let fields through lends is refused, and each case makes a program for each write it lists'
 	let spec = LendsSpec.read()
@@ -261,44 +202,3 @@ test 'a sampled case of let fields through lends is refused, and each case makes
 	compiler.process.ended()
 	if faults != "" then panic("let fields:{faults}")
 end 'a sampled case of let fields through lends is refused, and each case makes a program for each write it lists'
-
-// A service that is behind sheds as its next message starts, and the interpreter's turn is a few messages: the first
-// message sleeps while more than a turn of samples queue behind it, so a sample that starts sheds, whatever the seed.
-let shedSource = "typealias Amount = int(0 to 1000000)\n\ntype Counting implements SheddingPolicy with Sampler.Message\n\tvar seen as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\tstatic function admit(arrival Arrival, message Sampler.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Sampler.Message)\n\t\tself.seen = try self.seen + 1 otherwise 0\n\tend 'shed'\nend 'Counting'\n\nservice Sampler has stopPolicy Drain\n\tlet sampler as Counting\n\n\tstatic function create(consumes sampler Counting) returns Self\n\t\treturn Self\{sampler: sampler\}\n\tend 'create'\n\n\texport function hold()\n\t\tsleep(10)\n\tend 'hold'\n\n\texport function sample(n Amount) has backlogPolicy self.sampler\n\t\tprint(\"\{n\}\\n\")\n\tend 'sample'\nend 'Sampler'\n\nfunction main() returns ExitCode\n\tlet s = spawn Sampler.create(Counting.create())\n\ttry s.hold() otherwise ignore\n\tfor i in 1 to 10 'send'\n\t\ttry s.sample(i) otherwise ignore\n\tend 'send'\n\ts.stop()\n\treturn 0\nend 'main'\n"
-
-test 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
-	let compiler = LendsCompiler.start()
-	let out = compiler.runOf("policy", source: shedSource, missesLetFields: true)
-	compiler.process.ended()
-	try unreported("policy", write: LetWrite.of("Sampler", field: "sampler", line: 20), out: out) otherwise (fault) 'fault'
-		panic("let fields:\n{fault.message()}")
-	end 'fault'
-	return
-end 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
-
-// legalFaults is what keeps each legal case from running clean, the checker taking a let field for a var where
-// missesLetFields says.
-function legalFaults(missesLetFields bool) returns String
-	let spec = LendsSpec.read()
-	let compiler = LendsCompiler.start()
-	var faults = ""
-	for name in legalLendsCaseNames() 'cases'
-		if try uncleanRun(name, out: compiler.runOf(name, source: spec.sourceOf(name), missesLetFields: missesLetFields)) 'passed'
-			continue 'cases'
-		end 'passed' else (fault) 'fault'
-			faults = "{faults}\n{fault.message()}"
-		end 'fault'
-	end 'cases'
-	compiler.process.ended()
-	return faults
-end 'legalFaults'
-
-test 'a legal case of let fields through lends runs clean where the checker takes a let field for a var'
-	let faults = legalFaults(true)
-	if faults != "" then panic("let fields:{faults}")
-end 'a legal case of let fields through lends runs clean where the checker takes a let field for a var'
-
-test 'a legal case of let fields through lends runs clean where the checker reads its let fields'
-	let faults = legalFaults(false)
-	if faults != "" then panic("let fields:{faults}")
-end 'a legal case of let fields through lends runs clean where the checker reads its let fields'

@@ -1,0 +1,144 @@
+// The IR text that --emit-ir writes (ir.moduleIrText), read back by its functions, operations and calls.
+
+// The word that starts the line of a function in the IR text, and the one that ends the function's name in it.
+let functionHeaderWord = "function "
+
+let paramsWord = " params "
+
+// The words before the count of frame boxes in a function's header (ir.printIr).
+let headerFrameBoxesWord = " frame boxes "
+
+// The words between a register and the operation that makes its value.
+let resultWord = " = "
+
+let percentByte = 37 as Byte
+
+// The operations whose line names a function or an entry that it calls, and so is a call.
+let callOpWords = ["call", "runtime", "async"]
+
+// IrFunctionText is a function of the IR text: its name, the frame boxes its header gives and its lines, up to the header
+// of the next function. The bodies of a function's closures and behaviours are functions of their own in the text.
+type IrFunctionText
+	var name as String
+	var frameBoxes as Count
+	var lines as StringArray
+
+	static function make(consumes name String, frameBoxes Count) returns IrFunctionText
+		return IrFunctionText{name: name, frameBoxes: frameBoxes, lines: StringArray.create(0)}
+	end 'make'
+end 'IrFunctionText'
+
+typealias IrFunctionTexts = Array with IrFunctionText
+
+// irFunctionTexts cuts the IR text at the headers of its functions.
+function irFunctionTexts(irText String) returns IrFunctionTexts
+	var functions = IrFunctionTexts.create(0)
+	var current = IrFunctionText.make("", frameBoxes: 0)
+	var open = false
+	let lines = irText.split(newlineText)
+	for line in lines 'lines'
+		if line.startsWith(functionHeaderWord) 'header'
+			let fresh = IrFunctionText.make(headerName(line).clone(), frameBoxes: headerFrameBoxes(line))
+			if open 'previous'
+				functions.push(exchange(current, value: fresh))
+			end 'previous' else 'first'
+				current = fresh
+				open = true
+			end 'first'
+		end 'header' else if open 'body'
+			current.lines.push(line.clone())
+		end 'body'
+	end 'lines'
+	if open then functions.push(current)
+	return functions
+end 'irFunctionTexts'
+
+// headerName is the name of the function a header line of the IR text starts: what stands between `function` and `params`.
+function headerName(line String) returns borrowed String
+	let start = functionHeaderWord.byteLength()
+	let stop = try findText(line, needle: paramsWord) otherwise panic("test: the IR text has a function header with no params: {line}")
+	return line.sliceBytes(start, endPos: stop)
+end 'headerName'
+
+// headerFrameBoxes is the count of frame boxes a header line of the IR text gives, which it leaves out when it is 0.
+function headerFrameBoxes(line String) returns Count
+	let found = try findText(line, needle: headerFrameBoxesWord) otherwise return 0
+	let start = try found + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+	return try Count.fromString(line.sliceBytes(start, endPos: wordEnd(line, start: start))) otherwise panic("test: the IR text has a header whose frame boxes are no count: {line}")
+end 'headerFrameBoxes'
+
+// opStart is where the operation of an instruction's line starts: after the register that holds its value, when it has one.
+function opStart(line String) returns Count
+	var at = 0 as Count
+	while at < line.byteLength() and isSpaceByte(line.byteAt(at)) 'indent'
+		at = at + 1
+	end 'indent'
+	if at < line.byteLength() and line.byteAt(at) == percentByte 'result'
+		if let equals = try findText(line, needle: resultWord) 'assigned'
+			return try equals + resultWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+		end 'assigned'
+	end 'result'
+	return at
+end 'opStart'
+
+// wordEnd is where the word of line that starts at start ends: at a space or at the bracket of an argument list.
+function wordEnd(line String, start Count) returns Count
+	var at = start
+	while at < line.byteLength() and not isSpaceByte(line.byteAt(at)) and line.byteAt(at) != openParenByte 'word'
+		at = at + 1
+	end 'word'
+	return at
+end 'wordEnd'
+
+// opWord is the name of the operation of a line of a function's text: the first word after the register that takes its
+// value. A line that is no instruction or terminator, a block's or a function's header, gives a word no operation has.
+function opWord(line String) returns borrowed String
+	let start = opStart(line)
+	return line.sliceBytes(start, endPos: wordEnd(line, start: start))
+end 'opWord'
+
+// isOp is whether the word that a line starts its operation with is op, or begins with it and a dot: `add` is `add` and `add.u`.
+function isOp(word String, op String) returns bool
+	if word == op then return true
+	return word.startsWith(op) and word.byteLength() > op.byteLength() and word.byteAt(op.byteLength()) == dotByte
+end 'isOp'
+
+// countOps is how many of the lines are an operation op: of one function's text, or of the whole IR text.
+function countOps(lines StringArray, op String) returns Count
+	var found = 0 as Count
+	for line in lines 'lines'
+		if isOp(opWord(line), op: op) then found = table.successor(found)
+	end 'lines'
+	return found
+end 'countOps'
+
+// calleeWord is the symbol that a call's line names: the text after its operation up to the argument list, which opens
+// with a bracket and a register or closes at once.
+function calleeWord(line String) returns borrowed String
+	let opEnd = wordEnd(line, start: opStart(line))
+	var start = opEnd
+	while start < line.byteLength() and isSpaceByte(line.byteAt(start)) 'space'
+		start = start + 1
+	end 'space'
+	var stop = start
+	while stop < line.byteLength() and not opensArguments(line, at: stop) 'symbol'
+		stop = stop + 1
+	end 'symbol'
+	return line.sliceBytes(start, endPos: stop)
+end 'calleeWord'
+
+// opensArguments is whether the bracket at at opens an argument list: one that a register or a closing bracket follows.
+function opensArguments(line String, at Count) returns bool
+	if line.byteAt(at) != openParenByte then return false
+	let next = try at + 1 otherwise return false
+	return next >= line.byteLength() or line.byteAt(next) == percentByte or line.byteAt(next) == closeParenByte
+end 'opensArguments'
+
+// countCalls is how many of the lines call symbol.
+function countCalls(lines StringArray, symbol String) returns Count
+	var found = 0 as Count
+	for line in lines 'lines'
+		if callOpWords.contains(opWord(line)) and calleeWord(line) == symbol then found = table.successor(found)
+	end 'lines'
+	return found
+end 'countCalls'

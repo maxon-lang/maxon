@@ -7,12 +7,6 @@ enum TestMode
 	projectTests
 end 'TestMode'
 
-let modulesDir = "modules"
-
-// The programs of this directory are benchmarks: benchrun builds and times them, and the runner leaves them out, since
-// they run for long enough to measure and the interpreter would run them far slower.
-let benchDir = "bench"
-
 // The programs of this directory of the corpus are only compiled: one that expects no error must compile clean, and none is run.
 let checkOnlyDir = "check"
 
@@ -20,221 +14,8 @@ let checkOnlyDir = "check"
 // must compile clean and carry expect-ir directives, and none is run. The IR is the host's, so a run for another target leaves them out.
 let irTierDir = "ir"
 
-let sourceExtension = ".maxon"
-
-let expectErrorPrefix = "// expect-error:"
-
-let expectFreePrefix = "// expect-free:"
-
-let expectExitPrefix = "// expect-exit:"
-
-// A program whose point needs processes it started to outlive its exit, as an event that comes after main's end does, says how many
-// the end of its tree at its exit ends and names; a run that names another count fails, naming them.
-let expectLeftRunningPrefix = "// expect-left-running:"
-
-let expectStdoutPrefix = "//>"
-
-let expectMemoryPrefix = "// memory-limit:"
-
-let bytesPerMegabyte = 1048576 as Count
-
-// The time a program's executable may run before the runner ends its process tree and fails the test, which a program that must
-// end sooner than the run's deadline (runDeadlineMs) says: a test of the deadline itself, whose program never ends.
-let deadlineMsPrefix = "// deadline-ms:"
-
-// A program that holds every processor while it runs, as a test of preemption does, runs with the machine to itself: once every
-// other test has ended, with no executable and no compile of another test beside it, and each such program after the one before it,
-// so that the run drains once for all of them. As a spec test of maxon's that says `runs: alone` does: beside it, a program
-// whose run is a chain of short waits on the system, such as one that starts a hundred children one after another, waits a slice
-// for each and outlives its deadline, or one that measures a wake within a few milliseconds.
-let runsAloneDirective = "// runs: alone"
-
-// A program that takes so long to run that it would end the run of the corpus late where the runner reached it in its turn: the
-// runner starts it, and runs its executable, before the others. Its result is printed and counted in its turn.
-let runsLongDirective = "// runs: long"
-
-// A program that runs for long, which a run of the corpus leaves out unless it is given the --manual flag, or the program's own
-// path: the runner names it in the summary, as one it left out. The gate runs none of them (docs/COMPILER.md, "Tests").
-let runsManualDirective = "// runs: manual"
-
-// Each line of this directive is a line of the program's standard input, as maxon's spec tests feed one; a program without one
-// reads the end of its input at once.
-let stdinPrefix = "// stdin:"
-
-// A program that says the targets it does not run on, as a spec test of maxon's does, is not run for them: it reads what is
-// another system's only, as a path of Windows or a program that Windows has.
-let unsupportedTargetsPrefix = "// unsupported-targets:"
-
-// A program that needs a capability of the host (`// host: ipv6`, a HostCapability) runs only on a host that has it; the summary
-// names it where the host lacks it. A value that names no capability fails the read of the program.
-let hostPrefix = "// host:"
-
-// A program that says `// network: live`, as a spec test of maxon's does, reaches a real external host: a run includes it only
-// with commandline.networkFlag, and the summary names it otherwise.
-let networkPrefix = "// network:"
-
-// modelGapPrefix says what the program's run on the machine model ends in, since it meets what the model has no meaning for: the
-// kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
-let modelGapPrefix = "// model-gap:"
-
-// modelEndPrefix says that the program's run on the machine model does not come to its own end, though the model has a meaning for all that
-// it does: how it ends (ModelEndKind), then why. The corpus holds the program's model run to ending in exactly that.
-let modelEndPrefix = "// model-end:"
-
-let modelTargetPrefix = "// model-target:"
-
-// A program whose verdict the move mode (commandline.moveStacksFlag) cannot give says so: a kind of reason, one of
-// MoveGapKind, then what in the program meets the mode. A run of the mode runs it with a move at every check, whatever the
-// run's own n is, so that each run of the mode sees a mark whose reason no longer holds: the case passes, and fails the run.
-// Else the run leaves it out of its counts, and names it.
-let moveGapPrefix = "// move-gap:"
-
-// MoveGapKind is why the move mode cannot judge a program: it holds the lock of the lists of free stacks, it measures stacks, or it
-// reads what an area's give leaves behind.
-enum MoveGapKind
-	holdsStackLists = "holds-stack-lists"
-	measuresStacks = "measures-stacks"
-	readsGivenRoom = "reads-given-room"
-end 'MoveGapKind'
-
-// StatedModelGap is the kind of gap that a program says its run on the machine model ends in, where it says one.
-union StatedModelGap
-	unsaid
-	said(kind model.GapKind)
-
-	function isSaid() returns bool
-		return match self 'gap'
-			unsaid gives false
-			said gives true
-		end 'gap'
-	end 'isSaid'
-
-	function kind() returns model.GapKind throws Miss
-		return match self 'gap'
-			unsaid throws Miss.notFound
-			said(kind) gives kind
-		end 'gap'
-	end 'kind'
-end 'StatedModelGap'
-
-// StatedModelEnd is what the model-end directive of a program says, where it has one.
-union StatedModelEnd
-	unsaid
-	said(stated ModelEndSaid)
-
-	function isSaid() returns bool
-		return match self 'end'
-			unsaid gives false
-			said gives true
-		end 'end'
-	end 'isSaid'
-end 'StatedModelEnd'
-
-// StatedMoveGap is what the move-gap directive of a program says, where it has one.
-union StatedMoveGap
-	unsaid
-	said(why String)
-
-	function isSaid() returns bool
-		return match self 'gap'
-			unsaid gives false
-			said gives true
-		end 'gap'
-	end 'isSaid'
-
-	function why() returns String throws Miss
-		return match self 'gap'
-			unsaid throws Miss.notFound
-			said(why) gives why.clone()
-		end 'gap'
-	end 'why'
-end 'StatedMoveGap'
-
-// StatedDeadline is the deadline that a program or a run says for an executable, where it says one.
-union StatedDeadline
-	unstated
-	within(ms Count)
-end 'StatedDeadline'
-
-// ModelEndSaid is how the run on the machine model of a program with a model-end directive ends: the race oracle finds an access of the
-// function of the program's that forges, or the run is not over after costlyModelSteps.
-union ModelEndSaid
-	forgesRawRace(forger String)
-	costs
-
-	// text is the kind as the directive has it, before its reason.
-	function text() returns String
-		return match self 'said'
-			forgesRawRace(forger) gives "{forgesRawRacePrefix}{forger}"
-			costs gives modelEndCosts.clone()
-		end 'said'
-	end 'text'
-
-	// steps is how many steps the corpus gives the run, of a usual number.
-	function steps(usual Count) returns Count
-		return match self 'said'
-			forgesRawRace gives usual
-			costs gives costlyModelSteps
-		end 'said'
-	end 'steps'
-
-	// isMetBy is whether a finding is the one that the directive names. Another function's race is a fault that the forgery would hide.
-	function isMetBy(failure interp.OracleFailure) returns bool
-		return match self 'said'
-			forgesRawRace(forger) gives failure.oracle == interp.Oracle.rawRace and failure.functions.contains("{ast.rootQualifier}::{forger}")
-			costs gives failure.oracle == interp.Oracle.livelock
-		end 'said'
-	end 'isMetBy'
-end 'ModelEndSaid'
-
-let forgesRawRacePrefix = "forges raw race in "
-
-let modelEndCosts = "costs"
-
-// costlyModelSteps is the steps that the corpus gives the model run of a program that says it costs too much: about two seconds of a run.
-let costlyModelSteps = 60000000 as Count
-
 // modelJobSuffix is what a test of the runtime's job that runs it on the machine model adds to the name of the program's own.
 let modelJobSuffix = " [model]"
-
-// modelHarnessPrefix marks a test of the runtime that the scheduler lane runs (ModelHarness says what its value holds).
-let modelHarnessPrefix = "// model-harness:"
-
-let schedulesPrefix = "// schedules:"
-
-// A program may say whether its link gives it the scheduler (maxon-bin/backend/start.maxon), which nothing it does can show: a
-// program without it runs on the main thread alone.
-let expectSchedulerPrefix = "// expect-scheduler:"
-
-let schedulerUsed = "used"
-
-let schedulerUnused = "none"
-
-// The words of which every program that runs the scheduler has one in one of its files: a coroutine's async, a sleep,
-// the Scheduler's yield, a parallel loop, and a service's spawn, post, notifyAfter or Timer. A run of the behaviours
-// alone compiles only the programs that have one, and the link then says which of them run the scheduler.
-
-let spawnWord = "spawn"
-
-let postWord = "post"
-
-let notifyAfterWord = "notifyAfter"
-
-let timerWord = "Timer"
-
-let asyncWord = "async"
-
-let sleepWord = "sleep"
-
-let schedulerWord = "Scheduler"
-
-let parallelWord = "parallel"
-
-// A file of this extension is a case of the fix command: a program that, fixed, must check clean and be the text of the
-// file beside it with the other extension.
-let fixCaseExtension = ".fix"
-
-let fixedExtension = ".fixed"
 
 // A fix case of this extension is a spec file, whose tests are fixed as `maxon fix` fixes them.
 let specFixCaseExtension = ".md.fix"
@@ -257,115 +38,6 @@ let specCasePrefix = "// spec test expects: "
 let fixCaseRounds = 2 as Count
 
 let errorLocationSplit = " at "
-
-// The UTF-8 byte order mark: EF BB BF.
-let byteOrderMarkBytes = 3 as Count
-
-let carriageReturnByte = 13 as Byte
-
-let newlineByte = 10 as Byte
-
-let newlineText = "\n"
-
-let spaceByte = 32 as Byte
-
-let spaceText = " "
-
-let commaText = ","
-
-let zeroByte = 48 as Byte
-
-let nineByte = 57 as Byte
-
-let tabByte = 9 as Byte
-
-// The width of the text after "//>" that is the program's stdout: one space after the marker belongs to the marker.
-let stdoutMarkerBytes = 3 as Count
-
-// Expectation is what the directives of a test program say.
-type Expectation
-	var errors as ast.StringList
-	var exit as ExitCode
-	// leftRunning is how many processes the program leaves running at its exit (expectLeftRunningPrefix).
-	var leftRunning as Count
-	var stdout as String
-	// stdin is what the program reads as its standard input.
-	var stdin as String
-	// memoryLimitMB is the most that the interpreter's run of the program may hold at once (expectMemoryPrefix), 0 where
-	// the program says none.
-	var memoryLimitMB as Count
-	// statedDeadlineMs is how long the program says its executable may run (deadlineMsPrefix), and deadlineMs how long it may: what
-	// it says, or else what its link calls for (runDeadlineMs), which checkTest decides once the program is linked.
-	var statedDeadlineMs as StatedDeadline
-	var deadlineMs as Count
-	// markers are the lines of the native-only directive: why the interpreter does not run the program to its end, for each system.
-	var markers as NativeOnlyMarkers
-	// refusals are the lines of directives that the reader refused, each with the file and what to write instead: they fail the program's test.
-	var refusals as ast.StringList
-	// runsAlone is whether the program's executable runs with no other test's running (runsAloneDirective).
-	var runsAlone as bool
-	// manual is whether the program says it is run by hand (runsManualDirective).
-	var manual as bool
-	// runsLong is whether the program says the runner starts it before the others (runsLongDirective).
-	var runsLong as bool
-	// frees is the order in which the free log of the program's sanitized build must list its frees (sanitizerFreePrefix), when the program says it.
-	var frees as ast.StringList
-	var checkOnly as bool
-	// runtimeTier is whether the program is a test of the runtime (project.tierOf), which may call what no program can,
-	// and is run natively only, since the interpreter does not run the runtime's source. One may carry expect-ir directives too,
-	// which hold of the host's IR of its functions and the runtime's, before it runs.
-	var runtimeTier as bool
-	// libraryTier is whether the program is a test of the library, which its discovery stages in one of the library's modules, and
-	// stagedModule that module (project.libraryStagingOf), "" for the library's root and for any other program.
-	var libraryTier as bool
-	var stagedModule as String
-	// irClaims are the texts of the program's expect-ir directives, and irTier is whether the program is one that those hold.
-	var irClaims as ast.StringList
-	var irTier as bool
-	// isProject is whether the case is a project of the modules tier, whose expect-ir directives, as a test of the runtime's,
-	// hold of the host's IR before it runs.
-	var isProject as bool
-	// schedules is how many schedules of its behaviours the interpreter runs the program under, which a program that
-	// schedules so many that every seed would cost seconds lowers.
-	var schedules as Count
-	// mentionsConcurrency is whether a file of the program has a word that every program that runs the scheduler has,
-	// without which it does not run the scheduler.
-	var mentionsConcurrency as bool
-	// unsupportedTargets are the names of the targets the program does not run on, separated by commas.
-	var unsupportedTargets as String
-	// modelGap is the kind of gap that the program's run on the machine model ends in (modelGapPrefix), which the program says
-	// when that run cannot give what its other directives expect.
-	var modelGap as StatedModelGap
-	// modelEnd is how the run on the machine model ends where the program has a model-end directive (modelEndPrefix).
-	var modelEnd as StatedModelEnd
-	// moveGap is what the program's move-gap directive says (moveGapPrefix).
-	var moveGap as StatedMoveGap
-	var modelsWindows as bool
-	var windowsSteps as HarnessBaseline
-	var image as CorpusImage
-	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix).
-	var modelHarness as StatedHarness
-	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
-	var hosts as HostCapabilities
-	// reachesNetwork is whether the program reaches a real external host (networkPrefix).
-	var reachesNetwork as bool
-	// saysScheduler is whether the program says whether its link gives it the scheduler, and scheduled what it says.
-	var saysScheduler as bool
-	var scheduled as bool
-	// buildCase is whether the case is a build of its project file, and build what its directives say of it (buildcase.maxon).
-	var buildCase as bool
-	var build as BuildCase
-	// deadlock is the lines of the wait-for chain that both runs of the program write after the fatal error of a deadlock
-	// (expectDeadlockPrefix).
-	var deadlock as ast.StringList
-	// files are the program's files whose directives these are, in the order they were read, and texts what was read of each.
-	var files as ast.StringList
-	var texts as ast.StringList
-
-	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: StatedDeadline.unstated, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: StatedModelGap.unsaid, modelEnd: StatedModelEnd.unsaid, moveGap: StatedMoveGap.unsaid, modelsWindows: false, windowsSteps: HarnessBaseline.unmeasured, image: CorpusImage.native, modelHarness: StatedHarness.noHarness, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
-	end 'new'
-end 'Expectation'
 
 // TestOutcome is how a test of the corpus ended. A test that the compiler cannot attempt yet is unsupported, which is
 // neither a pass nor a failure, one that a run of the behaviours alone finds schedules none is left out of it, and one that is
@@ -641,486 +313,6 @@ enum FailedRun
 	compiler
 end 'FailedRun'
 
-function isSpaceByte(c Byte) returns bool
-	return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
-end 'isSpaceByte'
-
-function trimLeft(text String) returns borrowed String
-	var start = 0 as Count
-	let n = text.byteLength()
-	while start < n and isSpaceByte(text.byteAt(start)) 'skip'
-		start = start + 1
-	end 'skip'
-	return text.sliceBytes(start, endPos: n)
-end 'trimLeft'
-
-function trimSpace(text String) returns borrowed String
-	var start = 0 as Count
-	var finish = text.byteLength()
-	while start < finish and isSpaceByte(text.byteAt(start)) 'skipLeft'
-		start = start + 1
-	end 'skipLeft'
-	while finish > start and isSpaceByte(text.byteAt(finish - 1)) 'skipRight'
-		finish = finish - 1
-	end 'skipRight'
-	return text.sliceBytes(start, endPos: finish)
-end 'trimSpace'
-
-// matchesAt is whether needle stands in text at the byte at.
-function matchesAt(text String, at Count, needle String) returns bool
-	let room = try text.byteLength() - at otherwise return false
-	if needle.byteLength() > room then return false
-	for i in 0 upto needle.byteLength() 'bytes'
-		let position = try at + i otherwise return false
-		if text.byteAt(position) != needle.byteAt(i) then return false
-	end 'bytes'
-	return true
-end 'matchesAt'
-
-// findText is where needle first stands in text.
-function findText(text String, needle String) returns Count throws Miss
-	for at in 0 upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: needle) then return at
-	end 'scan'
-	throw Miss.notFound
-end 'findText'
-
-// joinedBy is two texts with a separator between them, or the one that is not empty when the other is.
-function joinedBy(first String, separator String, second String) returns String
-	if first == "" then return second.clone()
-	if second == "" then return first.clone()
-	return "{first}{separator}{second}"
-end 'joinedBy'
-
-// withoutCarriageReturns is text with each CRLF made LF, and each lone CR too when loneToo is set.
-function withoutCarriageReturns(text String, loneToo bool) returns String
-	var out = ByteArray.create(0)
-	let n = text.byteLength()
-	for i in 0 upto n 'bytes'
-		let c = text.byteAt(i)
-		if c != carriageReturnByte 'plain'
-			out.push(c)
-		end 'plain' else if not (i + 1 < n and text.byteAt(i + 1) == newlineByte) 'lone'
-			// The CR of a CRLF goes; a lone one is an LF where loneToo is set.
-			out.push(newlineByte if loneToo else c)
-		end 'lone'
-	end 'bytes'
-	return String.from(out)
-end 'withoutCarriageReturns'
-
-function hasByteOrderMark(text String) returns bool
-	return text.byteLength() >= byteOrderMarkBytes and text.byteAt(0) == 0xEF and text.byteAt(1) == 0xBB and text.byteAt(2) == 0xBF
-end 'hasByteOrderMark'
-
-// linesOfText is the lines of a file's text, whatever its line endings, without a byte order mark.
-function linesOfText(content String) returns StringArray
-	var text = content.clone()
-	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
-	return withoutCarriageReturns(text, loneToo: true).split(newlineText)
-end 'linesOfText'
-
-// directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
-function directiveNumber(text String, file String, directive String) returns Count
-	return try Count.fromString(trimSpace(text)) otherwise panic("test: {file}: malformed {directive}")
-end 'directiveNumber'
-
-// afterMarkerSpace is the text of a directive after the one space that follows its marker, so that what the directive holds may
-// start or end with spaces of its own.
-function afterMarkerSpace(text String) returns String
-	if text.byteLength() > 0 and text.byteAt(0) == spaceByte 'space'
-		return text.sliceBytes(1, endPos: text.byteLength()).clone()
-	end 'space'
-	return text.clone()
-end 'afterMarkerSpace'
-
-// applyDirective adds what one line of a test program says, when it is a directive, to the expectation.
-function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, line String, file String)
-	if applyBuildDirective(expect, line: line, file: file) then return
-	if line.startsWith(expectErrorPrefix) 'error'
-		expect.errors.push(trimSpace(try line.cutPrefix(expectErrorPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
-	end 'error' else if line.startsWith(expectIrPrefix) 'ir'
-		expect.irClaims.push(trimSpace(try line.cutPrefix(expectIrPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
-	end 'ir' else if line.startsWith(expectFreePrefix) 'free'
-		expect.frees.push(afterMarkerSpace(try line.cutPrefix(expectFreePrefix) otherwise panic("driver: the directive line begins with its prefix")))
-	end 'free' else if line.startsWith(expectExitPrefix) 'exit'
-		let n = directiveNumber(try line.cutPrefix(expectExitPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "expect-exit")
-		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
-	end 'exit' else if line.startsWith(expectDeadlockPrefix) 'deadlock'
-		expect.deadlock.push(trimSpace(try line.cutPrefix(expectDeadlockPrefix) otherwise panic("driver: the directive line begins with its prefix")).clone())
-		expect.exit = backend.fatalExitCode
-	end 'deadlock' else if line.startsWith(expectLeftRunningPrefix) 'left'
-		let n = directiveNumber(try line.cutPrefix(expectLeftRunningPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "expect-left-running")
-		if n < 1 then panic("test: {file}: malformed expect-left-running: write a number of processes from 1")
-		expect.leftRunning = n
-	end 'left' else if line.startsWith(expectMemoryPrefix) 'memory'
-		let n = directiveNumber(try line.cutPrefix(expectMemoryPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "memory-limit")
-		if n < 1 then panic("test: {file}: malformed memory-limit: write a number of megabytes")
-		expect.memoryLimitMB = n
-	end 'memory' else if line.startsWith(deadlineMsPrefix) 'deadline'
-		let n = directiveNumber(try line.cutPrefix(deadlineMsPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "deadline-ms")
-		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
-		expect.statedDeadlineMs = StatedDeadline.within(n)
-	end 'deadline' else if line.startsWith(schedulesPrefix) 'schedules'
-		let n = directiveNumber(try line.cutPrefix(schedulesPrefix) otherwise panic("driver: the directive line begins with its prefix"), file: file, directive: "schedules")
-		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
-		expect.schedules = n
-	end 'schedules' else if line.startsWith(nativeOnlyDirective) 'native'
-		applyMarker(expect, line: line, file: file)
-	end 'native' else if line == runsAloneDirective 'alone'
-		expect.runsAlone = true
-	end 'alone' else if line == runsManualDirective 'manual'
-		expect.manual = true
-	end 'manual' else if line == runsLongDirective 'long'
-		expect.runsLong = true
-	end 'long' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
-		let value = trimSpace(try line.cutPrefix(unsupportedTargetsPrefix) otherwise panic("driver: the directive line begins with its prefix"))
-		if try targetListFault(value) 'passed'
-			expect.unsupportedTargets = value.clone()
-		end 'passed' else (reason) 'fault'
-			expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason.message()}")
-		end 'fault'
-	end 'targets' else if line.startsWith(hostPrefix) 'host'
-		let value = trimSpace(try line.cutPrefix(hostPrefix) otherwise panic("driver: the directive line begins with its prefix"))
-		let capability = try hostCapabilityNamed(value) otherwise panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
-		expect.hosts.push(capability)
-	end 'host' else if line.startsWith(networkPrefix) 'network'
-		if try Directive.network.valueFault(trimSpace(try line.cutPrefix(networkPrefix) otherwise panic("driver: the directive line begins with its prefix"))) 'passed'
-			expect.reachesNetwork = true
-		end 'passed' else (reason) 'fault'
-			expect.refusals.push("{file}: {reason.message()}")
-		end 'fault'
-	end 'network' else if line.startsWith(modelTargetPrefix) 'modelTarget'
-		applyModelTarget(expect, line: line, file: file)
-	end 'modelTarget' else if line.startsWith(modelGapPrefix) 'modelGap'
-		let value = trimSpace(try line.cutPrefix(modelGapPrefix) otherwise panic("driver: the directive line begins with its prefix"))
-		let kind = try model.directiveKindNamed(value) otherwise panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
-		expect.modelGap = StatedModelGap.said(kind)
-	end 'modelGap' else if line.startsWith(modelEndPrefix) 'modelEnd'
-		expect.modelEnd = StatedModelEnd.said(modelEndSaid(trimSpace(try line.cutPrefix(modelEndPrefix) otherwise panic("driver: the directive line begins with its prefix")), file: file))
-	end 'modelEnd' else if line.startsWith(moveGapPrefix) 'moveGap'
-		expect.moveGap = StatedMoveGap.said(moveGapSaid(trimSpace(try line.cutPrefix(moveGapPrefix) otherwise panic("driver: the directive line begins with its prefix")), file: file))
-	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
-		applyModelHarness(expect, line: line, file: file)
-	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
-		let answer = trimSpace(try line.cutPrefix(expectSchedulerPrefix) otherwise panic("driver: the directive line begins with its prefix"))
-		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
-			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
-		end 'malformed'
-		expect.saysScheduler = true
-		expect.scheduled = answer == schedulerUsed
-	end 'scheduler' else if line.startsWith(stdinPrefix) 'stdin'
-		stdin.appendString(afterMarkerSpace(try line.cutPrefix(stdinPrefix) otherwise panic("driver: the directive line begins with its prefix")))
-		stdin.push(newlineByte)
-	end 'stdin' else if line.startsWith(expectStdoutPrefix) 'stdout'
-		var skip = stdoutMarkerBytes
-		if line.byteLength() > stdoutMarkerBytes and line.byteAt(stdoutMarkerBytes) == spaceByte 'space'
-			skip = stdoutMarkerBytes + 1
-		end 'space'
-		stdout.appendString(line.sliceBytes(skip, endPos: line.byteLength()))
-		stdout.push(newlineByte)
-	end 'stdout'
-end 'applyDirective'
-
-// moveGapSaid is the value of a move-gap directive, which names a kind of reason and says after a colon what meets the mode.
-function moveGapSaid(value String, file String) returns String
-	var kinds = ast.StringList.create(0)
-	for kind in MoveGapKind.allCases 'kinds'
-		kinds.push("{kind.rawValue}")
-	end 'kinds'
-	let shape = kindShape(moveGapPrefix, kinds: kinds, reason: "what meets the mode")
-	let kind = kindWithReason(value, prefix: moveGapPrefix, shape: shape, file: file)
-	if not kinds.contains(kind) then panic("{malformedDirective(moveGapPrefix, file: file)}: {kind} names no kind of reason: {shape}")
-	return value.clone()
-end 'moveGapSaid'
-
-// modelEndSaid is what the value of a model-end directive says. The function that forges is a part of the kind, so a directive without one
-// names no kind.
-function modelEndSaid(value String, file String) returns ModelEndSaid
-	let shape = kindShape(modelEndPrefix, kinds: ["{forgesRawRacePrefix}<function>", modelEndCosts.clone()] as ast.StringList, reason: "what does so")
-	let kind = kindWithReason(value, prefix: modelEndPrefix, shape: shape, file: file)
-	if kind == modelEndCosts then return ModelEndSaid.costs
-	if kind.startsWith(forgesRawRacePrefix) 'forges'
-		let name = try kind.cutPrefix(forgesRawRacePrefix) otherwise panic("driver: the directive line begins with its prefix")
-		if trimSpace(name) != "" and not name.contains(" ") then return ModelEndSaid.forgesRawRace(name.clone())
-	end 'forges'
-	panic("{malformedDirective(modelEndPrefix, file: file)}: {kind} names no kind of reason: {shape}")
-end 'modelEndSaid'
-
-function malformedDirective(prefix String, file String) returns String
-	return "test: {file}: malformed `{prefix}`"
-end 'malformedDirective'
-
-// kindShape is how the directive prefix is written, which names one of kinds and gives its reason after a colon.
-function kindShape(prefix String, kinds ast.StringList, reason String) returns String
-	return "write `{prefix} <kind>: <{reason}>`, the kind one of {kinds.joined(separator: ", ")}"
-end 'kindShape'
-
-// kindWithReason is what the value of the directive prefix has before the colon that its reason follows. The caller says whether it is a kind.
-function kindWithReason(value String, prefix String, shape String, file String) returns String
-	let malformed = malformedDirective(prefix, file: file)
-	let colon = try findText(value, needle: ":") otherwise panic("{malformed}: {shape}")
-	let kind = value.sliceBytes(0, endPos: colon).clone()
-	if trimSpace(value.sliceBytes(offsetBy(colon, by: 1), endPos: value.byteLength()).clone()).isEmpty() then panic("{malformed}: {shape}")
-	return kind
-end 'kindWithReason'
-
-// mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
-// lines may have one and which this does not read.
-function mentionsConcurrency(line String) returns bool
-	return project.namesSupportFile(line) or line.contains(asyncWord) or line.contains(sleepWord) or line.contains(schedulerWord) or line.contains(parallelWord) or line.contains(spawnWord) or line.contains(postWord) or line.contains(notifyAfterWord) or line.contains(timerWord)
-end 'mentionsConcurrency'
-
-// readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order: a project's
-// source files as it loads them, then every other file of Maxon text below it. A project whose walk errs refuses has its
-// directives unread.
-function readExpectation(program String, mutates errs diag.ErrorList) returns Expectation
-	let isProject = project.isDirectoryPath(program)
-	var files = programFiles(program, errs: errs)
-	if errs.count() > 0 'refused'
-		var unread = Expectation.new()
-		unread.isProject = isProject
-		return unread
-	end 'refused'
-	if isProject 'unloaded'
-		var below = ast.StringList.create(0)
-		addMaxonTextBelow(program, found: below)
-		for file in below 'below'
-			if not files.contains(file) then files.push(file.clone())
-		end 'below'
-	end 'unloaded'
-	var texts = ast.StringList.create(0)
-	for file in files 'files'
-		let text = try readFirstText(file, errs: errs) otherwise 'unreadable'
-			var unread = Expectation.new()
-			unread.isProject = isProject
-			return unread
-		end 'unreadable'
-		texts.push(text)
-	end 'files'
-	return directivesOf(files, texts: texts, isProject: isProject)
-end 'readExpectation'
-
-// directivesOf is what the directive lines of the files of one program, whose texts are texts in the order of files, say: the one
-// reader of a program's directives, which the runner, the commands that read a program as it does (corpusTargetsOf) and the staged
-// programs of a spec run (compilesCleanOn) all ask.
-function directivesOf(consumes files ast.StringList, texts ast.StringList, isProject bool) returns Expectation
-	var expect = Expectation.new()
-	var stdout = ByteArray.create(0)
-	var stdin = ByteArray.create(0)
-	expect.isProject = isProject
-	for i in 0 upto files.count() 'files'
-		let text = try texts.get(i) otherwise panic("test: a program's file has no text")
-		applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: files.get(i))
-	end 'files'
-	if expect.modelEnd.isSaid() and (expect.modelGap.isSaid() or expect.isHarness()) 'ends'
-		let file = try files.first() otherwise panic("test: a model end in a program without a file")
-		expect.refusals.push("{file}: {modelEndPrefix} beside {modelGapPrefix if expect.modelGap.isSaid() else modelHarnessPrefix}: a run on the machine model has one end: remove one")
-	end 'ends'
-	if expect.modelsWindows 'target'
-		let file = try files.first() otherwise panic("test: a model target in a program without a file")
-		if not CorpusImage.windows.runs(expect) 'unsupported'
-			expect.refusals.push("{file}: {modelTargetPrefix} {commandline.windowsModelTarget} conflicts with {unsupportedTargetsPrefix}: remove the target from one of them")
-		end 'unsupported' else if expect.windowsSteps.isMeasured() and (not expect.isHarness() or not CorpusImage.linux.runs(expect)) 'steps'
-			expect.refusals.push("{file}: `{harnessStepsWord}` on {modelTargetPrefix} needs a harness on both images. Give a single image its steps on {modelHarnessPrefix}")
-		end 'steps'
-	end 'target'
-	if expect.refusals.isEmpty() and (expect.modelGap.isSaid() or expect.modelEnd.isSaid()) and modelImagesRunning(expect).isEmpty() 'unjudged'
-		let file = try files.first() otherwise panic("test: a directive of a model run in a program without a file")
-		expect.refusals.push("{file}: {modelGapPrefix if expect.modelGap.isSaid() else modelEndPrefix} in a program that no image of the machine model runs, so nothing judges it: remove the line")
-	end 'unjudged'
-	expect.stdout = String.from(stdout)
-	expect.stdin = String.from(stdin)
-	expect.files = files
-	expect.texts = texts.clone()
-	return expect
-end 'directivesOf'
-
-// applyDirectives adds what each line of text, the text of file, says to the expectation.
-function applyDirectives(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, text String, file String)
-	for line in linesOfText(text) 'lines'
-		applyDirective(expect, stdout: stdout, stdin: stdin, line: trimLeft(line), file: file)
-		if not expect.mentionsConcurrency and mentionsConcurrency(line) then expect.mentionsConcurrency = true
-	end 'lines'
-end 'applyDirectives'
-
-// corpusRunsOn is whether a program with these directives does not name target among its unsupported ones: what the program's own
-// marker decides of a run on target, which `lint` and `fix` (corpusTargetsOf) read as the runner (stageProgram) does. The runner
-// skips more, by the host it runs on (a host capability the program needs, the IR claims of a program of tests/ir and a command
-// case, which only the host's own run holds), and those skips are no part of this: every host covers its own.
-function corpusRunsOn(expect Expectation, target ast.Target) returns bool
-	return not listsTarget(expect.unsupportedTargets, target: target.name())
-end 'corpusRunsOn'
-
-// compilesCleanOn is whether the corpus compiles the program of one file whose text is text, at file, on target and expects
-// no compile error of it: one that names no expect-error, does not name target among its unsupported ones and is no command case.
-function compilesCleanOn(text String, file String, target ast.Target) returns bool
-	var files = ast.StringList.create(0)
-	files.push(file.clone())
-	var texts = ast.StringList.create(0)
-	texts.push(text.clone())
-	let expect = directivesOf(files, texts: texts, isProject: false)
-	return expect.errors.isEmpty() and not expect.buildCase and corpusRunsOn(expect, target: target)
-end 'compilesCleanOn'
-
-// CorpusTargets are the targets that a command which reads a program as the corpus does checks it for, or the refusal of the
-// program's directives.
-union CorpusTargets
-	runs(targets ast.TargetList)
-	refused(refusal projectfile.Refusal)
-end 'CorpusTargets'
-
-// isCorpusCase is whether the corpus runs the path as a case of its own: a file below the home's tests, or a directory that is
-// one of the projects of its modules, whose directives are those of every file of the project.
-function isCorpusCase(home ast.Home, path String) returns bool
-	return match home.tests 'tests'
-		located(tests) gives isCaseBelow(tests, path: path)
-		absent gives false
-	end 'tests'
-end 'isCorpusCase'
-
-function isCaseBelow(tests String, path String) returns bool
-	let rest = try project.placeBelow(path, dir: tests) otherwise return false
-	if rest.isEmpty() then return false
-	if not project.isDirectoryPath(path) then return true
-	let names = FilePath.toSlash(rest).split("/")
-	return names.count() == 2 and names.first() == modulesDir
-end 'isCaseBelow'
-
-// corpusTargetsOf are the targets that the corpus runs the program at path, a file or a project's directory, on, in the order of the
-// compiler's, from the directives that readExpectation reads of it: every one for a program outside the home's corpus, which no
-// directive binds. A directive that the reader refuses, which fails the program's test in the runner, is refused here.
-function corpusTargetsOf(home ast.Home, path String) returns CorpusTargets
-	let known = ast.knownTargets()
-	if not isCorpusCase(home, path: path) then return CorpusTargets.runs(known)
-	var errs = diag.ErrorList.create(0)
-	let expect = readExpectation(path, errs: errs)
-	if errs.count() > 0 then return CorpusTargets.refused(projectfile.Refusal.coded(errs, text: ""))
-	if expect.refusals.count() > 0 then return CorpusTargets.refused(projectfile.Refusal.coded(diag.ErrorList.create(0), text: expect.refusals.joined(separator: newlineText)))
-	var runs = ast.TargetList.create(0)
-	for target in known 'known'
-		if corpusRunsOn(expect, target: target) then runs.push(target.clone())
-	end 'known'
-	if runs.isEmpty() then panic("test: {path} lists every target as unsupported, which its directives' reader refuses")
-	return CorpusTargets.runs(runs)
-end 'corpusTargetsOf'
-
-// programFiles are the files of the program at path: the source files of a project's directory, in the order of its load, which
-// refuses in errs what the load would, or the file itself.
-function programFiles(path String, mutates errs diag.ErrorList) returns ast.StringList
-	if project.isDirectoryPath(path) then return project.sourceFiles(path, errs: errs)
-	var files = ast.StringList.create(0)
-	files.push(path.clone())
-	return files
-end 'programFiles'
-
-// addMaxonTextBelow adds to found the files of Maxon text in dir and every directory below it, in order of name, the directories
-// discovery leaves out included: a case's directives may sit in any of its files, and one left unread tests nothing.
-function addMaxonTextBelow(dir String, mutates found ast.StringList)
-	let at = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
-	let listed = try Directory.list(at) otherwise panic("test: cannot read {dir}")
-	var names = ast.StringList.create(0)
-	for entry in listed 'entries'
-		names.push(ast.lastComponent(entry.path).clone())
-	end 'entries'
-	names.sort()
-	for name in names 'names'
-		let path = FilePath.joinedSpelling(dir, name: name)
-		if project.isDirectoryPath(path) 'directory'
-			addMaxonTextBelow(path, found: found)
-		end 'directory' else if project.isMaxonText(name) and not project.isSpecialFile(path) 'text'
-			found.push(path)
-		end 'text'
-	end 'names'
-end 'addMaxonTextBelow'
-
-enum DirectoryRole
-	programs
-	projects
-	benchmarks
-	ownProject
-	support
-	leftOut
-end 'DirectoryRole'
-
-function holdsProjectFile(dir String) returns bool
-	var walk = project.Walk.new()
-	return project.projectFilesIn(dir, walk: walk).count() > 0
-end 'holdsProjectFile'
-
-// ownRole is the role of the directory dir in a directory of programs of the corpus at root, walked being whether a walk goes
-// into it.
-function ownRole(dir String, root String, walked bool, holdsProjectFile bool) returns DirectoryRole
-	if dir == FilePath.joinedSpelling(root, name: modulesDir) then return DirectoryRole.projects
-	if dir == FilePath.joinedSpelling(root, name: benchDir) then return DirectoryRole.benchmarks
-	if dir == FilePath.joinedSpelling(root, name: project.supportDirName) then return DirectoryRole.support
-	if not walked then return DirectoryRole.leftOut
-	if holdsProjectFile then return DirectoryRole.ownProject
-	return DirectoryRole.programs
-end 'ownRole'
-
-// directoryRole is the role of the directory dir at or under the corpus root, which the directories above it decide first. One on
-// the way that cannot be listed is gone into, so that the walk of the corpus refuses it (collectCorpus).
-function directoryRole(dir String, root String) returns DirectoryRole
-	if dir == root then return DirectoryRole.programs
-	if not project.liesBelow(dir, dir: root) then panic("test: {dir} is not within the corpus {root}")
-	let outer = directoryRole(project.parentDir(dir), root: root)
-	if outer != DirectoryRole.programs then return outer
-	return ownRole(dir, root: root, walked: project.isWalked(dir, isGiven: false), holdsProjectFile: holdsProjectFile(dir))
-end 'directoryRole'
-
-typealias DirectoryRoles = Array with DirectoryRole
-
-typealias HoldsProjects = Array with bool
-
-// collectCorpus adds to files the programs and cases of fix of each directory of programs at and under dir, a directory of the
-// corpus at root whose role is role, and each project of tests/modules there. The walk refuses in errs a directory it cannot
-// list and a place it reaches a second time. It lists through walk's view.
-function collectCorpus(dir String, root String, role DirectoryRole, includesBenchmarks bool, mutates files ast.StringList, mutates errs diag.ErrorList, mutates walk project.Walk)
-	var roles = DirectoryRoles.create(0)
-	// The directory of the projects of tests/modules is the one whose own role is projects; each below it is one project.
-	var holdsProjects = HoldsProjects.create(0)
-	// The walk lists each directory after the one above it, whose role decides first.
-	for listed in project.listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
-		var held = role
-		var projects = role == DirectoryRole.projects
-		if listed.above.isUnder() 'below'
-			let at = aboveOf(listed)
-			held = try roles.get(at) otherwise panic("test: the walk listed {listed.path} below no directory it listed")
-			projects = false
-			if held == DirectoryRole.programs 'own'
-				held = ownRole(listed.path, root: root, walked: listed.walked, holdsProjectFile: listed.listing.projectFiles.count() > 0)
-				projects = held == DirectoryRole.projects
-			end 'own'
-			let inProjects = try holdsProjects.get(at) otherwise panic("test: the walk listed {listed.path} below no directory it listed")
-			if inProjects and listed.walked then files.push(listed.path.clone())
-		end 'below'
-		roles.push(held)
-		holdsProjects.push(projects)
-		let takesPrograms = held == DirectoryRole.programs or (held == DirectoryRole.benchmarks and includesBenchmarks)
-		if not (takesPrograms and listed.walked) then continue 'listed'
-		files.append(listed.listing.files.clone())
-		for other in listed.listing.others 'fixCases'
-			if other.endsWith(fixCaseExtension) then files.push(other.clone())
-		end 'fixCases'
-	end 'listed'
-end 'collectCorpus'
-
-// corpusProgramsOf is what collectCorpus collects at and under dir, a directory of programs of the corpus at root, listed as the
-// disk holds it.
-function corpusProgramsOf(dir String, root String, includesBenchmarks bool, mutates errs diag.ErrorList) returns ast.StringList
-	var files = ast.StringList.create(0)
-	var walk = project.Walk.new()
-	collectCorpus(dir, root: root, role: DirectoryRole.programs, includesBenchmarks: includesBenchmarks, files: files, errs: errs, walk: walk)
-	return files
-end 'corpusProgramsOf'
-
-function aboveOf(listed project.ListedDirectory) returns Count
-	return match listed.above 'above'
-		under(at) gives at
-		root panic("test: the root of a walk has no directory above it")
-	end 'above'
-end 'aboveOf'
-
 // refusedWalk reports the directories a walk of the corpus refused.
 function refusedWalk(consumes refusals diag.ErrorList) returns ExitCode
 	var errs = refusals
@@ -1387,7 +579,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return refused
 	end 'nearest'
 	for path in paths 'paths'
-		if mode == TestMode.specs and endsWith(path, suffix: specExtension) 'specName'
+		if mode == TestMode.specs and path.endsWith(specExtension) 'specName'
 			try validateSpecName(path, display: ast.lastComponent(path)) otherwise (fault) 'refused'
 				return refusedSpec(fault.message())
 			end 'refused'
@@ -1501,22 +693,6 @@ function runMode(mode TestMode, paths ast.StringList, specs SpecOptions, corpus 
 	if mode == TestMode.corpus then return try runTests(paths, options: corpus, width: width)
 	return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: specs, compiling: corpus, width: width)
 end 'runMode'
-
-// corpusRootOfDirectory is the root of the corpus that a run of the directory dir is a part of: the directory of tests at or above
-// it, so that the jobs of dir are the ones the whole corpus has there (the projects of tests/modules among them), under the same
-// names and tiers. A directory under no directory of tests is a root itself, and so is one under the benchmarks or a left-out
-// directory, which the corpus leaves out, so that they can be named.
-function corpusRootOfDirectory(dir String) returns String
-	let root = try project.corpusRootAtOrAbove(dir) otherwise return dir.clone()
-	match directoryRole(dir, root: root) 'role'
-		benchmarks or
-		leftOut then return dir.clone()
-		programs or
-		projects or
-		support or
-		ownProject then return root
-	end 'role'
-end 'corpusRootOfDirectory'
 
 function refusalOfRole(dir String, role DirectoryRole) throws RunFault
 	match role 'role'
@@ -1834,71 +1010,20 @@ function tierPrefix(root String, tier String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: tier), name: "")
 end 'tierPrefix'
 
-// prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
-// once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
-function prepareSharedRuntime(target ast.Target, given Options) returns SharedRuntime
-	return prepareCachedRuntime(target, cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
-end 'prepareSharedRuntime'
-
-// prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
-// empty: the compiler's digest, which every key holds, is read once for the run. With sharesLibrary the standard library is
-// compiled once too, for the programs whose options ask for it.
-// With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
-// compiled for the programs checked to tier, whose lint reads its effect facts.
-function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
-	return preparedRuntime(cachedRuntimeOptions(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: verifies, tier: tier, switches: switches, given: given))
-end 'prepareCachedRuntime'
-
-// cachedRuntimeOptions are the options of the runtime that prepareCachedRuntime prepares.
-function cachedRuntimeOptions(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, switches ast.RuntimeSwitches, given Options) returns Options
-	var options = testOptions(given)
-	options.target = target.clone()
-	options.runtimeSwitches = switches.clone()
-	options.sharesLibrary = sharesLibrary
-	options.verifyIr = verifies
-	options.checkedTier = tier
-	if cacheDir != "" then takeCache(options, dir: cacheDir, compiler: compilerIdentity())
-	return options
-end 'cachedRuntimeOptions'
-
-// preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), for a test of the compiler: it panics when the
-// runtime does not compile. A command takes the errors instead, which a runtime file changed under it makes.
-function preparedRuntime(options Options) returns SharedRuntime
-	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(options, errs: errs)
-	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
-	return shared
-end 'preparedRuntime'
-
 // runtimeSwitched is the runtime of switchedRuntimeOptions, which shares no library.
 function runtimeSwitched(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns SharedRuntime
 	return SharedRuntime.prepare(switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: tier, traces: traces, sanitizes: sanitizes), errs: errs)
 end 'runtimeSwitched'
 
-// switchedRuntimeOptions are the options of a runtime of the run's target prepared as prepareCachedRuntime prepares one, on the
-// run's switches with the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's
-// shared runtime and its twins (RunRuntimes).
+// switchedRuntimeOptions are the options of a runtime of the run's target (cachedRuntimeOptions) on the run's switches, with
+// the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's shared runtime and its
+// twins (RunRuntimes).
 function switchedRuntimeOptions(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool) returns Options
 	var switches = corpus.runtimeSwitches.clone()
 	switches.tracesAsync = switches.tracesAsync or traces
 	switches.sanitizes = sanitizes
 	return cachedRuntimeOptions(corpus.target, cacheDir: cacheDir, sharesLibrary: false, verifies: corpus.verifiesIr, tier: tier, switches: switches, given: corpus.base)
 end 'switchedRuntimeOptions'
-
-// testOptions are the options every program a runner builds and runs itself is compiled with (Options.buildsToRun): the
-// executables count their live heap boxes too, so that a program that leaks fails, and have the debug info that given asks for.
-function testOptions(given Options) returns Options
-	var options = given.blank()
-	options.buildsToRun(RunImage.runner)
-	options.countAllocations = true
-	options.holdsTests = true
-	options.debugInfo = given.debugInfo
-	return options
-end 'testOptions'
-
-function sharedBuildOptions(shared SharedRuntime) returns Options
-	return testOptions(shared.blankOptions())
-end 'sharedBuildOptions'
 
 // runsProgram is whether a run of the corpus goes on past the compile of the program of expect: it expects no compile error, and is
 // more than compiled.
@@ -2050,17 +1175,6 @@ type CaseCompile
 		return AloneComparison.make(checks, change: AloneChange.unchanged)
 	end 'compared'
 end 'CaseCompile'
-
-// joinErrors is the errors, each as it is printed, with separator between them, and after the last too where closesLast is set.
-function joinErrors(errs diag.ErrorList, separator String = "; ", closesLast bool = false) returns String
-	var out = ByteArray.create(0)
-	for i in 0 upto errs.count() 'each'
-		if i > 0 then out.appendString(separator)
-		out.appendString(errs.get(i).format())
-	end 'each'
-	if closesLast and errs.count() > 0 then out.appendString(separator)
-	return String.from(out)
-end 'joinErrors'
 
 function positionText(e diag.CompileError) returns String
 	return "{e.line}:{e.col}"
@@ -2523,12 +1637,6 @@ function elapsedSince(started Count) returns Count
 	return try (Clock.nowNanos() as Count) - started otherwise panic("test: the clock went backwards")
 end 'elapsedSince'
 
-// workerCountText says what worker count the executables the runner starts run with.
-function workerCountText() returns String
-	let count = try Process.environmentVariable(ir.maxProcsVariable) otherwise return "{ir.maxProcsVariable} unset"
-	return "{ir.maxProcsVariable}={count}"
-end 'workerCountText'
-
 // runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
 // the memory model. A program may run under several schedules (schedulesHeldTo), and each must give the same
 // output. A program whose marker (`// native-only`) names its target's system is held to the marker instead: the first schedule
@@ -2599,9 +1707,7 @@ function interpretedTimeout(atSeed String) returns String
 	return "timed out (interpreted): the interpreter ran past its step limit of {interp.defaultStepLimit} instructions{atSeed}"
 end 'interpretedTimeout'
 
-// How long the executable of a test may run before it is ended, in milliseconds, where it starts no process of the host
-// (runDeadlineMs).
-let testRunDeadlineMs = 10000 as Count
+let bytesPerMegabyte = 1048576 as Count
 
 // How long the executable of a test that starts a process of the host may run, in milliseconds. The start of a process of the
 // host on a machine whose cores the run's other executables share takes a large part of a second, and of seconds for Windows
@@ -2623,12 +1729,6 @@ end 'runDeadlineMs'
 
 // movedCaseDeadlineMs is the least deadline of an executable of the corpus in the move mode (moveStacksFlag).
 let movedCaseDeadlineMs = 60000 as Count
-
-// programReportSubject is what a program of the corpus is called in the report of the processes it left running.
-let programReportSubject = "program"
-
-// How many schedules of its behaviours a program that schedules any is run under: the seeds from 0 up to this.
-let scheduleSeeds = 20 as Count
 
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
 // it the code that target.shellExitCodeOf gives a child that one ended.
@@ -2666,12 +1766,6 @@ function refusedByTarget(errs diag.ErrorList) returns bool
 	end 'each'
 	return true
 end 'refusedByTarget'
-
-// compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
-// the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
-function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
-	return try compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) otherwise panic("test: {what} is refused by the target")
-end 'compileSource'
 
 // compileSourceUnlessRefused is compileSource for a program that the target may refuse (refusedByTarget), which throws.
 function compileSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String throws RefusedByTarget
@@ -2722,25 +1816,6 @@ function heldToItsDirectory(consumes result TestResult, directory RunDirectory, 
 	end 'failed'
 	return TestResult.failedIn(run, detail: report)
 end 'heldToItsDirectory'
-
-// sanitizerReportStart opens the report of a failed check of a build with --sanitize (runtime/sanitize.maxon), as
-// docs/CLI_REFERENCE.md gives it.
-let sanitizerReportStart = "sanitizer: "
-
-// sanitizerReportOf is the report of the sanitizer that out ended with. A report exits with backend.sanitizerExitCode,
-// which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
-// its standard error before it.
-function sanitizerReportOf(out ProgramOutput) returns String throws Miss
-	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then throw Miss.notFound
-	let lines = out.stderr.split(newlineText)
-	for line in lines 'lines'
-		if line.startsWith(sanitizerReportStart) then return line.clone()
-	end 'lines'
-	throw Miss.notFound
-end 'sanitizerReportOf'
-
-// sanitizerSiteStart follows the kind in the first line of a report (runtime/sanitize.maxon).
-let sanitizerSiteStart = " at "
 
 // sanitizerFreePrefix starts each line of the free log (MAXON_SANITIZE=frees=1), which is no report: it never starts
 // sanitizerReportStart.

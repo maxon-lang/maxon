@@ -246,8 +246,10 @@ them, so they check exactly the changed files that the whole-tree run would chec
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other
-target's executables names it as CI's. A test of the runtime among them whose targets include x64-linux is a case of
-`corpus cases` too, whose run alone makes its run on the machine model, on every host (of CI's jobs, those of `x64-linux` alone make that run). `wasm cases` runs every program, project and fix case that a changed path names, the host's
+target's executables names it as CI's. A test of the runtime among them that the machine model runs is a case of
+`corpus cases` too, whose run alone makes its run there, on every host (of CI's jobs, those of `x64-linux` alone make that run): the model
+runs one whose targets include x64-linux or that says `// model-target: x64-windows`, unless it expects a compile error or is a command
+case. `wasm cases` runs every program, project and fix case that a changed path names, the host's
 and the one it skips alike, on `wasm32-wasi`
 (`corpus <cases> --target=wasm32-wasi --verify-ir`, by the vendored `wasmtime`, which the step fetches and without which it fails;
 the runner leaves out a case that lists `wasm32-wasi` among its unsupported targets, so one that fails there is a defect of the
@@ -269,7 +271,7 @@ step that selects nothing prints `ran no case` and why.
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or `tools/dupes/` | `duplication ledger` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv`, `docs/COMPILER.md` | `layers`: `test maxon-bin/resolve --filter=layers.maxtest`, which holds each module of `maxon-bin/` to its row of `layers.tsv`, and the document's table to the same |
-| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
+| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the reader of spec files that it uses (`maxon-bin/driver/casefile.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files of tests declare no test (helpers its spec tests compile with) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another target compiles is met here |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run): it meets a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show |

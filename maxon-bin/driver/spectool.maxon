@@ -1,0 +1,53 @@
+// The report of `spec_test`, of the results file that the spec runner saved.
+
+type SpecReport implements mcp.SavedResults
+	static function make() returns SpecReport
+		return SpecReport{}
+	end 'make'
+
+	function put(text String, source String, includeCases bool, mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns mcp.ResultsPut
+		match consumes specresults.parse(text, source: source) 'parsed'
+			ok(rows) then putSpecReport(structured, doc: doc, rows: rows, includeCases: includeCases)
+			invalid(reason) then return mcp.ResultsPut.unreadable(reason)
+		end 'parsed'
+		return mcp.ResultsPut.reported
+	end 'put'
+end 'SpecReport'
+
+function putSpecReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, rows specresults.Rows, includeCases bool)
+	var passed = 0 as JsonInt
+	var failed = 0 as JsonInt
+	var skipped = 0 as JsonInt
+	var manual = 0 as JsonInt
+	var failures = JsonNodeIdArray.create(0)
+	var cases = JsonNodeIdArray.create(0)
+	for row in rows 'rows'
+		match row.outcome 'outcome'
+			passed then passed = try passed + 1 otherwise panic("putSpecReport: passed count overflow")
+			failed then failed = recordSpecFailure(failures, doc: doc, row: row, count: failed)
+			skipped then skipped = try skipped + 1 otherwise panic("putSpecReport: skipped count overflow")
+			manual then manual = try manual + 1 otherwise panic("putSpecReport: manual count overflow")
+		end 'outcome'
+		if includeCases then cases.push(specRowNode(doc, row: row, fieldKey: "status", fieldValue: row.outcome.statusName()))
+	end 'rows'
+	structured.putNumber(doc, key: "passed", number: passed)
+	structured.putNumber(doc, key: "failed", number: failed)
+	structured.putNumber(doc, key: "skipped", number: skipped)
+	structured.putNumber(doc, key: "manual", number: manual)
+	structured.putNumber(doc, key: "total", number: rows.count() as JsonInt)
+	structured.putNode("failures", node: doc.add(JsonNode.arrayNode(failures)))
+	if includeCases then structured.putNode("cases", node: doc.add(JsonNode.arrayNode(cases)))
+end 'putSpecReport'
+
+function recordSpecFailure(mutates failures JsonNodeIdArray, mutates doc JsonDoc, row specresults.Row, count JsonInt) returns JsonInt
+	failures.push(specRowNode(doc, row: row, fieldKey: "message", fieldValue: row.detail))
+	return try count + 1 otherwise panic("putSpecReport: failed count overflow")
+end 'recordSpecFailure'
+
+function specRowNode(mutates doc JsonDoc, row specresults.Row, fieldKey String, fieldValue String) returns JsonNodeId
+	var entry = jsonrpc.ObjectBuilder.create()
+	entry.putText(doc, key: "spec", text: row.spec)
+	entry.putText(doc, key: "test", text: row.test)
+	entry.putText(doc, key: fieldKey, text: fieldValue)
+	return entry.finish(doc)
+end 'specRowNode'

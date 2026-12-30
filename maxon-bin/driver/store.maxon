@@ -831,3 +831,77 @@ function compiledModules(compiled ast.CompiledSet) returns ast.SlotList
 	end 'slots'
 	return modules
 end 'compiledModules'
+
+// localsText are the locals of each of the program's modules, each with the name of its type as the server's answers read it: in no slot of
+// a module, so that a structural type is found in whichever slot tells of it first.
+function localsText(snapshot frozen with lsp.Snapshot) returns String
+	var lines = ast.StringList.create(0)
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		if snapshot.project.moduleAt(m).tier.isLibrary then continue 'modules'
+		for local in snapshot.project.typingAt(m).locals 'locals'
+			lines.push("{snapshot.project.moduleAt(m).path}: {local.name} {ast.typeName(ast.TypeSlot.none(), reads: snapshot.project.types, t: local.ty)}")
+		end 'locals'
+	end 'modules'
+	return lines.joined(separator: "\n")
+end 'localsText'
+
+// checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
+function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
+	let records = spawn lsp.DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
+	let snapshot = checkedThrough(store, files: files, version: version, records: records.handle)
+	records.stop()
+	return snapshot
+end 'checkedBy'
+
+// checkedThrough is the snapshot of a check of the store whose stop never ends, which reads the disk through records.
+function checkedThrough(mutates store CheckStore, files project.SourceFiles, version Count, records lsp.DiskRecords.handle) returns frozen with lsp.Snapshot
+	let request = spawn projectfile.StopRequest.create()
+	let answer = store.check(files.clone(), version: version, stop: request.handle, records: records)
+	request.stop()
+	return match consumes answer 'answer'
+		checked(snapshot) gives snapshot
+		stopped panic("store: a check whose stop never ended was stopped")
+	end 'answer'
+end 'checkedThrough'
+
+// writtenFixes are the edits of the code fixes of errs, a line each: where each stands and what it writes there.
+function writtenFixes(errs diag.ErrorList) returns String
+	var lines = ast.StringList.create(0)
+	for e in errs 'errors'
+		for edit in e.fix.edits 'edits'
+			lines.push("{e.code}: {edit.file}:{edit.fileBegin}-{edit.fileUntil} {edit.text}")
+		end 'edits'
+	end 'errors'
+	return lines.joined(separator: "\n")
+end 'writtenFixes'
+
+// SnapshotDifference is the first answer of a store's check that a fresh check gives otherwise: which one it is, and what each gives.
+union SnapshotDifference implements Error
+	differs(answer String, message String)
+
+	function answer() returns String
+		return match self 'difference'
+			differs(answer, _) gives answer.clone()
+		end 'difference'
+	end 'answer'
+
+	function message() returns String
+		return match self 'difference'
+			differs(_, message) gives message.clone()
+		end 'difference'
+	end 'message'
+end 'SnapshotDifference'
+
+function snapshotDifference(what String, version Count, snapshot frozen with lsp.Snapshot, expected frozen with lsp.Snapshot) throws SnapshotDifference
+	if snapshot.version != version or expected.version != version then throw SnapshotDifference.differs("version", message: "{what}: requested version {version}, store returned {snapshot.version}, fresh check returned {expected.version}")
+	let got = joinErrors(snapshot.errors, separator: newlineText, closesLast: true)
+	let want = joinErrors(expected.errors, separator: newlineText, closesLast: true)
+	if got != want then throw SnapshotDifference.differs("diagnostics", message: "{what}: the store reports\n{got}\nwhere a fresh check reports\n{want}")
+	let gotFixes = writtenFixes(snapshot.errors)
+	let wantFixes = writtenFixes(expected.errors)
+	if gotFixes != wantFixes then throw SnapshotDifference.differs("fixes", message: "{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}")
+	if refusesBuild(snapshot.errors) then return
+	let locals = localsText(snapshot)
+	let wanted = localsText(expected)
+	if locals != wanted then throw SnapshotDifference.differs("locals", message: "{what}: the store holds the locals\n{locals}\nwhere a fresh check holds\n{wanted}")
+end 'snapshotDifference'

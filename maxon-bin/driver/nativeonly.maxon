@@ -18,53 +18,11 @@ let markerSyntax = "write `// native-only: <word>`, optionally followed by ` on 
 enum RunnerWord
 	steps = "steps"
 	platform = "platform"
-
-	// showsAsDifferentOutput is whether a run that holds the word gives another exit code or standard output, and not a timeout.
-	function showsAsDifferentOutput() returns bool
-		return match self 'word'
-			steps gives false
-			platform gives true
-		end 'word'
-	end 'showsAsDifferentOutput'
 end 'RunnerWord'
-
-// differentOutputWords are the runner's words that a run of another exit code or output holds.
-function differentOutputWords() returns String
-	var words = ast.StringList.create(0)
-	for word in RunnerWord.allCases 'runner'
-		if word.showsAsDifferentOutput() then words.push(word.rawValue.clone())
-	end 'runner'
-	return words.joined(separator: ", ")
-end 'differentOutputWords'
-
-// Departure is how the interpreter's run under one schedule left passing: the first thing in it that is not what the program
-// expects, with the failure that says so.
-union Departure
-	violated(detail String)
-	timedOut(detail String)
-	halted(why interp.HaltReason, detail String)
-	differed(detail String)
-
-	function detail() returns String
-		return match self 'departure'
-			violated(text) gives text.clone()
-			timedOut(text) gives text.clone()
-			halted(_, text) gives text.clone()
-			differed(text) gives text.clone()
-		end 'departure'
-	end 'detail'
-end 'Departure'
-
-// ScheduleRun is the interpreter's run of a program under one schedule: it passed, asking for the program to be run under so many
-// schedules, or it departed.
-union ScheduleRun
-	passed(schedules Count)
-	departed(departure Departure)
-end 'ScheduleRun'
 
 // MarkerWord is what a marker says.
 union MarkerWord
-	halts(why interp.HaltReason)
+	halts(why casewords.HaltReason)
 	runner(word RunnerWord)
 
 	function text() returns String
@@ -74,17 +32,6 @@ union MarkerWord
 		end 'word'
 	end 'text'
 
-	// holdsAfter is whether the word names the way the interpreter's run left passing. A violation of the memory model is no
-	// word's.
-	function holdsAfter(departure Departure) returns bool
-		return match departure 'departure'
-			violated(_) gives false
-			timedOut(_) gives self.isRunner(RunnerWord.steps)
-			halted(why, _) gives self.isHalt(why)
-			differed(_) gives self.showsDifferentOutput()
-		end 'departure'
-	end 'holdsAfter'
-
 	function isRunner(wanted RunnerWord) returns bool
 		return match self 'word'
 			halts(_) gives false
@@ -92,24 +39,17 @@ union MarkerWord
 		end 'word'
 	end 'isRunner'
 
-	function isHalt(wanted interp.HaltReason) returns bool
+	function isHalt(wanted casewords.HaltReason) returns bool
 		return match self 'word'
 			halts(why) gives why == wanted
 			runner(_) gives false
 		end 'word'
 	end 'isHalt'
-
-	function showsDifferentOutput() returns bool
-		return match self 'word'
-			halts(_) gives false
-			runner(word) gives word.showsAsDifferentOutput()
-		end 'word'
-	end 'showsDifferentOutput'
 end 'MarkerWord'
 
 // markerWordNamed is the word that text spells, or nothing when it is neither a halt reason nor a runner word.
 function markerWordNamed(text String) returns MarkerWord throws Miss
-	for why in interp.HaltReason.allCases 'reasons'
+	for why in casewords.HaltReason.allCases 'reasons'
 		if why.rawValue == text then return MarkerWord.halts(why)
 	end 'reasons'
 	for word in RunnerWord.allCases 'runner'
@@ -121,7 +61,7 @@ end 'markerWordNamed'
 // markerWords are the words a marker may say, for a message that names what may be written.
 function markerWords() returns String
 	var words = ast.StringList.create(0)
-	for why in interp.HaltReason.allCases 'reasons'
+	for why in casewords.HaltReason.allCases 'reasons'
 		words.push(why.rawValue.clone())
 	end 'reasons'
 	for word in RunnerWord.allCases 'runner'
@@ -184,18 +124,6 @@ type NativeOnlyMarker
 	function line() returns String
 		return lineSaying(word.text())
 	end 'line'
-
-	// departureNote says why this marker does not hold after the departure, and the line to write instead.
-	function departureNote(departure Departure, home ast.Home) returns String
-		let marked = "the program says `{line()}`"
-		let advice = "model it, or make it halt with a reason row of maxon-bin/ir/runtime_entries.tsv" if home.inCheckout() else "report the discrepancy with a reproducing program"
-		return match departure 'departure'
-			violated(_) gives "{marked}, and a violation of the memory model is no reason a program is not run by the interpreter: fix the program or the interpreter"
-			timedOut(_) gives "{marked}, but the interpreter's run ends at its step limit: write `{lineSaying(RunnerWord.steps.rawValue)}`"
-			halted(why, _) gives "{marked}, but the interpreter's run halts for {why.rawValue}: write `{lineSaying(why.rawValue)}`"
-			differed(_) gives "{marked}, but the interpreter's run gives another exit code or output than the executable's, which only these words of the runner's name: {differentOutputWords()}. Write the one that names what the program depends on; where it depends on none, the interpreter does not model something the program uses: {advice}"
-		end 'departure'
-	end 'departureNote'
 end 'NativeOnlyMarker'
 
 typealias NativeOnlyLines = Array with NativeOnlyMarker
@@ -313,21 +241,3 @@ function keepMarker(mutates expect Expectation, consumes marker NativeOnlyMarker
 		expect.refusals.push("{file}: {refusal.message()}")
 	end 'refused'
 end 'keepMarker'
-
-// refuseRuntimeMarkers refuses the markers of a test of the runtime, which always runs natively.
-function refuseRuntimeMarkers(mutates expect Expectation, file String)
-	if expect.markers.isMarked() then expect.refusals.push("{file}: {malformedMarkerText("a test of the runtime always runs natively, and the interpreter does not run it: remove the line")}")
-end 'refuseRuntimeMarkers'
-
-// departureResult is the result of an interpreted run on system that left passing: a failure, unless a marker names the way it left.
-function departureResult(departure Departure, markers NativeOnlyMarkers, system ast.TargetSystem, home ast.Home) returns TestResult
-	let held = try markers.appliedTo(system) otherwise return TestResult.failed(departure.detail())
-	if held.word.holdsAfter(departure) then return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failed("{departure.detail()}\n{held.departureNote(departure, home: home)}")
-end 'departureResult'
-
-// unneededMarkerResult is the result of an interpreted run on system that passed under every schedule it was given.
-function unneededMarkerResult(markers NativeOnlyMarkers, system ast.TargetSystem) returns TestResult
-	let held = try markers.appliedTo(system) otherwise return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failed("the interpreter's run passes under every schedule it was given, so the marker names nothing: remove `{held.line()}`")
-end 'unneededMarkerResult'

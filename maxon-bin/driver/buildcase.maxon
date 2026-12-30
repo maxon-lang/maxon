@@ -1,83 +1,9 @@
-// A case of tests/modules with a command line is a run of this compiler over the case, by `build`, `run`, `test`, `execute` or
-// words of its own, not a program: the runner copies the case to a directory of its own, runs the command there with the words
-// of the line, and holds what it gives to the case's directives: its exit code (expect-exit), its standard output (//>, all of it, or each expect-stdout line,
-// a part of it), what its standard error holds (each expect-stderr line, a part of it) and the executables it writes (each
-// expect-file line, a path in the case that takes the host's extension). The line is in any of the case's files, its project
-// file or its file of tasks among them.
-let commandCasePrefixes = ["// build:", "// run:", "// test:", "// execute:", wholeLinePrefix]
-
-// wholeLinePrefix starts a command line of its own words alone, which need not start with a command: `help`, `version`, a program
-// to run with no command word, or options before the command.
-let wholeLinePrefix = "// maxon:"
-
-let expectStdoutHoldsPrefix = "// expect-stdout:"
-
 // caseJsonMark in an expect-stdout line stands for the directory the case runs in, written as a JSON document writes the string,
 // quotes and escapes included: the directory is a new one each run, and on Windows a JSON string doubles its separators.
 let caseJsonMark = "<case-json>"
 
-let expectStderrPrefix = "// expect-stderr:"
-
-let expectFilePrefix = "// expect-file:"
-
 // The command of wholeLinePrefix, the word between its comment mark and its colon, is the compiler, whose words follow.
 let wholeLineCommand = "maxon"
-
-// The command of a prefix is its word between the comment mark and the colon.
-let commandCaseMarkLength = 3 as Count
-
-// BuildCase is what the directives of a command case say beside an exit code and a standard output: the command and the words
-// after it, the parts its standard output and its standard error hold, and the executables it writes.
-type BuildCase
-	var command as String
-	var words as ast.StringList
-	var stdoutHolds as ast.StringList
-	var stderrHolds as ast.StringList
-	var filesMade as ast.StringList
-
-	static function new() returns BuildCase
-		return BuildCase{command: "", words: ast.StringList.create(0), stdoutHolds: ast.StringList.create(0), stderrHolds: ast.StringList.create(0), filesMade: ast.StringList.create(0)}
-	end 'new'
-end 'BuildCase'
-
-// applyBuildDirective adds what a line of a case's file says of its command, and is whether the line is a directive of one.
-function applyBuildDirective(mutates expect Expectation, line String, file String) returns bool
-	for prefix in commandCasePrefixes 'commands'
-		if line.startsWith(prefix) 'command'
-			if expect.buildCase then panic("test: {file}: a second command line: a case runs one command, so write its words on one line")
-			expect.buildCase = true
-			expect.build.command = prefix.sliceBytes(commandCaseMarkLength, endPos: table.predecessor(prefix.byteLength())).clone()
-			for word in trimSpace(try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")).split(spaceText) 'words'
-				if word != "" then expect.build.words.push(word.clone())
-			end 'words'
-			return true
-		end 'command'
-	end 'commands'
-	if line.startsWith(expectStdoutHoldsPrefix) 'stdout'
-		takeStated(expect.build.stdoutHolds, refusals: expect.refusals, line: line, prefix: expectStdoutHoldsPrefix, file: file)
-		return true
-	end 'stdout'
-	if line.startsWith(expectStderrPrefix) 'stderr'
-		takeStated(expect.build.stderrHolds, refusals: expect.refusals, line: line, prefix: expectStderrPrefix, file: file)
-		return true
-	end 'stderr'
-	if line.startsWith(expectFilePrefix) 'file'
-		takeStated(expect.build.filesMade, refusals: expect.refusals, line: line, prefix: expectFilePrefix, file: file)
-		return true
-	end 'file'
-	return false
-end 'applyBuildDirective'
-
-// takeStated adds what line says after prefix to stated, or refuses a line that says nothing: every output holds the empty text, and
-// the case's own directory is the file of no name, so the check of such a line could not fail.
-function takeStated(mutates stated ast.StringList, mutates refusals ast.StringList, line String, prefix String, file String)
-	let said = trimSpace(try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix"))
-	if said.isEmpty() 'bare'
-		refusals.push("{file}: a bare `{prefix}` checks nothing: write what it expects after the colon, or remove the line")
-		return
-	end 'bare'
-	stated.push(said.clone())
-end 'takeStated'
 
 // buildCaseReportSubject is what the compiler a build case runs is called in the report of the processes it left running.
 let buildCaseReportSubject = "compiler"
@@ -178,28 +104,3 @@ function checkStderrHolds(out ProgramOutput, expect Expectation) returns TestRes
 	end 'stderr'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkStderrHolds'
-
-function fileIsThere(path String) returns bool
-	let at = try FilePath.from(path) otherwise return false
-	return File.exists(at)
-end 'fileIsThere'
-
-// copyTree copies the directory from, with every directory below it and every file but a special one, to the new directory into.
-function copyTree(from String, into String) throws CommandRefusal
-	let made = try FilePath.from(into) otherwise panic("test: {into} is not a path")
-	try Directory.createAll(made) otherwise panic("test: cannot make {into}")
-	let source = try FilePath.from(from) otherwise panic("test: {from} is not a path")
-	let listed = try Directory.list(source) otherwise throw CommandRefusal.refused("cannot read {from}: it cannot be listed")
-	for entry in listed 'entries'
-		let name = ast.lastComponent(entry.path).clone()
-		let held = FilePath.joinedSpelling(from, name: name)
-		let copied = FilePath.joinedSpelling(into, name: name)
-		if project.isDirectoryPath(held) 'directory'
-			try copyTree(held, into: copied)
-		end 'directory' else if not project.isSpecialFile(held) 'file'
-			let target = try FilePath.from(copied) otherwise panic("test: {copied} is not a path")
-			let text = try readGivenText(held)
-			try File.writeText(target, content: text) otherwise panic("test: cannot write {copied}")
-		end 'file'
-	end 'entries'
-end 'copyTree'

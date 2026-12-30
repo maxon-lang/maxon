@@ -128,16 +128,6 @@ type TestDirectory
 	end 'ended'
 end 'TestDirectory'
 
-// testCommandIn is the exit code of the test command's words run as mode, at home, in a process of its own.
-function testCommandIn(words StringArray, consumes home ast.Home, mode TestMode) returns ExitCode
-	var process = TestProcess.start()
-	let exit = try testCommand(words, given: process.options(home), mode: mode) otherwise (refusal) 'refused'
-		panic("test: {refusal.message()}")
-	end 'refused'
-	process.ended()
-	return exit
-end 'testCommandIn'
-
 function makeTestDirectory(path String)
 	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
 	try Directory.createAll(at) otherwise panic("the directory {path} cannot be made")
@@ -167,11 +157,32 @@ function checkedCleanly(mutates p ast.Project, makesProgram bool, mutates errs d
 	return checked
 end 'checkedCleanly'
 
-// loweredInTest is lowerSource of the program of text, called path, against the checkout's runtime and library as the corpus
-// compiles it, in a process of its own.
+// loweredWithNoBackend is what the modules of p, which are parsed, are lowered to with no backend, with the refusals of what
+// was lowered added to errs where the check found no error, and the errors located.
+function loweredWithNoBackend(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns Generated
+	let generated = lowerLoaded(p, options: options, errs: errs)
+	if errs.count() == 0 then reportRefusals(generated.modules, errs: errs)
+	locateAuthoredErrors(p, errs: errs)
+	return generated
+end 'loweredWithNoBackend'
+
+// loweredOneFile is loweredWithNoBackend of the program that is the one file text, named path, loaded into p, or nothing where it
+// does not load.
+function loweredOneFile(mutates p ast.Project, path String, text String, options Options, mutates errs diag.ErrorList) returns Generated
+	p.sourceOrder = options.sourceOrder
+	project.loadSourceInto(p, path: path, text: text, errs: errs)
+	if errs.count() > 0 then return Generated.nothing()
+	return loweredWithNoBackend(p, options: options, errs: errs)
+end 'loweredOneFile'
+
+// loweredInTest is the errors of the lowering of the program of text, called path, against the checkout's runtime and library
+// as the corpus compiles it, in a process of its own.
 function loweredInTest(path String, text String) returns diag.ErrorList
 	var process = TestProcess.start()
-	let errs = lowerSource(path, text: text, given: process.options(checkoutHome()))
+	let options = process.options(checkoutHome())
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: options.home.clone(), target: ast.Target.host())
+	_ = loweredOneFile(p, path: path, text: text, options: options, errs: errs)
 	process.ended()
 	return errs
 end 'loweredInTest'
@@ -182,9 +193,7 @@ function loweredProgram(mutates p ast.Project, path String, text String) returns
 	var process = TestProcess.start()
 	let options = process.options(checkoutHome())
 	var errs = diag.ErrorList.create(0)
-	p.sourceOrder = options.sourceOrder
-	project.loadSourceInto(p, path: path, text: text, errs: errs)
-	let generated = lowerForInterpreter(p, options: options, errs: errs)
+	let generated = loweredOneFile(p, path: path, text: text, options: options, errs: errs)
 	if errs.count() > 0 then panic("the program {path} is refused: {joinErrors(errs)}")
 	process.ended()
 	return generated
@@ -472,3 +481,102 @@ test 'a build that compiles the runtime refuses the default of a requirement tha
 	made.ended()
 	if built.errors.count() != 1 or built.errors.get(0).code != diag.errUnsupportedFeature then panic("the build reports {joinErrors(built.errors)}, not the refusal of the requirement's default alone")
 end 'a build that compiles the runtime refuses the default of a requirement that a call through its interface leaves out'
+
+let loopbackHost = "127.0.0.1"
+
+// How long a program waits for the test it connects to.
+let connectMs = 10000
+
+// runtimeSupport is the text of the corpus's support files of the runtime that names names, for a test of the runtime that lies
+// outside the corpus, where a directive names none.
+function runtimeSupport(names StringArray) returns String
+	let support = FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: project.supportDirName), name: "runtime")
+	var texts = StringArray.create(0)
+	for name in names 'names'
+		texts.push(readText(FilePath.joinedSpelling(support, name: "{name}{sourceExtension}")))
+	end 'names'
+	return texts.joined(separator: "\n")
+end 'runtimeSupport'
+
+// endOfRun says how a run ended, for a test that wanted another end.
+function endOfRun(run ExecutableRun) returns String
+	return match run 'run'
+		ran(out) gives "ran, exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}"
+		leftRunning(_, running) gives "left {running.joined(separator: ", ")} running"
+		cannotStart(reason) gives "did not start: {reason}"
+		timedOut(report) gives "outlived its deadline: {report}"
+		lost(report) gives "lost its exit code: {report}"
+		cut(report) gives "was cut: {report}"
+	end 'run'
+end 'endOfRun'
+
+// requireEach holds text, which what names, to hold each of wanted.
+function requireEach(text String, wanted StringArray, what String)
+	for needle in wanted 'wanted'
+		if not text.contains(needle) then panic("{what} holds no `{needle}`: {text}")
+	end 'wanted'
+end 'requireEach'
+
+// outputOfRan is what a run of what gave that ended by itself, which it must have.
+function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
+	return match run 'run'
+		ran(out) gives out.clone()
+		leftRunning or
+		cannotStart or
+		timedOut or
+		lost or
+		cut gives panic("runners: {what} {endOfRun(run)}")
+	end 'run'
+end 'outputOfRan'
+
+// loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
+// program that does not compile is a panic of the test that what names.
+function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
+	try File.writeText(FilePath.init(file), content: source) otherwise panic("{what}: {file} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
+	project.loadSourceInto(p, path: file, text: source, errs: errs)
+	let generated = loweredWithNoBackend(p, options: made.process.options(project.findHome(), cache: TestCache.cold), errs: errs)
+	if errs.count() > 0 then panic("{what}: the program does not compile: {joinErrors(errs)}")
+	return CompiledProgram.make(p, generated: generated)
+end 'loweredForInterpreter'
+
+// loweredInItsOwn is loweredForInterpreter of source in a directory made for it alone, which is gone again.
+function loweredInItsOwn(use String, of String, source String) returns CompiledProgram
+	var made = TestDirectory.make(use, of: of)
+	let file = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
+	let compiled = loweredForInterpreter(made, file: file, source: source, what: use)
+	made.ended()
+	return compiled
+end 'loweredInItsOwn'
+
+// lineOf is the next line that a reader gives, trimmed.
+function lineOf(mutates reader ChildOutputReader, what String) returns String
+	return match consumes (try reader.readLine() otherwise panic("runners: the {what} cannot be read")) 'line'
+		line(text) gives text.trim().clone()
+		ended gives panic("runners: the {what} ended without a line")
+	end 'line'
+end 'lineOf'
+
+// homeTests is the directory of the corpus that the compiler finds.
+function homeTests() returns String
+	return match consumes project.findHome().tests.clone() 'tests'
+		located(dir) gives dir
+		absent gives panic("the compiler finds no directory of tests")
+	end 'tests'
+end 'homeTests'
+
+// runtimeTestFile is the path of the corpus's test of the runtime called name.
+function runtimeTestFile(name String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: "runtime"), name: name)
+end 'runtimeTestFile'
+
+// compiledRuntimeTest is the test of the runtime at file compiled alone with options, to the executable at output.
+function compiledRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	return CompileStart.alone(options, compilesRuntime: true, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: output, errs: errs)
+end 'compiledRuntimeTest'
+
+// resolved is the address symbol resolves to, which the test needs the link to keep.
+function resolved(linked backend.Linked, symbol String) returns Count
+	return try linked.resolve(symbol) otherwise panic("model image: {symbol} resolves to nothing the link keeps")
+end 'resolved'

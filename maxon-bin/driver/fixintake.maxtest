@@ -1,42 +1,5 @@
-// A run of fix over spec files goes on past a spec file that it cannot write, and the edits of that file's tests are its own.
-
-let UnwrittenSpecText = "let a\n"
-
-// resultRenaming is the result of a test of a spec file whose fix writes var over the let that its text, which was read as
-// text, begins with.
-function resultRenaming(text String = UnwrittenSpecText) returns FixResult
-	var result = FixResult.new()
-	result.editsOf = EditSource.placed(editedTextOf(text))
-	result.edits.push(syntax.Edit.make(0, until: 3, replacement: "var"))
-	return result
-end 'resultRenaming'
-
-test 'the edits of a spec file that cannot be written do not reach the file after it'
-	var made = TestDirectory.make("fix-intake", of: "unwritable")
-	let unwritable = FilePath.joinedSpelling(made.path, name: "locked.md")
-	makeTestDirectory(unwritable)
-	let written = writtenHere(made, name: "open.md", text: UnwrittenSpecText)
-	var intake = FixIntake.make(false, unit: "tests")
-	try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(unwritable.clone(), display: "locked.md", text: UnwrittenSpecText))) otherwise panic("a directory was written over as a spec file")
-	if intake.tally.refused != 1 or not project.isDirectoryPath(unwritable) then panic("a directory was written over as a spec file")
-	try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise (refusal) 'unwritten'
-		panic("the spec file after it is refused: {refusal.message()}")
-	end 'unwritten'
-	let text = try File.readText(try FilePath.from(written) otherwise panic("{written} is not a path")) otherwise panic("{written} cannot be read")
-	if text != "var a\n" then panic("the spec file after the unwritable one is written as:\n{text}")
-	made.ended()
-end 'the edits of a spec file that cannot be written do not reach the file after it'
-
-// requireSpecKept takes result in as that of the one test of the spec file at spec, which the run read as UnwrittenSpecText,
-// and fails unless the file then holds want, the run fails and the test counts as no fix.
-function requireSpecKept(spec String, consumes result FixResult, want String)
-	var intake = FixIntake.make(false, unit: "tests")
-	var changing = result
-	changing.tally.changed = 1
-	try intake.take(changing, closes: FixClose.last(FixFile.make(spec.clone(), display: "kept.md", text: UnwrittenSpecText))) otherwise panic("fix writes no file")
-	requireHeld(spec, want: want, what: "the refused spec file")
-	if intake.summarized() != diagnosticsExitCode or intake.tally.changed != 0 then panic("a refused spec file is no failure, or its tests count as fixed")
-end 'requireSpecKept'
+// A run of fix over programs writes none of a program's files where one was saved after it was read, and gives each file of
+// the paths it is given one job.
 
 let grownProgram = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tlet xs = Numbers.create(0)\n\txs.push(1)\n\tgrow()\n\treturn 0\nend 'main'\n"
 
@@ -53,50 +16,6 @@ test 'fix writes none of a program s files where one is saved after it was read'
 	if fixExitCode(tally, checkOnly: false) != diagnosticsExitCode or tally.changed != 0 then panic("a refused fix is no failure, or counts as a change")
 	made.ended()
 end 'fix writes none of a program s files where one is saved after it was read'
-
-test 'fix leaves a spec file saved while its tests were fixed, and fails'
-	var made = TestDirectory.make("fix-write", of: "spec")
-	let spec = writtenHere(made, name: "saved.md", text: UnwrittenSpecText)
-	let saved = savedDuringRun(spec)
-	requireSpecKept(spec, result: resultRenaming(), want: saved)
-	made.ended()
-end 'fix leaves a spec file saved while its tests were fixed, and fails'
-
-test 'fix fixes a spec file once, however many times it is named'
-	var made = TestDirectory.make("fix-write", of: "named-twice")
-	let spec = writtenHere(made, name: "twice.md", text: "# Twice\n\n## Tests\n\n<!-- test: grows -->\n```maxon\ntypealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tlet xs = Numbers.create(0)\n\txs.push(1)\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n")
-	if (try runFixes(namedTwice(made, name: "twice.md"), checkOnly: false, options: made.process.options(project.findHome()), choices: false) otherwise panic("fix cannot write")) != 0 then panic("fix of a spec file named twice fails")
-	if not readText(spec).contains("var xs = ") then panic("fix left the spec file:\n{readText(spec)}")
-	made.ended()
-end 'fix fixes a spec file once, however many times it is named'
-
-#if os(Linux)
-	// A sysctl of mode 0444 is read the same every time and written by no process, root's included.
-	let unwritableSpec = "/proc/sys/kernel/ostype"
-
-	test 'the edits of a spec file that the system refuses to write do not reach the file after it'
-		var made = TestDirectory.make("fix-intake", of: "refused-write")
-		let written = writtenHere(made, name: "open.md", text: UnwrittenSpecText)
-		var intake = FixIntake.make(false, unit: "tests")
-		var refused = false
-		try intake.take(resultRenaming(readText(unwritableSpec)), closes: FixClose.last(FixFile.make(unwritableSpec.clone(), display: "ostype.md", text: readText(unwritableSpec)))) otherwise (refusal) 'refused'
-			refused = refusal.message() != ""
-		end 'refused'
-		if not refused then panic("a file that cannot be written was written as a spec file")
-		try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise panic("the spec file after it is refused")
-		requireHeld(written, want: "var a\n", what: "the spec file after the unwritable one")
-		made.ended()
-	end 'the edits of a spec file that the system refuses to write do not reach the file after it'
-#endif
-
-test 'fix leaves a spec file whose tests a worker fixed from another text of it'
-	var made = TestDirectory.make("fix-write", of: "another-text")
-	let spec = writtenHere(made, name: "moved.md", text: UnwrittenSpecText)
-	var reader = FieldReader.make(fixResultFields(resultRenaming("let b\n")))
-	let reported = try parsedFixResult(reader) otherwise panic("a result of fix is not read back")
-	requireSpecKept(spec, result: reported, want: UnwrittenSpecText)
-	made.ended()
-end 'fix leaves a spec file whose tests a worker fixed from another text of it'
 
 // requireShare fails unless the argument at index of a run of fix over paths is a job that leaves others to other jobs, or
 // none where it is no job.

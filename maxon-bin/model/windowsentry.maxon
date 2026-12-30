@@ -6,11 +6,18 @@ let windowsHeapHandle = 0x10000 as Count
 
 let werNotFound = 0x80070490 as Count
 
+// tookHandler puts handler in the slot of a list of vectored handlers, of which the model keeps one.
+function tookHandler(mutates slot Count, handler Count) returns bool
+	if slot != 0 or handler == 0 then return false
+	slot = handler
+	return true
+end 'tookHandler'
+
 extension Machine
 	function winTlsAlloc(mutates self, args Words) returns Count
 		let index = ir.wrapAdd(windowsFirstTlsIndex, b: process.windows.tlsUsed)
 		if index >= backend.tebTlsSlots 'expanded'
-			self.gap(GapKind.unmodelled, what: "TlsAlloc in the expansion slots of the TEB")
+			self.gap(casewords.GapKind.unmodelled, what: "TlsAlloc in the expansion slots of the TEB")
 			return 0
 		end 'expanded'
 		process.windows.tlsUsed = ir.wrapAdd(process.windows.tlsUsed, b: 1)
@@ -28,7 +35,7 @@ extension Machine
 	function winSetErrorMode(mutates self, args Words) returns Count
 		let flags = argumentAt(args, at: 0) and cIntMask
 		if (flags and not windowsErrorModeNoDialogs) != 0 'unsupported'
-			self.gap(GapKind.unmodelled, what: "SetErrorMode flags {flags:x}")
+			self.gap(casewords.GapKind.unmodelled, what: "SetErrorMode flags {flags:x}")
 			return 0
 		end 'unsupported'
 		return exchange(process.windows.errorMode, value: flags)
@@ -37,7 +44,7 @@ extension Machine
 	function winWerGetFlags(mutates self, args Words) returns Count
 		let handle = argumentAt(args, at: 0)
 		if handle != ir.bitsOfWord(backend.currentProcess) 'other'
-			self.gap(GapKind.processes, what: "WerGetFlags handle {handle:x}")
+			self.gap(casewords.GapKind.processes, what: "WerGetFlags handle {handle:x}")
 			return 0
 		end 'other'
 		let flags = try process.windows.werFlags.value() otherwise return werNotFound
@@ -48,7 +55,7 @@ extension Machine
 	function winWerSetFlags(mutates self, args Words) returns Count
 		let flags = argumentAt(args, at: 0) and cIntMask
 		if (flags and not windowsWerNoUi) != 0 'unsupported'
-			self.gap(GapKind.unmodelled, what: "WerSetFlags flags {flags:x}")
+			self.gap(casewords.GapKind.unmodelled, what: "WerSetFlags flags {flags:x}")
 			return 0
 		end 'unsupported'
 		process.windows.werFlags = WerFlags.flags(flags)
@@ -59,7 +66,7 @@ extension Machine
 		let address = argumentAt(args, at: 0)
 		let bytes = self.load(address, width: ir.RawWidth.width32)
 		if bytes != 0 and bytes != faultStackGuarantee 'unsupported'
-			self.gap(GapKind.unmodelled, what: "SetThreadStackGuarantee for {bytes} bytes")
+			self.gap(casewords.GapKind.unmodelled, what: "SetThreadStackGuarantee for {bytes} bytes")
 			return 0
 		end 'unsupported'
 		self.store(address, value: thread.stackGuarantee, width: ir.RawWidth.width32)
@@ -67,24 +74,21 @@ extension Machine
 		return 1
 	end 'winSetThreadStackGuarantee'
 
+	function handlerRefused(mutates self, call String) returns Count
+		self.gap(casewords.GapKind.unmodelled, what: "{call} without a unique handler")
+		return 0
+	end 'handlerRefused'
+
 	function winAddVectoredExceptionHandler(mutates self, args Words) returns Count
 		let handler = argumentAt(args, at: 1)
-		if process.windows.exceptionHandler != 0 or handler == 0 'unsupported'
-			self.gap(GapKind.unmodelled, what: "AddVectoredExceptionHandler without a unique handler")
-			return 0
-		end 'unsupported'
-		process.windows.exceptionHandler = handler
-		return handler
+		if tookHandler(process.windows.exceptionHandler, handler: handler) then return handler
+		return self.handlerRefused("AddVectoredExceptionHandler")
 	end 'winAddVectoredExceptionHandler'
 
 	function winAddVectoredContinueHandler(mutates self, args Words) returns Count
 		let handler = argumentAt(args, at: 1)
-		if process.windows.continueHandler != 0 or handler == 0 'unsupported'
-			self.gap(GapKind.unmodelled, what: "AddVectoredContinueHandler without a unique handler")
-			return 0
-		end 'unsupported'
-		process.windows.continueHandler = handler
-		return handler
+		if tookHandler(process.windows.continueHandler, handler: handler) then return handler
+		return self.handlerRefused("AddVectoredContinueHandler")
 	end 'winAddVectoredContinueHandler'
 
 	function winSetUnhandledExceptionFilter(mutates self, args Words) returns Count
@@ -127,7 +131,7 @@ function windowsEntry(mutates m Machine, context Count)
 		let index = m.windowsImport("TlsAlloc", args: Words.create(0))
 		if m.halted() then return
 		if index >= backend.tebTlsSlots 'past'
-			m.gap(GapKind.unmodelled, what: backend.tlsSlotPastTheTeb)
+			m.gap(casewords.GapKind.unmodelled, what: backend.tlsSlotPastTheTeb)
 			return
 		end 'past'
 		let from = 0 as Count if offset == ir.Rt.rtTlsOffset else target.tebTlsSlotsOffset

@@ -40,8 +40,8 @@ extension Machine
 	function mmapCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: mapFlagsArg)
 		if (flags and linuxMapAnonymous) == 0 then return self.fileMapped(args)
-		if (flags and not knownMapFlags) != 0 then return gapOf(GapKind.unmodelled, what: "mmap with the flags {flags}")
-		if (flags and linuxMapPrivate) == 0 then return gapOf(GapKind.unmodelled, what: "mmap of shared memory")
+		if (flags and not knownMapFlags) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "mmap with the flags {flags}")
+		if (flags and linuxMapPrivate) == 0 then return gapOf(casewords.GapKind.unmodelled, what: "mmap of shared memory")
 		return self.mapped(args, backing: Backing.anonymous)
 	end 'mmapCall'
 
@@ -57,7 +57,7 @@ extension Machine
 
 	function viewMapped(mutates self, file OpenFileIndex, first Count, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: mapFlagsArg)
-		if (flags and not (mapKindMask or knownFileFlags)) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file with the flags {flags:x}")
+		if (flags and not (mapKindMask or knownFileFlags)) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "mmap of a file with the flags {flags:x}")
 		return self.mapped(args, backing: Backing.file(file, first: first, isPrivate: (flags and linuxMapShared) == 0))
 	end 'viewMapped'
 
@@ -90,7 +90,7 @@ extension Machine
 		let isRegular = system.files.object(system.files.objectOf(file)).kind() == ObjectKind.regularFile
 		if isRegular and offset > ir.wrapSub(mostFileBytes, b: bytes) then throw failure(linuxEoverflow)
 		if isRegular and self.passesDisks(file, length: ir.wrapAdd(offset, b: bytes)) then throw longGap()
-		if not isRegular and offset != 0 then throw gapOf(GapKind.files, what: "mmap from the offset {offset} of a file that is no regular one")
+		if not isRegular and offset != 0 then throw gapOf(casewords.GapKind.files, what: "mmap from the offset {offset} of a file that is no regular one")
 		let kind = argumentAt(args, at: mapFlagsArg) and mapKindMask
 		if kind == 0 or kind > (linuxMapShared or linuxMapPrivate) then throw failure(linuxEinval)
 		let protection = argumentAt(args, at: mapProtectionArg)
@@ -98,15 +98,15 @@ extension Machine
 		if not isPrivate and (protection and linuxProtWrite) != 0 and not open.allows(Direction.writes) then throw failure(linuxEacces)
 		if not open.allows(Direction.reads) then throw failure(linuxEacces)
 		if not isRegular then throw self.unmappable(file)
-		if (protection and linuxProtExec) != 0 then throw gapOf(GapKind.unmodelled, what: "mmap of a file to execute it")
+		if (protection and linuxProtExec) != 0 then throw gapOf(casewords.GapKind.unmodelled, what: "mmap of a file to execute it")
 	end 'requireMappableFile'
 
 	// unmappable is what mmap of an open file answers that is no regular one.
 	function unmappable(file OpenFileIndex) returns SyscallOutcome
 		let isPipe = system.files.object(system.files.objectOf(file)).kind() == ObjectKind.pipe
-		if system.files.object(system.files.objectOf(file)).kind() == ObjectKind.zeros then return gapOf(GapKind.files, what: "mmap of the device of zeros")
+		if system.files.object(system.files.objectOf(file)).kind() == ObjectKind.zeros then return gapOf(casewords.GapKind.files, what: "mmap of the device of zeros")
 		if isPipe or system.files.file(file).entry.isInTree() then return failure(linuxEnodev)
-		return gapOf(GapKind.files, what: "mmap of a file that no path led to")
+		return gapOf(casewords.GapKind.files, what: "mmap of a file that no path led to")
 	end 'unmappable'
 
 	function mappedAt(mutates self, address Count, bytes Count, args Words, consumes backing Backing) returns SyscallOutcome
@@ -182,7 +182,7 @@ extension Machine
 			let range = try memory.mapped.find(at) otherwise return failure(linuxEnomem)
 			let next = smaller(memory.mapped.upperAt(range), b: past)
 			let name = memory.mapped.extraAt(range)
-			if name != noView and (protection and linuxProtExec) != 0 then return gapOf(GapKind.unmodelled, what: "mprotect of a mapping of a file to execute it")
+			if name != noView and (protection and linuxProtExec) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "mprotect of a mapping of a file to execute it")
 			if name != noView and (protection and linuxProtWrite) != 0 and not self.mayStore(memory.views.view(name).clone()) then return failure(linuxEacces)
 			memory.protect(at, length: ir.wrapSub(next, b: at), protection: protection)
 			at = next
@@ -206,7 +206,7 @@ extension Machine
 		if not pageAligned(address) then return failure(linuxEinval)
 		let bytes = try pagesRoundedUp(length) otherwise return failure(linuxEinval)
 		let dontNeed = advice == linuxMadvDontNeed
-		if not dontNeed and not keptAdvice(advice) then return gapOf(GapKind.unmodelled, what: "madvise with the advice {advice}")
+		if not dontNeed and not keptAdvice(advice) then return gapOf(casewords.GapKind.unmodelled, what: "madvise with the advice {advice}")
 		if bytes == 0 then return SyscallOutcome.returned(0)
 		if address > mappingEnd or bytes > mappingEnd - address then return failure(linuxEnomem)
 		let isWhole = memory.isMapped(address, length: bytes)
@@ -232,8 +232,8 @@ extension Machine
 	// program's file, which Linux refuses, and partly anonymous, which the model does not tell apart; and what a thread has on the stack
 	// the model holds outside the memory of the process.
 	function requireWipeable(address Count) throws SyscallOutcome
-		if memory.isOfImage(address) then throw gapOf(GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the program's image")
-		if memory.isOfStack(address) then throw gapOf(GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the process's stack")
+		if memory.isOfImage(address) then throw gapOf(casewords.GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the program's image")
+		if memory.isOfStack(address) then throw gapOf(casewords.GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the process's stack")
 	end 'requireWipeable'
 
 	// msyncCall is msync(address, length, flags). MS_SYNC writes what shared views of a file of a disk hold there, whose pages move the times
@@ -260,7 +260,7 @@ extension Machine
 	function synced(mutates self, part MappedPart) throws SyscallOutcome
 		let view = memory.views.view(part.view).clone()
 		if view.isPrivate or memory.contentsAt(view.contents).isInMemory() then return
-		if memory.isStoredPast(view.contents) then throw gapOf(GapKind.files, what: "msync of a file that a mapping stored to past its end")
+		if memory.isStoredPast(view.contents) then throw gapOf(casewords.GapKind.files, what: "msync of a file that a mapping stored to past its end")
 		memory.viewLeft(part.view, address: part.address, length: part.length)
 	end 'synced'
 end 'Machine'

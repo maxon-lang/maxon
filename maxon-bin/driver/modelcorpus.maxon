@@ -14,48 +14,6 @@ function refuseModelDirective(mutates expect Expectation, prefix String, file St
 	expect.refusals.push("{file}: {prefix} is a directive of the tests of the runtime, which the machine model runs")
 end 'refuseModelDirective'
 
-enum CorpusImage
-	native
-	linux
-	windows
-
-	function modelTarget() returns String
-		return match self 'image'
-			native gives panic("test: a native job has no model target")
-			linux gives commandline.modelTargetName.clone()
-			windows gives commandline.windowsModelTarget.clone()
-		end 'image'
-	end 'modelTarget'
-
-	static function namedModel(target String) returns CorpusImage throws RefusalSaid
-		if target == commandline.modelTargetName then return CorpusImage.linux
-		if target == commandline.windowsModelTarget then return CorpusImage.windows
-		printError("--model takes {commandline.modelTargetName} or {commandline.windowsModelTarget}\n")
-		throw RefusalSaid.said
-	end 'namedModel'
-
-	function runs(expect Expectation) returns bool
-		let selected = match self 'image'
-			native gives panic("test: only a model image selects a model run")
-			linux gives true
-			windows gives expect.modelsWindows
-		end 'image'
-		return selected and corpusRunsOn(expect, target: targetOrPanic(self.modelTarget()))
-	end 'runs'
-end 'CorpusImage'
-
-typealias CorpusImages = Array with CorpusImage
-
-// modelImagesRunning are the images of the machine model that run a program of the runtime with these directives.
-function modelImagesRunning(expect Expectation) returns CorpusImages
-	var images = CorpusImages.create(0)
-	if expect.errors.count() > 0 or expect.buildCase then return images
-	for image in CorpusImage.allCases 'images'
-		if image != CorpusImage.native and image.runs(expect) then images.push(image)
-	end 'images'
-	return images
-end 'modelImagesRunning'
-
 // All hosts build the same images. A cross run would repeat the host's model jobs.
 function modelImages(expect Expectation, options CorpusOptions) returns CorpusImages
 	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return CorpusImages.create(0)

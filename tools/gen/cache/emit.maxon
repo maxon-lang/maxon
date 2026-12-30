@@ -79,6 +79,38 @@ typealias SpecIndex = Map with String, Count
 
 typealias Keys = Set with String
 
+// Calls are the keys of the specs that the functions of each spec call, by its key.
+typealias Calls = Map with String, StringArray
+
+// Stemmed are the stems of the files of their own that specs are written to, by their keys.
+typealias Stemmed = Map with String, String
+
+// RootedSpec is a spec that a row starts from: its key, the row's module and the stem of the file the row names.
+type RootedSpec
+	var key as String
+	var module as String
+	var stem as String
+
+	static function make(consumes key String, consumes module String, consumes stem String) returns RootedSpec
+		return RootedSpec{key: key, module: module, stem: stem}
+	end 'make'
+end 'RootedSpec'
+
+typealias RootedSpecs = Array with RootedSpec
+
+// FileReach is a file that root rows name and the keys of every spec those rows reach.
+type FileReach
+	var module as String
+	var stem as String
+	var keys as Keys
+
+	static function make(consumes module String, consumes stem String, consumes keys Keys) returns FileReach
+		return FileReach{module: module, stem: stem, keys: keys}
+	end 'make'
+end 'FileReach'
+
+typealias FileReaches = Array with FileReach
+
 typealias Derived = Map with String, String
 
 // Called is how a module calls the functions of a spec: the module's qualifier, then the verb, then the spec's name.
@@ -180,13 +212,15 @@ type Gen
 	// every signature and call alike.
 	var writing as String
 	var placed as Keys
+	var calls as Calls
+	var rooted as RootedSpecs
 	// spokenOf are the place and within rows that a stored field or record read.
 	var spokenOf as Keys
 	// digesting is whether the type being resolved is a part of a digest, which writes an enum's ordinal and loads none.
 	var digesting as bool
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), spokenOf: Keys.create(), digesting: false}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: OnlyRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), calls: Calls.create(), rooted: RootedSpecs.create(0), spokenOf: Keys.create(), digesting: false}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -420,6 +454,7 @@ type Gen
 		let h = host(t, from: from)
 		let name = mangle(t, home: h)
 		let key = specKey(h, name: name, kind: kind)
+		if writing != "" then noteCall(key)
 		if not specAt.contains(key) 'new'
 			specAt.upsert(key.clone(), value: specs.count())
 			specs.push(Spec.make(h.clone(), t: t, kind: kind))
@@ -431,14 +466,23 @@ type Gen
 		return Called.make(qual(h, home: from), name: name)
 	end 'claim'
 
+	// noteCall records that the functions of the spec being written call those of the spec of key.
+	function noteCall(mutates self, key String)
+		var called = StringArray.create(0)
+		if calls.contains(writing) then called = (try calls.get(writing) otherwise panic("cache: the calls of a spec are not there")).clone()
+		if called.contains(key) then return
+		called.push(key.clone())
+		calls.upsert(writing.clone(), value: called)
+	end 'noteCall'
+
 	// outsideOf names the declarations of the spec at s, whose functions are code, as read from outside their file where a
 	// module other than the spec's own calls them: a function whole unless it is of specOnly, and of an extension the members
 	// that a call reaches, recordLoadAt only where a load at a place calls it.
-	function outsideOf(mutates self, s Count, code String)
+	function outsideOf(mutates self, s Count, stem String, code String)
 		let spec = (try specs.get(s) otherwise panic("cache: no spec at {s}")).clone()
 		let key = specKey(spec.host, name: mangle(spec.t, home: spec.host), kind: spec.kind)
 		if not exported.contains(key) then return
-		let path = outputPath(spec.host)
+		let path = outputPath(spec.host, stem: stem)
 		for name in output.topLevelNames(code) 'names'
 			let members = output.memberNames(code, container: name)
 			if members.count() == 0 'whole'
@@ -686,9 +730,9 @@ type Gen
 	function recordLoadExpr(mutates self, t Count, home String, from ReadPlace) returns String
 		_ = claim(t, from: home, kind: SpecKind.store)
 		if from.isAt() 'at'
-			exportedAt.insert(storeKey(t, from: home))
+			exportedAt.insert(keyOf(t, from: home, kind: SpecKind.store))
 		end 'at' else 'stream'
-			loaded.insert(storeKey(t, from: home))
+			loaded.insert(keyOf(t, from: home, kind: SpecKind.store))
 		end 'stream'
 		return "{render(t, home: home)}.{from.recordCall()}"
 	end 'recordLoadExpr'
@@ -696,15 +740,15 @@ type Gen
 	// claimLoad is how module from calls the functions of the store spec of t, whose load it calls.
 	function claimLoad(mutates self, t Count, from String) returns Called
 		let called = claim(t, from: from, kind: SpecKind.store)
-		loaded.insert(storeKey(t, from: from))
+		loaded.insert(keyOf(t, from: from, kind: SpecKind.store))
 		return called
 	end 'claimLoad'
 
-	// storeKey is how the generator knows the store spec of t that module from calls.
-	function storeKey(t Count, from String) returns String
+	// keyOf is how the generator knows the spec of kind of t that module from calls.
+	function keyOf(t Count, from String, kind SpecKind) returns String
 		let h = host(t, from: from)
-		return specKey(h, name: mangle(t, home: h), kind: SpecKind.store)
-	end 'storeKey'
+		return specKey(h, name: mangle(t, home: h), kind: kind)
+	end 'keyOf'
 
 	// fixedSize is the bytes a stored value of t takes place every value of its type takes the same: a scalar's, a
 	// flag's and an enum's, and a record's whose every field is stored and of a fixed size; a miss otherwise. An array

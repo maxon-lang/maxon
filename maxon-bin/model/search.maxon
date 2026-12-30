@@ -22,44 +22,6 @@ typealias PctDepth = int(1 to 3)
 
 let deepestPct = 3 as PctDepth
 
-let mostProcessors = 4 as ProcessorCount
-
-typealias ProcessorCounts = Array with ProcessorCount
-
-// ProcessorChoices are the counts of processors that a search draws a run's from, each as likely as another.
-export type ProcessorChoices
-	var counts as ProcessorCounts
-
-	export static function empty() returns ProcessorChoices
-		return ProcessorChoices{counts: ProcessorCounts.create(0)}
-	end 'empty'
-
-	// every is each count that the model runs a process on, in order.
-	export static function every() returns ProcessorChoices
-		var choices = ProcessorChoices.empty()
-		for count in 1 to mostProcessors as Count 'counts'
-			if not choices.add(count) then panic("model: {count} processors is no choice")
-		end 'counts'
-		return choices
-	end 'every'
-
-	// add makes count one of the choices, and is false where the model runs no process on that many or it is one already.
-	export function add(mutates self, count Count) returns bool
-		let processors = try count as ProcessorCount otherwise return false
-		if counts.contains(processors) then return false
-		counts.push(processors)
-		return true
-	end 'add'
-
-	export function isEmpty() returns bool
-		return counts.isEmpty()
-	end 'isEmpty'
-
-	function drawn(mutates rng interp.Rng) returns ProcessorCount
-		return table.itemAt(counts, at: rng.intN(counts.count()))
-	end 'drawn'
-end 'ProcessorChoices'
-
 // PctLevel is the priority a change point gives the thread it stops: below every thread's first, the higher level above the
 // lower, as PCT numbers the change points' priorities 1 to d - 1.
 typealias PctLevel = int(1 to 2)
@@ -381,7 +343,7 @@ end 'DeferredKnobs'
 type Search implements Scheduler
 	var strategy as Strategy
 	var knobs as Knobs
-	var processorCount as ProcessorCount
+	var processorCount as casewords.ProcessorCount
 	var jumpRate as OneIn
 	// reachesAgainAt is the first step at which a jump may reach a deadline again.
 	var reachesAgainAt as Count
@@ -410,7 +372,7 @@ type Search implements Scheduler
 	var deferred as DeferredKnobs
 
 	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibrationRun).
-	static function drawn(seed ir.Word, calibrated Count, processors ProcessorChoices, start SearchStart = SearchStart.wholeRun) returns Search
+	static function drawn(seed ir.Word, calibrated Count, processors casewords.ProcessorChoices, start SearchStart = SearchStart.wholeRun) returns Search
 		let knobs = Knobs.drawn(seed)
 		let strategy = Strategy.drawn(seed, calibrated: start.drawnOver(calibrated), preemption: knobs.preemption)
 		var search = Search.make(seed, strategy: strategy, knobs: knobs, processors: processors)
@@ -430,7 +392,7 @@ type Search implements Scheduler
 		end 'held'
 	end 'searchBegins'
 
-	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors ProcessorChoices = ProcessorChoices.every()) returns Search
+	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors casewords.ProcessorChoices = casewords.ProcessorChoices.every()) returns Search
 		var clock = interp.Rng.stream(seed, of: interp.DrawStream.clockJumps)
 		let jumpRate = rateOf(clock)
 		var spuriousDraws = interp.Rng.stream(seed, of: interp.DrawStream.spuriousEnds)
@@ -440,7 +402,7 @@ type Search implements Scheduler
 		let selfEndRate = rateOf(breaks)
 		let cutRate = rateOf(breaks)
 		var processorDraws = interp.Rng.stream(seed, of: interp.DrawStream.processors)
-		let processorCount = processors.drawn(processorDraws)
+		let processorCount = drawnProcessors(processors, rng: processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
 		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, reachesAgainAt: 0, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: GaveUp.nobody, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: DeferredKnobs.begun}
@@ -658,7 +620,7 @@ type Search implements Scheduler
 		return InodeDraw.reused(inodes.intN(freed))
 	end 'inodeOf'
 
-	function processors() returns ProcessorCount
+	function processors() returns casewords.ProcessorCount
 		return processorCount
 	end 'processors'
 end 'Search'
@@ -672,13 +634,13 @@ function othersThan(runnable ThreadIndexes, running ThreadIndex) returns ThreadI
 end 'othersThan'
 
 // searchText is the search of a seed in a line, with how its run holds the stores and where the search starts.
-function searchText(seed ir.Word, calibrated Count, processors ProcessorChoices, start SearchStart) returns String
+function searchText(seed ir.Word, calibrated Count, processors casewords.ProcessorChoices, start SearchStart) returns String
 	let search = Search.drawn(seed, calibrated: calibrated, processors: processors, start: start)
 	return "{search.describe()}{StoreBuffers.drawn(seed, processors: search.processors()).note()}{start.note()}"
 end 'searchText'
 
 // searchedStores are the store buffers of a search's run, which hold nothing until the search begins.
-function searchedStores(seed ir.Word, processors ProcessorCount, start SearchStart) returns StoreBuffers
+function searchedStores(seed ir.Word, processors casewords.ProcessorCount, start SearchStart) returns StoreBuffers
 	var buffers = StoreBuffers.drawn(seed, processors: processors)
 	if start.isMarked() then buffers.defers()
 	return buffers
@@ -711,7 +673,7 @@ export union Schedule
 	roundRobin
 	calibrating(mark Marking)
 	lingering(calibrated Count)
-	searched(calibrated Count, processors ProcessorChoices, start SearchStart)
+	searched(calibrated Count, processors casewords.ProcessorChoices, start SearchStart)
 
 	export function text(seed ir.Word) returns String
 		return match self 'schedule'
@@ -742,7 +704,7 @@ export union Schedule
 	end 'mark'
 
 	// stores are the store buffers of a run of seed on a number of processors, which hold nothing in a round robin.
-	function stores(seed ir.Word, processors ProcessorCount) returns StoreBuffers
+	function stores(seed ir.Word, processors casewords.ProcessorCount) returns StoreBuffers
 		match self 'schedule'
 			roundRobin or
 			calibrating or
@@ -779,3 +741,7 @@ end 'Schedule'
 export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Marking) returns ModelOutcome
 	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.calibrating(mark), steps: steps, races: RaceMode.unwatched)
 end 'calibrationRun'
+
+function drawnProcessors(choices casewords.ProcessorChoices, mutates rng interp.Rng) returns casewords.ProcessorCount
+	return table.itemAt(choices.counts, at: rng.intN(choices.counts.count()))
+end 'drawnProcessors'

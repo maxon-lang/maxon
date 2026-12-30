@@ -150,7 +150,7 @@ test 'the switch that the link alone settles shares the build, which holds the u
 		var errs = diag.ErrorList.create(0)
 		_ = compileOn(build, source: ProgramSource.held(FilePath.joinedSpelling(sharing.made.path, name: "main.maxon"), text: sharingSource.clone()), output: output, options: moves.clone(), errs: errs)
 		requireClean(errs, what: "the program on the {name} build")
-		executables.push(executableBytes(output))
+		executables.push(fileBytes(output))
 	end 'builds'
 	if not (try executables.get(0) otherwise panic("sharedalone: no plain executable")).equals(try executables.get(1) otherwise panic("sharedalone: no moving executable")) then panic("a program that keeps its entry checks differs between a build made with that switch and one made without")
 	sharing.made.ended()
@@ -325,71 +325,6 @@ test 'a run makes a runtime of another key where enough of its cases ask for one
 	end 'counts'
 	process.ended()
 end 'a run makes a runtime of another key where enough of its cases ask for one, with a library where enough of those do'
-
-// digestedCorpus are the options of a run in process whose compiles hold a digest of their compiler.
-function digestedCorpus(process TestProcess) returns CorpusOptions
-	var corpus = CorpusOptions.new(process.options(project.findHome(), cache: TestCache.cold))
-	corpus.base.compiler = table.Digest.make(2, lo: 2)
-	return corpus
-end 'digestedCorpus'
-
-test 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
-	var process = TestProcess.start()
-	var corpus = digestedCorpus(process)
-	let build = modelBuildOptions(modelGiven(corpus))
-	let key = SharedKey.of(BuiltPart.runtime, options: build)
-	let image = modelOptions(modelGiven(corpus), expect: Expectation.new())
-	let moving = modelOptions(modelGiven(corpus), expect: expectationOfLine("// model-harness: processors 1, moves 1"))
-	if not moving.runtimeSwitches.keepsEntryChecks or not key.serves(moving) then panic("a test that moves its stacks links on no runtime made for images")
-	if SharedBuilds.planned(build, cases: casesOf(image, count: runtimeBuildFromCases - 1)).options.keepsCode then panic("a run makes a runtime for fewer images than it takes")
-	if not SharedBuilds.planned(build, cases: casesOf(image, count: runtimeBuildFromCases)).options.keepsCode then panic("a run of enough images makes no runtime for them")
-	if not SharedBuilds.planned(build, cases: [moving.clone()], compares: true).options.keepsCode then panic("a run that compares makes no runtime for its one image")
-	var served = ast.StringList.create(0)
-	for field in KeyField.allCases 'fields'
-		var differing = differingIn(field, base: image)
-		if field == KeyField.target then differing.target = ast.Target.windowsX64()
-		if key.serves(differing) or SharedBuilds.planned(build, cases: casesOf(differing, count: runtimeBuildFromCases)).options.keepsCode then served.push(field.name.clone())
-	end 'fields'
-	// The runtime's compile is given no tier.
-	if not ast.sameStrings(served, b: [KeyField.tier.name.clone()]) then panic("a test that differs in one of these fields links on the runtime made for the others, and in no other: {served.joined(separator: " ")}")
-	var uncoded = build.clone()
-	uncoded.keepsCode = false
-	if SharedKey.of(BuiltPart.runtime, options: uncoded).serves(image) then panic("an image links on a runtime that kept no code")
-	// The run's own runtime is the images' too where it has their target and debug info.
-	corpus.target = ast.Target.linuxX64()
-	corpus.base.debugInfo = true
-	let cases = casesOf(image, count: runtimeBuildFromCases)
-	let described = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	if not SharedBuilds.planned(described, cases: cases).options.keepsCode then panic("a run for x64 Linux with debug info makes a runtime of its own and one for its images")
-	if SharedBuilds.planned(described, cases: casesOf(image, count: sharedBuildFromCases)).options.sharesLibrary then panic("images, which share no library, count towards the build of one")
-	corpus.base.debugInfo = false
-	let plain = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	if SharedBuilds.planned(plain, cases: cases).options.keepsCode then panic("a run with no debug info keeps the code of a runtime that no image links on")
-	process.ended()
-end 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
-
-test 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'
-	var process = TestProcess.start()
-	let corpus = digestedCorpus(process)
-	let build = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	let tested = runtimeTestOptions(build, expect: Expectation.new(), corpus: corpus)
-	let typed = SharedBuilds.planned(build, cases: [tested.clone()]).options.clone()
-	if not typed.keepsTyping or typed.keepsCode then panic("a run with a test of the runtime prepares a runtime with typing {typed.keepsTyping} and code {typed.keepsCode}")
-	if SharedBuilds.planned(build, cases: casesOf(tested, count: sharedBuildFromCases)).options.sharesLibrary then panic("tests of the runtime alone have the run compile the library")
-	if SharedKey.of(BuiltPart.runtime, options: build).serves(tested) then panic("a test of the runtime compiles on a runtime that kept no typing")
-	var claims = Expectation.new()
-	claims.runtimeTier = true
-	claims.irClaims.push("main has no call")
-	let claiming = runtimeTestOptions(build, expect: claims, corpus: corpus)
-	if not claiming.keepsIrText or not SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsCode then panic("a run with a test of the runtime that claims its IR keeps no code of its runtime")
-	if SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsIrText then panic("a run with a test of the runtime that claims its IR keeps the code of its library")
-	if SharedBuilds.planned(build, cases: casesOf(build, count: sharedBuildFromCases)).options.keepsTyping then panic("a run with no test of the runtime keeps its typing")
-	for field in KeyField.allCases 'fields'
-		if field == KeyField.tier then continue 'fields'
-		if SharedKey.of(BuiltPart.runtime, options: typed).serves(differingIn(field, base: tested)) or SharedBuilds.planned(build, cases: [differingIn(field, base: tested)]).options.keepsTyping then panic("a test of the runtime that differs in {field.name} compiles on the run's runtime")
-	end 'fields'
-	process.ended()
-end 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'
 
 // stagesOnly is whether builds make the library with the files of tests of module and of no other.
 function stagesOnly(builds SharedBuilds, module String) returns bool

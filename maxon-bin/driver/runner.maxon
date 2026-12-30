@@ -49,12 +49,6 @@ function defaultExecutables(workers Count) returns Count
 	return half
 end 'defaultExecutables'
 
-// runWorkers is how many workers the runtime runs the run on, as it counts them: the count MAXON_MAX_PROCS gives,
-// else the processors the process may use (its affinity, and on Linux its cgroup's CPU quota). Every runner takes its width from here.
-function runWorkers() returns Count
-	return Scheduler.processorCount()
-end 'runWorkers'
-
 // Job is one test of a run: a program or project of the corpus, or a test of a spec file.
 union Job
 	corpus(value CorpusJob)
@@ -1302,6 +1296,218 @@ function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) r
 	return honours
 end 'probedHonours'
 
+let ipv6Loopback = "::1"
+
+// The naps that the wake probe has `sleep` take, of no time and of a millisecond, and how many of each.
+let noNap = "0"
+
+let millisecondNap = "0.001"
+
+let napsOfEach = 100
+
+// A period and a quarter of the millisecond nap.
+let wakeBoundNanos = 1250000
+
+// The deadlines of the processes that the probes start, each inside its probe's own, so that the probe is what ends and names
+// a process that hung. openssl's is above what its first start takes, which is seconds. A nap's leaves the naps before a hung
+// one the rest of the probe's deadline.
+let opensslDeadlineMs = 25000
+
+let napDeadlineMs = 8000
+
+extension HostCapability
+	// probeDeadlineMs is how long the probe program may run: one that starts processes of the host has the deadline of any program
+	// that does.
+	function probeDeadlineMs() returns Count
+		return match self 'capability'
+			ipv6 gives testRunDeadlineMs
+			openssl or
+			submillisecondWake gives hostProcessDeadlineMs
+		end 'capability'
+	end 'probeDeadlineMs'
+
+	// probeSource is the program that finds the capability where the run's cases run, started through the run's runner: it exits
+	// probePresentExit on a host that has it and probeAbsentExit on one that lacks it. IPv6 is there when a listener binds the
+	// loopback address ::1, as Go's supportsIPv6 asks, since a kernel without it refuses the bind as it would the case's.
+	function probeSource() returns String
+		return match self 'capability'
+			ipv6 gives "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"{ipv6Loopback}\", port: 0) otherwise return {probeAbsentExit}\n\ttry listener.close() otherwise return {probeFailedExit}\n\treturn {probePresentExit}\nend 'main'\n"
+			openssl gives opensslProbe()
+			submillisecondWake gives submillisecondWakeProbe()
+		end 'capability'
+	end 'probeSource'
+end 'HostCapability'
+
+// opensslReading is the openssl probe's `readVersion`: the exit code that a line of `openssl version` comes to. A line that
+// does not name OpenSSL lacks the capability, LibreSSL's among them, whose s_client has no -verify_hostname. An OpenSSL line
+// is read by the three numbers of its version, whatever follows them, and one without them has no reading.
+function opensslReading() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("function readVersion(line String) returns ExitCode throws ParseError")
+	lines.push("\tlet words = line.split(\" \")")
+	lines.push("\tlet name = try words.get(0) otherwise return {probeAbsentExit}")
+	lines.push("\tif name != \"OpenSSL\" then return {probeAbsentExit}")
+	lines.push("\tif words.count() < 2 then throw ParseError.invalidFormat")
+	lines.push("\tlet parts = words.get(1).split(\".\")")
+	lines.push("\tif parts.count() < 3 then throw ParseError.invalidFormat")
+	lines.push("\tlet major = try Count.fromString(parts.get(0))")
+	lines.push("\tlet minor = try Count.fromString(parts.get(1))")
+	lines.push("\tlet third = parts.get(2)")
+	lines.push("\tlet suffix = third.trimStart(CharacterSet.decimalDigits)")
+	lines.push("\tlet digits = try third.byteLength() - suffix.byteLength() otherwise throw ParseError.invalidFormat")
+	lines.push("\tlet patch = try Count.fromString(third.sliceBytes(0, endPos: digits))")
+	lines.push("\tif major > {opensslMajor} or (major == {opensslMajor} and (minor > {opensslMinor} or (minor == {opensslMinor} and patch >= {opensslPatch}))) then return {probePresentExit}")
+	lines.push("\treturn {probeAbsentExit}")
+	lines.push("end 'readVersion'")
+	return "{lines.joined(separator: newlineText)}{newlineText}"
+end 'opensslReading'
+
+// opensslProbe asks the openssl on PATH its version, and never the one MAXON_OPENSSL names: a program that needs the
+// capability may itself be what MAXON_OPENSSL names. One that cannot start, for whatever reason, lacks the capability.
+function opensslProbe() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("function main() returns ExitCode")
+	lines.push("\tvar configuration = Configuration.create(Executable.name(\"openssl\"), deadline: {opensslDeadlineMs})")
+	lines.push("\tconfiguration.arguments = [\"version\"]")
+	lines.push("\tconfiguration.standardInput = InputSource.none")
+	lines.push("\tlet result = try configuration.run() otherwise (error) 'unrun'")
+	lines.push("\t\tmatch error 'why'")
+	lines.push("\t\t\texecutableNotFound or")
+	lines.push("\t\t\tfoundRelativeToWorkingDirectory or")
+	lines.push("\t\t\tspawnFailed or")
+	lines.push("\t\t\tbusy then return {probeAbsentExit}")
+	lines.push("\t\t\tioFailed or")
+	lines.push("\t\t\ttimeout or")
+	lines.push("\t\t\ttreeNotEnded or")
+	lines.push("\t\t\tdetachRefused or")
+	lines.push("\t\t\tinputTooLarge or")
+	lines.push("\t\t\toutputTooLong or")
+	lines.push("\t\t\tstatusLost or")
+	lines.push("\t\t\toutputHeld then break")
+	lines.push("\t\tend 'why'")
+	lines.push("\t\tprintError(\"openssl version: \{error.displayReason()\}\\n\")")
+	lines.push("\t\treturn {probeFailedExit}")
+	lines.push("\tend 'unrun'")
+	lines.push("\tvar verdict = {probeFailedExit} as ExitCode")
+	lines.push("\tif result.succeeded() then verdict = try readVersion(result.stdout.trim()) otherwise {probeFailedExit}")
+	lines.push("\tif verdict == {probeFailedExit} then printError(\"openssl version \{result.status.description()\}: \{result.stderr\}\{result.stdout\}\\n\")")
+	lines.push("\treturn verdict")
+	lines.push("end 'main'")
+	return "{opensslReading()}{lines.joined(separator: newlineText)}{newlineText}"
+end 'opensslProbe'
+
+// submillisecondWakeProbe times `sleep` and never a wait of Maxon's own runtime (sleep, a ticker): a regression
+// of the runtime would then read as a coarse host, and skip the test that is there to catch it. What a start and its wait cost
+// is in the naps of no time and of a millisecond alike, so the difference of their lower quartiles is what the wake adds.
+// Only Linux is measured: elsewhere the runtime waits on the system's high-resolution timer and `sleep` does not, so timing
+// `sleep` could refuse a host that a case passes on.
+function submillisecondWakeProbe() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("#if os(Linux)")
+	lines.push("\ttypealias Naps = Array with DurationNanos")
+	lines.push("\tfunction napped(length String, mutates naps Naps) returns bool")
+	lines.push("\t\tvar configuration = Configuration.create(Executable.name(\"sleep\"), deadline: {napDeadlineMs})")
+	lines.push("\t\tconfiguration.arguments = [length.clone()]")
+	lines.push("\t\tconfiguration.standardInput = InputSource.none")
+	lines.push("\t\tlet started = Clock.nowNanos()")
+	lines.push("\t\tlet result = try configuration.run() otherwise (error) 'unrun'")
+	lines.push("\t\t\tprintError(\"sleep \{length\}: \{error.displayReason()\}\\n\")")
+	lines.push("\t\t\treturn false")
+	lines.push("\t\tend 'unrun'")
+	lines.push("\t\tnaps.push(Clock.elapsedNanos(started))")
+	lines.push("\t\tif result.succeeded() then return true")
+	lines.push("\t\tprintError(\"sleep \{length\} \{result.status.description()\}: \{result.stderr\}\\n\")")
+	lines.push("\t\treturn false")
+	lines.push("\tend 'napped'")
+	lines.push("\tfunction lowerQuartile(mutates naps Naps) returns DurationNanos")
+	lines.push("\t\tnaps.sort()")
+	lines.push("\t\treturn try naps.get({napsOfEach} / 4) otherwise panic(\"a set of naps is short\")")
+	lines.push("\tend 'lowerQuartile'")
+	lines.push("#endif")
+	lines.push("function main() returns ExitCode")
+	lines.push("\t#if os(Linux)")
+	lines.push("\t\tvar empty = Naps.create(0)")
+	lines.push("\t\tvar timed = Naps.create(0)")
+	lines.push("\t\tfor _ in 0 upto {napsOfEach} 'turns'")
+	lines.push("\t\t\tif not napped(\"{noNap}\", naps: empty) then return {probeFailedExit}")
+	lines.push("\t\t\tif not napped(\"{millisecondNap}\", naps: timed) then return {probeFailedExit}")
+	lines.push("\t\tend 'turns'")
+	lines.push("\t\tlet limit = try lowerQuartile(empty) + {wakeBoundNanos} otherwise panic(\"the naps outlast the clock\")")
+	lines.push("\t\tif lowerQuartile(timed) <= limit then return {probePresentExit}")
+	lines.push("\t\treturn {probeAbsentExit}")
+	lines.push("\t#else")
+	lines.push("\t\treturn {probePresentExit}")
+	lines.push("\t#endif")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: newlineText)}{newlineText}"
+end 'submillisecondWakeProbe'
+
+// A probe program says what it found by its exit code; any other end of it is a failure of the probe, never an absence.
+let probePresentExit = 0 as ExitCode
+
+let probeAbsentExit = 1 as ExitCode
+
+let probeFailedExit = 2 as ExitCode
+
+// probeReportSubject is what a probe program is called in the report of the processes it left running.
+let probeReportSubject = "probe"
+
+// ProbeVerdict is what the run of a capability's probe program says: the host has it, lacks it, or the probe failed, which
+// stops the run.
+union ProbeVerdict
+	present
+	absent
+	failed(reason String)
+end 'ProbeVerdict'
+
+// probeVerdictOf is the verdict of a probe program's run through the runner, which ran says.
+function probeVerdictOf(capability HostCapability, runner TargetRunner, consumes ran ExecutableRun) returns ProbeVerdict
+	let what = "the probe of {hostDirective}: {capability.rawValue} through {runnerName(runner)}"
+	return match consumes ran 'ran'
+		ran(out) gives exitVerdict(target.shellExitCodeOf(out.status), what: what, stderr: out.stderr)
+		leftRunning(_, running) gives ProbeVerdict.failed("{what}: {leftRunningReport(probeReportSubject, entries: running)}")
+		cannotStart(reason) gives ProbeVerdict.failed("{what} did not start: {reason}")
+		timedOut(report) gives ProbeVerdict.failed("{what} timed out: {report}")
+		lost(report) gives ProbeVerdict.failed("{what}: {report}")
+		cut(report) gives ProbeVerdict.failed("{what}: {report}")
+	end 'ran'
+end 'probeVerdictOf'
+
+function exitVerdict(code ExitCode, what String, stderr String) returns ProbeVerdict
+	if code == probePresentExit then return ProbeVerdict.present
+	if code == probeAbsentExit then return ProbeVerdict.absent
+	return ProbeVerdict.failed("{what} exited {target.exitCodeText(code as Count)}, which is neither {probePresentExit} (present) nor {probeAbsentExit} (absent); stderr: {trimSpace(stderr)}")
+end 'exitVerdict'
+
+// probesPresent is whether the host where the run's cases run has the capability: its probe program is compiled on the run's
+// runtime for target and started once through runner, as the program the run numbers serial, with its pins. A target that refuses
+// the probe program (wasm32-wasi has no sockets: every error of its compile is E3104) has none of the capability. A probe that
+// fails stops the run, and one with no directory to run in is refused.
+function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool throws ast.OutputRefusal
+	let what = "{capability.rawValue}"
+	let root = try emptyTemporaryDirectory(shared.scratches, use: "maxon-host-probe", of: what)
+	// Windows searches the running executable's directory before PATH, so a probe named openssl would start itself.
+	let verdict = try probeVerdictOf(capability, runner: runner, ran: runSourceUnlessRefused(shared, dir: root.path, name: "host-probe-{what}", source: capability.probeSource(), target: target, runner: runner, deadlineMs: capability.probeDeadlineMs(), what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: HeldRunEnd.unheld)) otherwise ProbeVerdict.absent
+	_ = removeNamingStuck(shared.scratches, directory: root, command: commandline.testCommandName, where: "left by the probe of {hostDirective}: {what}")
+	return match consumes verdict 'verdict'
+		present gives true
+		absent gives false
+		failed(reason) panic("hostcaps: {reason}")
+	end 'verdict'
+end 'probesPresent'
+
+// probedCapabilities are the capabilities of needed that the host where the run's cases run has, each probed once through the
+// run's runner (probesPresent). A run that only compiles holds every one present, since it runs no program and so probes none.
+function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins) returns HostCapabilities throws ast.OutputRefusal
+	if compilesOnly then return HostCapability.allCases
+	var present = HostCapabilities.create(0)
+	for (serial, capability) in needed.enumerated() 'needed'
+		let probed = try probesPresent(capability, shared: shared, runner: runner, target: target, pins: pins, serial: serial as Count)
+		if probed then present.push(capability)
+	end 'needed'
+	return present
+end 'probedCapabilities'
+
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
 // process exits with, which the last result the board took in left, once every lane and the board have ended, and which a run
 // that could not remove its own scratch directory ends with an error.
@@ -1439,3 +1645,99 @@ function doneBuilt(consumes result TestResult, exe String, built bool, debugInfo
 	if built then try discarded(exe, debugInfo: debugInfo) otherwise ignore
 	return Staged.done(result)
 end 'doneBuilt'
+
+// differentOutputWords are the runner's words that a run of another exit code or output holds.
+function differentOutputWords() returns String
+	var words = ast.StringList.create(0)
+	for word in RunnerWord.allCases 'runner'
+		if word.showsAsDifferentOutput() then words.push(word.rawValue.clone())
+	end 'runner'
+	return words.joined(separator: ", ")
+end 'differentOutputWords'
+
+// Departure is how the interpreter's run under one schedule left passing: the first thing in it that is not what the program
+// expects, with the failure that says so.
+union Departure
+	violated(detail String)
+	timedOut(detail String)
+	halted(why casewords.HaltReason, detail String)
+	differed(detail String)
+
+	function detail() returns String
+		return match self 'departure'
+			violated(text) gives text.clone()
+			timedOut(text) gives text.clone()
+			halted(_, text) gives text.clone()
+			differed(text) gives text.clone()
+		end 'departure'
+	end 'detail'
+end 'Departure'
+
+// ScheduleRun is the interpreter's run of a program under one schedule: it passed, asking for the program to be run under so many
+// schedules, or it departed.
+union ScheduleRun
+	passed(schedules Count)
+	departed(departure Departure)
+end 'ScheduleRun'
+
+// refuseRuntimeMarkers refuses the markers of a test of the runtime, which always runs natively.
+function refuseRuntimeMarkers(mutates expect Expectation, file String)
+	if expect.markers.isMarked() then expect.refusals.push("{file}: {malformedMarkerText("a test of the runtime always runs natively, and the interpreter does not run it: remove the line")}")
+end 'refuseRuntimeMarkers'
+
+// departureResult is the result of an interpreted run on system that left passing: a failure, unless a marker names the way it left.
+function departureResult(departure Departure, markers NativeOnlyMarkers, system ast.TargetSystem, home ast.Home) returns TestResult
+	let held = try markers.appliedTo(system) otherwise return TestResult.failed(departure.detail())
+	if held.word.holdsAfter(departure) then return TestResult.of(TestOutcome.testPassed)
+	return TestResult.failed("{departure.detail()}\n{held.departureNote(departure, home: home)}")
+end 'departureResult'
+
+// unneededMarkerResult is the result of an interpreted run on system that passed under every schedule it was given.
+function unneededMarkerResult(markers NativeOnlyMarkers, system ast.TargetSystem) returns TestResult
+	let held = try markers.appliedTo(system) otherwise return TestResult.of(TestOutcome.testPassed)
+	return TestResult.failed("the interpreter's run passes under every schedule it was given, so the marker names nothing: remove `{held.line()}`")
+end 'unneededMarkerResult'
+
+extension RunnerWord
+	// showsAsDifferentOutput is whether a run that holds the word gives another exit code or standard output, and not a timeout.
+	function showsAsDifferentOutput() returns bool
+		return match self 'word'
+			steps gives false
+			platform gives true
+		end 'word'
+	end 'showsAsDifferentOutput'
+end 'RunnerWord'
+
+extension MarkerWord
+	function showsDifferentOutput() returns bool
+		return match self 'word'
+			halts(_) gives false
+			runner(word) gives word.showsAsDifferentOutput()
+		end 'word'
+	end 'showsDifferentOutput'
+
+	// holdsAfter is whether the word names the way the interpreter's run left passing. A violation of the memory model is no
+	// word's.
+	function holdsAfter(departure Departure) returns bool
+		return match departure 'departure'
+			violated(_) gives false
+			timedOut(_) gives self.isRunner(RunnerWord.steps)
+			halted(why, _) gives self.isHalt(why)
+			differed(_) gives self.showsDifferentOutput()
+		end 'departure'
+	end 'holdsAfter'
+end 'MarkerWord'
+
+extension NativeOnlyMarker
+	// departureNote says why this marker does not hold after the departure, and the line to write instead.
+	function departureNote(departure Departure, home ast.Home) returns String
+		let marked = "the program says `{line()}`"
+		let advice = "model it, or make it halt with a reason row of maxon-bin/ir/runtime_entries.tsv" if home.inCheckout() else "report the discrepancy with a reproducing program"
+		return match departure 'departure'
+			violated(_) gives "{marked}, and a violation of the memory model is no reason a program is not run by the interpreter: fix the program or the interpreter"
+			timedOut(_) gives "{marked}, but the interpreter's run ends at its step limit: write `{lineSaying(RunnerWord.steps.rawValue)}`"
+			halted(why, _) gives "{marked}, but the interpreter's run halts for {why.rawValue}: write `{lineSaying(why.rawValue)}`"
+			differed(_) gives "{marked}, but the interpreter's run gives another exit code or output than the executable's, which only these words of the runner's name: {differentOutputWords()}. Write the one that names what the program depends on; where it depends on none, the interpreter does not model something the program uses: {advice}"
+		end 'departure'
+	end 'departureNote'
+end 'NativeOnlyMarker'

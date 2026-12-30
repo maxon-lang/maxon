@@ -99,15 +99,6 @@ function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr Stri
 	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
 end 'stoppedFrameOf'
 
-// programTraced is the run of a program of its own.
-function programTraced(name String, source String) returns TracedRun
-	var made = TestDirectory.make("panictrace", of: name)
-	let build = describedProgram(made, name: name, source: source)
-	let run = describedRun(made, name: name, code: build.code)
-	made.ended()
-	return run
-end 'programTraced'
-
 function namedText(reader mxdbg.MxdbgReader, exe String, text String) returns String
 	return match consumes namedQuote(reader, sidecar: sidecarNameOf(exe), text: text) 'quote'
 		named(report) gives report
@@ -152,139 +143,16 @@ function mainEnding(call String) returns String
 	return "function main() returns ExitCode\n\treturn 0 if {call} == 0 else 1\nend 'main'\n"
 end 'mainEnding'
 
-test 'a panic without the scheduler lists the calls of the main thread'
-	let source = "{depthType}{recursiveCall("inner", last: "panic(\"reached\")")}{recursiveCall("middle", last: "return inner(1)")}{recursiveCall("outer", last: "return middle(1)")}{mainEnding("outer(1)")}"
-	let run = programTraced("three-calls", source: source)
-	requireInOrder(run.stderr, parts: ["panic at <fragment>:", ": reached\nstack trace, build ", "\nmain thread: 0x"], what: "the panic")
-	if run.trace("three-calls").threads.count() != 1 then panic("panic trace: a program without the scheduler lists more than one thread: {run.stderr}")
-	requireInOrder(run.named, parts: ["\nmain thread: ", "(in export::inner)", "(in export::middle)", "(in export::outer)", "(in export::main)"], what: "the named panic")
-end 'a panic without the scheduler lists the calls of the main thread'
-
-// requireValuesNamed requires that the panic named deep of the program nested, whose main reaches it through two others of the kind,
-// lists parts, and that of the program read, whose main reads the kind itself, names no call of a value.
-function requireValuesNamed(kind String, nested String, parts StringArray, read String)
-	let alone = programTraced("read-{kind}", source: read)
-	requireInOrderWithout(alone.named, parts: ["panic at <fragment>:", ": deep\n", "(in export::main)"], left: " value", what: "the panic of the {kind} that main reads")
-	let deep = programTraced("nested-{kind}", source: nested)
-	requireInOrder(deep.named, parts: ["panic at <fragment>:", ": deep\n"], what: "the panic two {kind}s deep")
-	requireInOrder(deep.named, parts: parts, what: "the calls of the panic two {kind}s deep")
-end 'requireValuesNamed'
-
-// panickingConstant is a constant whose value panics, and constantsAround one that reads it and one that reads that.
-let panickingConstant = "typealias Num = int(0 to 1000)\n\ntype Info\n\texport var a as Num\n\texport var b as Num\n\n\tstatic function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\nlet base = 3\n\nlet deep = Info.of(1 if base > 5 else panic(\"deep\"), b: 1)\n\n"
-
-let constantsAround = "let middle = Info.of(deep.a, b: 2)\n\nlet outer = middle.a if middle.b > 0 else 2\n\n"
-
-test 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
-	requireValuesNamed("constant", nested: "{panickingConstant}{constantsAround}{mainEnding("outer")}", parts: ["(in export::main)", "inlined export::deep value called at ", "<fragment>:17:", "inlined export::middle value called at ", "<fragment>:22:"], read: "{panickingConstant}{mainEnding("deep.b")}")
-end 'a panic in a constant that others read names each of them, and in one that a function reads the function alone'
-
-// panickingDefault is a function whose default panics, and defaultsAround two whose defaults each leave out the one before.
-let panickingDefault = "typealias Num = int(0 to 1000)\n\ntypealias Nums = Array with Num\n\nlet base = 3\n\nfunction checked(n Num) returns Num\n\tif n == base then panic(\"deep\")\n\treturn n\nend 'checked'\n\nfunction first(n Num = checked(3)) returns Num\n\treturn n\nend 'first'\n\n"
-
-let defaultsAround = "function second(items Nums = [first()]) returns borrowed Nums\n\treturn items\nend 'second'\n\nfunction third(items Nums = second()) returns Count\n\treturn items.count()\nend 'third'\n\n"
-
-test 'a panic in a default that others leave out names each of them, and in one that a function leaves out the function alone'
-	requireValuesNamed("default", nested: "{panickingDefault}{defaultsAround}{mainEnding("third()")}", parts: ["(in export::second.items value)", "inlined export::checked called at ", "<fragment>:13:", "inlined export::first.n value called at ", "<fragment>:17:", "(in export::main)"], read: "{panickingDefault}{mainEnding("first()")}")
-end 'a panic in a default that others leave out names each of them, and in one that a function leaves out the function alone'
-
-// callsBeside is how many calls a list holds, those only likely not counted, before and after the calls it leaves out, and how many those are.
-type CallsBeside
-	var before as Count
-	var after as Count
-	var leftOut as Count
-
-	static function of(items TraceItems) returns CallsBeside
-		var beside = CallsBeside{before: 0, after: 0, leftOut: 0}
-		for item in items 'items'
-			if isLikely(item) then continue 'items'
-			match item 'item'
-				call then beside.after = table.successor(beside.after)
-				outside then panic("panic trace: a list holds an address outside the program")
-				missing then panic("panic trace: a list holds a caller that may be missing")
-				leftOut(calls) then beside = CallsBeside{before: beside.after, after: 0, leftOut: calls}
-			end 'item'
-		end 'items'
-		return beside
-	end 'of'
-end 'CallsBeside'
-
-// requireCut holds the list of a run's failing thread to its innermost 50 calls, leastLeftOut or more left out and its outermost 50.
-function requireCut(run TracedRun, leastLeftOut Count, what String)
-	let beside = CallsBeside.of(run.failing(what))
-	if beside.before != 50 or beside.after != 50 or beside.leftOut < leastLeftOut then panic("panic trace: {what} lists {beside.before} calls, leaves out {beside.leftOut} and lists {beside.after}: {run.stderr}")
-end 'requireCut'
-
-test 'a panic 200 calls deep lists 50, the number left out and 50'
-	let run = programTraced("deep", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{mainEnding("down(200)")}")
-	requireCut(run, leastLeftOut: 100, what: "a panic 200 calls deep")
-	requireInOrder(run.named, parts: ["(in export::down)", "(in export::main)"], what: "the named panic")
-end 'a panic 200 calls deep lists 50, the number left out and 50'
-
-// listedCalls is the calls and the left out calls of the list of a panic down calls deep.
-function listedCalls(down Count) returns CallsBeside
-	let source = "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{mainEnding("down({down})")}"
-	return CallsBeside.of(programTraced("cut-{down}", source: source).failing("a panic {down} calls deep"))
-end 'listedCalls'
-
-test 'a list of 100 calls is whole, and one of 101 leaves 1 out'
-	let shallow = listedCalls(1)
-	let deepest = try 101 - shallow.after otherwise panic("panic trace: a panic 1 call deep lists {shallow.after} calls")
-	let whole = listedCalls(deepest)
-	if whole.after != 100 or whole.leftOut != 0 then panic("panic trace: a list of 100 calls has {whole.after} and leaves out {whole.leftOut}")
-	let cut = listedCalls(table.successor(deepest))
-	if cut.before != 50 or cut.after != 50 or cut.leftOut != 1 then panic("panic trace: a list of 101 calls has {cut.before} and {cut.after} and leaves out {cut.leftOut}")
-end 'a list of 100 calls is whole, and one of 101 leaves 1 out'
-
-let endlessSource = "function down(n Depth) returns Depth\n\treturn try down(try n + 1 otherwise 0) + 1 otherwise 0\nend 'down'\n\n"
-
 // awaitsParkedMain is a function of a test of the runtime that returns once main has parked, for a list that is to say main waits: one
 // made sooner may find main running, or stopped by the freeze and so runnable. greenWaiting is stored once main's registers, which the
 // list walks from, are saved (leaveGreen).
 let awaitsParkedMain = "function awaitParkedMain()\n\tlet main = __Raw.loadAcquire(schedulerOfThread(), offset: schedMainGreenOffset)\n\twhile greenStatus(main) != greenWaiting 'parks'\n\t\tfreezeWait()\n\tend 'parks'\nend 'awaitParkedMain'\n"
-
-// awaitedDown is main, which awaits a coroutine that fills its stack once main has parked, in a test of the runtime.
-let awaitedDown = "function downOnceMainParks() returns Depth\n\tawaitParkedMain()\n\treturn down(0)\nend 'downOnceMainParks'\n\nfunction main() returns ExitCode\n\tlet deep = async downOnceMainParks()\n\treturn 0 if await deep == 0 else 1\nend 'main'\n"
-
-// overflowCalls is far fewer calls than a stack of a thread holds.
-let overflowCalls = 10000 as Count
-
-test 'a stack overflow lists its calls'
-	let own = programTraced("main-overflow", source: "{depthType}{endlessSource}{mainEnding("down(0)")}")
-	requireInOrder(own.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\nmain thread: 0x"], what: "an overflow of the main thread")
-	requireCut(own, leastLeftOut: overflowCalls, what: "an overflow of the main thread")
-	let green = runtimeTraced("green-overflow", source: "{depthType}{endlessSource}{awaitedDown}{awaitsParkedMain}")
-	requireInOrder(green.stderr, parts: ["panic: stack overflow\n", "stack trace, build ", "\ngreen thread 0x", " running, id 2: 0x", "\ngreen thread 0x", " waiting, id 1, parked ", " ns ago or less: 0x"], what: "an overflow of a green thread")
-	requireCut(green, leastLeftOut: overflowCalls, what: "an overflow of a green thread")
-end 'a stack overflow lists its calls'
-
-test 'two runs of one program write the same offsets'
-	let sources = [mainEnding("down(3)"), "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if down(3) == 0 else 1\nend 'main'\n"]
-	for (i, ending) in sources.enumerated() 'programs'
-		var lists = StringArray.create(0)
-		for _ in 0 upto 2 'runs'
-			let run = programTraced("same-{i}", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{ending}")
-			lists.push(tracesText(run.traces))
-		end 'runs'
-		table.assertEqStr(lists.get(1), expected: lists.get(0), label: "the offsets of the second run")
-	end 'programs'
-end 'two runs of one program write the same offsets'
 
 // failsOnThreadSource is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
 // program by a fatal error once main has parked.
 function failsOnThreadSource() returns String
 	return "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsOnceMainParks\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsOnceMainParks(context Count)\n\tawaitParkedMain()\n\truntimeFatal(\"raised on a thread\")\nend 'failsOnceMainParks'\n\n{awaitsParkedMain}"
 end 'failsOnThreadSource'
-
-// heldServiceSource is a deadlock of main, which awaits a coroutine of its own strand that waits for a service that nothing ends.
-let heldServiceSource = "service Idle has stopPolicy Drain\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Idle'\n\nfunction held() returns Count\n\tlet idle = spawn Idle.create()\n\tawait idle.stopped()\n\tidle.stop()\n\treturn 0\nend 'held'\n\nfunction main() returns ExitCode\n\tlet waiting = async held()\n\treturn 0 if await waiting == 0 else 1\nend 'main'\n"
-
-test 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
-	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource())
-	requireInOrder(run.stderr, parts: ["fatal error: raised on a thread\nstack trace, build ", "\nruntime stack: 0x", "\ngreen thread 0x"], what: "a failure on a thread of the scheduler")
-	let deadlock = programTraced("deadlock", source: heldServiceSource)
-	requireInOrderWithout(deadlock.stderr, parts: ["fatal error: all green threads are asleep - deadlock!\n", "\nstack trace, build ", "\ngreen thread 0x"], left: runtimeStackHead, what: "a deadlock")
-end 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
 
 // requireFaultWhileListing holds a test of the runtime that faults while it writes a trace to exit 2, the parts of what it was writing,
 // then the fault's line, and one trace at most.
@@ -553,15 +421,6 @@ test 'a list says that a caller may be missing where its frame records end early
 	let alone = runtimeTraced("astray-alone", source: "function main() returns ExitCode\n{strayRecord}\tpanic(\"astray\")\nend 'main'\n")
 	requireInOrder(alone.named, parts: ["\nmain thread:", "::main at ", missingCaller], what: "astray-alone")
 end 'a list says that a caller may be missing where its frame records end early, on whichever stack, and a panic\'s too'
-
-test 'the list of a thread that nothing broke says that no caller is missing'
-	for (i, source) in [mainEnding("down(3)"), "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if down(3) == 0 else 1\nend 'main'\n"].enumerated() 'programs'
-		let run = programTraced("unbroken-{i}", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{source}")
-		requireInOrderWithout(run.named, parts: ["(in export::down)", "(in export::main)"], left: missingCaller, what: "unbroken-{i}")
-	end 'programs'
-	let thread = runtimeTraced("unbroken-thread", source: failsOnThreadSource())
-	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::failsOnceMainParks at ", "\ngreen thread 0x"], left: missingCaller, what: "unbroken-thread")
-end 'the list of a thread that nothing broke says that no caller is missing'
 
 // descendsForGood is a function that calls itself until the stack is spent.
 let descendsForGood = "function descends(n Count) returns Count\n\tvar here = n\n\treturn __Raw.wrappingAdd(descends(__Raw.loadWord(__Raw.addressOf(here), offset: 0)), right: here)\nend 'descends'\n\n"

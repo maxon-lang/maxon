@@ -1,0 +1,144 @@
+// A program compiled for the machine model, and one lowered for the interpreter, on what the compiles of a run share.
+
+union ModelDifference implements Error
+	part(description String)
+end 'ModelDifference'
+
+// ModelDigests are what a run that compares each shared build with the build alone compares of a program for the machine model: the digest
+// of its linked bytes and that of the code of its modules.
+type ModelDigests
+	var image as table.Digest
+	var code as table.Digest
+
+	static function of(p ast.Project, image ModelImage) returns ModelDigests
+		var bytes = table.Hasher.new()
+		for segment in image.linked.segments() 'segments'
+			bytes.addCount(segment.address)
+			bytes.addCount(segment.size)
+			bytes.addBytes(segment.bytes)
+		end 'segments'
+		var code = table.Hasher.new()
+		let ms = ast.ModuleState.ofProject()
+		for m in ast.modulesInOutputOrder(p) 'modules'
+			let functions = try image.lowered.get(m) otherwise panic("driver: module {m} of an image has no list of its code")
+			code.addCount(functions.count())
+			for f in functions 'functions'
+				addWholeCode(code, p: p, ms: ms, f: f)
+			end 'functions'
+		end 'modules'
+		return ModelDigests{image: bytes.digest(), code: code.digest()}
+	end 'of'
+
+	function difference(other ModelDigests) throws ModelDifference
+		if not image.equals(other.image) then throw ModelDifference.part("the machine model's image")
+		if not code.equals(other.code) then throw ModelDifference.part("the code that the machine model runs")
+	end 'difference'
+end 'ModelDigests'
+
+union SidecarRead
+	held(reader frozen with mxdbg.MxdbgReader)
+	unread
+end 'SidecarRead'
+
+union ModelComparison
+	measured(digests ModelDigests)
+	unmeasured
+end 'ModelComparison'
+
+// ModelProgram is a program compiled for the machine model: its image, the index that its runs share, what a reader that holds its
+// threads goes by, for a program that is compiled to be held, whether it was compiled on a build that others share, and what a run that
+// compares builds compares of it, for one. It keeps no project, whose trees and tables a lane would else hold for each of its harnesses.
+type ModelProgram
+	var image as ModelImage
+	var index as frozen with model.ProgramIndex
+	var held as SidecarRead
+	var onBuild as bool
+	var digests as ModelComparison
+
+	static function make(p ast.Project, consumes image ModelImage, onBuild bool, reader ModelReader) returns ModelProgram
+		let index = freeze(model.ProgramIndex.of(p, lowered: image.lowered, linked: image.linked))
+		var held = SidecarRead.unread
+		if reader == ModelReader.holds then held = SidecarRead.held(freeze(heldSidecar(p, linked: image.linked)))
+		var digests = ModelComparison.unmeasured
+		if reader == ModelReader.compares then digests = ModelComparison.measured(ModelDigests.of(p, image: image))
+		return ModelProgram{image: image, index: index, held: held, onBuild: onBuild, digests: digests}
+	end 'make'
+
+	// run runs the program on the machine model with args as its arguments, the first the name of its executable, env as its
+	// environment (NAME=VALUE), input its standard input, seed the seed of the bytes its getrandom gives and of a search, and
+	// schedule deciding which of its threads runs; races is what the run does with a race of its raw memory, and holding what holds its
+	// threads where the schedule is a search.
+	function run(args ast.StringList, env ast.StringList, consumes input ByteArray, seed ir.Word, schedule model.Schedule, steps Count, races model.RaceMode, consumes holding model.Holding = model.Holding.nothing, group model.ControlGroup = model.ControlGroup.none()) returns model.ModelOutcome
+		return model.run(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, seed: seed, schedule: schedule, steps: steps, races: races, holding: holding, group: group)
+	end 'run'
+
+	// calibrated is the calibration run of the program with these arguments, whose switch points a search of its run draws over
+	// (model.calibrationRun).
+	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, consumes mark model.Marking = model.Marking.unmarked) returns model.ModelOutcome
+		return model.calibrationRun(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps, mark: mark)
+	end 'calibrated'
+end 'ModelProgram'
+
+// ModelReader is what is done with a program compiled for the machine model besides running it: nothing, holding its threads
+// (ModelProgram.held), or comparing it with another build of it (ModelProgram.digests).
+enum ModelReader
+	runs
+	holds
+	compares
+end 'ModelReader'
+
+// compileForModel is the test of the runtime at file compiled for the machine model with options (modelOptions), as the corpus compiles a
+// test of the runtime for the target it runs, throwing Miss where it does not compile, with its errors, sorted, in errs. It is
+// compiled on build, what the compiles of a run share, where that serves it, and with the runtime otherwise, as a
+// replay is.
+function compileForModel(file String, options Options, reader ModelReader, mutates errs diag.ErrorList, build RuntimeShare = RuntimeShare.independent) returns ModelProgram throws Miss
+	var start = CompileStart.make(options, build: build, errs: errs)
+	let image = try start.image(ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'failed'
+		diag.sortErrors(errs)
+		throw Miss.notFound
+	end 'failed'
+	diag.sortErrors(errs)
+	return ModelProgram.make(start.p, image: image, onBuild: start.onBuild, reader: reader)
+end 'compileForModel'
+
+// modelOptions are the options of the compile for the machine model of a test of the runtime whose directives are expect.
+function modelOptions(given Options, expect Expectation, target String = commandline.modelTargetName) returns Options
+	var options = modelBuildOptions(given, target: target)
+	// Under `moves` every function keeps its entry check, so that a stack moves at any.
+	let asks = expect.harnessAsks()
+	options.runtimeSwitches.keepsEntryChecks = asks.stackMoves.isMoving()
+	options.searchedFrom = try SearchStart.named(try asks.searchedFrom.name()) otherwise SearchStart.automatic
+	return options
+end 'modelOptions'
+
+// modelBuildOptions are the options of the runtime that the programs of a run for the machine model are compiled on, and of each program
+// but for what its harness asks (modelOptions).
+function modelBuildOptions(given Options, target String = commandline.modelTargetName) returns Options
+	var options = testOptions(given)
+	options.target = targetOrPanic(target)
+	// A report of a race names the places of its accesses by the spans that only a build with debug info keeps.
+	options.debugInfo = true
+	options.verifyIr = given.verifyIr
+	options.keepsTyping = true
+	options.keepsCode = true
+	// A replay (modelReplayCommand) is given no runtime switch, so a run on the model takes none of a command's: a corpus's do not
+	// reach it.
+	options.runtimeSwitches = ast.RuntimeSwitches.none()
+	return options
+end 'modelBuildOptions'
+
+extension CompileStart
+	// lowered is the program of source checked and lowered for the interpreter, as a build lowers it and with no backend: the
+	// functions it runs are those of its generated modules, and what it cannot run is among errs.
+	function lowered(consumes self, source ProgramSource, mutates errs diag.ErrorList) returns CompiledProgram
+		var start = self
+		var generated as Generated
+		if let memory = try start.add(source, errs: errs) 'added'
+			generated = compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: Goal.lowered, output: "", options: start.options, errs: errs)
+		end 'added' else 'missing'
+			generated = Generated.nothing()
+		end 'missing'
+		generated = interpretable(start.p, generated: generated, errs: errs)
+		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
+	end 'lowered'
+end 'CompileStart'

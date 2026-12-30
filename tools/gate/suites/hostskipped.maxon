@@ -1,23 +1,64 @@
-// What the corpus's runner makes of a program's path and its targets, which the focused gate's selection of the cases follows.
+// What the corpus's runner makes of a program's path and its directives, which the focused gate's selection of the cases follows.
 
 // corpusModulesDirectory holds the corpus's projects, one directory each.
 let corpusModulesDirectory = "modules"
 
-// unsupportedTargetsDirective is unsupportedTargetsPrefix of maxon-bin/driver/test.maxon: a comment line that lists, apart by
+// unsupportedTargetsDirective is unsupportedTargetsPrefix of maxon-bin/driver/directives.maxon: a comment line that lists, apart by
 // commas, the targets a program does not run on.
 let unsupportedTargetsDirective = "// unsupported-targets:"
 
+// modelTargetDirective is modelTargetPrefix of maxon-bin/driver/directives.maxon: the line by which a test of the runtime asks for a
+// run on the Windows image of the machine model too.
+let modelTargetDirective = "// model-target:"
+
+// A line that begins with one of these, an expected compile error or a command line, leaves a program no run on the machine model
+// (modelImagesRunning of maxon-bin/driver/directives.maxon).
+let unmodelledDirectives = ["// expect-error:", "// build:", "// run:", "// test:", "// execute:", "// maxon:"]
+
+// modelTargetName and windowsModelTarget of maxon-bin/commandline: the targets of the machine model's two images.
+let linuxImageTarget = "x64-linux"
+
+let windowsImageTarget = "x64-windows"
+
+let byteOrderMark = "\uFEFF"
+
 // unsupportedOn is whether the text of a source file has a line that lists the target among those it does not run on.
 export function unsupportedOn(text String, target String) returns bool
-	for line in text.lines() 'lines'
-		let trimmed = line.trim()
-		let list = try trimmed.cutPrefix(unsupportedTargetsDirective).clone() otherwise continue 'lines'
-		for name in list.split(",") 'names'
-			if name.trim() == target then return true
+	return directiveLists(text, directive: unsupportedTargetsDirective, word: target)
+end 'unsupportedOn'
+
+// modelImageRuns is whether an image of the machine model runs the test of the runtime with this text. No image runs a test that
+// lists the image's target as unsupported, and the Windows image runs only a test that asks for it.
+export function modelImageRuns(text String) returns bool
+	for directive in unmodelledDirectives 'unmodelled'
+		if directiveValues(text, directive: directive).count() > 0 then return false
+	end 'unmodelled'
+	if not unsupportedOn(text, target: linuxImageTarget) then return true
+	return directiveLists(text, directive: modelTargetDirective, word: windowsImageTarget) and not unsupportedOn(text, target: windowsImageTarget)
+end 'modelImageRuns'
+
+// directiveLists is whether a line of the directive has the word among its values, which commas separate.
+function directiveLists(text String, directive String, word String) returns bool
+	for value in directiveValues(text, directive: directive) 'lines'
+		for name in value.split(",") 'names'
+			if name.trim() == word then return true
 		end 'names'
 	end 'lines'
 	return false
-end 'unsupportedOn'
+end 'directiveLists'
+
+// directiveValues is what follows the directive on each line of the text that begins with it. A line ends where linesOfText of
+// maxon-bin/driver ends one, at a lone CR too. A byte order mark is dropped from any line, since the text of a project is its
+// files joined, each of which may begin with one.
+function directiveValues(text String, directive String) returns StringArray
+	var values = StringArray.create(0)
+	for line in text.replace("\r", with: "\n").split("\n") 'lines'
+		let unmarked = try line.cutPrefix(byteOrderMark).clone() otherwise line.clone()
+		let trimmed = unmarked.trim()
+		values.push(try trimmed.cutPrefix(directive).clone() otherwise continue 'lines')
+	end 'lines'
+	return values
+end 'directiveValues'
 
 // corpusUnit is what the runner runs for the file at rel, a path below the corpus's directory with slashes: the file, or the
 // directory of its project.

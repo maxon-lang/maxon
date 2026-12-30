@@ -2,14 +2,6 @@
 // `<!-- test: name -->` line, directive comments, a ```maxon block and the blocks that say what it does. Each test is
 // compiled in this process, on the runtime that the whole run shares, and run once.
 
-let specExtension = ".md"
-
-let skipKey = "skip"
-
-// A test that is run by hand has a `<!-- manual: reason -->` line, which a run leaves it out for unless it is given --manual, and
-// names in its summary.
-let manualKey = "manual"
-
 // frontMatterFence opens a spec file's front matter on its first line and closes it, and featureKey names the feature the file
 // specifies there.
 let frontMatterFence = "---"
@@ -18,41 +10,10 @@ let featureKey = "feature"
 
 let frontMatterSeparator = ":"
 
-let exitFence = "exitcode"
-
-let stdoutFence = "stdout"
-
-let stderrFence = "stderr"
-
-let compilerErrorFence = "maxoncstderr"
-
-// A listed error of a maxoncstderr block starts with "error " and its code, as CompileError.format writes it.
-let errorLinePrefix = "error "
-
-// The length of a diagnostic code such as E3102.
-let diagnosticCodeWidth = 5 as Count
-
-// A test that reads the debug stream's log family: the directive `<!-- LogTrace -->` or its result block, which the runner builds
-// with --debugstream and runs with a segment it publishes, holding the block to the decoded events (tracesLog).
-let logTraceDirective = "LogTrace"
-
-let logTraceFence = "log-trace"
-
-// A fence qualified for a target is written name:target, as Stdout:x64-windows.
-let targetSeparator = ":"
-
-// What a fragment is called in diagnostics, and the line that maxon puts above a fragment's source, which the positions of
-// the expectations count.
-let fragmentToken = "<fragment>"
-
 let fragmentHeader = "// Test: "
 
 // fragmentExtension is the extension of the file that maxon's runner writes a fragment to, which a panic names.
 let fragmentExtension = ".test"
-
-// backtraceHeader starts a block of calls in a stderr block: the calls that the program names for its first thread, without
-// their places.
-let backtraceHeader = "Stack trace:"
 
 // The lines around the two lists of a failure whose program names other calls than its block states.
 let statedCallsHead = "stated:"
@@ -60,16 +21,6 @@ let statedCallsHead = "stated:"
 let namedCallsHead = "named:"
 
 let callListsEnd = "end of the calls"
-
-let fileSectionPrefix = "// --- file:"
-
-let overlaySectionPrefix = "// --- stdlib-overlay:"
-
-let runtimeSectionPrefix = "// --- runtime-file:"
-
-let directiveSeparator = ":"
-
-let targetsDirective = "unsupported-targets"
 
 // The list of the tests that pass, in the specs directory: one row, `file.md: test name` with an optional scope (passedlist.maxon),
 // per line, written only by the run that records it.
@@ -121,14 +72,6 @@ end 'passedRecord'
 
 // The value that a member of a set has in the map that holds the set.
 let setMember = 1 as Count
-
-let colonByte = 58 as Byte
-
-let upperA = 65 as Byte
-
-let upperZ = 90 as Byte
-
-let letterCase = 32 as Byte
 
 // How many skip reasons the summary lists before it counts the rest together.
 let listedSkipReasons = 20
@@ -301,89 +244,6 @@ type SpecOptions
 	end 'reportsNew'
 end 'SpecOptions'
 
-// SpecFence is a fenced block of a test that is not its source: what the block is called, the line of its opening fence and
-// where that line starts in the file, where its text is, and where the text after the block's closing fence starts.
-type SpecFence
-	var name as String
-	var line as Count
-	var open as Count
-	var start as Count
-	var finish as Count
-	var after as Count
-	// statesCalls is whether the block holds a block of calls (backtraceHeader).
-	var statesCalls as bool
-
-	static function make(consumes name String, line Count, open Count, start Count, finish Count, after Count) returns SpecFence
-		return SpecFence{name: name, line: line, open: open, start: start, finish: finish, after: after, statesCalls: false}
-	end 'make'
-end 'SpecFence'
-
-typealias SpecFenceList = Array with SpecFence
-
-// SpecTest is one test of a spec file. The source and the fences are ranges of the file's text, which is cut only for a
-// test that runs.
-type SpecTest
-	var name as String
-	var line as Count
-	// markerEnd is where the line after the test's marker starts.
-	var markerEnd as Count
-	// skips are the reasons of the case's skip lines (specread.maxon, addSkip), and directives its other comment lines.
-	var skips as ast.StringList
-	var directives as ast.StringList
-	// grantsStaging is whether the test's file may stage it in the library or runtime (parseSpec).
-	var grantsStaging as bool
-	// manual is whether the test is run by hand (manualKey).
-	var manual as bool
-	var hasSource as bool
-	var sourceStart as Count
-	var sourceFinish as Count
-	var fences as SpecFenceList
-	// facilities are the library's types of a facility some system lacks that the source names (ast.facilityTypes).
-	var facilities as ast.StringList
-
-	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, grantsStaging: false, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
-	end 'make'
-
-	function setSource(mutates self, text String, start Count, finish Count)
-		self.hasSource = true
-		self.sourceStart = start
-		self.sourceFinish = finish
-		self.facilities = facilitiesNamed(text.sliceBytes(start, endPos: finish))
-	end 'setSource'
-
-	function addResultFence(mutates self, text String, consumes fence SpecFence)
-		var added = fence
-		added.statesCalls = statedStderrOf(text.sliceBytes(added.start, endPos: added.finish)).calls.count() > 0
-		self.fences.push(added)
-	end 'addResultFence'
-
-	function fenceAt(at Count) returns borrowed SpecFence
-		return try fences.get(at) otherwise panic("SpecTest.fences: an index past the end")
-	end 'fenceAt'
-end 'SpecTest'
-
-typealias SpecTests = Array with SpecTest
-
-// offsetBy is the position that lies by bytes after at.
-function offsetBy(at Count, by Count) returns Count
-	return try at + by otherwise panic("test: a text longer than memory")
-end 'offsetBy'
-
-// lowerText is text with its ASCII capitals made small.
-function lowerText(text String) returns String
-	var out = ByteArray.create(0)
-	for i in 0 upto text.byteLength() 'bytes'
-		let c = text.byteAt(i)
-		if c >= upperA and c <= upperZ 'capital'
-			out.push(c + letterCase)
-		end 'capital' else 'plain'
-			out.push(c)
-		end 'plain'
-	end 'bytes'
-	return String.from(out)
-end 'lowerText'
-
 // frontMatterField is the value of the field key of the front matter that opens text: the `key: value` lines between a first
 // line of frontMatterFence and the next one.
 function frontMatterField(text String, key String) returns String throws Miss
@@ -453,72 +313,6 @@ union SpecFileLoad
 	refused(reason String)
 end 'SpecFileLoad'
 
-// facilitiesNamed are the types of ast.facilityTypes that a source names as a whole word.
-function facilitiesNamed(source String) returns ast.StringList
-	let names = ast.facilityTypes()
-	var named = ast.StringList.create(0)
-	for i in 0 upto names.count() 'names'
-		if holdsWord(source, word: names.get(i)) then named.push(names.get(i).clone())
-	end 'names'
-	return named
-end 'facilitiesNamed'
-
-// holdsWord is whether a text holds a word with no letter, digit or underscore just before or after it.
-function holdsWord(text String, word String) returns bool
-	let length = text.byteLength()
-	let width = word.byteLength()
-	if width == 0 or width > length then return false
-	for at in 0 upto table.successor(length - width) 'starts'
-		let after = try at + width otherwise length
-		if text.sliceBytes(at, endPos: after) != word then continue 'starts'
-		let before = at == 0 or not isNameByte(text.byteAt(at - 1))
-		if before and (after == length or not isNameByte(text.byteAt(after))) then return true
-	end 'starts'
-	return false
-end 'holdsWord'
-
-// listsTarget is whether a comma separated list of targets names target.
-function listsTarget(list String, target String) returns bool
-	return targetList(list).contains(target)
-end 'listsTarget'
-
-let commaByte = 44 as Byte
-
-// tierPlace is where the case's tier directive stages it.
-function tierPlace(test SpecTest) returns project.TierPlace
-	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == project.tierDirective then return project.tierPlaceOf(valueOf(directive))
-	end 'directives'
-	return project.TierPlace.unstaged
-end 'tierPlace'
-
-// stagedInLibrary is whether a case is compiled in the library tier: in its root, or in a module of it.
-function stagedInLibrary(test SpecTest) returns bool
-	return match tierPlace(test) 'place'
-		root gives true
-		module(_) gives true
-		unstaged or
-		unrecognized gives false
-		absent(_) gives false
-	end 'place'
-end 'stagedInLibrary'
-
-// stagedModule is the path of the library module a case is staged in (ast.ModuleTier.stagedModule), "" for the root or a case
-// staged in no module of the library.
-function stagedModule(test SpecTest) returns String
-	return match consumes tierPlace(test) 'place'
-		module(path) gives path
-		unstaged or
-		root or
-		unrecognized gives ""
-		absent(_) gives ""
-	end 'place'
-end 'stagedModule'
-
-// debugInfoDirective has the runner build the test with debug info and walk its sidecar before the run, as maxon's does
-// (sidecarWalkFault).
-let debugInfoDirective = "DebugInfo"
-
 // buildsWithDebugInfo is whether the runner builds the case with debug info for target: the case says so
 // (debugInfoDirective), or its stderr block there states calls, which the program names from its sidecar. A WebAssembly
 // program names none.
@@ -529,87 +323,8 @@ function buildsWithDebugInfo(test SpecTest, target ast.Target) returns bool
 	return fence.statesCalls
 end 'buildsWithDebugInfo'
 
-// bootstrapDirective has the runner build the test as a build by a seed does (--bootstrap), so that its bootstrap(true) holds.
-let bootstrapDirective = "Bootstrap"
-
-// carriesDirective is whether the test has a comment line whose key is the directive's.
-function carriesDirective(test SpecTest, key String) returns bool
-	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == key then return true
-	end 'directives'
-	return false
-end 'carriesDirective'
-
-// procsDirective, preemptDirective, scheduleDirective and envDirective set a variable for the test's program alone (environmentOf); argsDirective
-// gives the program its arguments (programArgumentsOf); stdinDirective feeds its standard input a line once its output shows
-// another (stdinAnchorOf); processDirective keeps a test out of a process that runs others, as every test's program here is already; runsDirective runs it with no other test's program beside it
-// (runsAloneSpec); networkDirective marks a test that reaches a real external host, which a run includes only when asked to.
-let procsDirective = "procs"
-
-let preemptDirective = "preempt"
-
-let scheduleDirective = "schedule"
-
-let envDirective = "env"
-
-let argsDirective = "Args"
-
-let stdinDirective = "stdin"
-
-let processDirective = "process"
-
-let runsDirective = "runs"
-
-let runsAloneValue = "alone"
-
-let networkDirective = "network"
-
-let vectorsDirective = "vectors"
-
-let coversDirective = "covers"
-
-let networkLiveValue = "live"
-
-// stdinAfterPrefix starts the one form of stdinDirective, `after "<line>"`.
-let stdinAfterPrefix = "after \""
-
-let stdinAfterSuffix = "\""
-
 // stdinFedLine is what the runner writes to the program's standard input once its output shows the anchor, maxon's word.
 let stdinFedLine = "hello"
-
-// directiveSkip throws why a directive keeps this runner from running the test, where the run cannot honour it (honours): a
-// directive that reaches a real external host only in a run that includes those, and one that names a capability of the host
-// only where the host has it.
-function directiveSkip(directive String, honours RunHonours) throws NotRun
-	match directiveOf(directive) 'directive'
-		args or
-		unsupportedTargets or
-		logTrace or
-		asyncTrace or
-		debugInfo or
-		bootstrap or
-		procs or
-		preempt or
-		schedule or
-		env or
-		stdin or
-		runs or
-		tier or
-		process or
-		vectors or
-		covers then return
-		network then try honours.networkSkip()
-		host then try honours.hostSkip(hostCapabilityOf(valueOf(directive)))
-	end 'directive'
-end 'directiveSkip'
-
-// setsOwnVariable is whether an env line (NAME=VALUE) names a variable that the runner sets itself, which maxon's runner
-// refuses: one of the two would overrule the other without a word.
-function setsOwnVariable(assignment String) returns bool
-	let name = assignedName(assignment)
-	return name == ir.maxProcsVariable or name == ir.preemptVariable or name == ir.asyncTraceVariable or name == ir.trackDescendantsVariable or name == ir.moveStacksVariable or name == specPartVariable or name == testVectorVariable
-end 'setsOwnVariable'
 
 // environmentOf is the assignments (NAME=VALUE) that the test's directives make for its program alone: maxon's runner sets
 // MAXON_MAX_PROCS for procs, MAXON_PREEMPT for preempt and, here, MAXON_ASYNC_TRACE for schedule, with the directive's value, and each env line's assignment as it
@@ -632,46 +347,6 @@ function environmentOf(test SpecTest, options CorpusOptions) returns StringArray
 	return environment
 end 'environmentOf'
 
-// programArgumentsOf is the arguments the test's Args line gives its program, as maxon's runner splits them: a space
-// separates, a run in double quotes is one argument and may be empty, and an unterminated quote runs to the end.
-function programArgumentsOf(test SpecTest) returns StringArray
-	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == argsDirective then return splitProgramArguments(valueOf(directive))
-	end 'directives'
-	return StringArray.create(0)
-end 'programArgumentsOf'
-
-function splitProgramArguments(payload String) returns StringArray
-	var arguments = StringArray.create(0)
-	var current = ""
-	var started = false
-	var quoted = false
-	var segment = 0 as Count
-	let n = payload.byteLength()
-	for at in 0 upto n 'bytes'
-		let b = payload.byteAt(at)
-		let isQuote = b == quoteByte
-		let isSeparator = not quoted and b == spaceByte
-		if isQuote or isSeparator 'segmentEnds'
-			current = "{current}{payload.sliceBytes(segment, endPos: at)}"
-			segment = offsetBy(at, by: 1)
-			if isQuote 'quote'
-				quoted = not quoted
-				started = true
-			end 'quote' else if started 'flush'
-				arguments.push(current)
-				current = ""
-				started = false
-			end 'flush'
-		end 'segmentEnds' else 'ordinary'
-			started = true
-		end 'ordinary'
-	end 'bytes'
-	current = "{current}{payload.sliceBytes(segment, endPos: n)}"
-	if started then arguments.push(current)
-	return arguments
-end 'splitProgramArguments'
-
 // stdinAnchorOf is the line whose appearance in the program's output has the runner feed its standard input, when the test
 // has a stdin line.
 function stdinAnchorOf(test SpecTest) returns String throws Miss
@@ -686,10 +361,6 @@ function stdinAnchor(value String) returns String throws Miss
 	if not isStdinAnchor(value) then throw Miss.notFound
 	return value.sliceBytes(stdinAfterPrefix.byteLength(), endPos: try value.byteLength() - stdinAfterSuffix.byteLength() otherwise panic("test: a value longer than its prefix")).clone()
 end 'stdinAnchor'
-
-function isStdinAnchor(value String) returns bool
-	return value.byteLength() > stdinAfterPrefix.byteLength() and value.startsWith(stdinAfterPrefix) and endsWith(value, suffix: stdinAfterSuffix)
-end 'isStdinAnchor'
 
 // runsAloneSpec is whether the test's program runs with no other test's program beside it (runs: alone).
 function runsAloneSpec(test SpecTest) returns bool
@@ -712,34 +383,6 @@ function hostNeeds(test SpecTest) returns HostCapabilities
 	return needs
 end 'hostNeeds'
 
-// fenceBase is the name of a result fence without its target, in small letters; fenceTarget is the target or nothing.
-function fenceBase(name String) returns String
-	let split = try findText(name, needle: targetSeparator) otherwise return lowerText(name)
-	return lowerText(name.sliceBytes(0, endPos: split))
-end 'fenceBase'
-
-function fenceTarget(name String) returns borrowed String
-	let split = try findText(name, needle: targetSeparator) otherwise return name.sliceBytes(0, endPos: 0)
-	return name.sliceBytes(offsetBy(split, by: 1), endPos: name.byteLength())
-end 'fenceTarget'
-
-// targetSkip throws why the test does not run for a target: its directive excludes the target, or its source names a type of the
-// library that the target's system does not have yet (ast.missingFacility). A result block for another target is no reason:
-// the test runs there against its unqualified block (resultFence).
-function targetSkip(test SpecTest, target ast.Target) throws NotRun
-	let name = target.name()
-	for i in 0 upto test.facilities.count() 'facilities'
-		if let missing = try ast.missingFacility(test.facilities.get(i).clone(), system: target.system) 'lacked'
-			throw NotRun.skipped("unsupported on {name}: {missing}")
-		end 'lacked'
-	end 'facilities'
-	for i in 0 upto test.directives.count() 'directives'
-		if Markdown.commentKey(test.directives.get(i)) == targetsDirective and listsTarget(valueOf(test.directives.get(i)), target: name) 'excluded'
-			throw NotRun.skipped("unsupported on {name}")
-		end 'excluded'
-	end 'directives'
-end 'targetSkip'
-
 // skipsTarget is whether targetSkip leaves the test out for the target.
 function skipsTarget(test SpecTest, target ast.Target) returns bool
 	try targetSkip(test, target: target) otherwise return true
@@ -760,156 +403,11 @@ function runTargets(test SpecTest) returns ast.TargetList
 	return runs
 end 'runTargets'
 
-// skipReasonFor throws why the runner does not run a test's program for a target: its skip line, the
-// target, or a directive that the run cannot honour (honours).
-function skipReasonFor(test SpecTest, text String, target ast.Target, honours RunHonours) throws NotRun
-	if test.skips.count() > 0 then throw NotRun.skipped(test.skips.get(0).clone())
-	try targetSkip(test, target: target)
-	for i in 0 upto test.directives.count() 'directives'
-		try directiveSkip(test.directives.get(i), honours: honours)
-	end 'directives'
-end 'skipReasonFor'
-
-// skipsCase is whether skipReasonFor leaves the test out for the target.
-function skipsCase(test SpecTest, text String, target ast.Target, honours RunHonours) returns bool
-	try skipReasonFor(test, text: text, target: target, honours: honours) otherwise return true
-	return false
-end 'skipsCase'
-
-// resultFence is the block of the test with that name that holds on the target: the one qualified for the target when there
-// is one, and the unqualified one otherwise. A block qualified for another target never holds here, so every kind of result
-// block replaces the unqualified one on its own target alone.
-function resultFence(test SpecTest, base String, target ast.Target) returns SpecFence throws Miss
-	var best = 0 as Count
-	var found = false
-	for i in 0 upto test.fences.count() 'fences'
-		if fenceBase(test.fences.get(i).name) == base 'named'
-			let fenced = fenceTarget(test.fences.get(i).name)
-			if fenced == target.name() then return test.fences.get(i).clone()
-			if fenced == "" and not found 'firstUnqualified'
-				best = i
-				found = true
-			end 'firstUnqualified'
-		end 'named'
-	end 'fences'
-	if not found then throw Miss.notFound
-	return test.fenceAt(best).clone()
-end 'resultFence'
-
-// hasFence is whether a result block of the test with that name holds on the target (resultFence).
-function hasFence(test SpecTest, base String, target ast.Target) returns bool
-	return try (resultFence(test, base: base, target: target).name != "") otherwise false
-end 'hasFence'
-
 // fenceText is the text of the test's result block with that name.
 function fenceText(test SpecTest, text String, base String, target ast.Target) returns String throws Miss
 	let found = try resultFence(test, base: base, target: target)
 	return text.sliceBytes(found.start, endPos: found.finish).clone()
 end 'fenceText'
-
-// SectionKind is what a section of a multi-file block is: a file of the program (`// --- file:`), text that maxon's runner
-// writes at the top of a file of the library (`// --- stdlib-overlay:`), or a file it adds to the runtime
-// (`// --- runtime-file:`), the last two staged in a library or runtime of the test's own (spectiers.maxon).
-enum SectionKind
-	file
-	libraryOverlay
-	runtimeFile
-end 'SectionKind'
-
-// SourceSection is one file of a multi-file block: what it is, its name, its text, where the text is in the block, and the
-// number that its lines are counted from in the merged block that the expectations were written against.
-type SourceSection
-	var kind as SectionKind
-	var name as String
-	var text as String
-	var start as Count
-	var lineOffset as Count
-
-	static function make(kind SectionKind, consumes name String, consumes text String, start Count, lineOffset Count) returns SourceSection
-		return SourceSection{kind: kind, name: name, text: text, start: start, lineOffset: lineOffset}
-	end 'make'
-end 'SourceSection'
-
-// sectionOf is the section of the block that is the text from start until finish, trimmed.
-function sectionOf(kind SectionKind, name String, source String, start Count, finish Count, lineOffset Count) returns SourceSection
-	let raw = source.sliceBytes(start, endPos: finish)
-	let leading = try raw.byteLength() - trimLeft(raw).byteLength() otherwise panic("spec: a section longer once trimmed")
-	return SourceSection.make(kind, name: name.clone(), text: trimSpace(raw).clone(), start: offsetBy(start, by: leading), lineOffset: lineOffset)
-end 'sectionOf'
-
-typealias SourceSections = Array with SourceSection
-
-// splitSections is the files of the program of a block that has `// --- file:` lines; it has none for a block of one file.
-function splitSections(source String) returns SourceSections
-	return sectionsOfKind(source, staged: false)
-end 'splitSections'
-
-// stagedSections are the sections of a block that the runner stages in a library or runtime of the test's own.
-function stagedSections(source String) returns SourceSections
-	return sectionsOfKind(source, staged: true)
-end 'stagedSections'
-
-function sectionsOfKind(source String, staged bool) returns SourceSections
-	var kept = SourceSections.create(0)
-	for section in markedSections(source) 'sections'
-		if (section.kind != SectionKind.file) == staged then kept.push(section.clone())
-	end 'sections'
-	return kept
-end 'sectionsOfKind'
-
-// markedSections is the sections of a block, each from its marker line to the next marker or the end. The text above the first
-// marker belongs to no section, and a section is trimmed. The offset of a section is the line of its marker, counted from 1,
-// and the line of the header that maxon's fragment has.
-function markedSections(source String) returns SourceSections
-	var sections = SourceSections.create(0)
-	var haveMarker = false
-	var kind = SectionKind.file
-	var name = ""
-	var bodyStart = 0 as Count
-	var offset = 0 as Count
-	var line = 0 as Count
-	var at = 0 as Count
-	let n = source.byteLength()
-	while at <= n 'lines'
-		var lineEnd = at
-		while lineEnd < n and source.byteAt(lineEnd) != newlineByte 'scan'
-			lineEnd = offsetBy(lineEnd, by: 1)
-		end 'scan'
-		if let marked = try markerAt(source, at: at) 'marker'
-			if haveMarker 'flush'
-				sections.push(sectionOf(kind, name: name, source: source, start: bodyStart, finish: at, lineOffset: offset))
-			end 'flush'
-			haveMarker = true
-			kind = marked
-			name = trimSpace(source.sliceBytes(offsetBy(at, by: markerPrefix(kind).byteLength()), endPos: lineEnd)).clone()
-			bodyStart = offsetBy(lineEnd, by: 1)
-			offset = offsetBy(line, by: 2)
-		end 'marker'
-		line = offsetBy(line, by: 1)
-		at = offsetBy(lineEnd, by: 1)
-	end 'lines'
-	if haveMarker 'last'
-		sections.push(sectionOf(kind, name: name, source: source, start: backend.minCount(bodyStart, b: n), finish: n, lineOffset: offset))
-	end 'last'
-	return sections
-end 'markedSections'
-
-// markerAt is the kind of the section whose marker line starts at at, and throws where no marker does.
-function markerAt(source String, at Count) returns SectionKind throws Miss
-	if matchesAt(source, at: at, needle: fileSectionPrefix) then return SectionKind.file
-	if matchesAt(source, at: at, needle: overlaySectionPrefix) then return SectionKind.libraryOverlay
-	if matchesAt(source, at: at, needle: runtimeSectionPrefix) then return SectionKind.runtimeFile
-	throw Miss.notFound
-end 'markerAt'
-
-// markerPrefix is what the marker line of a section of the kind starts with.
-function markerPrefix(kind SectionKind) returns String
-	return match kind 'kind'
-		file gives fileSectionPrefix
-		libraryOverlay gives overlaySectionPrefix
-		runtimeFile gives runtimeSectionPrefix
-	end 'kind'
-end 'markerPrefix'
 
 // sectionFiles is the files of a multi-file test as the compiler loads them from memory, at the paths they would have in a
 // directory called projectRoot.
@@ -925,100 +423,6 @@ function sectionFilesIn(root String, sections SourceSections) returns project.So
 	end 'files'
 	return files
 end 'sectionFilesIn'
-
-// sectionPath is the path of a section's file in the directory root.
-function sectionPath(root String, section SourceSection) returns String
-	return FilePath.joinedSpelling(root, name: FilePath.fromSlash(section.name))
-end 'sectionPath'
-
-// projectRoot is the directory that the files of a multi-file test are in, which is no directory of the system.
-let projectRoot = "<project>"
-
-let portableSeparator = "/"
-
-// diagnosticText is the line of a diagnostic as the expectations write it, the same on every host: the file of a section becomes
-// `<fragment>` behind its directory in the block and its line the line of the merged block, any other place under the test's
-// directory is `<project>/` and its path, and the paths the message names lose the directory, each path spelled with `/`.
-function diagnosticText(e diag.CompileError, sections SourceSections) returns String
-	if sections.count() == 0 then return e.format()
-	var mapped = e.clone()
-	mapped.message = withoutProject(e.message)
-	let prefix = projectPrefix()
-	if e.located and e.file.startsWith(prefix) 'underProject'
-		let relative = FilePath.toSlash(try e.file.cutPrefix(prefix) otherwise panic("spec: the file begins with the project prefix"))
-		mapped.file = "{projectRoot}{portableSeparator}{relative}"
-		for i in 0 upto sections.count() 'sections'
-			if sections.get(i).name == relative 'found'
-				mapped.file = "{relative.sliceBytes(0, endPos: directoryEnd(relative))}{fragmentToken}"
-				mapped.line = offsetBy(e.line, by: sections.get(i).lineOffset)
-			end 'found'
-		end 'sections'
-	end 'underProject'
-	return mapped.format()
-end 'diagnosticText'
-
-// withoutProject is a message with the directory of the files of the test taken out of the paths it names, and the rest of
-// each such path spelled with `/`. A path a message names ends at a quote or a blank.
-function withoutProject(message String) returns String
-	let prefix = projectPrefix()
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	let n = message.byteLength()
-	while at < n 'scan'
-		if matchesAt(message, at: at, needle: prefix) 'path'
-			let start = offsetBy(at, by: prefix.byteLength())
-			at = start
-			while at < n and not endsNamedPath(message.byteAt(at)) 'name'
-				at = offsetBy(at, by: 1)
-			end 'name'
-			out.appendString(FilePath.toSlash(message.sliceBytes(start, endPos: at)))
-		end 'path' else 'kept'
-			out.push(message.byteAt(at))
-			at = offsetBy(at, by: 1)
-		end 'kept'
-	end 'scan'
-	return String.from(out)
-end 'withoutProject'
-
-let apostropheByte = 39 as Byte
-
-// endsNamedPath is whether c ends a path that a message names.
-function endsNamedPath(c Byte) returns bool
-	return c == apostropheByte or c == quoteByte or isSpaceByte(c)
-end 'endsNamedPath'
-
-// projectPrefix begins the path of each file of a multi-file test.
-function projectPrefix() returns String
-	return "{projectRoot}{FilePath.separator()}"
-end 'projectPrefix'
-
-let slashByte = 47 as Byte
-
-// directoryEnd is where the directory part of a portable path ends, past its last separator.
-function directoryEnd(path String) returns Count
-	var at = path.byteLength()
-	while at > 0 and path.byteAt(at - 1) != slashByte 'back'
-		at = at - 1
-	end 'back'
-	return at
-end 'directoryEnd'
-
-// replaceText is text with each place that needle stands replaced by replacement.
-function replaceText(text String, needle String, replacement String) returns String
-	var out = ByteArray.create(0)
-	var at = 0 as Count
-	let n = text.byteLength()
-	while at < n 'scan'
-		if matchesAt(text, at: at, needle: needle) 'found'
-			out.appendString(replacement)
-			at = offsetBy(at, by: needle.byteLength())
-		end 'found' else 'kept'
-			out.push(text.byteAt(at))
-			at = offsetBy(at, by: 1)
-		end 'kept'
-	end 'scan'
-	return String.from(out)
-end 'replaceText'
 
 // oneLine is text on one line, its middle left out where it is longer than a failure shows (withoutMiddle).
 function oneLine(text String, limit Count) returns String
@@ -1049,11 +453,6 @@ function firstDifference(expected String, actual String) returns String
 	end 'missing'
 	return "unexpected extra: `{oneLine(try got.get(wanted.count()) otherwise panic("got: index out of range"), limit: shownLineLimit)}`"
 end 'firstDifference'
-
-function maxCount(a Count, b Count) returns Count
-	if a > b then return a
-	return b
-end 'maxCount'
 
 // SpecMint is the edits of the spec file numbered file that a run's failure makes (TestResult.mint).
 type SpecMint
@@ -1556,39 +955,6 @@ function skipsBefore(tally SpecRun, a Count, b Count) returns bool
 	return diag.stringLess(tally.reasonAt(a), b: tally.reasonAt(b))
 end 'skipsBefore'
 
-// isSpecPath is whether a path given to test names spec files: one file of the format, or a directory of them. A directory
-// that holds source too is a project whose README is a document, as the runtime's is.
-function isSpecPath(path String) returns bool
-	if project.isDirectoryPath(path) 'directory'
-		let listed = try Directory.list(try FilePath.from(path) otherwise return false) otherwise return false
-		var holdsSpec = false
-		for i in 0 upto listed.count() 'entries'
-			let entry = listed.get(i).path.clone()
-			if project.isLeftOutFileName(ast.lastComponent(entry)) or project.isSpecialFile(entry) then continue 'entries'
-			if endsWith(entry, suffix: sourceExtension) then return false
-			if endsWith(entry, suffix: specExtension) then holdsSpec = true
-		end 'entries'
-		return holdsSpec
-	end 'directory'
-	return endsWith(path, suffix: specExtension)
-end 'isSpecPath'
-
-function endsWith(text String, suffix String) returns bool
-	let n = text.byteLength()
-	return n >= suffix.byteLength() and text.sliceBytes(n - suffix.byteLength(), endPos: n) == suffix
-end 'endsWith'
-
-// specFiles is the spec files at path in order: the file, or the .md files of the directory, listed through walk's view, so
-// that the language server's store sees a spec file added or removed since its last check.
-function specFiles(path String, mutates walk project.Walk) returns ast.StringList
-	if not walk.isDirectory(path) 'file'
-		var files = ast.StringList.create(0)
-		files.push(path.clone())
-		return files
-	end 'file'
-	return try project.listedFilesEndingIn(path, suffix: specExtension, walk: walk) otherwise panic("test: cannot read {path}")
-end 'specFiles'
-
 // refusedList is the end of a run whose list of the tests that pass has a row that is none: the run holds nothing to a list it
 // cannot read, and a recording one would write it over.
 function refusedList(path String, reason String) returns ExitCode
@@ -1797,7 +1163,7 @@ function onlyNameFault(options SpecOptions, root String, paths ast.StringList) t
 	if options.only.count() == 0 then return
 	if not project.isDirectoryPath(root) then throw RunFault.failed("{commandline.onlyFlag} names spec files of a directory: name the directory, not {root}")
 	for name in options.only 'names'
-		if not isFileName(name) or not endsWith(name, suffix: specExtension) or name == specExtension 'notAName'
+		if not isFileName(name) or not name.endsWith(specExtension) or name == specExtension 'notAName'
 			throw RunFault.failed("{commandline.onlyFlag}{name} names no spec file: give the name of one in {root}, as `strings.md`")
 		end 'notAName'
 		if not options.record and not holdsSpecFile(paths, name: name) 'missing'
@@ -1836,120 +1202,6 @@ function tracesAsyncIn(jobs Jobs) returns bool
 	end 'jobs'
 	return false
 end 'tracesAsyncIn'
-
-// loadStagedCases adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each case of its home's
-// spec files that stages it in a module of the library (stagedModule) and that the runner compiles on target expecting no compile
-// error, and the case's files to memory, which the parse reads them from. Each is compiled as the runner compiles it, a file of
-// that module, so that what it names counts as a use of that module's declarations; it is in no tier the lint judges (LintScope),
-// so it gets no finding of its own. Its module's path is below the module it is staged in, as a file of that directory is. A spec
-// file is read with memory, through walk's view, so that the language server's store sees a change to it.
-function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memory project.SourceFiles, mutates walk project.Walk)
-	var dir as String
-	match p.home.specs 'specs'
-		located(found) then dir = found.clone()
-		absent then return
-	end 'specs'
-	// A case's module is named by its place among every case read, whatever the target: a diagnostic in the case names its
-	// module, and the lint of each target reports a diagnostic they share once.
-	var ordinal = 0 as Count
-	for specPath in specFiles(dir, walk: walk) 'files'
-		let text = try memory.readText(specPath, walk: walk) otherwise panic("driver: the spec file {specPath} cannot be read")
-		// A case is staged by a comment whose key is the directive's word, which most spec files never write: their parse would be
-		// most of the cost of the load.
-		if not text.contains(project.tierDirective) then continue 'files'
-		let tests = match consumes parseSpec(text, grantsStaging: true) 'parsed'
-			ok(found) gives found
-			malformed(_, _) gives SpecTests.create(0) // the spec step refuses the file, naming the line
-		end 'parsed'
-		for test in tests 'tests'
-			ordinal = table.successor(ordinal)
-			let module = stagedModule(test)
-			if module == "" or not holdsLibraryModule(p, path: module) or not test.hasSource or skipsCase(test, text: text, target: target, honours: gateHonours) or hasFence(test, base: compilerErrorFence, target: target) then continue 'tests'
-			let sections = splitSections(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish))
-			let root = project.excerptPath(specPath, name: test.name)
-			var caseFiles = project.SourceFileList.create(0)
-			if sections.count() == 0 'single'
-				caseFiles.push(project.SourceFile.make(root.clone(), text: project.excerptText(text, from: test.sourceStart, until: test.sourceFinish)))
-			end 'single'
-			for section in sections 'sections'
-				let from = offsetBy(test.sourceStart, by: section.start)
-				caseFiles.push(project.SourceFile.make(sectionPath(root, section: section), text: project.excerptText(text, from: from, until: offsetBy(from, by: section.text.byteLength()))))
-			end 'sections'
-			if let line = try analysedSpecText(test) 'constant'
-				caseFiles.push(project.SourceFile.make(FilePath.joinedSpelling(root, name: specTextFileName), text: line.clone()))
-			end 'constant'
-			var paths = ast.StringList.create(0)
-			for file in caseFiles 'paths'
-				paths.push(file.path.clone())
-				memory.add(file.clone())
-			end 'paths'
-			addStagedUse(p, paths: paths, module: module, modulePath: "{module}.{stagedCaseModule}{ordinal}")
-		end 'tests'
-	end 'files'
-end 'loadStagedCases'
-
-// loadStagedPrograms adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each test of the
-// library in its home's corpus (`tests/library`) that its tier line stages in a module of the library (project.libraryStagingOf,
-// as its own compile stages it) and that the corpus compiles on target expecting no compile error, with the support files it names
-// (project.supportFilesOf). Such a program is compiled with that module's files of tests and may call their helpers
-// (project.addStagedTestFiles), so what it names counts as a use of that module's declarations, as a staged spec case's does
-// (loadStagedCases); it gets no finding of its own. Its text is read with memory, through walk's view, so that the language server's
-// store sees a change to it.
-function loadStagedPrograms(mutates p ast.Project, target ast.Target, memory project.SourceFiles, mutates walk project.Walk)
-	var tests as String
-	match p.home.tests 'tests'
-		located(found) then tests = found.clone()
-		absent then return
-	end 'tests'
-	let dir = FilePath.joinedSpelling(tests, name: project.libraryTestsDirName)
-	if not walk.isDirectory(dir) then return
-	var programs = ast.StringList.create(0)
-	var refused = diag.ErrorList.create(0)
-	collectCorpus(dir, root: tests, role: directoryRole(dir, root: tests), includesBenchmarks: false, files: programs, errs: refused, walk: walk)
-	if refused.count() > 0 then panic("driver: the tests of the library at {dir} cannot be walked: {refused.get(0).message}")
-	// A program is named by its place among every test of the library walked, whatever the target, as a staged case is.
-	var ordinal = 0 as Count
-	for path in programs 'programs'
-		if not project.endsWithMaxon(path) then continue 'programs'
-		ordinal = table.successor(ordinal)
-		let text = try memory.readText(path, walk: walk) otherwise panic("driver: the test of the library {path} cannot be read")
-		// A tier line that names no tier is refused by the program's own compile, which stages it in the library's root.
-		let staging = project.libraryStagingOf(text)
-		if staging.tierLine.isRefused() or staging.module == "" or not holdsLibraryModule(p, path: staging.module) or not compilesCleanOn(text, file: path, target: target) then continue 'programs'
-		var paths = ast.StringList.create(0)
-		paths.push(path.clone())
-		var unnamed = diag.ErrorList.create(0)
-		paths.append(project.supportFilesOf(p.home, path: path, text: text, memory: memory, walk: walk, errs: unnamed))
-		// A line that names no support file is refused by the program's own compile, and what that file declares is missing here.
-		if unnamed.count() > 0 then continue 'programs'
-		addStagedUse(p, paths: paths, module: staging.module, modulePath: "{staging.module}.{stagedProgramModule}{ordinal}")
-	end 'programs'
-end 'loadStagedPrograms'
-
-// addStagedUse adds to p a module at modulePath of the files at paths, staged in the library module at the path module and read
-// only for its uses (ast.ModuleTier.addsUsesOnly): a use of the library that its lint counts and judges nothing of.
-function addStagedUse(mutates p ast.Project, paths ast.StringList, module String, modulePath String)
-	let m = project.addFilesModule(p, paths: paths, modulePath: modulePath)
-	p.moduleToChange(m).tier.stageInLibrary(module)
-	p.moduleToChange(m).tier.addsUsesOnly = true
-end 'addStagedUse'
-
-// holdsLibraryModule is whether the library of p has the module at path. A case is staged in a module that the compiler's own
-// list of the library names (project.tierPlaceOf), and a home's library that is not the one the list was made for, a copy or
-// another release's, may lack it: the case then uses nothing of that library.
-function holdsLibraryModule(p ast.Project, path String) returns bool
-	for m in 0 upto p.moduleCount() 'modules'
-		if p.moduleAt(m).tier.isLibrary and p.moduleAt(m).path == path then return true
-	end 'modules'
-	return false
-end 'holdsLibraryModule'
-
-// stagedCaseModule starts the name of the module that a case's source is as the library's lint reads it (loadStagedCases).
-let stagedCaseModule = "specCase"
-
-// stagedProgramModule starts the name of the module that a test of the library is as the library's lint reads it
-// (loadStagedPrograms).
-let stagedProgramModule = "libraryTest"
 
 // CaseDeclaration is what the runner declares after the program of a case: the constants of a case with a `vectors:` line.
 union CaseDeclaration
@@ -2284,29 +1536,6 @@ function listedSpecsText(listed ListedSpecs) returns String
 	return "{listing}\n{testCountLine(running, files: files, leftOut: leftOut, mark: specLeftOutMark)}\n"
 end 'listedSpecsText'
 
-// readText is the text of a file that the driver knows to be there: one that it cannot read is a fault of the run.
-function readText(file String) returns String
-	return try readGivenText(file) otherwise (refusal) 'unread'
-		panic("driver: {refusal.message()}")
-	end 'unread'
-end 'readText'
-
-// readGivenText is the text of a file of a path that a command was given, or throws why it cannot be read.
-function readGivenText(file String) returns String throws CommandRefusal
-	let path = try FilePath.from(file) otherwise throw CommandRefusal.refused("cannot read {file}: {ast.notAPathReason}")
-	if Directory.isDirectory(path) then throw CommandRefusal.refused("cannot read {file}: it is a directory")
-	let text = try File.readText(path) otherwise (failure) 'unread'
-		throw CommandRefusal.refused("cannot read {file}: {ast.accessRefusal(failure.failure(), act: "read")}")
-	end 'unread'
-	return text
-end 'readGivenText'
-
-// fileStem is the name of a file without its directory and its extension.
-function fileStem(file String) returns String
-	let name = ast.lastComponent(file)
-	return (try name.cutSuffix(specExtension) otherwise name).clone()
-end 'fileStem'
-
 // stageSpecTest stages the test of job, test index of the run, of the spec file file: it is skipped for a reason of the runner,
 // or compiled to the executable at exe and checked against its result blocks as far as it can be before the executable runs.
 // A run that only compiles stops there (compiledOnly).
@@ -2570,26 +1799,6 @@ function deletedFence(fence SpecFence) returns syntax.Edit
 	return syntax.Edit.make(fence.open, until: fence.after, replacement: "")
 end 'deletedFence'
 
-// unqualifiedHas is whether the test has an unqualified block of kind base whose text, trimmed, is block.
-function unqualifiedHas(test SpecTest, text String, base String, block String) returns bool
-	for fence in test.fences 'fences'
-		if fenceBase(fence.name) == base and fenceTarget(fence.name).isEmpty() and blockText(text, fence: fence) == block then return true
-	end 'fences'
-	return false
-end 'unqualifiedHas'
-
-// blockText is the text of a result block, trimmed.
-function blockText(text String, fence SpecFence) returns String
-	return trimSpace(text.sliceBytes(fence.start, endPos: fence.finish)).clone()
-end 'blockText'
-
-// repeatsUnqualified is whether a block qualified for a target has the text of the unqualified block of its kind, which holds on
-// the target as it stands: the block says nothing the target needs.
-function repeatsUnqualified(test SpecTest, text String, fence SpecFence) returns bool
-	if fenceTarget(fence.name).isEmpty() then return false
-	return unqualifiedHas(test, text: text, base: fenceBase(fence.name), block: blockText(text, fence: fence))
-end 'repeatsUnqualified'
-
 // toolRunsPrefix begins the line that finishSpecs prints of the runs of the tests that start a process of the host, in the order of the tests,
 // the first of them the one that starts its process cold: the gate repeats the line (tools/gate/specs), which the log of a run of CI reads it from.
 let toolRunsPrefix = "Host process starts: "
@@ -2670,15 +1879,6 @@ function checkedSpecRun(test SpecTest, text String, consumes run ExecutableRun, 
 		cut(report) then return TestResult.failed(report)
 	end 'run'
 end 'checkedSpecRun'
-
-// tracesLog is whether a test reads the debug stream's log family: its LogTrace directive or its log-trace block.
-function tracesLog(test SpecTest) returns bool
-	if carriesDirective(test, key: logTraceDirective) then return true
-	for fence in test.fences 'fences'
-		if fenceBase(fence.name) == logTraceFence then return true
-	end 'fences'
-	return false
-end 'tracesLog'
 
 // checkTracedRun is checkSpecRun of a test that reads the debug stream, maxon's capture mode: the runner publishes a segment of
 // its own, named by serial (the test's place in the run) or a later one that is free, runs the program with MAXON_DEBUGSTREAM
@@ -2837,45 +2037,6 @@ function callLines(calls StringArray) returns String
 	return "\n{namedCallIndent}{calls.joined(separator: "\n{namedCallIndent}")}"
 end 'callLines'
 
-// StatedStderr is a stderr block parted into the text that the output must be and the lines of its blocks of calls.
-type StatedStderr
-	var text as String
-	var calls as NameBlocks
-
-	static function make(consumes text String, consumes calls NameBlocks) returns StatedStderr
-		return StatedStderr{text: text, calls: calls}
-	end 'make'
-end 'StatedStderr'
-
-// statedStderrOf takes each block of calls out of a stderr block: a line that is backtraceHeader, and the lines after it
-// that name a call or say how many are left out.
-function statedStderrOf(block String) returns StatedStderr
-	var out = ByteArray.create(0)
-	var calls = NameBlocks.create(0)
-	var current = StringArray.create(0)
-	var inBlock = false
-	for line in linesKeepingEnds(block) 'lines'
-		let bare = lineBody(line)
-		if inBlock and isStatedCall(bare) 'call'
-			current.push((try bare.cutPrefix(namedCallIndent) otherwise panic("spec: a named call is indented")).clone())
-			continue 'lines'
-		end 'call'
-		if inBlock then calls.push(exchange(current, value: StringArray.create(0)))
-		inBlock = bare == backtraceHeader
-		if not inBlock then out.appendString(line)
-	end 'lines'
-	if inBlock then calls.push(current)
-	return StatedStderr.make(String.from(out), calls: calls)
-end 'statedStderrOf'
-
-function isStatedCall(line String) returns bool
-	if not line.startsWith(namedCallIndent) then return false
-	let body = try line.cutPrefix(namedCallIndent) otherwise panic("spec: a named call is indented")
-	if body.startsWith(nameCallLead) or body == missingItem then return true
-	let leftOut = try leftOutWritten(body) otherwise return false
-	return leftOut == anyCount or isDecimal(leftOut)
-end 'isStatedCall'
-
 function saysDeath(text String) returns bool
 	for line in text.lines() 'lines'
 		if startsDeathText(line) then return true
@@ -2951,10 +2112,6 @@ function libraryPanicLineDigits(text String, start Count, lineEnd Count, own ast
 	if digitEnd == first or digitEnd == lineEnd or text.byteAt(digitEnd) != colonByte then return none
 	return DigitSpan.make(first, finish: offsetBy(digitEnd, by: 1))
 end 'libraryPanicLineDigits'
-
-// faultAddressMarker starts the tail of the panic line of a fault, ` at rip=0x...`, which names the faulting instruction and
-// so differs from run to run.
-let faultAddressMarker = " at rip=0x"
 
 // withoutFaultAddress is text with the tail of each fault's panic line left out, from faultAddressMarker to the end of its
 // line, as maxon's runner leaves it out (SpecTestRunner.stripFaultRipSuffix): a block states what stands before it.

@@ -132,7 +132,7 @@ differs.
 
 ### Pinning emitted code
 
-A spec file pins no emitted code. The fences the harness reads are the table of kinds in `maxon-bin/driver/specread.maxon`
+A spec file pins no emitted code. The fences the harness reads are the table of kinds in `maxon-bin/driver/casefile.maxon`
 (`FenceKind`): `exitcode`, `stdout`, `stderr`, `maxoncstderr` and `log-trace`. A case that opens any other tagged fence, such
 as ` ```RequiredIR `, is a parse failure naming the file and the line.
 

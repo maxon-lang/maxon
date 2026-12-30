@@ -13,6 +13,8 @@ let checkOutput = "maxon-bin/check/builtins_gen.maxon"
 
 let interpOutput = "maxon-bin/interp/builtins_gen.maxon"
 
+let haltReasonsOutput = "maxon-bin/casewords/haltreasons_gen.maxon"
+
 let failuresOutput = "maxon-bin/interp/failures_gen.maxon"
 
 let convertOutput = "tools/convert/builtins_gen.maxon"
@@ -53,6 +55,7 @@ function outputs(root String, t Types, runtime RuntimeTable, built Built) return
 	outs.push(output.Output.make(intrinsicsOutput.clone(), code: intrinsicsText(built)))
 	outs.push(output.Output.make(checkOutput.clone(), code: checkText(built)))
 	outs.push(output.Output.make(interpOutput.clone(), code: try interpText(runtime, runs: built.interpRuns, headers: try interpHeaders(root))))
+	outs.push(output.Output.make(haltReasonsOutput.clone(), code: "{header(entriesPath)}{haltReasonText(runtime)}"))
 	outs.push(output.Output.make(failuresOutput.clone(), code: failuresText(t)))
 	outs.push(output.Output.make(convertOutput.clone(), code: convertText(t, built: built)))
 	outs.push(output.Output.make(referenceOutput.clone(), code: referenceText(t, built: built)))
@@ -440,7 +443,7 @@ function functionDeclared(line String) returns String throws Miss
 	return try nameBeforeParen(line, from: functionDeclarationStart.byteLength())
 end 'functionDeclared'
 
-// haltReasonText is maxon-bin/interp's HaltReason: a case of each reason row, whose raw value is its name, which a program marked
+// haltReasonText is casewords' HaltReason: a case of each reason row, whose raw value is its name, which a program marked
 // native-only says, and the text of each, the clause that follows a row in the halt's message.
 function haltReasonText(runtime RuntimeTable) returns String
 	var sb = "// HaltReason is why the interpreter ends a run at a use of what the native runtime does and it has no model of (the reason\n// rows of the table): its raw value is the word a program marked native-only says.\nenum {haltReasonType}\n"
@@ -457,7 +460,7 @@ end 'haltReasonText'
 // interpText is maxon-bin/interp's dispatch from a runtime entry to what runs it: the function of the interpreter entry+name,
 // or what the entry's interp row says, given the interpreter's functions' headers.
 function interpText(runtime RuntimeTable, runs InterpRuns, headers InterpHeaders) returns String throws EmitError
-	var sb = "{header(entriesPath)}{haltReasonText(runtime)}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
+	var sb = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
 	var others = StringArray.create(0)
 	for e in runtime.entries 'entries'
 		if e.role != callRole 'other'
@@ -551,13 +554,13 @@ end 'familyArm'
 // reaches nothing, made by the one function of the interpreter that writes a halt.
 function haltArm(run InterpRun, family String, reason String, headers InterpHeaders) returns String throws EmitError
 	if not headers.contains(haltFunction) then throw EmitError.handlerNone(family.clone(), handler: haltFunction.clone())
-	return "\t\tthrow {haltFunction}(vm, why: {haltReasonType}.{reason}, row: {output.quoted(run.symbol)}, reached: Reaching.rowAlone)\n"
+	return "\t\tthrow {haltFunction}(vm, why: casewords.{haltReasonType}.{reason}, row: {output.quoted(run.symbol)}, reached: Reaching.rowAlone)\n"
 end 'haltArm'
 
 // haltFunction is the interpreter's function that ends a run as unmodelled, which writes the message of every halt.
 let haltFunction = "unmodelled"
 
-// haltReasonType is the interpreter's enum of the reasons a run halts for.
+// haltReasonType is casewords' enum of the reasons an interpreted run halts for.
 let haltReasonType = "HaltReason"
 
 // dispatchParams are the parameters of the dispatch, which it passes a handler that takes one of the name.

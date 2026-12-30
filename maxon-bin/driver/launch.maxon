@@ -53,31 +53,6 @@ type HashPins
 		return HashPins{seed: seed.clone(), tier: namedTier.clone() if tierNamed else hostTier.clone(), seedNamed: seedNamed, tierNamed: tierNamed}
 	end 'pinned'
 
-	// ofModelRun is the pins of a run on the machine model of the seed runSeed where none is named: a hash seed derived from
-	// runSeed, which two seeds never share as the generator is one to one, and the aes tier, which the model's processor has whatever the
-	// host's has.
-	static function ofModelRun(runSeed Count) returns HashPins
-		var draws = interp.Rng.stream(interp.seedOf(runSeed), of: interp.DrawStream.modelHashSeed)
-		var bytes = ByteArray.create(0)
-		bytes.appendWord64(draws.uint64() as Word64)
-		return HashPins.pinned(Hex.encode(bytes), namedTier: "", hostTier: ir.hashTierAesName, seedNamed: false)
-	end 'ofModelRun'
-
-	// modelled is the pins of the run on the machine model of the seed runSeed as `interp` and the scheduler lane make it: what
-	// was named is kept, which a replay line and the lane's shards rely on, and the rest is ofModelRun's.
-	function modelled(runSeed Count) returns HashPins
-		var pinned = HashPins.ofModelRun(runSeed)
-		if seedNamed 'seed'
-			pinned.seed = seed.clone()
-			pinned.seedNamed = true
-		end 'seed'
-		if tierNamed 'tier'
-			pinned.tier = tier.clone()
-			pinned.tierNamed = true
-		end 'tier'
-		return pinned
-	end 'modelled'
-
 	// under is the pins of a program given the assignments (NAME=VALUE), which replace the run's.
 	function under(assignments StringArray) returns HashPins
 		var pinned = self.clone()
@@ -110,20 +85,6 @@ type HashPins
 		end 'runner'
 		return pinned
 	end 'runningOn'
-
-	// interpreted is the pins that an interpreted program of the run runs under and its failure names: the interpreter's one
-	// tier is the software fold, so the tier is the named one, or software where the host's best stands in for none.
-	function interpreted() returns HashPins
-		var pinned = self.clone()
-		if not tierNamed then pinned.tier = ir.hashTierSoftwareName
-		return pinned
-	end 'interpreted'
-
-	// forInterpreter is what the interpreter takes of the pins of an interpreted program (interpreted).
-	function forInterpreter() returns interp.HashPinning
-		let pinned = interpreted()
-		return interp.HashPinning.pinned(pinned.seed.clone(), tier: pinned.tier.clone())
-	end 'forInterpreter'
 
 	function reportLine() returns String
 		return "{ir.hashSeedVariable}={seed} {ir.hashTierVariable}={tier}"
@@ -863,6 +824,12 @@ function startDirectory(directory String) returns WorkingDirectory
 	return WorkingDirectory.at(try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path"))
 end 'startDirectory'
 
+// runWorkers is how many workers the runtime runs the run on, as it counts them: the count MAXON_MAX_PROCS gives,
+// else the processors the process may use (its affinity, and on Linux its cgroup's CPU quota). Every runner takes its width from here.
+function runWorkers() returns Count
+	return Scheduler.processorCount()
+end 'runWorkers'
+
 // timedOutReport is what a failure says of a program that outlived deadlineMs and was ended with its process tree, so that a hang
 // costs one test's deadline and is named by its test with the counts it hung under: the machine's processors, the runner's own
 // (what the process may use, or MAXON_MAX_PROCS: runWorkers), and the worker count (MAXON_MAX_PROCS) of its environment, or the
@@ -935,3 +902,35 @@ function withoutMiddle(text String, partLines Count, partBytes Count, mark Strin
 	if tail == head then return text.clone()
 	return "{trimSpace(text.sliceBytes(0, endPos: head))}{mark}{trimSpace(text.sliceBytes(tail, endPos: length))}"
 end 'withoutMiddle'
+
+// workerCountText says what worker count the executables the runner starts run with.
+function workerCountText() returns String
+	let count = try Process.environmentVariable(ir.maxProcsVariable) otherwise return "{ir.maxProcsVariable} unset"
+	return "{ir.maxProcsVariable}={count}"
+end 'workerCountText'
+
+// How long the executable of a test may run before it is ended, in milliseconds, where it starts no process of the host
+// (runDeadlineMs).
+let testRunDeadlineMs = 10000 as Count
+
+// programReportSubject is what a program of the corpus is called in the report of the processes it left running.
+let programReportSubject = "program"
+
+// sanitizerReportStart opens the report of a failed check of a build with --sanitize (runtime/sanitize.maxon), as
+// docs/CLI_REFERENCE.md gives it.
+let sanitizerReportStart = "sanitizer: "
+
+// sanitizerReportOf is the report of the sanitizer that out ended with. A report exits with backend.sanitizerExitCode,
+// which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
+// its standard error before it.
+function sanitizerReportOf(out ProgramOutput) returns String throws Miss
+	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then throw Miss.notFound
+	let lines = out.stderr.split(newlineText)
+	for line in lines 'lines'
+		if line.startsWith(sanitizerReportStart) then return line.clone()
+	end 'lines'
+	throw Miss.notFound
+end 'sanitizerReportOf'
+
+// sanitizerSiteStart follows the kind in the first line of a report (runtime/sanitize.maxon).
+let sanitizerSiteStart = " at "

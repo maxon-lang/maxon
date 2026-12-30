@@ -267,7 +267,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: WaitBreak.unbroken, raised: RaisedSignal.unraised, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.ownInPlace}
+		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: WaitBreak.unbroken, raised: RaisedSignal.unraised, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(casewords.mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.ownInPlace}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -897,20 +897,20 @@ extension Machine
 	function cloneCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: backend.cloneFlagsArg)
 		if flags == linuxCloneChildFlags or flags == target.linuxSignalNumber("SIGCHLD") 'process'
-			if argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.processes, what: "clone of a process with a new stack")
+			if argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(casewords.GapKind.processes, what: "clone of a process with a new stack")
 			return self.cloneProcess(flags == linuxCloneChildFlags)
 		end 'process'
 		let watches = flags == linuxCloneWatchFlags
 		let ofC = flags == linuxCloneCThreadFlags
-		if flags != linuxCloneWorkerFlags and not watches and not ofC then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
-		if watches and argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.unmodelled, what: "clone with the flags {flags:x} and a stack")
+		if flags != linuxCloneWorkerFlags and not watches and not ofC then return gapOf(casewords.GapKind.processes, what: "clone with the flags {flags:x}")
+		if watches and argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "clone with the flags {flags:x} and a stack")
 		let ofIr = match thread.running 'running'
 			irRunning gives true
 			routineRunning or
 			intrinsicRunning or
 			cRunning gives false
 		end 'running'
-		if ofIr then return gapOf(GapKind.unmodelled, what: "clone of a thread made by a function of the IR, whose frames no other thread runs")
+		if ofIr then return gapOf(casewords.GapKind.unmodelled, what: "clone of a thread made by a function of the IR, whose frames no other thread runs")
 		let index = placeOf(system.threads.count())
 		let tid = idOfThread(index)
 		var child = self.clonedThread(tid, pc: thread.pc)
@@ -923,7 +923,7 @@ extension Machine
 		end 'own'
 		if ofC 'id'
 			child.clearsId = argumentAt(args, at: backend.cloneChildTidArg)
-			try memory.storeWordAs(argumentAt(args, at: backend.cloneParentTidArg), value: tid, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return gapOf(GapKind.unmodelled, what: "clone that writes the thread's id where no memory is")
+			try memory.storeWordAs(argumentAt(args, at: backend.cloneParentTidArg), value: tid, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return gapOf(casewords.GapKind.unmodelled, what: "clone that writes the thread's id where no memory is")
 		end 'id'
 		self.addThread(child, index: index)
 		system.tree.namesThread(process.id, thread: tid, entry: TreeEntry.at(process.image))
@@ -961,12 +961,12 @@ extension Machine
 	function futexCall(mutates self, args Words) returns SyscallOutcome
 		let operation = argumentAt(args, at: futexOperationArg) and not linuxFutexPrivateFlag
 		// The kernel knows such a word by its file, whatever address it is mapped at.
-		if operation == argumentAt(args, at: futexOperationArg) and not memory.viewsIn(argumentAt(args, at: futexAddressArg), length: futexWordBytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "futex of a word that processes share")
+		if operation == argumentAt(args, at: futexOperationArg) and not memory.viewsIn(argumentAt(args, at: futexAddressArg), length: futexWordBytes).isEmpty() then return gapOf(casewords.GapKind.unmodelled, what: "futex of a word that processes share")
 		if operation == linuxFutexWait then return self.futexWaitCall(args)
 		if operation == linuxFutexWake then return self.futexWakeCall(args)
 		if argumentAt(args, at: futexOperationArg) == linuxFutexLockPi then return self.futexLockPiCall(args)
 		if argumentAt(args, at: futexOperationArg) == linuxFutexTrylockPi then return self.futexTrylockPiCall(args)
-		return gapOf(GapKind.unmodelled, what: "futex of the operation {argumentAt(args, at: futexOperationArg)}")
+		return gapOf(casewords.GapKind.unmodelled, what: "futex of the operation {argumentAt(args, at: futexOperationArg)}")
 	end 'futexCall'
 
 	// futexWakeCall wakes as many of the threads that wait on the futex word as the value says, the first to wait first, each
@@ -992,23 +992,33 @@ extension Machine
 		return woken
 	end 'futexWakes'
 
+	// lockWordAt and setLockWord are the kernel's read and write of the word of a PI futex, the halves of its relaxed
+	// read-modify-write.
+	function lockWordAt(mutates self, address Count) returns Count throws Fault
+		return try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite)
+	end 'lockWordAt'
+
+	function setLockWord(mutates self, address Count, value Count) throws Fault
+		try memory.storeWordAs(address, value: value, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite)
+	end 'setLockWord'
+
 	// futexLockPiCall is futex(address, FUTEX_LOCK_PI, value, 0) of a lock that the thread named by the word holds, as Linux v6.12 has it
 	// (kernel/futex/pi.c, futex_lock_pi_atomic and attach_to_pi_owner): the word says that a thread waits, the call then fails with ESRCH where
 	// the holder is no thread or has let go of all its locks at its end, and else waits until it lets go. Before all that it fails with ENOMEM where the
 	// kernel has no memory for the state of a wait (refill_pi_state_cache), which it may lack at one call and have at the next.
 	function futexLockPiCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: futexAddressArg)
-		if argumentAt(args, at: futexTimeoutArg) != 0 then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI with a timeout")
+		if argumentAt(args, at: futexTimeoutArg) != 0 then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_LOCK_PI with a timeout")
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
 		for at in 0 upto system.threads.count() 'threads'
 			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
-			if t.waitsOnLock(address) and self.sharesSpace(t.process) then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that another thread waits for")
+			if t.waitsOnLock(address) and self.sharesSpace(t.process) then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that another thread waits for")
 		end 'threads'
 		if self.lacksLockState() then return failure(linuxEnomem)
-		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		let word = try self.lockWordAt(address) otherwise return failure(linuxEfault)
 		let holder = word and lockHolderMask
-		if holder == 0 or holder == thread.tid then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
-		try memory.storeWordAs(address, value: word or lockWaited, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		if holder == 0 or holder == thread.tid then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
+		try self.setLockWord(address, value: word or lockWaited) otherwise return failure(linuxEfault)
 		let owner = try self.taskById(holder) otherwise return failure(linuxEsrch)
 		if self.locksGone(owner) then return failure(linuxEsrch)
 		return SyscallOutcome.blocked(Wait.make(WaitOn.lockPi(address, owner: owner), deadline: Deadline.endless, restart: RestartRule.remade))
@@ -1020,9 +1030,9 @@ extension Machine
 		let address = argumentAt(args, at: futexAddressArg)
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
 		if self.lacksLockState() then return failure(linuxEnomem)
-		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
-		if word != 0 then return gapOf(GapKind.unmodelled, what: "FUTEX_TRYLOCK_PI of a lock whose word is {word:x}")
-		try memory.storeWordAs(address, value: thread.tid, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
+		let word = try self.lockWordAt(address) otherwise return failure(linuxEfault)
+		if word != 0 then return gapOf(casewords.GapKind.unmodelled, what: "FUTEX_TRYLOCK_PI of a lock whose word is {word:x}")
+		try self.setLockWord(address, value: thread.tid) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'futexTrylockPiCall'
 
@@ -1059,7 +1069,7 @@ extension Machine
 			var waiter = self.takeThread(index)
 			self.entersProcess(waiter.process)
 			let acting = memory.races.actsAs(index, from: waiter.callPlace)
-			try memory.storeWordAs(address, value: waiter.tid or lockWaited or lockHolderDied, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise panic("model: a lock whose word its waiter has unmapped")
+			try self.setLockWord(address, value: waiter.tid or lockWaited or lockHolderDied) otherwise panic("model: a lock whose word its waiter has unmapped")
 			memory.races.actsAgain(acting)
 			self.entersProcess(from)
 			_ = waiter.woken(0)
@@ -1104,7 +1114,7 @@ extension Machine
 	// from.
 	function archPrctlCall(mutates self, args Words) returns SyscallOutcome
 		let code = argumentAt(args, at: 0)
-		if code != linuxArchSetFs then return gapOf(GapKind.unmodelled, what: "arch_prctl with the code {code}")
+		if code != linuxArchSetFs then return gapOf(casewords.GapKind.unmodelled, what: "arch_prctl with the code {code}")
 		thread.locals = ThreadLocals.atFs(argumentAt(args, at: 1))
 		return SyscallOutcome.returned(0)
 	end 'archPrctlCall'
@@ -1114,7 +1124,7 @@ extension Machine
 		let which = argumentAt(args, at: 0)
 		if countsThread(which) then return self.threadClockCall(args)
 		if which == linuxClockProcessCpu then return timespecStored(memory, address: argumentAt(args, at: 1), nanos: self.processCpu(thread.process).nanos())
-		let nanos = try system.clock.reading(which, threadCpu: thread.cpuNanos()) otherwise return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
+		let nanos = try system.clock.reading(which, threadCpu: thread.cpuNanos()) otherwise return gapOf(casewords.GapKind.unmodelled, what: "clock_gettime of the clock {which}")
 		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: nanos)
 	end 'clockGettimeCall'
 
@@ -1209,7 +1219,7 @@ extension Machine
 	// any other by its id.
 	function priorityTarget(args Words, call Count) returns PriorityTarget
 		let which = argumentAt(args, at: 0)
-		if which != linuxPrioProcess then return PriorityTarget.refused(gapOf(GapKind.unmodelled, what: "{callName(call)} of the kind {which}"))
+		if which != linuxPrioProcess then return PriorityTarget.refused(gapOf(casewords.GapKind.unmodelled, what: "{callName(call)} of the kind {which}"))
 		let who = argumentAt(args, at: 1)
 		if who == 0 then return PriorityTarget.thread(current)
 		let index = try liveThreadOf(thread, slots: system.threads, current: current, tid: who) otherwise return PriorityTarget.refused(failure(linuxEsrch))

@@ -97,7 +97,7 @@ test 'a write to standard output or error is kept, and a write to an fd the tabl
 	let toOutput = callOn(m, number: linuxSysWrite, args: [1, scratch, 3] as Words)
 	let toError = callOn(m, number: linuxSysWrite, args: [2, scratch, 2] as Words)
 	Expect.equal(toOutput + toError, expected: 5)
-	Expect.isTrue(metGap(m, number: linuxSysWrite, args: [3, scratch, 2] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
+	Expect.isTrue(metGap(m, number: linuxSysWrite, args: [3, scratch, 2] as Words).kind == casewords.GapKind.files, message: "an fd the table never held is a file the model has no answer for")
 	Expect.equal(failedWith(m, number: linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
 	Expect.equal(String.from(m.system.files.written(backend.linuxStdoutFd)), expected: "hi\n")
 	Expect.equal(String.from(m.system.files.written(backend.linuxStderrFd)), expected: "hi")
@@ -119,14 +119,14 @@ test 'a call the kernel has no answer for is a gap that names the call'
 	let none = Words.create(0)
 	let rename = metGap(m, number: linuxSysRenameat2, args: none)
 	Expect.equal(rename.what, expected: "renameat2, of the part files")
-	Expect.isTrue(rename.kind == GapKind.files, message: "a renameat2 is of a file")
+	Expect.isTrue(rename.kind == casewords.GapKind.files, message: "a renameat2 is of a file")
 	putTreePath(m, path: "/usr/bin/sh")
 	let execve = metGap(m, number: linuxSysExecve, args: [treePath, 0, 0] as Words)
 	Expect.equal(execve.what, expected: "execve of /usr/bin/sh")
-	Expect.isTrue(execve.kind == GapKind.processes, message: "an execve is a process")
+	Expect.isTrue(execve.kind == casewords.GapKind.processes, message: "an execve is a process")
 	let unknown = metGap(m, number: 9999, args: none)
 	Expect.equal(unknown.what, expected: "system call 9999")
-	Expect.isTrue(unknown.kind == GapKind.unmodelled, message: "a call the model has no meaning for is no kind of gap that a directive names")
+	Expect.isTrue(unknown.kind == casewords.GapKind.unmodelled, message: "a call the model has no meaning for is no kind of gap that a directive names")
 end 'a call the kernel has no answer for is a gap that names the call'
 
 test 'a reserve with no access is mapped read-write in place and its guard faults'
@@ -144,7 +144,7 @@ test 'an anonymous mapping of no address is zero, a file mapping is a gap, and a
 	Expect.equal(address, expected: mmapCeiling - linuxPageBytes)
 	Expect.equal(storedWord(m, address: address + 8), expected: 0)
 	let file = metGap(m, number: linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapPrivate, 3, 0] as Words)
-	Expect.isTrue(file.kind == GapKind.files, message: "a mapping of a file is a file")
+	Expect.isTrue(file.kind == casewords.GapKind.files, message: "a mapping of a file is a file")
 	Expect.equal(file.what, expected: "mmap of the fd 3, which the model has made no file of")
 	Expect.equal(failedWith(m, number: linuxSysMmap, args: [0, 0, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words), expected: linuxEinval)
 end 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
@@ -183,8 +183,8 @@ test 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fs
 	Expect.equal(failedWith(m, number: linuxSysFstat, args: [backend.linuxStderrFd, scratch] as Words), expected: linuxEbadf)
 	Expect.equal(callOn(m, number: linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
 	try expectErrno(m, number: linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words, errno: linuxEbadf)
-	Expect.isTrue(metGap(m, number: linuxSysFcntl, args: [4, linuxFcntlGetFlags, 0] as Words).kind == GapKind.files)
-	Expect.isTrue(metGap(m, number: linuxSysFstat, args: [4, scratch] as Words).kind == GapKind.files)
+	Expect.isTrue(metGap(m, number: linuxSysFcntl, args: [4, linuxFcntlGetFlags, 0] as Words).kind == casewords.GapKind.files)
+	Expect.isTrue(metGap(m, number: linuxSysFstat, args: [4, scratch] as Words).kind == casewords.GapKind.files)
 end 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fstat and fcntl of an fd the table has not made are gaps'
 
 // affinityOf is the mask of processors that sched_getaffinity gives.
@@ -204,7 +204,7 @@ test 'a limit, the processors and the process ids are the model fixed ones'
 	Expect.equal(storedWord(m, address: scratch), expected: fileLimitSoft)
 	Expect.equal(storedWord(m, address: scratch + 8), expected: fileLimitHard)
 	Expect.equal(affinityOf(m), expected: 1)
-	var three = ProcessorChoices.empty()
+	var three = casewords.ProcessorChoices.empty()
 	_ = three.add(3)
 	m.system.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: false, lateLooks: false), processors: three)
 	Expect.equal(affinityOf(m), expected: 7)
@@ -552,7 +552,7 @@ test 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is
 	Expect.equal(callOn(m, number: linuxSysSigaltstack, args: smallest), expected: 0)
 	let disarming = newStack(m, flags: linuxSsAutodisarm, size: faultStackGuarantee)
 	let disarmed = metGap(m, number: linuxSysSigaltstack, args: disarming)
-	Expect.isTrue(disarmed.kind == GapKind.unmodelled, message: "SS_AUTODISARM is a gap")
+	Expect.isTrue(disarmed.kind == casewords.GapKind.unmodelled, message: "SS_AUTODISARM is a gap")
 end 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is to be disarmed is a gap'
 
 // returnedFrom has the rig's thread, whose alternate stack is mine, make rt_sigreturn from a frame in the lower half of
@@ -601,7 +601,7 @@ function expectOneMissing(number Count, missing ByteArray, last Count, call Stri
 	putBytes(m, address: scratch + 64, text: b"/etc/hosts\x00")
 	let other = metGap(m, number: number, args: [currentDirectory, scratch + 64, 0, last] as Words)
 	try Expect.equal(other.what, expected: "{call} of /etc/hosts")
-	try Expect.isTrue(other.kind == GapKind.files, message: "{call} is a call of a file")
+	try Expect.isTrue(other.kind == casewords.GapKind.files, message: "{call} is a call of a file")
 end 'expectOneMissing'
 
 test 'openat of a cgroup path is no such file and any other path is a gap'

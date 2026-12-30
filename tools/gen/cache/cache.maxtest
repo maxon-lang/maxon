@@ -35,8 +35,16 @@ function generated(src String, roots String) returns String
 	let files = try g.run() otherwise (error) 'refused'
 		panic("{output.quoted(src)} is refused: {error.text()}")
 	end 'refused'
-	return (try files.get(layerOf("ast")) otherwise panic("no layer of ast")).held("file of ast")
+	return fileOf(files, module: "ast", stem: mainStem)
 end 'generated'
+
+// fileOf is the file of module among files whose stem is stem.
+function fileOf(files GeneratedFiles, module String, stem String) returns String
+	for f in files 'files'
+		if f.module == module and f.stem == stem then return f.code.held("file of a layer")
+	end 'files'
+	panic("no file of {module} whose stem is {stem}")
+end 'fileOf'
 
 function expectRefusal(src String, roots String, says String)
 	let got = refusal(src, roots: roots)
@@ -118,13 +126,13 @@ function digestRun(src String, rows String) returns String throws CacheError
 	return try generatedLayer(w, rows: rows, module: "ast")
 end 'digestRun'
 
-function generatedLayer(consumes w World, rows String, module String) returns String throws CacheError
+function generatedLayer(consumes w World, rows String, module String, stem String = mainStem) returns String throws CacheError
 	let table = try readTable(rows) otherwise (problem) 'table'
 		throw CacheError.problem(problem)
 	end 'table'
 	var g = Gen.make(w, table: table, outside: output.Outside.empty())
 	let files = try g.run()
-	return (try files.get(layerOf(module)) otherwise panic("no layer of {module}")).held("file of {module}")
+	return fileOf(files, module: module, stem: stem)
 end 'generatedLayer'
 
 function expectDigestRefusal(src String, rows String, says String)
@@ -244,10 +252,9 @@ function heldTableFile(rows String) returns String
 	var g = Gen.make(w, table: table, outside: output.Outside.empty())
 	let files = try g.run() otherwise panic("the union's holder is refused")
 	var outs = output.Outputs.create(0)
-	for (i, m) in layers().enumerated() 'layers'
-		let code = try files.get(i) otherwise panic("no file of layer {m}")
-		if code.isWritten() then outs.push(output.Output.make(outputPath(m), code: code.held("file of a layer")))
-	end 'layers'
+	for f in files 'files'
+		if f.code.isWritten() then outs.push(output.Output.make(outputPath(f.module, stem: f.stem), code: f.code.held("file of a layer")))
+	end 'files'
 	let applied = try g.outside.applied(outs) otherwise panic("a row names no declaration")
 	var tableFile = ""
 	for o in applied 'outputs'
@@ -287,6 +294,37 @@ test 'a field of a low row is stored and read as the narrower type it names'
 	end 'same'
 	panic("a low row of the field's own width is taken: {wide}")
 end 'a field of a low row is stored and read as the narrower type it names'
+
+// rootedFile is the file of ast of stem that rows generate of a record that a root row sends to a file of its own and of one
+// that another row stores, which share the type of a field.
+function rootedFile(rows String, stem String) returns String
+	let w = try worldOf("type Shared\n\tvar at as Count\nend 'Shared'\ntype Kept\n\tvar shared as Array with Shared\n\tvar names as Array with String\nend 'Kept'\ntype Other\n\tvar shared as Array with Shared\nend 'Other'") otherwise panic("the records are refused")
+	return try generatedLayer(w, rows: rows, module: "ast", stem: stem) otherwise panic("the records are refused by the generator")
+end 'rootedFile'
+
+test 'a root row that names a file takes what only such rows reach there, and leaves what another row reaches in the main file'
+	let rows = "root\tast/own\tKept\nroot\tast\tOther\n"
+	let main = rootedFile(rows, stem: mainStem)
+	let named = rootedFile(rows, stem: "own")
+	Expect.contains(named, needle: "function storeKept(mutates w table.CacheWriter, v Kept)")
+	Expect.contains(named, needle: "function storeArrayOfString(")
+	Expect.contains(main, needle: "function storeOther(mutates w table.CacheWriter, v Other)")
+	Expect.contains(main, needle: "function storeArrayOfShared(")
+	for moved in ["function storeKept(", "function storeArrayOfString("] 'moved'
+		if main.contains(moved) then panic("the main file holds what only the named file's row reaches: {main}")
+	end 'moved'
+	if named.contains("function storeArrayOfShared(") then panic("the named file holds what another row reaches too: {named}")
+end 'a root row that names a file takes what only such rows reach there, and leaves what another row reaches in the main file'
+
+test 'the cell of a root row that names no file is refused'
+	for cell in ["ast/", "ast/own/more"] 'cells'
+		let taken = try readTable("root\t{cell}\tFacts\n") otherwise (problem) 'refused'
+			Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:1: {cell} names no file: write module, or module/stem")
+			continue 'cells'
+		end 'refused'
+		panic("{cell} is read, with {taken.roots.count()} roots")
+	end 'cells'
+end 'the cell of a root row that names no file is refused'
 
 test 'a row of no kind of the table is refused at its line'
 	let taken = try readTable("# a comment\nroots\tast\tFacts\n") otherwise (problem) 'refused'
@@ -466,3 +504,21 @@ test 'a stored brand has a row that says it is anchored, however a field holds i
 		Expect.contains(digested(src, rows: "root\tast\tHolder\n{keys}place\t{field}\tanchored"), needle: "storeBrandPlace(w, held: held, v: ", message: "the store of field {i}")
 	end 'fields'
 end 'a stored brand has a row that says it is anchored, however a field holds it'
+
+test 'a file that the generator wrote and no row names any more is refused by name'
+	let root = try Directory.createTemporary("maxon-gen-cache-*") otherwise panic("no directory of the test's own")
+	let dir = root.join("maxon-bin").join("ast")
+	try Directory.createAll(dir) otherwise panic("the module's directory cannot be made")
+	try File.writeText(dir.join("own_gen.maxon"), content: "// {header}\n\nfunction storeKept()\nend 'storeKept'\n") otherwise panic("the file cannot be written")
+	var named = World.new()
+	try readDecls(named, root: root.path, module: "ast", stems: [mainStem, "own"]) otherwise (problem) 'named'
+		panic("the file of a stem that a row names is refused: {problem.text()}")
+	end 'named'
+	var said = ""
+	var unnamed = World.new()
+	try readDecls(unnamed, root: root.path, module: "ast", stems: [mainStem]) otherwise (problem) 'refused'
+		said = problem.text()
+	end 'refused'
+	_ = Directory.removeTree(root, waitForBusy: Directory.afterRunWait)
+	Expect.equal(said, expected: "maxon-bin/ast/own_gen.maxon: tools/gen/cache wrote this file, and no row of {tablePath} names it any more: delete it")
+end 'a file that the generator wrote and no row names any more is refused by name'

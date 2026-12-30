@@ -712,13 +712,14 @@ type Session
 	var idleWaiting as bool
 	var gates as project.WorkGates
 	var scratch as ServerScratch
+	var savedResults as SavedResults
 	// plant is the death at a stage that a test has the server's children die by (toolchild.plantedDeaths).
 	var plant as toolchild.StagePlant
 	// silentBoundMs applies after the replay reports reaching its hang.
 	var silentBoundMs as WaitDeadlineMs
 
-	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), activeClient: ActiveClient.betweenRequests, activeRevision: Revision.handshake, activeProgressToken: CallToken.unnamed, calls: RunningCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch, plant: toolchild.StagePlant.unplanted, silentBoundMs: table.silentChildBound}
+	static function make(consumes scratch ServerScratch, consumes savedResults SavedResults) returns Session
+		return Self{tools: toolRoster(), activeClient: ActiveClient.betweenRequests, activeRevision: Revision.handshake, activeProgressToken: CallToken.unnamed, calls: RunningCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch, savedResults: savedResults, plant: toolchild.StagePlant.unplanted, silentBoundMs: table.silentChildBound}
 	end 'make'
 
 	function currentClient() returns ClientId
@@ -1264,7 +1265,7 @@ type Session
 	end 'answerEnded'
 
 	function finishAnswer(mutates self, call RunningCall, consumes request CallRequest, command ChildCommand, product Product, exitCode ChildExit)
-		let reply = childAnswer(call, request: request, command: command, product: product, exitCode: exitCode)
+		let reply = childAnswer(call, request: request, command: command, product: product, exitCode: exitCode, savedResults: self.savedResults)
 		// The call's scratch directory goes before its answer, so a client holding the answer finds nothing of the call left.
 		discardCallDir(call.callDir)
 		self.replies.push(reply)
@@ -1629,19 +1630,31 @@ function slotChosen(consumes slot FilePath) returns Chosen
 	return Chosen.compiler(slot)
 end 'slotChosen'
 
+// SavedResults reads the results file that the child of a `spec_test` call saved. The program that serves gives it (serve).
+export interface SavedResults
+	// put puts into structured the report of text, the results file that source names, with every case where includeCases.
+	function put(text String, source String, includeCases bool, mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns ResultsPut
+end 'SavedResults'
+
+// ResultsPut is whether a results file was put into an answer as a report, or why its text is none.
+export union ResultsPut
+	reported
+	unreadable(reason String)
+end 'ResultsPut'
+
 // serve runs a session of the Model Context Protocol over standard input and output, or over loopback HTTP when `--http` is
 // given, until the transport ends or a signal arrives; ordered is whether it was given the order's flag (parseMcpOptions).
-export function serve(words StringArray, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
+export function serve(words StringArray, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool, consumes savedResults SavedResults) returns ExitCode
 	return match consumes parseMcpOptions(words, ordered: ordered) 'start'
-		stdio gives serveOver(Transport.stdio(StdioTransport.start()), scratches: scratches, signals: signals, ordered: ordered)
-		http(config) gives serveHttp(config, scratches: scratches, signals: signals, ordered: ordered)
+		stdio gives serveOver(Transport.stdio(StdioTransport.start()), scratches: scratches, signals: signals, ordered: ordered, savedResults: savedResults)
+		http(config) gives serveHttp(config, scratches: scratches, signals: signals, ordered: ordered, savedResults: savedResults)
 		refused(problem) gives refusedStart(problem)
 	end 'start'
 end 'serve'
 
-function serveHttp(config HttpConfig, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
+function serveHttp(config HttpConfig, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool, consumes savedResults SavedResults) returns ExitCode
 	return match consumes HttpEndpoint.start(config) 'started'
-		started(endpoint) gives serveOver(Transport.http(endpoint), scratches: scratches, signals: signals, ordered: ordered)
+		started(endpoint) gives serveOver(Transport.http(endpoint), scratches: scratches, signals: signals, ordered: ordered, savedResults: savedResults)
 		failed(problem) gives refusedStart(problem)
 	end 'started'
 end 'serveHttp'
@@ -1658,7 +1671,7 @@ end 'endingSignals'
 
 // serveOver runs the session loop over transport until the transport ends or an interrupt or terminate signal arrives,
 // taking every ending through one cleanup path that ends running calls, abandons held answers and removes the scratch directory.
-function serveOver(consumes transport Transport, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool) returns ExitCode
+function serveOver(consumes transport Transport, scratches scratch.Registry.handle, signals toolchild.CommandSignals.handle, ordered bool, consumes savedResults SavedResults) returns ExitCode
 	var active = transport
 	let methods = McpMethods.make()
 	// Watched before the server holds a file or says that it listens, either of which a signal's default action would leave.
@@ -1666,7 +1679,7 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	// Held after the alarm watches them, so that none is taken before it does, and to the exit, so that one that comes during the
 	// cleanup neither cuts it off nor changes the exit.
 	_ = await (try signals.holdToExit(endingSignals()) otherwise panic("mcp: the watch of the process's signals ended before the session"))
-	var session = Session.make(serverScratch(scratches))
+	var session = Session.make(serverScratch(scratches), savedResults: savedResults)
 	session.gates = project.WorkGates.ofEnvironment(project.mcpGatesVariable)
 	session.schedule = ProgressSchedule.ofGates(session.gates)
 	let planted = toolchild.plantedDeaths()
@@ -1964,7 +1977,7 @@ end 'outgoingAnswer'
 
 // childAnswer is the answer to a call whose child has ended: the result that a spec child printed, or what the child wrote and
 // its exit, or that its deadline ended it.
-function childAnswer(call RunningCall, request CallRequest, command ChildCommand, product Product, exitCode ChildExit) returns OutgoingReply
+function childAnswer(call RunningCall, request CallRequest, command ChildCommand, product Product, exitCode ChildExit, savedResults SavedResults) returns OutgoingReply
 	let isSpec = command == ChildCommand.spec
 	if isSpec and exitCode.isClean() 'whole'
 		if let result = try relayedResult(call.stdout) 'relayed'
@@ -1993,11 +2006,11 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	let badAnswer = (isSpec and not timedOut) or (asksQuestion and not answered)
 	if badAnswer and not problem.isGiven() then problem = OmissibleText.given("The compiler did not return a {request.tool} report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
-	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
+	let read = readProduct(product, callDir: call.callDir, savedResults: savedResults, structured: structured, doc: doc) if shouldRead else ProductRead.nothing
 	match read 'product'
-		nothing then break
+		nothing or
+		reported then break
 		text(key, value) then structured.putText(doc, key: key, text: value)
-		specRows(rows, includeCases) then putSpecReport(structured, doc: doc, rows: rows, includeCases: includeCases)
 		missing(why) then problem = problem.clone() if problem.isGiven() else OmissibleText.given(why.clone())
 	end 'product'
 	problem.putInto(structured, doc: doc, key: ErrorKey)
@@ -2181,7 +2194,8 @@ end 'productOf'
 union ProductRead
 	nothing
 	text(key String, value String)
-	specRows(rows specresults.Rows, includeCases bool)
+	// reported is a results file that SavedResults put into the answer.
+	reported
 	missing(problem String)
 
 	function isMissing() returns bool
@@ -2189,66 +2203,28 @@ union ProductRead
 			missing gives true
 			nothing or
 			text or
-			specRows gives false
+			reported gives false
 		end 'read'
 	end 'isMissing'
 end 'ProductRead'
 
 // readProduct is what a call answers of its scratch directory.
-function readProduct(product Product, callDir CallDir) returns ProductRead
+function readProduct(product Product, callDir CallDir, savedResults SavedResults, mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns ProductRead
 	return match product 'product'
 		nothing gives ProductRead.nothing
 		ir gives irRead(dirOf(callDir))
 		formatted gives fileRead(dirOf(callDir).join(StagedSourceName), key: FormattedKey)
-		specResults(includeCases) gives specResultsRead(dirOf(callDir).join(SpecResultsFileName), includeCases: includeCases)
+		specResults(includeCases) gives specResultsRead(dirOf(callDir).join(SpecResultsFileName), includeCases: includeCases, savedResults: savedResults, structured: structured, doc: doc)
 	end 'product'
 end 'readProduct'
 
-function specResultsRead(file FilePath, includeCases bool) returns ProductRead
+function specResultsRead(file FilePath, includeCases bool, savedResults SavedResults, mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc) returns ProductRead
 	let text = try File.readText(file) otherwise return ProductRead.missing("spec-test wrote no results file at {file.path}")
-	return match consumes specresults.parse(text, source: "{file.path}") 'parsed'
-		ok(rows) gives ProductRead.specRows(rows, includeCases: includeCases)
-		invalid(reason) gives ProductRead.missing(reason)
-	end 'parsed'
+	return match consumes savedResults.put(text, source: "{file.path}", includeCases: includeCases, structured: structured, doc: doc) 'put'
+		reported gives ProductRead.reported
+		unreadable(reason) gives ProductRead.missing(reason)
+	end 'put'
 end 'specResultsRead'
-
-function putSpecReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, rows specresults.Rows, includeCases bool)
-	var passed = 0 as JsonInt
-	var failed = 0 as JsonInt
-	var skipped = 0 as JsonInt
-	var manual = 0 as JsonInt
-	var failures = JsonNodeIdArray.create(0)
-	var cases = JsonNodeIdArray.create(0)
-	for row in rows 'rows'
-		match row.outcome 'outcome'
-			passed then passed = try passed + 1 otherwise panic("putSpecReport: passed count overflow")
-			failed then failed = recordSpecFailure(failures, doc: doc, row: row, count: failed)
-			skipped then skipped = try skipped + 1 otherwise panic("putSpecReport: skipped count overflow")
-			manual then manual = try manual + 1 otherwise panic("putSpecReport: manual count overflow")
-		end 'outcome'
-		if includeCases then cases.push(specRowNode(doc, row: row, fieldKey: "status", fieldValue: row.outcome.statusName()))
-	end 'rows'
-	structured.putNumber(doc, key: "passed", number: passed)
-	structured.putNumber(doc, key: "failed", number: failed)
-	structured.putNumber(doc, key: "skipped", number: skipped)
-	structured.putNumber(doc, key: "manual", number: manual)
-	structured.putNumber(doc, key: "total", number: rows.count() as JsonInt)
-	structured.putNode("failures", node: doc.add(JsonNode.arrayNode(failures)))
-	if includeCases then structured.putNode("cases", node: doc.add(JsonNode.arrayNode(cases)))
-end 'putSpecReport'
-
-function recordSpecFailure(mutates failures JsonNodeIdArray, mutates doc JsonDoc, row specresults.Row, count JsonInt) returns JsonInt
-	failures.push(specRowNode(doc, row: row, fieldKey: "message", fieldValue: row.detail))
-	return try count + 1 otherwise panic("putSpecReport: failed count overflow")
-end 'recordSpecFailure'
-
-function specRowNode(mutates doc JsonDoc, row specresults.Row, fieldKey String, fieldValue String) returns JsonNodeId
-	var entry = jsonrpc.ObjectBuilder.create()
-	entry.putText(doc, key: "spec", text: row.spec)
-	entry.putText(doc, key: "test", text: row.test)
-	entry.putText(doc, key: fieldKey, text: fieldValue)
-	return entry.finish(doc)
-end 'specRowNode'
 
 function irRead(dir FilePath) returns ProductRead
 	let entries = try Directory.list(dir) otherwise return ProductRead.missing("could not list {dir.path} for the IR the build wrote")

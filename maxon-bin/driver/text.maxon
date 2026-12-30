@@ -1,0 +1,198 @@
+// The UTF-8 byte order mark: EF BB BF.
+let byteOrderMarkBytes = 3 as Count
+
+let carriageReturnByte = 13 as Byte
+
+let newlineByte = 10 as Byte
+
+let newlineText = "\n"
+
+let spaceByte = 32 as Byte
+
+let spaceText = " "
+
+let commaText = ","
+
+let zeroByte = 48 as Byte
+
+let nineByte = 57 as Byte
+
+let tabByte = 9 as Byte
+
+let colonByte = 58 as Byte
+
+let upperA = 65 as Byte
+
+let upperZ = 90 as Byte
+
+let letterCase = 32 as Byte
+
+let commaByte = 44 as Byte
+
+let portableSeparator = "/"
+
+function isSpaceByte(c Byte) returns bool
+	return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
+end 'isSpaceByte'
+
+function trimLeft(text String) returns borrowed String
+	var start = 0 as Count
+	let n = text.byteLength()
+	while start < n and isSpaceByte(text.byteAt(start)) 'skip'
+		start = start + 1
+	end 'skip'
+	return text.sliceBytes(start, endPos: n)
+end 'trimLeft'
+
+function trimSpace(text String) returns borrowed String
+	var start = 0 as Count
+	var finish = text.byteLength()
+	while start < finish and isSpaceByte(text.byteAt(start)) 'skipLeft'
+		start = start + 1
+	end 'skipLeft'
+	while finish > start and isSpaceByte(text.byteAt(finish - 1)) 'skipRight'
+		finish = finish - 1
+	end 'skipRight'
+	return text.sliceBytes(start, endPos: finish)
+end 'trimSpace'
+
+// matchesAt is whether needle stands in text at the byte at.
+function matchesAt(text String, at Count, needle String) returns bool
+	let room = try text.byteLength() - at otherwise return false
+	if needle.byteLength() > room then return false
+	for i in 0 upto needle.byteLength() 'bytes'
+		let position = try at + i otherwise return false
+		if text.byteAt(position) != needle.byteAt(i) then return false
+	end 'bytes'
+	return true
+end 'matchesAt'
+
+// findText is where needle first stands in text.
+function findText(text String, needle String) returns Count throws Miss
+	for at in 0 upto text.byteLength() 'scan'
+		if matchesAt(text, at: at, needle: needle) then return at
+	end 'scan'
+	throw Miss.notFound
+end 'findText'
+
+// joinedBy is two texts with a separator between them, or the one that is not empty when the other is.
+function joinedBy(first String, separator String, second String) returns String
+	if first == "" then return second.clone()
+	if second == "" then return first.clone()
+	return "{first}{separator}{second}"
+end 'joinedBy'
+
+// withoutCarriageReturns is text with each CRLF made LF, and each lone CR too when loneToo is set.
+function withoutCarriageReturns(text String, loneToo bool) returns String
+	var out = ByteArray.create(0)
+	let n = text.byteLength()
+	for i in 0 upto n 'bytes'
+		let c = text.byteAt(i)
+		if c != carriageReturnByte 'plain'
+			out.push(c)
+		end 'plain' else if not (i + 1 < n and text.byteAt(i + 1) == newlineByte) 'lone'
+			// The CR of a CRLF goes; a lone one is an LF where loneToo is set.
+			out.push(newlineByte if loneToo else c)
+		end 'lone'
+	end 'bytes'
+	return String.from(out)
+end 'withoutCarriageReturns'
+
+function hasByteOrderMark(text String) returns bool
+	return text.byteLength() >= byteOrderMarkBytes and text.byteAt(0) == 0xEF and text.byteAt(1) == 0xBB and text.byteAt(2) == 0xBF
+end 'hasByteOrderMark'
+
+// linesOfText is the lines of a file's text, whatever its line endings, without a byte order mark.
+function linesOfText(content String) returns StringArray
+	var text = content.clone()
+	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
+	return withoutCarriageReturns(text, loneToo: true).split(newlineText)
+end 'linesOfText'
+
+// joinErrors is the errors, each as it is printed, with separator between them, and after the last too where closesLast is set.
+function joinErrors(errs diag.ErrorList, separator String = "; ", closesLast bool = false) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto errs.count() 'each'
+		if i > 0 then out.appendString(separator)
+		out.appendString(errs.get(i).format())
+	end 'each'
+	if closesLast and errs.count() > 0 then out.appendString(separator)
+	return String.from(out)
+end 'joinErrors'
+
+// offsetBy is the position that lies by bytes after at.
+function offsetBy(at Count, by Count) returns Count
+	return try at + by otherwise panic("test: a text longer than memory")
+end 'offsetBy'
+
+// lowerText is text with its ASCII capitals made small.
+function lowerText(text String) returns String
+	var out = ByteArray.create(0)
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c >= upperA and c <= upperZ 'capital'
+			out.push(c + letterCase)
+		end 'capital' else 'plain'
+			out.push(c)
+		end 'plain'
+	end 'bytes'
+	return String.from(out)
+end 'lowerText'
+
+// replaceText is text with each place that needle stands replaced by replacement.
+function replaceText(text String, needle String, replacement String) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	let n = text.byteLength()
+	while at < n 'scan'
+		if matchesAt(text, at: at, needle: needle) 'found'
+			out.appendString(replacement)
+			at = offsetBy(at, by: needle.byteLength())
+		end 'found' else 'kept'
+			out.push(text.byteAt(at))
+			at = offsetBy(at, by: 1)
+		end 'kept'
+	end 'scan'
+	return String.from(out)
+end 'replaceText'
+
+function maxCount(a Count, b Count) returns Count
+	if a > b then return a
+	return b
+end 'maxCount'
+
+// readText is the text of a file that the driver knows to be there: one that it cannot read is a fault of the run.
+function readText(file String) returns String
+	return try readGivenText(file) otherwise (refusal) 'unread'
+		panic("driver: {refusal.message()}")
+	end 'unread'
+end 'readText'
+
+// readGivenText is the text of a file of a path that a command was given, or throws why it cannot be read.
+function readGivenText(file String) returns String throws CommandRefusal
+	let path = try FilePath.from(file) otherwise throw CommandRefusal.refused("cannot read {file}: {ast.notAPathReason}")
+	if Directory.isDirectory(path) then throw CommandRefusal.refused("cannot read {file}: it is a directory")
+	let text = try File.readText(path) otherwise (failure) 'unread'
+		throw CommandRefusal.refused("cannot read {file}: {ast.accessRefusal(failure.failure(), act: "read")}")
+	end 'unread'
+	return text
+end 'readGivenText'
+
+// fileStem is the name of a file without its directory and its extension.
+function fileStem(file String) returns String
+	let name = ast.lastComponent(file)
+	return (try name.cutSuffix(specExtension) otherwise name).clone()
+end 'fileStem'
+
+let slashByte = 47 as Byte
+
+// directoryEnd is where the directory part of a portable path ends, past its last separator.
+function directoryEnd(path String) returns Count
+	var at = path.byteLength()
+	while at > 0 and path.byteAt(at - 1) != slashByte 'back'
+		at = at - 1
+	end 'back'
+	return at
+end 'directoryEnd'
+
+let apostropheByte = 39 as Byte

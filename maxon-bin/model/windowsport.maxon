@@ -18,19 +18,19 @@ end 'windowsExportAddress'
 extension Machine
 	function winGetModuleHandleA(mutates self, args Words) returns Count
 		let address = argumentAt(args, at: 0)
-		if address == 0 then return self.importGap("GetModuleHandleA of the program", kind: GapKind.unmodelled)
+		if address == 0 then return self.importGap("GetModuleHandleA of the program", kind: casewords.GapKind.unmodelled)
 		return match consumes wordsAt(memory, address: address) 'text'
-			path(name) gives nativeModule if name.toLower() == "ntdll.dll" else self.importGap("GetModuleHandleA of {name}", kind: GapKind.unmodelled)
-			refused gives self.importGap("GetModuleHandleA with an unreadable name", kind: GapKind.unmodelled)
+			path(name) gives nativeModule if name.toLower() == "ntdll.dll" else self.importGap("GetModuleHandleA of {name}", kind: casewords.GapKind.unmodelled)
+			refused gives self.importGap("GetModuleHandleA with an unreadable name", kind: casewords.GapKind.unmodelled)
 		end 'text'
 	end 'winGetModuleHandleA'
 
 	function winGetProcAddress(mutates self, args Words) returns Count
 		let module = argumentAt(args, at: 0)
-		if module != nativeModule then return self.importGap("GetProcAddress in module {module:x}", kind: GapKind.unmodelled)
+		if module != nativeModule then return self.importGap("GetProcAddress in module {module:x}", kind: casewords.GapKind.unmodelled)
 		match consumes wordsAt(memory, address: argumentAt(args, at: 1)) 'text'
 			path(name) then return self.ntdllExport(name)
-			refused then return self.importGap("GetProcAddress with an unreadable name", kind: GapKind.unmodelled)
+			refused then return self.importGap("GetProcAddress with an unreadable name", kind: casewords.GapKind.unmodelled)
 		end 'text'
 	end 'winGetProcAddress'
 
@@ -38,14 +38,14 @@ extension Machine
 		for call in WindowsExport.allCases 'exports'
 			if windowsExportName(call) == name then return windowsExportAddress(call)
 		end 'exports'
-		return self.importGap("GetProcAddress of ntdll.{name}", kind: GapKind.unmodelled)
+		return self.importGap("GetProcAddress of ntdll.{name}", kind: casewords.GapKind.unmodelled)
 	end 'ntdllExport'
 
 	function windowsHostCall(mutates self, address Count, args Words) returns Count
 		for call in WindowsExport.allCases 'exports'
 			if windowsExportAddress(call) == address then return self.windowsExport(call, args: args)
 		end 'exports'
-		return self.importGap("a host call at {address:x}", kind: GapKind.unmodelled)
+		return self.importGap("a host call at {address:x}", kind: casewords.GapKind.unmodelled)
 	end 'windowsHostCall'
 end 'Machine'
 
@@ -124,10 +124,10 @@ end 'WinPortRequest'
 extension Machine
 	function winCreateIoCompletionPort(mutates self, args Words) returns Count
 		if argumentAt(args, at: 0) != highestAddress or argumentAt(args, at: 1) != 0 'association'
-			return self.importGap("CreateIoCompletionPort with a file", kind: GapKind.files)
+			return self.importGap("CreateIoCompletionPort with a file", kind: casewords.GapKind.files)
 		end 'association'
 		if (argumentAt(args, at: 3) and cIntMask) != cIntMask 'limited'
-			return self.importGap("CreateIoCompletionPort with a concurrency limit", kind: GapKind.unmodelled)
+			return self.importGap("CreateIoCompletionPort with a concurrency limit", kind: casewords.GapKind.unmodelled)
 		end 'limited'
 		let id = process.windows.ports.count()
 		process.windows.ports.push(WinPort.create(0))
@@ -147,7 +147,7 @@ extension Machine
 		let port = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.port) otherwise return self.winFailure(windowsInvalidHandle)
 		let request = WinPortRequest.make(argumentAt(args, at: 1), count: argumentAt(args, at: 2) and cIntMask, removed: argumentAt(args, at: 3))
 		let millis = argumentAt(args, at: 4) and cIntMask
-		if argumentAt(args, at: 5) != 0 then return self.importGap("alertable GetQueuedCompletionStatusEx", kind: GapKind.unmodelled)
+		if argumentAt(args, at: 5) != 0 then return self.importGap("alertable GetQueuedCompletionStatusEx", kind: casewords.GapKind.unmodelled)
 		if request.count == 0 then return self.winFailure(winInvalidParameter)
 		self.store(request.removed, value: 0, width: ir.RawWidth.width32)
 		if not table.itemAt(process.windows.ports, at: port).isEmpty() 'available'
@@ -237,7 +237,7 @@ end 'ModelThread'
 extension Machine
 	function winNtCreateWaitCompletionPacket(mutates self, args Words) returns Count
 		if argumentAt(args, at: 1) != ntGenericAll or argumentAt(args, at: 2) != 0 'attributes'
-			return self.importGap("NtCreateWaitCompletionPacket with custom access or attributes", kind: GapKind.unmodelled)
+			return self.importGap("NtCreateWaitCompletionPacket with custom access or attributes", kind: casewords.GapKind.unmodelled)
 		end 'attributes'
 		let id = process.windows.packets.count()
 		process.windows.packets.push(WinPacket.idle)
@@ -267,7 +267,7 @@ extension Machine
 		let held = try process.windows.handles.lookup(argumentAt(args, at: 2)) otherwise return ntInvalidHandle
 		if not held.canWait then return ntAccessDenied
 		let object = held.object.clone()
-		if not object.isWaitable() then return self.importGap("a wait packet for a non-event or non-timer", kind: GapKind.unmodelled)
+		if not object.isWaitable() then return self.importGap("a wait packet for a non-event or non-timer", kind: casewords.GapKind.unmodelled)
 		let busy = match table.itemAt(process.windows.packets, at: id) 'packet'
 			idle gives false
 			armed or
@@ -275,7 +275,7 @@ extension Machine
 			queued gives true
 		end 'packet'
 		if busy or self.hasPacketWaiting(object) 'busy'
-			return self.importGap("overlapping wait packet associations", kind: GapKind.unmodelled)
+			return self.importGap("overlapping wait packet associations", kind: casewords.GapKind.unmodelled)
 		end 'busy'
 		let signalled = self.windowsSignalled(object)
 		let address = argumentAt(args, at: 7)

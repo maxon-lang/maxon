@@ -238,7 +238,7 @@ test 'a run for the WebAssembly target has a runner where the compiler finds a v
 	if let vendored = try checkoutWasmtime(home) 'found'
 		if wasmtimePathOf(choice) != vendored then panic("runners: the runner of wasm32-wasi is not the vendored wasmtime")
 	end 'found' else 'missing'
-		let search = try Process.environmentVariable(interp.pathVariable) otherwise ""
+		let search = try Process.environmentVariable(target.pathVariable) otherwise ""
 		let expected = wasmtimeRunner(home, vendored: VendoredTool.absent, search: search)
 		if let found = try expected.runner() 'onPath'
 			if wasmtimePathOf(choice) != wasmtimePathOf(expected) then panic("runners: the runner of wasm32-wasi is not the wasmtime on PATH, {found.name}")
@@ -274,11 +274,6 @@ test 'a native run starts the executable with its own arguments alone'
 	if launch.reach.isRouted() then panic("runners: a native run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'a native run starts the executable with its own arguments alone'
-
-let loopbackHost = "127.0.0.1"
-
-// How long a program waits for the test it connects to.
-let connectMs = 10000
 
 // How long a held run's program may take to reach its point, as the test waits for it.
 let reachedWaitMs = 60000
@@ -357,17 +352,6 @@ function runtimeReachedStatements(signal HeldSignal, runner TargetRunner) return
 		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesWithOwnBox()\n\tbytesAppendStr(marker, text: \"{reachablePath(path, runner: runner)}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
 	end 'signal'
 end 'runtimeReachedStatements'
-
-// runtimeSupport is the text of the corpus's support files of the runtime that names names, for a test of the runtime that lies
-// outside the corpus, where a directive names none.
-function runtimeSupport(names StringArray) returns String
-	let support = FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: project.supportDirName), name: "runtime")
-	var texts = StringArray.create(0)
-	for name in names 'names'
-		texts.push(readText(FilePath.joinedSpelling(support, name: "{name}{sourceExtension}")))
-	end 'names'
-	return texts.joined(separator: "\n")
-end 'runtimeSupport'
 
 // stallSource prints to each stream, says its point is reached as its last act, and then sleeps far past table.toolDeadlineMs.
 function stallSource() returns String
@@ -547,18 +531,6 @@ function runOnce(name String, source String, deadlineMs Count, what String, targ
 	return run
 end 'runOnce'
 
-// endOfRun says how a run ended, for a test that wanted another end.
-function endOfRun(run ExecutableRun) returns String
-	return match run 'run'
-		ran(out) gives "ran, exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}"
-		leftRunning(_, running) gives "left {running.joined(separator: ", ")} running"
-		cannotStart(reason) gives "did not start: {reason}"
-		timedOut(report) gives "outlived its deadline: {report}"
-		lost(report) gives "lost its exit code: {report}"
-		cut(report) gives "was cut: {report}"
-	end 'run'
-end 'endOfRun'
-
 // timedOutOf is the report of a run of what that the deadline ended, which the run must be.
 function timedOutOf(run ExecutableRun, what String) returns String
 	return match run 'run'
@@ -570,13 +542,6 @@ function timedOutOf(run ExecutableRun, what String) returns String
 		cut gives panic("runners: {what} {endOfRun(run)}")
 	end 'run'
 end 'timedOutOf'
-
-// requireEach holds text, which what names, to hold each of wanted.
-function requireEach(text String, wanted StringArray, what String)
-	for needle in wanted 'wanted'
-		if not text.contains(needle) then panic("{what} holds no `{needle}`: {text}")
-	end 'wanted'
-end 'requireEach'
 
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
 	let made = TestDirectory.make(runnerUse, of: "stall")
@@ -774,18 +739,6 @@ function notStartedReason(run ExecutableRun, what String) returns String
 	end 'run'
 end 'notStartedReason'
 
-// outputOfRan is what a run of what gave that ended by itself, which it must have.
-function outputOfRan(run ExecutableRun, what String) returns ProgramOutput
-	return match run 'run'
-		ran(out) gives out.clone()
-		leftRunning or
-		cannotStart or
-		timedOut or
-		lost or
-		cut gives panic("runners: {what} {endOfRun(run)}")
-	end 'run'
-end 'outputOfRan'
-
 function exitCodeOfRan(run ExecutableRun, what String) returns ExitCode
 	return target.shellExitCodeOf(outputOfRan(run, what: what).status)
 end 'exitCodeOfRan'
@@ -906,27 +859,6 @@ function rerunArguments(note String, words StringArray) returns StringArray
 	arguments.append(words.clone())
 	return arguments
 end 'rerunArguments'
-
-// loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
-// program that does not compile is a panic of the test that what names.
-function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
-	try File.writeText(FilePath.init(file), content: source) otherwise panic("{what}: {file} cannot be written")
-	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
-	project.loadSourceInto(p, path: file, text: source, errs: errs)
-	let generated = lowerForInterpreter(p, options: made.process.options(project.findHome(), cache: TestCache.cold), errs: errs)
-	if errs.count() > 0 then panic("{what}: the program does not compile: {joinErrors(errs)}")
-	return CompiledProgram.make(p, generated: generated)
-end 'loweredForInterpreter'
-
-// loweredInItsOwn is loweredForInterpreter of source in a directory made for it alone, which is gone again.
-function loweredInItsOwn(use String, of String, source String) returns CompiledProgram
-	var made = TestDirectory.make(use, of: of)
-	let file = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
-	let compiled = loweredForInterpreter(made, file: file, source: source, what: use)
-	made.ended()
-	return compiled
-end 'loweredInItsOwn'
 
 test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 	var made = TestDirectory.make("interpreted-pins", of: "map-order")
@@ -1279,14 +1211,6 @@ function distributionShell(script String, words StringArray) returns StringArray
 	return Wsl.distributionProgram("sh", arguments: arguments)
 end 'distributionShell'
 
-// lineOf is the next line that a reader gives, trimmed.
-function lineOf(mutates reader ChildOutputReader, what String) returns String
-	return match consumes (try reader.readLine() otherwise panic("runners: the {what} cannot be read")) 'line'
-		line(text) gives text.trim().clone()
-		ended gives panic("runners: the {what} ended without a line")
-	end 'line'
-end 'lineOf'
-
 // A sleeper that leads a group of its own is below the launcher, which the deadline's end reaches by the route, and by no group
 // signal or job of the Windows run: it must be gone when the run returns, with no wait before the look. The look is made by a probe
 // that was started before the run and is told to look once the run has returned, so that the time of a new wsl.exe session does not
@@ -1400,3 +1324,29 @@ test 'the run on the machine model of a repeated program counts as no copy of th
 	let copying = modelJobOf("tests/runtime/a.maxon", name: "runtime/a.maxon", expect: Expectation.new(), index: place).copying.clone()
 	if copying.first != place or copying.copies != 1 then panic("runners: the model run at place {place} is one of {copying.copies} copies of the program at place {copying.first}")
 end 'the run on the machine model of a repeated program counts as no copy of the program at the first place'
+
+// reportingSource is a program that ends as a report of the sanitizer does, whatever it is built with.
+let reportingSource = "function main() returns ExitCode\n\tprintError(\"sanitizer: read of an empty slot at main: slot 3\\n\")\n\treturn 66\nend 'main'\n"
+
+test 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
+	let report = "{sanitizerReportStart}read of an empty slot{sanitizerSiteStart}main: slot 3"
+	let failed = sanitizedRun(ExecutableRun.ran(exitedWith(backend.sanitizerExitCode as ExitInt, stderr: "{report}\n")), hold: SanitizedHold.none())
+	if failed.outcome != TestOutcome.testFailed or failed.failedRun != FailedRun.sanitized then panic("sanitize: a report fails as another run than the sanitized build's: {failed.detail}")
+	var made = TestDirectory.make("sanitize", of: "rerun")
+	let file = FilePath.joinedSpelling(made.path, name: "reported.maxon")
+	try File.writeText(FilePath.init(file), content: reportingSource) otherwise panic("sanitize: {file} cannot be written")
+	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName), run: failed.failedRun)
+	let arguments = rerunArguments(note, words: ["--hash-env", "--sanitize", "execute", file.clone()])
+	let compiler = try TestCompiler.path() otherwise panic("sanitize: the test runs under no maxon test")
+	let rerun = compilerRun(compiler.path, directory: inheritedDirectory, arguments: arguments, pins: HashPins.forRun(), serial: 0)
+	made.ended()
+	let again = match consumes rerun 'rerun'
+		ran(out) gives sanitizedOutput(out, hold: SanitizedHold.none())
+		leftRunning(_, running) gives panic("sanitize: the rerun left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("sanitize: the rerun did not start: {reason}")
+		timedOut(timeout) gives panic("sanitize: the rerun timed out: {timeout}")
+		lost(report) gives panic("sanitize: the rerun lost its exit code: {report}")
+		cut(report) gives panic("sanitize: the rerun: {report}")
+	end 'rerun'
+	table.assertEqStr(again.detail, expected: failed.detail, label: "the rerun of the sanitized build's failure")
+end 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
