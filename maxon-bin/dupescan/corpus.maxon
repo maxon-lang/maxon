@@ -101,7 +101,7 @@ export type Corpus
 	// owners is each token's statement by the alike rule, numbered across the files (SyntaxTable.owners).
 	var owners as Links
 	var ownerCount as Count
-	// significantBefore is, for each place and the corpus's end, how many tokens before it are not layout.
+	// significantBefore is, for each place and the corpus's end, how many tokens before it are significant.
 	var significantBefore as Words
 	// texts is each token's text as a number, equal for two tokens exactly when they are written alike.
 	var texts as Words
@@ -394,16 +394,15 @@ export type Corpus
 		end 'tokens'
 	end 'alikeKeysOf'
 
-	// writtenAlike is whether the two regions' tokens that are not layout are alike one for one, and written alike too when
-	// byText.
+	// writtenAlike is whether the two regions' significant tokens are alike one for one, and written alike too when byText.
 	function writtenAlike(a Region, b Region, byText bool) returns bool
 		if self.significant(a) != self.significant(b) then return false
 		var j = b.start
 		for i in a.start upto a.limit 'tokens'
-			if self.isLayout(i) then continue 'tokens'
-			while self.isLayout(j) 'layout'
+			if not self.isSignificant(i) then continue 'tokens'
+			while not self.isSignificant(j) 'passed'
 				j = forward(j, by: 1)
-			end 'layout'
+			end 'passed'
 			if not self.alike(i, b: j) then return false
 			if byText and not self.sameText(i, b: j) then return false
 			j = forward(j, by: 1)
@@ -411,7 +410,7 @@ export type Corpus
 		return true
 	end 'writtenAlike'
 
-	// alikeShared is the most pairs of alike tokens that are not layout any alignment of the two regions makes: for each
+	// alikeShared is the most pairs of alike significant tokens any alignment of the two regions makes: for each
 	// key, the fewer of the two regions' tokens with it.
 	function alikeShared(a Region, b Region, mutates scratch Scratch) returns Count
 		self.sortedKeysOf(a, keys: scratch.sharedA)
@@ -429,11 +428,11 @@ export type Corpus
 		return shared
 	end 'alikeShared'
 
-	// sortedKeysOf sets keys to the alikeKey of each token of the region that is not layout, in ascending order.
+	// sortedKeysOf sets keys to the alikeKey of each significant token of the region, in ascending order.
 	function sortedKeysOf(r Region, mutates keys Links)
 		keys.truncate(0)
 		for at in r.start upto r.limit 'tokens'
-			if not self.isLayout(at) then keys.push(self.alikeKey(at))
+			if self.isSignificant(at) then keys.push(self.alikeKey(at))
 		end 'tokens'
 		keys.sort()
 	end 'sortedKeysOf'
@@ -516,7 +515,7 @@ export type Corpus
 		return low
 	end 'callableFrom'
 
-	// bodySignificant is how many tokens of the region are not layout and lie in a callable's body: the size of a place,
+	// bodySignificant is how many significant tokens of the region lie in a callable's body: the size of a place,
 	// whose headers and ends are each callable's own.
 	export function bodySignificant(r Region) returns Count
 		var size = 0 as Count
@@ -528,12 +527,12 @@ export type Corpus
 		return size
 	end 'bodySignificant'
 
-	// significant is how many tokens of the region are not layout.
+	// significant is how many tokens of the region are significant.
 	export function significant(r Region) returns Count
 		return backward(self.significantTo(r.limit), by: self.significantTo(r.start))
 	end 'significant'
 
-	// significantTo is how many tokens before the place are not layout.
+	// significantTo is how many tokens before the place are significant.
 	function significantTo(at Count) returns Count
 		return table.itemAt(significantBefore, at: at) as Count
 	end 'significantTo'
@@ -543,7 +542,7 @@ export type Corpus
 		var n = 0 as Count
 		for at in 0 upto self.count() 'tokens'
 			counts.push(try n as diag.U32 otherwise panic("dupescan: more tokens than a record counts"))
-			if not self.isLayout(at) then n = forward(n, by: 1)
+			if self.isSignificant(at) then n = forward(n, by: 1)
 		end 'tokens'
 		counts.push(try n as diag.U32 otherwise panic("dupescan: more tokens than a record counts"))
 		return counts
@@ -552,6 +551,10 @@ export type Corpus
 	export function isLayout(at Count) returns bool
 		return isLayoutKind(self.kindAt(at))
 	end 'isLayout'
+
+	function isSignificant(at Count) returns bool
+		return isSignificantKind(self.kindAt(at))
+	end 'isSignificant'
 
 	// startsLine is whether the token is the first of its line that is not layout.
 	export function startsLine(at Count) returns bool
@@ -581,6 +584,14 @@ end 'backward'
 function isLayoutKind(kind Byte) returns bool
 	return (kind as Count) == syntax.TokenKind.newline.ordinal or (kind as Count) == syntax.TokenKind.indent.ordinal or (kind as Count) == syntax.TokenKind.dedent.ordinal
 end 'isLayoutKind'
+
+// isSignificantKind is whether a token of the kind counts in the size of a copy and can set one copy apart from another:
+// every kind but layout and a declaration's `export`, `public` and `static`, which say who reads it and how it is named,
+// not what it does.
+function isSignificantKind(kind Byte) returns bool
+	let modifier = (kind as Count) == syntax.TokenKind.kw_export.ordinal or (kind as Count) == syntax.TokenKind.kw_public.ordinal or (kind as Count) == syntax.TokenKind.kw_static.ordinal
+	return not modifier and not isLayoutKind(kind)
+end 'isSignificantKind'
 
 // isWordKind is whether a token kind is a name or a literal: the tokens a copy changes when it renames or swaps a value,
 // whose texts are the parameters a shared helper would take.

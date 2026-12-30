@@ -62,9 +62,9 @@ export typealias Substitutions = Array with Substitution
 // against the first.
 export type Group
 	export var places as Places
-	// tokens is the size of the group's least place: its statements' tokens that are not layout, each stretch of one shape
+	// tokens is the size of the group's least place: its statements' significant tokens, each stretch of one shape
 	// counted as one period where the first place, or for the first place another, does not copy it verbatim; of a family, a
-	// whole callable's tokens that are not layout, header to end.
+	// whole callable's significant tokens, header to end.
 	export var tokens as Count
 	export var similarity as Count
 	export var substitutions as Substitutions
@@ -120,7 +120,7 @@ end 'Cut'
 typealias Cuts = Array with Cut
 
 // StatementPair is a statement of a run of each region that the alignment matches tokens of with each other, those runs,
-// and how many of the matches between the two statements are not layout.
+// and how many of the matches between the two statements are of significant tokens.
 type StatementPair
 	var runA as Count
 	var runB as Count
@@ -196,18 +196,18 @@ type Verified
 	// overlaps is whether each end of the copy shares a token that is not layout with the same end of the other, their ends
 	// in the same order.
 	function overlaps(c Corpus, other Verified) returns bool
-		return significantPart(c, region: a).overlap(significantPart(c, region: other.a)) > 0 and significantPart(c, region: b).overlap(significantPart(c, region: other.b)) > 0
+		return trimmedOfLayout(c, region: a).overlap(trimmedOfLayout(c, region: other.a)) > 0 and trimmedOfLayout(c, region: b).overlap(trimmedOfLayout(c, region: other.b)) > 0
 	end 'overlaps'
 end 'Verified'
 
-// pairsInto is whether the matches pair a token of p that is not layout, on their first side when onA and else their
+// pairsInto is whether the matches pair a significant token of p, on their first side when onA and else their
 // second, and pair each such token with one in q.
 function pairsInto(c Corpus, matches Matches, onA bool, p Region, q Region) returns bool
 	var any = false
 	for k in firstMatchFrom(matches, at: p.start, second: not onA) upto matches.count() 'matches'
 		let x = matches.get(k).a if onA else matches.get(k).b
 		if x >= p.limit then break 'matches'
-		if c.isLayout(x) then continue 'matches'
+		if not c.isSignificant(x) then continue 'matches'
 		let y = matches.get(k).b if onA else matches.get(k).a
 		if y < q.start or y >= q.limit then return false
 		any = true
@@ -615,7 +615,7 @@ function maximalRuns(c Corpus, region Region) returns Runs
 	return runs
 end 'maximalRuns'
 
-// reachesSize is whether one of the runs holds least tokens that are not layout: each cut of a pair lies in one run of
+// reachesSize is whether one of the runs holds least significant tokens: each cut of a pair lies in one run of
 // each side, and verifies only that large.
 function reachesSize(c Corpus, runs Runs, least Count) returns bool
 	for run in runs 'runs'
@@ -647,7 +647,7 @@ function statementPairsOf(c Corpus, matches Matches, runsA Runs, runsB Runs) ret
 	var open = false
 	var current = StatementPair.make(0, runB: 0, a: 0, b: 0)
 	for mt in matches 'matches'
-		if c.isLayout(mt.a) then continue 'matches'
+		if not c.isSignificant(mt.a) then continue 'matches'
 		ra = runPast(c, runs: runsA, from: ra, at: mt.a)
 		rb = runPast(c, runs: runsB, from: rb, at: mt.b)
 		if ra >= runsA.count() or rb >= runsB.count() then break 'matches'
@@ -754,7 +754,7 @@ function shownRegion(c Corpus, run Region, callable Count) returns Region
 	return run.clone()
 end 'shownRegion'
 
-// sizeOf is how many tokens of callables' bodies in the region are not layout, each stretch in it that repeats, of
+// sizeOf is how many significant tokens of callables' bodies the region holds, each stretch in it that repeats, of
 // statements of one shape or alike, of a chain's operands alike or of callables alike, counted as its first period unless
 // the matches pair it, token by token, with tokens written alike outside that stretch: a table copied verbatim keeps its
 // size, one written with other rows counts one row, and two periods of one stretch are never verbatim copies. Where
@@ -829,7 +829,7 @@ function stretchRegion(c Corpus, stretch Stretch) returns Region
 	return Region.make(c.scopes.statementAt(stretch.first).start, limit: c.scopes.statementAt(backward(stretch.limit, by: 1)).limit)
 end 'stretchRegion'
 
-// bodyTokens flags the tokens of the region that are not layout and of a callable's body: a run of whole callables counts
+// bodyTokens flags the significant tokens of the region that are of a callable's body: a run of whole callables counts
 // each body.
 function bodyTokens(c Corpus, region Region) returns Flags
 	var counted = Flags.create(region.tokens())
@@ -837,7 +837,7 @@ function bodyTokens(c Corpus, region Region) returns Flags
 	while k < c.scopes.callables.count() and c.scopes.callableAt(k).bodyFirst < region.limit 'callables'
 		let body = clipped(c.scopes.callableAt(k).body(), to: region)
 		for at in body.start upto body.limit 'tokens'
-			if not c.isLayout(at) then table.setItemAt(counted, at: backward(at, by: region.start), value: true)
+			if c.isSignificant(at) then table.setItemAt(counted, at: backward(at, by: region.start), value: true)
 		end 'tokens'
 		k = forward(k, by: 1)
 	end 'callables'
@@ -1031,8 +1031,8 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 	let whole = wholeCopies(c, copies: copies, similarity: options.similarity, scratch: scratch)
 	for k in 0 upto whole.count() 'copies'
 		var places = Regions.create(0)
-		places.push(significantPart(c, region: whole.get(k).a))
-		places.push(significantPart(c, region: whole.get(k).b))
+		places.push(trimmedOfLayout(c, region: whole.get(k).a))
+		places.push(trimmedOfLayout(c, region: whole.get(k).b))
 		var alignments = Alignments.create(0)
 		alignments.push(restricted(c, copies: whole, copy: k, onA: true, p: regionAt(places, at: 0), q: regionAt(places, at: 1)))
 		let group = groupOf(c, periodic: periodic, regions: places, alignments: alignments, family: false)
@@ -1041,7 +1041,7 @@ function groupsOf(c Corpus, periodic Periodic, verified Verifieds, consumes fami
 	for whole in families 'families'
 		var places = Regions.create(0)
 		for r in whole 'places'
-			places.push(significantPart(c, region: r))
+			places.push(trimmedOfLayout(c, region: r))
 		end 'places'
 		let first = regionAt(places, at: 0)
 		var alignments = Alignments.create(0)
@@ -1120,7 +1120,7 @@ end 'Measured'
 
 // narrowedBy is the copy's correspondence, the one every part of the grouping maps by: p and q narrowed to the hulls of
 // the copy's pairs that lie inside p, on the copy's first end when onA and else its second, and inside q on the other
-// end, each taken to whole lines. A pair is two matched tokens that are not layout, or in a sequence their two whole
+// end, each taken to whole lines. A pair is two matched significant tokens, or in a sequence their two whole
 // callables.
 function narrowedBy(c Corpus, copies Verifieds, copy Count, onA bool, p Region, q Region) returns RegionPair throws Miss
 	if copy >= copies.count() then panic("dupescan: a copy past the copies")
@@ -1136,7 +1136,7 @@ function narrowedByMatches(c Corpus, matches Matches, onA bool, p Region, unitP 
 	for k in firstMatchFrom(matches, at: p.start, second: not onA) upto matches.count() 'matches'
 		let x = matches.get(k).a if onA else matches.get(k).b
 		if x >= p.limit then break 'matches'
-		if c.isLayout(x) then continue 'matches'
+		if not c.isSignificant(x) then continue 'matches'
 		let pieceP = pieceOf(c, at: x, unit: unitP)
 		let pieceQ = pieceOf(c, at: matches.get(k).b if onA else matches.get(k).a, unit: unitQ)
 		if not regionWithin(pieceP, of: p) or not regionWithin(pieceQ, of: q) then continue 'matches'
@@ -1194,10 +1194,10 @@ function restrictedMatches(c Corpus, all Matches, onA bool, p Region, q Region) 
 	return alignmentOf(c, matches: matches, a: p, b: q)
 end 'restrictedMatches'
 
-// significantPart is the region from its first token that is not layout to its last. Every place a group reports is cut
+// trimmedOfLayout is the region from its first token that is not layout to its last. Every place a group reports is cut
 // so before groups are compared: a copy's end runs past its line's end and a place narrowed by a correspondence stops at
 // its last pair, and a copy lies inside a group's place exactly when its tokens that are not layout do.
-function significantPart(c Corpus, region Region) returns Region
+function trimmedOfLayout(c Corpus, region Region) returns Region
 	var start = region.start
 	var limit = region.limit
 	while start < limit and c.isLayout(start) 'leading'
@@ -1208,9 +1208,9 @@ function significantPart(c Corpus, region Region) returns Region
 	end 'trailing'
 	if limit == start then panic("dupescan: a place with no token that is not layout")
 	return Region.make(start, limit: limit)
-end 'significantPart'
+end 'trimmedOfLayout'
 
-// holdsSize is whether a place of the unit is of the size: least tokens of callables' bodies that are not layout, and in a
+// holdsSize is whether a place of the unit is of the size: least significant tokens of callables' bodies, and in a
 // sequence two whole callables.
 function holdsSize(c Corpus, region Region, unit Count, least Count) returns bool
 	if c.bodySignificant(region) < least then return false
@@ -1556,8 +1556,8 @@ function addEnd(c Corpus, region Region, unit Count, number Count, least Count, 
 	events.push(Endpoint.make(unit, at: shrunk.limit, opens: false, number: number))
 end 'addEnd'
 
-// shrunkEnd is the end's tokens from each of which a part of the size still lies before its limit: least tokens that are
-// not layout, and in a sequence two whole callables as well, so up to the start of its second-to-last callable. Two ends
+// shrunkEnd is the end's tokens from each of which a part of the size still lies before its limit: least significant tokens,
+// and in a sequence two whole callables as well, so up to the start of its second-to-last callable. Two ends
 // share such a part exactly when their shrunk ends share a token, so every place of a site reaches the size.
 function shrunkEnd(c Corpus, region Region, unit Count, least Count) returns Region
 	let sized = shrunkOf(c, component: region, least: least)
@@ -1568,7 +1568,7 @@ function shrunkEnd(c Corpus, region Region, unit Count, least Count) returns Reg
 	return Region.make(region.start, limit: paired if paired < sized.limit else sized.limit)
 end 'shrunkEnd'
 
-// shrunkOf is the component's tokens from each of which least tokens that are not layout still lie before its limit.
+// shrunkOf is the component's tokens from each of which least significant tokens still lie before its limit.
 function shrunkOf(c Corpus, component Region, least Count) returns Region
 	if c.bodySignificant(component) < least then panic("dupescan: a copy's end under the size of a copy")
 	var low = component.start
@@ -1767,7 +1767,7 @@ function placeOf(c Corpus, region Region) returns Place
 	return Place.make(c.fileAt(region.start), region: region.clone(), firstLine: c.lineAt(region.start), lastLine: c.lineAt(last), scope: scope)
 end 'placeOf'
 
-// unmatchedLines is the lines of the region that hold a token, not layout, that the matches leave unpaired: of the second
+// unmatchedLines is the lines of the region that hold a significant token that the matches leave unpaired: of the second
 // region of the alignment when second, else of the first.
 function unmatchedLines(c Corpus, region Region, matches Matches, second bool) returns LineSpans
 	var paired = Flags.create(region.tokens())
@@ -1776,7 +1776,7 @@ function unmatchedLines(c Corpus, region Region, matches Matches, second bool) r
 	end 'matches'
 	var spans = LineSpans.create(0)
 	for at in region.start upto region.limit 'tokens'
-		if c.isLayout(at) or (try paired.get(at - region.start) otherwise panic("dupescan: a token outside its region")) then continue 'tokens'
+		if not c.isSignificant(at) or (try paired.get(at - region.start) otherwise panic("dupescan: a token outside its region")) then continue 'tokens'
 		let line = c.lineAt(at)
 		let count = spans.count()
 		if count > 0 'extend'
