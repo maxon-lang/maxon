@@ -1,0 +1,111 @@
+// The programs of integer expressions hold every form that a rule can take or just miss, and their rows reach what tells the two
+// apart.
+
+// expressionPrograms is how many programs meet each cell at least once, and each constant without a type behind each door.
+let expressionPrograms = 90 as Count
+
+// rowsSeen adds to seen what the rows of the expression give: a fault, or a value, which is 0 or not.
+function rowsSeen(mutates maker ExprMaker, mutates seen StringList)
+	for row in maker.drawnRows() 'rows'
+		let value = try maker.tree.value(maker.tree.root(), row: row) otherwise (fault) 'failed'
+			seen.push("{maker.tree.kind.name} {fault.name}")
+			continue 'rows'
+		end 'failed'
+		seen.push("{maker.tree.kind.name} {"zero" if value.isZero() else "held"}")
+	end 'rows'
+end 'rowsSeen'
+
+test 'the programs of expressions hold each cell, and rows of each kind that fail and that do not'
+	let cells = expressionCells()
+	var seen = StringList.create(0)
+	var met = project.CountList.create(0)
+	for at in 0 upto expressionPrograms 'programs'
+		var rng = Rand.new(at + 1)
+		for (i, made) in drawnExpressions(rng, at: at).enumerated() 'expressions'
+			var maker = made.clone()
+			let kind = maker.tree.kind.name
+			rowsSeen(maker, seen: seen)
+			if maker.tree.escapes(maker.tree.root(), hides: false) then seen.push("{kind} tried")
+			if i as Count >= expressionCellsInProgram then continue 'expressions'
+			let (item, _) = expressionLap(expressionAt(at, i: i as Count, each: expressionCellsInProgram), count: cells.count())
+			if not met.contains(item) then met.push(item)
+		end 'expressions'
+	end 'programs'
+	if met.count() != cells.count() then panic("fuzz: {expressionPrograms} programs hold {met.count()} of the {cells.count()} cells")
+	var wanted = StringList.create(0)
+	for kind in IntegerKind.allCases 'kinds'
+		wanted.push("{kind.name} held")
+		wanted.push("{kind.name} tried")
+		wanted.push("{kind.name} divisionByZero")
+		wanted.push("{kind.name} negativeShift")
+		if not kind.wraps() then wanted.push("{kind.name} overflow")
+	end 'kinds'
+	requireDrawn(seen, wanted: wanted, from: "{expressionPrograms} programs of expressions")
+end 'the programs of expressions hold each cell, and rows of each kind that fail and that do not'
+
+// expressionLaps is how many expressions of a cell are searched for a row that tells it from the form it misses.
+let expressionLaps = 20 as Count
+
+// turnedBits is the low bits of value, as many as width, turned left by places.
+function turnedBits(value ExactInteger, places Count, width Count) returns ExactInteger
+	let kind = IntegerKind.half if width == lowHalfBits else IntegerKind.word
+	let low = try kind.taken(value) otherwise panic("fuzz: a pattern that overflows")
+	let up = try IntegerOperator.up.applied(kind, left: low, right: ExactInteger.counted(places)) otherwise panic("fuzz: a pattern that overflows")
+	let down = low.halved(countLess(width, by: places))
+	return up.plus(down)
+end 'turnedBits'
+
+// tellsApart is whether a row of the cell's expressions gives another value than the turn that the shift left in it begins, which
+// is what the expression would give were its rule applied without a condition.
+function tellsApart(cell ExprCell, width Count) returns bool
+	for lap in 0 upto expressionLaps 'laps'
+		var maker = ExprMaker.new(Rand.new(lap + 1), kind: cell.kind)
+		maker.make(cell, lap: lap)
+		for row in maker.drawnRows() 'rows'
+			for node in maker.tree.nodes 'nodes'
+				if turnDiffers(maker.tree, node: node, row: row, width: width) then return true
+			end 'nodes'
+		end 'rows'
+	end 'laps'
+	return false
+end 'tellsApart'
+
+function turnDiffers(tree ExprTree, node ExprNode, row ExprRow, width Count) returns bool
+	return match node.form 'form'
+		operated(op, left, right) gives op == IntegerOperator.up and patternValue(tree, at: right, row: row).low < width and not turnedValue(tree, left: left, right: right, row: row, width: width).isSame(patternValue(tree, at: tree.root(), row: row))
+		variable or
+		constant or
+		place or
+		places or
+		negated or
+		flipped or
+		chosen or
+		covered gives false
+	end 'form'
+end 'turnDiffers'
+
+function turnedValue(tree ExprTree, left Count, right Count, row ExprRow, width Count) returns ExactInteger
+	return turnedBits(patternValue(tree, at: left, row: row), places: patternValue(tree, at: right, row: row).low, width: width)
+end 'turnedValue'
+
+function patternValue(tree ExprTree, at Count, row ExprRow) returns ExactInteger
+	return try tree.value(at, row: row) otherwise panic("fuzz: an operation of a pattern that fails")
+end 'patternValue'
+
+// requireTold requires that a row tells the cell at from a turn, or that none does where it is one.
+function requireTold(shape ExprShape, at Count, width Count, name String, turns bool)
+	if tellsApart(ExprCell.make(shape, kind: IntegerKind.word, at: at), width: width) == turns then panic("fuzz: a turn of {width} bits by '{name}'")
+end 'requireTold'
+
+test 'an expression that just misses a turn of bits differs from the turn on a row, and one that has it does not'
+	for (at, miss) in ExprTurnMiss.allCases.enumerated() 'words'
+		// A sum of bits that do not meet is the turn too.
+		requireTold(ExprShape.turns, at: at as Count, width: wordBits, name: miss.name, turns: miss == ExprTurnMiss.exact or miss == ExprTurnMiss.summed)
+	end 'words'
+	let turns = [ExprLowMiss.exact, ExprLowMiss.fitsByShift, ExprLowMiss.fitsByJoin, ExprLowMiss.fitsByChoice] as ExprLowMisses
+	for (at, miss) in ExprLowMiss.allCases.enumerated() 'low'
+		requireTold(ExprShape.turnsLow, at: at as Count, width: lowHalfBits, name: miss.name, turns: turns.contains(miss))
+	end 'low'
+end 'an expression that just misses a turn of bits differs from the turn on a row, and one that has it does not'
+
+typealias ExprLowMisses = Array with ExprLowMiss

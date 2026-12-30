@@ -1,0 +1,1448 @@
+// The program of integer expressions whose constants come through small functions, which stands beside the main program of some
+// seeds: once those are inlined the optimizer meets constants that the checker did not fold. Each expression has a form that a
+// rewrite rule (maxon-bin/opt/generic.rules and pressure.rules) takes, or one that misses the condition of a rule by little,
+// since a rule that leaves out its condition gives a wrong value there and nowhere else. The program computes each twice, the
+// second time with its constants given as arguments that nothing knows, and holds both to the value that the generator reckoned
+// (reckoning.maxon). The interpreter computes what the checker and lowering made of the program, so it shows their faults, and an
+// executable alone those of the optimizer.
+
+// expressionsSeedsIn is how many seeds take one such program. The cells that it holds are taken in turn, so that seeds which
+// follow each other hold them all.
+let expressionsSeedsIn = 4 as Count
+
+let expressionsSeedOffset = 715225739 as Count
+
+let expressionCellsInProgram = 28 as Count
+
+let expressionTreesInProgram = 5 as Count
+
+let expressionTreeDepth = 4 as Count
+
+let expressionRows = 8 as Count
+
+// expressionHeaviest is the most nodes of an operand that a form writes twice.
+let expressionHeaviest = 10 as Count
+
+let lowHalf = 4294967295 as Count
+
+let lowHalfBits = 32 as Count
+
+let maskPastLowWord = 8589934591 as Count
+
+let maskWithinLowWord = 2147483647 as Count
+
+// The value that an expression that fails gives, by its fault: every kind holds them.
+let expressionOverflowed = 101 as Count
+
+let expressionDividedByZero = 102 as Count
+
+let expressionShiftedBack = 103 as Count
+
+// The counts of a shift are of a type that starts at 0, or of one that may be negative, by which a shift can fail.
+let expressionTurn = "ExprTurn"
+
+let expressionAnyTurn = "ExprAnyTurn"
+
+// expressionPlaces are the counts of a shift that a row gives.
+let expressionPlaces = [0 as Count, 1, 2, 5, 31, 32, 33, 62, 63, 64, 65, 127, 200] as project.CountList
+
+let expressionMagnitudes = [0 as Count, 1, 2, 3, 7, 10, 64, 127, 128, 65535, 2147483647, 2147483648, 4294967295, 4294967296, 4294967297, 8589934591, 4611686018427387904, 9223372036854775807, 9223372036854775808, 9223372036854775809, 18446744073709551614, 18446744073709551615] as project.CountList
+
+// ExprTurnedTest is what stands around a comparison, whose answer it keeps or turns.
+enum ExprTurnedTest
+	plain
+	isFalse
+	isTrue
+	falseIs
+	negated
+	negatedFalse
+	negatedTwice
+
+	function text(of String) returns String
+		return match self 'turned'
+			plain gives of.clone()
+			isFalse gives "({of} == {kwFalse})"
+			isTrue gives "({of} == {kwTrue})"
+			falseIs gives "({kwFalse} == {of})"
+			negated gives "({kwNot} {of})"
+			negatedFalse gives "({kwNot} ({of} == {kwFalse}))"
+			negatedTwice gives "({kwNot} ({kwNot} {of}))"
+		end 'turned'
+	end 'text'
+
+	function turns() returns bool
+		return match self 'turned'
+			isFalse or
+			falseIs or
+			negated gives true
+			plain or
+			isTrue or
+			negatedFalse or
+			negatedTwice gives false
+		end 'turned'
+	end 'turns'
+end 'ExprTurnedTest'
+
+// ExprTest is a comparison of two nodes. helped is whether a function makes it.
+type ExprTest
+	var relation as IntegerRelation
+	var turned as ExprTurnedTest
+	var helped as bool
+
+	static function make(relation IntegerRelation, turned ExprTurnedTest, helped bool) returns Self
+		return Self{relation: relation, turned: turned, helped: helped}
+	end 'make'
+end 'ExprTest'
+
+// ExprForm is a node of an expression, whose parts are nodes before it.
+union ExprForm
+	// variable is one of the parameters x, y and z.
+	variable(at Count)
+	constant(value ExactInteger)
+	// place is the parameter n, a count of a shift, and places a constant one. wide says that its type may be negative.
+	place
+	places(value ExactInteger, wide bool)
+	negated(of Count)
+	flipped(of Count)
+	operated(op IntegerOperator, left Count, right Count)
+	chosen(test ExprTest, left Count, right Count, yes Count, no Count)
+	// covered is a try around a node that can fail, and the constant that it gives then.
+	covered(of Count, fallback Count)
+end 'ExprForm'
+
+// ExprNode is a node and how it is written: helped is whether a function does the operation, or gives the constant. weight is
+// how many nodes its text has.
+type ExprNode
+	var form as ExprForm
+	var helped as bool
+	var weight as Count
+
+	static function make(consumes form ExprForm, helped bool, weight Count) returns Self
+		return Self{form: form, helped: helped, weight: weight}
+	end 'make'
+end 'ExprNode'
+
+typealias ExprNodes = Array with ExprNode
+
+typealias ExactIntegers = Array with ExactInteger
+
+// ExprRow is what an expression is computed from.
+type ExprRow
+	var values as ExactIntegers
+	var places as ExactInteger
+
+	static function make(consumes values ExactIntegers, consumes places ExactInteger) returns Self
+		return Self{values: values, places: places}
+	end 'make'
+end 'ExprRow'
+
+typealias ExprRows = Array with ExprRow
+
+// ExprTree is an expression of one kind of integers, whose root is its last node.
+type ExprTree
+	var kind as IntegerKind
+	var nodes as ExprNodes
+
+	static function new(kind IntegerKind) returns Self
+		return Self{kind: kind, nodes: ExprNodes.create(0)}
+	end 'new'
+
+	function node(at Count) returns borrowed ExprNode
+		return table.itemAt(nodes, at: at)
+	end 'node'
+
+	function root() returns Count
+		return table.predecessor(nodes.count())
+	end 'root'
+
+	// value is what the node at at gives for a row. The parts of an operation are computed from left to right, and a conditional
+	// that no function makes computes the arm it takes alone.
+	function value(at Count, row ExprRow) returns ExactInteger throws IntegerFault
+		let node = self.node(at)
+		return match node.form 'form'
+			variable(v) gives table.itemAt(row.values, at: v).clone()
+			constant(value) gives value.clone()
+			place gives row.places.clone()
+			places(value, _) gives value.clone()
+			negated(of) gives try kind.negated(try self.value(of, row: row))
+			flipped(of) gives kind.flipped(try self.value(of, row: row))
+			operated(op, left, right) gives try op.applied(kind, left: try self.value(left, row: row), right: try self.value(right, row: row))
+			chosen(test, left, right, yes, no) gives try self.chosenValue(test, left: left, right: right, yes: yes, no: no, both: node.helped, row: row)
+			covered(of, fallback) gives try self.value(of, row: row) otherwise try self.value(fallback, row: row)
+		end 'form'
+	end 'value'
+
+	function chosenValue(test ExprTest, left Count, right Count, yes Count, no Count, both bool, row ExprRow) returns ExactInteger throws IntegerFault
+		let holds = test.relation.holds(try self.value(left, row: row), right: try self.value(right, row: row)) != test.turned.turns()
+		if not both then return try self.value(yes if holds else no, row: row)
+		let first = try self.value(yes, row: row)
+		let second = try self.value(no, row: row)
+		return first if holds else second
+	end 'chosenValue'
+
+	// constantAt is the value of a node that is a constant.
+	function constantAt(at Count) returns ExactInteger throws Miss
+		return match self.node(at).form 'form'
+			constant(value) gives value.clone()
+			places(value, _) gives value.clone()
+			variable or
+			place or
+			negated or
+			flipped or
+			operated or
+			chosen or
+			covered throws Miss.notFound
+		end 'form'
+	end 'constantAt'
+
+	function isConstant(at Count) returns bool
+		return match self.node(at).form 'form'
+			constant or
+			places gives true
+			variable or
+			place or
+			negated or
+			flipped or
+			operated or
+			chosen or
+			covered gives false
+		end 'form'
+	end 'isConstant'
+
+	function isVariable(at Count) returns bool
+		return match self.node(at).form 'form'
+			variable or
+			place gives true
+			constant or
+			places or
+			negated or
+			flipped or
+			operated or
+			chosen or
+			covered gives false
+		end 'form'
+	end 'isVariable'
+
+	// isLiteral is whether the node is a constant that is written where it stands.
+	function isLiteral(at Count) returns bool
+		return self.isConstant(at) and not self.node(at).helped
+	end 'isLiteral'
+
+	// isWide is whether the node is a constant count of the type that may be negative.
+	function isWide(at Count) returns bool
+		return match self.node(at).form 'form'
+			places(_, wide) gives wide
+			variable or
+			constant or
+			place or
+			negated or
+			flipped or
+			operated or
+			chosen or
+			covered gives false
+		end 'form'
+	end 'isWide'
+
+	// failsHelped is whether the function that applies op throws.
+	function failsHelped(op IntegerOperator, right Count) returns bool
+		if self.isWide(right) or op.divides() then return true
+		return match op 'op'
+			plus or
+			minus or
+			times or
+			up gives not kind.wraps()
+			both or
+			either or
+			one or
+			down gives false
+			over or
+			rest panic("fuzz: a division that cannot fail")
+		end 'op'
+	end 'failsHelped'
+
+	// escapes is whether the checker sees that the node can fail, so that a try has to cover it: hides says that the constants are
+	// parameters. An operation of a quantity that no function applies is not named, since the checker may prove that it fits;
+	// operated has an operand of such a one escape.
+	function escapes(at Count, hides bool) returns bool
+		let node = self.node(at)
+		return match node.form 'form'
+			variable or
+			constant or
+			place or
+			places or
+			covered gives false
+			negated(of) gives (node.helped and not kind.wraps()) or self.escapes(of, hides: hides)
+			flipped(of) gives self.escapes(of, hides: hides)
+			operated(op, left, right) gives self.operationEscapes(op, left: left, right: right, helped: node.helped, hides: hides)
+			chosen(_, left, right, yes, no) gives self.escapes(left, hides: hides) or self.escapes(right, hides: hides) or self.escapes(yes, hides: hides) or self.escapes(no, hides: hides)
+		end 'form'
+	end 'escapes'
+
+	function operationEscapes(op IntegerOperator, left Count, right Count, helped bool, hides bool) returns bool
+		if self.escapes(left, hides: hides) or self.escapes(right, hides: hides) then return true
+		if helped then return self.failsHelped(op, right: right)
+		return op.divides() and (hides or not self.isLiteral(right))
+	end 'operationEscapes'
+end 'ExprTree'
+
+// ExprHelpers are the functions that the expressions of a program call, each declared once.
+type ExprHelpers
+	var names as StringList
+	var lines as StringList
+
+	static function new() returns Self
+		return Self{names: StringList.create(0), lines: StringList.create(0)}
+	end 'new'
+
+	function declare(mutates self, name String, parameters String, gives String, fails bool, value String)
+		if names.contains(name) then return
+		names.push(name.clone())
+		let throwing = " {kwThrows} ArithmeticError" if fails else ""
+		let covering = "{kwTry} " if fails else ""
+		eitherDeclared(lines, lines: block("{kwFunction} {name}({parameters}) {kwReturns} {gives}{throwing}", label: name, body: ["{kwReturn} {covering}{value}"]))
+	end 'declare'
+end 'ExprHelpers'
+
+// expressionType is the name of the kind's type in the program.
+function expressionType(kind IntegerKind) returns String
+	return "Expr{kind.rawValue}"
+end 'expressionType'
+
+// ExprWriter writes one expression. hides says that its constants are parameters, whose declarations are parameters and whose
+// values the caller hands on in the same order.
+type ExprWriter
+	var name as String
+	var hides as bool
+	var parameters as StringList
+	var arguments as StringList
+	var binds as StringList
+	var constants as StringList
+
+	static function new(name String, hides bool) returns Self
+		return Self{name: name.clone(), hides: hides, parameters: StringList.create(0), arguments: StringList.create(0), binds: StringList.create(0), constants: StringList.create(0)}
+	end 'new'
+
+	// constantText is a constant of the type, which is a parameter, what a function of its own gives, or a literal.
+	function constantText(mutates self, value ExactInteger, of String, called bool) returns String
+		if hides 'hidden'
+			let k = "k{parameters.count()}"
+			parameters.push("{k} {of}")
+			arguments.push("{k}: {k}")
+			binds.push("{kwLet} {k} = {expressionGiven(of)}({value.text()}, laps: 1)")
+			return k
+		end 'hidden'
+		if not called then return value.text()
+		let k = "{name}K{constants.count()}"
+		constants.push("{kwFunction} {k}() {kwReturns} {of}")
+		constants.push("{tabs(1)}{kwReturn} {value.text()}")
+		constants.push("{kwEnd} '{k}'")
+		constants.push("")
+		return "{k}()"
+	end 'constantText'
+
+	function text(mutates self, tree ExprTree, at Count, mutates helpers ExprHelpers) returns String
+		let node = tree.node(at)
+		let kind = tree.kind
+		let of = expressionType(kind)
+		return match node.form 'form'
+			variable(v) gives table.itemAt(["x", "y", "z"], at: v).clone()
+			place gives "n"
+			constant(value) gives self.constantText(value, of: of, called: node.helped)
+			places(value, wide) gives self.constantText(value, of: expressionAnyTurn if wide else expressionTurn, called: node.helped)
+			negated(part) gives self.unaryText(tree, sign: "-", noun: "negated", of: part, helped: node.helped, fails: not kind.wraps(), helpers: helpers)
+			flipped(part) gives self.unaryText(tree, sign: "{kwNot} ", noun: "flipped", of: part, helped: node.helped, fails: false, helpers: helpers)
+			operated(op, left, right) gives self.operationText(tree, op: op, left: left, right: right, helped: node.helped, helpers: helpers)
+			chosen(test, left, right, yes, no) gives self.choiceText(tree, test: test, left: left, right: right, yes: yes, no: no, helped: node.helped, helpers: helpers)
+			covered(part, fallback) gives self.coveredText(tree, of: part, fallback: fallback, helpers: helpers)
+		end 'form'
+	end 'text'
+
+	function unaryText(mutates self, tree ExprTree, sign String, noun String, of Count, helped bool, fails bool, mutates helpers ExprHelpers) returns String
+		let part = self.text(tree, at: of, helpers: helpers)
+		let type_ = expressionType(tree.kind)
+		if helped 'helped'
+			let called = "{tree.kind.name}_{noun}"
+			helpers.declare(called, parameters: "a {type_}", gives: type_, fails: fails, value: "{sign}a")
+			return "{called}({part})"
+		end 'helped'
+		// The value of a checked negation has no alias.
+		return "(({sign}{part}) {kwAs} {type_})" if fails else "({sign}{part})"
+	end 'unaryText'
+
+	function operationText(mutates self, tree ExprTree, op IntegerOperator, left Count, right Count, helped bool, mutates helpers ExprHelpers) returns String
+		let first = self.text(tree, at: left, helpers: helpers)
+		let second = self.text(tree, at: right, helpers: helpers)
+		let of = expressionType(tree.kind)
+		if helped 'helped'
+			let wide = tree.isWide(right)
+			let called = "{tree.kind.name}_{op.name}{"_any" if wide else ""}"
+			let label = "by" if op.shifts() else "b"
+			let turn = expressionAnyTurn if wide else expressionTurn
+			let taken = turn.clone() if op.shifts() else of.clone()
+			helpers.declare(called, parameters: "a {of}, {label} {taken}", gives: of, fails: tree.failsHelped(op, right: right), value: "a {op.text()} {label}")
+			return "{called}({first}, {label}: {second})"
+		end 'helped'
+		let plain = "({first} {op.text()} {second})"
+		if tree.kind.wraps() then return plain
+		// The other operators keep the alias of their operands.
+		return match op 'op'
+			plus or
+			minus or
+			times or
+			over or
+			rest gives "({plain} {kwAs} {of})"
+			both or
+			either or
+			one or
+			up or
+			down gives plain
+		end 'op'
+	end 'operationText'
+
+	function choiceText(mutates self, tree ExprTree, test ExprTest, left Count, right Count, yes Count, no Count, helped bool, mutates helpers ExprHelpers) returns String
+		let of = expressionType(tree.kind)
+		let first = self.text(tree, at: left, helpers: helpers)
+		let second = self.text(tree, at: right, helpers: helpers)
+		var compared = "({first} {test.relation.rawValue} {second})"
+		if test.helped 'helped'
+			let called = "{tree.kind.name}_{test.relation.name}"
+			helpers.declare(called, parameters: "a {of}, b {of}", gives: "bool", fails: false, value: "a {test.relation.rawValue} b")
+			compared = "{called}({first}, b: {second})"
+		end 'helped'
+		let condition = test.turned.text(compared)
+		let taken = self.text(tree, at: yes, helpers: helpers)
+		let other = self.text(tree, at: no, helpers: helpers)
+		if not helped then return "({taken} {kwIf} {condition} {kwElse} {other})"
+		let picks = "{tree.kind.name}_pick"
+		helpers.declare(picks, parameters: "holds bool, a {of}, b {of}", gives: of, fails: false, value: "a {kwIf} holds {kwElse} b")
+		return "{picks}({condition}, a: {taken}, b: {other})"
+	end 'choiceText'
+
+	function coveredText(mutates self, tree ExprTree, of Count, fallback Count, mutates helpers ExprHelpers) returns String
+		let part = self.text(tree, at: of, helpers: helpers)
+		return "({tried(part, fallback: self.text(tree, at: fallback, helpers: helpers))})"
+	end 'coveredText'
+end 'ExprWriter'
+
+// expressionGiven names the function that gives back a value of the type through a call of itself, so that no pass inlines it and
+// knows the value.
+function expressionGiven(of String) returns String
+	return "given_{of}"
+end 'expressionGiven'
+
+function expressionGivenLines(of String) returns StringList
+	let name = expressionGiven(of)
+	return block("{kwFunction} {name}(v {of}, laps {expressionTurn}) {kwReturns} {of}", label: name, body: ["{kwIf} laps == 0 {kwThen} {kwReturn} v", "{kwReturn} {name}(v, laps: laps - 1)"])
+end 'expressionGivenLines'
+
+function expressionFaultValue(fault IntegerFault) returns ExactInteger
+	return match fault 'fault'
+		overflow gives ExactInteger.counted(expressionOverflowed)
+		divisionByZero gives ExactInteger.counted(expressionDividedByZero)
+		negativeShift gives ExactInteger.counted(expressionShiftedBack)
+	end 'fault'
+end 'expressionFaultValue'
+
+// expressionWanted is what the expression gives for a row.
+function expressionWanted(tree ExprTree, row ExprRow) returns ExactInteger
+	return try tree.value(tree.root(), row: row) otherwise (fault) 'failed'
+		return expressionFaultValue(fault)
+	end 'failed'
+end 'expressionWanted'
+
+// expressionKindLines declare a kind's type, the rows of its expressions, and what they share.
+function expressionKindLines(kind IntegerKind) returns StringList
+	let of = expressionType(kind)
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: [aliased(of, to: kind.range())])
+	eitherDeclared(out, lines: [aliased("{of}Row", to: "({of}, {of}, {of}, {expressionTurn}, {of})")])
+	eitherDeclared(out, lines: [aliased("{of}Rows", to: "Array {kwWith} {of}Row")])
+	eitherDeclared(out, lines: expressionGivenLines(of))
+	var arms = StringList.create(0)
+	for fault in IntegerFault.allCases 'faults'
+		arms.push("{fault.name} {kwGives} {expressionFaultValue(fault).text()}")
+	end 'faults'
+	eitherDeclared(out, lines: block("{kwFunction} {kind.name}_fault(e ArithmeticError) {kwReturns} {of}", label: "{kind.name}_fault", body: block("{kwReturn} {kwMatch} e 'fault'", label: "fault", body: arms)))
+	let wrong = "{printCall}\"{foldedWrong} {braced("name")} gives {braced("got")} and not {braced("want")}\\n\"{printClose}"
+	eitherDeclared(out, lines: block("{kwFunction} {kind.name}_said(name String, got {of}, want {of})", label: "{kind.name}_said", body: ["{kwIf} got != want {kwThen} {wrong}"]))
+	return out
+end 'expressionKindLines'
+
+// expressionFunction declares the function name of the expression that writer wrote as text.
+function expressionFunction(tree ExprTree, name String, writer ExprWriter, text String) returns StringList
+	let of = expressionType(tree.kind)
+	let header = "{kwFunction} {name}(x {of}, y {of}, z {of}, n {expressionTurn}{", " if writer.parameters.count() > 0 else ""}{writer.parameters.joined(separator: ", ")}) {kwReturns} {of}"
+	if not tree.escapes(tree.root(), hides: writer.hides) then return block(header, label: name, body: ["{kwReturn} {text}"])
+	let body = joined(block("{kwLet} v = {kwTry} {text} {kwOtherwise} (e) 'failed'", label: "failed", body: ["{kwReturn} {tree.kind.name}_fault(e)"]), after: ["{kwReturn} v"])
+	return block(header, label: name, body: body)
+end 'expressionFunction'
+
+// expressionLines declare an expression, with its constants and with parameters for them, and the function that holds both
+// to the value of each row.
+function expressionLines(tree ExprTree, name String, rows ExprRows, mutates helpers ExprHelpers) returns StringList
+	let kind = tree.kind
+	var known = ExprWriter.new(name, hides: false)
+	let text = known.text(tree, at: tree.root(), helpers: helpers)
+	let given = "{name}Given"
+	var hidden = ExprWriter.new(given, hides: true)
+	let other = hidden.text(tree, at: tree.root(), helpers: helpers)
+	var out = known.constants.clone()
+	eitherDeclared(out, lines: expressionFunction(tree, name: name, writer: known, text: text))
+	eitherDeclared(out, lines: expressionFunction(tree, name: given, writer: hidden, text: other))
+	var written = StringList.create(0)
+	for row in rows 'rows'
+		let want = expressionWanted(tree, row: row)
+		var parts = StringList.create(0)
+		for value in row.values 'values'
+			parts.push(value.text())
+		end 'values'
+		parts.push(row.places.text())
+		parts.push(want.text())
+		written.push("({parts.joined(separator: ", ")})")
+	end 'rows'
+	let handed = "x, y: y, z: z, n: n"
+	let extra = "{", " if hidden.arguments.count() > 0 else ""}{hidden.arguments.joined(separator: ", ")}"
+	let checks = ["{kind.name}_said({quoted(name)}, got: {name}({handed}), want: want)", "{kind.name}_said({quoted(given)}, got: {given}({handed}{extra}), want: want)"] as StringList
+	let walk = labelled("{kwFor} (x, y, z, n, want) {kwIn} [{written.joined(separator: ", ")}] {kwAs} {expressionType(kind)}Rows", label: "rows", body: checks)
+	eitherDeclared(out, lines: block("{kwFunction} {name}Run()", label: "{name}Run", body: joined(hidden.binds, after: walk)))
+	return out
+end 'expressionLines'
+
+// ExprMaker makes the nodes of an expression.
+type ExprMaker
+	var rng as Rand
+	var tree as ExprTree
+	// constants are those of the expression, which its rows are drawn beside.
+	var constants as ExactIntegers
+
+	static function new(consumes rng Rand, kind IntegerKind) returns Self
+		return Self{rng: rng, tree: ExprTree.new(kind), constants: ExactIntegers.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes form ExprForm, helped bool, weight Count) returns Count
+		tree.nodes.push(ExprNode.make(form, helped: helped, weight: weight))
+		return tree.root()
+	end 'add'
+
+	function heavier(first Count, second Count) returns Count
+		return try tree.node(first).weight + tree.node(second).weight + 1 otherwise panic("fuzz: an expression past memory")
+	end 'heavier'
+
+	function variable(mutates self, at Count = 0) returns Count
+		return self.add(ExprForm.variable(at), helped: false, weight: 1)
+	end 'variable'
+
+	function constant(mutates self, consumes value ExactInteger) returns Count
+		constants.push(value.clone())
+		return self.add(ExprForm.constant(value), helped: rng.chance(30), weight: 1)
+	end 'constant'
+
+	function counted(mutates self, low Count) returns Count
+		return self.constant(ExactInteger.counted(low))
+	end 'counted'
+
+	function places(mutates self, count Count) returns Count
+		return self.add(ExprForm.places(ExactInteger.counted(count), wide: rng.chance(15)), helped: rng.chance(20), weight: 1)
+	end 'places'
+
+	function unary(mutates self, of Count, flips bool) returns Count
+		let overflows = not flips and not tree.kind.wraps()
+		let forced = tree.isConstant(of) or (overflows and not tree.escapes(of, hides: false))
+		let helped = forced or rng.chance(50)
+		let weight = table.successor(tree.node(of).weight)
+		return self.add(ExprForm.flipped(of) if flips else ExprForm.negated(of), helped: helped, weight: weight)
+	end 'unary'
+
+	// needsHelp is whether a function has to apply op: where two literals would be folded or give their operation no alias, where
+	// the checker knows that the operation fails, and where it may prove that one it could fail for does not, with nothing else
+	// for the try to cover.
+	function needsHelp(op IntegerOperator, left Count, right Count) returns bool
+		if tree.isWide(right) or (tree.isConstant(left) and tree.isConstant(right)) then return true
+		if op.shifts() and tree.isLiteral(left) then return true
+		if op.divides() then return not tree.isVariable(right) and (not tree.isConstant(right) or self.failsAsDivisor(right))
+		if op == IntegerOperator.up and not tree.kind.wraps() and tree.isLiteral(right) and not self.isShort(right) then return true
+		return tree.failsHelped(op, right: right) and not tree.escapes(left, hides: false) and not tree.escapes(right, hides: false)
+	end 'needsHelp'
+
+	function failsAsDivisor(right Count) returns bool
+		let value = try tree.constantAt(right) otherwise return false
+		return value.isZero() or value.isSame(ExactInteger.below(1))
+	end 'failsAsDivisor'
+
+	function isShort(right Count) returns bool
+		let value = try tree.constantAt(right) otherwise return false
+		return value.isBelow(ExactInteger.counted(wordBits))
+	end 'isShort'
+
+	function operated(mutates self, op IntegerOperator, left Count, right Count) returns Count
+		let helped = self.needsHelp(op, left: left, right: right) or rng.chance(50)
+		return self.add(ExprForm.operated(op, left: left, right: right), helped: helped, weight: self.heavier(left, second: right))
+	end 'operated'
+
+	// commuted is operated with its operands the other way round where swaps is.
+	function commuted(mutates self, op IntegerOperator, left Count, right Count, swaps bool) returns Count
+		return self.operated(op, left: right if swaps else left, right: left if swaps else right)
+	end 'commuted'
+
+	function choice(mutates self, relation IntegerRelation, turned ExprTurnedTest, left Count, right Count, yes Count, no Count) returns Count
+		let comparing = (tree.isConstant(left) and tree.isConstant(right)) or rng.chance(50)
+		let picking = tree.isLiteral(yes) or tree.isLiteral(no) or rng.chance(50)
+		let weight = try self.heavier(left, second: right) + self.heavier(yes, second: no) otherwise panic("fuzz: an expression past memory")
+		return self.add(ExprForm.chosen(ExprTest.make(relation, turned: turned, helped: comparing), left: left, right: right, yes: yes, no: no), helped: picking, weight: weight)
+	end 'choice'
+
+	// drawnValue is a value of the kind: one at an edge, or of any length of bits.
+	function drawnValue(mutates self) returns ExactInteger
+		let kind = tree.kind
+		if rng.chance(60) 'edge'
+			let magnitude = chosen(rng, from: expressionMagnitudes)
+			let value = ExactInteger.make(kind.isSigned() and rng.chance(50), past: false, low: magnitude)
+			if kind.holds(value) then return value
+		end 'edge'
+		return kind.cut(ExactInteger.counted(rng.uint64()).halved(rng.pick(wordBits)).low)
+	end 'drawnValue'
+
+	// drawnBeside is a value near a multiple of a constant of the expression, or any.
+	function drawnBeside(mutates self) returns ExactInteger
+		if constants.count() == 0 or rng.chance(50) then return self.drawnValue()
+		let by = chosen(rng, from: constants)
+		let near = ExactInteger.make(rng.chance(50), past: false, low: rng.pick(2))
+		let quotient = ExactInteger.make(tree.kind.isSigned() and rng.chance(50), past: false, low: rng.atLeast(1, extra: 9))
+		let factor = quotient if rng.chance(50) else self.drawnValue()
+		let product = by.times(factor)
+		if product.past then return self.drawnValue()
+		let value = product.plus(near)
+		return value if tree.kind.holds(value) else self.drawnValue()
+	end 'drawnBeside'
+
+	function drawnRows(mutates self) returns ExprRows
+		var rows = ExprRows.create(0)
+		for _ in 0 upto expressionRows 'rows'
+			var values = ExactIntegers.create(0)
+			for _ in 0 upto 3 'variables'
+				values.push(self.drawnBeside())
+			end 'variables'
+			rows.push(ExprRow.make(values, places: ExactInteger.counted(chosen(rng, from: expressionPlaces))))
+		end 'rows'
+		return rows
+	end 'drawnRows'
+
+	function leaf(mutates self) returns Count
+		if rng.chance(65) then return self.variable(rng.pick(3))
+		return self.constant(self.drawnValue())
+	end 'leaf'
+
+	// light is the node, or a variable in the place of one too heavy to be written twice.
+	function light(mutates self, at Count) returns Count
+		return self.variable() if tree.node(at).weight > expressionHeaviest else at
+	end 'light'
+
+	// drawn is an expression of any operators, the forms of the cells among them.
+	function drawn(mutates self, depth Count) returns Count
+		if depth == 0 then return self.leaf()
+		let below = table.predecessor(depth)
+		return match rng.pick(16) 'form'
+			0 gives self.leaf()
+			1 gives self.unary(self.drawn(below), flips: tree.kind == IntegerKind.natural or rng.chance(50))
+			2 or
+			3 gives self.shifted(self.drawn(below))
+			4 or
+			5 gives self.dividedAny(below)
+			6 gives self.compares(below)
+			7 or
+			8 gives self.coveredAny(below)
+			9 gives self.turnedAny(below)
+			10 gives self.lessenedAny(below)
+			default gives self.operatedAny(below)
+		end 'form'
+	end 'drawn'
+
+	function operatedAny(mutates self, below Count) returns Count
+		let op = chosen(rng, from: [IntegerOperator.plus, IntegerOperator.minus, IntegerOperator.times, IntegerOperator.both, IntegerOperator.either, IntegerOperator.one] as IntegerOperators)
+		let left = self.drawn(below)
+		if rng.chance(15) 'same'
+			let twice = self.light(left)
+			return self.operated(op, left: twice, right: twice)
+		end 'same'
+		return self.operated(op, left: left, right: self.drawn(below))
+	end 'operatedAny'
+
+	function shifted(mutates self, left Count) returns Count
+		let op = IntegerOperator.up if rng.chance(50) else IntegerOperator.down
+		var by = self.places(chosen(rng, from: expressionPlaces))
+		if rng.chance(20) then by = self.add(ExprForm.place, helped: false, weight: 1)
+		if rng.chance(10) then by = self.add(ExprForm.places(ExactInteger.below(rng.atLeast(1, extra: 64)), wide: true), helped: false, weight: 1)
+		return self.operated(op, left: left, right: by)
+	end 'shifted'
+
+	function dividedAny(mutates self, below Count) returns Count
+		let op = IntegerOperator.over if rng.chance(50) else IntegerOperator.rest
+		let left = self.drawn(below)
+		if rng.chance(30) then return self.operated(op, left: left, right: self.drawn(below))
+		let divisors = expressionDivisors(rng, kind: tree.kind)
+		return self.operated(op, left: left, right: self.constant(chosen(rng, from: divisors)))
+	end 'dividedAny'
+
+	function compares(mutates self, below Count) returns Count
+		let left = self.drawn(below)
+		let right = self.light(left) if rng.chance(20) else self.leaf()
+		return self.choice(chosen(rng, from: IntegerRelation.allCases), turned: chosen(rng, from: ExprTurnedTest.allCases), left: self.light(left), right: right, yes: self.drawn(below), no: self.leaf())
+	end 'compares'
+
+	function coveredAny(mutates self, below Count) returns Count
+		let part = self.drawn(below)
+		if not tree.escapes(part, hides: false) then return part
+		let fallback = self.constant(self.drawnValue())
+		return self.add(ExprForm.covered(part, fallback: fallback), helped: false, weight: self.heavier(part, second: fallback))
+	end 'coveredAny'
+
+	function turnedAny(mutates self, below Count) returns Count
+		let part = self.light(self.drawn(below))
+		if tree.kind.bits() > lowHalfBits and rng.chance(60) 'low'
+			if rng.chance(50) then return self.lowTurned(chosen(rng, from: ExprLowMiss.allCases), of: part, variant: rng.pick(8))
+			return self.doubledLow(chosen(rng, from: ExprDoubledMiss.allCases), of: part, variant: rng.pick(8))
+		end 'low'
+		return self.turned(chosen(rng, from: ExprTurnMiss.allCases), of: part, variant: rng.pick(8))
+	end 'turnedAny'
+
+	function lessenedAny(mutates self, below Count) returns Count
+		let left = self.light(self.drawn(below))
+		let right = self.light(self.drawn(below))
+		return self.operated(IntegerOperator.minus, left: self.operated(IntegerOperator.plus, left: left, right: right), right: left if rng.chance(50) else right)
+	end 'lessenedAny'
+
+	// moved is a node shifted by a count, or by the parameter n in its place.
+	function moved(mutates self, op IntegerOperator, of Count, by Count, varies bool) returns Count
+		return self.operated(op, left: of, right: self.add(ExprForm.place, helped: false, weight: 1) if varies else self.places(by))
+	end 'moved'
+
+	// bothWays is a word shifted left and second shifted right, joined by op, which is a turn of the word where second is it and the
+	// counts add to width.
+	function bothWays(mutates self, miss ExprTurnMiss, of Count, second Count, width Count, op IntegerOperator, swaps bool) returns Count
+		let k = rng.atLeast(2, extra: countLess(width, by: 4))
+		let up = self.moved(IntegerOperator.up, of: of, by: k, varies: miss == ExprTurnMiss.upVaries)
+		let by = missedBy(countLess(width, by: k), short: miss == ExprTurnMiss.short, long: miss == ExprTurnMiss.long)
+		let down = second if miss == ExprTurnMiss.bare else self.moved(IntegerOperator.down, of: second, by: by, varies: miss == ExprTurnMiss.downVaries)
+		return self.commuted(op, left: up, right: down, swaps: swaps)
+	end 'bothWays'
+
+	function turned(mutates self, miss ExprTurnMiss, of Count, variant Count) returns Count
+		let width = lowHalfBits if tree.kind == IntegerKind.half else wordBits
+		let second = self.variable(1) if miss.takesOther() else of
+		var op = IntegerOperator.either if variant mod 4 < 2 else IntegerOperator.one
+		if miss == ExprTurnMiss.summed then op = IntegerOperator.plus
+		return self.bothWays(miss, of: of, second: second, width: width, op: op, swaps: variant mod 2 == 1)
+	end 'turned'
+
+	// fitted is a node made of `of` that is below 2^32, or that is so but for a bit or a part of it.
+	function fitted(mutates self, of Count, fit ExprFit) returns Count
+		return match fit 'fit'
+			masked gives self.commuted(IntegerOperator.both, left: of, right: self.counted(lowHalf), swaps: rng.chance(50))
+			maskedLong gives self.commuted(IntegerOperator.both, left: of, right: self.counted(maskPastLowWord), swaps: rng.chance(50))
+			shifted gives self.operated(IntegerOperator.down, left: of, right: self.places(lowHalfBits))
+			shiftedShort gives self.operated(IntegerOperator.down, left: of, right: self.places(lowHalfBits - 1))
+			joined gives self.operated(IntegerOperator.either, left: self.fitted(of, fit: ExprFit.masked), right: self.fitted(self.variable(1), fit: ExprFit.shifted))
+			joinedLong gives self.operated(IntegerOperator.either, left: self.fitted(of, fit: ExprFit.masked), right: self.fitted(self.variable(1), fit: ExprFit.maskedLong))
+			chosen gives self.chosenOf(self.fitted(of, fit: ExprFit.masked), other: self.fitted(self.variable(1), fit: ExprFit.masked))
+			chosenLong gives self.chosenOf(self.fitted(of, fit: ExprFit.masked), other: self.fitted(self.variable(1), fit: ExprFit.maskedLong))
+			whole gives of
+		end 'fit'
+	end 'fitted'
+
+	function chosenOf(mutates self, first Count, other Count) returns Count
+		return self.choice(IntegerRelation.below, turned: ExprTurnedTest.plain, left: self.variable(1), right: self.variable(2), yes: first, no: other)
+	end 'chosenOf'
+
+	// maskedBy is the low bits of a node, by the mask or by a variable in its place.
+	function maskedBy(mutates self, of Count, mask Count, varies bool, swaps bool) returns Count
+		return self.commuted(IntegerOperator.both, left: of, right: self.variable(2) if varies else self.counted(mask), swaps: swaps)
+	end 'maskedBy'
+
+	// lowTurned is a turn of the low 32 bits of a word.
+	function lowTurned(mutates self, miss ExprLowMiss, of Count, variant Count) returns Count
+		let word = self.fitted(of, fit: miss.fit())
+		let second = self.fitted(self.variable(1), fit: ExprFit.masked) if miss.turn().takesOther() else word
+		let op = IntegerOperator.either if variant mod 8 < 4 else IntegerOperator.one
+		let turn = self.bothWays(miss.turn(), of: word, second: second, width: lowHalfBits, op: op, swaps: variant mod 2 == 1)
+		return self.maskedBy(turn, mask: miss.mask(), varies: miss == ExprLowMiss.maskVaries, swaps: variant mod 4 > 1)
+	end 'lowTurned'
+
+	// doubledLow is a turn of the low 32 bits of a word through the word that holds them twice.
+	function doubledLow(mutates self, miss ExprDoubledMiss, of Count, variant Count) returns Count
+		let word = self.fitted(of, fit: miss.fit())
+		let above = self.fitted(self.variable(1), fit: ExprFit.masked) if miss == ExprDoubledMiss.otherWord or miss == ExprDoubledMiss.bare else word
+		let by = missedBy(lowHalfBits, short: miss == ExprDoubledMiss.near, long: miss == ExprDoubledMiss.far)
+		let shifted = above if miss == ExprDoubledMiss.bare else self.moved(IntegerOperator.up, of: above, by: by, varies: miss == ExprDoubledMiss.upVaries)
+		let twice = self.commuted(IntegerOperator.either, left: word, right: shifted, swaps: variant mod 2 == 1)
+		var n = rng.atLeast(1, extra: lowHalfBits - 1)
+		if miss == ExprDoubledMiss.unmoved then n = 0
+		if miss == ExprDoubledMiss.movedOut then n = lowHalfBits
+		var turn = self.moved(IntegerOperator.down, of: twice, by: n, varies: miss == ExprDoubledMiss.downVaries)
+		if miss.isSigma() 'sigma'
+			let other = self.operated(IntegerOperator.down, left: twice, right: self.places(rng.atLeast(1, extra: lowHalfBits)))
+			turn = self.commuted(IntegerOperator.one, left: turn, right: other, swaps: variant mod 8 > 3)
+		end 'sigma'
+		return self.maskedBy(turn, mask: miss.mask(), varies: miss == ExprDoubledMiss.maskVaries, swaps: variant mod 4 > 1)
+	end 'doubledLow'
+end 'ExprMaker'
+
+typealias IntegerOperators = Array with IntegerOperator
+
+function countTimes(count Count, by Count) returns Count
+	return try count * by otherwise panic("fuzz: a count past memory")
+end 'countTimes'
+
+function countLess(count Count, by Count) returns Count
+	return try count - by otherwise panic("fuzz: a count below zero")
+end 'countLess'
+
+// missedBy is a count, or one beside it.
+function missedBy(count Count, short bool, long bool) returns Count
+	if short then return table.predecessor(count)
+	return table.successor(count) if long else count
+end 'missedBy'
+
+enum ExprTurnMiss
+	exact
+	short
+	long
+	otherWord
+	summed
+	upVaries
+	downVaries
+	bare
+
+	// takesOther is whether the right side is of another word.
+	function takesOther() returns bool
+		return self == ExprTurnMiss.otherWord or self == ExprTurnMiss.bare
+	end 'takesOther'
+end 'ExprTurnMiss'
+
+// ExprFit is how a word is made to be below 2^32, or, by the ones that are named long, short or whole, how it just is not.
+enum ExprFit
+	masked
+	maskedLong
+	shifted
+	shiftedShort
+	joined
+	joinedLong
+	chosen
+	chosenLong
+	whole
+end 'ExprFit'
+
+enum ExprLowMiss
+	exact
+	short
+	long
+	otherWord
+	fitsByShift
+	fitsByJoin
+	fitsByChoice
+	unfitByMask
+	unfitByShift
+	unfitByJoin
+	unfitByChoice
+	unfit
+	maskShort
+	maskLong
+	maskEven
+	maskVaries
+	upVaries
+	downVaries
+	bare
+
+	function fit() returns ExprFit
+		return match self 'miss'
+			exact or
+			short or
+			long or
+			otherWord or
+			maskShort or
+			maskLong or
+			maskEven or
+			maskVaries or
+			upVaries or
+			downVaries or
+			bare gives ExprFit.masked
+			fitsByShift gives ExprFit.shifted
+			fitsByJoin gives ExprFit.joined
+			fitsByChoice gives ExprFit.chosen
+			unfitByMask gives ExprFit.maskedLong
+			unfitByShift gives ExprFit.shiftedShort
+			unfitByJoin gives ExprFit.joinedLong
+			unfitByChoice gives ExprFit.chosenLong
+			unfit gives ExprFit.whole
+		end 'miss'
+	end 'fit'
+
+	function mask() returns Count
+		if self == ExprLowMiss.maskShort then return maskWithinLowWord
+		if self == ExprLowMiss.maskLong then return maskPastLowWord
+		return lowHalf - 1 if self == ExprLowMiss.maskEven else lowHalf
+	end 'mask'
+
+	// turn is how the two shifts miss, which they do not where it is the word or the mask that does.
+	function turn() returns ExprTurnMiss
+		return match self 'miss'
+			short gives ExprTurnMiss.short
+			long gives ExprTurnMiss.long
+			otherWord gives ExprTurnMiss.otherWord
+			upVaries gives ExprTurnMiss.upVaries
+			downVaries gives ExprTurnMiss.downVaries
+			bare gives ExprTurnMiss.bare
+			exact or
+			fitsByShift or
+			fitsByJoin or
+			fitsByChoice or
+			unfitByMask or
+			unfitByShift or
+			unfitByJoin or
+			unfitByChoice or
+			unfit or
+			maskShort or
+			maskLong or
+			maskEven or
+			maskVaries gives ExprTurnMiss.exact
+		end 'miss'
+	end 'turn'
+end 'ExprLowMiss'
+
+enum ExprDoubledMiss
+	exact
+	sigma
+	near
+	far
+	unmoved
+	movedOut
+	otherWord
+	unfitByMask
+	unfitByChoice
+	unfit
+	maskShort
+	maskLong
+	sigmaLong
+	sigmaUnfit
+	maskVaries
+	upVaries
+	downVaries
+	bare
+
+	function fit() returns ExprFit
+		return match self 'miss'
+			exact or
+			sigma or
+			near or
+			far or
+			unmoved or
+			movedOut or
+			otherWord or
+			maskShort or
+			maskLong or
+			sigmaLong or
+			maskVaries or
+			upVaries or
+			downVaries or
+			bare gives ExprFit.masked
+			unfitByMask or
+			sigmaUnfit gives ExprFit.maskedLong
+			unfitByChoice gives ExprFit.chosenLong
+			unfit gives ExprFit.whole
+		end 'miss'
+	end 'fit'
+
+	function isSigma() returns bool
+		return self == ExprDoubledMiss.sigma or self == ExprDoubledMiss.sigmaLong or self == ExprDoubledMiss.sigmaUnfit
+	end 'isSigma'
+
+	function mask() returns Count
+		if self == ExprDoubledMiss.maskShort then return maskWithinLowWord
+		return maskPastLowWord if self == ExprDoubledMiss.maskLong or self == ExprDoubledMiss.sigmaLong else lowHalf
+	end 'mask'
+end 'ExprDoubledMiss'
+
+function addDivisor(mutates out ExactIntegers, magnitude ExactInteger, kind IntegerKind)
+	if kind.holds(magnitude) then out.push(magnitude.clone())
+	let opposite = magnitude.opposite()
+	if kind.holds(opposite) and not magnitude.isZero() then out.push(opposite)
+end 'addDivisor'
+
+// expressionDivisors are the constants of the kind that a division or a product takes apart by a rule of their own, and the ones
+// beside them: 0, 1, powers of two, the limits, and divisors whose multiplier passes a word or does not, each of both signs. How
+// many they are hangs on the kind alone.
+function expressionDivisors(mutates rng Rand, kind IntegerKind) returns ExactIntegers
+	let bits = kind.bits()
+	let drawn = powerOfTwo(rng.atLeast(3, extra: countLess(bits, by: 5)))
+	var out = ExactIntegers.create(0)
+	for power in [1 as Count, drawn, powerOfTwo(countLess(bits, by: 2)), powerOfTwo(countLess(bits, by: 1)), kind.highest().low] as project.CountList 'powers'
+		let centre = ExactInteger.counted(power)
+		for near in [ExactInteger.below(1), ExactInteger.counted(0), ExactInteger.counted(1)] as ExactIntegers 'near'
+			addDivisor(out, magnitude: centre.plus(near), kind: kind)
+		end 'near'
+	end 'powers'
+	for odd in [3 as Count, 7, 10, 100, 641] as project.CountList 'odd'
+		addDivisor(out, magnitude: ExactInteger.counted(odd), kind: kind)
+	end 'odd'
+	return out
+end 'expressionDivisors'
+
+// ExprShape is a family of forms, whose members are numbered.
+enum ExprShape
+	turns
+	turnsLow
+	doubles
+	divides
+	remains
+	multiplies
+	sums
+	lessens
+	undoes
+	neutral
+	itself
+	compares
+
+	// variants is how many ways a member of the family is written: its operators and the sides of their operands.
+	function variants() returns Count
+		return match self 'shape'
+			turnsLow or
+			doubles gives 8
+			turns or
+			lessens gives 4
+			multiplies or
+			sums or
+			neutral or
+			compares gives 2
+			divides or
+			remains or
+			undoes or
+			itself gives 1
+		end 'shape'
+	end 'variants'
+end 'ExprShape'
+
+// ExprCell is a form that every so many programs has to hold.
+type ExprCell
+	var shape as ExprShape
+	var kind as IntegerKind
+	var at as Count
+	var variant as Count
+
+	static function make(shape ExprShape, kind IntegerKind, at Count, variant Count = 0) returns Self
+		return Self{shape: shape, kind: kind, at: at, variant: variant}
+	end 'make'
+end 'ExprCell'
+
+typealias ExprCells = Array with ExprCell
+
+function addCells(mutates cells ExprCells, shape ExprShape, kind IntegerKind, count Count)
+	for at in 0 upto count 'members'
+		for variant in 0 upto shape.variants() 'variants'
+			cells.push(ExprCell.make(shape, kind: kind, at: at, variant: variant))
+		end 'variants'
+	end 'members'
+end 'addCells'
+
+// ExprNeutral is an operand that an operator gives back, or that takes away the other: a zero, or a one in each bit.
+enum ExprNeutral
+	plusZero
+	minusZero
+	zeroMinus
+	bothOnes
+	bothZero
+	eitherOnes
+	eitherZero
+	oneOnes
+	oneZero
+	upZero
+	downZero
+
+	function op() returns IntegerOperator
+		return match self 'neutral'
+			plusZero gives IntegerOperator.plus
+			minusZero or
+			zeroMinus gives IntegerOperator.minus
+			bothOnes or
+			bothZero gives IntegerOperator.both
+			eitherOnes or
+			eitherZero gives IntegerOperator.either
+			oneOnes or
+			oneZero gives IntegerOperator.one
+			upZero gives IntegerOperator.up
+			downZero gives IntegerOperator.down
+		end 'neutral'
+	end 'op'
+
+	function isOnes() returns bool
+		return self == ExprNeutral.bothOnes or self == ExprNeutral.eitherOnes or self == ExprNeutral.oneOnes
+	end 'isOnes'
+end 'ExprNeutral'
+
+// expressionSummed is how many ways two constants meet in a sum, lessened how many ways a sum loses an operand, undone how many
+// ways an operation undoes itself, and compared how many operands a comparison has beside a variable. Each has near misses.
+let expressionSummed = 10 as Count
+
+let expressionLessened = 7 as Count
+
+let expressionUndone = 6 as Count
+
+let expressionCompared = 6 as Count
+
+// expressionCells are the cells, in the order that the seeds take them in.
+function expressionCells() returns ExprCells
+	var cells = ExprCells.create(0)
+	for kind in [IntegerKind.word, IntegerKind.whole, IntegerKind.natural] as IntegerKinds 'words'
+		addCells(cells, shape: ExprShape.turns, kind: kind, count: ExprTurnMiss.allCases.count())
+		addCells(cells, shape: ExprShape.turnsLow, kind: kind, count: ExprLowMiss.allCases.count())
+	end 'words'
+	addCells(cells, shape: ExprShape.turns, kind: IntegerKind.half, count: ExprTurnMiss.allCases.count())
+	addCells(cells, shape: ExprShape.doubles, kind: IntegerKind.word, count: ExprDoubledMiss.allCases.count())
+	var rng = Rand.new(0)
+	for kind in IntegerKind.allCases 'kinds'
+		let divisors = expressionDivisors(rng, kind: kind).count()
+		addCells(cells, shape: ExprShape.divides, kind: kind, count: divisors)
+		addCells(cells, shape: ExprShape.remains, kind: kind, count: divisors)
+		addCells(cells, shape: ExprShape.multiplies, kind: kind, count: divisors)
+		addCells(cells, shape: ExprShape.sums, kind: kind, count: expressionSummed)
+		addCells(cells, shape: ExprShape.lessens, kind: kind, count: expressionLessened)
+		addCells(cells, shape: ExprShape.undoes, kind: kind, count: expressionUndone)
+		addCells(cells, shape: ExprShape.neutral, kind: kind, count: ExprNeutral.allCases.count() * 2)
+		addCells(cells, shape: ExprShape.itself, kind: kind, count: IntegerOperator.allCases.count())
+		addCells(cells, shape: ExprShape.compares, kind: kind, count: countTimes(IntegerRelation.allCases.count(), by: expressionCompared))
+	end 'kinds'
+	return cells
+end 'expressionCells'
+
+typealias IntegerKinds = Array with IntegerKind
+
+// The forms of the cells but the turns, which an expression of any operators may hold too.
+extension ExprMaker
+	// operand is what the operation of a cell reads: a variable, or one that a rule may look through or knows a bound of.
+	function operand(mutates self) returns Count
+		return match rng.pick(6) 'form'
+			0 gives self.operated(IntegerOperator.down, left: self.variable(), right: self.places(1))
+			1 gives self.operated(IntegerOperator.both, left: self.variable(), right: self.constant(self.modest()))
+			2 gives self.operated(IntegerOperator.over, left: self.variable(), right: self.counted(rng.atLeast(2, extra: 100)))
+			default gives self.variable()
+		end 'form'
+	end 'operand'
+
+	// modest is a value that sums and products of the kind often hold.
+	function modest(mutates self) returns ExactInteger
+		if rng.chance(25) then return self.drawnValue()
+		return ExactInteger.make(tree.kind.isSigned() and rng.chance(50), past: false, low: rng.pick(20))
+	end 'modest'
+
+	// byDivisor applies op to a divisor or a factor of the cells.
+	function byDivisor(mutates self, op IntegerOperator, at Count, variant Count) returns Count
+		let divisors = expressionDivisors(rng, kind: tree.kind)
+		let left = self.operand()
+		let right = self.constant(table.itemAt(divisors, at: at).clone())
+		return self.commuted(op, left: left, right: right, swaps: op == IntegerOperator.times and variant mod 2 == 1)
+	end 'byDivisor'
+
+	function summed(mutates self, at Count, variant Count) returns Count
+		let x = self.variable()
+		let a = self.constant(self.modest())
+		let b = self.constant(self.modest())
+		let swaps = variant mod 2 == 1
+		return match at 'sum'
+			0 gives self.commuted(IntegerOperator.plus, left: self.commuted(IntegerOperator.plus, left: x, right: a, swaps: swaps), right: b, swaps: swaps)
+			1 gives self.operated(IntegerOperator.minus, left: self.commuted(IntegerOperator.plus, left: x, right: a, swaps: swaps), right: b)
+			2 gives self.commuted(IntegerOperator.plus, left: self.operated(IntegerOperator.minus, left: x, right: a), right: b, swaps: swaps)
+			3 gives self.commuted(IntegerOperator.plus, left: self.operated(IntegerOperator.minus, left: a, right: x), right: b, swaps: swaps)
+			4 gives self.operated(IntegerOperator.minus, left: a, right: self.commuted(IntegerOperator.plus, left: x, right: b, swaps: swaps))
+			5 gives self.commuted(IntegerOperator.times, left: self.commuted(IntegerOperator.times, left: x, right: a, swaps: swaps), right: b, swaps: swaps)
+			6 gives self.commuted(IntegerOperator.both, left: self.commuted(IntegerOperator.both, left: x, right: a, swaps: swaps), right: b, swaps: swaps)
+			7 gives self.commuted(IntegerOperator.either, left: self.commuted(IntegerOperator.either, left: x, right: a, swaps: swaps), right: b, swaps: swaps)
+			8 gives self.commuted(IntegerOperator.one, left: self.commuted(IntegerOperator.one, left: x, right: a, swaps: swaps), right: b, swaps: swaps)
+			// The operand of the sum is itself one of a constant.
+			9 gives self.commuted(IntegerOperator.plus, left: self.commuted(IntegerOperator.plus, left: self.operated(IntegerOperator.minus, left: x, right: self.constant(self.modest())), right: a, swaps: swaps), right: b, swaps: swaps)
+			default panic("fuzz: a sum past the last")
+		end 'sum'
+	end 'summed'
+
+	function lessened(mutates self, at Count, variant Count) returns Count
+		let x = self.variable()
+		let y = self.variable(1) if variant mod 2 == 0 else self.constant(self.modest())
+		let sum = self.commuted(IntegerOperator.plus, left: x, right: y, swaps: variant mod 4 > 1)
+		let rest = self.operated(IntegerOperator.minus, left: x, right: y)
+		return match at 'form'
+			0 gives self.operated(IntegerOperator.minus, left: sum, right: x)
+			1 gives self.operated(IntegerOperator.minus, left: sum, right: y)
+			2 gives self.operated(IntegerOperator.minus, left: sum, right: self.variable(2))
+			3 gives self.commuted(IntegerOperator.plus, left: rest, right: y, swaps: variant mod 4 > 1)
+			4 gives self.commuted(IntegerOperator.plus, left: rest, right: self.variable(2), swaps: variant mod 4 > 1)
+			5 gives self.operated(IntegerOperator.minus, left: x, right: rest)
+			6 gives self.operated(IntegerOperator.minus, left: rest, right: x)
+			default panic("fuzz: a difference past the last")
+		end 'form'
+	end 'lessened'
+
+	// opposite is the negation of a node, which a natural number has only as what 0 less it is.
+	function opposite(mutates self, of Count) returns Count
+		if tree.kind != IntegerKind.natural then return self.unary(of, flips: false)
+		return self.operated(IntegerOperator.minus, left: self.counted(0), right: of)
+	end 'opposite'
+
+	function undone(mutates self, at Count) returns Count
+		let x = self.variable()
+		return match at 'form'
+			0 gives self.opposite(self.opposite(x))
+			1 gives self.unary(self.unary(x, flips: true), flips: true)
+			2 gives self.opposite(self.unary(x, flips: true))
+			3 gives self.unary(self.opposite(x), flips: true)
+			4 gives self.operated(IntegerOperator.minus, left: self.counted(0), right: self.operated(IntegerOperator.minus, left: self.counted(0), right: x))
+			5 gives self.opposite(self.operated(IntegerOperator.minus, left: x, right: self.variable(1)))
+			default panic("fuzz: an undone operation past the last")
+		end 'form'
+	end 'undone'
+
+	// besides is an operation on a variable and an operand that a rule takes away, or by misses the one next to it.
+	function besides(mutates self, neutral ExprNeutral, misses bool, variant Count) returns Count
+		let op = neutral.op()
+		let x = self.operand()
+		if op.shifts() then return self.operated(op, left: x, right: self.places(1 if misses else 0))
+		var value = ExactInteger.counted(1 if misses else 0)
+		if neutral.isOnes() 'ones'
+			value = tree.kind.flipped(ExactInteger.counted(0))
+			if misses then value = value.plus(ExactInteger.below(1))
+		end 'ones'
+		return self.commuted(op, left: x, right: self.constant(value), swaps: neutral == ExprNeutral.zeroMinus or (op != IntegerOperator.minus and variant mod 2 == 1))
+	end 'besides'
+
+	function itself(mutates self, op IntegerOperator) returns Count
+		let x = self.operand()
+		if op.shifts() then return self.operated(op, left: self.operated(IntegerOperator.up if op == IntegerOperator.down else IntegerOperator.down, left: x, right: self.places(1)), right: self.places(1))
+		return self.operated(op, left: x, right: x)
+	end 'itself'
+
+	function compared(mutates self, relation IntegerRelation, beside Count, variant Count) returns Count
+		let kind = tree.kind
+		let x = self.operand()
+		let y = match beside 'beside'
+			0 gives x
+			1 gives self.constant(kind.lowest())
+			2 gives self.constant(kind.highest())
+			3 gives self.constant(kind.lowest().plus(ExactInteger.counted(1)))
+			4 gives self.constant(kind.highest().plus(ExactInteger.below(1)))
+			5 gives self.variable(1)
+			default panic("fuzz: an operand past the last")
+		end 'beside'
+		let turned = ExprTurnedTest.allCases
+		let first = self.variable(2)
+		let other = self.constant(self.drawnValue())
+		let (at, _) = expressionLap(expressionAt(beside, i: variant / 2, each: 1), count: turned.count())
+		let form = table.itemAt(turned, at: at)
+		if variant mod 2 == 1 then return self.choice(relation, turned: form, left: y, right: x, yes: first, no: other)
+		return self.choice(relation, turned: form, left: x, right: y, yes: first, no: other)
+	end 'compared'
+
+	function comparedAt(mutates self, at Count, variant Count) returns Count
+		let (relation, beside) = expressionLap(at, count: IntegerRelation.allCases.count())
+		return self.compared(table.itemAt(IntegerRelation.allCases, at: relation), beside: beside, variant: variant)
+	end 'comparedAt'
+
+	// make makes the expression of a cell, lap being how often the seeds before met it, which goes on with its variants.
+	function make(mutates self, cell ExprCell, lap Count)
+		let variant = expressionAt(lap, i: cell.variant, each: cell.shape.variants())
+		let at = cell.at
+		let made = match cell.shape 'shape'
+			turns gives self.turned(table.itemAt(ExprTurnMiss.allCases, at: at), of: self.variable(), variant: variant)
+			turnsLow gives self.lowTurned(table.itemAt(ExprLowMiss.allCases, at: at), of: self.variable(), variant: variant)
+			doubles gives self.doubledLow(table.itemAt(ExprDoubledMiss.allCases, at: at), of: self.variable(), variant: variant)
+			divides gives self.byDivisor(IntegerOperator.over, at: at, variant: variant)
+			remains gives self.byDivisor(IntegerOperator.rest, at: at, variant: variant)
+			multiplies gives self.byDivisor(IntegerOperator.times, at: at, variant: variant)
+			sums gives self.summed(at, variant: variant)
+			lessens gives self.lessened(at, variant: variant)
+			undoes gives self.undone(at)
+			neutral gives self.besides(table.itemAt(ExprNeutral.allCases, at: at / 2), misses: at mod 2 == 1, variant: variant)
+			itself gives self.itself(table.itemAt(IntegerOperator.allCases, at: at))
+			compares gives self.comparedAt(at, variant: variant)
+		end 'shape'
+		if made != tree.root() then panic("fuzz: an expression whose root is not its last node")
+	end 'make'
+end 'ExprMaker'
+
+// ExprHigh is a constant that no type is given, on the left of a shift by a variable, which the checker computes in the word that
+// holds it: the unsigned one for a constant past i64.max, whose literal alone is refused there (E2011). The last three are beside
+// those.
+enum ExprHigh
+	limit = "u64.max"
+	doubled = "(9223372036854775807 * 2)"
+	top = "(1 shl 63)"
+	pastTop = "((1 shl 63) + 5)"
+	signedLimit = "9223372036854775807"
+	below = "(-2)"
+	one = "1"
+
+	function value() returns ExactInteger
+		return match self 'high'
+			limit gives ExactInteger.counted(maxCount)
+			doubled gives ExactInteger.counted(maxWord).plus(ExactInteger.counted(maxWord))
+			top gives ExactInteger.counted(lowestWordMagnitude)
+			pastTop gives ExactInteger.counted(lowestWordMagnitude).plus(ExactInteger.counted(5))
+			signedLimit gives ExactInteger.counted(maxWord)
+			below gives ExactInteger.below(2)
+			one gives ExactInteger.counted(1)
+		end 'high'
+	end 'value'
+
+	function kind() returns IntegerKind
+		return IntegerKind.whole if IntegerKind.whole.holds(self.value()) else IntegerKind.natural
+	end 'kind'
+
+	// other is a constant of the same word, which a choice gives in the place of this one.
+	function other() returns ExprHigh
+		return ExprHigh.one if self.kind() == IntegerKind.whole else ExprHigh.top
+	end 'other'
+end 'ExprHigh'
+
+// ExprHighDoor is how the constant comes to the shift.
+enum ExprHighDoor
+	written
+	module
+	held
+	raw
+	member
+	local
+	chosen
+	given
+end 'ExprHighDoor'
+
+let expressionHighsInProgram = 2 as Count
+
+// expressionHighFallback is what a shift that loses a bit gives, and expressionHighChoice the first count that takes the other
+// constant of a choice.
+let expressionHighFallback = 77 as Count
+
+let expressionHighChoice = 64 as Count
+
+// ExprHighUse is the text of the constant on the left of a shift, the declarations that it reads, the statements that the function
+// of the shift runs before, and the parameter that it takes.
+type ExprHighUse
+	var left as String
+	var declared as StringList
+	var before as StringList
+	var parameter as String
+
+	static function make(consumes left String, consumes declared StringList = StringList.create(0), consumes before StringList = StringList.create(0), consumes parameter String = "") returns Self
+		return Self{left: left, declared: declared, before: before, parameter: parameter}
+	end 'make'
+end 'ExprHighUse'
+
+function expressionHighUse(high ExprHigh, door ExprHighDoor, name String) returns ExprHighUse
+	let text = high.rawValue.clone()
+	let holder = "Of{name}"
+	return match door 'door'
+		written gives ExprHighUse.make(text)
+		module gives ExprHighUse.make("{name}Value", declared: ["{kwLet} {name}Value = {text}", ""])
+		held gives ExprHighUse.make("{holder}.high", declared: joined(block("{kwType} {holder}", label: holder, body: ["{kwStatic} {kwLet} high = {text}"]), after: [""]))
+		raw gives ExprHighUse.make("{holder}.top.rawValue", declared: expressionHighEnum(holder, high: high))
+		member gives ExprHighUse.make("{holder}.top", declared: expressionHighEnum(holder, high: high))
+		local gives ExprHighUse.make("near", before: ["{kwLet} near = {text}"])
+		chosen gives ExprHighUse.make("({text} {kwIf} by < {expressionHighChoice} {kwElse} {high.other().rawValue})")
+		given gives ExprHighUse.make("high", parameter: ", high {expressionType(high.kind())} = {text}")
+	end 'door'
+end 'expressionHighUse'
+
+function expressionHighEnum(holder String, high ExprHigh) returns StringList
+	return joined(block("{kwEnum} {holder}", label: holder, body: ["low = 3", "top = {high.value().bare()}"]), after: [""])
+end 'expressionHighEnum'
+
+// expressionHighLines declare a constant behind a door, a shift each way of it, and the function that holds both to the value of
+// every count.
+function expressionHighLines(high ExprHigh, door ExprHighDoor, name String) returns StringList
+	let kind = high.kind()
+	let of = expressionType(kind)
+	let use = expressionHighUse(high, door: door, name: name)
+	let parameters = "by {expressionTurn}{use.parameter}"
+	var out = use.declared.clone()
+	let up = tried("{use.left} {kwShl} by", fallback: "{expressionHighFallback}")
+	eitherDeclared(out, lines: block("{kwFunction} {name}Up({parameters}) {kwReturns} {of}", label: "{name}Up", body: joined(use.before, after: ["{kwReturn} {up}"])))
+	eitherDeclared(out, lines: block("{kwFunction} {name}Down({parameters}) {kwReturns} {of}", label: "{name}Down", body: joined(use.before, after: ["{kwReturn} {use.left} {kwShr} by"])))
+	var checks = StringList.create(0)
+	for count in expressionPlaces 'counts'
+		let value = high.other().value() if door == ExprHighDoor.chosen and count >= expressionHighChoice else high.value()
+		let by = ExactInteger.counted(count)
+		let up = try IntegerOperator.up.applied(kind, left: value, right: by) otherwise ExactInteger.counted(expressionHighFallback)
+		let down = try IntegerOperator.down.applied(kind, left: value, right: by) otherwise panic("fuzz: a shift right that fails")
+		let turn = "{expressionGiven(expressionTurn)}({count}, laps: 1)"
+		checks.push("{kind.name}_said({quoted("{name}Up {count}")}, got: {name}Up({turn}), want: {up.text()})")
+		checks.push("{kind.name}_said({quoted("{name}Down {count}")}, got: {name}Down({turn}), want: {down.text()})")
+	end 'counts'
+	eitherDeclared(out, lines: block("{kwFunction} {name}Run()", label: "{name}Run", body: checks))
+	return out
+end 'expressionHighLines'
+
+// expressionLap is the item that stands at in a round over count items, and how many rounds went before.
+function expressionLap(at Count, count Count) returns (Count, Count)
+	let item = try at mod count otherwise panic("fuzz: a round over nothing")
+	let lap = try at / count otherwise panic("fuzz: a round over nothing")
+	return (item, lap)
+end 'expressionLap'
+
+// expressionAt is the place of the i-th item of the program at among those of every program, each of which has that many.
+function expressionAt(at Count, i Count, each Count) returns Count
+	return try countTimes(at, by: each) + i otherwise panic("fuzz: a program past the last")
+end 'expressionAt'
+
+// drawnExpressions are the expressions of the program that is the at-th of its kind, those of its cells first.
+function drawnExpressions(mutates rng Rand, at Count) returns ExprMakers
+	var makers = ExprMakers.create(0)
+	let cells = expressionCells()
+	for i in 0 upto expressionCellsInProgram 'cells'
+		let (item, lap) = expressionLap(expressionAt(at, i: i, each: expressionCellsInProgram), count: cells.count())
+		let cell = table.itemAt(cells, at: item).clone()
+		var maker = ExprMaker.new(Rand.new(rng.int63()), kind: cell.kind)
+		maker.make(cell, lap: lap)
+		makers.push(maker)
+	end 'cells'
+	for i in 0 upto expressionTreesInProgram 'trees'
+		var maker = ExprMaker.new(Rand.new(rng.int63()), kind: table.itemAt(IntegerKind.allCases, at: i))
+		_ = maker.drawn(expressionTreeDepth)
+		makers.push(maker)
+	end 'trees'
+	return makers
+end 'drawnExpressions'
+
+typealias ExprMakers = Array with ExprMaker
+
+// generateExpressions is the program of a seed, on the seeds that take one.
+export function generateExpressions(seed Count) returns GeneratedProgram throws Miss
+	if seed mod expressionsSeedsIn != 0 then throw Miss.notFound
+	let at = (seed mod maxWord) / expressionsSeedsIn
+	var rng = Rand.new((seed mod maxWord) + expressionsSeedOffset)
+	let makers = drawnExpressions(rng, at: at)
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: [aliased(expressionTurn, to: "int(0 {kwTo} 200)")])
+	eitherDeclared(out, lines: [aliased(expressionAnyTurn, to: "int(-64 {kwTo} 200)")])
+	eitherDeclared(out, lines: expressionGivenLines(expressionTurn))
+	eitherDeclared(out, lines: expressionGivenLines(expressionAnyTurn))
+	for kind in IntegerKind.allCases 'kinds'
+		eitherDeclared(out, lines: expressionKindLines(kind))
+	end 'kinds'
+	var helpers = ExprHelpers.new()
+	var functions = StringList.create(0)
+	var calls = StringList.create(0)
+	for (i, made) in makers.enumerated() 'expressions'
+		var maker = made.clone()
+		let name = "expr{i}"
+		let rows = maker.drawnRows()
+		eitherDeclared(functions, lines: expressionLines(maker.tree, name: name, rows: rows, helpers: helpers))
+		calls.push("{name}Run()")
+	end 'expressions'
+	for i in 0 upto expressionHighsInProgram 'highs'
+		let (door, lap) = expressionLap(expressionAt(at, i: i, each: expressionHighsInProgram), count: ExprHighDoor.allCases.count())
+		let (high, _) = expressionLap(lap, count: ExprHigh.allCases.count())
+		let name = "high{i}"
+		eitherDeclared(functions, lines: expressionHighLines(table.itemAt(ExprHigh.allCases, at: high), door: table.itemAt(ExprHighDoor.allCases, at: door), name: name))
+		calls.push("{name}Run()")
+	end 'highs'
+	out.append(helpers.lines)
+	out.append(functions)
+	calls.push("{printCall}\"expressions done\\n\"{printClose}")
+	calls.push("{kwReturn} 0")
+	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")
+end 'generateExpressions'

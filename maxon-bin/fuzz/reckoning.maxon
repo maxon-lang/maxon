@@ -1,0 +1,317 @@
+// The integers of the language as the generators compute them (docs/LANGUAGE_REFERENCE.md, "Arithmetic", "Bit patterns" and
+// "Shift Operators"): an operation has one exact result, which a quantity holds or the operation fails, and of which a pattern
+// keeps the low bits. It shares nothing with ast.I128, by which the checker folds, and it multiplies, shifts and divides by no
+// constant, since the compiler whose rewrites are judged has compiled this too.
+
+typealias SignedWord = int(i64.min to i64.max)
+
+// wordBits is how many times 1 doubles before it leaves a word.
+let wordBits = 64 as Count
+
+let lowestWordMagnitude = 9223372036854775808 as Count
+
+// IntegerFault is how an operation fails, by the cases of the language's ArithmeticError.
+enum IntegerFault implements Error
+	overflow
+	divisionByZero
+	negativeShift
+end 'IntegerFault'
+
+// ExactInteger is a sign and a magnitude, of which low is the low word. past says that the magnitude is more than a word holds,
+// which no operand is. Zero is not negative.
+type ExactInteger
+	var negative as bool
+	var past as bool
+	var low as Count
+
+	static function make(negative bool, past bool, low Count) returns Self
+		return Self{negative: negative and (past or low != 0), past: past, low: low}
+	end 'make'
+
+	static function counted(low Count) returns Self
+		return Self.make(false, past: false, low: low)
+	end 'counted'
+
+	static function below(low Count) returns Self
+		return Self.make(true, past: false, low: low)
+	end 'below'
+
+	static function ofSigned(value SignedWord) returns Self
+		if value >= 0 then return Self.counted(value as Count)
+		let short = (-1 - value) as Count
+		return Self.below(table.successor(short))
+	end 'ofSigned'
+
+	// signed is the value as a signed word, which has to hold it.
+	function signed() returns SignedWord
+		if not self.negative then return try self.low as SignedWord otherwise panic("fuzz: a value past a signed word")
+		let short = try table.predecessor(self.low) as SignedWord otherwise panic("fuzz: a value below a signed word")
+		return -1 - short
+	end 'signed'
+
+	// pattern is the low word of the value in two's complement.
+	function pattern() returns Count
+		return wrapAdd(maxCount - self.low, b: 1) if self.negative else self.low
+	end 'pattern'
+
+	function isZero() returns bool
+		return not self.past and self.low == 0
+	end 'isZero'
+
+	function opposite() returns Self
+		return Self.make(not self.negative, past: self.past, low: self.low)
+	end 'opposite'
+
+	function plus(other Self) returns Self
+		if self.negative == other.negative 'grows'
+			let carries = self.low > maxCount - other.low
+			return Self.make(self.negative, past: self.past or other.past or carries, low: wrapAdd(self.low, b: other.low))
+		end 'grows'
+		if self.low >= other.low then return Self.make(self.negative, past: false, low: self.low - other.low)
+		return Self.make(other.negative, past: false, low: other.low - self.low)
+	end 'plus'
+
+	// doubled is the value times 2 raised to places.
+	function doubled(places Count) returns Self
+		var out = self.clone()
+		for _ in 0 upto places 'doublings'
+			out = out.plus(out.clone())
+		end 'doublings'
+		return out
+	end 'doubled'
+
+	function times(other Self) returns Self
+		var sum = Self.counted(0)
+		var addend = Self.make(false, past: false, low: self.low)
+		for bit in 0 upto wordBits 'bits'
+			if (other.low and powerOfTwo(bit)) != 0 then sum = sum.plus(addend)
+			addend = addend.plus(addend.clone())
+		end 'bits'
+		return Self.make(self.negative != other.negative, past: sum.past, low: sum.low)
+	end 'times'
+
+	// halved is the value over 2 raised to places, rounded down, which leaves the sign where no bit is left.
+	function halved(places Count) returns Self
+		if places >= wordBits then return Self.below(1) if self.negative else Self.counted(0)
+		let power = powerOfTwo(places)
+		let quotient = try self.low / power otherwise panic("fuzz: a power of two of 0")
+		let rest = try self.low mod power otherwise panic("fuzz: a power of two of 0")
+		if self.negative and rest != 0 then return Self.below(table.successor(quotient))
+		return Self.make(self.negative, past: false, low: quotient)
+	end 'halved'
+
+	// over is the quotient truncated toward zero, and rest what it leaves, which has the sign of the dividend.
+	function over(divisor Self) returns Self throws IntegerFault
+		let quotient = try self.low / divisor.low otherwise throw IntegerFault.divisionByZero
+		return Self.make(self.negative != divisor.negative, past: false, low: quotient)
+	end 'over'
+
+	function rest(divisor Self) returns Self throws IntegerFault
+		let left = try self.low mod divisor.low otherwise throw IntegerFault.divisionByZero
+		return Self.make(self.negative, past: false, low: left)
+	end 'rest'
+
+	function isBelow(other Self) returns bool
+		if self.negative != other.negative then return self.negative
+		if self.past != other.past then return other.past != self.negative
+		if self.low == other.low then return false
+		return (self.low < other.low) != self.negative
+	end 'isBelow'
+
+	function isSame(other Self) returns bool
+		return self.negative == other.negative and self.past == other.past and self.low == other.low
+	end 'isSame'
+
+	function bare() returns String
+		if self.past then panic("fuzz: a literal past a word")
+		return "-{self.low}" if self.negative else "{self.low}"
+	end 'bare'
+
+	// text is the value as a literal, in parentheses where it has a sign.
+	function text() returns String
+		return "({self.bare()})" if self.negative else self.bare()
+	end 'text'
+end 'ExactInteger'
+
+// powerOfTwo is 2 raised to exponent, which is below wordBits.
+function powerOfTwo(exponent Count) returns Count
+	var power = 1 as Count
+	for _ in 0 upto exponent 'doublings'
+		power = try power + power otherwise panic("fuzz: a power of two past a word")
+	end 'doublings'
+	return power
+end 'powerOfTwo'
+
+// IntegerKind is a type of integers whose operations the generators compute.
+enum IntegerKind
+	word = "Word"
+	half = "Half"
+	whole = "Whole"
+	natural = "Natural"
+	narrow = "Narrow"
+
+	function range() returns String
+		return match self 'kind'
+			word gives "bits(64)"
+			half gives "bits(32)"
+			whole gives "int(i64.min {kwTo} i64.max)"
+			natural gives "int(0 {kwTo} u64.max)"
+			narrow gives "int(-128 {kwTo} 127)"
+		end 'kind'
+	end 'range'
+
+	function lowest() returns ExactInteger
+		return match self 'kind'
+			word or
+			half or
+			natural gives ExactInteger.counted(0)
+			whole gives ExactInteger.below(lowestWordMagnitude)
+			narrow gives ExactInteger.below(128)
+		end 'kind'
+	end 'lowest'
+
+	function highest() returns ExactInteger
+		return match self 'kind'
+			word or
+			natural gives ExactInteger.counted(maxCount)
+			half gives ExactInteger.counted(4294967295)
+			whole gives ExactInteger.counted(maxWord)
+			narrow gives ExactInteger.counted(127)
+		end 'kind'
+	end 'highest'
+
+	// wraps is whether the kind is a pattern, whose operations never overflow.
+	function wraps() returns bool
+		return match self 'kind'
+			word or
+			half gives true
+			whole or
+			natural or
+			narrow gives false
+		end 'kind'
+	end 'wraps'
+
+	function isSigned() returns bool
+		return self.lowest().negative
+	end 'isSigned'
+
+	function holds(value ExactInteger) returns bool
+		return not value.past and not value.isBelow(self.lowest()) and not self.highest().isBelow(value)
+	end 'holds'
+
+	// taken is what an operation of the kind gives whose exact result is value.
+	function taken(value ExactInteger) returns ExactInteger throws IntegerFault
+		if self.wraps() then return ExactInteger.counted(value.pattern() and self.highest().low)
+		if not self.holds(value) then throw IntegerFault.overflow
+		return value.clone()
+	end 'taken'
+
+	// ofPattern is the value of the kind whose word is pattern, which is one.
+	function ofPattern(pattern Count) returns ExactInteger
+		if not self.isSigned() or pattern < lowestWordMagnitude then return ExactInteger.counted(pattern)
+		return ExactInteger.below(table.successor(maxCount - pattern))
+	end 'ofPattern'
+
+	// cut is the value of the kind that has the low bits of a word.
+	function cut(bits Count) returns ExactInteger
+		if self != IntegerKind.narrow then return self.ofPattern(bits and self.highest().pattern()) if self.wraps() else self.ofPattern(bits)
+		let low = bits and 255
+		return ExactInteger.counted(low) if low < 128 else ExactInteger.below(256 - low)
+	end 'cut'
+
+	// bits is how many bits the magnitude of the highest value has.
+	function bits() returns Count
+		return match self 'kind'
+			word or
+			natural gives 64
+			whole gives 63
+			half gives 32
+			narrow gives 7
+		end 'kind'
+	end 'bits'
+
+	function negated(value ExactInteger) returns ExactInteger throws IntegerFault
+		return try self.taken(value.opposite())
+	end 'negated'
+
+	// flipped is the value with each of its bits turned, which the kinds here all hold.
+	function flipped(value ExactInteger) returns ExactInteger
+		if self.isSigned() then return value.opposite().plus(ExactInteger.below(1))
+		return self.highest().plus(value.opposite())
+	end 'flipped'
+end 'IntegerKind'
+
+// IntegerOperator is an operator on two integers. Its raw value ends the name of a function that applies it.
+enum IntegerOperator
+	plus = "Plus"
+	minus = "Minus"
+	times = "Times"
+	both = "Both"
+	either = "Either"
+	one = "One"
+	up = "Up"
+	down = "Down"
+	over = "Over"
+	rest = "Rest"
+
+	function text() returns String
+		return match self 'op'
+			plus gives "+"
+			minus gives "-"
+			times gives "*"
+			both gives kwAnd.clone()
+			either gives kwOr.clone()
+			one gives kwXor.clone()
+			up gives kwShl.clone()
+			down gives kwShr.clone()
+			over gives "/"
+			rest gives kwMod.clone()
+		end 'op'
+	end 'text'
+
+	function shifts() returns bool
+		return self == IntegerOperator.up or self == IntegerOperator.down
+	end 'shifts'
+
+	function divides() returns bool
+		return self == IntegerOperator.over or self == IntegerOperator.rest
+	end 'divides'
+
+	// applied is what the operator gives on two values of the kind, or on one and a count of places for a shift.
+	function applied(kind IntegerKind, left ExactInteger, right ExactInteger) returns ExactInteger throws IntegerFault
+		if self.shifts() and right.negative then throw IntegerFault.negativeShift
+		return match self 'op'
+			plus gives try kind.taken(left.plus(right))
+			minus gives try kind.taken(left.plus(right.opposite()))
+			times gives try kind.taken(left.times(right))
+			both gives kind.ofPattern(left.pattern() and right.pattern())
+			either gives kind.ofPattern(left.pattern() or right.pattern())
+			one gives kind.ofPattern(left.pattern() xor right.pattern())
+			up gives try kind.taken(left.doubled(right.low))
+			down gives left.halved(right.low)
+			over gives try kind.taken(try left.over(right))
+			rest gives try kind.taken(try left.rest(right))
+		end 'op'
+	end 'applied'
+end 'IntegerOperator'
+
+// IntegerRelation is a comparison of two integers.
+enum IntegerRelation
+	same = "=="
+	other = "!="
+	below = "<"
+	atMost = "<="
+	above = ">"
+	atLeast = ">="
+
+	function holds(left ExactInteger, right ExactInteger) returns bool
+		return match self 'relation'
+			same gives left.isSame(right)
+			other gives not left.isSame(right)
+			below gives left.isBelow(right)
+			atMost gives not right.isBelow(left)
+			above gives right.isBelow(left)
+			atLeast gives not left.isBelow(right)
+		end 'relation'
+	end 'holds'
+end 'IntegerRelation'

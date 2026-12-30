@@ -33,6 +33,9 @@ let mainNeedlessSeeds = [900012187 as Count, 920000223 as Count, 920000225 as Co
 // Seeds with a program of switches beside the main one.
 let switchSampleSeeds = [16 as Count, 17 as Count, 27 as Count, 78 as Count]
 
+// Seeds with a program of integer expressions beside the main one, whose forms are not the same.
+let expressionSampleSeeds = [4 as Count, 88 as Count, 172 as Count]
+
 let proofSampleFirst = 1 as Count
 
 let proofSampleCount = 5 as Count
@@ -104,19 +107,35 @@ test 'main generator programs with a needless try in a loop pass the checker aft
 	requireMainSampleChecks(mainNeedlessSeeds)
 end 'main generator programs with a needless try in a loop pass the checker after the fix'
 
-test 'programs of switches pass the checker and give what they were computed to give in the interpreter'
+// requireSampleRuns requires that the program of the form that stands beside each of the seeds' passes the checker and gives in the
+// interpreter what it was computed to give.
+function requireSampleRuns(clean CleanProgram, seeds project.CountList)
 	var process = TestProcess.start()
-	var options = FuzzOptions.new(process.options(checkoutHome()))
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: switchSampleSeeds.count(), given: options.base)
-	for seed in switchSampleSeeds 'seeds'
-		let program = try fuzz.generateSwitches(seed) otherwise panic("fuzz: seed {seed} draws no program of switches: choose one that does")
-		let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: true, form: SeedForm.switched)
-		try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, program: CleanProgram.switched) otherwise (fault) 'faulted'
-			panic("fuzz: seed {seed}: {fault.message()}")
-		end 'faulted'
+	let options = FuzzOptions.new(process.options(checkoutHome()))
+	let library = checkoutLibrary(options)
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
+	for seed in seeds 'seeds'
+		var drawn = false
+		for held in standardPrograms(seed, library: library).others 'beside'
+			if held.suffix != clean.form().rawValue then continue 'beside'
+			drawn = true
+			let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: clean.form())
+			try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, program: clean) otherwise (fault) 'faulted'
+				panic("fuzz: seed {seed}: {fault.message()}")
+			end 'faulted'
+		end 'beside'
+		if not drawn then panic("fuzz: seed {seed} has no program of the form '{clean.name}': choose one that does")
 	end 'seeds'
 	process.ended()
+end 'requireSampleRuns'
+
+test 'programs of switches pass the checker and give what they were computed to give in the interpreter'
+	requireSampleRuns(CleanProgram.switched, seeds: switchSampleSeeds)
 end 'programs of switches pass the checker and give what they were computed to give in the interpreter'
+
+test 'programs of integer expressions give in the interpreter what the generator computed'
+	requireSampleRuns(CleanProgram.expressed, seeds: expressionSampleSeeds)
+end 'programs of integer expressions give in the interpreter what the generator computed'
 
 test 'a sample of the proof generator programs passes the checker after the fix'
 	requireSampleChecks(FuzzLane.proofs, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))

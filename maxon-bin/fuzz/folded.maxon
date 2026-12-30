@@ -19,8 +19,6 @@ let foldedLeaves = 4 as Count
 // foldedThrown is what a shape that throws gives its caller, which no shape computes.
 let foldedThrown = "999999999"
 
-typealias FoldedValue = int(i64.min to i64.max)
-
 typealias FoldedDepth = int(0 to 8)
 
 // quarterText is the text of a count of quarters as a float's literal.
@@ -39,13 +37,13 @@ end 'quarterText'
 // type is the one value.
 type FoldedExpr
 	var text as String
-	var value as FoldedValue
+	var value as SignedWord
 	var log as String
 	var raises as bool
 	var fails as bool
 	var constant as bool
 
-	static function make(consumes text String, value FoldedValue) returns Self
+	static function make(consumes text String, value SignedWord) returns Self
 		return Self{text: text, value: value, log: "", raises: false, fails: false, constant: true}
 	end 'make'
 
@@ -68,44 +66,11 @@ type FoldedCall
 	end 'make'
 end 'FoldedCall'
 
-// FoldedOperator is an operator of a shape: the first two take any operands, the third integers, the rest constants that
-// are not negative, and the shifts one that moves by a few places.
-enum FoldedOperator
-	plus
-	minus
-	times
-	both
-	either
-	one
-	up
-	down
-
-	function text() returns String
-		return match self 'op'
-			plus gives "+"
-			minus gives "-"
-			times gives "*"
-			both gives kwAnd.clone()
-			either gives kwOr.clone()
-			one gives kwXor.clone()
-			up gives "shl"
-			down gives "shr"
-		end 'op'
-	end 'text'
-
-	function apply(left FoldedValue, right FoldedValue) returns FoldedValue
-		return match self 'op'
-			plus gives try left + right otherwise panic("fuzz: a value past a word")
-			minus gives try left - right otherwise panic("fuzz: a value past a word")
-			times gives try left * right otherwise panic("fuzz: a value past a word")
-			both gives left and right
-			either gives left or right
-			one gives left xor right
-			up gives try left shl right otherwise panic("fuzz: a shift past a word")
-			down gives try left shr right otherwise panic("fuzz: a shift past a word")
-		end 'op'
-	end 'apply'
-end 'FoldedOperator'
+// foldedValue is what op gives on two values, which are of one kind of word unless op shifts.
+function foldedValue(op IntegerOperator, left SignedWord, right SignedWord) returns SignedWord
+	let exact = try op.applied(IntegerKind.whole, left: ExactInteger.ofSigned(left), right: ExactInteger.ofSigned(right)) otherwise panic("fuzz: a value past a word")
+	return exact.signed()
+end 'foldedValue'
 
 type FoldedGen
 	var rng as Rand
@@ -124,7 +89,7 @@ type FoldedGen
 	end 'call'
 
 	// literal is the text of a value, in parentheses where it has a sign.
-	function literal(value FoldedValue) returns String
+	function literal(value SignedWord) returns String
 		var magnitude = value
 		var sign = ""
 		if value < 0 'negative'
@@ -137,7 +102,7 @@ type FoldedGen
 	end 'literal'
 
 	function leaf(mutates self) returns FoldedExpr
-		let value = try self.rng.pick(foldedLeaves) as FoldedValue otherwise panic("fuzz: a leaf past a word")
+		let value = try self.rng.pick(foldedLeaves) as SignedWord otherwise panic("fuzz: a leaf past a word")
 		return FoldedExpr.make(self.literal(value), value: value)
 	end 'leaf'
 
@@ -255,9 +220,11 @@ type FoldedGen
 		var forms = 2 as Count
 		if not self.real then forms = 3
 		if bits then forms = 6
-		if bits and right.value < foldedLeaves as FoldedValue then forms = 8
-		let op = try FoldedOperator.allCases.get(self.rng.pick(forms)) otherwise panic("fuzz: an operator past the last")
-		let value = op.apply(left.value, right: right.value)
+		if bits and right.value < foldedLeaves as SignedWord then forms = 8
+		// The first two operators take any operands, the third integers, the rest constants that are not negative, and the shifts
+		// one that moves by a few places.
+		let op = table.itemAt(IntegerOperator.allCases, at: self.rng.pick(forms))
+		let value = foldedValue(op, left: left.value, right: right.value)
 		var out = FoldedExpr.make("({left.text} {op.text()} {right.text})", value: value)
 		out.constant = left.constant and right.constant
 		out.log = right.log.clone()
@@ -786,8 +753,7 @@ function foldedConstantLines(seed Count) returns StringList
 	return out
 end 'foldedConstantLines'
 
-// foldedDiffers is whether output says that an expression of one constant, a read of a constant or an integer where a float is
-// declared (doublesLines) gave or ran anything but what the generator computed.
+// foldedDiffers is whether output says that a program gave another value, or made other calls, than its generator computed.
 export function foldedDiffers(output String) returns bool
 	return containsText(output, needle: foldedWrong) or wantedDiffers(output)
 end 'foldedDiffers'

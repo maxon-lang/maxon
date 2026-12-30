@@ -9147,6 +9147,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   prints the line that the generator computed before the line of what the switch gives (`fuzz.foldedDiffers`). What the
   lowering does to a switch shows with `--native`. The program is written to be accepted and to end with no fault, and it is no
   program of the run's counts. `--keep` holds that of a failed seed as `seed<N>-switched.maxon`.
+  One seed in four also has a program of its own (`maxon-bin/fuzz/expressions.maxon`), drawn from a stream of its own, of integer
+  expressions over two patterns and three ranges, whose constants reach an operation through small functions, so that the optimizer
+  meets after inlining constants that the checker did not fold. Each expression has a form that a rewrite rule takes
+  ("The rewrite rules"), or misses the rule's condition by little: a turn of bits whose two counts do not add to the width, a mask one
+  bit short, a word that does not fit its low half, a divisor beside a power of two. The seeds take these forms in turn, about 300 of
+  them for all, and a few expressions more are drawn from any operators, with a `try` and an `otherwise` in them. Each runs twice on every row of its
+  operands, with its constants and with arguments in their place that nothing knows, and the program prints `folded-wrong` where one
+  gives another value than the generator computed with integers of its own (`maxon-bin/fuzz/reckoning.maxon`). The program also
+  shifts constants without an alias, past `i64.max` and beside it, that reach the shift through a binding, a raw value, a choice or a
+  default argument. It is written to be accepted and to end with no fault, and it is no program of the run's counts. What the checker
+  decides shows in the interpreter, what the optimizer does only with `--native`. `--keep` holds that of a failed seed as
+  `seed<N>-expressed.maxon`.
 - **`fuzz --proofs`** writes another kind of program (`maxon-bin/fuzz/proofs.maxon`, over the library `maxon-bin/fuzz/proofs.txt`): a few
   scenario functions that read and store at an index of an array (of numbers and of strings, in a record two deep, and a
   `FixedArray`) under guards, in loops over a count or a bound, in `while` loops that step or drain, some of them requiring

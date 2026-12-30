@@ -1,0 +1,55 @@
+// What the generators reckon of integers is held to the values that the language's rules give at the edges of each kind
+// (docs/LANGUAGE_REFERENCE.md, "Arithmetic", "Bit patterns" and "Shift Operators"), which are written here by hand.
+
+// reckoned is the text of what op gives on two values of the kind, or the fault that it fails with.
+function reckoned(kind IntegerKind, left ExactInteger, op IntegerOperator, right ExactInteger) returns String
+	let value = try op.applied(kind, left: left, right: right) otherwise (fault) 'failed'
+		return fault.name
+	end 'failed'
+	return value.bare()
+end 'reckoned'
+
+// ReckonedRow is two values of a kind, the operator between them, and what it gives.
+typealias ReckonedRow = (IntegerKind, ExactInteger, IntegerOperator, ExactInteger, String)
+
+typealias ReckonedRows = Array with ReckonedRow
+
+function requireReckoned(rows ReckonedRows)
+	for (kind, left, op, right, wanted) in rows 'rows'
+		let got = reckoned(kind, left: left, op: op, right: right)
+		if got != wanted then panic("fuzz: {left.text()} {op.text()} {right.text()} of {kind.name} is reckoned as {got} and is {wanted}")
+	end 'rows'
+end 'requireReckoned'
+
+function plain(low Count) returns ExactInteger
+	return ExactInteger.counted(low)
+end 'plain'
+
+function less(low Count) returns ExactInteger
+	return ExactInteger.below(low)
+end 'less'
+
+let lowestText = "-9223372036854775808"
+
+test 'sums and products wrap in a pattern and overflow in a quantity'
+	requireReckoned([(IntegerKind.word, plain(maxCount), IntegerOperator.plus, plain(2), "1"), (IntegerKind.word, plain(0), IntegerOperator.minus, plain(1), "18446744073709551615"), (IntegerKind.word, plain(4294967296), IntegerOperator.times, plain(4294967297), "4294967296"), (IntegerKind.half, plain(4294967295), IntegerOperator.times, plain(4294967295), "1"), (IntegerKind.half, plain(3), IntegerOperator.minus, plain(5), "4294967294"), (IntegerKind.whole, plain(maxWord), IntegerOperator.plus, plain(1), "overflow"), (IntegerKind.whole, less(maxWord), IntegerOperator.minus, plain(1), lowestText), (IntegerKind.whole, less(4294967296), IntegerOperator.times, plain(2147483648), lowestText), (IntegerKind.whole, less(4294967296), IntegerOperator.times, less(2147483648), "overflow"), (IntegerKind.natural, plain(maxCount), IntegerOperator.times, plain(2), "overflow"), (IntegerKind.natural, plain(1), IntegerOperator.minus, plain(2), "overflow"), (IntegerKind.narrow, less(100), IntegerOperator.plus, less(28), "-128"), (IntegerKind.narrow, less(100), IntegerOperator.plus, less(29), "overflow")])
+end 'sums and products wrap in a pattern and overflow in a quantity'
+
+test 'a division truncates toward zero and a remainder has the sign of the dividend'
+	requireReckoned([(IntegerKind.whole, less(7), IntegerOperator.over, plain(2), "-3"), (IntegerKind.whole, less(7), IntegerOperator.rest, plain(2), "-1"), (IntegerKind.whole, plain(7), IntegerOperator.over, less(2), "-3"), (IntegerKind.whole, plain(7), IntegerOperator.rest, less(2), "1"), (IntegerKind.whole, less(lowestWordMagnitude), IntegerOperator.over, less(1), "overflow"), (IntegerKind.whole, less(lowestWordMagnitude), IntegerOperator.rest, less(1), "0"), (IntegerKind.narrow, less(128), IntegerOperator.over, less(1), "overflow"), (IntegerKind.word, plain(maxCount), IntegerOperator.over, plain(lowestWordMagnitude), "1"), (IntegerKind.natural, plain(maxCount), IntegerOperator.rest, plain(10), "5"), (IntegerKind.word, plain(5), IntegerOperator.over, plain(0), "divisionByZero"), (IntegerKind.whole, plain(5), IntegerOperator.rest, plain(0), "divisionByZero")])
+end 'a division truncates toward zero and a remainder has the sign of the dividend'
+
+test 'a shift past the width leaves nothing, or the sign, and a quantity keeps every bit'
+	requireReckoned([(IntegerKind.word, plain(3), IntegerOperator.up, plain(63), "9223372036854775808"), (IntegerKind.word, plain(3), IntegerOperator.up, plain(64), "0"), (IntegerKind.half, plain(3), IntegerOperator.up, plain(31), "2147483648"), (IntegerKind.half, plain(4294967295), IntegerOperator.down, plain(31), "1"), (IntegerKind.word, plain(maxCount), IntegerOperator.down, plain(64), "0"), (IntegerKind.whole, less(5), IntegerOperator.down, plain(1), "-3"), (IntegerKind.whole, less(5), IntegerOperator.down, plain(200), "-1"), (IntegerKind.whole, less(1), IntegerOperator.up, plain(63), lowestText), (IntegerKind.whole, plain(1), IntegerOperator.up, plain(63), "overflow"), (IntegerKind.whole, plain(0), IntegerOperator.up, plain(200), "0"), (IntegerKind.natural, plain(1), IntegerOperator.up, plain(63), "9223372036854775808"), (IntegerKind.natural, plain(maxCount), IntegerOperator.up, plain(1), "overflow"), (IntegerKind.narrow, plain(1), IntegerOperator.up, plain(7), "overflow"), (IntegerKind.word, plain(1), IntegerOperator.up, less(1), "negativeShift"), (IntegerKind.whole, plain(1), IntegerOperator.down, less(1), "negativeShift")])
+end 'a shift past the width leaves nothing, or the sign, and a quantity keeps every bit'
+
+test 'the operators of bits read the two\'s complement of a value'
+	requireReckoned([(IntegerKind.whole, less(1), IntegerOperator.both, less(lowestWordMagnitude), lowestText), (IntegerKind.whole, less(6), IntegerOperator.one, plain(3), "-7"), (IntegerKind.narrow, less(128), IntegerOperator.either, plain(127), "-1"), (IntegerKind.natural, plain(12), IntegerOperator.one, plain(10), "6")])
+	for (kind, value, flipped) in [(IntegerKind.word, plain(0), "18446744073709551615"), (IntegerKind.half, plain(5), "4294967290"), (IntegerKind.whole, less(lowestWordMagnitude), "9223372036854775807"), (IntegerKind.natural, plain(1), "18446744073709551614"), (IntegerKind.narrow, plain(127), "-128")] as FlippedRows 'flips'
+		if kind.flipped(value).bare() != flipped then panic("fuzz: not {value.text()} of {kind.name} is reckoned as {kind.flipped(value).bare()} and is {flipped}")
+	end 'flips'
+end 'the operators of bits read the two\'s complement of a value'
+
+typealias FlippedRow = (IntegerKind, ExactInteger, String)
+
+typealias FlippedRows = Array with FlippedRow
