@@ -2291,6 +2291,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 10:31:47 | c04d21a2 | Pointer bytes per target, typed records in the ABI table, and `gate samebytes` | 590792 | 10184 | 11676 | 9707 | 28521600 | 2183.0 | 2297.2 | eric-pc x64-windows | Instructions +0.85% since b8fb05af | 5480 | 124936 | 4.8 | 0.9 | 0.3 | 31581 | — | 280594954610 (index 94.996056, 7525614d) |
 | 2026-12-30 10:44:58 | 13e04ba4 | The node tool's test asks for the sentence of an output past its limit | 590792 | 10021 | 10124 | 9878 | 28521600 | 2165.0 | 2281.9 | eric-pc x64-windows | Instructions +0.77% since b8fb05af | 5460 | 124936 | 2.5 | 0.7 | 1.2 | 31904 | — | 279972025307 (index 94.919389, 7525614d) |
 | 2026-12-30 10:53:42 | 3467c146 | tools/reach measures what fuzz never reaches of the compiler | 590791 | 9825 | 10263 | 10193 | 28534784 | 2162.7 | 2284.6 | eric-pc x64-windows | Instructions +0.91% since b8fb05af | 5483 | 124936 | 5.1 | 1.4 | 0.3 | 31877 | — | 279941666882 (index 95.048441, 7525614d) |
+| 2026-12-30 11:00:16 | d1efa2d8 | Add ast.storageLayout, the one owner of what bytes a value takes | 591461 | 10411 | 9692 | 9778 | 28535296 | 2169.5 | 2286.3 | eric-pc x64-windows | Instructions +1.01% since b8fb05af | 5540 | 124936 | 4.4 | 1.2 | 0.4 | 31796 | — | 280457017853 (index 95.140804, 7525614d) |
 
 ## Accepted rises
 
@@ -3749,6 +3750,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 10:31:47 | c04d21a2 | eric-pc x64-windows | 6 | 46526054 | 11317.4 | 15328 | 1206.2 | 1.998 | 2.15 | 1.79 | — | 27570218 | 2.000 |
 | 2026-12-30 10:44:58 | 13e04ba4 | eric-pc x64-windows | 6 | 46526054 | 11317.4 | 15734 | 1200.0 | 1.998 | 2.34 | 1.84 | — | 27570218 | 2.000 |
 | 2026-12-30 10:53:42 | 3467c146 | eric-pc x64-windows | 6 | 46526054 | 11317.4 | 15406 | 1200.5 | 1.998 | 2.25 | 1.83 | — | 27570218 | 2.000 |
+| 2026-12-30 11:00:16 | d1efa2d8 | eric-pc x64-windows | 6 | 46526052 | 11317.5 | 15421 | 1203.9 | 1.998 | 2.28 | 1.82 | — | 27570217 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
