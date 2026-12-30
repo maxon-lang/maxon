@@ -50,7 +50,10 @@ stdoutKind, stdoutData_cstr, stdoutLimit, stderrKind, stderrData_cstr, stderrLim
   `stdinLength` bytes at `stdinData`, NUL bytes included, are pushed into a pipe while the child runs
   and the caller's memory is borrowed, not copied), `3` file.
 - **stdoutKind** / **stderrKind** are `OutputKind`'s: `0` discard (NUL), `1` inherit, `2` collect
-  (a pipe the runtime drains), `3` file. A `collect` limit of 0 means uncapped.
+  (a pipe the runtime drains), `3` file. A `collect` limit counts bytes. Zero permits only an empty
+  stream. Use `u64.max` to collect the whole stream. The first excess byte ends the run and leaves
+  the prefix up to the limit in the result. Status kind 9 identifies stdout and 10 identifies stderr.
+  If the process tree survives the attempt to end it, the corresponding kinds are 11 and 12.
 - **flags** is `SpawnFlag`'s bitfield: bit 0 hide window, bit 1 new process group, bit 2 detach.
 
 `subprocessDetach` takes the identical sixteen and differs only in the detach bit its caller has
@@ -172,7 +175,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "hello")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -215,7 +218,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "hello")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -279,7 +282,7 @@ function collectOne() returns bool
 	appendToken(argv, token: argument)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let exitedZero = __Builtins.subprocessResultStatusKind(r) == 0 and __Builtins.subprocessResultStatusCode(r) == 0
@@ -337,7 +340,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "a*b")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 7, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 7, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let expected = "[$HOME][a b][a*b]"
@@ -439,7 +442,7 @@ function main() returns ExitCode
 	let empty = ""
 	let env = ""
 	let missing = "Z:/no/such/dir/nope.txt"
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, missing.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, missing.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let reason = String.init(__Builtins.subprocessLastErrorMessage())
 	let expected = "os error 3"
 	print("spawn={h} reason={reason == expected}\n")
@@ -475,7 +478,7 @@ function main() returns ExitCode
 	let empty = ""
 	let payload = "fed-in\r\n"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -515,7 +518,7 @@ function main() returns ExitCode
 	let empty = ""
 	let payload = "fed-in\n"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let echoed = out == payload
@@ -573,7 +576,7 @@ function main() returns ExitCode
 	let empty = ""
 	let payload = "a\0b"
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, payload.byteLength())
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 2, payload.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, payload.byteLength())
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} out={out}")
@@ -611,7 +614,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "printf sout; printf err 1>&2")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -652,7 +655,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "exit 7")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let code = __Builtins.subprocessResultStatusCode(r)
@@ -691,7 +694,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "ping -n 20 127.0.0.1 > nul")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	print("kind={kind}")
@@ -730,7 +733,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "5")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	let durationMs = __Builtins.subprocessResultDurationMs(r)
@@ -782,7 +785,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "ping -n 4 127.0.0.1 > nul & echo x > {markerName}")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 5, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 5, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
@@ -827,7 +830,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "/bin/sh -c 'sleep 3; echo x > {markerName}'")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
 	__Builtins.subprocessResultRelease(r)
@@ -885,7 +888,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "start /b ping -n 5 127.0.0.1 & exit 3")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	awaitExit(h)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -979,7 +982,7 @@ function main() returns ExitCode
 	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	awaitExit(h)
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -1081,7 +1084,7 @@ function main() returns ExitCode
 	appendToken(argv, token: me.path)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	awaitZombie(try __Builtins.subprocessGetPid(h) as Pid otherwise panic("the spawned child has a process id"))
 	let r = __Builtins.subprocessWaitCollect(h, 300)
 	let kind = __Builtins.subprocessResultStatusKind(r)
@@ -1184,7 +1187,7 @@ function main() returns ExitCode
 	#endif
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let board = spawn ParkBoard.create()
 	let collecting = async collector(h, board: board.handle.clone())
 	while not parkedInCollect(board.handle.clone()) 'untilParkedInCollect'
@@ -1283,7 +1286,7 @@ function main() returns ExitCode
 	#endif
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), argc, empty.cstr(), env.addressableBytes(), 1, holdStdin, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let board = spawn ParkBoard.create()
 	let first = async collector(h, board: board.handle.clone())
 	while not parkedInCollect(board.handle.clone()) 'untilParkedInCollect'
@@ -1580,7 +1583,7 @@ function main() returns ExitCode
 	appendToken(cleanup, token: cleanupProgram)
 	appendToken(cleanup, token: "-c")
 	appendToken(cleanup, token: "rm -f posix-detach-session-probe.txt")
-	let cleanupHandle = __Builtins.subprocessSpawn(cleanupProgram.cstr(), cleanup.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let cleanupHandle = __Builtins.subprocessSpawn(cleanupProgram.cstr(), cleanup.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let cleanupResult = __Builtins.subprocessWaitCollect(cleanupHandle, 0)
 	__Builtins.subprocessResultRelease(cleanupResult)
 	__Builtins.subprocessReleaseHandle(cleanupHandle)
@@ -1601,7 +1604,7 @@ function main() returns ExitCode
 	appendToken(reader, token: readerProgram)
 	appendToken(reader, token: "-c")
 	appendToken(reader, token: "i=0; while [ $i -lt 100 ]; do if [ -s posix-detach-session-probe.txt ]; then cat posix-detach-session-probe.txt; rm -f posix-detach-session-probe.txt; exit 0; fi; sleep 0.1; i=$((i+1)); done; echo timeout")
-	let readerHandle = __Builtins.subprocessSpawn(readerProgram.cstr(), reader.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let readerHandle = __Builtins.subprocessSpawn(readerProgram.cstr(), reader.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let readerResult = __Builtins.subprocessWaitCollect(readerHandle, 0)
 	let verdict = String.init(__Builtins.subprocessResultStdout(readerResult))
 	let newSession = verdict.startsWith("differs")
@@ -1647,7 +1650,7 @@ function runEcho(word String, outKind OutputKindWord) returns Integer
 	appendToken(argv, token: word)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let collected = String.init(__Builtins.subprocessResultStdout(r)).byteLength()
 	__Builtins.subprocessResultRelease(r)
@@ -1702,7 +1705,7 @@ function runEcho(word String, outKind OutputKindWord) returns Integer
 	appendToken(argv, token: word)
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), outKind, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let collected = String.init(__Builtins.subprocessResultStdout(r)).byteLength()
 	__Builtins.subprocessResultRelease(r)
@@ -1752,7 +1755,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "a b")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let quoted = "\"a b\""
@@ -1791,7 +1794,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "for /L %i in (1,1,200) do @echo 0123456789012345678901234567890123456789")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} outLen={out.byteLength()}")
@@ -1836,7 +1839,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "i=0; while [ $i -lt 1200 ]; do echo 0123456789012345678901234567890123456789012345678; echo 0123456789012345678901234567890123456789012345678 1>&2; i=$((i+1)); done")
 	let empty = ""
 	let env = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	let err = String.init(__Builtins.subprocessResultStderr(r))
@@ -1856,9 +1859,8 @@ kind=0 code=0 outLen=60000 errLen=60000
 
 <!-- test: subprocess-builtins.capture-limit -->
 <!-- tier: stdlib -->
-A non-zero `stdoutLimit` caps what is KEPT, never what is read: a runtime that stopped reading at
-the ceiling would leave the child blocked on a full pipe for ever. The child writes far more than
-the ceiling and still exits cleanly, and the capture stops at the ceiling.
+The child writes far more than `stdoutLimit`. The run ends with the stdout limit status
+and the capture contains exactly the permitted prefix.
 ```maxon
 function appendToken(mutates out String, token String)
 	out = "{out}{token}\0"
@@ -1875,7 +1877,7 @@ function main() returns ExitCode
 	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 64, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
-	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} capped={out.byteLength() <= 64}")
+	print("kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} capped={out.byteLength() == 64}")
 	__Builtins.subprocessResultRelease(r)
 	__Builtins.subprocessReleaseHandle(h)
 	return 0
@@ -1885,7 +1887,7 @@ end 'main'
 0
 ```
 ```stdout
-kind=0 code=0 capped=true
+kind=9 code=0 capped=true
 
 ```
 
@@ -2494,7 +2496,7 @@ function main() returns ExitCode
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env = "{env}\0"
 	let empty = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 4, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("spawned={h >= 0} echoed={out.startsWith("seen")} len={out.byteLength()}")
@@ -2544,7 +2546,7 @@ function main() returns ExitCode
 	appendToken(env, token: "MAXON_ENV_PROBE=seen")
 	env = "{env}\0"
 	let empty = ""
-	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 0, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let r = __Builtins.subprocessWaitCollect(h, 0)
 	let out = String.init(__Builtins.subprocessResultStdout(r))
 	print("spawned={h >= 0} echoed={out.startsWith("probe=seen home=")} len={out.byteLength()}")
@@ -2578,7 +2580,7 @@ function main() returns ExitCode
 	let argv = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let empty = ""
 	let env = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
-	let h = __Builtins.subprocessSpawn(empty.cstr(), argv, 0, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
+	let h = __Builtins.subprocessSpawn(empty.cstr(), argv, 0, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 2, empty.cstr(), u64.max, 0, 0)
 	return try h as ExitCode otherwise 1
 end 'main'
 ```
@@ -2736,7 +2738,7 @@ service FifoReader has stopPolicy Drain
 		appendToken(argv, token: program)
 		let empty = ""
 		let env = ""
-		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 1, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 		let r = __Builtins.subprocessWaitCollect(h, 0)
 		let out = String.init(__Builtins.subprocessResultStdout(r))
 		self.summary = "kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} out={out}"
@@ -2757,7 +2759,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "d=$(mktemp -d) && mkfifo \"$d/f\" && printf %s \"$d\"")
 	let empty = ""
 	let env = ""
-	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let made = __Builtins.subprocessWaitCollect(first, 0)
 	let dir = String.init(__Builtins.subprocessResultStdout(made))
 	__Builtins.subprocessResultRelease(made)
@@ -2813,7 +2815,7 @@ service FifoReader has stopPolicy Drain
 		appendToken(argv, token: "head -c {payloadBytes} >/dev/null; t=$(readlink /proc/$$/fd/0); n=0; for f in /proc/$$/fd/*; do if [ \"$(readlink \"$f\")\" = \"$t\" ]; then n=$((n+1)); fi; done; echo $n")
 		let empty = ""
 		let env = ""
-		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+		let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 3, fifo.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 		let r = __Builtins.subprocessWaitCollect(h, 0)
 		let out = String.init(__Builtins.subprocessResultStdout(r))
 		self.summary = "kind={__Builtins.subprocessResultStatusKind(r)} code={__Builtins.subprocessResultStatusCode(r)} fds={out.trim()}"
@@ -2834,7 +2836,7 @@ function main() returns ExitCode
 	appendToken(argv, token: "d=$(mktemp -d) && mkfifo \"$d/f\" && printf %s \"$d\"")
 	let empty = ""
 	let env = ""
-	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 0, empty.cstr(), 0, 0, 0)
+	let first = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 3, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), u64.max, 0, empty.cstr(), 0, 0, 0)
 	let made = __Builtins.subprocessWaitCollect(first, 0)
 	let dir = String.init(__Builtins.subprocessResultStdout(made))
 	__Builtins.subprocessResultRelease(made)

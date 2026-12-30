@@ -540,6 +540,7 @@ function main() returns ExitCode
 			spawnFailed then sawTimeout = false
 			busy then sawTimeout = false
 			ioFailed then sawTimeout = false
+			outputTooLong or
 			inputTooLarge then sawTimeout = false
 			statusLost or
 			outputHeld then sawTimeout = false
@@ -597,6 +598,7 @@ function main() returns ExitCode
 			spawnFailed or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -708,6 +710,7 @@ function collectedVerdict(me Executable) returns String
 			spawnFailed or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -1250,6 +1253,7 @@ function main() returns ExitCode
 			spawnFailed or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2033,6 +2037,7 @@ function main() returns ExitCode
 		busy or
 		ioFailed or
 		timeout or
+		outputTooLong or
 		inputTooLarge or
 		statusLost or
 		outputHeld or
@@ -2092,6 +2097,7 @@ function main() returns ExitCode
 		busy or
 		ioFailed or
 		timeout or
+		outputTooLong or
 		inputTooLarge or
 		statusLost or
 		outputHeld or
@@ -2175,6 +2181,7 @@ function main() returns ExitCode
 			busy or
 			timeout or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2227,6 +2234,7 @@ function refusalOf(e MxSubprocessError) returns String
 		timeout or
 		treeNotEnded or
 		detachRefused or
+		outputTooLong or
 		inputTooLarge or
 		statusLost or
 		outputHeld gives e.displayReason()
@@ -2605,6 +2613,7 @@ function refusalOf(e MxSubprocessError) returns String
 		timeout or
 		treeNotEnded or
 		detachRefused or
+		outputTooLong or
 		inputTooLarge or
 		statusLost or
 		outputHeld gives e.displayReason()
@@ -2752,6 +2761,7 @@ function main() returns ExitCode
 			busy or
 			timeout or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2791,6 +2801,7 @@ function main() returns ExitCode
 			busy or
 			timeout or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2826,6 +2837,7 @@ function verdictOf(config Configuration) returns String
 			foundRelativeToWorkingDirectory or
 			timeout or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2895,6 +2907,7 @@ function verdictOf(config Configuration) returns String
 			timeout or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -2952,6 +2965,7 @@ function verdictOf(executable Executable, workingDirectory FilePath) returns Str
 			timeout or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -3043,6 +3057,7 @@ function main() returns ExitCode
 			timeout or
 			busy or
 			ioFailed or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld or
@@ -4489,6 +4504,7 @@ function secondTakeIsRefused(mutates child StreamingSubprocess) returns bool
 			timeout or
 			treeNotEnded or
 			detachRefused or
+			outputTooLong or
 			inputTooLarge or
 			statusLost or
 			outputHeld gives false

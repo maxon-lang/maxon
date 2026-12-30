@@ -58,27 +58,30 @@ type Destination
 		return Destination{kind: kind, stream: stream, limit: limit, node: node, at: 0, kept: ByteArray.create(0)}
 	end 'make'
 
-	// take accepts the bytes the child wrote to the stream: a collected stream keeps them up to its limit where it has one, a
-	// file's offset moves past them, and where they go beyond the destination the answer says where.
+	function capture(inherited Capture) returns Capture
+		return match kind 'kind'
+			collect gives Capture.bounded(limit)
+			inherit gives inherited.clone()
+			discard gives Capture.uncollected()
+			file gives Capture.uncollected()
+			ontoOutput gives Capture.uncollected()
+		end 'kind'
+	end 'capture'
+
 	function take(mutates self, consumes bytes ByteArray) returns Taken
 		return match kind 'kind'
 			discard gives Taken.dropped
 			inherit gives Taken.toStream(stream, bytes: bytes)
-			collect gives self.keptWithin(bytes)
+			collect gives self.collected(bytes)
 			file gives self.writtenAt(bytes)
 			ontoOutput gives panic("interp: the error stream's own destination is the output's")
 		end 'kind'
 	end 'take'
 
-	function keptWithin(mutates self, consumes bytes ByteArray) returns Taken
-		var held = bytes
-		if limit != 0 'limited'
-			let room = try limit - kept.count() otherwise 0
-			if held.count() > room then held = table.copiedBytes(held, start: 0, stop: room)
-		end 'limited'
-		kept.append(held)
+	function collected(mutates self, consumes bytes ByteArray) returns Taken
+		kept.append(bytes)
 		return Taken.dropped
-	end 'keptWithin'
+	end 'collected'
 
 	function writtenAt(mutates self, consumes bytes ByteArray) returns Taken
 		let position = at
@@ -109,6 +112,10 @@ let resultSignalled = 1 as Count
 let resultTimedOut = 2 as Count
 
 let resultCancelled = 5 as Count
+
+let resultOutputTooLong = 9 as Count
+
+let resultErrorTooLong = 10 as Count
 
 // killedExitCode is the code of a child that its collector's deadline ended, on every system.
 let killedExitCode = 1 as ir.Word
@@ -395,7 +402,7 @@ type Spawn
 	// running is the start of a row that is not a spawn's: the caller's environment, an input and both outputs of one kind.
 	static function running(consumes row String, consumes program String, consumes argv ast.StringList, consumes directory String, input InputKind, consumes inputData String, streams StreamKind) returns Spawn
 		let length = inputData.byteLength()
-		return Spawn{row: row, program: program, argv: argv, directory: directory, inherits: true, block: ast.StringList.create(0), input: input, inputData: inputData, inputLength: length, output: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardOutputStream), errors: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardErrorStream), flags: 0}
+		return Spawn{row: row, program: program, argv: argv, directory: directory, inherits: true, block: ast.StringList.create(0), input: input, inputData: inputData, inputLength: length, output: StreamAsk.make(streams, data: "", limit: maxCount, stream: ir.standardOutputStream), errors: StreamAsk.make(streams, data: "", limit: maxCount, stream: ir.standardErrorStream), flags: 0}
 	end 'running'
 
 	// spawned is the start that the words of an rt.subprocess.spawn call that is not refused make.

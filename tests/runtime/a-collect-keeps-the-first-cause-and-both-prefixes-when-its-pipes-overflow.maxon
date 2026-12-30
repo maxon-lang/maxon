@@ -1,0 +1,155 @@
+// The rendezvous puts both writes in the pipes before collect starts either reader. A single settle chooses
+// which excess the run sees first. A hold lets only the waiter's own drain see a write.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/watches
+// with: runtime/cancelledruns
+// unsupported-targets: wasm32-wasi
+//> the first cause stood and both prefixes were exact
+
+let outputPrefix = "out"
+
+let errorPrefix = "error"
+
+let bothWritten = "written"
+
+let shortDeadlineMs = 50 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(verbArgument), right: awaitVerb) 'child'
+		write(standardOutputStream, text: "{outputPrefix}!")
+		write(standardErrorStream, text: "{errorPrefix}?")
+		if not servedAsMember() then panic("the writer was not held")
+		return 0
+	end 'child'
+	let rendezvous = rendezvousOpen()
+	for first in [cutByOutput, cutByError, cutPending, cutBeforeExit, cutAfterExit, cutByCancel] 'causes'
+		exercise(rendezvous, first: first)
+	end 'causes'
+	#if os(Windows)
+		exercise(rendezvous, first: cutByOutput, refuse: true)
+		exercise(rendezvous, first: cutByError, refuse: true)
+		exercise(rendezvous, first: cutPending, refuse: true)
+		exercise(rendezvous, first: cutByOutput, refuse: true, retry: true)
+	#endif
+	rendezvousClose(rendezvous)
+	print("the first cause stood and both prefixes were exact\n")
+	return 0
+end 'main'
+
+function exercise(rendezvous Count, first Count, refuse bool = false, retry bool = false)
+	let argv = memberTokens(bothWritten, port: portOfRendezvous(rendezvous))
+	let run = subprocessSpawn(programOf(argv), argv: argv, argc: memberTokenCount, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: __Raw.stringLength(outputPrefix), stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: __Raw.stringLength(errorPrefix), flags: 0, stdinLength: 0)
+	dropBytes(argv)
+	if run == noHandle then panic("the writer did not start")
+	let member = heldMember(rendezvous, line: bothWritten, step: "both streams written")
+	let wait = runWaitOf(run)
+	var result as Count
+	var expected as Count
+	if outputLimitCut(first) or first == cutPending 'caller'
+		if outputLimitCut(first) 'read'
+			let offset = waitOutputOffset if first == cutByOutput else waitErrorOffset
+			settleOutput(fieldAt(wait, offset: offset), endedBy: streamEndedPlain)
+			if runCut(wait) != first then panic("the reader of stream {first} missed its excess")
+		end 'read'
+		if refuse 'survivor'
+			refuseEnd(true)
+			if first == cutPending then pendingEnd(run, wait: wait, refuse: true)
+			if retry 'retry'
+				// The reader keeps the collector from closing the end until the retry has succeeded.
+				testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldRunRead or testWatch)
+				let collector = startCollector(run, ms: noDeadline)
+				awaitCount(wait, offset: waitSurvivedOffset, count: set)
+				refuseEnd(false)
+				if subprocessEndRunTree(run) != 0 then panic("the retry did not end the writer")
+				testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+				result = greenAwait(collector)
+				expected = resultOutputTooLong
+			end 'retry' else 'refused'
+				result = subprocessWaitCollect(run, ms: noDeadline)
+				let failure = subprocessLastErrorCode()
+				testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+				if failureStepOf(failure) != failureStepRefused or failureCodeOf(failure) != codeAccessDenied then panic("lost the tree refusal: {failure}")
+				expected = resultOutputTooLongTreeNotEnded if first == cutByOutput else resultErrorTooLongTreeNotEnded
+			end 'refused'
+		end 'survivor' else 'ended'
+			if first == cutPending 'pending'
+				pendingEnd(run, wait: wait, refuse: false)
+			end 'pending' else 'after'
+				if subprocessEndRunTree(run) != 0 then panic("the writer's tree did not end")
+			end 'after'
+			result = subprocessWaitCollect(run, ms: noDeadline)
+			expected = resultTimedOut if first == cutPending else resultOutputTooLong if first == cutByOutput else resultErrorTooLong
+		end 'ended'
+	end 'caller' else if first == cutAfterExit 'exit'
+		memberLetEnd(member)
+		if not waitForRun(wait, deadline: eventNoDeadline, until: untilExitSeen, cancelledWith: noGreen) then panic("the writer did not exit")
+		let finds = deadlineJudged(wait, attached: true)
+		if finds != DeadlineFinds.childExited then panic("the deadline missed the exit")
+		deadlineEnd(wait, finds: finds, attached: true)
+		if wordAt(wait, offset: waitKilledOffset) != endNotMade then panic("the drain ended the exited writer")
+		result = subprocessWaitCollect(run, ms: noDeadline)
+		expected = resultOutputTooLong
+	end 'exit' else 'waiter'
+		if first != cutBeforeExit and first != cutByCancel then panic("unknown cause {first}")
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldRunRead or testWatch)
+		let collector = startCollector(run, ms: noDeadline if first == cutByCancel else shortDeadlineMs)
+		if first == cutByCancel then asyncRequestCancel(collector)
+		watchUntil(__Raw.codeAddress("drained"), argument: wait)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		result = greenAwait(collector)
+		expected = resultTimedOut if first == cutBeforeExit else resultCancelled
+	end 'waiter'
+	if (refuse and not retry) or first == cutByCancel 'living'
+		memberLetEnd(member)
+	end 'living' else if first != cutAfterExit 'ended'
+		memberLetGo(member)
+	end 'ended'
+	if result == noHandle then panic("no result for {first}")
+	let kind = subprocessResultStatusKind(result)
+	if kind != expected then panic("first cause {first} expected {expected}, got {kind}")
+	let output = takenText(subprocessResultStdout(result))
+	let errors = takenText(subprocessResultStderr(result))
+	if not streq(output, right: outputPrefix) or not streq(errors, right: errorPrefix) then panic("first cause {first} gave [{output}] [{errors}]")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+end 'exercise'
+
+function refuseEnd(refuse bool)
+	#if os(Windows)
+		for hold in [testRefuseJobEnd, testRefuseKill, testShortTreeEnd] 'holds'
+			testHoldsChange(schedulerOfThread(), clear: 0 if refuse else hold, add: hold if refuse else 0)
+		end 'holds'
+	#else
+		panic("a job end is refused only on Windows")
+	#endif
+end 'refuseEnd'
+
+// The reader must give back its pipe before the caller can finish. A refusal must restore the very first
+// excess even though both pipes have already been drained and neither reader will wake again.
+function pendingEnd(run Count, wait Count, refuse bool)
+	let state = endClaim(wait)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let ending = startHelper(__Raw.codeAddress("endWriter"), argument: run)
+	watchUntil(__Raw.codeAddress("reserved"), argument: wait)
+	testHoldsChange(schedulerOfThread(), clear: testWatch, add: 0)
+	settleOutput(fieldAt(wait, offset: waitErrorOffset), endedBy: streamEndedPlain)
+	settleOutput(fieldAt(wait, offset: waitOutputOffset), endedBy: streamEndedPlain)
+	endGiven(wait, state: state)
+	let answer = greenAwait(ending)
+	if answer != (noHandle if refuse else 0) then panic("unexpected end answer {answer}")
+	if runCut(wait) != (cutByError if refuse else cutByRunEnd) then panic("the wrong end won")
+end 'pendingEnd'
+
+function endWriter(g Count) returns Count
+	return subprocessEndRunTree(greenArgument(g, index: 0))
+end 'endWriter'
+
+function reserved(wait Count) returns Count
+	return set if __Raw.loadAcquire(wait, offset: waitCutOffset) == cutPending else unset
+end 'reserved'
+
+function drained(wait Count) returns Count
+	return set if outputEnded(wait) else unset
+end 'drained'

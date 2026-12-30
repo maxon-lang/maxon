@@ -105,7 +105,7 @@ export let stepDeadlineMs = 7200000 as WaitDeadlineMs
 export let unboundedMs = u64.max as WaitDeadlineMs
 
 // ran runs the program in the directory with the gate's environment updated by env, its standard
-// input empty, and gives what it wrote to both streams and how it ended. Only a program that cannot be started fails.
+// input empty, and gives what it wrote to both streams and how it ended. Both streams must fit.
 export function ran(dir String, env EnvMap, name String, args StringArray) returns Ran throws Failure
 	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: stepDeadlineMs, standardOutput: OutputDestination.collect(keptBytes))
 end 'ran'
@@ -124,9 +124,14 @@ export function ranWithin(dir String, env EnvMap, name String, args StringArray,
 	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: deadline, standardOutput: OutputDestination.collect(keptBytes))
 end 'ranWithin'
 
-// keptBytes is the most a run keeps of one stream. The library cuts a stream there and says nothing, so a run that fills it
-// fails: a step that read the cut text would fail for a reason that is not the program's.
-let keptBytes = 16 * 1024 * 1024
+let streamLimit = 16 * 1024 * 1024
+
+#if bootstrap(true)
+	// The seed silently cuts a stream, so collect one more byte to distinguish a full stream from a longer one.
+	let keptBytes = streamLimit + 1
+#else
+	let keptBytes = streamLimit
+#endif
 
 // configured is the run of the program in dir with the gate's environment updated by env, which its deadline ends.
 function configured(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs) returns Configuration throws Failure
@@ -177,9 +182,10 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	let out = try config.run() otherwise (e) 'unended'
 		throw unended(e, command: commandText(name, args: args))
 	end 'unended'
-	if out.stdout.byteLength() >= keptBytes or out.stderr.byteLength() >= keptBytes 'cut'
-		throw fail("{commandText(name, args: args)}: it wrote {keptBytes} bytes or more to one stream, which is all the gate keeps of one, so what it wrote is cut short: read less of it, or run it with ranInto")
-	end 'cut'
+	#if bootstrap(true)
+		if out.stdout.byteLength() > streamLimit then throw fail("{commandText(name, args: args)}: stdout exceeded its collection limit of {streamLimit} bytes, use ranInto")
+		if out.stderr.byteLength() > streamLimit then throw fail("{commandText(name, args: args)}: stderr exceeded its collection limit of {streamLimit} bytes")
+	#endif
 	return Ran.make("{out.stdout}{out.stderr}", standardOutput: out.stdout.clone(), status: out.status, usage: out.usage.clone())
 end 'ranConfigured'
 
@@ -200,6 +206,9 @@ function unended(e MxSubprocessError, command String) returns Failure
 		busy or
 		detachRefused or
 		inputTooLarge gives Failure.unstarted(said)
+		#if not bootstrap(true)
+			outputTooLong(stream, _, _, _) gives Failure.failed("{said}, use ranInto" if stream == StdioStream.stdout else said)
+		#endif
 		ioFailed or
 		statusLost or
 		outputHeld gives Failure.failed(said)

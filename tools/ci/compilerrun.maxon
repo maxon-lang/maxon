@@ -2,7 +2,14 @@
 // repeats it, and said red with why and with that command.
 
 // The most that is kept of each stream of a run.
-let keptStreamBytes = 16 * 1024 * 1024 as ByteLimit
+let streamBytes = 16 * 1024 * 1024
+
+#if bootstrap(true)
+	// The seed silently cuts a stream. Keep a byte past the bound to detect it.
+	let keptStreamBytes = streamBytes + 1
+#else
+	let keptStreamBytes = streamBytes
+#endif
 
 union CompilerEnding
 	ended(status TerminationStatus)
@@ -47,19 +54,29 @@ type ProcessRunner implements CompilerRunner
 
 	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
 		let directory = try FilePath.from(root) otherwise return CompilerRun.make(CompilerEnding.unended("'{root}' is no directory to run the compiler in"), stdout: "", stderr: "", milliseconds: 0)
-		var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline)
-		config.arguments = arguments.clone()
-		config.workingDirectory = WorkingDirectory.at(directory)
-		config.standardOutput = OutputDestination.collect(keptStreamBytes)
-		config.standardError = OutputDestination.collect(keptStreamBytes)
-		let started = Clock.nowMs()
-		let out = try config.run() otherwise (error) 'unended'
-			let written = writtenBeforeTheEnd(error)
-			return CompilerRun.make(CompilerEnding.unended("`maxon {self.command}` gave no status: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
-		end 'unended'
-		return CompilerRun.make(CompilerEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+		return collectedRun(compiler, arguments: arguments, directory: directory, deadline: deadline, failure: "`maxon {self.command}` gave no status")
 	end 'ran'
 end 'ProcessRunner'
+
+function collectedRun(compiler String, arguments StringArray, consumes directory FilePath, deadline WaitDeadlineMs, failure String) returns CompilerRun
+	var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline, workingDirectory: WorkingDirectory.at(directory))
+	config.arguments = arguments.clone()
+	config.standardOutput = OutputDestination.collect(keptStreamBytes)
+	config.standardError = OutputDestination.collect(keptStreamBytes)
+	let started = Clock.nowMs()
+	let out = try config.run() otherwise (error) 'unended'
+		let written = writtenBeforeTheEnd(error)
+		return CompilerRun.make(CompilerEnding.unended("{failure}: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+	end 'unended'
+	#if bootstrap(true)
+		if out.stdout.byteLength() > streamBytes or out.stderr.byteLength() > streamBytes 'cut'
+			let stream = "stdout" if out.stdout.byteLength() > streamBytes else "stderr"
+			let ending = CompilerEnding.unended("{failure}: {stream} exceeded its collection limit of {streamBytes} bytes")
+			return CompilerRun.make(ending, stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+		end 'cut'
+	#endif
+	return CompilerRun.make(CompilerEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+end 'collectedRun'
 
 // The hash tier that the environment names, empty where it names none.
 function namedTier() returns String

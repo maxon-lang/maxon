@@ -1,0 +1,23 @@
+let hangProbeVariable = "MAXON_TEST_HANG_MARKS"
+
+let probeHangMs = 1 as Milliseconds
+
+test 'only a recording child writes a hang mark'
+	if let _ = try Process.environmentVariable(hangProbeVariable) 'child'
+		printError("before unrecorded\n")
+		ast.PlantedDeath.hangs.dies(false, hangMs: probeHangMs)
+		printError("before recorded\n")
+		ast.PlantedDeath.hangs.dies(true, hangMs: probeHangMs)
+		printError("after recorded\n")
+		return
+	end 'child'
+	var environment = EnvMap.create()
+	environment.upsert(hangProbeVariable.clone(), value: "yes")
+	var child = respawnedTests(environment, what: "planted hang")
+	child.closeStdin()
+	let errors = readWhole(try child.takeStderr() otherwise panic("cannot read the hang marks"))
+	let status = try child.wait() otherwise panic("the hang probe did not end")
+	child.release()
+	let expected = "before unrecorded\nbefore recorded\n{table.Mark.hanging.line()}\nafter recorded\n"
+	if target.shellExitCodeOf(status) != 0 or not errors.contains(expected) then panic("unexpected hang marks: {errors}")
+end 'only a recording child writes a hang mark'

@@ -1658,6 +1658,7 @@ function clientFault(error MxSubprocessError) returns String
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputTooLong(_, _, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		foundRelativeToWorkingDirectory or
 		spawnFailed or
@@ -1984,6 +1985,7 @@ function clientFault(error MxSubprocessError) returns String
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputTooLong(_, _, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		foundRelativeToWorkingDirectory or
 		spawnFailed or
@@ -2323,6 +2325,7 @@ function clientFault(error MxSubprocessError) returns String
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputTooLong(_, _, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		foundRelativeToWorkingDirectory or
 		spawnFailed or

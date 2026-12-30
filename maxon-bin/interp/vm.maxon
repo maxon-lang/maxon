@@ -1341,15 +1341,23 @@ type Vm
 	// appendStandard is the one door every write to a standard stream goes through, as rt.write and writeStandard name the stream by
 	// its number: a child's writes keep their order across the two streams (writeOrder), which its collector's destinations replay.
 	function appendStandard(mutates self, stream Count, consumes bytes ByteArray)
-		let length = bytes.count()
+		var prefix = bytes
+		if depth > 0 'child'
+			if writeOrder.overflow != CaptureOverflow.none then return
+			let length = writeOrder.reserve(stream, length: prefix.count())
+			if length < prefix.count() 'overflow'
+				prefix = table.copiedBytes(prefix, start: 0, stop: length)
+				fatal = fatalExit
+			end 'overflow'
+			writeOrder.note(stream, length: length)
+		end 'child'
 		if stream == ir.standardOutputStream 'output'
-			self.stdout.append(bytes)
+			self.stdout.append(prefix)
 		end 'output' else if stream == ir.standardErrorStream 'error'
-			self.stderr.append(bytes)
+			self.stderr.append(prefix)
 		end 'error' else 'unknown'
 			panic("interp: a write to standard stream {stream}")
 		end 'unknown'
-		if depth > 0 then writeOrder.note(stream, length: length)
 	end 'appendStandard'
 
 	// writeError is appendStandard of a text to standard error.

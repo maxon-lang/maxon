@@ -1,0 +1,34 @@
+// with: bounds
+// with: collection_limits
+//> stdout and stderr each kept their exact byte limit
+
+function verify(me FilePath, stream StdioStream, text String, prefix String, limit ByteLimit = ProbeLimit)
+	var config = collectSeparately(Executable.path(me.clone()), stream: stream, deadline: HangBoundMs, limit: limit)
+	config.arguments = ["{stream}", text.clone()]
+	checkCollection(config, stream: stream, prefix: prefix, tooLong: text != prefix, limit: limit)
+end 'verify'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() == 3 'child'
+		let stream = streamOf(args.get(1))
+		writeOther(stream)
+		writeStream(stream, text: args.get(2))
+		return 0
+	end 'child'
+	let me = try Process.executablePath() otherwise panic("the path of this program")
+	for stream in [StdioStream.stdout, StdioStream.stderr] 'streams'
+		verify(me, stream: stream, text: "äbc", prefix: "äbc")
+		verify(me, stream: stream, text: "äbcD", prefix: "äbcD")
+		verify(me, stream: stream, text: "äbcDe", prefix: "äbcD")
+		verify(me, stream: stream, text: "äbcDefghijklmnopqrstuvwxyz", prefix: "äbcD")
+		verify(me, stream: stream, text: "", prefix: "", limit: 0)
+		verify(me, stream: stream, text: "!", prefix: "", limit: 0)
+		verify(me, stream: stream, text: "a", prefix: "a", limit: 1)
+		verify(me, stream: stream, text: "ab", prefix: "a", limit: 1)
+	end 'streams'
+	print("stdout and stderr each kept their exact byte limit\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

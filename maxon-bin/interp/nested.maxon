@@ -96,6 +96,10 @@ function startedProcess(mutates vm Vm, row Count) returns Vm
 	made.working = vm.children.childAt(row).working
 	made.environment = vm.children.childAt(row).environment.copied()
 	made.stopAt = vm.children.childAt(row).stopAt
+	made.writeOrder.starting(vm.children.childAt(row), parent: vm.writeOrder)
+	if vm.stopAt != noTimer and (made.stopAt == noTimer or vm.stopAt < made.stopAt) 'earlier'
+		if inheritsCapture(vm.children.childAt(row), parent: vm.writeOrder) then made.stopAt = vm.stopAt
+	end 'earlier'
 	made.stdinHeld = held
 	made.race.enabled = vm.race.enabled
 	if vm.h.eager then made.h.sweepEagerly()
@@ -103,6 +107,11 @@ function startedProcess(mutates vm Vm, row Count) returns Vm
 	made.hash.pinning = pinningOf(vm.hash.pinning, environment: made.environment)
 	return made
 end 'startedProcess'
+
+function inheritsCapture(child Child, parent OutputRuns) returns bool
+	if child.output.kind == StreamKind.inherit and parent.output.collected then return true
+	return child.errors.kind == StreamKind.inherit and parent.capture(ir.standardErrorStream).collected
+end 'inheritsCapture'
 
 // joinProcess takes back from the process that ended what it borrowed and what it left, and makes the child's end what its
 // collector wakes to, at the instant it ended.
@@ -135,15 +144,39 @@ function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
 		vm.fatal = fatalViolation
 		return
 	end 'violated'
+	if ended.fatal == fatalCut and ended.stopAt != vm.children.childAt(row).stopAt 'ancestor'
+		deliverOutput(vm, row: row, ended: ended)
+		vm.clockNanos = ended.stopAt
+		vm.fatal = fatalCut
+		return
+	end 'ancestor'
 	if ended.fatal == fatalCut and vm.children.childAt(row).dumpGrace != 0 'dumping'
 		_ = unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.waitCollect", reached: Reaching.rowAlone)
 		return
 	end 'dumping'
 	endedWith(vm, row: row, ended: ended, windows: windows)
 	deliverOutput(vm, row: row, ended: ended)
+	if inheritedOverflow(vm.children.childAt(row), overflow: ended.writeOrder.overflow) 'inherited'
+		if ended.writeOrder.overflow == CaptureOverflow.output 'output'
+			vm.writeOrder.exceeded(ir.standardOutputStream)
+		end 'output' else 'errors'
+			vm.writeOrder.exceeded(ir.standardErrorStream)
+		end 'errors'
+		vm.clockNanos = ended.clockNanos
+		vm.fatal = fatalExit
+		return
+	end 'inherited'
 	vm.children.childAt(row).phase = ChildPhase.ended
 	armCollector(vm, row: row)
 end 'joinProcess'
+
+function inheritedOverflow(child Child, overflow CaptureOverflow) returns bool
+	return match overflow 'stream'
+		none gives false
+		output gives child.output.kind == StreamKind.inherit
+		errors gives child.errors.kind == StreamKind.inherit
+	end 'stream'
+end 'inheritedOverflow'
 
 // joinFindings adds what the rules of the memory model and the oracles found in the process that ended to its parent's, each
 // marked with the process it was found in.
@@ -182,7 +215,10 @@ function endedWith(mutates vm Vm, row Count, ended Vm, windows bool)
 		at = ended.stopAt
 		kind = resultTimedOut
 		code = killedExitCode
-	end 'cut' else if ended.fatal == fatalSignalled and not windows 'signalled'
+	end 'cut' else if ended.writeOrder.overflow != CaptureOverflow.none 'overflow'
+		kind = resultOutputTooLong if ended.writeOrder.overflow == CaptureOverflow.output else resultErrorTooLong
+		code = 0
+	end 'overflow' else if ended.fatal == fatalSignalled and not windows 'signalled'
 		kind = resultSignalled
 	end 'signalled' else if ended.fatal == fatalNone 'main'
 		code = codeOf(ended.mainExit, windows: windows)

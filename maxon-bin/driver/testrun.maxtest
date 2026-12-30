@@ -217,11 +217,22 @@ end 'tests that pass and write more together than is kept of a process s output 
 
 test 'a test that writes more than is kept of its process s output fails, which says so and shows how the output begins and ends'
 	let report = textReport(standInWriting([0], mebibytes: 17))
-	for part in ["  ✗ a ledger", "FAIL  a.maxtest > a ledger\n  {muchLine}\n", "\n  ...\n", "  the test's process wrote 16777216 bytes or more to standard error, which is all that is kept of a stream, so the test's result is not known (the process exited with 0); write less to standard error in the test\n", " 0 pass\n 1 fail\n"] 'parts'
+	for part in ["  ✗ a ledger", "FAIL  a.maxtest > a ledger\n  {muchLine}\n", "\n  ...\n", "  stderr exceeded its collection limit of 16777216 bytes\n", " 0 pass\n 1 fail\n"] 'parts'
 		if not report.contains(part) then panic("testrun: the report of a test that writes too much is\n{shownStream(report)}\nand not of\n{part}")
 	end 'parts'
 	if report.byteLength() > shownReportBytes then panic("testrun: the report of a test that writes too much has {report.byteLength()} bytes")
 end 'a test that writes more than is kept of its process s output fails, which says so and shows how the output begins and ends'
+
+test 'a passing test may fill stdout exactly but fails on the first excess byte'
+	let ending = "\tprintError(\"{asSourceText(endRecordOf("\{token\}"))}\")\n\tlet part = StringArray.filled(1048577, value: \"\").joined(\"a\")\n\tfor _ in 0 upto 16 'parts'\n\t\tprint(part)\n\tend 'parts'\n"
+	let exact = textReport(standInRun([0], ending: "{ending}\treturn 0\n"))
+	if not exact.contains("  ✓ a ledger\n") then panic("testrun: a full stream fails:\n{shownStream(exact)}")
+	let over = textReport(standInRun([0], ending: "{ending}\tprint(\"b\")\n\treturn 0\n"))
+	for part in ["FAIL  a.maxtest > a ledger\n", "  stdout:\n  aaaaa", "  stdout exceeded its collection limit of 16777216 bytes\n", " 0 pass\n 1 fail\n"] 'parts'
+		if not over.contains(part) then panic("testrun: missing {part} in\n{shownStream(over)}")
+	end 'parts'
+	if over.byteLength() > shownReportBytes then panic("testrun: the report of a full stdout has {over.byteLength()} bytes")
+end 'a passing test may fill stdout exactly but fails on the first excess byte'
 
 test 'the end of what a test left running panics with the text of the error that kept it from finishing'
 	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")

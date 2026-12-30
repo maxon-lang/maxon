@@ -7,8 +7,15 @@ let signalStatusBase = 128
 
 let processDeadlineMs = 600000 as WaitDeadlineMs
 
-// The library's limit of a collected stream that keeps all it reads.
-let keepAllOutput = 0 as ByteLimit
+// The build's log goes to a file. Collected streams carry command replies and diagnostics.
+let replyLimit = 64 * 1024 * 1024
+
+#if bootstrap(true)
+	// The seed silently cuts a stream, so keep a byte past the bound as proof.
+	let replyBytes = replyLimit + 1
+#else
+	let replyBytes = replyLimit
+#endif
 
 let pathSeparator = "/"
 
@@ -86,12 +93,16 @@ type LiveProcesses implements ProcessDoor
 		end 'input'
 		match request.outputFile 'output'
 			given(name) then config.standardOutput = OutputDestination.file(try FilePath.from(name) otherwise return ProcessOutcome.failed("'{name}' is no path"))
-			omitted then config.standardOutput = OutputDestination.collect(keepAllOutput)
+			omitted then config.standardOutput = OutputDestination.collect(replyBytes)
 		end 'output'
-		config.standardError = OutputDestination.collect(keepAllOutput)
+		config.standardError = OutputDestination.collect(replyBytes)
 		let out = try config.run() otherwise (failure) 'unrun'
 			return unrunOutcome(failure, program: program)
 		end 'unrun'
+		#if bootstrap(true)
+			if out.stdout.byteLength() > replyLimit then return ProcessOutcome.failed("stdout exceeded its collection limit of {replyLimit} bytes")
+			if out.stderr.byteLength() > replyLimit then return ProcessOutcome.failed("stderr exceeded its collection limit of {replyLimit} bytes")
+		#endif
 		let status = match out.status 'status'
 			exited(code) gives code as Count
 			signalled(signal) gives signalStatusBase + (signal as Count)
@@ -104,6 +115,9 @@ end 'LiveProcesses'
 function unrunOutcome(failure MxSubprocessError, program String) returns ProcessOutcome
 	return match failure 'failure'
 		executableNotFound gives ProcessOutcome.notFound(program.clone())
+		#if not bootstrap(true)
+			outputTooLong or
+		#endif
 		foundRelativeToWorkingDirectory or
 		spawnFailed or
 		busy or

@@ -1131,6 +1131,15 @@ release's version as its heading when the release is cut.
 
 #### Processes and subprocesses
 
+- A run that exceeds `OutputDestination.collect(limitBytes)` ends the running child and throws
+  `MxSubprocessError.outputTooLong` with the stream, limit and both output prefixes. If ending the tree fails,
+  `treeNotEnded` carries `TreeEndCause.outputTooLong`. The default for `MxSubprocess.run` and `Configuration`
+  is 16 MiB per stream. A limit of zero allows only empty output. Previously a positive limit silently cut the
+  output and zero collected it all.
+  Fix: handle `outputTooLong` in matches on both unions. For larger output, raise the limit or redirect the
+  stream with `OutputDestination.file(path)`. For whole output with inherited input, use `Subprocess.run`
+  or `Subprocess.runInDirectory`.
+
 - A spawn whose `Environment.custom` or `inheritUpdating` names a variable by the empty text, or by a name that holds a `=`
   past its first byte, throws `spawnFailed`, where 0.7.0 gave the child a variable of another name.
   Fix: put what follows the first `=` into the value.

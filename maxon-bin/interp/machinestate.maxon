@@ -74,13 +74,65 @@ end 'OutputRun'
 
 typealias OutputRunList = Array with OutputRun
 
+type Capture
+	var room as Count
+	var collected as bool
+
+	static function bounded(limit Count) returns Capture
+		return Capture{room: limit, collected: true}
+	end 'bounded'
+
+	static function uncollected() returns Capture
+		return Capture{room: maxCount, collected: false}
+	end 'uncollected'
+end 'Capture'
+
+enum CaptureOverflow
+	none
+	output
+	errors
+end 'CaptureOverflow'
+
 // OutputRuns are a process's writes to its two standard streams in the order they were made.
 type OutputRuns
 	var runs as OutputRunList
+	var output as Capture
+	var errors as Capture
+	var merged as bool
+	var overflow as CaptureOverflow
 
 	static function create() returns OutputRuns
-		return OutputRuns{runs: OutputRunList.create(0)}
+		return OutputRuns{runs: OutputRunList.create(0), output: Capture.uncollected(), errors: Capture.uncollected(), merged: false, overflow: CaptureOverflow.none}
 	end 'create'
+
+	// Inherited streams share the remaining space of the collecting ancestor, even when the writer never returns.
+	function starting(mutates self, child Child, parent OutputRuns)
+		output = child.output.capture(parent.output)
+		errors = child.errors.capture(parent.capture(ir.standardErrorStream))
+		merged = child.errors.kind == StreamKind.ontoOutput or (parent.merged and child.output.kind == StreamKind.inherit and child.errors.kind == StreamKind.inherit)
+	end 'starting'
+
+	function targetsOutput(stream Count) returns bool
+		return merged or stream == ir.standardOutputStream
+	end 'targetsOutput'
+
+	function capture(stream Count) returns borrowed Capture
+		if self.targetsOutput(stream) then return output
+		return errors
+	end 'capture'
+
+	function exceeded(mutates self, stream Count)
+		overflow = CaptureOverflow.output if self.targetsOutput(stream) else CaptureOverflow.errors
+	end 'exceeded'
+
+	function reserve(mutates self, stream Count, length Count) returns Count
+		if not self.capture(stream).collected then return length
+		let room = self.capture(stream).room
+		if length > room then self.exceeded(stream)
+		let kept = room if length > room else length
+		self.capture(stream).room = room - kept
+		return kept
+	end 'reserve'
 
 	// note adds a write of length bytes to a stream, which joins the stretch before it where that was of the same stream.
 	function note(mutates self, stream Count, length Count)

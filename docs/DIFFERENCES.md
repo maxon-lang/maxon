@@ -2596,8 +2596,8 @@
   to execute is an operand of its own beside the blob of the child's words, whose first is its `argv[0]`: the library passes the file
   its search found and the name as written, as Go's `Cmd.Path` and `Args[0]`, where maxon passes one command (a Windows batch file's
   command line begins with the file, since `cmd.exe` looks its first word up again, the working directory first; Go's does not), whose standard
-  input is none (the null device), inherited, bytes or a file, whose output and error are discarded, inherited, collected (a limit
-  caps what is kept, never what is read) or a file (made or emptied), and whose flags are the hidden window (Windows only) and the new
+  input is none (the null device), inherited, bytes or a file, whose output and error are discarded, inherited, collected (a byte
+  past the limit ends the run with `outputTooLong`, and zero permits no byte) or a file (made or emptied), and whose flags are the hidden window (Windows only) and the new
   process group, and on Windows the traced child: the child is created with `DEBUG_ONLY_THIS_PROCESS`, so that the thread that
   started it is its debugger and receives its debug events (`DebugPort`, which waits for them on the machine that the thread's
   `MachinePin` holds, so that a program pins before its first wait and keeps to its machine from the spawn to the pin), as maxon's one

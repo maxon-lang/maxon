@@ -49,7 +49,7 @@ type Spawning
 
 	// collecting is a spawn of the program with the caller's environment whose output and error are collected whole.
 	static function collecting() returns Spawning
-		return Spawning{arguments: ast.StringList.create(0), directory: "", environmentSource: environmentParentWord, block: "", inputKind: stdinNoneWord, inputData: "", outputKind: outputCollectWord, outputData: "", outputLimit: 0, errorKind: outputCollectWord, errorData: "", errorLimit: 0, flags: 0}
+		return Spawning{arguments: ast.StringList.create(0), directory: "", environmentSource: environmentParentWord, block: "", inputKind: stdinNoneWord, inputData: "", outputKind: outputCollectWord, outputData: "", outputLimit: ir.wordOfBits(maxCount), errorKind: outputCollectWord, errorData: "", errorLimit: ir.wordOfBits(maxCount), flags: 0}
 	end 'collecting'
 end 'Spawning'
 
@@ -198,9 +198,8 @@ function writeError(mutates b Fn, text String)
 	b.drop(word)
 end 'writeError'
 
-// runTree runs the program of a test with the stdin given and expects it to end clean.
-function runTree(p ast.Project, main ir.IrFunction, stdin String) returns Outcome
-	return run(p, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: stdin, hash: HashPinning.drawn)
+function runTree(p ast.Project, main ir.IrFunction, stdin String, stepLimit Count = defaultStepLimit) returns Outcome
+	return run(p, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: stepLimit, seed: 0, wantFrees: false, races: true, stdin: stdin, hash: HashPinning.drawn)
 end 'runTree'
 
 function expectTree(label String, out Outcome, stdout String, stderr String)
@@ -383,10 +382,15 @@ test 'a child that inherits its streams writes to the program s own where the pr
 	expectTree("inherited", out: tree.outcome(0, stdin: ""), stdout: "<x0 0 ||| ", stderr: "e")
 end 'a child that inherits its streams writes to the program s own where the program is in its own writes'
 
-test 'a child whose error is onto its output keeps both in the order it wrote them'
+function combinedOutput(limit ir.Word) returns Tree
 	var how = Spawning.collecting()
 	how.errorKind = outputOntoWord
-	var tree = Tree.collecting(how, ms: 0)
+	how.outputLimit = limit
+	return Tree.collecting(how, ms: 0)
+end 'combinedOutput'
+
+test 'a child whose error is onto its output keeps both in the order it wrote them'
+	var tree = combinedOutput(ir.wordOfBits(maxCount))
 	tree.says("a")
 	tree.complains("b")
 	tree.says("c")
@@ -398,6 +402,8 @@ test 'a child that discards its streams has none to give and a limit keeps the f
 	var discarding = Spawning.collecting()
 	discarding.outputKind = outputDiscardWord
 	discarding.errorKind = outputDiscardWord
+	discarding.outputLimit = 0
+	discarding.errorLimit = 0
 	var limited = Spawning.collecting()
 	limited.outputLimit = 3
 	limited.errorLimit = 1
@@ -405,10 +411,88 @@ test 'a child that discards its streams has none to give and a limit keeps the f
 	tree.collects(discarding, ms: 0)
 	tree.collects(limited, ms: 0)
 	tree.child()
+	tree.complains("x")
 	tree.says("abcdef")
-	tree.complains("xyz")
-	tree.ends("limits", code: 0, stdout: "0 0 ||| 0 0 |abc|x| ")
+	tree.complains("yz")
+	tree.ends("limits", code: 0, stdout: "0 0 ||| 9 0 |abc|x| ")
 end 'a child that discards its streams has none to give and a limit keeps the first bytes'
+
+test 'an exact fit succeeds and the first byte past a zero limit ends the child'
+	var exact = Spawning.collecting()
+	exact.outputLimit = 2
+	exact.errorLimit = 0
+	var empty = exact.clone()
+	empty.outputLimit = 0
+	var tree = Tree.begin(ir.irProject())
+	tree.collects(exact, ms: 0)
+	tree.collects(empty, ms: 0)
+	tree.child()
+	tree.says("é")
+	tree.ends("zero", code: 4, stdout: "0 4 |é|| 9 0 ||| ")
+end 'an exact fit succeeds and the first byte past a zero limit ends the child'
+
+test 'the first stream to cross its limit ends the child before a later deadline'
+	var how = Spawning.collecting()
+	how.outputLimit = 1
+	how.errorLimit = 3
+	var tree = Tree.collecting(how, ms: 10)
+	tree.complains("ab")
+	tree.says("x")
+	tree.complains("cd")
+	tree.says("y")
+	tree.sleeps(100)
+	tree.ends("errors", code: 4, stdout: "10 0 |x|abc| ")
+end 'the first stream to cross its limit ends the child before a later deadline'
+
+test 'a write onto output shares its limit and reports output'
+	var tree = combinedOutput(2)
+	tree.says("a")
+	tree.complains("bc")
+	tree.ends("combined", code: 4, stdout: "9 0 |ab|| ")
+end 'a write onto output shares its limit and reports output'
+
+function inheritedOutput(limit ir.Word, ms ir.Word, prefix String) returns Tree
+	var how = Spawning.collecting()
+	how.outputLimit = limit
+	var tree = Tree.collecting(how, ms: ms)
+	let others = tree.parts.splitChild(firstChildProcessId as ir.Word)
+	if prefix.byteLength() > 0 then tree.says(prefix)
+	var inherited = Spawning.collecting()
+	inherited.outputKind = outputInheritWord
+	tree.collects(inherited, ms: 0)
+	tree.parts.endPart(others)
+	return tree
+end 'inheritedOutput'
+
+test 'an inherited write can fill the collecting ancestor s remaining space'
+	var tree = inheritedOutput(2, ms: 0, prefix: "a")
+	let loop = tree.parts.net.b.b.newBlock()
+	tree.parts.net.b.b.terminate(tree.parts.net.b.cur, t: ir.newJump(loop))
+	tree.parts.net.b.cur = loop
+	tree.says("b")
+	tree.parts.net.b.b.terminate(tree.parts.net.b.cur, t: ir.newJump(loop))
+	let main = tree.parts.net.b.b.clone().finish()
+	let limit = 1000 as Count
+	let out = runTree(tree.project, main: main, stdin: "", stepLimit: limit)
+	expectTree("ancestor", out: out, stdout: "9 0 |ab|| ", stderr: "")
+end 'an inherited write can fill the collecting ancestor s remaining space'
+
+test 'a collecting ancestor s deadline cuts an inherited stream before a late overflow'
+	var tree = inheritedOutput(1, ms: 10, prefix: "")
+	tree.says("a")
+	tree.sleeps(100)
+	tree.says("b")
+	tree.ends("ancestor deadline", code: 0, stdout: "2 1 |a|| ")
+end 'a collecting ancestor s deadline cuts an inherited stream before a late overflow'
+
+test 'a byte limit preserves an incomplete UTF8 sequence in the raw capture'
+	var vm = vmOfSeed(0)
+	vm.depth = 1
+	vm.writeOrder.output = Capture.bounded(1)
+	vm.appendStandard(ir.standardOutputStream, bytes: "é".toByteArray())
+	let first = try vm.stdout.get(0) otherwise panic("the first byte was lost")
+	if first != 0xc3 or vm.stdout.count() != 1 then panic("the raw prefix changed")
+end 'a byte limit preserves an incomplete UTF8 sequence in the raw capture'
 
 test 'a child s exit code is its main s, and a panic is code 2 with its message on its error'
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
@@ -449,7 +533,9 @@ end 'an exit code is a byte on POSIX and the whole code on Windows'
 
 test 'a child that outlives its collect s deadline is cut, timedOut with the kill s code and the output it wrote by then'
 	for target in heldTargets() 'targets'
-		var tree = Tree.collecting(Spawning.collecting(), ms: 10, target: target.clone())
+		var how = Spawning.collecting()
+		how.outputLimit = 1
+		var tree = Tree.collecting(how, ms: 10, target: target.clone())
 		tree.says("x")
 		tree.sleeps(100)
 		tree.says("y")
@@ -892,7 +978,7 @@ test 'a child spends the steps its parent has left, and the tree is cut where th
 		_ = tree.parts.net.b.konst(i as ir.Word)
 	end 'instructions'
 	let main = tree.parts.endChild(0)
-	let late = run(tree.project, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: limit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
+	let late = runTree(tree.project, main: main, stdin: "", stepLimit: limit)
 	if not late.timedOut or late.steps != limit + 1 then panic("a tree past its step limit of {limit} ended after {late.steps} steps, timed out {late.timedOut}")
 	let free = runTree(tree.project, main: main, stdin: "")
 	if free.timedOut or free.violations.count() != 0 then panic("a tree under the default step limit did not end clean")

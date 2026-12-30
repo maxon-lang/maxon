@@ -128,6 +128,9 @@ end 'WrittenStreams'
 function writtenBeforeTheEnd(error MxSubprocessError) returns WrittenStreams
 	return match error 'error'
 		timeout(_, stdout, stderr) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
+		#if not bootstrap(true)
+			outputTooLong(_, _, stdout, stderr) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
+		#endif
 		treeNotEnded(_, stdout, stderr, _) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
 		statusLost(stdout, stderr) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
 		outputHeld(_, _, stdout, stderr, _) gives WrittenStreams.make(stdout.clone(), stderr: stderr.clone())
@@ -144,11 +147,14 @@ end 'writtenBeforeTheEnd'
 // Runs `<compiler> spec outdated --json` in the repository at `root`.
 function askSpecOutdated(compiler String, root String, mutates log L) uses L returns SpecAnswer throws CiFault where L implements Log
 	let directory = try FilePath.from(root) otherwise throw CiFault.failed("'{root}' is no directory to run the compiler in")
-	let ran = try MxSubprocess.run(Executable.name(compiler.clone()), arguments: ["spec", "outdated", "--json"], deadline: outdatedDeadlineMs, workingDirectory: WorkingDirectory.at(directory)) otherwise (error) 'unrun'
-		log.complain(writtenBeforeTheEnd(error).stderr.clone())
-		throw CiFault.failed("`{compiler} spec outdated --json` gave no answer: {error.displayReason()}")
-	end 'unrun'
-	return SpecAnswer.make(ran.status.clone(), stdout: ran.stdout.clone(), stderr: ran.stderr.clone())
+	let ran = collectedRun(compiler, arguments: ["spec", "outdated", "--json"], directory: directory, deadline: outdatedDeadlineMs, failure: "`{compiler} spec outdated --json` gave no answer")
+	var failure as String
+	match ran.ending 'ending'
+		ended(status) then return SpecAnswer.make(status.clone(), stdout: ran.stdout.clone(), stderr: ran.stderr.clone())
+		unended(reason) then failure = reason.clone()
+	end 'ending'
+	log.complain(ran.stderr.clone())
+	throw CiFault.failed(failure)
 end 'askSpecOutdated'
 
 // The registry's fault, where standard error ends in one. A line that says of a pause begins with the registry's name too,

@@ -1,11 +1,12 @@
 // The library's Subprocess (maxon's, over the subprocess rows) runs a child to its end and collects its output and error: how it
 // ended (`exited` with its code, `signalled` with the signal where the system has them), what it wrote, its process id and how
 // long it ran. The child is this program run again, so every system runs the same. Its standard input is none, inherited or
-// bytes that hold a NUL, which reach it whole; its output and error are collected, capped (a limit caps what is kept and never
-// what is read), discarded or, for the output, inherited, where it is this program's own; the end its caller asks for
+// bytes that hold a NUL, which reach it whole; its output and error are collected within their byte limits,
+// discarded or, for the output, inherited, where it is this program's own; the end its caller asks for
 // (RunEnd), once the child says it has written, ends a child that goes on as a deadline would, and the error that says so
 // carries what it had written.
 // with: bounds
+// with: collection_limits
 // with: rendezvous
 // with: runs
 // with: process_facts
@@ -18,7 +19,7 @@
 //> discarded: exited 3 stdout=[] stderr=[]
 //> from the child
 //> inherited: exited 0 stdout=[] stderr=[err:one two]
-//> capped: exited 0 stdout=10 whole=true
+//> capped: stdout exceeded ten bytes and kept the first ten
 //> ended: timeout timedOut=true fired=true stdout=[partial] beforeDeadline=true
 //> abnormal: true
 
@@ -40,17 +41,13 @@ function configurationOf(executable Executable, mode String) returns Configurati
 end 'configurationOf'
 
 // describe runs the configuration to its end and prints how the child ended and what it wrote, as one line.
-function describe(label String, configuration Configuration, capped bool)
+function describe(label String, configuration Configuration)
 	let out = try configuration.run() otherwise (e) 'failed'
 		print("{label}: failed {e.displayReason()}\n")
 		return
 	end 'failed'
 	print("{label}: {statusText(out.status)}")
-	if capped 'cap'
-		print(" stdout={out.stdout.byteLength()} whole={out.stdout.byteLength() == 10}\n")
-	end 'cap' else 'text'
-		print(" stdout=[{out.stdout}] stderr=[{out.stderr}]\n")
-	end 'text'
+	print(" stdout=[{out.stdout}] stderr=[{out.stderr}]\n")
 end 'describe'
 
 function child(mode String) returns ExitCode
@@ -82,6 +79,7 @@ function child(mode String) returns ExitCode
 	if mode == "held" 'held'
 		print("partial")
 		heldByTest(try CommandLine.args().get(3) otherwise panic("the held child has no port"), line: "has written")
+		print("excess")
 		return 0
 	end 'held'
 	return 9
@@ -114,32 +112,34 @@ function main() returns ExitCode
 	let executable = Executable.path(own)
 	let plain = try MxSubprocess.run(executable.clone(), arguments: childArguments("plain"), deadline: childRunDeadlineMs) otherwise return 2
 	print("plain: {statusText(plain.status)} succeeded={plain.succeeded()} exitCode={codeOfExit(plain.status)} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
-	describe("run", configuration: configurationOf(executable.clone(), mode: "plain"), capped: false)
+	describe("run", configuration: configurationOf(executable.clone(), mode: "plain"))
 	var none = configurationOf(executable.clone(), mode: "echo")
 	none.standardInput = InputSource.none
-	describe("none", configuration: none, capped: false)
+	describe("none", configuration: none)
 	var inheritedInput = configurationOf(executable.clone(), mode: "echo")
 	inheritedInput.standardInput = InputSource.inherit
-	describe("inherited input", configuration: inheritedInput, capped: false)
+	describe("inherited input", configuration: inheritedInput)
 	var bytes = configurationOf(executable.clone(), mode: "echo")
 	bytes.standardInput = InputSource.bytes("he\0lo")
-	describe("bytes", configuration: bytes, capped: false)
+	describe("bytes", configuration: bytes)
 	var discarded = configurationOf(executable.clone(), mode: "plain")
 	discarded.standardOutput = OutputDestination.discard
 	discarded.standardError = OutputDestination.discard
-	describe("discarded", configuration: discarded, capped: false)
+	describe("discarded", configuration: discarded)
 	var inherited = configurationOf(executable.clone(), mode: "inherited")
 	inherited.standardOutput = OutputDestination.inherit
-	describe("inherited", configuration: inherited, capped: false)
+	describe("inherited", configuration: inherited)
 	var capped = configurationOf(executable.clone(), mode: "capped")
 	capped.standardOutput = OutputDestination.collect(10)
 	capped.standardError = OutputDestination.discard
-	describe("capped", configuration: capped, capped: true)
+	checkCollection(capped, stream: StdioStream.stdout, prefix: "0123456789", tooLong: true, limit: 10, other: "")
+	print("capped: stdout exceeded ten bytes and kept the first ten\n")
 	var rendezvous = Rendezvous.open()
 	var held = configurationOf(executable.clone(), mode: "held")
 	held.arguments.push(rendezvous.port())
 	// The child is held until the run has returned, so that nothing but the end ends the run.
 	held.deadline = HangBoundMs
+	held.standardOutput = OutputDestination.collect("partial".byteLength() as ByteLimit)
 	let runEnd = spawn RunEnd.create()
 	held.runEnd = RunEndBinding.bound(runEnd.handle)
 	let running = async endedRun(held)

@@ -8700,8 +8700,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   starts its clock at the instant it was spawned, with the environment (a copy of its parent's, or exactly the block it was given),
   working directory and input it was given, and draws from a seed of its own (`Rng.stream(rootSeed, of: DrawStream.children, number: pid)`), so a
   tree is the same under the same seed. A child's output and error go where the spawn sent them: collected (up to a limit), a file,
-  the parent's own streams, discarded, or the error onto the output, each stream's bytes in the order the child wrote them. A
-  collect that has a deadline stops the child at the collect's instant plus the deadline: a child that is still running then is
+  the parent's own streams, discarded, or the error onto the output, each stream's bytes in the order the child wrote them.
+  `Vm.appendStandard` charges each write against the collected stream's remaining bytes, including writes through
+  inherited streams. A write past the limit stops the child at that write and keeps only the bytes that fit. A merged
+  error stream shares the output's limit. A deadline stops the child at the collect's instant plus the deadline. A child still running then is
   cut, and ends `timedOut` with the kill's code, 1 on both systems, whatever it wrote before; its output up to its stop is kept.
   A held input (`stdin` kind 4) never ends: a child that reads it waits until its stop, and one with no stop ends the run, as no
   process answers it. An exit code is a byte on POSIX and the whole code on Windows; a panic exits with 2, a fault as the native

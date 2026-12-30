@@ -1381,24 +1381,15 @@ end 'Observed'
 typealias ObservedList = Array with Observed
 
 // LaunchEnd is how a start of the executable of tests ended: the process ended, by its own exit or by a signal, its deadline
-// ended it, it could not start, with the reason, it ran and its exit code was lost, or its standard error was cut, which its records are on.
+// ended it, it could not start, it ran and its exit code was lost, or either stream exceeded its collection limit.
 union LaunchEnd
 	ran(status TerminationStatus)
 	// survivors is what a tree that the deadline's end did not wholly end adds to the report (survivorsNote).
 	outlived(survivors String)
 	unstarted(problem String)
 	lost
-	cut(cut OutputCut)
+	cut(reason String, stdout String)
 end 'LaunchEnd'
-
-// launchEndOf is the end of a launch whose output was cut. Its standard output holds no record, so a cut of that alone cuts nothing.
-function launchEndOf(cut OutputCut) returns LaunchEnd
-	if cut.streams.contains(StdioStream.stderr) then return LaunchEnd.cut(OutputCut.make([StdioStream.stderr], ending: cut.ending.clone()))
-	return match cut.ending 'ending'
-		ended(status) gives LaunchEnd.ran(status.clone())
-		lost gives LaunchEnd.lost
-	end 'ending'
-end 'launchEndOf'
 
 // Launch is what one start of the executable of tests gave: how it ended and its standard error. token is the one its command
 // line gave it, which the record of its end carries.
@@ -1419,24 +1410,12 @@ type Launch
 		return Launch.make(LaunchEnd.unstarted("{couldNotLaunchPrefix}{reason}"), stderr: "", token: "", exitLeft: ast.StringList.create(0))
 	end 'unstarted'
 
-	function hitDeadline() returns bool
-		return match ending 'ending'
-			outlived gives true
-			ran or
-			unstarted or
-			lost or
-			cut gives false
-		end 'ending'
-	end 'hitDeadline'
-
-	// untoldBy throws why the records of the process are not all there: it hit its deadline of timeoutMs, or it wrote
-	// more than the run keeps.
+	// Even complete records cannot decide a test whose process was ended for writing too much to stdout.
 	function untoldBy(timeoutMs Count) throws RunFault
-		if self.hitDeadline() then throw RunFault.failed("hit its deadline of {timeoutMs} ms{self.survivors()}")
 		match ending 'ending'
-			cut(cut) throws RunFault.failed(cut.deed())
+			outlived(survivors) throws RunFault.failed("hit its deadline of {timeoutMs} ms{survivors}")
+			cut(reason, _) throws RunFault.failed("was ended because {reason}")
 			ran or
-			outlived or
 			unstarted or
 			lost then return
 		end 'ending'
@@ -1458,8 +1437,8 @@ type Launch
 			lost gives true
 			ran or
 			outlived or
-			unstarted gives false
-			cut(cut) gives cut.isLost()
+			unstarted or
+			cut gives false
 		end 'ending'
 	end 'lostExit'
 
@@ -1716,7 +1695,7 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 		unstarted(reason) gives Launch.unstarted(reason)
 		outlived(survivors, _, stderr) gives Launch.make(LaunchEnd.outlived(survivors), stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 		lost(_, stderr) gives Launch.make(LaunchEnd.lost, stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
-		cut(cut, _, stderr, left) gives Launch.make(launchEndOf(cut), stderr: stderr, token: token.clone(), exitLeft: left)
+		cut(reason, stdout, stderr) gives Launch.make(LaunchEnd.cut(reason, stdout: shownPrefix(stdout)), stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 	end 'started'
 end 'runLaunch'
 
@@ -2017,7 +1996,7 @@ function resultsOfUntold(plan LaunchPlan, group TestGroup, remaining Indices, la
 	if remaining.count() == 1 'alone'
 		let index = remaining.get(0)
 		results.push(match launch.ending 'ending'
-			cut(cut) gives cutResult(group, index: index, launch: launch, cut: cut)
+			cut(reason, stdout) gives cutResult(group, index: index, launch: launch, reason: reason, stdout: stdout)
 			outlived gives timedOutResult(group, index: index, launch: launch)
 			ran or
 			unstarted or
@@ -2055,12 +2034,11 @@ function timedOutResult(group TestGroup, index Count, launch Launch) returns Uni
 	return result
 end 'timedOutResult'
 
-// cutResult is the result of the one test of a process whose standard error was cut: the error that had failed it, and how what is kept
-// begins and ends. What the process wrote of its own end is lost, so its status is said.
-function cutResult(group TestGroup, index Count, launch Launch, cut OutputCut) returns UnitResult
+function cutResult(group TestGroup, index Count, launch Launch, reason String, stdout String) returns UnitResult
 	var result = untoldResult(group, index: index, launch: launch, outcome: UnitOutcome.failed)
-	result.output = shownStream(result.output)
-	result.adds(cut.report(testReportSubject))
+	result.output = shownPrefix(result.output)
+	if stdout != "" then result.adds("stdout:\n{stdout}")
+	result.adds(reason)
 	return result
 end 'cutResult'
 

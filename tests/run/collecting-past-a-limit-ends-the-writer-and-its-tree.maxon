@@ -1,0 +1,185 @@
+// with: bounds
+// with: collection_limits
+// with: rendezvous
+// with: runs
+// with: holders
+// with: ends
+// with: attempts
+// with: process_facts
+// native-only: crossProcessWait
+// deadline-ms: 60000
+//> stdout and stderr each ended the run on the first excess byte
+
+let Exit = "exit"
+
+let Stay = "stay"
+
+let Flood = "flood"
+
+let Wait = "wait"
+
+let Full = "abcdE"
+
+typealias Alone = Attempts with (TimedOut, MemberMeeting, HeldMember)
+
+typealias Together = Attempts with (TimedOut, HolderPlaces, SetHolder)
+
+typealias Deadlines = Array with Promise with bool
+
+function kept(text String) returns String
+	return text.clone() if (text.byteLength() as ByteLimit) < ProbeLimit else Full
+end 'kept'
+
+function writer(request String)
+	let fields = request.split(":")
+	if fields.count() != 4 then panic("bad request {request}")
+	let port = fields.get(0)
+	let stream = streamOf(fields.get(1))
+	let mode = fields.get(2)
+	let text = fields.get(3)
+	writeOther(stream)
+	if mode == Wait 'before'
+		writeStream(stream, text: kept(text))
+		hasWrittenAll(port)
+		heldByTest(port, line: "before excess")
+		writeStream(stream, text: text)
+		return
+	end 'before'
+	heldByTest(port, line: "ready")
+	writeStream(stream, text: text)
+	if mode == Exit then return
+	if mode == Stay 'live'
+		heldByTest(port, line: "written")
+		return
+	end 'live'
+	if mode != Flood then panic("unknown mode {mode}")
+	while true 'write'
+		writeStream(stream, text: Full)
+	end 'write'
+end 'writer'
+
+function member(me FilePath, args StringArray)
+	if args.count() < 3 then panic("missing role or request")
+	let role = args.get(1)
+	if role == "hold" 'holder'
+		holdsPipes(args.get(2))
+		return
+	end 'holder'
+	if role == "start" 'starter'
+		if args.count() != 6 then panic("missing holder")
+		startHolder(me, holderRole: args.get(3), port: args.get(4), input: InputSource.none, output: OutputDestination.inherit, errors: OutputDestination.inherit)
+		if args.get(5) == "hold" 'child'
+			holdsPipes(args.get(2))
+			return
+		end 'child'
+	end 'starter' else 'solo'
+		if role != "writer" then panic("unknown role {role}")
+	end 'solo'
+	writer(args.get(2))
+end 'member'
+
+function setup(me FilePath, stream StdioStream, mode String, text String, port String, held bool, holderPort String, deadline WaitDeadlineMs) returns Configuration
+	let request = "{port}:{stream}:{mode}:{text}"
+	if not held 'alone'
+		var config = collectSeparately(Executable.path(me.clone()), stream: stream, deadline: deadline)
+		config.arguments = ["writer", request]
+		return config
+	end 'alone'
+	// For an exited child, only its grandchild can cross the limit after the test sees the exit.
+	let afterExit = mode == Exit
+	let child = "hold" if afterExit else "writer"
+	let holder = "writer" if afterExit else "hold"
+	let first = holderPort.clone() if afterExit else request.clone()
+	let second = request.clone() if afterExit else holderPort.clone()
+	var config = collectSeparately(starterExecutable(me), stream: stream, deadline: deadline)
+	#if os(macOS)
+		config.arguments = jobArguments(me, launcher: "", holderRole: holder, redirects: "</dev/null", childRole: child, holderPort: second, childPort: first)
+	#else
+		config.arguments = ["start", first, holder, second, child]
+	#endif
+	return config
+end 'setup'
+
+function verify(me FilePath, stream StdioStream, mode String, text String, held bool)
+	var writers = Rendezvous.open()
+	var holders = Rendezvous.open()
+	let config = setup(me, stream: stream, mode: mode, text: text, port: writers.port(), held: held, holderPort: holders.port(), deadline: HangBoundMs)
+	let prefix = "abcda" if mode == Flood and text == "abcd" else kept(text)
+	let tooLong = mode == Flood or text != prefix
+	let running = async checkCollection(config, stream: stream, prefix: prefix.clone(), tooLong: tooLong)
+	let ready = writers.met("the writer before its first byte")
+	let process = ready.process()
+	if held 'together'
+		let other = holders.met("the quiet process")
+		if mode == Exit or not tooLong 'release'
+			other.letEnd()
+			ready.letGo()
+		end 'release' else 'stay'
+			let quiet = other.process()
+			ready.letGo()
+			if not endedOrKilled(quiet, name: "the quiet holder", withinMs: HangBoundMs) then panic("the holder survived overflow")
+			quiet.close()
+			other.letGo()
+		end 'stay'
+	end 'together' else 'alone'
+		ready.letGo()
+	end 'alone'
+	if mode == Stay and not tooLong then writers.met("the writer after its last byte").letGo()
+	await running
+	if not endedOrKilled(process, name: "the writer", withinMs: HangBoundMs) then panic("the writer survived overflow")
+	process.close()
+	holders.close()
+	writers.close()
+end 'verify'
+
+function aloneRun(me FilePath, stream StdioStream, text String, deadline WaitDeadlineMs) returns Begun with (TimedOut, MemberMeeting)
+	let meeting = MemberMeeting.open("the child before any excess")
+	let config = setup(me, stream: stream, mode: Wait, text: text, port: meeting.port(), held: false, holderPort: "", deadline: deadline)
+	return Begun.of(async timedOutRun(config), place: meeting)
+end 'aloneRun'
+
+function togetherRun(me FilePath, stream StdioStream, text String, deadline WaitDeadlineMs) returns Begun with (TimedOut, HolderPlaces)
+	let places = HolderPlaces.open(false, childExits: false)
+	let config = setup(me, stream: stream, mode: Wait, text: text, port: places.childPort(), held: true, holderPort: places.holderPort(), deadline: deadline)
+	return Begun.of(async timedOutRun(config), place: places)
+end 'togetherRun'
+
+function deadlineFirst(me FilePath, stream StdioStream, text String, held bool) returns bool
+	if held 'together'
+		let (out, holder, _) = Together.judged(function(ms) gives togetherRun(me, stream: stream, text: text, deadline: ms))
+		checkBytes(stream, prefix: kept(text), stdout: out.stdout, stderr: out.stderr)
+		return holder.endedByRun()
+	end 'together'
+	let (out, child, _) = Alone.judged(function(ms) gives aloneRun(me, stream: stream, text: text, deadline: ms))
+	child.letGo()
+	checkBytes(stream, prefix: kept(text), stdout: out.stdout, stderr: out.stderr)
+	return true
+end 'deadlineFirst'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise panic("the path of this program")
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		member(me, args: args)
+		return 0
+	end 'child'
+	var deadlines = Deadlines.create(0)
+	for stream in [StdioStream.stdout, StdioStream.stderr] 'streams'
+		for text in ["abcd", Full, "abcdEf", "abcdEfghijklmnopqrstuvwxyz"] 'lengths'
+			for held in [false, true] 'holders'
+				deadlines.push(async deadlineFirst(me.clone(), stream: stream, text: text.clone(), held: held))
+				for mode in [Exit, Stay, Flood] 'modes'
+					verify(me, stream: stream, mode: mode, text: text, held: held)
+				end 'modes'
+			end 'holders'
+		end 'lengths'
+	end 'streams'
+	while deadlines.count() > 0 'finish'
+		if not await deadlines.pop() then panic("the holder survived the deadline")
+	end 'finish'
+	deadlines.dropEmpty()
+	print("stdout and stderr each ended the run on the first excess byte\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

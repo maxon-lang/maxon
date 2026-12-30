@@ -1,0 +1,64 @@
+export let ProbeLimit = 5 as ByteLimit
+
+export let Other = "mark"
+
+export function collectSeparately(executable Executable, stream StdioStream, deadline WaitDeadlineMs, limit ByteLimit = ProbeLimit) returns Configuration
+	var config = Configuration.create(executable, deadline: deadline)
+	let otherLimit = Other.byteLength() as ByteLimit
+	config.standardOutput = OutputDestination.collect(limit if stream == StdioStream.stdout else otherLimit)
+	config.standardError = OutputDestination.collect(limit if stream == StdioStream.stderr else otherLimit)
+	return config
+end 'collectSeparately'
+
+export function writeOther(stream StdioStream)
+	writeStream(StdioStream.stderr if stream == StdioStream.stdout else StdioStream.stdout, text: Other)
+end 'writeOther'
+
+export function writeStream(stream StdioStream, text String)
+	match stream 'write'
+		stdout then print(text)
+		stderr then printError(text)
+	end 'write'
+end 'writeStream'
+
+export function streamOf(word String) returns StdioStream
+	if word == "stdout" then return StdioStream.stdout
+	if word == "stderr" then return StdioStream.stderr
+	panic("unexpected stream {word}")
+end 'streamOf'
+
+export function checkBytes(stream StdioStream, prefix String, stdout String, stderr String, other String = Other)
+	let wantedOut = prefix.clone() if stream == StdioStream.stdout else other.clone()
+	let wantedErr = prefix.clone() if stream == StdioStream.stderr else other.clone()
+	if stdout != wantedOut or stderr != wantedErr then panic("expected [{wantedOut}] [{wantedErr}], got [{stdout}] [{stderr}]")
+end 'checkBytes'
+
+function checkOverflow(which StdioStream, bound ByteLimit, stream StdioStream, limit ByteLimit, prefix String, stdout String, stderr String, other String)
+	if which != stream or bound != limit then panic("expected {stream} limit {limit}, got {which} limit {bound}")
+	checkBytes(stream, prefix: prefix, stdout: stdout, stderr: stderr, other: other)
+end 'checkOverflow'
+
+export function checkCollection(consumes config Configuration, stream StdioStream, prefix String, tooLong bool, limit ByteLimit = ProbeLimit, other String = Other)
+	let out = try config.run() otherwise (failure) 'failed'
+		if not tooLong then panic("unexpected failure: {failure.displayReason()}")
+		if failure.timedOut() or failure.deadlineFired() then panic("overflow reported a timeout")
+		match failure 'reason'
+			outputTooLong(which, bound, stdout, stderr) then checkOverflow(which, bound: bound, stream: stream, limit: limit, prefix: prefix, stdout: stdout, stderr: stderr, other: other)
+			executableNotFound or
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld then panic("expected {stream} overflow, got {failure.displayReason()}")
+		end 'reason'
+		return
+	end 'failed'
+	if tooLong then panic("{stream} exceeded {limit} bytes but the run succeeded")
+	if not out.succeeded() then panic("the child failed")
+	checkBytes(stream, prefix: prefix, stdout: out.stdout, stderr: out.stderr, other: other)
+end 'checkCollection'

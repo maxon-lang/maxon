@@ -1607,7 +1607,7 @@ end 'main'
 
 With `git` on `PATH`, it prints `true exited with 0 true`.
 
-The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into an
+The built-in `Subprocess` runs a child with no `Configuration`, collects all of standard output and standard error into an
 [`MxCollectedOutput`](#mxcollectedoutput), and throws the built-in `SubprocessError`. Its case `outputHeld` (which carries nothing, as `timeout`
 carries nothing there) is a run whose deadline came after its child had exited, while a process other than it still held its standard
 output or error: after the exit the run waits for its output's end until its deadline, as Go's `exec.Cmd.Wait` does; the fix is
@@ -1695,7 +1695,10 @@ once it has exited, so the dump of a Linux program that runs under WSL, where th
 | `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
 | `MxSubprocess.runDetachedConfiguration(config Configuration)` | `ProcessHandle` | Start detached; `config.runDetached()` calls this. |
 
-All of them throw `MxSubprocessError`. A run whose start fails on Linux or macOS after its child ran, where its end of the child's tree
+All of them throw `MxSubprocessError`. If either collected stream exceeds its limit, `run` and `runConfiguration`
+throw [`outputTooLong`](#mxsubprocesserror) unless ending the tree fails. To collect more, set `standardOutput`
+or `standardError` in a [`Configuration`](#configuration) to `OutputDestination.collect` with a larger limit.
+A run whose start fails on Linux or macOS after its child ran, where its end of the child's tree
 did not finish, throws `treeNotEnded` with the cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 
 ### WaitDeadline
@@ -2023,8 +2026,9 @@ which comes after the process has left the job's count. What still runs at the b
 `spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends with `stop()`, and its
 `handle`. Wrap the handle in `RunEndBinding.bound(handle)` for `Configuration.runEnd`, `StreamingSubprocess.setRunEnd`
 or the `runEnd` argument of `runChildFedAfterLine`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
-the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or
-`treeNotEnded` carrying what the child had written (a `StreamingSubprocess`'s `wait` throws them too, and a fed child run reports
+the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended and the run drains and closes
+its ends of the pipes, even if a process outside the tree holds them. When this end wins, `run()` throws `timeout` or
+`treeNotEnded` carrying what it collected up to each stream's limit (a `StreamingSubprocess`'s `wait` throws them too, and a fed child run reports
 `ChildEnd.deadline`). The error carries the time the run took: `run()`'s duration, and for a `wait` the time that wait took,
 where a `wait` deadline's carries its bound. It replies once the trees of the runs that took the handle before it are ended. A run
 never waits on the service: it tells the service it holds the handle by a message that does
@@ -2111,7 +2115,7 @@ Where the child's standard output or standard error goes.
 |-------------------|------------|
 | `discard` | Dropped |
 | `inherit` | Passed through to this process's stream |
-| `collect(limitBytes)` | Captured into `MxCollectedOutput`, truncated at the `limitBytes` limit |
+| `collect(limitBytes)` | Collect up to and including `limitBytes` bytes. The first byte past the limit ends the run with [`outputTooLong`](#mxsubprocesserror). A limit of zero allows only an empty stream. |
 | `file(path)` | Written to a file |
 
 A run feeds `bytes` input while it drains the child's output, so a child that writes before it
@@ -2185,6 +2189,7 @@ union MxSubprocessError implements Error
 	treeNotEnded(cause TreeEndCause, stdout String, stderr String, left TreeLeft)
 	detachRefused(osError OsErrorCode)
 	inputTooLarge
+	outputTooLong(stream StdioStream, limitBytes ByteLimit, stdout String, stderr String)
 	statusLost(stdout String, stderr String)
 	outputHeld(streams HeldStreams, status TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
 end 'MxSubprocessError'
@@ -2220,7 +2225,18 @@ A NUL byte in the program name or path, an argument, the working directory, an e
 or value, or a `file` stream's path throws `spawnFailed` before any child starts, with a reason naming that
 operand.
 
-`timeout` carries the output the child had already produced when the deadline killed it, since that partial
+`outputTooLong` names the first stream the run found past its limit (`StdioStream.stdout` or `StdioStream.stderr`)
+and that limit in bytes. Its `stdout` and `stderr` are the prefixes kept, each cut at its own limit and empty for
+a stream the run did not collect. A byte limit can split a UTF-8 character. The run ends a running child and its
+tree as at a deadline. Even after the child exits, a byte past the limit still fails the run, including one
+written by a process holding the pipe. If ending the tree fails, the run throws `treeNotEnded` with
+`TreeEndCause.outputTooLong(stream, limitBytes)` and the same prefixes.
+
+While the child runs, the first of a collection limit, a deadline, a cancellation and a [`RunEnd`](#runend)
+to claim the run decides its outcome. If both streams exceed their limits, the first reader to claim the run
+names the stream. A deadline after exit drains the pipes, and that last read can still reveal an excess.
+
+`timeout` carries the output collected up to each stream's limit when the deadline killed the child, since that partial
 text is usually the only evidence of why it hung. Both fields are empty when the layer that threw was not
 collecting output, which is `StreamingSubprocess.wait`.
 
@@ -2337,12 +2353,12 @@ outside its tree that it handed the pipe. On Windows a process that `cmd` starts
 holds both outputs of the run whatever its own redirections say; a child that starts it through the library with its streams named
 (`runDetached()` with `inherit`, `none` or `discard`) hands it only those. After the child's exit the run reads each stream to its end, as Go's `exec.Cmd.Wait`
 waits for its copying goroutines, so a process that lets the pipe go before the deadline (a job that redirects its output once it
-runs) is no failure; at the deadline the run takes what each pipe holds, then ends its tree: each stream holds every byte read, the
-holder's included; `status` is the child's own and `exitTreeEnd` is what the end of its tree at the exit ended. Its reason names
+runs) causes no `outputHeld`. At the deadline the run takes what each pipe holds, up to each collection limit, then ends its tree.
+The output includes the holder's bytes. `status` is the child's own and `exitTreeEnd` is what the end of its tree at the exit ended. Its reason names
 the streams, says they are held, and gives the fix: wait for the process that holds the pipe before the child exits, or redirect
 the output of a process that is meant to outlive it. A deadline before the child's exit, and a `RunEnd`, throw `timeout` or
 `treeNotEnded` instead, held pipe or not, and a deadline after the exit whose end of the tree leaves part of it running throws
-`treeNotEnded`, with every byte read: a process that outlives the end may be what holds the pipe. A streaming child's read of a held stream throws `StreamError.outputHeld` with the same
+`treeNotEnded` with the collected prefixes. A process that outlives the end may be what holds the pipe. A streaming child's read of a held stream throws `StreamError.outputHeld` with the same
 wording, for that stream alone, once `StreamingSubprocess.endAtDeadline()` has ended its run after the exit.
 `HeldStreams.heldReason()` gives the wording.
 
@@ -2392,18 +2408,19 @@ the reaper, stopped from outside or starved of its processor, did not relay the 
 ```maxon
 union TreeEndCause
 	deadline(elapsedMs DurationMs)
+	outputTooLong(stream StdioStream, limitBytes ByteLimit)
 	start
 end 'TreeEndCause'
 ```
 
-`TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
-failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took.
-The error's `deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
-is false for both.
+`TreeEndCause` tells why the run tried to end the tree in `treeNotEnded`. A deadline passed after `elapsedMs`,
+a collected stream exceeded its limit or the start failed after its child ran. A [`RunEnd`](#runend) counts as a
+deadline with `elapsedMs` equal to the time the wait took. The error's `deadlineFired()` is true only for a deadline.
+Its `timedOut()` is false for every cause.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `displayReason()` | `String` | The opening of the error's reason: `timed out after <ms>ms`, or `the start failed after the child ran`. |
+| `displayReason()` | `String` | The opening of the error's reason, `timed out after <ms>ms`, `<stream> exceeded its collection limit of <limit> bytes` or `the start failed after the child ran`. |
 | `deadlineFired()` | `bool` | True for `deadline`. |
 
 ### RunProcessError

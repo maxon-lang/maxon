@@ -93,6 +93,14 @@
 
 	let resultErrorRefused = 8 as Count
 
+	let resultOutputTooLong = 9 as Count
+
+	let resultErrorTooLong = 10 as Count
+
+	let resultOutputTooLongTreeNotEnded = 11 as Count
+
+	let resultErrorTooLongTreeNotEnded = 12 as Count
+
 	// A word that names no live child or result, which every row that answers a word answers.
 	let noHandle = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -985,7 +993,7 @@
 		end 'both' else 'served'
 			refused = spawnRefusal(program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdoutKind: outputKind, stdoutData: "", stderrKind: errorKind, stderrData: "", flags: spawnFlags, stdinLength: 0)
 		end 'served'
-		return spawnServed(refused, program: program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdinLength: 0, stdoutKind: outputKind, stdoutData: "", stdoutLimit: noLimit, stderrKind: errorKind, stderrData: "", stderrLimit: noLimit, flags: spawnFlags, mode: childStreaming)
+		return spawnServed(refused, program: program, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: inputKind, stdinData: "", stdinLength: 0, stdoutKind: outputKind, stdoutData: "", stdoutLimit: largestStreamLimit, stderrKind: errorKind, stderrData: "", stderrLimit: largestStreamLimit, flags: spawnFlags, mode: childStreaming)
 	end 'subprocessSpawnStreaming'
 
 	// subprocessGetPid is the process id that the spawn recorded for a child.
@@ -1032,7 +1040,16 @@
 		__Raw.storeWord(result, offset: resultKindOffset, value: resultKind)
 		__Raw.storeWord(result, offset: resultUsersOffset, value: 1)
 		let verdict = runVerdict(wait)
-		if verdict == verdictTimedOut or verdict == verdictRunEnded 'late'
+		if verdict == verdictOutputTooLong 'limit'
+			let output = __Raw.loadAcquire(wait, offset: waitCutOffset) == cutByOutput
+			var kind = resultOutputTooLong if output else resultErrorTooLong
+			if endOutlived(wait) 'left'
+				_ = endLeftHeld(wait)
+				kind = resultOutputTooLongTreeNotEnded if output else resultErrorTooLongTreeNotEnded
+			end 'left'
+			__Raw.storeWord(result, offset: resultStatusKindOffset, value: kind)
+			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: 0)
+		end 'limit' else if verdict == verdictTimedOut or verdict == verdictRunEnded 'late'
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 		end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
@@ -1278,7 +1295,7 @@
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 			return noHandle
 		end 'none'
-		let answer = endTreeOf(waitOf(wordAt(child, offset: childRunOffset)), endsRun: endsRun)
+		let answer = endTreeOf(waitOf(wordAt(child, offset: childRunOffset)), endsRun: endsRun, attached: wordAt(child, offset: childModeOffset) == childAttached)
 		childDrop(child)
 		return answer
 	end 'endTreeOfHandle'
@@ -1286,27 +1303,39 @@
 	// endTreeOf ends the tree of a child's wait where no end has been made or the last left part of it running (endAttempted), and gives
 	// subprocessEndTree's answer for it: 0, -3, -4 or -1 for a tree that it cannot vouch for (endLeft), or -1 for a kill that the system
 	// refused, which leaves the end as it was, and for a run whose wait has given its result.
-	function endTreeOf(wait Count, endsRun bool) returns Count
-		if endsRun then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: unset, desired: runEndAsked)
+	function endTreeOf(wait Count, endsRun bool, attached bool) returns Count
+		// A deadline can arrive while the RunEnd is queued behind another end.
+		if attached and endsRun then _ = reserveRunEnd(wait)
+		if not attached and endsRun then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: unset, desired: runEndAsked)
 		let state = endClaim(wait)
 		if state == endClosed 'closed'
 			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 			return noHandle
 		end 'closed'
-		let makesRunEnd = endsRun and state != endMade
-		if endsRun and not makesRunEnd then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: runEndAsked, desired: unset)
+		let requested = endsRun and state != endMade
+		var reserved = false
+		if attached and endsRun 'competing'
+			// The first caller through the mutex owns the reservation. Its predecessor may have given one back.
+			reserved = reserveRunEnd(wait)
+			if reserved and state == endMade then resolveRunEnd(wait, made: false)
+		end 'competing'
+		let makesRunEnd = requested and (not attached or reserved or __Raw.loadAcquire(wait, offset: waitCutOffset) == cutByRunEnd)
+		if not attached and endsRun and not makesRunEnd then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: runEndAsked, desired: unset)
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-		// The run's end is said before the kill, so a wait that the kill wakes reads it.
-		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
+		// A streaming wait has no reservation to read when the kill wakes it.
+		if makesRunEnd and not attached then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
 		if state != endMade 'owed'
 			let refused = endAttempted(wait, state: state)
 			if refused != 0 'refused'
 				// Taken back before the end is given back: a run that no end was made of ends as it would have.
-				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEnded if runEnded != runEndAsked else unset)
+				if makesRunEnd and not attached then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEnded if runEnded != runEndAsked else unset)
+				if reserved then resolveRunEnd(wait, made: false)
 				endGiven(wait, state: state)
 				setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 				return noHandle
 			end 'refused'
+			if makesRunEnd and attached then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
+			if reserved then resolveRunEnd(wait, made: true)
 			forestallExitEnd(wait)
 		end 'owed'
 		var answer = 0 as Count
@@ -1325,6 +1354,22 @@
 		if makesRunEnd and not isReaped(wait) and runEndHeld(wait) then runWaitKicked(wait)
 		return answer
 	end 'endTreeOf'
+
+	function reserveRunEnd(wait Count) returns bool
+		let cut = __Raw.compareExchange(wait, offset: waitCutOffset, expected: cutByNothing, desired: cutPending)
+		return cut == cutByNothing or (cut and cutPending) != 0
+	end 'reserveRunEnd'
+
+	// Go's os/exec Cmd.watchCtx answers cancellation only after the kill succeeds. A collecting reader cannot wait
+	// under its pipe lock, so the end mutex's owner publishes the saved cause on refusal before waking the waiter.
+	function resolveRunEnd(wait Count, made bool)
+		if made 'ended'
+			__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByRunEnd)
+			return
+		end 'ended'
+		let prior = __Raw.atomicAdd(wait, offset: waitCutOffset, value: __Raw.wrappingSub(0, right: cutPending))
+		if outputLimitCut(prior xor cutPending) then runWaitKicked(wait)
+	end 'resolveRunEnd'
 
 	// What subprocessLeftRunning answers in place of the length of its report: the run made no end at the child's exit (its flag was not
 	// given, another end came first, or its child has not been seen to exit), and a word that names no live child.

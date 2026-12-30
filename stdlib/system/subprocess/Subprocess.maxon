@@ -147,6 +147,10 @@ enum ResultStatusKind
 	inputRefused = 6
 	outputRefused = 7
 	errorRefused = 8
+	outputTooLong = 9
+	errorTooLong = 10
+	outputTooLongTreeNotEnded = 11
+	errorTooLongTreeNotEnded = 12
 end 'ResultStatusKind'
 
 // =============================================================================
@@ -332,8 +336,8 @@ end 'InputSource'
 ///
 /// - `discard` — output is dropped.
 /// - `inherit` — pass through to the parent's stream.
-/// - `collect(limitBytes)` — read into the `MxCollectedOutput.stdout`/`.stderr`
-///   field, truncated at `limitBytes`.
+/// - `collect(limitBytes)` — collect up to `limitBytes` bytes, including zero. One byte more
+///   ends the run with `MxSubprocessError.outputTooLong`.
 /// - `file(p)` — redirect to a file on disk.
 ///
 /// Each variant routes through the `subprocessSpawn` stdio triple.
@@ -357,11 +361,14 @@ end 'OutputDestination'
 /// of why it hung. Both fields are empty where the layer that threw was not
 /// collecting output — see `StreamingSubprocess.wait`.
 ///
-/// `treeNotEnded` is an end of the child's process tree that left part of it running, or that cannot be known to have
-/// ended it; `left` says which (`TreeLeft`), and `cause` says what ended the tree: a deadline, or a start that failed
-/// after the child ran. A deadline's carries the output as `timeout` does; a start's
-/// carries none. `deadlineFired()` is true for a deadline's and false for a start's,
-/// and `timedOut()` is false for both.
+/// `outputTooLong` names the first stream found past its collection limit and that limit in bytes.
+/// The run ends the child's tree as at a deadline. The error carries the prefixes kept from both streams,
+/// cut at their respective limits. It applies even when the child has already exited.
+///
+/// `treeNotEnded` means the attempt to end the child's tree left processes running or could not confirm
+/// their end. `left` says which (`TreeLeft`). The cause is a deadline, a collection limit or a start that failed
+/// after the child ran. It carries the collected prefixes, empty for a failed start. `deadlineFired()` is true
+/// only for a deadline, and `timedOut()` is false for every cause.
 ///
 /// `statusLost` is a child that ended with an exit status that this program cannot have, as where another process took it, so a
 /// wait or a collect has no status to report. It carries the output as `timeout` does; the fields are empty where the layer
@@ -410,6 +417,7 @@ public union MxSubprocessError implements Error
 	treeNotEnded(cause TreeEndCause, stdout String, stderr String, left process.TreeLeft)
 	detachRefused(osError process.OsErrorCode)
 	inputTooLarge
+	outputTooLong(stream StdioStream, limitBytes ByteLimit, stdout String, stderr String)
 	statusLost(stdout String, stderr String)
 	outputHeld(streams HeldStreams, status process.TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
 
@@ -427,6 +435,7 @@ public union MxSubprocessError implements Error
 			treeNotEnded(cause, _, _, left) gives "{cause.displayReason()}, but {left.displayReason()}"
 			detachRefused(osError) gives "runDetached: the process could not leave the job this program runs in, because that job does not allow breakaway (os error {osError}); run the program outside that job or allow breakaway on it"
 			inputTooLarge gives "stdin payload too large"
+			outputTooLong(stream, limitBytes, _, _) gives outputLimitReason(stream, limitBytes: limitBytes)
 			statusLost gives "the child ended, and its exit status is not available: another process took it, or the one that holds it did not report it"
 			outputHeld(streams, _, _, _, _) gives streams.heldReason()
 		end 'e'
@@ -444,6 +453,7 @@ public union MxSubprocessError implements Error
 			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
+			outputTooLong or
 			statusLost or
 			outputHeld gives false
 		end 'e'
@@ -462,11 +472,16 @@ public union MxSubprocessError implements Error
 			ioFailed or
 			detachRefused or
 			inputTooLarge or
+			outputTooLong or
 			statusLost or
 			outputHeld gives false
 		end 'e'
 	end 'deadlineFired'
 end 'MxSubprocessError'
+
+function outputLimitReason(stream StdioStream, limitBytes ByteLimit) returns String
+	return "{streamName(stream)} exceeded its collection limit of {limitBytes} bytes"
+end 'outputLimitReason'
 
 /// The output streams of a child that a process other than it held at its exit (`MxSubprocessError.outputHeld`).
 public enum HeldStreams
@@ -501,17 +516,17 @@ public enum HeldStreams
 	end 'ofStream'
 end 'HeldStreams'
 
-/// What ended the child's process tree in a `treeNotEnded`: a deadline that passed
-/// after `elapsedMs`, or an attached start that failed after its child ran, whose
-/// end of the tree did not finish, so processes the child started may still run.
+/// What required the run to end the child's process tree in a `treeNotEnded`.
 public union TreeEndCause
 	deadline(elapsedMs clock.DurationMs)
+	outputTooLong(stream StdioStream, limitBytes ByteLimit)
 	start
 
 	/// The opening of `treeNotEnded`'s rendering, which names the cause.
 	public function displayReason() returns String
 		return match self 'c'
 			deadline(elapsedMs) gives "timed out after {elapsedMs}ms"
+			outputTooLong(stream, limitBytes) gives outputLimitReason(stream, limitBytes: limitBytes)
 			start gives "the start failed after the child ran"
 		end 'c'
 	end 'displayReason'
@@ -520,6 +535,7 @@ public union TreeEndCause
 	public function deadlineFired() returns bool
 		return match self 'c'
 			deadline gives true
+			outputTooLong or
 			start gives false
 		end 'c'
 	end 'deadlineFired'
@@ -931,7 +947,7 @@ end 'Configuration'
 // =============================================================================
 
 public type MxSubprocess
-	/// Run `executable arguments...` and collect output.
+	/// Run `executable arguments...` and collect up to 16 MiB per stream. A longer stream throws `outputTooLong`.
 	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns MxCollectedOutput throws MxSubprocessError
 		var c = Configuration.create(executable, deadline: deadline, workingDirectory: workingDirectory)
 		c.arguments = arguments.clone()
@@ -976,7 +992,7 @@ public type MxSubprocess
 		__Builtins.subprocessResultRelease(result)
 		__Builtins.subprocessReleaseHandle(handle)
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
-		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, recorded: recorded)
+		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, stdoutLimit: stdoutTriple.limit, stderrLimit: stderrTriple.limit, recorded: recorded)
 		match held 'held'
 			held(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
 			unheld then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
@@ -1024,8 +1040,7 @@ extension Subprocess
 	end 'runInDirectory'
 end 'Subprocess'
 
-// The limit of a collected stream that keeps all it reads, as the runtime's is.
-let KeepAllLimit = 0 as ByteLimit
+let KeepAllLimit = u64.max as ByteLimit
 
 function runWhole(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, deadline WaitDeadlineMs) returns MxCollectedOutput throws SubprocessError
 	var config = Configuration.create(executable, deadline: deadline, workingDirectory: workingDirectory)
@@ -1049,6 +1064,7 @@ function subprocessErrorOf(failure MxSubprocessError) returns SubprocessError
 		treeNotEnded gives SubprocessError.treeNotEnded
 		detachRefused gives SubprocessError.detachRefused
 		inputTooLarge gives SubprocessError.inputTooLarge
+		outputTooLong panic("runWhole: {failure.displayReason()}")
 		statusLost gives SubprocessError.statusLost
 		outputHeld gives SubprocessError.outputHeld
 	end 'failure'
@@ -1340,12 +1356,9 @@ end 'appendBytesOf'
 /// The reason of the `ioFailed` of a run whose coroutine was cancelled while it waited.
 let runCancelledReason = "the coroutine that waited for the run was cancelled, which ended the wait and no process"
 
-/// Convert a runtime-reported `ResultStatusKind` + payload into the
-/// user-facing `process.TerminationStatus`, or throw `MxSubprocessError.timeout` or
-/// `treeNotEnded` for a deadline. The collected output is threaded in so those
-/// arms can carry it: a killed child's `MxCollectedOutput` is never returned, so the
-/// throw is the only thing that can hand back what it had written.
-function terminationStatusFromKind(statusKind ResultStatusKind, statusCode process.ExitInt, durationMs clock.DurationMs, stdout String, stderr String, recorded FullRangeInt) returns process.TerminationStatus throws MxSubprocessError
+/// A failed run returns no `MxCollectedOutput`, so only the error can hand back
+/// what the child wrote before a deadline or a collection limit ended the run.
+function terminationStatusFromKind(statusKind ResultStatusKind, statusCode process.ExitInt, durationMs clock.DurationMs, stdout String, stderr String, stdoutLimit ByteLimit, stderrLimit ByteLimit, recorded FullRangeInt) returns process.TerminationStatus throws MxSubprocessError
 	match statusKind 's'
 		exited then return process.TerminationStatus.exited(statusCode)
 		signalled then return process.TerminationStatus.signalled(statusCode as process.SignalNumber)
@@ -1356,7 +1369,19 @@ function terminationStatusFromKind(statusKind ResultStatusKind, statusCode proce
 		inputRefused then throw MxSubprocessError.ioFailed(writeRefusedReason(statusCode as process.OsErrorCode))
 		outputRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stdout, refusal: PipeRefusal.refused(statusCode as process.OsErrorCode)))
 		errorRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stderr, refusal: PipeRefusal.refused(statusCode as process.OsErrorCode)))
+		outputTooLong or
+		errorTooLong or
+		outputTooLongTreeNotEnded or
+		errorTooLongTreeNotEnded then break
 	end 's'
+	let isOutput = statusKind == ResultStatusKind.outputTooLong or statusKind == ResultStatusKind.outputTooLongTreeNotEnded
+	let stream = StdioStream.stdout if isOutput else StdioStream.stderr
+	let limit = stdoutLimit if isOutput else stderrLimit
+	if statusKind == ResultStatusKind.outputTooLongTreeNotEnded or statusKind == ResultStatusKind.errorTooLongTreeNotEnded 'survivors'
+		let cause = TreeEndCause.outputTooLong(stream, limitBytes: limit)
+		throw MxSubprocessError.treeNotEnded(cause, stdout: stdout.clone(), stderr: stderr.clone(), left: treeLeftOf(recorded))
+	end 'survivors'
+	throw MxSubprocessError.outputTooLong(stream, limitBytes: limit, stdout: stdout.clone(), stderr: stderr.clone())
 end 'terminationStatusFromKind'
 
 function stdinTripleFromSource(src InputSource) returns StdioRuntimeTriple
@@ -2316,7 +2341,7 @@ function exitPollOf(raw FullRangeInt) returns ExitPoll
 	panic("exitPollOf: the runtime answered {raw}, which is none of a child's end, {StillRunningAnswer}, {ReapedElsewhereAnswer} and {NoSuchChildAnswer}")
 end 'exitPollOf'
 
-/// One of a streaming child's two output streams.
+/// One of a child's two output streams.
 public enum StdioStream
 	stdout
 	stderr

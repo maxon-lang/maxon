@@ -1,0 +1,148 @@
+// The table supplies the host's answer to a RunEnd. Linux can refuse a member's kill but never
+// refuses the whole walk. A refused reservation leaves the first cause behind it to answer.
+// with: runtime/pipes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-target: x64-windows
+//> the first claim stood through the end and the drain
+
+enum Phase
+	running
+	provisional
+	ended
+	drained
+	committed
+end 'Phase'
+
+enum Arrival
+	limit
+	deadline
+	cancel
+	killed
+	refused
+	exit
+end 'Arrival'
+
+function main() returns ExitCode
+	row(Phase.running, arrival: Arrival.limit, expected: cutByOutput)
+	row(Phase.running, arrival: Arrival.deadline, expected: cutBeforeExit)
+	row(Phase.running, arrival: Arrival.cancel, expected: cutByCancel)
+	row(Phase.running, arrival: Arrival.killed, expected: cutByRunEnd)
+	row(Phase.running, arrival: Arrival.refused, expected: cutByNothing)
+	row(Phase.running, arrival: Arrival.exit, expected: cutByNothing)
+	row(Phase.provisional, arrival: Arrival.limit, expected: cutByOutput)
+	row(Phase.provisional, arrival: Arrival.deadline, expected: cutBeforeExit)
+	row(Phase.provisional, arrival: Arrival.cancel, expected: cutByCancel)
+	row(Phase.provisional, arrival: Arrival.killed, expected: cutByRunEnd)
+	row(Phase.provisional, arrival: Arrival.refused, expected: cutByNothing)
+	row(Phase.provisional, arrival: Arrival.exit, expected: cutByNothing)
+	row(Phase.ended, arrival: Arrival.limit, expected: cutByOutput)
+	row(Phase.ended, arrival: Arrival.deadline, expected: cutAfterExit)
+	row(Phase.ended, arrival: Arrival.cancel, expected: cutByCancel)
+	row(Phase.ended, arrival: Arrival.killed, expected: cutByRunEnd)
+	row(Phase.ended, arrival: Arrival.refused, expected: cutByNothing)
+	row(Phase.ended, arrival: Arrival.exit, expected: cutByNothing)
+	row(Phase.drained, arrival: Arrival.limit, expected: cutDrained)
+	row(Phase.drained, arrival: Arrival.deadline, expected: cutDrained)
+	row(Phase.drained, arrival: Arrival.cancel, expected: cutDrained)
+	row(Phase.drained, arrival: Arrival.killed, expected: cutDrained)
+	row(Phase.drained, arrival: Arrival.refused, expected: cutDrained)
+	row(Phase.drained, arrival: Arrival.exit, expected: cutDrained)
+	row(Phase.committed, arrival: Arrival.limit, expected: cutByRunEnd)
+	row(Phase.committed, arrival: Arrival.deadline, expected: cutByRunEnd)
+	row(Phase.committed, arrival: Arrival.cancel, expected: cutByRunEnd)
+	row(Phase.committed, arrival: Arrival.killed, expected: cutByRunEnd)
+	row(Phase.committed, arrival: Arrival.refused, expected: cutByRunEnd)
+	row(Phase.committed, arrival: Arrival.exit, expected: cutByRunEnd)
+	behindRefusal(waitProcessKeyOffset)
+	behindRefusal(waitProgressKeyOffset)
+	closedBeforeEnd()
+	print("the first claim stood through the end and the drain\n")
+	return 0
+end 'main'
+
+function row(phase Phase, arrival Arrival, expected Count)
+	let wait = pipelessWait()
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	startStream(output, wait: wait)
+	startStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
+	if phase == Phase.provisional and not reserveRunEnd(wait) then panic("the first end had no claim")
+	if phase == Phase.ended or phase == Phase.drained then settleRun(wait)
+	if phase == Phase.drained 'drain'
+		closeRunEnds(wait)
+		closeEnd(wait)
+	end 'drain'
+	if phase == Phase.committed then answerEnd(wait, made: true)
+	let anotherEnd = arrival == Arrival.killed or arrival == Arrival.refused
+	if phase == Phase.provisional and anotherEnd 'queued'
+		if not reserveRunEnd(wait) then panic("the second end could not join the first")
+		answerEnd(wait, made: false)
+	end 'queued'
+	match arrival 'comes'
+		limit then _ = keptOf(output, length: 0, got: 1)
+		deadline then _ = claimCut(wait, cause: cutAfterExit if settled(wait) else cutBeforeExit)
+		cancel then _ = claimCut(wait, cause: cutByCancel)
+		killed or
+		refused then answerEnd(wait, made: arrival == Arrival.killed)
+		exit then settleRun(wait)
+	end 'comes'
+	if phase == Phase.provisional and not anotherEnd then answerEnd(wait, made: false)
+	let actual = __Raw.loadAcquire(wait, offset: waitCutOffset)
+	if actual != expected then panic("{phase} with {arrival} expected {expected}, got {actual}")
+	if settled(wait) != (phase == Phase.ended or phase == Phase.drained or arrival == Arrival.exit) then panic("wrong exit for {phase} with {arrival}")
+	closeRunEnds(wait)
+	freeUncounted(wait)
+end 'row'
+
+function answerEnd(wait Count, made bool)
+	if not reserveRunEnd(wait) then return
+	let state = endClaim(wait)
+	if state == endClosed then panic("a closed end reserved a claim")
+	resolveRunEnd(wait, made: made)
+	endGiven(wait, state: endMade if made else state)
+end 'answerEnd'
+
+function closedBeforeEnd()
+	let wait = pipelessWait()
+	settleRun(wait)
+	closeRunEnds(wait)
+	if not reserveRunEnd(wait) then panic("the end could not reserve before the close")
+	closeEnd(wait)
+	if reserveRunEnd(wait) then panic("the end could reserve after the close")
+	if __Raw.loadAcquire(wait, offset: waitCutOffset) != cutDrained then panic("the close left an end pending")
+	freeUncounted(wait)
+end 'closedBeforeEnd'
+
+function behindRefusal(offset Count)
+	let wait = pipelessWait()
+	let entry = eventKickedNew()
+	storeEntryKey(wait, offset: offset, entry: entry)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let waiter = greenSpawn(__Raw.codeAddress("published"))
+	greenSetArgument(waiter, index: 0, value: entry)
+	greenSetArgument(waiter, index: 1, value: wait)
+	greenReady(waiter)
+	awaitReadWaits(entry)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	let state = endClaim(wait)
+	if not reserveRunEnd(wait) then panic("the end had no claim")
+	let errors = fieldAt(wait, offset: waitErrorOffset)
+	startStream(errors, wait: wait)
+	if keptOf(errors, length: 0, got: 1) != 0 then panic("kept the first excess byte")
+	if claimCut(wait, cause: cutBeforeExit) then panic("a deadline displaced the first reader")
+	if not readWaits(entry) then panic("a provisional claim woke the waiter")
+	resolveRunEnd(wait, made: false)
+	endGiven(wait, state: state)
+	if greenAwait(waiter) != cutByError then panic("the waiter woke before the claim was published")
+	if runCut(wait) != cutByError then panic("the released claim lost the error stream")
+	if claimCut(wait, cause: cutByCancel) then panic("a later cancel took the released claim")
+	if __Raw.loadAcquire(entry, offset: eventRead) != eventNobody then panic("the released claim woke twice")
+	storeEntryKey(wait, offset: offset, entry: noEntry)
+	eventKickedFree(entry)
+	freeUncounted(wait)
+end 'behindRefusal'
+
+function published(g Count) returns Count
+	if eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("no wake for the released claim")
+	return __Raw.loadAcquire(greenArgument(g, index: 1), offset: waitCutOffset)
+end 'published'

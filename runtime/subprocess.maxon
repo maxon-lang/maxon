@@ -419,13 +419,12 @@
 
 	let streamHeld = 3 as Count
 
-	// noLimit is the limit of a stream that keeps all it reads.
-	let noLimit = 0
+	let largestStreamLimit = u64.max as Count
 
 	// newRunRequest is a new request for a child whose two outputs are of one kind and keep all they read: the shape of a library's run,
 	// of a command of a route's launcher and of a command line's.
 	function newRunRequest(program Count, programLength Count, blob Count, argc Count, inputKind Count, outputKind Count, flags Count) returns Count
-		return newRequest(program, programLength: programLength, blob: blob, argc: argc, inputKind: inputKind, outputKind: outputKind, outputLimit: noLimit, errorKind: outputKind, errorLimit: noLimit, flags: flags)
+		return newRequest(program, programLength: programLength, blob: blob, argc: argc, inputKind: inputKind, outputKind: outputKind, outputLimit: largestStreamLimit, errorKind: outputKind, errorLimit: largestStreamLimit, flags: flags)
 	end 'newRunRequest'
 
 	let inputTextOffset = 8
@@ -791,7 +790,7 @@
 	// What ended a run before its child and its output did (waitCutOffset), also read by a watch while the waiter publishes the end:
 	// nothing; its deadline while the child ran, which the run answers as a timeout (or the tree's survival); its
 	// deadline after the child's exit, which the run answers as its output held where an output stream had not ended (or as the tree's
-	// survival), and else as the exit; or the cancel of the coroutine that waits for it (cancelEnd).
+	// survival), and else as the exit; a cancel, an output past its limit, or an attached run's RunEnd.
 	let cutByNothing = 0 as Count
 
 	let cutBeforeExit = 1 as Count
@@ -799,6 +798,49 @@
 	let cutAfterExit = 2 as Count
 
 	let cutByCancel = 3 as Count
+
+	let cutByOutput = 4 as Count
+
+	let cutByError = 5 as Count
+
+	let cutByRunEnd = 6 as Count
+
+	// Once the readers have finished, a late RunEnd must not reserve a result already given.
+	let cutDrained = 7 as Count
+
+	// A RunEnd can be queued for the end mutex or waiting for the host. Readers hold a pipe and cannot wait for it.
+	// Keep the first competing cut under this bit so a refusal can publish it without losing the only excess byte.
+	let cutPending = 8 as Count
+
+	function outputLimitCut(cut Count) returns bool
+		return cut == cutByOutput or cut == cutByError
+	end 'outputLimitCut'
+
+	// True only for a cause the waiter can act on now. A cause behind a RunEnd gets its wake from resolveRunEnd.
+	function claimCut(wait Count, cause Count) returns bool
+		var seen = cutByNothing
+		while true 'claim'
+			let pending = seen and cutPending
+			let prior = seen xor pending
+			// The deadline's final drain may be the only read of a child that exited successfully.
+			if prior != cutByNothing and not (prior == cutAfterExit and outputLimitCut(cause)) then return false
+			let actual = __Raw.compareExchange(wait, offset: waitCutOffset, expected: seen, desired: pending or cause)
+			if actual == seen then return pending == 0
+			seen = actual
+		end 'claim'
+		panic("a cut claim left its retry loop")
+	end 'claimCut'
+
+	function runCut(wait Count) returns Count
+		var cut = __Raw.loadAcquire(wait, offset: waitCutOffset)
+		while (cut and cutPending) != 0 'pending'
+			endAwaited(wait)
+			cut = __Raw.loadAcquire(wait, offset: waitCutOffset)
+			// The caller may have published its request just before joining the mutex queue.
+			if (cut and cutPending) != 0 then greenYield()
+		end 'pending'
+		return cut
+	end 'runCut'
 
 	// expiredBeforeExit is whether a run's deadline came while its child ran.
 	function expiredBeforeExit(wait Count) returns bool
@@ -808,7 +850,7 @@
 	// What a run ended with (runVerdict): its child's exit; that exit with an output stream that a process held at a deadline after it;
 	// that exit with its status lost; a deadline before the exit, which ended the tree; an end at a deadline, before or after the exit,
 	// that left part of the tree running; an end of the child's run (subprocessEndRunTree), which ended the tree or left part of it
-	// running; and a cancel of the coroutine that waits for it, which ended the wait alone.
+	// running; a cancel of the coroutine that waits for it, which ended the wait alone; or a stream past its collection limit.
 	let verdictExited = 0 as Count
 
 	let verdictHeld = 1 as Count
@@ -825,14 +867,17 @@
 
 	let verdictCancelled = 7 as Count
 
+	let verdictOutputTooLong = 8 as Count
+
 	// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, osRunCommandLine,
 	// subprocessWaitExit), read once the wait has come back. A deadline after the exit whose end left part of the tree running answers
 	// the tree's survival over the output it found held: a process that outlived the end is the failure the caller must act on, and the
 	// held stream is one of its effects. What the deadline found is the answer over an end of the child's run that came after it
-	// (deadlineJudged). An end of the child's run is the answer over a cancel beside it, whose answer says that no process was ended.
+	// (deadlineJudged). For a collected run the first claim stands, including a limit crossed in the final drain after exit.
 	function runVerdict(wait Count) returns Count
 		let survived = endOutlived(wait)
 		let cut = __Raw.loadAcquire(wait, offset: waitCutOffset)
+		if outputLimitCut(cut) then return verdictOutputTooLong
 		if cut == cutBeforeExit then return verdictTreeSurvived if survived else verdictTimedOut
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 		let cutAfter = cut == cutAfterExit
@@ -898,7 +943,7 @@
 	// many went before it. Go's Process.Kill sends its signal at each call likewise until the process is done (os/exec_unix.go pidSignal);
 	// Go ends no tree.
 	function endAttempted(wait Count, state Count) returns Count
-		if state == endNotMade then askedForDump(wait)
+		if state == endNotMade and not outputLimitCut(__Raw.loadAcquire(wait, offset: waitCutOffset)) then askedForDump(wait)
 		routeEnded(wait)
 		return endTree(wait, names: false)
 	end 'endAttempted'
@@ -1039,7 +1084,15 @@
 	// closeEnd closes the end of an attached run's tree once its wait has its answer, before what an end reads is let go (finishRun): an
 	// end that is under way is waited out, and none is made after.
 	function closeEnd(wait Count)
-		if endClaim(wait) == endClosed then panic("the end of a run's tree is closed twice")
+		let state = endClaim(wait)
+		if state == endClosed then panic("the end of a run's tree is closed twice")
+		// Unlike Go's Cmd.watchCtx, a caller may retry the tree end while its pipes drain. The wake from
+		// an incomplete end can come after a successful retry, so only the last end under the mutex counts.
+		if state == endMade then __Raw.storeRelease(wait, offset: waitSurvivedOffset, value: unset)
+		// The readers and the waiter have joined. Only a RunEnd queued behind this close can still reserve the word.
+		if __Raw.compareExchange(wait, offset: waitCutOffset, expected: cutByNothing, desired: cutDrained) == cutPending 'queued'
+			_ = __Raw.compareExchange(wait, offset: waitCutOffset, expected: cutPending, desired: cutDrained)
+		end 'queued'
 		endGiven(wait, state: endClosed)
 	end 'closeEnd'
 
@@ -1286,17 +1339,25 @@
 	// status waited for. On Linux the child may have exited and its reaper not have said so yet, which a deadline, unlike any other look,
 	// waits for (statusAwaited). Elsewhere this process asks the system for the child's exit itself, which has the status with it. Go's
 	// exec.Cmd.Wait gives the exit that it finds, and the context's error only for a kill that it made.
-	function deadlineJudged(wait Count) returns DeadlineFinds
+	function deadlineJudged(wait Count, attached bool = false) returns DeadlineFinds
 		#if os(Linux)
 			let hasExited = exitCame(wait)
 		#else
 			let hasExited = childSettled(wait)
 		#endif
-		if runEndCame(wait) then return DeadlineFinds.runEnded
+		if attached 'collect'
+			_ = claimCut(wait, cause: cutAfterExit if hasExited else cutBeforeExit)
+			if runCut(wait) == cutByRunEnd then return DeadlineFinds.runEnded
+		end 'collect' else if runEndCame(wait) 'ended'
+			return DeadlineFinds.runEnded
+		end 'ended'
 		if not hasExited then return DeadlineFinds.childRunning
 		#if os(Linux)
 			statusAwaited(wait)
-			if not childSettled(wait) then return DeadlineFinds.childRunning
+			if not childSettled(wait) 'held'
+				if attached then _ = __Raw.compareExchange(wait, offset: waitCutOffset, expected: cutAfterExit, desired: cutBeforeExit)
+				return DeadlineFinds.childRunning
+			end 'held'
 		#endif
 		return DeadlineFinds.childExited
 	end 'deadlineJudged'
@@ -1481,13 +1542,17 @@
 			if status != eventExpired then return false
 			var finds = DeadlineFinds.childExited
 			if until != untilOutputEnded 'exit'
-				finds = deadlineJudged(wait)
-				if finds == DeadlineFinds.childExited then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit)
+				finds = deadlineJudged(wait, attached: until == untilExitWatched)
+				if until == untilExitWatched and outputLimitCut(runCut(wait)) then return true
+				if until != untilExitWatched and finds == DeadlineFinds.childExited then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit)
 				if finds != DeadlineFinds.childRunning and childSettled(wait) then return true
-			end 'exit' else if __Raw.loadAcquire(wait, offset: waitCutOffset) != cutAfterExit and runEndCame(wait) 'ended'
-				finds = DeadlineFinds.runEnded
-			end 'ended'
-			deadlineEnd(wait, finds: finds)
+			end 'exit' else 'output'
+				_ = claimCut(wait, cause: cutAfterExit)
+				let cut = runCut(wait)
+				if outputLimitCut(cut) then return true
+				if cut == cutByRunEnd then finds = DeadlineFinds.runEnded
+			end 'output'
+			deadlineEnd(wait, finds: finds, attached: until == untilExitWatched or until == untilOutputEnded)
 			_ = childSettled(wait)
 			return true
 		end 'run'
@@ -1546,6 +1611,7 @@
 	function runLooked(pair Count) returns Count
 		let wait = __Raw.loadWord(pair, offset: lookedFirstOffset)
 		let until = __Raw.loadWord(pair, offset: lookedSecondOffset)
+		if (until == untilExitWatched or until == untilOutputEnded) and outputLimitCut(__Raw.loadAcquire(wait, offset: waitCutOffset)) then return set
 		let outlived = until != untilExitSeen and endOutlived(wait)
 		if runReached(wait, until: until) then return set
 		if not outlived and not ((until == untilExitWatched or until == untilSettled) and runEndHeld(wait)) then return unset
@@ -1596,18 +1662,27 @@
 	// for the process and then for its copying goroutines (awaitGoroutines) to reach the end of each pipe. One deadline bounds both waits,
 	// where Go bounds the second by WaitDelay: a deadline before the exit ends the run as a timeout, and one after it, with a stream that
 	// a process still holds, as the output held (deadlineEnd). A cancel of its third argument, the green thread that waits for the run
-	// (noGreen for a run that no cancel ends), ends either wait and with it the run (cancelEnd).
+	// (noGreen for a run that no cancel ends), ends either wait and with it the run (cancelEnd). Unlike Go's copying goroutines,
+	// readers with a byte limit can end either wait too. The waiter ends the tree outside both readers' stream locks.
 	function exitWaiterMain(g Count) returns Count
 		let wait = greenArgument(g, index: 0)
 		let deadline = greenArgument(g, index: 1)
 		let parent = greenArgument(g, index: 2)
 		var ended = waitForRun(wait, deadline: deadline, until: untilExitWatched, cancelledWith: parent)
-		if ended and not expiredBeforeExit(wait) 'exited'
+		if ended and not expiredBeforeExit(wait) and not outputLimitCut(runCut(wait)) 'exited'
 			ended = waitForRun(wait, deadline: deadline, until: untilOutputEnded, cancelledWith: parent)
 		end 'exited'
-		if ended then return 0
-		if not isCancelled(g) then panic("the wait for a run ended otherwise than by its end, its deadline or a cancel")
-		cancelEnd(wait)
+		if not ended 'cancel'
+			if not isCancelled(g) then panic("the wait for a run ended otherwise than by its end, its deadline or a cancel")
+			_ = claimCut(wait, cause: cutByCancel)
+			let cut = runCut(wait)
+			if cut == cutByCancel then cancelEnd(wait)
+			if cut == cutAfterExit then cutEnd(wait, afterExit: true, limit: false)
+		end 'cancel'
+		if outputLimitCut(runCut(wait)) 'limit'
+			cutEnd(wait, afterExit: childSettled(wait), limit: true)
+			_ = childSettled(wait)
+		end 'limit'
 		return 0
 	end 'exitWaiterMain'
 
@@ -1716,14 +1791,15 @@
 		__Raw.storeRelease(stream, offset: streamStateOffset, value: state)
 	end 'streamEndFound'
 
-	// keptOf is how many of the got bytes that a read added after a stream's length it keeps: all of them, or the ones up to the
-	// stream's limit. A limit caps what is kept and never what is read, since a child that fills a pipe that nothing reads waits for ever.
+	// The reader holds the stream that the waiter must claim to settle the run. Only wake it here.
 	function keptOf(stream Count, length Count, got Count) returns Count
 		let limit = wordAt(stream, offset: streamLimitOffset)
-		if limit == noLimit then return got
-		if length >= limit then return 0
 		let room = __Raw.wrappingSub(limit, right: length)
-		return got if got < room else room
+		if got <= room then return got
+		let wait = wordAt(stream, offset: streamWaitOffset)
+		let cause = cutByOutput if stream == fieldAt(wait, offset: waitOutputOffset) else cutByError
+		if claimCut(wait, cause: cause) then runWaitKicked(wait)
+		return room
 	end 'keptOf'
 
 	// inputWriterMain writes the input of a run to its pipe, in the input record that is its green thread's argument (inputWritten),
@@ -1855,12 +1931,22 @@
 	// deadline in place of WaitDelay. An end of the child's run that came first ends the output with no error, whenever the child
 	// exited, and has the run's answer. A test holds the deadline between the end of the streams and that of the tree
 	// (testHoldDeadlineEnd).
-	function deadlineEnd(wait Count, finds DeadlineFinds)
-		if finds != DeadlineFinds.runEnded or not settled(wait) then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit if finds == DeadlineFinds.childExited else cutBeforeExit)
+	function deadlineEnd(wait Count, finds DeadlineFinds, attached bool = false)
+		if not attached and (finds != DeadlineFinds.runEnded or not settled(wait)) then __Raw.storeRelease(wait, offset: waitCutOffset, value: cutAfterExit if finds == DeadlineFinds.childExited else cutBeforeExit)
+		cutEnd(wait, afterExit: finds == DeadlineFinds.childExited, limit: false)
+	end 'deadlineEnd'
+
+	function cutEnd(wait Count, afterExit bool, limit bool)
 		var complete as bool
-		if finds == DeadlineFinds.childExited 'exited'
-			settleOutputs(wait, endedBy: streamEndedAtDeadline)
-			endHold(true, hold: testHoldDeadlineEnd)
+		if afterExit 'exited'
+			if not limit or not outputEnded(wait) then settleOutputs(wait, endedBy: streamEndedAtDeadline)
+			if limit 'excess'
+				let left = __Raw.loadAcquire(wait, offset: waitLeftVerdictOffset)
+				if heldStreams(wait) == 0 and not endOutlived(wait) and (not exitEndMade(left) or left == leftEnded) then return
+			end 'excess' else 'deadline'
+				if outputLimitCut(runCut(wait)) then return
+				endHold(true, hold: testHoldDeadlineEnd)
+			end 'deadline'
 			complete = endRun(wait, afterExit: true)
 		end 'exited' else 'running'
 			complete = endRun(wait, afterExit: false)
@@ -1871,7 +1957,7 @@
 		end 'complete' else 'survived'
 			outlivedNoted(wait)
 		end 'survived'
-	end 'deadlineEnd'
+	end 'cutEnd'
 
 	// cancelEnd is what a cancel of the coroutine that waits for a run does, once: it ends the wait and leaves the child's tree running, its
 	// end at the exit (exitEnd) not made. Both output streams end with what their pipes hold (settleOutputs) and the input is closed
@@ -1879,7 +1965,6 @@
 	// go (finishRun). Go's exec.CommandContext kills the child at the cancel of its context, since the caller named that context for the
 	// command; a cancel here reaches a run that nothing named it for, and the end that a program asks for is the deadline's.
 	function cancelEnd(wait Count)
-		__Raw.storeRelease(wait, offset: waitCutOffset, value: cutByCancel)
 		settleOutputs(wait, endedBy: streamEndedPlain)
 		inputClose(fieldAt(wait, offset: waitInputOffset))
 	end 'cancelEnd'
