@@ -6,10 +6,50 @@ let renamedRule = "String.byteLength=size"
 
 let renameUse = "rename-write"
 
-// renameOf is rename of the programs by the one rule, its units listed and none walked.
-function renameOf(made TestDirectory, programs ast.StringList) returns RenameWalk
+function requireRenameMethods(p ast.Project, owner String, kind ast.PrimitiveMethods)
+	let methods = ast.methodTable(p.builtins, primitive: kind)
+	for slot in methods.inKeyOrder() 'methods'
+		let name = methods.keyAt(slot)
+		let found = try builtinMethod(p, owner: owner, name: name) otherwise panic("rename missed {owner}.{name}")
+		if found != methods.valueAt(slot) then panic("rename found another method for {owner}.{name}")
+	end 'methods'
+end 'requireRenameMethods'
+
+test 'rename looks up every primitive method by its owner'
+	let p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	for primitive in ast.Primitive.allCases 'primitives'
+		let owner = primitive.word()
+		if let kind = try ast.primitiveMethodsOf(p.builtins, t: primitive.familyIn(p.builtins)) 'table'
+			requireRenameMethods(p, owner: owner, kind: kind)
+		end 'table' else 'absent'
+			if let found = try builtinMethod(p, owner: owner, name: "byteSwapped") 'unexpected'
+				panic("rename found {found} for {owner}.byteSwapped")
+			end 'unexpected'
+		end 'absent'
+	end 'primitives'
+	for slot in p.builtins.stdlibTypeMap.inKeyOrder() 'types'
+		let kind = try ast.primitiveMethodsOf(p.builtins, t: p.builtins.stdlibTypeMap.valueAt(slot)) otherwise continue 'types'
+		requireRenameMethods(p, owner: p.builtins.stdlibTypeMap.keyAt(slot), kind: kind)
+	end 'types'
+end 'rename looks up every primitive method by its owner'
+
+test 'rename changes only the word method whose owner its rule names'
+	var made = TestDirectory.make(renameUse, of: "word")
+	let text = "function main() returns ExitCode\n\tlet word = 0 as Word16\n\treturn 0 if word.byteSwapped() == 0 else 1\nend 'main'\n"
+	let main = writtenHere(made, name: "main.maxon", text: text)
+	var walk = renameOf(made, programs: pathsOf(made.path), rulesText: ["Other.byteSwapped=other", "Word32.byteSwapped=larger", "Word16.byteSwapped=swapped"])
+	walkedHere(walk, index: 0)
+	if (try walk.finish() otherwise panic("rename cannot write")) != 0 then panic("rename failed")
+	requireHeld(main, want: text.replace("byteSwapped", with: "swapped"), what: "the method of Word16")
+	made.ended()
+end 'rename changes only the word method whose owner its rule names'
+
+// renameOf is rename of the programs with its units listed and none walked.
+function renameOf(made TestDirectory, programs ast.StringList, rulesText StringArray = [renamedRule]) returns RenameWalk
 	var rules = RenameRules.create(0)
-	rules.push(try parseRenameRule(renamedRule) otherwise panic("rename: the rule `{renamedRule}` does not parse"))
+	for rule in rulesText 'rules'
+		rules.push(try parseRenameRule(rule) otherwise panic("rename: the rule `{rule}` does not parse"))
+	end 'rules'
 	var walk = RenameWalk.make(rules, preludes: StringArray.create(0), programs: programs, options: made.process.options(project.findHome()))
 	if let _ = try walk.list() 'stopped'
 		panic("rename cannot list its programs")

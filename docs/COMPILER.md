@@ -4623,7 +4623,7 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
 neither published nor kept, and the request is answered when the loop takes that end, or with `-32801` when a change stopped it. A file no document holds has its diagnostics placed in the
 text the check read of it, never in its bytes on disk now. The server's tests hold a
   project's check at each step of its load with `MAXON_LSP_GATES` (CLI_REFERENCE.md, "Environment Variables"), which
-  `loadStep` reads first.
+  `loadStep` reads first. A test listening on the gate's port learns when the check has reached that step.
 - **A snapshot is frozen.** What a check leaves is a `Snapshot`: the project with each module's tree, resolution and typing, the
   diagnostics, placed and in their order, and the modules compiled again. Every request is answered from the last
   whole check's snapshot, so a request reads one version of the texts whatever check runs next. A change to a project while

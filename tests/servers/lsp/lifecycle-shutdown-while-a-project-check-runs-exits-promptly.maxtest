@@ -7,38 +7,27 @@ let BusyCheckFunctionsPerSibling = 400
 let BusyCheckCleanExitCode = 0 as ProcessExitCode
 
 test 'shutdown while a project check runs exits promptly and clean'
-	let root = stagedBusyCheckProject(BusyCheckDirName)
-	var client = LspClient.start()
-	if let exited = try shutDownDuringTheCheck(client, root: root) 'exited'
-		let (code, during) = exited
+	let root = stagedChildProject(BusyCheckDirName)
+	let gate = WorkGate.closedOnCheckOf(root, gatesDirName: "{BusyCheckDirName}-gates")
+	var client = LspClient.start(environment: gate.environment())
+	if let code = try shutDownDuringTheCheck(client, root: root, gate: gate) 'exited'
 		client.release()
+		gate.discard()
 		harness.discardStagedDir(root)
-		try Expect.isTrue(during, message: "`shutdown` was answered after the first check of {BusyCheckSiblingFileCount} sibling files ended, so the case did not ask during it.")
-		Expect.equal(code, expected: BusyCheckCleanExitCode, message: "the server did not exit 0 after `shutdown` then `exit` sent while its project check of {BusyCheckSiblingFileCount} sibling files was running.")
+		Expect.equal(code, expected: BusyCheckCleanExitCode, message: "the server did not exit cleanly while the check was held.")
 	end 'exited' else (e) 'failed'
-		abandonedStagedSession(client, staged: root, failure: e, doing: "the shutdown sequence did not complete while a project check was running", afterwards: ". `waitForExit` gives the server {ServerExitDeadlineMs} ms, far less than the check takes, so a server that waits the check out before exiting fails here.")
+		gate.discard()
+		abandonedStagedSession(client, staged: root, failure: e, doing: "the shutdown sequence did not complete while a project check was held")
 	end 'failed'
 end 'shutdown while a project check runs exits promptly and clean'
 
-// shutDownDuringTheCheck sends `shutdown` and `exit` behind the open, whose first check is then running, and gives the exit
-// code and whether the check still ran when `shutdown` was answered.
-function shutDownDuringTheCheck(mutates client LspClient, root FilePath) returns (ProcessExitCode, bool) throws LspClientError
-	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
-	_ = try client.initializeAtRoot(root)
-	try client.initialized()
-	try client.openDocument(uri, content: harness.WellFormedMainSource)
+function shutDownDuringTheCheck(mutates client LspClient, root FilePath, gate WorkGate) returns ProcessExitCode throws LspClientError
+	_ = try openDuringHeldCheck(client, root: root, gate: gate)
 	try client.shutdown()
-	let during = try firstCheckRuns(client)
+	try requireCheckStillHeld(client)
 	try client.exit()
-	return (try client.waitForExit(), during)
+	return try client.waitForExit()
 end 'shutDownDuringTheCheck'
-
-// firstCheckRuns is whether the project's first load has begun and not ended, by the loading notices that arrived ahead of
-// the last reply.
-function firstCheckRuns(mutates client LspClient) returns bool throws LspClientError
-	let notices = try client.takeProjectLoadingNotices()
-	return notices.count() == 1 and notices.get(0).loading
-end 'firstCheckRuns'
 
 function stagedBusyCheckProject(dirName String) returns FilePath
 	let root = stagedProjectDiagnosticsRoot(dirName)
