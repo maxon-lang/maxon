@@ -1,0 +1,259 @@
+// Loops over floats that update a word where a comparison fails, with a value that is no number among what is compared: a
+// comparison of order and its opposite both fail for it, so the elements that a comparison fails for are not those that its
+// opposite holds for. The six comparisons stand in every program. How each is written and what it updates by are taken in turn
+// by the seed. A program prints the line that the generator computed before the line of each loop (wantedLine).
+
+let floatSidesName = "floatSides"
+
+let floatSidesSeedOffset = 961748927 as Count
+
+// The elements beside one below the bound, one at it, one above it and the ones that are no number.
+let sideDrawnExtra = 4 as Count
+
+// Values are in quarters, which a float holds exactly: the bound is from sideBoundLeast and every element below sideMost.
+let sideBoundLeast = 4 as Count
+
+let sideBoundExtra = 32 as Count
+
+let sideMost = 40 as Count
+
+let sideNoNumbersExtra = 2 as Count
+
+// Where every loop starts, far enough above 0 that no update leaves a word.
+let sideStart = 1000 as SideBits
+
+let sideLargerLeast = 2 as Count
+
+let sideLargerExtra = 8 as Count
+
+// One cell in this many has a bound that is no number, for which every comparison but != fails.
+let sideBoundlessIn = 5 as Count
+
+let sideWritings = 2 as Count
+
+let sideOrders = 2 as Count
+
+let sideAmounts = 2 as Count
+
+let sideNoNumber = "0.0 / 0.0"
+
+typealias SideBits = bits(64)
+
+enum SideComparison
+	less = "<"
+	lessOrEqual = "<="
+	greater = ">"
+	greaterOrEqual = ">="
+	equal = "=="
+	unequal = "!="
+
+	// ordered is what the comparison gives of two numbers.
+	function ordered(a Count, b Count) returns bool
+		return match self 'comparison'
+			less gives a < b
+			lessOrEqual gives a <= b
+			greater gives a > b
+			greaterOrEqual gives a >= b
+			equal gives a == b
+			unequal gives a != b
+		end 'comparison'
+	end 'ordered'
+
+	// holds is what the comparison gives of two values: != alone holds where one is no number.
+	function holds(left SideValue, right SideValue) returns bool
+		let unordered = self == SideComparison.unequal
+		return match left 'left'
+			number(a) gives self.holdsAgainst(a, right: right)
+			noNumber gives unordered
+		end 'left'
+	end 'holds'
+
+	function holdsAgainst(a Count, right SideValue) returns bool
+		let unordered = self == SideComparison.unequal
+		return match right 'right'
+			number(b) gives self.ordered(a, b: b)
+			noNumber gives unordered
+		end 'right'
+	end 'holdsAgainst'
+end 'SideComparison'
+
+typealias SideComparisons = Array with SideComparison
+
+// SideUpdate is what a loop does where its comparison fails: to a word, or to an integer, whose update is checked.
+enum SideUpdate
+	wordPlus
+	wordMinus
+	wordOr
+	wordXor
+	tallyPlus
+	tallyMinus
+
+	function typeName() returns String
+		return match self 'update'
+			wordPlus or
+			wordMinus or
+			wordOr or
+			wordXor gives "SideWord"
+			tallyPlus or
+			tallyMinus gives "SideTally"
+		end 'update'
+	end 'typeName'
+
+	function statement(amount Count) returns String
+		return match self 'update'
+			wordPlus gives "out = out + {amount}"
+			wordMinus gives "out = out - {amount}"
+			wordOr gives "out = out or {amount}"
+			wordXor gives "out = out xor {amount}"
+			tallyPlus gives "out = {kwTry} out + {amount} {kwOtherwise} {panicking("a tally past the word")}"
+			tallyMinus gives "out = {kwTry} out - {amount} {kwOtherwise} {panicking("a tally past the word")}"
+		end 'update'
+	end 'statement'
+
+	function apply(total SideBits, amount SideBits) returns SideBits
+		return match self 'update'
+			wordPlus or
+			tallyPlus gives total + amount
+			wordMinus or
+			tallyMinus gives total - amount
+			wordOr gives total or amount
+			wordXor gives total xor amount
+		end 'update'
+	end 'apply'
+end 'SideUpdate'
+
+typealias SideUpdates = Array with SideUpdate
+
+// SideValue is a value of the program: a number, in quarters, or none.
+union SideValue
+	number(value Count)
+	noNumber
+
+	function isNoNumber() returns bool
+		return match self 'value'
+			number(_) gives false
+			noNumber gives true
+		end 'value'
+	end 'isNoNumber'
+
+	function literal() returns String
+		return match self 'value'
+			number(value) gives quarterText(value)
+			noNumber gives sideNoNumber.clone()
+		end 'value'
+	end 'literal'
+end 'SideValue'
+
+typealias SideElements = Array with SideValue
+
+// SideLoop is one loop of a program: the elements that it compares with bound, and how.
+type SideLoop
+	var comparison as SideComparison
+	var update as SideUpdate
+	var amount as Count
+	// bound is what each element is compared with, on the right of the comparison, or on its left where mirrored.
+	var mirrored as bool
+	// named is whether the comparison is bound by a let and the branch is on that.
+	var named as bool
+	var elements as SideElements
+	var bound as SideValue
+
+	static function make(comparison SideComparison, update SideUpdate, amount Count, mirrored bool, named bool, consumes elements SideElements, consumes bound SideValue) returns SideLoop
+		return SideLoop{comparison: comparison, update: update, amount: amount, mirrored: mirrored, named: named, elements: elements, bound: bound}
+	end 'make'
+
+	// counted is what the loop returns.
+	function counted() returns SideBits
+		var total = sideStart
+		for element in elements 'each'
+			let held = comparison.holds(bound, right: element) if mirrored else comparison.holds(element, right: bound)
+			if not held then total = update.apply(total, amount: amount as SideBits)
+		end 'each'
+		return total
+	end 'counted'
+
+	function lines(name String) returns StringList
+		let compared = "y {comparison.rawValue} x" if mirrored else "x {comparison.rawValue} y"
+		var body = StringList.create(0)
+		if named 'bound'
+			body.push("{kwLet} held = {compared}")
+			body.push("{kwIf} {kwNot} held {kwThen} {update.statement(amount)}")
+		end 'bound' else 'direct'
+			body.push("{kwIf} {kwNot} ({compared}) {kwThen} {update.statement(amount)}")
+		end 'direct'
+		var whole = ["{kwVar} out = {sideStart} {kwAs} {update.typeName()}"]
+		whole.append(labelled("{kwFor} x {kwIn} xs", label: "each", body: body))
+		whole.push("{kwReturn} out")
+		return block("{kwFunction} {name}(xs SideReals, y SideReal) {kwReturns} {update.typeName()}", label: name, body: whole)
+	end 'lines'
+
+	function call(name String) returns String
+		var written = StringList.create(0)
+		for element in elements 'each'
+			written.push(element.literal())
+		end 'each'
+		return "{name}([{written.joined(separator: ", ")}] {kwAs} SideReals, y: {bound.literal()})"
+	end 'call'
+end 'SideLoop'
+
+typealias SideLoops = Array with SideLoop
+
+function sideElements(mutates rng Rand, bound Count) returns SideElements
+	let below = try bound - 1 - rng.pick(bound) otherwise panic("fuzz: a value below 0")
+	let above = try bound + 1 + rng.pick(sideBoundLeast) otherwise panic("fuzz: a value past the word")
+	var elements = [SideValue.number(below), SideValue.number(bound), SideValue.number(above)]
+	for _ in 0 upto rng.pick(sideDrawnExtra) 'drawn'
+		elements.push(SideValue.number(rng.pick(sideMost)))
+	end 'drawn'
+	for _ in 0 upto rng.atLeast(1, extra: sideNoNumbersExtra) 'none'
+		elements.insert(rng.pick(elements.count() + 1), value: SideValue.noNumber)
+	end 'none'
+	return elements
+end 'sideElements'
+
+// sideLoopOf is the loop of one comparison in the cell that the turn takes.
+function sideLoopOf(mutates rng Rand, comparison SideComparison, turn Count) returns SideLoop
+	let named = turn mod sideWritings == 1
+	var left = turn / sideWritings
+	let mirrored = left mod sideOrders == 1
+	left = left / sideOrders
+	let updates = SideUpdate.allCases as SideUpdates
+	let updated = try left mod updates.count() otherwise panic("fuzz: no update to take in turn")
+	let update = try updates.get(updated) otherwise panic("fuzz: an update past the last")
+	left = try left / updates.count() otherwise panic("fuzz: no update to take in turn")
+	let amount = 1 as Count if left mod sideAmounts == 0 else rng.atLeast(sideLargerLeast, extra: sideLargerExtra)
+	left = left / sideAmounts
+	let quarters = rng.atLeast(sideBoundLeast, extra: sideBoundExtra)
+	let elements = sideElements(rng, bound: quarters)
+	let bound = SideValue.noNumber if left mod sideBoundlessIn == 1 else SideValue.number(quarters)
+	return SideLoop.make(comparison, update: update, amount: amount, mirrored: mirrored, named: named, elements: elements, bound: bound)
+end 'sideLoopOf'
+
+function sideLoops(seed Count) returns SideLoops
+	var rng = Rand.new((seed mod maxWord) + floatSidesSeedOffset)
+	var loops = SideLoops.create(0)
+	for (at, comparison) in (SideComparison.allCases as SideComparisons).enumerated() 'comparisons'
+		let turn = try (seed mod maxWord) + at otherwise panic("fuzz: a turn past the word")
+		loops.push(sideLoopOf(rng, comparison: comparison, turn: turn))
+	end 'comparisons'
+	return loops
+end 'sideLoops'
+
+// floatSidesLines are the declarations of the loops of a seed's program and of floatSides, which runs them.
+function floatSidesLines(seed Count) returns StringList
+	var out = StringList.create(0)
+	out.push("{kwTypealias} SideReal = float(f64.min {kwTo} f64.max)")
+	out.push("{kwTypealias} SideReals = Array {kwWith} SideReal")
+	out.push("{kwTypealias} SideWord = bits(64)")
+	out.push("{kwTypealias} SideTally = int(i64.min {kwTo} i64.max)")
+	out.push("")
+	var body = StringList.create(0)
+	for (at, side) in sideLoops(seed).enumerated() 'loops'
+		let name = "sideCounted{at}"
+		eitherDeclared(out, lines: side.lines(name))
+		body.push(printedText("{wantedLine}{side.counted()}"))
+		body.push(printed(side.call(name)))
+	end 'loops'
+	eitherDeclared(out, lines: block("{kwFunction} {floatSidesName}()", label: floatSidesName, body: body))
+	return out
+end 'floatSidesLines'

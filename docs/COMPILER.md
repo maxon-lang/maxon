@@ -8980,7 +8980,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). On some seeds a program also has
   functions that return tuples of numbers, beside `mutates` words, called by name, through another function that returns what
   they return, through a function value and through an interface (`maxon-bin/fuzz/tupled.maxon`), and prints `tuple-wrong` where
-  an element or a word is not the one given (`fuzz.tupledDiffers`). The
+  an element or a word is not the one given (`fuzz.tupledDiffers`).
+  Each program also runs loops over floats
+  that update a word or an integer where one of the six comparisons fails, with values that are no number among the elements and at
+  times as the bound (`maxon-bin/fuzz/floatsides.maxon`), and prints the line that the generator computed before each. The
   generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest`, `fuzzsamples.maxtest` and `fuzzmodules.maxtest` check, without running them, the services lane's program and a
