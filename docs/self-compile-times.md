@@ -2264,6 +2264,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 01:31:42 | b5ce346f | The look whether a slowed sender still names the service is ordered after the clear that its keeper makes without the lock | 580160 | 10478 | 10253 | 10265 | 28329856 | 2160.2 | 2276.5 | eric-pc x64-windows | Instructions +3.58% since f885fe9b | 5523 | 124224 | 2.7 | 0.6 | 1.4 | 33171 | — | 283364192569 (index 97.564978, 8331e678) |
 | 2026-12-30 01:51:16 | ce5d97ac | A list of the processes that the host does not give whole is failed, and not a shorter one | 580171 | 16449 | 16693 | 11464 | 28329920 | 2156.8 | 2276.5 | eric-pc x64-windows | busy machine | 5640 | 124309 | 20.8 | 4.1 | 1.4 | 33764 | — | 283342182070 (index 97.646618, 8331e678) |
 | 2026-12-30 02:17:55 | dbaebb49 | The scheduler lane has no program that takes most of its time, its seeds go where faults are rare, and what stays a gap is written down | 580183 | 11106 | 10730 | 10769 | 28330624 | 2160.8 | 2279.2 | eric-pc x64-windows | busy machine | 5610 | 124309 | 3.3 | 13.2 | 1.4 | 35246 | — | 282883399504 (index 97.682722, 8331e678) |
+| 2026-12-30 02:26:18 | 6e48c89b | A gate that is replaced while it runs starts its next step on macOS too | 580183 | 11827 | 12507 | 10482 | 28330624 | 2158.7 | 2277.1 | eric-pc x64-windows | busy machine | 5628 | 124309 | 10.3 | 7.7 | 0.2 | 39549 | — | 283024629205 (index 97.692178, 8331e678) |
 
 ## Accepted rises
 
@@ -3694,6 +3695,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 01:31:42 | b5ce346f | eric-pc x64-windows | 6 | 51573881 | 11491.9 | 16359 | 1198.8 | 1.998 | 2.22 | 1.81 | — | 31815574 | 2.000 |
 | 2026-12-30 01:51:16 | ce5d97ac | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 16609 | 1203.0 | 1.998 | 2.14 | 1.81 | — | 31815574 | 2.000 |
 | 2026-12-30 02:17:55 | dbaebb49 | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 19781 | 1200.0 | 1.998 | 1.95 | 1.72 | — | 31815574 | 2.000 |
+| 2026-12-30 02:26:18 | 6e48c89b | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 18937 | 1202.5 | 1.998 | 1.29 | 1.65 | — | 31815574 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
