@@ -196,7 +196,7 @@ end 'askerRootOf'
 // file that governs the document (project.governingProjectFile, the outermost as for the command line); that project file; or
 // neither.
 export union Climb
-	tier(dir String, program ast.ProgramChoice)
+	tier(dir String)
 	projectFile(dir String, path String, marked ast.StringList)
 	unrooted
 end 'Climb'
@@ -210,10 +210,7 @@ function climbOf(home ast.Home, path String, folders Folders, mutates walk proje
 	let governing = project.governingProjectFile(dir, ceiling: ceiling, walk: walk)
 	var marked = ast.StringList.create(0)
 	while true 'climb'
-		if project.tierOf(home, path: dir, places: walk.places).isCheckedWhole() 'tier'
-			let program = project.programHolding(dir, path: path, walk: walk)
-			return Climb.tier(dir, program: program)
-		end 'tier'
+		if project.tierOf(home, path: dir, places: walk.places).isCheckedWhole() then return Climb.tier(dir)
 		let governs = match governing 'governing'
 			some(file) gives walk.places.samePlace(project.parentDir(file), b: dir)
 			none gives false
@@ -223,15 +220,10 @@ function climbOf(home ast.Home, path String, folders Folders, mutates walk proje
 			some(top) gives walk.places.samePlace(dir, b: top)
 			none gives false
 		end 'ceiling'
-		if atCeiling 'workspace'
-			var errs = diag.ErrorList.create(0)
-			let program = project.programHolding(dir, path: path, walk: walk)
-			if program.isMarked() or not project.markedPrograms(dir, files: project.SourceFiles.disk(), walk: walk, errs: errs).isEmpty() then return Climb.tier(dir, program: program)
-			break 'climb'
-		end 'workspace'
+		if atCeiling then break 'climb'
 		let above = project.parentDir(dir)
 		if above == dir or above == "" or above == "." then break 'climb'
-		if governing.isSome() and project.programHolding(above, path: dir, walk: walk).isMarked() then marked.push(dir.clone())
+		if governing.isSome() and project.programHolding(above, path: path, walk: walk).isMarked() then marked.push(dir.clone())
 		dir = above
 	end 'climb'
 	return Climb.unrooted
@@ -367,7 +359,7 @@ end 'widenedRoot'
 function placementOf(document Document, consumes climb Climb, files ProjectFiles, trusted bool, mutates places project.Places) returns Placement
 	if not document.isFile then return Placement.checked(ProjectRoot.program(document.path.clone()))
 	return match consumes climb 'climb'
-		tier(dir, program) gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed(), program: program))
+		tier(dir) gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 		projectFile(dir, path, marked) gives placementUnder(document, dir: dir, projectFile: path, files: files, trusted: trusted, places: places, marked: marked)
 		unrooted gives Placement.checked(ProjectRoot.program(document.path.clone()))
 	end 'climb'
@@ -392,8 +384,7 @@ end 'describedIn'
 
 // resolvedPlacementUnder is where the resolution of the project file places the document under it.
 function resolvedPlacementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool, mutates places project.Places, marked ast.StringList) returns Placement
-	let program = programUnder(dir, marked: marked, places: places)
-	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed(), program: program))
+	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 	var at = 0 as Count
 	match projectFileAt(files, path: projectFile, places: places) 'held'
 		some(found) then at = found
@@ -403,7 +394,7 @@ function resolvedPlacementUnder(document Document, dir String, projectFile Strin
 	if entry.ending() then return Placement.waiting(projectFile.clone())
 	return match entry.settled 'settled'
 		some(settled) gives settled.placementOf(document, places: places, marked: marked)
-		none gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir, program: program)
+		none gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir)
 	end 'settled'
 end 'resolvedPlacementUnder'
 
@@ -417,11 +408,11 @@ end 'projectFileAt'
 
 // rosterPlacement is where a document under a project file stands whose run nothing waits for: in no project where its
 // targets could not be read, and in its directory where it declares none.
-function rosterPlacement(roster projectfile.Roster, document Document, dir String, program ast.ProgramChoice) returns Placement
+function rosterPlacement(roster projectfile.Roster, document Document, dir String) returns Placement
 	return match roster 'roster'
 		refused gives Placement.cleared
 		noProjectFile or
-		declared gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed(), program: program))
+		declared gives Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
 	end 'roster'
 end 'rosterPlacement'
 
@@ -436,20 +427,10 @@ function runsTargets(roster projectfile.Roster) returns bool
 end 'runsTargets'
 
 // directoryRootOf is the project of dir that a document in it is checked in: the selection with tests for a file of tests.
-function directoryRootOf(document Document, dir String, consumes settings projectfile.Settings, program ast.ProgramChoice) returns ProjectRoot
-	var selected = settings
-	if program.isMarked() then selected.program = program.clone()
-	if ast.endsWithMaxtest(document.path) then return ProjectRoot.withTests(dir.clone(), settings: selected)
-	return ProjectRoot.directory(dir.clone(), settings: selected)
+function directoryRootOf(document Document, dir String, consumes settings projectfile.Settings) returns ProjectRoot
+	if ast.endsWithMaxtest(document.path) then return ProjectRoot.withTests(dir.clone(), settings: settings)
+	return ProjectRoot.directory(dir.clone(), settings: settings)
 end 'directoryRootOf'
-
-// The climb reads the markers before a target names its source root.
-function programUnder(dir String, marked ast.StringList, mutates places project.Places) returns ast.ProgramChoice
-	for child in marked 'marked'
-		if places.samePlace(project.parentDir(child), b: dir) then return ast.ProgramChoice.marked(ast.lastComponent(child).clone())
-	end 'marked'
-	return ast.ProgramChoice.ordinary
-end 'programUnder'
 
 // PlacedRefusal is a refusal of a project file's run, at the byte of the project file it is shown at: the name of the target
 // that was run, or the file's start for a refusal of the whole file.
@@ -501,9 +482,18 @@ export type Settlement
 	function rootAt(at Count, document Document, mutates places project.Places, marked ast.StringList) returns ProjectRoot
 		let root = roots.rootAt(at)
 		if root.path.endsWith(project.sourceExtension) then return ProjectRoot.single(root.path.clone(), settings: root.settings.clone())
-		let program = programUnder(root.path, marked: marked, places: places)
+		// Only an immediate child can supply a program. A deeper marker excludes the document from this root.
+		var program = ast.ProgramChoice.ordinary
+		for child in marked 'marked'
+			let parent = project.parentDir(child)
+			if places.samePlace(parent, b: root.path) 'selected'
+				program = ast.ProgramChoice.marked(ast.lastComponent(child).clone())
+				break 'marked'
+			end 'selected'
+			if places.placeBelow(parent, dir: root.path).isSome() then return ProjectRoot.program(document.path.clone())
+		end 'marked'
 		let settings = root.settings.clone() if project.isProjectFilePath(document.path) else roots.settingsOfRoot(root.path, program: program, places: places)
-		return directoryRootOf(document, dir: root.path, settings: settings, program: program)
+		return directoryRootOf(document, dir: root.path, settings: settings)
 	end 'rootAt'
 end 'Settlement'
 

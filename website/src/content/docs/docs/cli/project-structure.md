@@ -66,11 +66,14 @@ Name one immediate child of the source directory, excluding dot names, `bin` and
 `.maxonignore` file and its subtree must declare a top-level `main`. Other marked directories, including nested
 ones, stay out of the build. If the only `main` is in a marked child, a plain build suggests the option to select it.
 
-`test` runs the selected directory’s tests with the shared sources. For a path in a marked child of a known source
-root, `check`, `lint` and `test` infer the program. For example, from `src`, `maxon check dev/Main.maxon` checks
-the tool with the shared modules even without a project file. An explicitly named source file behind a nested
-ignore marker is checked on its own. When a path selects a program this way, `lint --fix` and `fix` restrict
-their edits to the file or directory named on the command line.
+`test` runs the selected directory’s tests with the shared sources. When a `.maxproj` target names `src` as its
+source root, `check`, `lint`, `test`, `fix` and the language server can infer the program from a path in a marked
+child of `src`. For example, `maxon check src/dev/Main.maxon` checks the tool with the shared modules.
+`lint --fix` and `fix` restrict their edits to the named file or directory.
+
+Without a target describing the root, `maxon check src/dev/Main.maxon` checks that file on its own. The working
+directory and an editor’s workspace do not select a program. Use `maxon check src --program=dev` to check the tool
+with the shared modules. An explicitly named source file behind a nested ignore marker is checked on its own.
 
 When reading a directory, `lint`, `lint --fix`, `fix`, `qualify` and `rename` also visit each marked child that
 declares a top-level `main`. A call there counts as a use of a shared export. Renaming that export updates the call too.

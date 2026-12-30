@@ -1,0 +1,26 @@
+test 'a marked program in a workspace leaves other files standalone'
+	let root = harness.freshOutsideCheckoutDir("diagnostics-project-workspace-with-program")
+	let caller = ProgramCaller.replace("shared.", with: "")
+	harness.stageTree(root, files: [harness.TreeFile.make("dev/.maxonignore", content: ""), harness.TreeFile.make(ProgramMain, content: caller), harness.TreeFile.make("Helper.maxon", content: ProgramDeclaration), harness.TreeFile.make("dev/Helper.maxon", content: ProgramDeclaration)])
+	let outside = probeProjectDiagnostics(root, fileName: harness.StagedProgramFileName, content: caller)
+	let inside = probeProjectDiagnostics(root, fileName: ProgramMain, content: caller)
+	harness.discardStagedDir(root)
+	try expectProjectDiagnosticCodesAndLines(outside, expected: UnknownFunctionOnLineOnePublished, note: "The workspace alone cannot bring Helper.maxon into the file's scope.")
+	try expectProjectDiagnosticCodesAndLines(inside, expected: UnknownFunctionOnLineOnePublished, note: "The marker alone cannot bring dev/Helper.maxon into the file's scope.")
+end 'a marked program in a workspace leaves other files standalone'
+
+test 'a nested marker under a target leaves an excluded file standalone'
+	let root = stagedProjectDiagnosticsRoot("diagnostics-project-nested-marker")
+	let path = "dev/fixtures/Example.maxon"
+	var files = programReaders()
+	files.push(harness.TreeFile.make("dev/fixtures/.maxonignore", content: ""))
+	files.push(harness.TreeFile.make(path, content: ProgramCaller))
+	harness.stageTree(root, files: files)
+	let uri = fileUriOf(root.join(FilePath.fromSlash(path)))
+	let document = WorkspaceFolderDocument.followedByDefinition(uri, content: ProgramCaller, line: 1, character: 15)
+	let probe = listProjectsIn(ProjectRootsSession.atFolders(projectRootsFolders(root)), documents: [document])
+	harness.discardStagedDir(root)
+	let listed = try soleProject(try listedProjects(probe), note: "Only the excluded file is open.")
+	try Expect.isTrue(listed.isSingleFile, message: "The nested marker excludes the file from dev, but the server assigned it to {listed.rootPath}.")
+	try Expect.isTrue(foldedRootPath(listed.rootPath).endsWith(path), message: listed.rootPath)
+end 'a nested marker under a target leaves an excluded file standalone'

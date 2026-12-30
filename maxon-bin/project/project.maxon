@@ -967,13 +967,17 @@ end 'isLeftOutFileName'
 // ignore marker (DirectoryListing.isWalked). One that cannot be listed is gone into, so that the walk's listing refuses it.
 export function isWalked(dir String, isGiven bool) returns bool
 	if isGiven then return true
-	if isLeftOutDirectoryName(ast.lastComponent(dir)) then return false
 	var walk = Walk.new()
+	return walksDirectory(dir, walk: walk)
+end 'isWalked'
+
+function walksDirectory(dir String, mutates walk Walk) returns bool
+	if isLeftOutDirectoryName(ast.lastComponent(dir)) then return false
 	return match DirectoryListing.of(dir, walk: walk) 'listed'
 		listed(listing) gives listing.isWalked(false)
 		unlistable gives true
 	end 'listed'
-end 'isWalked'
+end 'walksDirectory'
 
 // listDirectory is what a directory of the project read with memory holds.
 function listDirectory(dir String, memory SourceFiles, mutates walk Walk) returns DirectoryListed
@@ -2526,8 +2530,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, test
 			some(decided) gives decided.clone()
 			none panic("project: the file of tests {rootPath} was named with no root of its project")
 		end 'root'
-		if not p.entry.program.isMarked() then p.entry.program = programHolding(root, path: rootPath, walk: walk)
-		let found = testFileProject(rootPath, root: root, walk: walk, errs: errs)
+		let found = testFileProject(rootPath, root: root, walk: walk, errs: errs, program: p.entry.program)
 		if not found.isSome() then return Option.none
 		var held = found.unwrap()
 		if not discoverFilesInto(p, rootPath: held.root, files: held.files, walk: walk, errs: errs) then return Option.none
@@ -2798,10 +2801,10 @@ end 'TestFileProject'
 
 // testFileProject is the project of the file of tests at path in the project at root, with the text of each file as read, or
 // none when a file of it cannot be read, which errs then names.
-export function testFileProject(path String, root String, mutates walk Walk, mutates errs diag.ErrorList) returns Option with TestFileProject
+export function testFileProject(path String, root String, mutates walk Walk, mutates errs diag.ErrorList, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns Option with TestFileProject
 	let file = absolutePath(path)
 	var files = SourceFileList.create(0)
-	match consumes programHolding(root, path: file, walk: walk) 'program'
+	match program 'program'
 		ordinary then break
 		marked(name) then files.push(SourceFile.make(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: name), name: ignoreMarkerName), text: ""))
 	end 'program'
