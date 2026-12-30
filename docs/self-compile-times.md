@@ -2284,6 +2284,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 07:32:39 | b8eb34b1 | Pause main CI while a release branch exists and resume on deletion | 581665 | 10248 | 10216 | 10164 | 28428224 | 2169.6 | 2286.4 | eric-pc x64-windows | Instructions +3.59% since f885fe9b | 5609 | 124309 | 2.8 | 0.3 | 0.8 | 33037 | — | 283864533735 (index 97.574894, 8331e678) |
 | 2026-12-30 08:05:10 | 8cf7e5c0 | Hold the HTTP reader and service senders at the events the cases measure | 581665 | 10694 | 10342 | 10957 | 28428224 | 2175.1 | 2288.0 | eric-pc x64-windows | C2 +9.6%, Cached +3.8% since 5c1c9bb1, Lint +3.9%, Instructions +3.70% since f885fe9b | 5664 | 124309 | 5.7 | 0.9 | 1.4 | 34041 | — | 284055686493 (index 97.682304, 8331e678) |
 | 2026-12-30 08:54:52 | 26985bc6 | A start on Linux whose reaper is ended before its word is a start where the program may run | 581666 | 10380 | 10233 | 10377 | 28428288 | 2165.9 | 2285.6 | eric-pc x64-windows | busy machine | 5600 | 124347 | 6.9 | 1.3 | 0.8 | 34104 | — | 283787193492 (index 97.720943, 8331e678) |
+| 2026-12-30 09:30:33 | 12ee5d96 | Remove `Option` from Maxon: a lookup that can miss throws | 589941 | 9957 | 10616 | 10231 | 28493184 | 2167.1 | 2285.3 | eric-pc x64-windows | Instructions +0.91% since f885fe9b | 5500 | 124634 | 5.8 | 2.7 | 0.9 | 32095 | — | 279779856361 (index 95.053856, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3734,6 +3735,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 07:32:39 | b8eb34b1 | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 15734 | 1197.0 | 1.998 | 2.22 | 1.81 | — | 31857283 | 2.000 |
 | 2026-12-30 08:05:10 | 8cf7e5c0 | eric-pc x64-windows | 6 | 51773988 | 11498.4 | 17015 | 1204.5 | 1.998 | 1.49 | 1.69 | — | 31857283 | 2.000 |
 | 2026-12-30 08:54:52 | 26985bc6 | eric-pc x64-windows | 6 | 51773998 | 11498.4 | 15640 | 1198.5 | 1.998 | 2.24 | 1.82 | — | 31857283 | 2.000 |
+| 2026-12-30 09:30:33 | 12ee5d96 | eric-pc x64-windows | 6 | 46491166 | 11313.5 | 16015 | 1202.8 | 1.998 | 2.25 | 1.84 | — | 27570169 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
