@@ -2262,6 +2262,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 01:03:03 | 8817dd52 | A CPU profile keeps its header and every whole sample that its file has room for | 580176 | 11892 | 11265 | 11726 | 28330752 | 2155.6 | 2277.6 | eric-pc x64-windows | busy machine | 5597 | 124221 | 47.0 | 4.4 | 2.0 | 34393 | — | 283329865778 (index 97.839391, 8331e678) |
 | 2026-12-30 01:18:46 | b388ef66 | Infer programs only under a source root described by a target | 580160 | 10602 | 10628 | 10648 | 28329856 | 2162.8 | 2279.8 | eric-pc x64-windows | busy machine | 5541 | 124223 | 6.1 | 2.7 | 0.4 | 36315 | — | 283339516710 (index 97.521833, 8331e678) |
 | 2026-12-30 01:31:42 | b5ce346f | The look whether a slowed sender still names the service is ordered after the clear that its keeper makes without the lock | 580160 | 10478 | 10253 | 10265 | 28329856 | 2160.2 | 2276.5 | eric-pc x64-windows | Instructions +3.58% since f885fe9b | 5523 | 124224 | 2.7 | 0.6 | 1.4 | 33171 | — | 283364192569 (index 97.564978, 8331e678) |
+| 2026-12-30 01:51:16 | ce5d97ac | A list of the processes that the host does not give whole is failed, and not a shorter one | 580171 | 16449 | 16693 | 11464 | 28329920 | 2156.8 | 2276.5 | eric-pc x64-windows | busy machine | 5640 | 124309 | 20.8 | 4.1 | 1.4 | 33764 | — | 283342182070 (index 97.646618, 8331e678) |
 
 ## Accepted rises
 
@@ -3690,6 +3691,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 01:03:03 | 8817dd52 | eric-pc x64-windows | 6 | 51573756 | 11491.9 | 19796 | 1199.1 | 1.998 | 3.27 | 1.96 | — | 31815600 | 2.000 |
 | 2026-12-30 01:18:46 | b388ef66 | eric-pc x64-windows | 6 | 51573879 | 11491.9 | 17203 | 1209.5 | 1.998 | 2.37 | 1.83 | — | 31815574 | 2.000 |
 | 2026-12-30 01:31:42 | b5ce346f | eric-pc x64-windows | 6 | 51573881 | 11491.9 | 16359 | 1198.8 | 1.998 | 2.22 | 1.81 | — | 31815574 | 2.000 |
+| 2026-12-30 01:51:16 | ce5d97ac | eric-pc x64-windows | 6 | 51574713 | 11492.3 | 16609 | 1203.0 | 1.998 | 2.14 | 1.81 | — | 31815574 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
