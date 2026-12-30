@@ -1,0 +1,155 @@
+// The door of the ownership lane that names an enum's case in a lazy argument, which the callee reads on more than one way, so that each way
+// past the first takes a copy of the argument's code and of the switch over the cases in it. The cells are taken in turn by the seeds, one
+// by each, and a case names every case of its enum on every way. The interpreter runs the copies too, so a case holds each text to the
+// generator's own.
+
+// LazyReader is the callee that reads the parameter.
+enum LazyReader
+	branched = "a function that reads it on two ways"
+	matched = "a function that reads it on three ways"
+	forwarded = "a function that hands it on to one that reads it on two ways"
+	method = "a method that reads it on two ways"
+end 'LazyReader'
+
+// LazyNaming is what the argument makes of the case's name.
+enum LazyNaming
+	alone = "the name"
+	beside = "the name beside an owned String"
+	twice = "the names of two cases"
+end 'LazyNaming'
+
+// lazyHueNames are the names of the cases of an enum, of which a cell takes the first ones.
+let lazyHueNames = ["red", "green", "blue", "amber", "violet"]
+
+// lazyHueCounts are how many cases an enum of the door has.
+let lazyHueCounts = [2 as Count, 3, 5]
+
+// lazyWays is how many ways a callee of the door reads its parameter on, where it reads it on the most.
+let lazyWays = 3 as LazyWays
+
+typealias LazyWays = int(2 to 3)
+
+type LazyNameCell
+	var reader as LazyReader
+	var naming as LazyNaming
+	var hues as Count
+
+	static function make(reader LazyReader, naming LazyNaming, hues Count) returns LazyNameCell
+		return LazyNameCell{reader: reader, naming: naming, hues: hues}
+	end 'make'
+
+	function text() returns String
+		return "{naming.rawValue}, of an enum of {hues} cases, in a lazy argument of {reader.rawValue}"
+	end 'text'
+
+	// argument is the lazy argument, which names each and, where it names two, the case after it.
+	function argument() returns String
+		return match naming 'naming'
+			alone gives "each.name"
+			beside gives quoted("{braced("each.name")} of {braced("text")}")
+			twice gives quoted("{braced("each.name")} before {braced("next.name")}")
+		end 'naming'
+	end 'argument'
+end 'LazyNameCell'
+
+typealias LazyNameCells = Array with LazyNameCell
+
+// readerWays is how many ways the reader of a cell has.
+function readerWays(reader LazyReader) returns LazyWays
+	return match reader 'reader'
+		matched gives lazyWays
+		branched or
+		forwarded or
+		method gives 2
+	end 'reader'
+end 'readerWays'
+
+function lazyNameCells() returns LazyNameCells
+	var out = LazyNameCells.create(0)
+	for reader in LazyReader.allCases 'readers'
+		for naming in LazyNaming.allCases 'namings'
+			for hues in lazyHueCounts 'hues'
+				out.push(LazyNameCell.make(reader, naming: naming, hues: hues))
+			end 'hues'
+		end 'namings'
+	end 'readers'
+	return out
+end 'lazyNameCells'
+
+function lazyNameCellInTurn(turn Count) returns LazyNameCell
+	let cells = lazyNameCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'lazyNameCellInTurn'
+
+// sayingReader is a callee that gives the text of its lazy parameter said on the way that way takes, which ways says in order.
+function sayingReader(name String, receiver String, ways LazyWays) returns StringList
+	let head = signature(name, receiver: receiver, parameters: "way Tag, {kwLazy} said String", result: "String")
+	var body = StringList.create(0)
+	for way in 0 upto ways - 1 'ways'
+		body.append(labelled("{kwIf} way == {way}", label: "way{way}", body: ["{kwReturn} {quoted(sayingOn(way, ways: ways, said: braced("said")))}"]))
+	end 'ways'
+	body.push("{kwReturn} {quoted(sayingOn(ways as Count, ways: ways, said: braced("said")))}")
+	return method(head, name: name, body: body)
+end 'sayingReader'
+
+// sayingOn is what a reader of so many ways gives on the way that way takes, the last one where way names none before it.
+function sayingOn(way Count, ways LazyWays, said String) returns String
+	return "way {way} says {said}" if way < ways - 1 else "another says {said}"
+end 'sayingOn'
+
+// lazyWanted is what the calls of a case give, in their order, where names are those of the cases of its enum.
+function lazyWanted(cell LazyNameCell, names StringList) returns StringList
+	var out = StringList.create(0)
+	var before = table.itemAt(names, at: 0).clone()
+	for name in names 'names'
+		let said = match cell.naming 'naming'
+			alone gives name.clone()
+			beside gives "{name} of {braced("text")}"
+			twice gives "{name} before {before}"
+		end 'naming'
+		for way in 0 upto lazyWays as Count 'ways'
+			let taken = (way + 1) mod lazyWays if cell.reader == LazyReader.forwarded else way
+			out.push(quoted(sayingOn(taken, ways: readerWays(cell.reader), said: said)))
+		end 'ways'
+		before = name.clone()
+	end 'names'
+	return out
+end 'lazyWanted'
+
+// lazyNamedCase calls the reader of the cell for each case of its enum on each way.
+function lazyNamedCase(d CaseDraw, helper String) returns CaseText
+	let cell = d.lazyNameCell()
+	let hue = "{helper}Hue"
+	let reads = "{helper}Reads"
+	let hands = "{helper}Hands"
+	let teller = "{helper}Teller"
+	var names = StringList.create(0)
+	for i in 0 upto cell.hues 'names'
+		names.push(table.itemAt(lazyHueNames, at: i).clone())
+	end 'names'
+	var helpers = [block("{kwEnum} {hue}", label: hue, body: names.clone())]
+	let ways = readerWays(cell.reader)
+	match cell.reader 'reader'
+		branched or
+		matched or
+		forwarded then helpers.push(sayingReader(reads, receiver: "", ways: ways))
+		method then helpers.push(typeDeclaration("{kwType} {teller}", name: teller, fields: ["{kwVar} told {kwAs} Tag"], methods: [factory("pick Tag", fields: "told: pick"), sayingReader("reads", receiver: "", ways: ways)]))
+	end 'reader'
+	if cell.reader == LazyReader.forwarded then helpers.push(method(signature(hands, receiver: "", parameters: "way Tag, {kwLazy} said String", result: "String"), name: hands, body: ["{kwReturn} {reads}((way + 1) mod {lazyWays}, said: said)"]))
+	let callee = match cell.reader 'callee'
+		branched or
+		matched gives reads
+		forwarded gives hands
+		method gives "teller.reads"
+	end 'callee'
+	var body = StringList.create(0)
+	if cell.reader == LazyReader.method then body.push("{kwLet} teller = {teller}.make(pick)")
+	if cell.naming == LazyNaming.beside then body.push("{kwLet} text = {made("named")}")
+	if cell.naming == LazyNaming.twice then body.push("{kwVar} next = {hue}.{table.itemAt(names, at: 0)}")
+	body.append(["{kwLet} wanted = [{lazyWanted(cell, names: names).joined(separator: ", ")}]", "{kwVar} at = 0 {kwAs} ElementIndex"])
+	let want = tried("wanted.get(at)", fallback: panicking("a call past those wanted"))
+	var turn = labelled("{kwFor} way {kwIn} 0 {kwUpto} {lazyWays}", label: "ways", body: ["mustRead({callee}(way, said: {cell.argument()}), want: {want})", "at = {tried("at + 1", fallback: panicking("more calls than an index counts"))}"])
+	if cell.naming == LazyNaming.twice then turn.push("next = each")
+	body.append(labelled("{kwFor} each {kwIn} {hue}.allCases", label: "hues", body: turn))
+	return hookCase(body, helpers: helpers, facts: cell.text(), verdict: HookVerdict.legal())
+end 'lazyNamedCase'

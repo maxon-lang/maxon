@@ -21,11 +21,14 @@ enum FormDifference
 	setsVariable = "it runs later: the variable has no value where the caller goes on"
 	// awaitsLazily is a call in the argument of a lazy parameter.
 	awaitsLazily = "it awaits: a lazy argument runs inside the callee, where it reads the parameter, and holds no await"
+	// handsLazily is a call whose lazy argument reads a lazy parameter of the function that makes the call.
+	handsLazily = "it runs later: the argument of a lazy parameter lives until the call that was given it ends"
 
 	function code() returns String
 		return match self 'difference'
 			setsVariable gives diag.errUnsupportedFeature
-			awaitsLazily gives diag.errLazyArgumentForm
+			awaitsLazily or
+			handsLazily gives diag.errLazyArgumentForm
 		end 'difference'
 	end 'code'
 end 'FormDifference'
@@ -98,16 +101,17 @@ end 'KeptSpan'
 typealias KeptSpans = Array with KeptSpan
 
 // FormFunction is a function of a case: its name, the name that tells it from the methods of other types (functionKey), its
-// nodes and the spans in which it keeps a promise.
+// nodes, the spans in which it keeps a promise and its lazy parameters.
 type FormFunction
 	var name as String
 	var key as String
 	var number as Count
 	var nodes as ast.NodeIDList
 	var kept as KeptSpans
+	var lazies as StringList
 
-	static function make(consumes name String, consumes key String, number Count, consumes nodes ast.NodeIDList, consumes kept KeptSpans) returns FormFunction
-		return FormFunction{name: name, key: key, number: number, nodes: nodes, kept: kept}
+	static function make(consumes name String, consumes key String, number Count, consumes nodes ast.NodeIDList, consumes kept KeptSpans, consumes lazies StringList) returns FormFunction
+		return FormFunction{name: name, key: key, number: number, nodes: nodes, kept: kept, lazies: lazies}
 	end 'make'
 end 'FormFunction'
 
@@ -188,7 +192,7 @@ function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) 
 	for one in formableCalls(source, m: m, cases: cases) 'calls'
 		if writtenName(m.tree, call: one.node).isIn(unstarted) then continue 'calls'
 		let unit = caseNumbered(cases, number: one.number)
-		if let difference = try differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes) 'differs'
+		if let difference = try differenceOf(m.tree, call: one.node, callees: callees, within: one.within) 'differs'
 			// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
 			// refusing the call would take away what its refusal comes from.
 			if unit.calmed() or unit.refused() then continue 'calls'
@@ -335,7 +339,11 @@ function formFunctions(m ast.ParsedModule, lines LineStarts, cases OwnershipCase
 		let number = try caseAt(cases, line: lineOfOffset(lines, at: m.tree.startOf(f.decl.id) as Count)) otherwise continue 'functions'
 		let nodes = functionNodes(m.tree, f: f)
 		let kept = keptSpans(m.tree, nodes: nodes)
-		out.push(FormFunction.make(f.decl.name.clone(), key: functionKey(f), number: number, nodes: nodes, kept: kept))
+		var lazies = StringList.create(0)
+		for param in f.decl.params 'params'
+			if param.lazy != "" then lazies.push(param.name.clone())
+		end 'params'
+		out.push(FormFunction.make(f.decl.name.clone(), key: functionKey(f), number: number, nodes: nodes, kept: kept, lazies: lazies))
 	end 'functions'
 	return out
 end 'formFunctions'
@@ -549,9 +557,22 @@ function isAwaitedLazily(tree ast.Tree, call ast.NodeID, callees FormCallees, no
 	return false
 end 'isAwaitedLazily'
 
-function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns FormDifference throws Miss
+// isHandedLazily is whether an argument that the call gives a lazy parameter reads one of the function that makes the call.
+function isHandedLazily(tree ast.Tree, call ast.NodeID, callees FormCallees, lazies StringList) returns bool
+	for argument in argumentsOf(tree, call: call, listed: callees.lazyTakes) 'lazy'
+		var held = ast.NodeIDList.create(0)
+		ast.subtreeNodes(tree, root: argument, out: held)
+		for node in held 'nodes'
+			if tree.kindOf(node) == ast.NodeKind.nameExpr and lazies.contains(ast.nameExprName(tree, id: node)) then return true
+		end 'nodes'
+	end 'lazy'
+	return false
+end 'isHandedLazily'
+
+function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, within FormFunction) returns FormDifference throws Miss
 	if takesSets(tree, call: call, callees: callees) then return FormDifference.setsVariable
-	if isAwaitedLazily(tree, call: call, callees: callees, nodes: nodes) then return FormDifference.awaitsLazily
+	if isAwaitedLazily(tree, call: call, callees: callees, nodes: within.nodes) then return FormDifference.awaitsLazily
+	if isHandedLazily(tree, call: call, callees: callees, lazies: within.lazies) then return FormDifference.handsLazily
 	throw Miss.notFound
 end 'differenceOf'
 
@@ -826,7 +847,9 @@ function branchedCalls(source String, calmedSource String, cases OwnershipCases,
 	var drawnFor = 0 as Count
 	var nth = 0 as Count
 	for one in formableCalls(source, m: m, cases: cases) 'calls'
-		if takesSets(m.tree, call: one.node, callees: callees) or isAwaitedLazily(m.tree, call: one.node, callees: callees, nodes: one.within.nodes) then continue 'calls'
+		if let _ = try differenceOf(m.tree, call: one.node, callees: callees, within: one.within) 'differs'
+			continue 'calls'
+		end 'differs'
 		if one.number != drawnFor 'another'
 			// Seeds that would run past a word share their draws, which no run of the lane reaches.
 			rng = Rand.new(try (seed mod (maxWord / caseSeeds)) * caseSeeds + one.number otherwise panic("fuzz: a seed of the forms past a word"))

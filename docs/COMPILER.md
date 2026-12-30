@@ -9317,6 +9317,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   So are those of a case that copies a field and gives the field another value, with nothing between that could keep the compiler from
   moving the old value out in place of the copy (`maxon-bin/fuzz/takenfields.maxon`): where the field and its record lie, whether the
   copy meets another value or goes on by one way alone, and whether a method does it or the case itself.
+  And so are those of a case that names an enum's case in a lazy argument (`maxon-bin/fuzz/lazynames.maxon`), whose callee reads it on
+  two or three ways, straight or through a function that hands it on: each way holds a copy of the switch over the enum's cases, and the
+  case prints every name on every way.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
