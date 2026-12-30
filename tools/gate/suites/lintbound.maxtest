@@ -6,8 +6,15 @@ function expectLintMetricsFails(metricsText String, saying StringArray)
 	panic("expected checkCompilerLintMetrics to fail, but it passed")
 end 'expectLintMetricsFails'
 
+function boundOf(target String) returns Count
+	return try compilerLintRemadeBound(target) otherwise panic("{target} has no bound")
+end 'boundOf'
+
 test 'lintbound: passing compiler lint metrics pass'
-	let tsv = "compile\tlinted\t1\t2\t3\t4\t5\t6\ntestless\tskipped\tnone\t\nlater_target\tx64-linux\tincremental\t18\nlater_target\tarm64-linux\tincremental\t18\nlater_target\tarm64-macos\tincremental\t17\nlater_target\twasm32-wasi\tincremental\t31\n"
+	var tsv = "compile\tlinted\t1\t2\t3\t4\t5\t6\ntestless\tskipped\tnone\t\n"
+	for target in ["x64-linux", "arm64-linux", "arm64-macos", "wasm32-wasi"] 'targets'
+		tsv = "{tsv}later_target\t{target}\tincremental\t{boundOf(target)}\n"
+	end 'targets'
 	try checkCompilerLintMetrics(tsv) otherwise (error) 'failed'
 		panic("valid compiler lint metrics failed:\n{error.text()}")
 	end 'failed'
@@ -29,8 +36,10 @@ test 'lintbound: whole compile fallback fails naming target and whole'
 end 'lintbound: whole compile fallback fails naming target and whole'
 
 test 'lintbound: exceeding remade bound fails naming target, counts, remade modules, reasons, and bound file'
-	let tsv = "testless\tskipped\tnone\t\nlater_target\tx64-linux\tincremental\t19\nlater_remade\tx64-linux\t\t#if os\nlater_remade\tx64-linux\tdriver\tdepends on (root)\n"
-	expectLintMetricsFails(tsv, saying: ["x64-linux", "19", "18", "(root) (#if os)", "driver (depends on (root))", "tools/gate/suites/lintbound.maxon"])
+	let bound = boundOf("x64-linux")
+	let past = bound + 1
+	let tsv = "testless\tskipped\tnone\t\nlater_target\tx64-linux\tincremental\t{past}\nlater_remade\tx64-linux\t\t#if os\nlater_remade\tx64-linux\tdriver\tdepends on (root)\n"
+	expectLintMetricsFails(tsv, saying: ["x64-linux", "{past}", "{bound}", "(root) (#if os)", "driver (depends on (root))", "tools/gate/suites/lintbound.maxon"])
 end 'lintbound: exceeding remade bound fails naming target, counts, remade modules, reasons, and bound file'
 
 test 'lintbound: missing testless row fails cleanly'

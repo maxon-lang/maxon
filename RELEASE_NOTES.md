@@ -245,11 +245,6 @@ release's version as its heading when the release is cut.
 
 #### Enums and unions
 
-- Inside a module that has the name of an enum or a union, or in code that sees both, a member that the compiler gives the
-  type is the type's: `color.allCases`, `color.fromName` and `color.fromRawValue` are those of the enum `color`, where 0.7.0
-  read `color` as the module.
-  Fix: give the module's own declaration of such a name another one.
-
 - A `match` or a conditional expression whose arms give one constant is held to what it runs, alone or inside an operator,
   a `try` or a copy. An operator, a `try` or a `.clone()` around one gave the constant and never made the calls, so a throw
   there was lost (`1 + match ...`, `-(1 if f() else 1)`). Alone, an arm that threw with nothing to catch it went on with a

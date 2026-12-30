@@ -896,12 +896,28 @@ function isShadowedHead(mutates r Resolver, p ast.Project, ms ast.ModuleState, n
 end 'isShadowedHead'
 
 // headNamesBare is whether `head.member`, where bare lookup finds bare for head, reads head as that declaration rather than as
-// the module of that name: a constant does, a type that declares member does, and any declaration where no module has the name.
+// the module of that name: a constant does, a type that declares member does, and any declaration where no module has the name. A
+// member that the compiler gives a type yields to what the module holds under its name.
 function headNamesBare(mutates r Resolver, p ast.Project, ms ast.ModuleState, head String, bare ast.DeclRef, member String) returns bool
 	if ast.declNodeID(p, ref: bare) != 0 and ast.declIsConst(p, ref: bare) then return true
 	if isRefType(p, ref: bare) and resolvesDeclMember(r, p: p, ms: ms, ref: bare, memberName: member) then return true
-	return not isModuleRoot(p, module: r.modID, name: head)
+	if not isModuleRoot(p, module: r.modID, name: head) then return true
+	return isRefType(p, ref: bare) and suppliesDeclMember(p, ref: bare, memberName: member) and not moduleHolds(r, p: p, head: head, member: member)
 end 'headNamesBare'
+
+// moduleHolds is whether the module that the head of a qualified name stands for has a declaration or a module called member.
+function moduleHolds(r Resolver, p ast.Project, head String, member String) returns bool
+	let rest = [member.clone()]
+	return match ast.qualifiedStart(p, module: r.modID, head: head, rest: rest) 'start'
+		module(first) gives match ast.walkQualified(p, from: r.modID, start: first, rest: rest) 'end'
+			modules gives true
+			declares gives true
+			undeclared gives false
+		end 'end'
+		absent gives false
+		ambiguous gives true
+	end 'start'
+end 'moduleHolds'
 
 // noteAliasedSendError notes where a send error is all that the typealias target tr names.
 function noteAliasedSendError(mutates r Resolver, tr ast.NodeID)
@@ -1031,13 +1047,12 @@ function isNameBound(r Resolver, name String) returns bool
 end 'isNameBound'
 
 // resolvesDeclMember decides from what the module that declares the type writes, since its declare stage, which fills the
-// type's entry, may not have run yet: a static function or a case of that name, or a member that the compiler gives such a
-// declaration. Only the standard library's entries are complete before every resolve, and they hold built-in members that its
-// declarations do not write. A static function that does not exist for the module is none (concealsStatic).
+// type's entry, may not have run yet: a static function or a case of that name. Only the standard library's entries are
+// complete before every resolve, and they hold built-in members that its declarations do not write. A static function that does
+// not exist for the module is none (concealsStatic).
 function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
 	let slot = ast.declMembersSlot(r.declMembers, p: p, ref: ref)
 	if r.declMembers.valueAt(slot).members.contains(memberName) then return not concealsStatic(p, ref: ref, memberName: memberName, from: r.modID)
-	if suppliesDeclMember(p, ref: ref, memberName: memberName) then return true
 	match ast.moduleDecl(p, ref: ref) 'k'
 		typeDecl(_) then return stdlibHasMethod(p, ms: ms, ref: ref, memberName: memberName)
 		enumDecl(_) then return stdlibHasCase(p, ms: ms, ref: ref, memberName: memberName)
@@ -1050,6 +1065,7 @@ function resolvesDeclMember(mutates r Resolver, p ast.Project, ms ast.ModuleStat
 	end 'k'
 end 'resolvesDeclMember'
 
+// suppliesDeclMember is whether the compiler gives the declaration ref a member that is written after its name.
 function suppliesDeclMember(p ast.Project, ref ast.DeclRef, memberName String) returns bool
 	return match ast.moduleDecl(p, ref: ref) 'k'
 		typeDecl(td) gives ast.suppliesForeignStatic(ast.declaredForeignKind(td), name: memberName) or (td.isService and memberName == ast.messageUnionMember)
