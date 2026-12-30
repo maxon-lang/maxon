@@ -85,6 +85,7 @@ not built from the sources as they are. `maxon run build` at the root (the task 
 builds with only a release installed: `maxon.maxtasks` is compiled by the installed release the pin `tools/scripts/release-tag` names, never by the tree's
 compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it). `maxon run` in a checkout, by any other compiler, a stale build of the tree included, hands the command to that release, which also judges the file for `check`, `lint`, `fix` and the language server, so it
 keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
+`gate build --dev` builds `maxon-dev` too, the compiler's development program (`maxon-bin\dev\`, `docs/MAXON_DEV.md`), by the C1 that built `maxon`.
 
 ```powershell
 .\tools\gate.ps1 check
@@ -95,7 +96,7 @@ is the gate (`.\tools\gate.ps1 check`): it builds one compiler through C1, as `g
 `fmt --check`, the samples of the documents (every Maxon block of each tracked Markdown page: a program, a ```` ```maxon fragment ````
 in its surroundings, a ```` ```maxon error ```` with its refusals, and shown output; `docs/COMPILER.md`, "Tests"), the corpus, the corpus again for `--target=x64-linux` (compiled for Linux and run under WSL, so WSL and
 a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
-`specs/passed.txt` lists does not pass) and `fuzz`. Every file of `stdlib/` is edited by hand but the curves' generated
+`specs/passed.txt` lists does not pass), and `fuzz` by `maxon-dev`. Every file of `stdlib/` is edited by hand but the curves' generated
 `CombTables.maxon`, which the step `curve tables` holds to what `.\tools\gate.ps1 stdlib` writes.
 `.\tools\seed.ps1` (`./tools/seed.sh`), which start `gate seed`, freeze and publish a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
 itself), `gate build`, `release freeze-seed` (that compiler builds `maxon-bin/` for each native target, packaged as a

@@ -30,14 +30,14 @@ let streamPartLines = 20 as Count
 let streamPartBytes = 2000 as Count
 
 // HashPins are the hash seed and tier of a run, which every program of it is given and each failure names, maxon's: the seed
-// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs, which a
-// program of another runner has by runningOn. A run on the machine model takes nothing of them that was not named (modelled).
+// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs. A
+// WebAssembly component and the interpreter take the software tier instead (onSoftwareHost). A run on the machine model takes
+// nothing of them that was not named (modelled).
 type HashPins
 	var seed as String
 	var tier as String
 	// seedNamed and tierNamed are whether the environment or a program's assignment named the seed and the tier. A run on the
-	// machine model keeps what was named (modelled), and an interpreted run keeps a named tier: the host's best, which the run
-	// takes otherwise, is a native program's alone (interpreted).
+	// machine model keeps what was named (modelled), and `interp` gives its program a named tier (forInterpCommand).
 	var seedNamed as bool
 	var tierNamed as bool
 	// program is the program whose command a rerun line names.
@@ -72,21 +72,25 @@ type HashPins
 		return pinned
 	end 'under'
 
-	// runningOn is the pins of a program that runner starts: the tier is the best that the program's own target runs, where none was
-	// named, and not the host's best. A native program and one through WSL (an x64 Linux one, on the same processor) run the host's
-	// best; a WebAssembly component has no AES rounds, wasm32 runs the software fold alone (wiki, Design-hashing), whatever the
-	// host's processor has, so asking it for the aes tier would end it with "aes is not available". A tier that was named is the
-	// named one, which the program refuses if it cannot run.
+	// runningOn is the pins of a program of the run that runner starts. A native program and one through WSL (an x64 Linux one, on
+	// the same processor) run on this machine's, under the run's tier: a named one that the processor lacks is refused by the
+	// program. A WebAssembly component runs on none.
 	function runningOn(runner TargetRunner) returns HashPins
-		var pinned = self.clone()
-		if tierNamed then return pinned
-		match runner 'runner'
+		return match runner 'runner'
 			native or
-			wsl then break
-			wasmtime then pinned.tier = ir.hashTierSoftwareName
+			wsl gives self.clone()
+			wasmtime gives self.onSoftwareHost()
 		end 'runner'
-		return pinned
 	end 'runningOn'
+
+	// onSoftwareHost is the pins of a program of the run that a host with the software fold alone runs, a WebAssembly component
+	// or the interpreter (wiki, Design-hashing): that tier even where the run is named another, which was named for the programs
+	// on this machine's processor. A tier that a program's own assignments name replaces the run's (programAssignments).
+	function onSoftwareHost() returns HashPins
+		var pinned = self.clone()
+		pinned.tier = ir.hashTierSoftwareName
+		return pinned
+	end 'onSoftwareHost'
 
 	function reportLine() returns String
 		return "{ir.hashSeedVariable}={seed} {ir.hashTierVariable}={tier}"
@@ -102,14 +106,17 @@ type HashPins
 		return replay.line(program, seed: seed, tier: tier.clone() if tierNamed else "", arguments: arguments)
 	end 'rerunAutoTier'
 
-	function rerunNote(arguments StringArray, autoTier bool = false) returns String
+	// rerunNote is what a failure says of the pins that the failed program ran under, with the command that runs it again under
+	// these. ranOnSoftwareHost says which the program ran under: these, or those of a software host (onSoftwareHost).
+	function rerunNote(arguments StringArray, autoTier bool = false, ranOnSoftwareHost bool = false) returns String
 		let line = self.rerunAutoTier(arguments) if autoTier else self.rerun(arguments)
-		return " ({self.reportLine()}; rerun: {line})"
+		let ran = self.onSoftwareHost() if ranOnSoftwareHost else self.clone()
+		return " ({ran.reportLine()}; rerun: {line})"
 	end 'rerunNote'
 end 'HashPins'
 
 // workerEnvironment gives a worker of a run the run's seed, so that what it runs and names is the run's. The tier it takes as
-// the run did: a named one is inherited, and naming the host's best would bind the worker's interpreter to it.
+// the run did: a named one is inherited, and naming the host's best would have the worker take it for named.
 function workerEnvironment(seed String) returns Environment
 	var pinned = EnvMap.create()
 	pinned.upsert(ir.hashSeedVariable.clone(), value: seed.clone())

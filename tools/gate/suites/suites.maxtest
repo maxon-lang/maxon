@@ -460,6 +460,33 @@ test 'the step of the scheduler lane is the one the table of fuzz lanes names fo
 	if not fuzzRunNamed(schedulerFuzzStep).flags.contains("--scheduler") then panic("{schedulerFuzzStep} runs another lane")
 end 'the step of the scheduler lane is the one the table of fuzz lanes names for it'
 
+// The compiler is given by a name that no file has, so a step that runs it builds nothing.
+test 'the fuzz steps alone run the development program'
+	var fuzzing = StringArray.create(0)
+	for run in fuzzRuns() 'runs'
+		fuzzing.push(run.step.clone())
+	end 'runs'
+	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
+		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
+		for s in suite.steps() 'steps'
+			let development = s.program() == Program.maxonDev
+			if development != fuzzing.contains(s.name) then panic("{h.target}: the step {s.name} runs the wrong program")
+			if development then continue 'steps'
+			let runner = try suite.runnerOf(s.program()) otherwise panic("{s.name} has no runner")
+			if runner != "maxon" then panic("{h.target}: the step {s.name} is run by {runner}")
+		end 'steps'
+	end 'hosts'
+end 'the fuzz steps alone run the development program'
+
+// A check of the compiler's tree meets every module of it only as the development program's compile.
+test 'every step that compiles or lints the compiler\'s tree takes the development program'
+	for tree in trees() 'trees'
+		for command in [tree.command(checkVerb, flags: StringArray.create(0)), tree.lintCommand()] 'commands'
+			if command.contains(compilers.developmentProgramFlag) != (tree.root == compilerRoot) then panic("{command.joined(separator: " ")} takes the wrong program")
+		end 'commands'
+	end 'trees'
+end 'every step that compiles or lints the compiler\'s tree takes the development program'
+
 test 'the plain fuzz lane runs as many programs as fuzz does unasked'
 	let plainSeeds = fuzzRunNamed("fuzz").count.clone()
 	let at = try FilePath.from(FilePath.joinedSpelling(repositoryRoot, name: "maxon-bin/driver/fuzz.maxon")) otherwise panic("no path")

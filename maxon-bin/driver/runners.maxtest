@@ -148,24 +148,30 @@ test 'a program that moves stacks is given the file that counts the moves as the
 	if component != moved then panic("runners: a component that moves stacks is given {component}")
 end 'a program that moves stacks is given the file that counts the moves as the program finds it, and a component none'
 
-// tierOf is the tier that a program of runner is given of pins: the value of its MAXON_HASH_TIER.
-function tierOf(pins HashPins, runner TargetRunner) returns String
-	let given = programAssignments(pins, token: "1-2", assignments: StringArray.create(0), runner: runner, arms: false)
-	for assignment in given 'given'
-		if assignedName(assignment) == ir.hashTierVariable then return assignedValue(assignment).clone()
-	end 'given'
-	panic("runners: a program is given no hash tier")
-end 'tierOf'
+// expectTier holds the program that runner starts of pins, with the assignments of its own, to the tier wanted.
+function expectTier(pins HashPins, runner TargetRunner, wanted String, what String, assignments StringArray = StringArray.create(0))
+	let given = programAssignments(pins, token: "1-2", assignments: assignments, runner: runner, arms: false)
+	let tier = "{ir.hashTierVariable}={wanted}"
+	if not given.contains(tier) then panic("runners: {what} is given {given.joined(separator: "|")} and not {tier}")
+end 'expectTier'
 
-test 'a program gets the hash tier its own target runs: a component the software fold, whatever the host runs, and a tier that was named as named'
+// expectTiers holds what the runners start of pins to its tier: processor's for a native program and one through WSL, and the
+// software tier for a component.
+function expectTiers(pins HashPins, processor String, run String)
+	expectTier(pins, runner: TargetRunner.native, wanted: processor, what: "a native program {run}")
+	expectTier(pins, runner: TargetRunner.wsl("/v/launcher"), wanted: processor, what: "a program through wsl {run}")
+	expectTier(pins, runner: TargetRunner.wasmtime("/v/wasmtime"), wanted: "software", what: "a component, which has no aes rounds, {run}")
+end 'expectTiers'
+
+test 'a program gets the hash tier its own target runs: a component the software fold, whatever the run is named, and the tier a program names itself'
+	let wasmtime = TargetRunner.wasmtime("/v/wasmtime")
 	let host = HashPins.pinned("5", namedTier: "", hostTier: "aes")
-	if tierOf(host, runner: TargetRunner.native) != "aes" then panic("runners: a native program of an aes host runs tier {tierOf(host, runner: TargetRunner.native)}")
-	if tierOf(host, runner: TargetRunner.wsl("/v/launcher")) != "aes" then panic("runners: a program through wsl, on the host's processor, runs tier {tierOf(host, runner: TargetRunner.wsl("/v/launcher"))}")
-	if tierOf(host, runner: TargetRunner.wasmtime("/v/wasmtime")) != "software" then panic("runners: a component runs tier {tierOf(host, runner: TargetRunner.wasmtime("/v/wasmtime"))}, which has no aes rounds")
-	if host.runningOn(TargetRunner.wasmtime("/v/wasmtime")).reportLine() != "{ir.hashSeedVariable}=5 {ir.hashTierVariable}=software" then panic("runners: the line that names a component's run says {host.runningOn(TargetRunner.wasmtime("/v/wasmtime")).reportLine()}")
-	let named = HashPins.pinned("5", namedTier: "aes", hostTier: "aes")
-	if tierOf(named, runner: TargetRunner.wasmtime("/v/wasmtime")) != "aes" then panic("runners: a tier that was named is not the named one for a component")
-end 'a program gets the hash tier its own target runs: a component the software fold, whatever the host runs, and a tier that was named as named'
+	expectTiers(host, processor: "aes", run: "of an aes host")
+	if host.runningOn(wasmtime).reportLine() != "{ir.hashSeedVariable}=5 {ir.hashTierVariable}=software" then panic("runners: the line that names a component's run says {host.runningOn(wasmtime).reportLine()}")
+	let named = HashPins.pinned("5", namedTier: "aes", hostTier: "software")
+	expectTiers(named, processor: "aes", run: "in a run named aes")
+	expectTier(named, runner: wasmtime, wanted: "aes", what: "a component that names the aes tier itself", assignments: ["{ir.hashTierVariable}=aes"])
+end 'a program gets the hash tier its own target runs: a component the software fold, whatever the run is named, and the tier a program names itself'
 
 test 'only a native program of the host arms its exit gate: a component or a program through wsl never does'
 	if childGateArmed(TargetRunner.wasmtime("/v/wasmtime")) then panic("runners: a component is run with an exit gate armed")
@@ -826,8 +832,6 @@ test 'a start that WSL refuses is told from a program that exits 126 or 127 by t
 end 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
 
 // mapOrderSource prints the keys of a map in its order, which the hash seed decides.
-let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
-
 let secondPinnedSeed = "fedcba9876543210"
 
 let actualMarker = "--- actual\n"
@@ -874,6 +878,45 @@ test 'an interpreted run that fails names the pins it ran under, and its rerun c
 	made.ended()
 	if again != printed then panic("runners: the rerun under the note's pins printed\n{again}where the failed run printed\n{printed}")
 end 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
+
+// namedAesPins are the pins of a run that was named the aes tier, on a host that has it.
+function namedAesPins(seed String) returns HashPins
+	return HashPins.pinned(seed, namedTier: ir.hashTierAesName, hostTier: ir.hashTierAesName)
+end 'namedAesPins'
+
+test 'a runner runs the interpreter under the software tier in a run named aes, which the interpreter does not have'
+	let compiled = loweredInItsOwn("named-aes-pins", of: "map-order", source: mapOrderSource)
+	let unnamed = interpretedFailure(compiled, seed: firstPinnedSeed)
+	let named = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: Expectation.new(), pins: namedAesPins(firstPinnedSeed))
+	table.assertEqStr(named.detail, expected: unnamed.detail, label: "the judged run of a run named aes")
+end 'a runner runs the interpreter under the software tier in a run named aes, which the interpreter does not have'
+
+test 'the note of an interpreted failure in a run named aes says software, and a corpus rerun keeps the named tier'
+	let pins = namedAesPins(firstPinnedSeed)
+	let ran = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
+	let direct = replay.line("maxon", seed: firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: ["--hash-env", "interp", "a.maxon"])
+	table.assertEqStr(hashPinNote("a.maxon", pins: pins, run: FailedRun.interpreted), expected: " ({ran}; rerun: {direct})", label: "the note of a host's interpreted run")
+	let foreign = hashPinNote("a.maxon", pins: pins, run: FailedRun.interpreted, compilerRerun: ["corpus", "--target=x64-linux"], runsForeignTarget: true)
+	let corpus = replay.line("maxon", seed: firstPinnedSeed, tier: ir.hashTierAesName, arguments: ["corpus", "--target=x64-linux", "a.maxon"])
+	table.assertEqStr(foreign, expected: " ({ran}; rerun: {corpus})", label: "the note of a foreign target's interpreted run")
+end 'the note of an interpreted failure in a run named aes says software, and a corpus rerun keeps the named tier'
+
+test '`interp` refuses the aes tier that is named for the program it runs'
+	var made = TestDirectory.make("named-aes-pins", of: "own-interp")
+	let file = FilePath.joinedSpelling(made.path, name: "map order.maxon")
+	try File.writeText(FilePath.init(file), content: mapOrderSource) otherwise panic("runners: {file} cannot be written")
+	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
+	let run = compilerRun(compiler.path, directory: inheritedDirectory, arguments: [commandline.hashEnvironmentFlag, commandline.interpCommandName, file.clone()], pins: namedAesPins(firstPinnedSeed), serial: 0)
+	made.ended()
+	match consumes run 'run'
+		ran(out) then table.assertEqStr(out.stderr, expected: "{ir.hashTierVariable}={ir.hashTierAesName} is not available on this host: its best hash tier is software\n", label: "what `interp` says of a named aes tier")
+		leftRunning(_, running) then panic("runners: the compiler left {running.joined(separator: ", ")} running")
+		cannotStart(reason) then panic("runners: the compiler did not start: {reason}")
+		timedOut(report) then panic("runners: the compiler timed out: {report}")
+		lost(report) then panic("runners: the compiler lost its exit code: {report}")
+		cut(report) then panic("runners: the compiler: {report}")
+	end 'run'
+end '`interp` refuses the aes tier that is named for the program it runs'
 
 // failingBuildCaseSource is a build case whose command prints no line that it expects.
 let failingBuildCaseSource = "// maxon: version\n// expect-stdout: no version line holds this\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"

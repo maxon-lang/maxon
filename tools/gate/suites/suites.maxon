@@ -381,6 +381,13 @@ function corpusStepArgs(host Host) returns StringArray
 	return args
 end 'corpusStepArgs'
 
+// Program is the compiler's program that a step runs: maxon, which is the suite's compiler, or maxon-dev, the development
+// program, which is built of the same sources when a step first needs it.
+enum Program
+	maxon
+	maxonDev
+end 'Program'
+
 // Work is what a step does.
 union Work
 	realGit
@@ -493,6 +500,60 @@ union Work
 			archives gives StepPhase.runsPrograms
 		end 'work'
 	end 'phase'
+
+	function program() returns Program
+		return match self 'work'
+			fuzzLane gives Program.maxonDev
+			realGit or
+			selftest or
+			compilesTree or
+			lintsTree or
+			libraryTests or
+			libraryTestsCompile or
+			fileOfTests or
+			cliLint or
+			serverHarness or
+			manualList or
+			driverFiles or
+			lintsDriverFiles or
+			lintsSupportFiles or
+			driverTasks or
+			tmpdirUnset or
+			unwritableOutput or
+			layout or
+			samples or
+			canraSpecs or
+			singleLineIfs or
+			duplicationLedger or
+			waitsLedger or
+			growsLinearly or
+			workflowRules or
+			benchmarksCompile or
+			examples or
+			sitePages or
+			extensionTypes or
+			selfForArm64 or
+			cache or
+			cacheRerun or
+			debugInfo or
+			specs or
+			specsUnshared or
+			corpus or
+			movedStacks or
+			behaviours or
+			compilesFor or
+			crossDigests or
+			stdlibCompilesFor or
+			selftestOn or
+			corpusOn or
+			behavioursOn or
+			corpusOnWasm or
+			specsOnWasm or
+			wasmRuns or
+			memcheck or
+			archives gives Program.maxon
+		end 'work'
+	end 'program'
 end 'Work'
 
 // Step is a step, the lane it runs in and what it does.
@@ -508,6 +569,10 @@ export type Step implements Phased
 	export function phase() returns StepPhase
 		return work.phase()
 	end 'phase'
+
+	function program() returns Program
+		return work.program()
+	end 'program'
 
 	// focusedOnly is whether only the focused gate runs the step, in the lane that no phase of the suites has.
 	export function focusedOnly() returns bool
@@ -757,7 +822,7 @@ export type Suite
 			duplicationLedger then try dupes.check(root, compiler: compiler, env: env, change: change)
 			waitsLedger then try waits.check(root, compiler: compiler, env: env)
 			growsLinearly then try scale.requireLinearGrowth(root, compiler: compiler, table: host.table)
-			fuzzLane(run) then try self.fuzz(run)
+			fuzzLane(run) then try self.fuzz(run, runner: try self.runnerOf(work.program()))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
 			sitePages then try checkSitePages(root, program: try programs.seedBuilt(root, source: programs.siteSyncSource, table: host.table))
@@ -800,30 +865,38 @@ export type Suite
 		_ = try sys.capture(root, env: env, name: name, args: args)
 	end 'quiet'
 
-	// fuzz runs a lane in the form of its run.
-	function fuzz(run FuzzRun) throws sys.Failure
+	// runnerOf is the executable of the program, maxon-dev built first where it is not of the sources as they are.
+	function runnerOf(program Program) returns String throws sys.Failure
+		return match program 'program'
+			maxon gives compiler.clone()
+			maxonDev gives try compilers.Builder.make(root).developmentCompiler(host.table, compiler: compiler)
+		end 'program'
+	end 'runnerOf'
+
+	// fuzz runs a lane in the form of its run by the runner, which has the command `fuzz`.
+	function fuzz(run FuzzRun, runner String) throws sys.Failure
 		match run.form 'form'
-			shards(first) then try self.fuzzSharded(run.flags, first: first, count: run.count)
-			alone(first) then try self.fuzzAlone(run, seed: ["--seed={first}"])
-			seedless then try self.fuzzAlone(run, seed: StringArray.create(0))
+			shards(first) then try self.fuzzSharded(run.flags, first: first, count: run.count, runner: runner)
+			alone(first) then try self.fuzzAlone(run, seed: ["--seed={first}"], runner: runner)
+			seedless then try self.fuzzAlone(run, seed: StringArray.create(0), runner: runner)
 		end 'form'
 	end 'fuzz'
 
 	// fuzzAlone runs a lane in one process, with the words of its first seed.
-	function fuzzAlone(run FuzzRun, seed StringArray) throws sys.Failure
+	function fuzzAlone(run FuzzRun, seed StringArray, runner String) throws sys.Failure
 		var args = ["fuzz"]
 		args.append(run.flags.clone())
 		args.append(seed.clone())
 		args.push("--count={run.count}")
-		try self.compile(args)
+		_ = try compilers.checked(root, env: env, name: runner, args: args)
 	end 'fuzzAlone'
 
-	// fuzzSharded runs `fuzz` with the flags over the count of seeds from the first, in a process for each of the machine's
-	// processors (tools/fuzzshards), and keeps the directory of their output where a seed failed.
-	export function fuzzSharded(flags StringArray, first String, count String) throws sys.Failure
+	// fuzzSharded runs the runner's `fuzz` with the flags over the count of seeds from the first, in a process for each of the
+	// machine's processors (tools/fuzzshards), and keeps the directory of their output where a seed failed.
+	function fuzzSharded(flags StringArray, first String, count String, runner String) throws sys.Failure
 		let sharder = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
 		let out = try sys.temporaryDirectory("gate-fuzz.")
-		var args = [compiler.clone(), first.clone(), count.clone()]
+		var args = [runner.clone(), first.clone(), count.clone()]
 		args.append(flags.clone())
 		_ = try compilers.checked(root, env: shardedEnvironment(env, out: out), name: sharder, args: args)
 		sys.removeTree(out)
@@ -1241,7 +1314,7 @@ type Arm64SelfBuilds implements sys.DirectoryWork
 	function runIn(mutates self, root String) throws sys.Failure
 		let builder = compilers.Builder.make(repository)
 		for t in targets 'targets'
-			let args = try builder.selfBuildArgs(compiler, path: FilePath.joinedSpelling(root, name: "maxon"), extra: words("--target={t} {compilers.verifyIrFlag}"))
+			let args = try builder.selfBuildArgs(compiler, path: FilePath.joinedSpelling(root, name: "maxon"), extra: words("--target={t} {compilers.verifyIrFlag} {compilers.developmentProgramFlag}"))
 			_ = try compilers.checked(repository, env: env, name: compiler, args: args)
 		end 'targets'
 	end 'runIn'

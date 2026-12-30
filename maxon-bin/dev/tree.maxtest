@@ -1,0 +1,52 @@
+// No file below the development program's directory escapes the checks that walk the compiler's source.
+
+// The directory of the compiler's source from this file's directory, which its test process starts in.
+let compilerFromHere = ".."
+
+test 'every file of the development program is walked and is a source of its compile'
+	let root = project.absolutePath(compilerFromHere)
+	var files = StringArray.create(0)
+	addTextsBelow(FilePath.joinedSpelling(root, name: project.developmentProgramName), found: files)
+	if files.count() == 0 then panic("{project.developmentProgramName}/ holds no file")
+	var walk = project.Walk.new()
+	var errs = diag.ErrorList.create(0)
+	var walked = StringArray.create(0)
+	for path in project.maxonTextUnder(root, endings: [project.sourceExtension, ast.testFileExtension], walk: walk, errs: errs) 'walked'
+		walked.push(FilePath.toSlash(path))
+	end 'walked'
+	let compiled = programSources(root, errs: errs)
+	if errs.count() > 0 then panic("{errs.get(0).format()}")
+	for file in files 'files'
+		if not walked.contains(file) then panic("a walk of {compilerFromHere} does not take {file}")
+		if not compiled.contains(file) then panic("--program={project.developmentProgramName} does not compile {file}")
+	end 'files'
+end 'every file of the development program is walked and is a source of its compile'
+
+// addTextsBelow adds each source and file of tests at and below dir, by the disk's own listing, those of the directories that
+// hold a build's products or a tool's own files apart, this test's run among them.
+function addTextsBelow(dir String, mutates found StringArray)
+	let listed = try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")
+	for entry in listed 'entries'
+		if Directory.isDirectory(entry) 'below'
+			if not project.isLeftOutDirectoryName(ast.lastComponent(entry.path)) then addTextsBelow(entry.path, found: found)
+		end 'below' else if entry.path.endsWith(project.sourceExtension) or ast.endsWithMaxtest(entry.path) 'text'
+			found.push(FilePath.toSlash(entry.path))
+		end 'text'
+	end 'entries'
+end 'addTextsBelow'
+
+// programSources are the sources and files of tests that a compile of the development program reads from the root.
+function programSources(root String, mutates errs diag.ErrorList) returns StringArray
+	var p = ast.Project.new(root.clone(), home: ast.Home.none(), target: ast.Target.host())
+	p.entry.program = ast.ProgramChoice.marked(project.developmentProgramName.clone())
+	var walk = project.Walk.new()
+	let first = p.moduleCount()
+	_ = try project.discoverWithTests(p, rootPath: root, walk: walk, errs: errs) otherwise panic("{root} cannot be read")
+	var sources = StringArray.create(0)
+	for m in first upto p.moduleCount() 'modules'
+		for path in p.moduleAt(m).filePaths 'paths'
+			sources.push(FilePath.toSlash(path))
+		end 'paths'
+	end 'modules'
+	return sources
+end 'programSources'

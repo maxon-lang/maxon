@@ -47,12 +47,13 @@ end 'Options'
 
 union Job
 	sample(program inputs.Program)
-	seed(lane String, number Count)
+	// seed is a generated program, which generator, a maxon-dev, prints.
+	seed(lane String, number Count, generator String)
 
-	function materialize(consumes self, root String, compiler String) returns inputs.Program throws sys.Failure
+	function materialize(consumes self, root String) returns inputs.Program throws sys.Failure
 		match consumes self 'which'
 			sample(program) then return program
-			seed(lane, number) then return try generated(root, compiler: compiler, lane: lane, seed: number)
+			seed(lane, number, generator) then return try generated(root, compiler: generator, lane: lane, seed: number)
 		end 'which'
 	end 'materialize'
 end 'Job'
@@ -64,7 +65,7 @@ end 'Report'
 
 function attempt(consumes job Job, consumes root String, consumes tools Compilers) returns Report
 	if tools.count() == 0 then return Report.failed("no compiler")
-	let program = try job.materialize(root, compiler: tools.get(0).path) otherwise (error) 'generation'
+	let program = try job.materialize(root) otherwise (error) 'generation'
 		return Report.failed(error.text())
 	end 'generation'
 	var trial = Trial.make(program, tools: tools)
@@ -128,7 +129,8 @@ end 'Session'
 function compareAll(root String, args StringArray, table hosts.Targets, mutates held sys.MachineHold) throws sys.Failure
 	let o = try Options.parse(args)
 	let known = try outcomes.readTable(try sys.readText(sys.inRoot(root, path: knownPath)))
-	let current = try compilers.Builder.make(root).current(table)
+	let builder = compilers.Builder.make(root)
+	let current = try builder.current(table)
 	var tools = Compilers.create(0)
 	tools.push(try Compiler.probe(root, version: "today", path: current))
 	for version in o.versions 'releases'
@@ -144,11 +146,14 @@ function compareAll(root String, args StringArray, table hosts.Targets, mutates 
 			try session.submit(Job.sample(program.clone()), held: held)
 		end 'cases'
 	end 'sample'
-	for i in 0 upto o.seeds 'seeds'
-		for lane in ["standard", "proofs", "concurrent", "waits", "ownership", "modules", "splits"] 'lanes'
-			try session.submit(Job.seed(lane.clone(), number: i + 1), held: held)
-		end 'lanes'
-	end 'seeds'
+	if o.seeds > 0 'generate'
+		let generator = try builder.developmentCompiler(table, compiler: current)
+		for i in 0 upto o.seeds 'seeds'
+			for lane in ["standard", "proofs", "concurrent", "waits", "ownership", "modules", "splits"] 'lanes'
+				try session.submit(Job.seed(lane.clone(), number: i + 1, generator: generator.clone()), held: held)
+			end 'lanes'
+		end 'seeds'
+	end 'generate'
 	try session.finishBatch()
 	if o.sample >= defaultSample and o.seeds >= defaultSeeds 'full'
 		for row in session.known.unused() 'unused'

@@ -5,7 +5,8 @@
 // are held by the names that a check resolves where the compiler is built for the host: a check for every target does not
 // fit in the deadline of one test, so what only another target's `#if` branches name is that target's run of this file to
 // find. The `init` that `Type from value` calls and the conformance that an extension gives are no names: a file that stays
-// may take either from one that leaves and nothing is found.
+// may take either from one that leaves and nothing is found. The files of a program directory are another program's: they
+// are in no half.
 
 let halvesTable = "driver/halves.tsv"
 
@@ -96,11 +97,25 @@ function pathInTree(path String, root String) returns String throws project.Miss
 	return FilePath.toSlash(try project.placeBelow(path, dir: root))
 end 'pathInTree'
 
-// filesBelow are the files of the snapshot's program that stand below root, by their paths from it.
+function isBelowOne(path String, directories ast.StringList) returns bool
+	for directory in directories 'directories'
+		_ = try project.placeBelow(path, dir: directory) otherwise continue 'directories'
+		return true
+	end 'directories'
+	return false
+end 'isBelowOne'
+
+// filesBelow are the files of the snapshot's program that stand below root and in no program directory of it, by their paths
+// from it.
 function filesBelow(snapshot frozen with lsp.Snapshot, root String) returns StringArray
+	var walk = project.Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let programs = project.markedPrograms(root, files: project.SourceFiles.disk(), walk: walk, errs: errs)
+	if errs.count() > 0 then panic("halves: {errs.get(0).format()}")
 	var files = StringArray.create(0)
 	for m in 0 upto snapshot.project.moduleCount() 'modules'
 		for span in snapshot.project.moduleAt(m).files 'files'
+			if isBelowOne(span.path, directories: programs) then continue 'files'
 			files.push(try pathInTree(span.path, root: root) otherwise continue 'files')
 		end 'files'
 	end 'modules'
@@ -208,6 +223,9 @@ let plantedReached = "type Leaver\n\tstatic function make() returns Self\n\t\tre
 
 let plantedUnlisted = "export function lost()\n\tprint(\"lost\")\nend 'lost'\n"
 
+// The files of a program directory are in no half, whatever they name.
+let plantedProgramMain = "function main() returns ExitCode\n\tgone.value()\n\treturn 0\nend 'main'\n"
+
 let plantedRows = "driver/driver.maxon\tstays\ndriver/staying.maxon\tstays\ndriver/leaving.maxon\tleaves\ndriver/fuzzing.maxon\tfuzzer\ndriver/reaching.maxon\tstays\ndriver/reached.maxon\tleaves\ndriver/planted.maxtest\tstays\ndriver/missing.maxon\tleaves\ngone/\tleaves\nmain.maxon\tstays\n"
 
 test 'a planted use of what leaves is found, and no lawful one'
@@ -215,6 +233,9 @@ test 'a planted use of what leaves is found, and no lawful one'
 	let driver = work.madeBelow("driver")
 	let gone = work.madeBelow("gone")
 	let unlisted = work.madeBelow("unlisted")
+	let program = work.madeBelow("program")
+	writeTestFile(FilePath.joinedSpelling(program, name: project.ignoreMarkerName), text: "")
+	writeTestFile(FilePath.joinedSpelling(program, name: "Main.maxon"), text: plantedProgramMain)
 	writeTestFile(FilePath.joinedSpelling(work.path, name: "main.maxon"), text: plantedMain)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "driver.maxon"), text: plantedDriver)
 	writeTestFile(FilePath.joinedSpelling(driver, name: "leaving.maxon"), text: plantedLeaving)

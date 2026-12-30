@@ -48,14 +48,14 @@ function seedWithRecord(path String, record String) returns String throws sys.Fa
 end 'seedWithRecord'
 
 // compilerStagedIn is the compiler of the seed of the release below the directory, a repository or a tree.
-function compilerStagedIn(directory String, release String) returns String
-	let library = try hosts.fixtureTargets().librarySeedPath(stagedTarget, release: release) otherwise panic("{stagedTarget} has no staging")
+function compilerStagedIn(directory String, release String, target String = stagedTarget) returns String
+	let library = try hosts.fixtureTargets().librarySeedPath(target, release: release) otherwise panic("{target} has no staging")
 	return try sys.absolute(repositoryRoot, path: FilePath.joinedSpelling(directory, name: library)) otherwise panic("no absolute path")
 end 'compilerStagedIn'
 
 // stagedIn stages the seed of the release below the directory as fetch-seed.sh leaves one installed whole, with the record.
-function stagedIn(directory String, release String, record String)
-	let compiler = try seedWithRecord(compilerStagedIn(directory, release: release), record: record) otherwise panic("the seed was not staged")
+function stagedIn(directory String, release String, record String, target String = stagedTarget)
+	let compiler = try seedWithRecord(compilerStagedIn(directory, release: release, target: target), record: record) otherwise panic("the seed was not staged")
 	for name in stagedLibraries 'libraries'
 		let at = FilePath.joinedSpelling(try sys.directoryOf(compiler) otherwise panic("no directory"), name: name)
 		try sys.makeDirectories(at) otherwise panic("no {name}/")
@@ -609,6 +609,82 @@ test 'the compiler that is there builds the next one only against the library it
 	if not same then panic("a compiler of the library as it is may not build the next one")
 	if changed or unnamed or unstamped then panic("a compiler may build the next one though its library changed ({changed}), its stamp names none ({unnamed}) or it has no stamp ({unstamped})")
 end 'the compiler that is there builds the next one only against the library it was built against'
+
+function writeIn(dir String, path String, text String)
+	try sys.writeText(FilePath.joinedSpelling(dir, name: path), text: text) otherwise panic("{path} was not written")
+end 'writeIn'
+
+// developmentRefusal is what developmentCompiler says of a run's compiler, empty where it gives maxon-dev.
+function developmentRefusal(builder Builder, compiler String) returns String
+	let at = try sys.absolute(builder.root, path: compiler) otherwise panic("no path of the compiler")
+	_ = try builder.developmentCompiler(hosts.fixtureTargets(), compiler: at) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'developmentRefusal'
+
+// Every program here is a stand-in that no system can run, so maxon-dev is given without a build or not at all.
+test 'maxon-dev of the sources as they are is given with no build, and one of other sources is built by the C1 beside the compiler'
+	let dir = committedCheckout()
+	try sys.makeDirectories(FilePath.joinedSpelling(dir, name: "maxon-bin")) otherwise panic("no maxon-bin")
+	let builder = localBuilder(dir)
+	let table = hosts.fixtureTargets()
+	stagedIn(dir, release: pinnedRelease, record: "{pinnedRelease} {hosts.target()}\n", target: hosts.target())
+	let stamped = try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler")
+	writeIn(dir, path: compilerStampPath(), text: stamped)
+	writeIn(dir, path: developmentCompilerPath(), text: standInContent)
+	let development = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
+	writeIn(dir, path: developmentStampPath(), text: development)
+	writeIn(dir, path: keptC1Path(), text: standInContent)
+	let unchanged = developmentRefusal(builder, compiler: compilerPath())
+	writeIn(dir, path: "maxon-bin/a.maxon", text: "one")
+	writeIn(dir, path: compilerStampPath(), text: try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
+	let changed = developmentRefusal(builder, compiler: compilerPath())
+	let stampLeft = File.exists(try sys.pathOf(FilePath.joinedSpelling(dir, name: developmentStampPath())) otherwise panic("no path of the stamp"))
+	writeIn(dir, path: "maxon-bin/a.maxon", text: "two")
+	let notCurrent = developmentRefusal(builder, compiler: compilerPath())
+	sys.removeTree(dir)
+	if unchanged != "" then panic("maxon-dev of the sources as they are was built again: {unchanged}")
+	if not changed.contains(executableOf("c1")) then panic("maxon-dev of older sources is not built by the C1 beside the compiler: \"{changed}\"")
+	if stampLeft then panic("a build of maxon-dev that failed left the stamp of the one before it")
+	if not notCurrent.contains(executableOf("maxon")) then panic("a compiler of older sources does not build maxon-dev itself: \"{notCurrent}\"")
+end 'maxon-dev of the sources as they are is given with no build, and one of other sources is built by the C1 beside the compiler'
+
+test 'maxon-dev that a run compiler built is given to that compiler with no build while the sources stay, and is never taken for one built through C1'
+	let dir = committedCheckout()
+	let builder = localBuilder(dir)
+	let table = hosts.fixtureTargets()
+	stagedIn(dir, release: pinnedRelease, record: "{pinnedRelease} {hosts.target()}\n", target: hosts.target())
+	writeIn(dir, path: compilerStampPath(), text: try builder.compilerStamp(table, producer: chainStampLine) otherwise panic("no stamp of the compiler"))
+	let given = executableOf("given")
+	writeIn(dir, path: given, text: standInContent)
+	writeIn(dir, path: developmentCompilerPath(), text: standInContent)
+	writeIn(dir, path: keptC1Path(), text: standInContent)
+	let ofGiven = try builder.developmentStamp(table, maker: DevelopmentMaker.given(given.clone())) otherwise panic("no stamp of maxon-dev")
+	let throughC1 = try builder.developmentStamp(table, maker: DevelopmentMaker.keptC1) otherwise panic("no stamp of maxon-dev")
+	writeIn(dir, path: developmentStampPath(), text: ofGiven)
+	let unchanged = developmentRefusal(builder, compiler: given)
+	let forOwn = developmentRefusal(builder, compiler: compilerPath())
+	writeIn(dir, path: developmentStampPath(), text: throughC1)
+	let forGiven = developmentRefusal(builder, compiler: given)
+	writeIn(dir, path: developmentStampPath(), text: ofGiven)
+	writeIn(dir, path: given, text: "another compiler")
+	let otherCompiler = developmentRefusal(builder, compiler: given)
+	writeIn(dir, path: given, text: standInContent)
+	writeIn(dir, path: developmentStampPath(), text: ofGiven)
+	writeIn(dir, path: "maxon-bin/a.maxon", text: "one")
+	let otherSources = developmentRefusal(builder, compiler: given)
+	sys.removeTree(dir)
+	if unchanged != "" then panic("maxon-dev that the run compiler built of the sources as they are was built again: {unchanged}")
+	if not forOwn.contains(executableOf("c1")) then panic("maxon-dev that another compiler built is taken for one built through C1: \"{forOwn}\"")
+	if not forGiven.contains(given) then panic("maxon-dev built through C1 is taken for one that the run compiler built: \"{forGiven}\"")
+	if not otherCompiler.contains(given) then panic("maxon-dev of another compiler is taken for one that the run compiler built: \"{otherCompiler}\"")
+	if not otherSources.contains(given) then panic("maxon-dev of older sources is not built again by the run compiler: \"{otherSources}\"")
+end 'maxon-dev that a run compiler built is given to that compiler with no build while the sources stay, and is never taken for one built through C1'
+
+function executableOf(name String) returns String
+	return "{name}{hosts.executableSuffix()}"
+end 'executableOf'
 
 // The tracked file that the tests of requireWholeCheckout take out of their checkout.
 let leftOutFile = "a case.md"

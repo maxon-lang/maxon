@@ -37,6 +37,9 @@ let buildCommand = "build"
 // localFlag has the compiler that is there build the next one where it can, as `maxon run build` does.
 let localFlag = "--local"
 
+// developmentFlag has `build` make maxon-dev too, the compiler's development program.
+let developmentFlag = "--dev"
+
 let generateCommand = "generate"
 
 let preemptCommand = "preempt"
@@ -98,7 +101,7 @@ function commandForms() returns StringArray
 	forms.push("{selfTimeCommand} union <base> <ours> <theirs> <out>")
 	forms.push("{scaleCommand} [--rungs=<n>] [--knob=<name>] [--compiler=<path>]")
 	forms.push("{compareCommand} <version> ... [--seeds=N] [--sample=N]")
-	forms.push("{buildCommand} [{localFlag}]")
+	forms.push("{buildCommand} [{localFlag}] [{developmentFlag}]")
 	forms.push("{generateCommand}")
 	forms.push("{preemptCommand} [--runs=<n>]")
 	forms.push("{programCommand} <source> [<compiler>]")
@@ -410,18 +413,34 @@ function ran(root String, command String, args StringArray, table hosts.Targets)
 	return sys.StepVerdict.passed
 end 'ran'
 
+// build makes the compiler, and maxon-dev where the command line asks for it.
+function build(root String, args StringArray, table hosts.Targets) throws sys.Failure
+	var local = false
+	var development = false
+	for arg in args 'arguments'
+		if arg == localFlag and not local 'local'
+			local = true
+		end 'local' else if arg == developmentFlag and not development 'development'
+			development = true
+		end 'development' else 'other'
+			throw sys.fail(usage())
+		end 'other'
+	end 'arguments'
+	let builder = compilers.Builder.make(root)
+	if local 'preferLocal'
+		try builder.buildPreferringLocal(table)
+	end 'preferLocal' else 'chain'
+		try builder.build(table)
+	end 'chain'
+	if development then _ = try builder.developmentCompiler(table, compiler: compilers.compilerPath())
+end 'build'
+
 function runCommand(root String, command String, args StringArray, table hosts.Targets) throws sys.Failure
 	if command == buildCommand 'build'
 		#if os(Windows)
 			try compilers.requireWholeCheckout(root)
 		#endif
-		let builder = compilers.Builder.make(root)
-		if args.count() == 1 and args.get(0) == localFlag 'local'
-			try builder.buildPreferringLocal(table)
-		end 'local' else 'chain'
-			try requireArgs(args, count: 0)
-			try builder.build(table)
-		end 'chain'
+		try build(root, args: args, table: table)
 	end 'build' else if command == generateCommand 'generate'
 		try requireArgs(args, count: 0)
 		try programs.generate(root, table: table)

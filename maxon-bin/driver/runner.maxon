@@ -602,14 +602,6 @@ end 'CorpusTally'
 // except for the machine model, whose command names its own target. A run on the model has pins of its own and not the
 // run's (corpusModelPins).
 function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun StringArray = [commandline.corpusCommandName], runsForeignTarget bool = false, image CorpusImage = CorpusImage.native) returns String
-	let pinned = match run 'pins'
-		interpreted gives pins.interpreted()
-		modelled gives corpusModelPins(pins.program)
-		sanitized or
-		native or
-		buildCase or
-		compiler gives pins.clone()
-	end 'pins'
 	var command = match run 'command'
 		sanitized gives [commandline.hashEnvironmentFlag, commandline.sanitizeFlag, commandline.executeCommandName]
 		interpreted gives [commandline.hashEnvironmentFlag, commandline.interpCommandName]
@@ -620,8 +612,17 @@ function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun St
 	end 'command'
 	if runsForeignTarget and run != FailedRun.modelled then command = compilerRerun.clone()
 	command.push(file.clone())
-	// A corpus rerun checks the interpreter too. An automatic native AES tier would refuse that run.
-	return pinned.rerunNote(command, autoTier: run == FailedRun.modelled or command.contains(commandline.corpusCommandName))
+	// A corpus rerun gives each program of it its own tier, so it is named the run's. `interp` is given the failed program's.
+	let runsCorpus = command.contains(commandline.corpusCommandName)
+	let rerunPins = match run 'pins'
+		interpreted gives pins.clone() if runsCorpus else pins.onSoftwareHost()
+		modelled gives corpusModelPins(pins.program)
+		sanitized or
+		native or
+		buildCase or
+		compiler gives pins.clone()
+	end 'pins'
+	return rerunPins.rerunNote(command, autoTier: run == FailedRun.modelled or runsCorpus, ranOnSoftwareHost: run == FailedRun.interpreted)
 end 'hashPinNote'
 
 let overTwoSeconds = 2000000000 as Count

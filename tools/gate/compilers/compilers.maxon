@@ -2,7 +2,8 @@
 // and every command that compiles build it first when it is not of the sources as they are, so that nothing is ever made with a compiler
 // of other code. Its stamp, beside it, says what it was built from and by whom; a build whose sources changed while it ran leaves none,
 // and a compiler without one is not current. Only `build --local`, a developer's build, has the compiler that is there build the next one,
-// and every other command takes that one for not current.
+// and every other command takes that one for not current. A step that runs the development program, maxon-dev, has it built beside
+// the compiler, by the C1 that built that, with a stamp of its own (developmentCompiler).
 
 // binDirectory is the directory every tool of the repository writes its outputs to.
 export let binDirectory = "bin"
@@ -15,11 +16,25 @@ let compilerName = "maxon"
 
 let stampName = "maxon.stamp"
 
+let developmentName = "maxon-dev"
+
+let developmentStampName = "maxon-dev.stamp"
+
+// The C1 that built the compiler is kept beside it, under its stamp, so that the same one builds maxon-dev later.
+let keptC1Name = "c1"
+
+// developmentProgramFlag has a compile of maxon-bin/ take its development program, maxon-dev's, which holds every module. Every
+// step of the gate that compiles maxon-bin/ to check it gives it, and so does the line that ends maxon-dev's stamp.
+export let developmentProgramFlag = "--program=dev"
+
 // chainStampLine begins the stamp of every compiler that buildCompiler makes, the seed having built C1 and C1 it.
 export let chainStampLine = "built c1"
 
 // localStampLine begins the stamp of a compiler that the one before it built (Builder.buildLocal).
 let localStampLine = "built local"
+
+// givenStampPrefix begins the stamp of a maxon-dev that a run's compiler built, and names that compiler's digest.
+let givenStampPrefix = "built by "
 
 // libraryStampPrefix begins the stamp's line of the digest of the runtime/ and stdlib/ that the compiler was built against.
 let libraryStampPrefix = "library "
@@ -32,15 +47,32 @@ export function compilerStampPath() returns String
 	return FilePath.joinedSpelling(compilerDirectory, name: stampName)
 end 'compilerStampPath'
 
+function executableIn(directory String, name String) returns String
+	return FilePath.joinedSpelling(directory, name: "{name}{hosts.executableSuffix()}")
+end 'executableIn'
+
 // named is the path of the executable of the name in bin/, with the host's suffix.
 export function named(name String) returns String
-	return FilePath.joinedSpelling(binDirectory, name: "{name}{hosts.executableSuffix()}")
+	return executableIn(binDirectory, name: name)
 end 'named'
 
 // compilerPath is maxon-bin/.maxon/maxon.
 export function compilerPath() returns String
-	return FilePath.joinedSpelling(compilerDirectory, name: "{compilerName}{hosts.executableSuffix()}")
+	return executableIn(compilerDirectory, name: compilerName)
 end 'compilerPath'
+
+// developmentCompilerPath is maxon-bin/.maxon/maxon-dev.
+function developmentCompilerPath() returns String
+	return executableIn(compilerDirectory, name: developmentName)
+end 'developmentCompilerPath'
+
+function developmentStampPath() returns String
+	return FilePath.joinedSpelling(compilerDirectory, name: developmentStampName)
+end 'developmentStampPath'
+
+function keptC1Path() returns String
+	return executableIn(compilerDirectory, name: keptC1Name)
+end 'keptC1Path'
 
 let longPathsSetting = "core.longpaths"
 
@@ -558,6 +590,12 @@ end 'stampBuilt'
 
 // Builder builds the compilers of the repository at root: the flags of HEAD's version that every build of the compiler takes, asked
 // of git once.
+// DevelopmentMaker is who builds maxon-dev: the C1 that built the current compiler, or a run's own compiler.
+union DevelopmentMaker
+	keptC1
+	given(compiler String)
+end 'DevelopmentMaker'
+
 export type Builder
 	export var root as String
 	export var defines as StringArray
@@ -585,6 +623,16 @@ export type Builder
 		if not (try self.hasCompiler()) then return false
 		return stamp.stampHolds(root, file: compilerStampPath(), stamp: try self.compilerStamp(table, producer: producer))
 	end 'isCurrent'
+
+	// developmentStamp is the stamp of the maxon-dev that maker builds of the sources as they are: that of a compiler, with
+	// the program.
+	function developmentStamp(table hosts.Targets, maker DevelopmentMaker) returns String throws sys.Failure
+		let producer = match maker 'maker'
+			keptC1 gives chainStampLine.clone()
+			given(compiler) gives "{givenStampPrefix}{try stamp.fileDigest(root, path: compiler)}"
+		end 'maker'
+		return "{try self.compilerStamp(table, producer: producer)}\n{developmentProgramFlag}"
+	end 'developmentStamp'
 
 	// canBuildLocally is whether the compiler that is there may build the next one: it was built against the runtime/ and stdlib/ as
 	// they are. Against others the code it makes and the runtime it links could disagree with no error.
@@ -636,7 +684,8 @@ export type Builder
 			started(taking) then figure = Measurement.timed(try self.timedForRecord(c1Program, path: compiler, recording: taking))
 			skipped then printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)), what: "gate: C1's build of {compiler}"))
 		end 'recording'
-		sys.remove(c1Program)
+		// Kept after the stamp is gone and before the next is written, so that no stamp stands beside a C1 of other sources.
+		_ = try self.keep(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
 		let after = try self.compilerStamp(table, producer: chainStampLine)
 		if after != before then return
@@ -709,6 +758,60 @@ export type Builder
 		try self.build(table)
 		return try sys.absolute(root, path: compilerPath())
 	end 'current'
+
+	// developmentCompiler is maxon-dev of the sources as they are for a run under the compiler at compiler, as an absolute path.
+	// Where that is the repository's own and was built through C1 from these sources, C1 builds maxon-dev. Another, as the one CI
+	// cross-builds or one that `build --local` made, builds it itself: the compiler that is there is never built again here, where
+	// other steps may be running it.
+	export function developmentCompiler(table hosts.Targets, compiler String) returns String throws sys.Failure
+		let own = (try sys.absolute(root, path: compiler)) == (try sys.absolute(root, path: compilerPath()))
+		var maker = DevelopmentMaker.given(compiler.clone())
+		if own and (try self.isCurrent(table, producer: chainStampLine)) then maker = DevelopmentMaker.keptC1
+		try self.buildDevelopment(table, maker: maker)
+		return try sys.absolute(root, path: developmentCompilerPath())
+	end 'developmentCompiler'
+
+	// buildDevelopment has maker build maxon-dev, unless it already has from the sources as they are. The build takes the cache.
+	function buildDevelopment(table hosts.Targets, maker DevelopmentMaker) throws sys.Failure
+		let path = developmentCompilerPath()
+		let how = match maker 'maker'
+			keptC1 gives "through C1"
+			given(compiler) gives "by {compiler}"
+		end 'maker'
+		let before = try self.developmentStamp(table, maker: maker)
+		if File.exists(try sys.pathOf(sys.inRoot(root, path: path))) and stamp.stampHolds(root, file: developmentStampPath(), stamp: before) 'current'
+			print("build: {path} is already built {how} from the sources as they are\n")
+			return
+		end 'current'
+		let start = sys.now()
+		let compiler = match maker 'builder'
+			keptC1 gives try self.keptC1(table)
+			given(named) gives named.clone()
+		end 'builder'
+		// A build cut short leaves no stamp.
+		sys.remove(sys.inRoot(root, path: developmentStampPath()))
+		let args = try self.selfBuildArgs(compiler, path: path, extra: [developmentProgramFlag])
+		printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: compiler, args: args, what: "gate: {compiler}'s build of {path}"))
+		// As for the compiler: sources that changed while the build ran leave no stamp.
+		if (try self.developmentStamp(table, maker: maker)) != before then return
+		try sys.writeText(sys.inRoot(root, path: developmentStampPath()), text: before)
+		print("build: {path} built {how} from the sources as they are in {sinceText(start)}\n")
+	end 'buildDevelopment'
+
+	// keptC1 is the C1 that built the compiler, as an absolute path, and one the seed builds now where the checkout keeps none.
+	function keptC1(table hosts.Targets) returns String throws sys.Failure
+		let kept = keptC1Path()
+		if File.exists(try sys.pathOf(sys.inRoot(root, path: kept))) then return try sys.absolute(root, path: kept)
+		return try self.keep(try self.seedBuiltC1(try seedFor(root, tree: repositoryTree, table: table)))
+	end 'keptC1'
+
+	// keep moves the C1 at c1, an absolute path, to where the checkout keeps it, and gives that absolute path.
+	function keep(c1 String) returns String throws sys.Failure
+		let kept = try sys.absolute(root, path: keptC1Path())
+		try sys.copyFile(c1, to: kept)
+		sys.remove(c1)
+		return kept
+	end 'keep'
 
 	// at is this builder for the tree at other, with the same flags: compilers built by the two differ by their sources alone,
 	// not by the commit that each would stamp into itself.
