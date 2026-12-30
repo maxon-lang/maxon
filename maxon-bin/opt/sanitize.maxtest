@@ -222,6 +222,20 @@ type ProvenCase
 		end 'instrs'
 		panic("{label}: nothing defines the limit")
 	end 'expectLength'
+
+	// expectOneMore holds the Bounds at to a limit that is a sum with the constant 1: below it is at most its bound.
+	function expectOneMore(at Count)
+		let limit = ir.boundsLength(table.itemAt(bounds, at: at))
+		for x in f.instrs 'instrs'
+			if x.dst != limit then continue 'instrs'
+			if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binAdd then panic("{label}: the limit of test {at} is no sum")
+			for y in f.instrs 'constants'
+				if y.dst == ir.binRight(x) and y.op == ir.Opcode.opConst and ir.constValue(y) == 1 then return
+			end 'constants'
+			panic("{label}: the limit of test {at} is not its bound and 1")
+		end 'instrs'
+		panic("{label}: nothing defines the limit of test {at}")
+	end 'expectOneMore'
 end 'ProvenCase'
 
 // reportedAccess is the access that the trap the Bounds test fails to names in its report.
@@ -263,8 +277,9 @@ test 'the sanitizer tests the room of a proven word write'
 	let c = ProvenCase.tested(ir.Rt.rtBytesWriteWord, words: 3, tests: 2, access: ir.AccessKind.wordWrite, label: "word")
 	c.expectTest(0, index: 3)
 	c.expectTest(1, index: 1)
-	let text = orderedText(c.p, f: c.f)
-	if not text.contains("add") or not text.contains("sub") then panic("word: no limits of the length plus 1 and the rest plus 1:\n{text}")
+	c.expectOneMore(0)
+	c.expectOneMore(1)
+	if not orderedText(c.p, f: c.f).contains("sub") then panic("word: no rest of the length past the width")
 end 'the sanitizer tests the room of a proven word write'
 
 // A filled read of an element is tested, after it, against the empty slot, failing to a block that reports the empty slot,

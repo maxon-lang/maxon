@@ -1,0 +1,288 @@
+// The program of words written into byte arrays (writeWord16, writeWord32, writeWord64), which stands beside a seed's main
+// program in the ownership lane, whose executables are built with the checks of --sanitize, on the seeds that take one, and
+// is written to be accepted.
+// Each cell is a way of writing a word at a width: proven by the precondition of the function that writes, proven by the test
+// before the write, proven at a constant index, guarded by `try`, and proven at the end that an append made. Every program
+// holds every cell, each writes at the last index that its word fits at, and the guarded one writes past it and into an array
+// shorter than the word too. The generator writes each word into its own copy of the bytes and prints what the array must
+// hold before the program prints it (wantedLine).
+
+// byteWordsSeedOffset keeps the draws of this program apart from those of the seed's other parts.
+let byteWordsSeedOffset = 553105253 as Count
+
+// byteWordsSeedsIn is how many seeds take one such program, whose compile takes about as long as that of a seed's own.
+let byteWordsSeedsIn = 8 as Count
+
+// An array of a cell is as long as its word and up to byteWordsLengthExtra bytes more.
+let byteWordsLengthExtra = 9 as Count
+
+// byteWordsFarthest is above every index of a cell, which the writer behind a test holds its index below so that the sum
+// that it tests cannot pass the end of the word.
+let byteWordsFarthest = 1000 as Count
+
+let byteWordsByteValues = 256 as Count
+
+// ByteWordWidth is the width of a word, by how many bytes it has.
+enum ByteWordWidth
+	two = 2
+	four = 4
+	eight = 8
+
+	function bytes() returns Count
+		return self.rawValue as Count
+	end 'bytes'
+
+	function bits() returns Count
+		return try self.bytes() * 8 otherwise panic("fuzz: a width past every word")
+	end 'bits'
+
+	function mask() returns LoopWord
+		return match self 'width'
+			two gives 0xFFFF as LoopWord
+			four gives 0xFFFFFFFF as LoopWord
+			eight gives u64.max as LoopWord
+		end 'width'
+	end 'mask'
+end 'ByteWordWidth'
+
+enum ByteWordWay
+	required
+	tested
+	constant
+	tried
+	appended
+end 'ByteWordWay'
+
+typealias ByteValues = Array with Count
+
+function lowByte(word LoopWord) returns Count
+	return (word and 0xFF) as Count
+end 'lowByte'
+
+// ByteModel is what an array of a cell holds, as the generator wrote it.
+type ByteModel
+	var bytes as ByteValues
+
+	static function make(consumes bytes ByteValues) returns ByteModel
+		return ByteModel{bytes: bytes}
+	end 'make'
+
+	// write puts the size low bytes of word at at, the least significant first, where they fit, and gives whether they did.
+	function write(mutates self, at Count, word LoopWord, size Count) returns bool
+		let after = try at + size otherwise return false
+		if after > self.bytes.count() then return false
+		var rest = word
+		for place in at upto after 'bytes'
+			self.bytes.set(place, value: lowByte(rest))
+			rest = rest shr 8
+		end 'bytes'
+		return true
+	end 'write'
+
+	function append(mutates self, word LoopWord, size Count)
+		var rest = word
+		for _ in 0 upto size 'bytes'
+			self.bytes.push(lowByte(rest))
+			rest = rest shr 8
+		end 'bytes'
+	end 'append'
+
+	// literal is the bytes as an array literal of the program.
+	function literal() returns String
+		var written = StringList.create(0)
+		for byte in self.bytes 'bytes'
+			written.push("{byte}")
+		end 'bytes'
+		return "[{written.joined(separator: ", ")}] {kwAs} ByteArray"
+	end 'literal'
+
+	// shown is what byteShown of the program gives for an array of these bytes.
+	function shown() returns String
+		var out = "{self.bytes.count()}:"
+		for byte in self.bytes 'bytes'
+			out = "{out} {byte}"
+		end 'bytes'
+		return out
+	end 'shown'
+end 'ByteModel'
+
+// pastLast is the first index at which a word does not fit, where last is the last at which it does.
+function pastLast(last Count) returns Count
+	return try last + 1 otherwise panic("fuzz: an index past every array")
+end 'pastLast'
+
+type ByteWordsGen
+	var rng as Rand
+	var out as StringList
+	var runs as StringList
+	// lines is the body of the cell being written.
+	var lines as StringList
+
+	static function new(seed Count) returns ByteWordsGen
+		return ByteWordsGen{rng: Rand.new((seed mod maxWord) + byteWordsSeedOffset), out: StringList.create(0), runs: StringList.create(0), lines: StringList.create(0)}
+	end 'new'
+
+	function model(mutates self, count Count) returns ByteModel
+		var bytes = ByteValues.create(0)
+		for _ in 0 upto count 'bytes'
+			bytes.push(self.rng.pick(byteWordsByteValues))
+		end 'bytes'
+		return ByteModel.make(bytes)
+	end 'model'
+
+	function word(mutates self, width ByteWordWidth) returns LoopWord
+		return (self.rng.uint64() as LoopWord) and width.mask()
+	end 'word'
+
+	function declare(mutates self, width ByteWordWidth)
+		let bits = width.bits()
+		let bytes = width.bytes()
+		self.out.push("{kwFunction} byteRequired{bits}({kwMutates} b ByteArray, at Count, v Word{bits}) requires at + {bytes} <= b.count()")
+		self.out.push("{tabs(1)}b.writeWord{bits}(at, value: v)")
+		self.out.push("{kwEnd} 'byteRequired{bits}'")
+		self.out.push("")
+		self.out.push("{kwFunction} byteTested{bits}({kwMutates} b ByteArray, at Count, v Word{bits})")
+		self.out.push("{tabs(1)}{kwIf} at < {byteWordsFarthest} 'near'")
+		self.out.push("{tabs(2)}{kwIf} at + {bytes} <= b.count() {kwThen} b.writeWord{bits}(at, value: v)")
+		self.out.push("{tabs(1)}{kwEnd} 'near'")
+		self.out.push("{kwEnd} 'byteTested{bits}'")
+		self.out.push("")
+		self.out.push("{kwFunction} byteTried{bits}({kwMutates} b ByteArray, at Count, v Word{bits}) {kwReturns} Count")
+		self.out.push("{tabs(1)}{kwTry} b.writeWord{bits}(at, value: v) {kwOtherwise} {kwReturn} 1")
+		self.out.push("{tabs(1)}{kwReturn} 0")
+		self.out.push("{kwEnd} 'byteTried{bits}'")
+		self.out.push("")
+	end 'declare'
+
+	// call writes the call of writer with a word drawn for it, and writes that word into model.
+	function call(mutates self, writer String, mutates model ByteModel, at Count, width ByteWordWidth)
+		let word = self.word(width)
+		_ = model.write(at, word: word, size: width.bytes())
+		self.lines.push("{tabs(1)}{writer}{width.bits()}(b, at: {at}, v: {word})")
+	end 'call'
+
+	function required(mutates self, mutates model ByteModel, at Count, width ByteWordWidth)
+		let word = self.word(width)
+		_ = model.write(at, word: word, size: width.bytes())
+		self.lines.push("{tabs(1)}{kwIf} {at} + {width.bytes()} <= b.count() {kwThen} byteRequired{width.bits()}(b, at: {at}, v: {word})")
+	end 'required'
+
+	// constant writes a word at the constant index at, under the test of the array's length that constantCell writes.
+	function constant(mutates self, mutates model ByteModel, at Count, width ByteWordWidth)
+		let word = self.word(width)
+		_ = model.write(at, word: word, size: width.bytes())
+		self.lines.push("{tabs(2)}b.writeWord{width.bits()}({at}, value: {word})")
+	end 'constant'
+
+	// tried writes a word that the writer guards, into model too where it fits, and adds to results what the writer gives.
+	function tried(mutates self, mutates model ByteModel, name String, at String, index Count, width ByteWordWidth, mutates results StringList)
+		let word = self.word(width)
+		let failed = 0 if model.write(index, word: word, size: width.bytes()) else 1
+		let result = "t{results.count()}"
+		self.lines.push("{tabs(1)}{kwLet} {result} = byteTried{width.bits()}({name}, at: {at}, v: {word})")
+		results.push("{failed}")
+	end 'tried'
+
+	function requiredCell(mutates self, mutates model ByteModel, last Count, middle Count, width ByteWordWidth)
+		self.required(model, at: 0, width: width)
+		self.required(model, at: middle, width: width)
+		self.required(model, at: last, width: width)
+	end 'requiredCell'
+
+	function testedCell(mutates self, mutates model ByteModel, last Count, middle Count, width ByteWordWidth)
+		self.call("byteTested", model: model, at: middle, width: width)
+		self.call("byteTested", model: model, at: last, width: width)
+		self.call("byteTested", model: model, at: pastLast(last), width: width)
+	end 'testedCell'
+
+	function constantCell(mutates self, mutates model ByteModel, last Count, middle Count, width ByteWordWidth)
+		self.lines.push("{tabs(1)}{kwIf} b.count() >= {model.bytes.count()} 'room'")
+		self.constant(model, at: middle, width: width)
+		self.constant(model, at: last, width: width)
+		self.lines.push("{tabs(1)}{kwEnd} 'room'")
+	end 'constantCell'
+
+	// triedCell writes into the array of model at three indexes its word fits at or not, at the highest index there is, and
+	// into an array shorter than the word.
+	function triedCell(mutates self, mutates model ByteModel, number Count, last Count, middle Count, width ByteWordWidth)
+		var results = StringList.create(0)
+		self.tried(model, name: "b", at: "{middle}", index: middle, width: width, results: results)
+		self.tried(model, name: "b", at: "{last}", index: last, width: width, results: results)
+		let past = pastLast(last)
+		self.tried(model, name: "b", at: "{past}", index: past, width: width, results: results)
+		self.tried(model, name: "b", at: "{u64.max}", index: u64.max as Count, width: width, results: results)
+		var short = self.model(self.rng.atLeast(1, extra: try width.bytes() - 1 otherwise panic("fuzz: a word of no byte")))
+		self.lines.push("{tabs(1)}{kwVar} short = {short.literal()}")
+		self.tried(short, name: "short", at: "0", index: 0, width: width, results: results)
+		var given = StringList.create(0)
+		for i in 0 upto results.count() 'results'
+			given.push(braced("t{i}"))
+		end 'results'
+		self.lines.push("{tabs(1)}{printedText("{wantedLine}tried{number}={results.joined(separator: " ")} {short.shown()}")}")
+		self.lines.push("{tabs(1)}{printedText("tried{number}={given.joined(separator: " ")} {braced("byteShown(short)")}")}")
+	end 'triedCell'
+
+	// appendedCell appends a word and writes over it by the proof of the function that writes, at the last index there is.
+	function appendedCell(mutates self, mutates model ByteModel, width ByteWordWidth)
+		let at = model.bytes.count()
+		let word = self.word(width)
+		model.append(word, size: width.bytes())
+		self.lines.push("{tabs(1)}b.appendWord{width.bits()}({word})")
+		self.required(model, at: at, width: width)
+	end 'appendedCell'
+
+	function cell(mutates self, number Count, way ByteWordWay, width ByteWordWidth)
+		let bytes = width.bytes()
+		let length = self.rng.atLeast(bytes, extra: byteWordsLengthExtra + 1)
+		let last = try length - bytes otherwise panic("fuzz: an array shorter than its word")
+		let middle = self.rng.pick(pastLast(last))
+		var model = self.model(length)
+		self.lines = StringList.create(0)
+		self.lines.push("{tabs(1)}{kwVar} b = {model.literal()}")
+		match way 'way'
+			required then self.requiredCell(model, last: last, middle: middle, width: width)
+			tested then self.testedCell(model, last: last, middle: middle, width: width)
+			constant then self.constantCell(model, last: last, middle: middle, width: width)
+			tried then self.triedCell(model, number: number, last: last, middle: middle, width: width)
+			appended then self.appendedCell(model, width: width)
+		end 'way'
+		self.lines.push("{tabs(1)}{printedText("{wantedLine}word{number}={model.shown()}")}")
+		self.lines.push("{tabs(1)}{printedText("word{number}={braced("byteShown(b)")}")}")
+		self.out.push("{kwFunction} byteCell{number}()")
+		self.out.append(self.lines.clone())
+		self.out.push("{kwEnd} 'byteCell{number}'")
+		self.out.push("")
+		self.runs.push("{tabs(1)}byteCell{number}()")
+	end 'cell'
+
+	function program(mutates self) returns String
+		self.out.push("{kwFunction} byteShown(b ByteArray) {kwReturns} String")
+		self.out.push("{tabs(1)}{kwVar} s = \"{braced("b.count()")}:\"")
+		self.out.push("{tabs(1)}{kwFor} x {kwIn} b 'bytes'")
+		self.out.push("{tabs(2)}s = \"{braced("s")} {braced("x")}\"")
+		self.out.push("{tabs(1)}{kwEnd} 'bytes'")
+		self.out.push("{tabs(1)}{kwReturn} s")
+		self.out.push("{kwEnd} 'byteShown'")
+		self.out.push("")
+		var number = 0 as Count
+		for width in ByteWordWidth.allCases 'widths'
+			self.declare(width)
+			for way in ByteWordWay.allCases 'ways'
+				self.cell(number, way: way, width: width)
+				number = table.successor(number)
+			end 'ways'
+		end 'widths'
+		self.out.push("{kwFunction} main() {kwReturns} ExitCode")
+		self.out.append(self.runs.clone())
+		self.out.push("{tabs(1)}{kwReturn} 0")
+		self.out.push("{kwEnd} 'main'")
+		return "{self.out.joined(separator: "\n")}\n"
+	end 'program'
+end 'ByteWordsGen'
+
+// generateByteWords is the program of words written into byte arrays of a seed, on the seeds that take one.
+export function generateByteWords(seed Count) returns GeneratedProgram throws Miss
+	var g = ByteWordsGen.new(seed)
+	if g.rng.pick(byteWordsSeedsIn) != 0 then throw Miss.notFound
+	return GeneratedProgram.oneFile(g.program())
+end 'generateByteWords'
