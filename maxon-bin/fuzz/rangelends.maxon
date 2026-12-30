@@ -1,0 +1,174 @@
+// The door of the ownership lane that lends one list to several calls of a function: calls that read a range of it as a tuple, and then one
+// that writes a range, makes the list longer or replaces it. The array of a list of numbers that is made at its length, and that no call
+// grows or replaces, lies in the frame (opt's ArrayFrames), so its slot only borrows it, and --verify-ir finds that at each call by going
+// back through the blocks before it: a list that lies on the heap, whose slot owns it, stands beside it in the other cells. The cells are
+// taken in turn by the seeds, one by each.
+
+// RangeBetween is what stands between a call that reads a range and the call after it.
+enum RangeBetween
+	nothing = "nothing"
+	panics = "a check that panics"
+	leaves = "a check that returns"
+	loops = "a loop that reads a range on each turn"
+end 'RangeBetween'
+
+// RangeChange is what the last call does to the list.
+enum RangeChange
+	writes = "writes a range"
+	grows = "makes the list longer"
+	replaces = "puts another list in its place"
+end 'RangeChange'
+
+// RangeMaking is how the list is made.
+enum RangeMaking
+	sized = "a list of Tag made at its length"
+	numbers = "a list of Tag grown from an empty one"
+	texts = "a list of String grown from an empty one"
+end 'RangeMaking'
+
+// rangeWidths are how many values a range has, the items of the tuple that a read of one gives.
+let rangeWidths = [2 as RangeWidth, 5]
+
+typealias RangeWidth = int(2 to 5)
+
+typealias RangePlace = int(0 to 4)
+
+// rangeListMost is more values than a list of the door holds.
+let rangeListMost = 1000 as Count
+
+// rangesHeld is how many ranges the list has: two that are read and one that is written.
+let rangesHeld = 3 as RangeWidth
+
+type RangeCell
+	var isText as bool
+	var making as RangeMaking
+	var width as RangeWidth
+	var between as RangeBetween
+	var change as RangeChange
+
+	static function make(making RangeMaking, width RangeWidth, between RangeBetween, change RangeChange) returns RangeCell
+		return RangeCell{isText: making == RangeMaking.texts, making: making, width: width, between: between, change: change}
+	end 'make'
+
+	function item() returns String
+		return "String" if isText else "Tag"
+	end 'item'
+
+	function list() returns String
+		return "Texts" if isText else "Tags"
+	end 'list'
+
+	function text() returns String
+		return "{making.rawValue}, read by ranges of {width} by calls of a function, with {between.rawValue} between, the last of which {change.rawValue}"
+	end 'text'
+end 'RangeCell'
+
+typealias RangeCells = Array with RangeCell
+
+function rangeCells() returns RangeCells
+	var out = RangeCells.create(0)
+	// In this order placeInTurn spreads the cells whose list lies in the frame over the round.
+	for width in rangeWidths 'widths'
+		for making in RangeMaking.allCases 'makings'
+			for change in RangeChange.allCases 'changes'
+				for between in RangeBetween.allCases 'betweens'
+					out.push(RangeCell.make(making, width: width, between: between, change: change))
+				end 'betweens'
+			end 'changes'
+		end 'makings'
+	end 'widths'
+	return out
+end 'rangeCells'
+
+function rangeCellInTurn(turn Count) returns RangeCell
+	let cells = rangeCells()
+	return table.itemAt(cells, at: placeInTurn(turn, count: cells.count())).clone()
+end 'rangeCellInTurn'
+
+// rangeItem is a read of the item i of the range that starts at base.
+function rangeItem(i Count) returns String
+	return "xs.get(base + {i})"
+end 'rangeItem'
+
+// rangeMixed is the item i of the range that the mix writes, of the items that it read.
+function rangeMixed(cell RangeCell, i RangePlace) returns String
+	let other = try (cell.width - 1 - i) as RangePlace otherwise panic("fuzz: an item past its range")
+	if cell.isText then return quoted("{braced("a{i}")}+{braced("b{other}")}")
+	return "(a{i} * 3 + b{other}) mod digestModulus"
+end 'rangeMixed'
+
+// rangeHelpers are the function that reads a range, the one that changes the list and the one that calls them.
+function rangeHelpers(cell RangeCell, helper String) returns Blocks
+	let list = cell.list()
+	let width = cell.width as Count
+	let reads = "{helper}Reads"
+	let changes = "{helper}Changes"
+	let mixes = "{helper}Mixes"
+	let guard = "{kwIf} xs.count() < {width} {kwOr} base > xs.count() - {width} {kwThen} {panicking("past the list")}"
+	var types = StringList.create(0)
+	var items = StringList.create(0)
+	var parameters = StringList.create(0)
+	var given = StringList.create(0)
+	var stores = [guard.clone()]
+	for i in 0 upto width 'items'
+		types.push(cell.item())
+		items.push("{rangeItem(i)}.clone()" if cell.isText else rangeItem(i))
+		parameters.push("{kwConsumes} c{i} {cell.item()}" if cell.isText else "c{i} {cell.item()}")
+		given.push("c{i}: {rangeMixed(cell, i: i as RangePlace)}")
+		stores.push("xs.set(base + {i}, value: c{i})")
+	end 'items'
+	let read = method(signature(reads, receiver: "", parameters: "xs {list}, base ElementIndex", result: "({types.joined(separator: ", ")})"), name: reads, body: [guard, "{kwReturn} ({items.joined(separator: ", ")})"])
+	let names = placedNames("c", count: width).joined(separator: ", ")
+	let body = match cell.change 'change'
+		writes gives stores
+		grows gives ["{kwFor} c {kwIn} [{names}] {kwAs} {list} 'each'", "{tabs(1)}xs.push({"c.clone()" if cell.isText else "c"})", "{kwEnd} 'each'", "xs.push({"\"last\"" if cell.isText else "0"})"]
+		replaces gives ["xs = [{names}]"]
+	end 'change'
+	let change = method(signature(changes, receiver: "", parameters: "{kwMutates} xs {list}, base ElementIndex, {parameters.joined(separator: ", ")}", result: ""), name: changes, body: body)
+	var mix = ["{kwVar} seen = xs.count()", "{kwLet} ({placedNames("a", count: width).joined(separator: ", ")}) = {reads}(xs, base: from {kwAs} ElementIndex)"]
+	match cell.between 'between'
+		nothing then break
+		panics then mix.push("{kwIf} from + {width} > xs.count() {kwThen} {panicking("the first range")}")
+		leaves then mix.push("{kwIf} seen > {rangeListMost} {kwThen} {kwReturn} seen")
+		loops then mix.append(rangeLoop(cell, reads: reads))
+	end 'between'
+	mix.push("{kwLet} ({placedNames("b", count: width).joined(separator: ", ")}) = {reads}(xs, base: (from + {width}) {kwAs} ElementIndex)")
+	if cell.between == RangeBetween.panics then mix.push("{kwIf} seen != xs.count() {kwThen} {panicking("the list changed")}")
+	mix.push("{changes}(xs, base: (from + {cell.width * 2}) {kwAs} ElementIndex, {given.joined(separator: ", ")})")
+	mix.append(["seen = seen + xs.count()", "{kwReturn} seen"])
+	return [read, change, method(signature(mixes, receiver: "", parameters: "{kwMutates} xs {list}, from Spot", result: "Count"), name: mixes, body: mix)]
+end 'rangeHelpers'
+
+// rangeLoop reads the first ranges once more, one on each turn, and counts what it read.
+function rangeLoop(cell RangeCell, reads String) returns StringList
+	let first = "first"
+	var names = [first.clone()]
+	for _ in 1 upto cell.width as Count 'rest'
+		names.push("_")
+	end 'rest'
+	let said = "{first}.byteLength()" if cell.isText else "{first}"
+	return labelled("{kwFor} turn {kwIn} 0 {kwUpto} 2", label: "turns", body: ["{kwLet} ({names.joined(separator: ", ")}) = {reads}(xs, base: turn * {cell.width})", "{kwIf} {said} > 0 {kwThen} seen = seen + 1"])
+end 'rangeLoop'
+
+// rangeCase makes the list, and gives it to the function that lends it, as often as it holds the ranges that one reads.
+function rangeCase(d CaseDraw, helper String) returns CaseText
+	let cell = d.rangeCell()
+	let list = cell.list()
+	let length = rangesHeld * cell.width
+	var body = match cell.making 'making'
+		sized gives ["{kwVar} xs = {list}.create({length})"]
+		numbers or
+		texts gives ["{kwVar} xs = {list}.create(0)"]
+	end 'making'
+	match cell.making 'filling'
+		sized then body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} xs.count()", label: "items", body: ["xs.set(i, value: (pick + i mod {length}) mod digestModulus)"]))
+		numbers then body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {length}", label: "items", body: ["xs.push((pick + i) mod digestModulus)"]))
+		texts then body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {length}", label: "items", body: ["xs.push(textOf(pick, what: {quoted("item{braced("i")}")}))"]))
+	end 'filling'
+	// The list that replaces the first holds one range, so a second mix has none to read.
+	let turns = 1 if cell.change == RangeChange.replaces else 2 as Count
+	var turn = [printed("{helper}Mixes(xs, from: 0)")]
+	turn.append(printedValue("xs", isList: true, label: "xs") if cell.isText else [readTags("xs")])
+	body.append(labelled("{kwFor} _ {kwIn} 0 {kwUpto} {turns}", label: "mixes", body: turn))
+	return hookCase(body, helpers: rangeHelpers(cell, helper: helper), facts: cell.text(), verdict: HookVerdict.legal())
+end 'rangeCase'

@@ -9320,6 +9320,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   And so are those of a case that names an enum's case in a lazy argument (`maxon-bin/fuzz/lazynames.maxon`), whose callee reads it on
   two or three ways, straight or through a function that hands it on: each way holds a copy of the switch over the enum's cases, and the
   case prints every name on every way.
+  So are those of a case that lends one list to a function that reads ranges of it by calls and then has a call write a range, make the
+  list longer or replace it (`maxon-bin/fuzz/rangelends.maxon`): the array of a list that is made at its length, and that no call grows or
+  replaces, lies in the frame, its slot borrows it, and `--verify-ir` finds that at each call by going back through the blocks before it.
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the

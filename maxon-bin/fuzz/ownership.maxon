@@ -121,6 +121,7 @@ enum OwnershipDoor
 	tableKeys
 	takenField
 	lazyNamed
+	rangeLent
 	sortedBoxes
 	replyDropped
 	unendedDropped
@@ -137,7 +138,7 @@ end 'OwnershipDoor'
 typealias OwnershipDoors = Array with OwnershipDoor
 
 // endingDoors are the doors that every seed ends with cases of alone.
-let endingDoors = [OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered, OwnershipDoor.tableKeys, OwnershipDoor.takenField, OwnershipDoor.lazyNamed, OwnershipDoor.heldForm]
+let endingDoors = [OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered, OwnershipDoor.tableKeys, OwnershipDoor.takenField, OwnershipDoor.lazyNamed, OwnershipDoor.rangeLent, OwnershipDoor.heldForm]
 
 // drawnDoors is every door that the swarm draws its half of, in the order of the enum: the ending ones are not among them.
 function drawnDoors() returns OwnershipDoors
@@ -242,6 +243,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		tableKeys gives "a table read by a key out of its owner"
 		takenField gives "a field's old value taken as the field is assigned"
 		lazyNamed gives "an enum's case named in a lazy argument"
+		rangeLent gives "a list lent to calls that read its ranges and to one that changes it"
 		sortedBoxes gives "an array of boxed records sorted"
 		replyDropped gives "a message whose reply a statement drops"
 		unendedDropped gives "a value that cannot be dropped, under a try that hands nothing on"
@@ -325,6 +327,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		elidedCopy or
 		takenField gives "x.clone() is a deep copy that every type has ... so that every value has an owner of its own to free it"
 		lazyNamed gives "The argument of a lazy parameter is an expression of the caller that runs only where the callee reads the parameter ... A parameter that the callee reads on several paths has the argument's code in each of its calls once for each of those reads"
+		rangeLent gives "An argument passed mutates, consumes or sets must not overlap any other argument of the call, receiver included (E3186)"
 		genericLayout gives "An instance is lowered by monomorphization: the checked body is lowered again for each list of type arguments with the parameters bound, so a slot is scalar or managed for the instance's type"
 		constantTaken gives "It moves the let where no later use on any path reads it, as any let is moved, and where a later use does it copies the value at the move, as .clone() does, so the constant is never E3102"
 		interfaceCarried gives "A function that lends the parameter back (returns borrowed) gives that box, and a local that holds it keeps a copy, as for a lent tuple"
@@ -449,6 +452,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		tableKeys or
 		takenField or
 		lazyNamed or
+		rangeLent or
 		replyDropped or
 		unendedDropped or
 		setGiven or
@@ -548,6 +552,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		tableKeys or
 		takenField or
 		lazyNamed or
+		rangeLent or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -742,6 +747,7 @@ union CaseForm
 	ofKeys(cell KeyCell)
 	ofTaken(cell TakenFieldCell)
 	ofLazyName(cell LazyNameCell)
+	ofRange(cell RangeCell)
 end 'CaseForm'
 
 // CaseDraw is what the generator chose for a case. Every case draws every choice, in one order, so that the draws of the
@@ -799,6 +805,7 @@ type CaseDraw
 		if door == OwnershipDoor.heldForm then d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(HeldSort.written, turn: d.parts), neighbour: false))
 		if door == OwnershipDoor.tableKeys then d.form = CaseForm.ofKeys(keyCellInTurn(d.parts))
 		if door == OwnershipDoor.takenField then d.form = CaseForm.ofTaken(takenCellInTurn(d.parts))
+		if door == OwnershipDoor.rangeLent then d.form = CaseForm.ofRange(rangeCellInTurn(d.parts))
 		if door == OwnershipDoor.lazyNamed then d.form = CaseForm.ofLazyName(lazyNameCellInTurn(d.parts))
 		return d
 	end 'draw'
@@ -810,7 +817,8 @@ type CaseDraw
 			otherDoor or
 			ofKeys or
 			ofTaken or
-			ofLazyName gives panic("fuzz: a case of the tables of forms that drew no cell")
+			ofLazyName or
+			ofRange gives panic("fuzz: a case of the tables of forms that drew no cell")
 		end 'form'
 	end 'drawnForm'
 
@@ -821,7 +829,8 @@ type CaseDraw
 			otherDoor or
 			ofTables or
 			ofTaken or
-			ofLazyName gives panic("fuzz: a case of a table's keys that drew no cell")
+			ofLazyName or
+			ofRange gives panic("fuzz: a case of a table's keys that drew no cell")
 		end 'form'
 	end 'keyCell'
 
@@ -832,7 +841,8 @@ type CaseDraw
 			otherDoor or
 			ofTables or
 			ofKeys or
-			ofLazyName gives panic("fuzz: a case of a field's old value that drew no cell")
+			ofLazyName or
+			ofRange gives panic("fuzz: a case of a field's old value that drew no cell")
 		end 'form'
 	end 'takenCell'
 
@@ -843,9 +853,22 @@ type CaseDraw
 			otherDoor or
 			ofTables or
 			ofKeys or
-			ofTaken gives panic("fuzz: a case of a name in a lazy argument that drew no cell")
+			ofTaken or
+			ofRange gives panic("fuzz: a case of a name in a lazy argument that drew no cell")
 		end 'form'
 	end 'lazyNameCell'
+
+	// rangeCell is the cell that a case of the door of a list's ranges writes.
+	function rangeCell() returns RangeCell
+		return match form 'form'
+			ofRange(cell) gives cell.clone()
+			otherDoor or
+			ofTables or
+			ofKeys or
+			ofTaken or
+			ofLazyName gives panic("fuzz: a case of a list's ranges that drew no cell")
+		end 'form'
+	end 'rangeCell'
 
 	// straightRead is whether the read after the conflict runs after it.
 	function straightRead() returns bool
@@ -1399,6 +1422,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		tableKeys or
 		takenField or
 		lazyNamed or
+		rangeLent or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -1874,6 +1898,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		tableKeys or
 		takenField or
 		lazyNamed or
+		rangeLent or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -2216,6 +2241,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		tableKeys gives keyCase(d, helper: helper, calm: calm)
 		takenField gives takenFieldCase(d, helper: helper)
 		lazyNamed gives lazyNamedCase(d, helper: helper)
+		rangeLent gives rangeCase(d, helper: helper)
 		sortedBoxes gives sortedCase(d, helper: helper)
 		replyDropped gives replyDroppedCase(d, calm: calm)
 		unendedDropped gives unendedDroppedCase(d, calm: calm)
@@ -2434,7 +2460,7 @@ type OwnershipGen
 		self.takeCells()
 	end 'draw'
 
-	// takeCells adds the cells that are the seed's, the next one of a table's keys, of a field's old value, of a name in a lazy argument and of the tables
+	// takeCells adds the cells that are the seed's, the next one of a table's keys, of a field's old value, of a name in a lazy argument, of a list's ranges and of the tables
 	// of forms the next written one and the next impossible one, after every draw of the other doors, which they leave as it is.
 	function takeCells(mutates self)
 		var keyed = CaseDraw.draw(rng, door: OwnershipDoor.tableKeys)
@@ -2446,6 +2472,9 @@ type OwnershipGen
 		var named = CaseDraw.draw(rng, door: OwnershipDoor.lazyNamed)
 		named.form = CaseForm.ofLazyName(lazyNameCellInTurn(seed))
 		draws.push(named)
+		var ranged = CaseDraw.draw(rng, door: OwnershipDoor.rangeLent)
+		ranged.form = CaseForm.ofRange(rangeCellInTurn(seed))
+		draws.push(ranged)
 		for sort in HeldSort.allCases 'sorts'
 			var d = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
 			d.form = CaseForm.ofTables(DrawnForm.make(cellInTurn(sort, turn: seed), neighbour: false))
