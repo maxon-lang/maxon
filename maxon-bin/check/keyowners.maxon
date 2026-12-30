@@ -254,10 +254,15 @@ end 'tablePlaceOf'
 
 // ownerKeyTable is the place of the table every key of the type key that the expression e reads out of an owner is below the
 // count of: the table of the key of the nearest owner of the key that holds e, through fields, lent places, lets bound to a lend,
-// copies and an Option's unwrap, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners). A local
-// that lives in a copy holds nothing of the owner, so the owner may change beside it: only a loop that walks the copy itself, and
-// whose body never replaces the table, reads keys of it.
-function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID) returns Option with Place
+// copies and an Option's unwrap, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners). since is
+// how many places had been written when e was evaluated: the table must not have been replaced after that, nor after a copy that e
+// is read out of was made. A copy holds nothing of the owner, so what is computed after it, an argument of the call on it among
+// them, may replace the owner. For the same reason a local that lives in a copy reads no keys of the table, but for the variable
+// of a loop that walks the copy itself and whose body never replaces the table.
+function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID, since Count) returns Option with Place
+	// A walk that an error stopped has evaluated nothing after it.
+	if r.stopped then return Option.none
+	var read = since
 	var h = holderOf(r, p: p, ms: ms, part: e, reads: true)
 	var bound = 0 as ast.NodeID
 	var steps = 0 as Count
@@ -272,10 +277,13 @@ function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 			if steps != 1 or ms.tree().kindOf(bound) != ast.NodeKind.forStmt then return Option.none
 			walks.push(bound)
 			bound = 0 as ast.NodeID
-		end 'copied'
+		end 'copied' else if h.copied 'made'
+			let made = copiedSince(r, from: h.node)
+			if made < read then read = made
+		end 'made'
 		if hiddenOwnersAt(r, p: p, ms: ms, h: h).hidesOwner(p, ms: ms, key: key) then return Option.none
 		match consumes ast.ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
-			some(f) then return keptThrough(r, p: p, ms: ms, table: tablePlaceOf(r, p: p, ms: ms, h: h, f: f), loops: walks)
+			some(f) then return keptThrough(r, p: p, ms: ms, table: tablePlaceOf(r, p: p, ms: ms, h: h, f: f), since: read, loops: walks)
 			none then break
 		end 'owner'
 		if h.node == 0 then return Option.none
@@ -284,9 +292,10 @@ function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	return Option.none
 end 'ownerKeyTable'
 
-// keptThrough is the table at the place table where the body of none of the loops may replace it.
-function keptThrough(mutates r Ranges, p ast.Project, ms ast.ModuleState, consumes table Option with Place, loops ast.NodeIDList) returns Option with Place
+// keptThrough is the table at the place table where nothing written from since on, nor the body of any of the loops, may replace it.
+function keptThrough(mutates r Ranges, p ast.Project, ms ast.ModuleState, consumes table Option with Place, since Count, loops ast.NodeIDList) returns Option with Place
 	if not table.isSome() then return table
+	if tableReplaced(r, table: table.clone().unwrap(), since: since) then return Option.none
 	let count = placeCount(table.clone().unwrap())
 	for loop in loops 'loops'
 		if not risesOnly(rangeLoopMoves(r, p: p, ms: ms, s: loop, q: count)) then return Option.none
@@ -295,17 +304,17 @@ function keptThrough(mutates r Ranges, p ast.Project, ms ast.ModuleState, consum
 end 'keptThrough'
 
 // storedKeyTable is ownerKeyTable for an integer expression of a key type that a program with tables reads, or none.
-function storedKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
+function storedKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Place
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))
 	if not rangeMentionsKey(r, p: p, ms: ms, t: t) or not ast.isKeyType(p, ms: ms, t: t) then return Option.none
-	return ownerKeyTable(r, p: p, ms: ms, e: e, key: t)
+	return ownerKeyTable(r, p: p, ms: ms, e: e, key: t, since: since)
 end 'storedKeyTable'
 
 // provesStoredKey is whether the key that the expression at gives, which a table at the place of receiver is accessed by, is
-// read out of the owner of that table.
-function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.NodeID) returns bool
+// read out of the owner of that table, since being how many places had been written when at was evaluated.
+function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.NodeID, since Count) returns bool
 	if at == 0 or isDead(r, s: r.st) then return false
-	let table = storedKeyTable(r, p: p, ms: ms, e: at)
+	let table = storedKeyTable(r, p: p, ms: ms, e: at, since: since)
 	if not table.isSome() then return false
 	return match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'receiver'
 		some(q) gives q.same(table.unwrap())
@@ -314,10 +323,11 @@ function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at
 end 'provesStoredKey'
 
 // storedRunEnd is the end of a run of keys read out of an owner: the count of the owner's table, which the run ends at or below.
-function storedRunEnd(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
+// since is how many places had been written when the run was read.
+function storedRunEnd(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Offset
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))
 	if not isKeyRun(p, ms: ms, t: t) then return Option.none
-	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: ast.keyRangeKeyType(ms.types, reads: p.types, t: t)) 'table'
+	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: ast.keyRangeKeyType(ms.types, reads: p.types, t: t), since: since) 'table'
 		some(at) gives Option.some(Offset.make(placeCount(at), node: e, by: ast.I128.zero(), exact: true))
 		none gives Option.none
 	end 'table'
@@ -442,8 +452,8 @@ end 'letValue'
 // that table.
 function readsSameTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
-	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: proof.key) 'read'
-		some(at) gives at.same(proof.table.clone().unwrap()) and not tableReplaced(r, table: at, since: proof.since)
+	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: proof.key, since: proof.since) 'read'
+		some(at) gives at.same(proof.table.clone().unwrap())
 		none gives false
 	end 'read'
 end 'readsSameTable'
@@ -591,9 +601,9 @@ function storedRunProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	if not proof.table.isSome() then return false
 	let table = proof.table.clone().unwrap()
 	let count = placeCount(table)
-	let run = keyRunOf(r, p: p, ms: ms, e: e)
-	if not run.endExclusive.isSome() then return false
-	let o = run.endExclusive.clone().unwrap()
+	let past = keyRunOf(r, p: p, ms: ms, e: e, since: proof.since).endExclusive.clone()
+	if not past.isSome() then return false
+	let o = past.unwrap()
 	if o.exact and o.at.same(count) and not o.by.gt(ast.I128.zero()) and not tableReplaced(r, table: table, since: proof.since) then return true
 	return match consumes rangeOffsetGap(r, hi: count, o: o, since: proof.since) 'gap'
 		some(g) gives not g.isNeg()
@@ -790,26 +800,56 @@ function isEmptyTable(r Ranges, p ast.Project, ms ast.ModuleState, table Option 
 	return rangeSpanAt(r, p: p, ms: ms, s: r.st, place: placeCount(table.clone().unwrap()), t: p.builtins.countTy).hi.eq(ast.I128.zero())
 end 'isEmptyTable'
 
-// rangeArmKeys is the state from in an arm of a match on subject, a value read out of an owner of a table: each key the arm's
-// patterns bind out of it is below the count of the owner's table of its key (rule 3 of the owners).
-function rangeArmKeys(mutates r Ranges, p ast.Project, ms ast.ModuleState, from Count, subject ast.NodeID, arm ast.NodeID) returns Count
-	if isDead(r, s: from) then return from
+// ArmKey is a key that a pattern of the arm arm of a match binds in local, which is below the count of the table at the place table.
+type ArmKey
+	export var arm as ast.NodeID
+	export var local as ast.LocalID
+	export var table as Place
+
+	static function make(arm ast.NodeID, local ast.LocalID, consumes table Place) returns ArmKey
+		return ArmKey{arm: arm, local: local, table: table}
+	end 'make'
+end 'ArmKey'
+
+typealias ArmKeyList = Array with ArmKey
+
+// matchedKeys are the keys that the arms of a match on subject, a value read out of an owner of a table, bind out of it, in the
+// arms' order: each is below the count of the owner's table of its key (rule 3 of the owners). It is asked where the walk has just
+// evaluated the subject, before any arm writes: each arm runs from there.
+function matchedKeys(mutates r Ranges, p ast.Project, ms ast.ModuleState, subject ast.NodeID, armsRef diag.U32) returns ArmKeyList
+	var keys = ArmKeyList.create(0)
+	if isDead(r, s: r.st) then return keys
+	for a in 0 upto ms.tree().listLen(armsRef) 'arms'
+		let arm = ms.tree().listAt(armsRef, index: a) as ast.NodeID
+		let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: arm)
+		for i in 0 upto ms.tree().listLen(patternsRef) 'patterns'
+			var slot as Count
+			if not r.typing.patterns.find(ms.tree().listAt(patternsRef, index: i) as Count, slot: slot) then continue 'patterns'
+			let bindings = r.typing.patterns.valueAt(slot).bindings.clone()
+			for local in bindings 'bindings'
+				if local == ast.noLocal then continue 'bindings'
+				let ty = ast.contentType(ms.types, reads: p.types, t: r.typing.localType(local))
+				if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.intRange or not ast.isKeyType(p, ms: ms, t: ty) then continue 'bindings'
+				match consumes ownerKeyTable(r, p: p, ms: ms, e: subject, key: ty, since: r.written.count()) 'table'
+					some(table) then keys.push(ArmKey.make(arm, local: local, table: table))
+					none then break
+				end 'table'
+			end 'bindings'
+		end 'patterns'
+	end 'arms'
+	return keys
+end 'matchedKeys'
+
+// rangeArmKeys is the state from in the arm arm, where each of its keys, which stand in keys from next on, is below the count of
+// its table. next moves past them.
+function rangeArmKeys(mutates r Ranges, from Count, keys ArmKeyList, mutates next Count, arm ast.NodeID) returns Count
 	var out = from
-	let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: arm)
-	for i in 0 upto ms.tree().listLen(patternsRef) 'patterns'
-		var slot as Count
-		if not r.typing.patterns.find(ms.tree().listAt(patternsRef, index: i) as Count, slot: slot) then continue 'patterns'
-		let bindings = r.typing.patterns.valueAt(slot).bindings.clone()
-		for local in bindings 'bindings'
-			if local == ast.noLocal then continue 'bindings'
-			let ty = ast.contentType(ms.types, reads: p.types, t: r.typing.localType(local))
-			if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.intRange or not ast.isKeyType(p, ms: ms, t: ty) then continue 'bindings'
-			match consumes ownerKeyTable(r, p: p, ms: ms, e: subject, key: ty) 'table'
-				some(table) then out = relateKeyBelow(r, from: from, out: out, key: Place.local(slotOf(r, local: local)), table: table)
-				none then break
-			end 'table'
-		end 'bindings'
-	end 'patterns'
+	while next < keys.count() 'keys'
+		let key = keys.get(next).clone()
+		if key.arm != arm then break
+		out = relateKeyBelow(r, from: from, out: out, key: Place.local(slotOf(r, local: key.local)), table: key.table)
+		next = table.successor(next)
+	end 'keys'
 	return out
 end 'rangeArmKeys'
 

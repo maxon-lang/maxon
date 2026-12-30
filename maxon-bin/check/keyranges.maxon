@@ -23,7 +23,8 @@ end 'isKeyRun'
 // keyRunOf is what is known of the run the expression e gives: a call of a table's keys() on a table the analysis follows,
 // whose end is the table's count or the argument it names, or a place that holds a run, whose fields are its start and its
 // end. An end whose place changed since the call read it is not known: a later part of the call may change what an earlier read.
-function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns KeyRun
+// since is how many places had been written when e was evaluated.
+function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns KeyRun
 	var run = KeyRun.unknown()
 	let call = ast.madeCall(ms.tree(), typing: r.typing, e: e)
 	if call != 0 'call'
@@ -49,7 +50,7 @@ function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.Nod
 		end 'table'
 		return run
 	end 'call'
-	let stored = storedRunEnd(r, p: p, ms: ms, e: e)
+	let stored = storedRunEnd(r, p: p, ms: ms, e: e, since: since)
 	let place = rangePlaceOf(r, p: p, ms: ms, e: e)
 	if place.isSome() 'place'
 		let at = place.unwrap()
@@ -79,7 +80,7 @@ end 'runField'
 function rangeKeyLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let source = ast.forStmtFrom(ms.tree(), id: s)
 	_ = rangeEval(r, p: p, ms: ms, e: source)
-	let run = keyRunOf(r, p: p, ms: ms, e: source)
+	let run = keyRunOf(r, p: p, ms: ms, e: source, since: r.written.count())
 	let times = rangeScaleTimes(r, trips: pastEveryWord())
 	rangeLoopTop(r, p: p, ms: ms, s: s)
 	let top = rangeKeep(r)
@@ -107,7 +108,7 @@ end 'rangeKeyLoopBody'
 // rangeAssignKeyRun gives a place the run that value gives, which the walk evaluated already: its start and its end are
 // where value's are, so a run of a table's keys stored in a place stays below the table's count while the table only grows.
 function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
-	let run = keyRunOf(r, p: p, ms: ms, e: value)
+	let run = keyRunOf(r, p: p, ms: ms, e: value, since: r.written.count())
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
 	let start = placeField(place, field: ast.keyRangeStartField)

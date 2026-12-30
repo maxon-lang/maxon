@@ -231,6 +231,9 @@ type Ranges
 	// names, or a push or a check of a table, and when it last began a part of a call, a literal or a conditional that others
 	// ran before (rangeNoteStart): what judges the value later reads the state after whatever ran since.
 	export var valueReads as ElementReads
+	// copyReads says by the receiver of a call that gives keys how many places were written when the walk last had evaluated the
+	// call, which may copy them out of the receiver. It is apart from valueReads, which says of a part when it began.
+	export var copyReads as ElementReads
 	// grown are the writes of written that only grow a table, in order.
 	export var grown as GrownTables
 	// arguments are the arguments met in the statements being walked whose values have places of their own (rangeArgument).
@@ -291,7 +294,7 @@ type Ranges
 			some(spare) gives spare
 			none gives ast.DeclMembersByDecl.new()
 		end 'members'
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
@@ -745,6 +748,16 @@ function valueSince(r Ranges, e ast.NodeID) returns Count
 	return r.valueReads.expect(e as Count, what: "a value whose evaluation the walk noted")
 end 'valueSince'
 
+// rangeNoteCopy notes that the walk has just evaluated a call on from, whose value may be a copy of it (Ranges.copyReads).
+function rangeNoteCopy(mutates r Ranges, from ast.NodeID)
+	r.copyReads.insert(from as Count, value: r.written.count())
+end 'rangeNoteCopy'
+
+// copiedSince is how many places had been written when the walk last had evaluated the call that copies from.
+function copiedSince(r Ranges, from ast.NodeID) returns Count
+	return r.copyReads.expect(from as Count, what: "evaluated copy")
+end 'copiedSince'
+
 // rangeNoteStart notes that the walk is about to evaluate e, a part of what began when since places had been written, where a part
 // before it wrote one. A note that a forgotten walk left (forgetWalked) is written over in any case: it may lie past the writes.
 function rangeNoteStart(mutates r Ranges, e ast.NodeID, since Count)
@@ -1086,7 +1099,7 @@ function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, pla
 		return true
 	end 'pushed'
 	var below = tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck)
-	if not below.isSome() then below = storedKeyTable(r, p: p, ms: ms, e: value)
+	if not below.isSome() then below = storedKeyTable(r, p: p, ms: ms, e: value, since: r.written.count())
 	if not below.isSome() then return false
 	let table = below.unwrap()
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
@@ -1749,13 +1762,15 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 	end 'int' else 'other'
 		subjectPlace = Option.none
 	end 'other'
-	let keyed = not subjectPlace.isSome() and rangeMentionsKey(r, p: p, ms: ms, t: subjectTy)
+	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
+	var keys = ArmKeyList.create(0)
+	if not subjectPlace.isSome() and rangeMentionsKey(r, p: p, ms: ms, t: subjectTy) then keys = matchedKeys(r, p: p, ms: ms, subject: subject, armsRef: armsRef)
+	var nextKey = 0 as Count
 	r.frames.push(RangeFrame.make(core))
 	var ended = deadState
 	var given = anySpan()
 	var anyGives = false
 	var fell = deadState
-	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
 		let arm = ms.tree().listAt(armsRef, index: i) as ast.NodeID
 		var from = start
@@ -1764,7 +1779,7 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 				some(place) then from = rangeArmState(r, p: p, ms: ms, start: start, subject: place, t: subjectTy, arm: arm)
 				none then break
 			end 'place'
-			if keyed then from = rangeArmKeys(r, p: p, ms: ms, from: from, subject: subject, arm: arm)
+			from = rangeArmKeys(r, from: from, keys: keys, next: nextKey, arm: arm)
 		end 'patterns'
 		from = r.states.joined(from, b: fell)
 		r.st = from

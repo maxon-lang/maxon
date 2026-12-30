@@ -1,0 +1,169 @@
+// A copy of an owner's part is made before the arguments of what is called on it, so an argument may replace the owner between the
+// copy and the read of a key or a run out of it: that key is then none of the new owner's table, whatever takes it.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Runs = Array with KeyRange with RowKey
+
+typealias Links = Array with Link
+
+type Link
+	export var up as Option with RowKey
+	export var ks as Keys
+
+	static function make(consumes up Option with RowKey, consumes ks Keys) returns Link
+		return Link{up: up, ks: ks}
+	end 'make'
+end 'Link'
+
+type Graph
+	export var ks as Keys
+	export var held as Option with Keys
+	export var runs as Runs
+	export var links as Links
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), held: Option.none, runs: Runs.create(0), links: Links.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push(i as Num)
+			g.ks.push(k)
+			g.runs.push(g.rows.keys())
+			g.links.push(Link.make(Option.some(k), ks: [k]))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns ElementIndex
+	g = Graph.filled(0)
+	return 0
+end 'emptied'
+
+function cleared(mutates t Rows) returns ElementIndex
+	t = Rows.create()
+	return 0
+end 'cleared'
+
+function taken(k RowKey, t Rows) returns Num
+	return t.get(k)
+end 'taken'
+
+function summed(run KeyRange with RowKey, t Rows) returns Num
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + t.get(k)) mod 1000
+	end 'run'
+	return got
+end 'summed'
+
+function bound(mutates g Graph) returns Num
+	let k = try g.ks.clone().get(emptied(g)) otherwise panic("none")
+	return g.rows.get(k)
+end 'bound'
+
+function assigned(mutates g Graph) returns Num
+	var k = g.rows.push(1)
+	k = try g.ks.clone().get(emptied(g)) otherwise panic("none")
+	return g.rows.get(k)
+end 'assigned'
+
+function unwrapped(mutates g Graph) returns Num
+	let k = try g.held.clone().unwrap().get(emptied(g)) otherwise panic("none")
+	return g.rows.get(k)
+end 'unwrapped'
+
+function inner(mutates g Graph) returns Num
+	let k = (try g.links.clone().get(emptied(g)) otherwise panic("none")).up.clone().unwrap()
+	return g.rows.get(k)
+end 'inner'
+
+function matched(mutates g Graph) returns Num
+	match (try g.links.clone().get(emptied(g)) otherwise panic("none")).up 'up'
+		some(k) then return g.rows.get(k)
+		none then return 0
+	end 'up'
+end 'matched'
+
+function walked(mutates g Graph) returns Num
+	var got = 0 as Num
+	for k in (try g.runs.clone().get(emptied(g)) otherwise panic("none")) 'run'
+		got = (got + g.rows.get(k)) mod 1000
+	end 'run'
+	return got
+end 'walked'
+
+function kept(mutates g Graph) returns Num
+	let run = (try g.runs.clone().get(emptied(g)) otherwise panic("none")).clone()
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + g.rows.get(k)) mod 1000
+	end 'run'
+	return got
+end 'kept'
+
+function gotten(mutates g Graph) returns Num
+	return g.rows.get(try g.ks.clone().get(emptied(g)) otherwise panic("none"))
+end 'gotten'
+
+function given(mutates g Graph) returns Num
+	return taken(try g.ks.clone().get(emptied(g)) otherwise panic("none"), t: g.rows)
+end 'given'
+
+function ran(mutates g Graph) returns Num
+	return summed(try g.runs.clone().get(emptied(g)) otherwise panic("none"), t: g.rows)
+end 'ran'
+
+function stored(mutates g Graph)
+	let k = try g.ks.clone().get(emptied(g)) otherwise panic("none")
+	g.ks.push(k)
+end 'stored'
+
+function lent(mutates g Graph) returns Num
+	for link in g.links.clone() 'links'
+		let k = try link.ks.clone().get(emptied(g)) otherwise panic("none")
+		return g.rows.get(k)
+	end 'links'
+	return 0
+end 'lent'
+
+function letLent(mutates g Graph) returns Num
+	let link = try g.links.get(0) otherwise panic("none")
+	let k = try link.ks.clone().get(emptied(g)) otherwise panic("none")
+	return g.rows.get(k)
+end 'letLent'
+
+function chosen(mutates g Graph, long bool) returns Num
+	let k = (try g.ks.clone().get(emptied(g)) otherwise panic("none")) if long else (try g.ks.get(0) otherwise panic("none"))
+	return g.rows.get(k)
+end 'chosen'
+
+function field(mutates g Graph) returns Num
+	let k = try g.ks.clone().get(cleared(g.rows)) otherwise panic("none")
+	return g.rows.get(k)
+end 'field'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3057 at 67:19
+// expect-error: E3057 at 73:19
+// expect-error: E3057 at 78:19
+// expect-error: E3057 at 83:19
+// expect-error: E3057 at 88:33
+// expect-error: E3057 at 96:26
+// expect-error: E3057 at 105:26
+// expect-error: E3057 at 111:19
+// expect-error: E3976 at 115:14
+// expect-error: E3976 at 119:15
+// expect-error: E3057 at 124:11
+// expect-error: E3057 at 130:20
+// expect-error: E3057 at 138:19
+// expect-error: E3057 at 143:19
+// expect-error: E3057 at 147:38

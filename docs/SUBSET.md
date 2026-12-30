@@ -2440,7 +2440,9 @@ proves it at each store into an owner and knows it at each read out of one:
 - **A read knows its keys.** A key read out of an owner, through fields, a get's lent element, a method that lends a place in
   its receiver and hides no owner of its key (below), a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a
   `match` that binds its payload, is below the count of the nearest owner's table of its key where the analysis follows the
-  owner as a place, so a get by it has no test. A copy holds nothing of the owner, which may change while the copy lives: a key read
+  owner as a place, so a get by it has no test. A copy holds nothing of the owner, which may change while the copy lives: a key or a
+  run read out of one is known only where nothing computed after the copy may replace the table, as an argument of the call made on
+  the copy may (`g.ks.clone().get(emptied(g))`), while an argument that only adds to the table leaves it known; a key read
   through the variable of a `for` that walks one (`for link in g.links.clone()`) is known only where the loop's body never replaces
   the table, and one read through a `let` that is lent from a copy never is;
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.

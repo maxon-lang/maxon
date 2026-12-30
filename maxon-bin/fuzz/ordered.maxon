@@ -34,6 +34,7 @@ enum OrderedTaker
 	keys = "a run of a table's keys"
 	owner = "the literal of a table and keys of it"
 	walked = "a loop over a copy of a part of a table's owner"
+	copied = "a key read out of a copy of a part of a table's owner"
 	ended = "a default that reads what it makes and ends"
 
 	// keepsPlaces is whether the taker's parts stand in one order alone, none of them left out.
@@ -51,6 +52,7 @@ enum OrderedTaker
 			keys or
 			owner or
 			walked or
+			copied or
 			ended gives false
 			pairs or
 			exchanged or
@@ -83,6 +85,7 @@ enum OrderedTaker
 			refused or
 			owner or
 			walked or
+			copied or
 			ended gives false
 		end 'taker'
 	end 'takesFailure'
@@ -640,6 +643,7 @@ function orderedText(mutates g OrderedGen, taker OrderedTaker, kind NestedKind, 
 		keys gives orderedKeys(g)
 		owner or
 		walked or
+		copied or
 		ended gives panic("fuzz: {taker.rawValue} takes no parts")
 	end 'taker'
 end 'orderedText'
@@ -761,8 +765,7 @@ function walkedCase(mutates g OrderedGen, calm bool) returns CaseText
 	let read = "o.nodes.get(link.up.clone().unwrap())"
 	walk.push("got = mixed({"mixed(got, worth: {changes}(o))" if place == 1 else "got"}, worth: {read})")
 	if place == 2 then walk.push("got = mixed(got, worth: {changes}(o))")
-	let sums = method("{kwStatic} {kwFunction} sum({kwMutates} o Self) {kwReturns} Tag", name: "sum", body: joined(joined(["{kwVar} got = 1 {kwAs} Tag"], after: labelled("{kwFor} link {kwIn} o.links.clone()", label: "walk", body: walk)), after: ["{kwReturn} got"]))
-	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} links {kwAs} {list}", "{kwVar} nodes {kwAs} Nodes"], methods: [filled, sums]))
+	let sum = joined(joined(["{kwVar} got = 1 {kwAs} Tag"], after: labelled("{kwFor} link {kwIn} o.links.clone()", label: "walk", body: walk)), after: ["{kwReturn} got"])
 	let change = "o = {owner}.make(0)" if replaces and not calm else "_ = o.nodes.push(3)"
 	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}) {kwReturns} Tag", name: changes, body: [change, "{kwReturn} 7"]))
 	var result = 1 as Count
@@ -772,10 +775,7 @@ function walkedCase(mutates g OrderedGen, calm bool) returns CaseText
 		if place == 2 then result = mixedOf(result, worth: 7)
 	end 'read'
 	let broken = replaces and (place != 2 or links > 1)
-	var out = CaseText.make(["{kwVar} o = {owner}.make({links})", printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{owner}.sum(o)")}\\n")}{printClose}"], facts: "{OrderedTaker.walked.rawValue} beside a call that {"puts another in its place" if replaces else "grows its table"}")
-	out.helpers = g.helpers.clone()
-	out.judged(replaces, broken: broken, code: diag.errUncheckedFailure, shown: provenKinds())
-	return out
+	return summedOwner(g, owner: owner, fields: ["{kwVar} links {kwAs} {list}"], makes: filled, sum: sum, rows: links, result: result, facts: "{OrderedTaker.walked.rawValue} beside a call that {"puts another in its place" if replaces else "grows its table"}", refused: replaces, broken: broken)
 end 'walkedCase'
 
 // orderedCase has a taker take parts that say when they are computed. One that reads the local after another moved it is E3102, which
@@ -786,6 +786,7 @@ function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	if taker == OrderedTaker.ended then return endedCase(g)
 	if taker == OrderedTaker.owner then return ownerCase(g, calm: calm)
 	if taker == OrderedTaker.walked then return walkedCase(g, calm: calm)
+	if taker == OrderedTaker.copied then return copiedCase(g, calm: calm)
 	let kind = chosen(g.rng, from: orderedKinds(taker))
 	if taker == OrderedTaker.pairs 'pairs'
 		let parts = orderedPairs(g, kind: kind)

@@ -1437,7 +1437,9 @@ These are **E3057**:
   requirement: the call does not name the owner;
 - a part of the owner passed to a call that may store a key in it: pass the owner;
 - the table replaced alone, or passed to a call that may replace it, while the owner holds keys of it: replace the owner
-  whole.
+  whole;
+- a key read out of a `clone()` of a part of the owner, where an argument or a loop that runs after the copy may replace the
+  table: compute the argument into a variable first.
 
 ### SideTable
 

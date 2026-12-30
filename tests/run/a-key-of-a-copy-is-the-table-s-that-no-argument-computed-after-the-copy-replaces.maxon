@@ -1,0 +1,128 @@
+// A key read out of a copy of an owner's part is its table's where nothing computed after the copy replaces the table: an argument
+// may read the owner, add to its table or replace another owner, and the owner may have been replaced before the copy was made.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Runs = Array with KeyRange with RowKey
+
+typealias Ups = Array with Up
+
+type Up
+	export var row as Option with RowKey
+
+	static function make(consumes row Option with RowKey) returns Up
+		return Up{row: row}
+	end 'make'
+end 'Up'
+
+type Graph
+	export var ks as Keys
+	export var runs as Runs
+	export var ups as Ups
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), runs: Runs.create(0), ups: Ups.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push((i + 10) mod 1000)
+			g.ks.push(k)
+			g.runs.push(g.rows.keys())
+			g.ups.push(Up.make(Option.some(k)))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns ElementIndex
+	g = Graph.filled(0)
+	return 1
+end 'emptied'
+
+function renewed(mutates g Graph) returns Num
+	g = Graph.filled(3)
+	return 1
+end 'renewed'
+
+function grown(mutates g Graph) returns ElementIndex
+	_ = g.rows.push(5)
+	return 1
+end 'grown'
+
+function middle(g Graph) returns ElementIndex
+	return g.ks.count() / 2
+end 'middle'
+
+function read(mutates g Graph) returns Num
+	let k = try g.ks.clone().get(middle(g)) otherwise panic("none")
+	return g.rows.get(k)
+end 'read'
+
+function pushed(mutates g Graph) returns Num
+	var k = try g.ks.clone().get(grown(g)) otherwise panic("none")
+	let first = g.rows.get(k)
+	k = try g.ks.clone().get(grown(g)) otherwise panic("none")
+	return (first + g.rows.get(k)) mod 1000
+end 'pushed'
+
+function other(mutates g Graph, mutates h Graph) returns Num
+	let k = try g.ks.clone().get(emptied(h)) otherwise panic("none")
+	return g.rows.get(k)
+end 'other'
+
+function before(mutates g Graph) returns Num
+	_ = emptied(g)
+	g = Graph.filled(4)
+	let k = try g.ks.clone().get(1) otherwise panic("none")
+	return g.rows.get(k)
+end 'before'
+
+function within(mutates g Graph) returns Num
+	return (renewed(g) + g.rows.get(try g.ks.clone().get(1) otherwise panic("none"))) mod 1000
+end 'within'
+
+function matched(mutates g Graph) returns Num
+	match (try g.ups.clone().get(grown(g)) otherwise panic("none")).row 'up'
+		some(k) then return g.rows.get(k)
+		none then return 0
+	end 'up'
+end 'matched'
+
+// An arm's writes come after no other arm's key.
+function armed(mutates g Graph) returns Num
+	match (try g.ups.clone().get(1) otherwise panic("none")).row 'up'
+		none then return renewed(g)
+		some(k) then return g.rows.get(k)
+	end 'up'
+end 'armed'
+
+function walked(mutates g Graph) returns Num
+	var got = 0 as Num
+	for k in (try g.runs.clone().get(grown(g)) otherwise panic("none")) 'run'
+		got = (got + g.rows.get(k)) mod 1000
+	end 'run'
+	return got
+end 'walked'
+
+function left(mutates g Graph) returns Num
+	let k = try g.ks.clone().get(1) otherwise 'none'
+		g = Graph.filled(0)
+		return 0
+	end 'none'
+	return g.rows.get(k)
+end 'left'
+
+function main() returns ExitCode
+	var g = Graph.filled(3)
+	var h = Graph.filled(3)
+	print("{read(g)} {pushed(g)} {other(g, h: h)} {h.rows.count()} {before(g)} {within(g)}\n")
+	print("{matched(g)} {armed(g)} {walked(g)} {left(g)}\n")
+	return 0
+end 'main'
+
+//> 11 22 11 0 11 12
+//> 11 11 21 11

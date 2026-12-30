@@ -471,6 +471,11 @@ release's version as its heading when the release is cut.
   that may replace `g` or its table, anywhere in the body, `g.rows.get(link.up.clone().unwrap())` and a store of the key into `g`
   are `E3057`, and a call that ties the key to `g.rows` is `E3976`. 0.7.0 compiled these, and read past the end of the new table.
   Fix: convert the key with `try g.rows.check(key) otherwise ...`, or replace the owner after the loop.
+- A key or a run of keys read out of a copy of an owner's part is a key of the owner's table only where nothing computed after the
+  copy may replace that table: after `let k = try g.ks.clone().get(emptied(g)) otherwise ...`, where `emptied` may replace `g` or
+  its table, `g.rows.get(k)` is `E3057`, and so where an assignment, an arm of a `match` or a `for` over a run takes what the copy
+  gives. 0.7.0 compiled these, and read past the end of the new table.
+  Fix: compute the argument into a variable before the statement, or convert the key with `try g.rows.check(k) otherwise ...`.
 - The value of an assignment is judged after the call in its target, which runs first: in
   `board.at(keep(name)).n = length(name)`, where `at` lends the place it gives and `keep` takes `name`, the value's `name` is
   `E3102`; and after `let seen = board.first()`, `board.emptied().name = seen.name.clone()`, where `emptied` takes

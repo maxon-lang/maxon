@@ -1,0 +1,78 @@
+// CopiedDoor is where a case takes the key, or the run of keys, that it reads out of a copy of a part of a table's owner.
+enum CopiedDoor
+	bound = "a let"
+	assigned = "an assignment"
+	matched = "an arm"
+	walked = "a loop over a run"
+end 'CopiedDoor'
+
+// CopiedChange is what the call that changes an owner does beside the read, and when.
+enum CopiedChange
+	replacesBefore = "puts another in its place before the copy"
+	replacesWithin = "puts another in its place after the copy"
+	replacesOther = "puts another in the place of another owner after the copy"
+	growsWithin = "grows its table after the copy"
+end 'CopiedChange'
+
+// copiedCase reads the table of an owner by a key read out of a copy of the owner's part, whose get is given an index that a call
+// computes once the copy is made. A key that the copy holds is none of the table's where that call puts another owner in the
+// place of its own, E3057, and is past the end of the new one's table. Calmed, the call grows the table.
+function copiedCase(mutates g OrderedGen, calm bool) returns CaseText
+	let door = chosen(g.rng, from: CopiedDoor.allCases)
+	let change = CopiedChange.replacesWithin if g.rng.chance(halfTheTime) else chosen(g.rng, from: CopiedChange.allCases)
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	let up = "{g.helper}Up"
+	let keys = "{g.helper}Keys"
+	let runs = "{g.helper}Runs"
+	let ups = "{g.helper}Ups"
+	g.helpers.push(block("{kwUnion} {up}", label: up, body: ["top", "under(key NodeKey)"]))
+	g.helpers.push([aliased(keys, to: "Array {kwWith} NodeKey")])
+	g.helpers.push([aliased(runs, to: "Array {kwWith} KeyRange {kwWith} NodeKey")])
+	g.helpers.push([aliased(ups, to: "Array {kwWith} {up}")])
+	let fill = labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: ["{kwLet} k = o.nodes.push(9)", "o.keys.push(k)", "o.runs.push(o.nodes.keys())", "o.ups.push({up}.under(k))"])
+	let empty = "{kwVar} o = Self{braced("keys: {keys}.create(0), runs: {runs}.create(0), ups: {ups}.create(0), nodes: nodesOf(4)")}"
+	let makes = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined([empty], after: fill), after: ["{kwReturn} o"]))
+	let changed = "other" if change == CopiedChange.replacesOther else "o"
+	let calls = "{changes}({changed}, n: {2 if change == CopiedChange.replacesBefore else 0})"
+	var body = ["{kwVar} got = 1 {kwAs} Tag"]
+	if change == CopiedChange.replacesOther then body.push("{kwVar} other = {owner}.make(1)")
+	if change == CopiedChange.replacesBefore then body.push("_ = {calls}")
+	let index = "0" if change == CopiedChange.replacesBefore else calls
+	let part = match door 'part'
+		bound or
+		assigned gives "keys"
+		matched gives "ups"
+		walked gives "runs"
+	end 'part'
+	let read = tried("o.{part}.clone().get({index})", fallback: panicking("no element"))
+	let sum = "got = mixed(got, worth: o.nodes.get(key))"
+	match door 'door'
+		bound then body.append(["{kwLet} key = {read}", sum])
+		assigned then body.append(["{kwVar} key = o.nodes.push(5)", "key = {read}", sum])
+		matched then body.append(labelled("{kwMatch} ({read})", label: "up", body: ["under(key) {kwThen} {sum}", "top {kwThen} {panicking("no key")}"]))
+		walked then body.append(labelled("{kwFor} key {kwIn} ({read})", label: "run", body: [sum]))
+	end 'door'
+	if change == CopiedChange.replacesOther then body.push("got = mixed(got, worth: other.nodes.count() mod 10)")
+	body.push("{kwReturn} got")
+	let refused = change == CopiedChange.replacesWithin
+	let replaces = change != CopiedChange.growsWithin and not (refused and calm)
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}, n Tag) {kwReturns} ElementIndex", name: changes, body: ["o = {owner}.make(n)" if replaces else "_ = o.nodes.push(n)", "{kwReturn} 0"]))
+	var result = 1 as Count
+	if door == CopiedDoor.walked then result = mixedOf(result, worth: 4)
+	result = mixedOf(result, worth: 9)
+	if change == CopiedChange.replacesOther then result = mixedOf(result, worth: 1)
+	let parts = ["{kwVar} keys {kwAs} {keys}", "{kwVar} runs {kwAs} {runs}", "{kwVar} ups {kwAs} {ups}"]
+	return summedOwner(g, owner: owner, fields: parts, makes: makes, sum: body, rows: 1, result: result, facts: "{OrderedTaker.copied.rawValue}, taken by {door.rawValue}, beside a call that {change.rawValue}", refused: refused, broken: refused)
+end 'copiedCase'
+
+// summedOwner is the case that declares the owner of a table called owner, whose other fields are fields, which makes makes with rows
+// rows, and prints what its sum, whose body is sum, gives: a sum that breaks reads past the end of the table.
+function summedOwner(mutates g OrderedGen, owner String, fields StringList, makes StringList, sum StringList, rows Count, result Count, facts String, refused bool, broken bool) returns CaseText
+	let sums = method("{kwStatic} {kwFunction} sum({kwMutates} o Self) {kwReturns} Tag", name: "sum", body: sum)
+	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: joined(fields, after: ["{kwVar} nodes {kwAs} Nodes"]), methods: [makes.clone(), sums]))
+	var out = CaseText.make(["{kwVar} o = {owner}.make({rows})", printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{owner}.sum(o)")}\\n")}{printClose}"], facts: facts.clone())
+	out.helpers = g.helpers.clone()
+	out.judged(refused, broken: broken, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'summedOwner'
