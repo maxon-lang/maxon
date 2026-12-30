@@ -61,19 +61,49 @@ end 'pathsDigest'
 
 // filesDigest is pathsDigest of these files.
 export function filesDigest(files StringArray) returns String throws sys.Failure
+	return try namedDigest(files, names: files)
+end 'filesDigest'
+
+// treeDigest is pathsDigest of the files of paths, each named from the repository's root with slashes, so that two checkouts of one
+// tree, on two machines, give one digest.
+export function treeDigest(root String, paths StringArray) returns String throws sys.Failure
+	let base = (try sys.absolutePath(root, path: ".")).normalize()
+	var names = StringArray.create(0)
+	for file in try filesOf(root, paths: paths, omit: Omitted.none()) 'files'
+		let at = try sys.pathOf(file)
+		let below = try at.normalize().relativeTo(base) otherwise throw sys.fail("stamp: {file} is not in {root}")
+		names.push(FilePath.toSlash(below.path))
+	end 'files'
+	// The order of the full paths follows the host's separator.
+	names.sort()
+	var files = StringArray.create(0)
+	for name in names 'named'
+		files.push(sys.inRoot(root, path: name))
+	end 'named'
+	return try namedDigest(files, names: names)
+end 'treeDigest'
+
+// namedDigest is filesDigest of the files, each written into it under its name.
+function namedDigest(files StringArray, names StringArray) returns String throws sys.Failure
 	var digest = Digest.create(HashAlgorithm.sha256)
-	for file in files 'files'
+	for (i, file) in files.enumerated() 'files'
+		let name = try names.get(i) otherwise panic("stamp: as many names as files")
 		let at = try sys.pathOf(file)
 		let data = try File.readBinary(at) otherwise (e) 'unread'
 			try sys.requireGone(file, cause: e)
-			digest.update(goneEntry(file))
+			digest.update(goneEntry(name))
 			continue 'files'
 		end 'unread'
-		digest.update("{file}\0{data.count()}\0".toByteArray())
+		digest.update("{name}\0{data.count()}\0".toByteArray())
 		digest.update(data)
 	end 'files'
 	return Hex.encode(digest.finalize()).toUpper()
-end 'filesDigest'
+end 'namedDigest'
+
+// contentDigest is the SHA-256 of the file's bytes, whatever it is named.
+export function contentDigest(path String) returns String throws sys.Failure
+	return Hex.encode(sha256(try sys.readBytes(path))).toUpper()
+end 'contentDigest'
 
 // goneEntry stands in a digest for a file that went after the walk met it. No tree's digest holds it, so that what is judged by
 // the digest is looked at again.

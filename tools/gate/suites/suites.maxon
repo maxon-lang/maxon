@@ -388,6 +388,29 @@ enum Program
 	maxonDev
 end 'Program'
 
+// ProgramRun is a run of one of the programs, with the name and the build flags of its executable, which a step that builds it
+// for another target takes.
+type ProgramRun
+	var program as Program
+	var stem as String
+	var buildFlags as StringArray
+	var args as StringArray
+
+	static function make(program Program, consumes stem String, consumes buildFlags StringArray, consumes args StringArray) returns ProgramRun
+		return ProgramRun{program: program, stem: stem, buildFlags: buildFlags, args: args}
+	end 'make'
+end 'ProgramRun'
+
+typealias ProgramRuns = Array with ProgramRun
+
+// selfTestRuns are the runs of the compiler's own tests: the shared modules' by the compiler under test, and the development
+// program's by maxon-dev, whose commands they run.
+function selfTestRuns() returns ProgramRuns
+	let shared = ProgramRun.make(Program.maxon, stem: compilers.compilerName.clone(), buildFlags: StringArray.create(0), args: words("test {compilerRoot}"))
+	let development = ProgramRun.make(Program.maxonDev, stem: compilers.developmentName.clone(), buildFlags: [compilers.developmentProgramFlag.clone()], args: words("test {compilerRoot} {compilers.developmentProgramFlag}"))
+	return [shared, development]
+end 'selfTestRuns'
+
 // Work is what a step does.
 union Work
 	realGit
@@ -800,7 +823,7 @@ export type Suite
 		if tools.needs.contains(Need.wsl) then try specs.assertWsl()
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
-			selftest then try self.compile(words("selftest"))
+			selftest then try self.selfTests()
 			compilesTree(tree) then try self.compileTree(tree)
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
@@ -936,7 +959,10 @@ export type Suite
 		for file in files 'files'
 			if not declaring.contains(file) then print("{file} declares no test, so it runs nothing\n")
 		end 'files'
-		return try NamedTests.of(root, compiler: compiler, env: env, target: host.target, files: files, declaring: declaring, chosen: chosen)
+		let needed = try needsDevelopment(root, files: declaring, chosen: chosen)
+		var development = Development.unneeded
+		if needed then development = Development.built(try self.runnerOf(Program.maxonDev))
+		return try NamedTests.of(root, compiler: compiler, env: env, target: host.target, files: files, declaring: declaring, chosen: chosen, development: development)
 	end 'namedTests'
 
 	// runTestFiles runs the named files of tests (namedTests).
@@ -952,11 +978,25 @@ export type Suite
 			checkedForEachTarget(flags) then try self.eachCheckedTarget(tree.command(checkVerb, flags: flags))
 			built then try self.buildTree(tree)
 			seedBuiltAndTested then try self.seedBuildAndTest(tree)
-			tested then try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
+			tested then try self.testTree(tree)
 			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command(testVerb, flags: StringArray.create(0)))
 			probed then try compileStressPrograms(self, verb: buildVerb)
 		end 'upkeep'
 	end 'compileTree'
+
+	// selfTests runs the compiler's own tests (selfTestRuns).
+	function selfTests() throws sys.Failure
+		for run in selfTestRuns() 'runs'
+			_ = try compilers.checked(root, env: env, name: try self.runnerOf(run.program), args: run.args)
+		end 'runs'
+	end 'selfTests'
+
+	// testTree runs the tree's tests. The server tests have maxon-dev named for those that run a command of it.
+	function testTree(tree Tree) throws sys.Failure
+		var runEnv = env.clone()
+		if tree.root == serverTestsSource then runEnv.upsert(developmentCompilerVariable.clone(), value: try self.runnerOf(Program.maxonDev))
+		_ = try compilers.checked(root, env: runEnv, name: compiler, args: tree.command(testVerb, flags: StringArray.create(0)))
+	end 'testTree'
 
 	function buildTree(tree Tree) throws sys.Failure
 		_ = try programs.program(root, compiler: compiler, source: tree.root)
@@ -1282,9 +1322,9 @@ export type Suite
 		end 'why'
 	end 'otherBehaviours'
 
-	// otherSelftest runs the compiler's own tests with the compiler built for another target that the host runs. Its tests
-	// build programs for the target the compiler runs on and run them, so the host's selftest holds only the host's target to
-	// them. The compiler goes under bin/, which WSL reaches from the repository's root.
+	// otherSelftest runs the compiler's own tests with the compiler and maxon-dev built for another target that the host runs.
+	// Its tests build programs for the target the compiler runs on and run them, so the host's selftest holds only the host's
+	// target to them. They go under bin/, which WSL reaches from the repository's root.
 	function otherSelftest(t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
 			skipped(why) then skip("selftest on {t}", why: why)
@@ -1330,14 +1370,19 @@ type OtherSelftest implements sys.DirectoryWork
 	var t as String
 
 	function runIn(mutates self, root String) throws sys.Failure
-		let built = FilePath.joinedSpelling(root, name: "maxon")
-		let args = try compilers.Builder.make(suite.root).selfBuildArgs(suite.compiler, path: built, extra: words("--target={t}"))
-		try suite.compile(args)
-		if runsUnderWsl(suite.host, t: t) 'wsl'
-			try suite.quiet(Need.wsl.program(suite.host), args: try wslProgram(suite, exe: try sys.absolute(suite.root, path: built), arguments: words("selftest")))
-			return
-		end 'wsl'
-		try suite.quiet(try sys.absolute(suite.root, path: built), args: words("selftest"))
+		let builder = compilers.Builder.make(suite.root)
+		for run in selfTestRuns() 'runs'
+			let built = FilePath.joinedSpelling(root, name: run.stem)
+			var extra = words("--target={t}")
+			extra.append(run.buildFlags.clone())
+			try suite.compile(try builder.selfBuildArgs(suite.compiler, path: built, extra: extra))
+			let program = try sys.absolute(suite.root, path: built)
+			if runsUnderWsl(suite.host, t: t) 'wsl'
+				try suite.quiet(Need.wsl.program(suite.host), args: try wslProgram(suite, exe: program, arguments: run.args))
+				continue 'runs'
+			end 'wsl'
+			try suite.quiet(program, args: run.args)
+		end 'runs'
 	end 'runIn'
 
 	static function run(suite Suite, t String) throws sys.Failure

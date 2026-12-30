@@ -243,3 +243,31 @@ test 'a workflow that calls itself through another is refused'
 	try Expect.equal(said, expected: "{workflowDirectory}/one.yml calls itself, or a workflow that calls it")
 	removeRoot(root)
 end 'a workflow that calls itself through another is refused'
+
+// crossBuiltRefusals are the failures that the rule of the cross-built compiler gives the repository.
+function crossBuiltRefusals(root String) returns Findings
+	var findings = Findings.empty()
+	try checkCrossBuilt(root, findings: findings) otherwise (halt) 'halted'
+		panic("{halt.text()}")
+	end 'halted'
+	return findings
+end 'crossBuiltRefusals'
+
+test 'the workflows that cross-build the compiler and take it carry maxon-dev with it'
+	let findings = crossBuiltRefusals(checkoutRoot)
+	try Expect.equal(findings.failures, expected: 0, message: findings.complaints.joined(separator: "\n"))
+end 'the workflows that cross-build the compiler and take it carry maxon-dev with it'
+
+test 'a compiler that is cross-built or taken without maxon-dev is refused'
+	let root = temporaryRoot()
+	writeUnder(root, name: "{workflowDirectory}/{crossBuiltWorkflow}", text: "name: cross-built-compiler\n\njobs:\n  build:\n    steps:\n      - run: ./maxon-bin/.maxon/maxon build maxon-bin --output=bin/maxon\n      - uses: actions/upload-artifact@v6\n        with:\n          path: bin/maxon\n")
+	writeUnder(root, name: ciWorkflow, text: "name: ci\n\njobs:\n  cross-built-lanes:\n    steps:\n      - run: chmod +x bin/maxon\n")
+	writeUnder(root, name: "{actionsDirectory}/{nightlyCompilerAction}/{actionFile}", text: "runs:\n  steps:\n    - run: mv bin/maxon maxon-bin/.maxon/maxon\n")
+	let findings = crossBuiltRefusals(root.path)
+	let said = findings.complaints.joined(separator: "\n")
+	try Expect.equal(findings.failures, expected: 4, message: said)
+	for name in [crossBuiltWorkflow.clone(), ciFile.clone(), actionFile.clone()] 'files'
+		try Expect.isTrue(said.contains(name), message: said)
+	end 'files'
+	removeRoot(root)
+end 'a compiler that is cross-built or taken without maxon-dev is refused'

@@ -18,6 +18,9 @@ esac
 # The compiler in <tree> — the one everything here runs. Gitignored; `./tools/gate.sh build` makes it.
 maxon_compiler_path() { printf '%s/maxon-bin/.maxon/maxon%s' "$1" "$MAXON_EXE_EXT"; }
 
+# maxon-dev beside it, the compiler's development program; `./tools/gate.sh build --dev` makes it.
+maxon_development_compiler_path() { printf '%s/maxon-bin/.maxon/maxon-dev%s' "$1" "$MAXON_EXE_EXT"; }
+
 # The directories a compiler finds by walking up from its executable and compiles every program against, which an
 # archive carries beside it.
 MaxonLibraryDirectories="runtime stdlib"

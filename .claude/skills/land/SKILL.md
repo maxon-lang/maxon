@@ -263,7 +263,9 @@ target or needs that marker for a facility the target lacks); CI's `wasm` part r
 that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted file; every other row is
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`
 for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test <file>` does not compile, and a file of a
-project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name. A case
+project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name; a directory
+below `maxon-bin/dev/` is run by `maxon-dev`, and a server test that runs a command of `maxon-dev` is given it
+(`MAXON_DEV_COMPILER`). A case
 step that selects nothing prints `ran no case` and why.
 
 **By the paths changed**, each step whose subject changed:

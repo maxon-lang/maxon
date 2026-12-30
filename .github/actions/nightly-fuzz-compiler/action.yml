@@ -1,11 +1,16 @@
 # The compiler of a nightly-fuzz lane and the fuzz runner built with it, the steps the jobs of the modes share. It runs in a checkout of
 # the repository, after it. A composite step takes no timeout-minutes, so the jobs keep the fuzz step, whose bound is its own.
+# A job that runs the fuzzer asks for maxon-dev, the compiler's development program, whose command `fuzz` is: it is built with
+# maxon, or taken with the cross-built one, and its path is FUZZ_COMPILER. LANE_COMPILER is maxon.
 name: Compiler and fuzz runner of a nightly-fuzz lane
 description: Builds the lane's compiler through C1, or takes the cross-built one, and builds tools/fuzzshards with it
 
 inputs:
   cross-built:
     description: "'true' for the lane that uses the cross-built-compiler artifact"
+    required: true
+  development:
+    description: "'true' for a job that runs the fuzzer, which needs maxon-dev beside the compiler"
     required: true
 
 runs:
@@ -14,31 +19,45 @@ runs:
     - name: Build the compiler through C1
       if: ${{ inputs.cross-built != 'true' && runner.os != 'Windows' }}
       shell: bash
-      run: ./tools/gate.sh build
+      env:
+        DEVELOPMENT: ${{ inputs.development }}
+      run: |
+        set -euo pipefail
+        if [ "$DEVELOPMENT" = true ]; then ./tools/gate.sh build --dev; else ./tools/gate.sh build; fi
     - name: Build the compiler through C1 (Windows)
       if: ${{ inputs.cross-built != 'true' && runner.os == 'Windows' }}
       shell: pwsh
-      run: .\tools\gate.ps1 build
+      env:
+        DEVELOPMENT: ${{ inputs.development }}
+      run: |
+        if ($env:DEVELOPMENT -eq 'true') { .\tools\gate.ps1 build --dev } else { .\tools\gate.ps1 build }
     - uses: actions/download-artifact@v7
       if: ${{ inputs.cross-built == 'true' }}
       with:
         name: cross-built-compiler
         path: bin
-    # An artifact keeps no file mode. The compiler takes the place it has on every other host, so that the reproduction command
-    # is the same; it finds runtime/ and stdlib/ by walking up from it.
+    # An artifact keeps no file mode. The compiler and maxon-dev take the places they have on every other host, so that the
+    # reproduction command is the same; they find runtime/ and stdlib/ by walking up from them.
     - name: Make the compiler executable
       if: ${{ inputs.cross-built == 'true' }}
       shell: bash
       run: |
         mkdir -p maxon-bin/.maxon
-        mv bin/maxon maxon-bin/.maxon/maxon
-        chmod +x maxon-bin/.maxon/maxon
-    # The runner takes the compiler's path as it is, with the host's executable suffix; the jobs' fuzz steps read it here.
+        mv bin/maxon bin/maxon-dev maxon-bin/.maxon/
+        chmod +x maxon-bin/.maxon/maxon maxon-bin/.maxon/maxon-dev
+    # The runner takes the compiler's path as it is, with the host's executable suffix; the jobs' steps read it here.
     - name: Build the fuzz runner
       shell: bash
+      env:
+        DEVELOPMENT: ${{ inputs.development }}
       run: |
         set -euo pipefail
         . tools/scripts/lib/host-binaries.sh
         compiler="$(maxon_compiler_path .)"
         "$compiler" build tools/fuzzshards --no-debug-info --output="bin/fuzzshards$MAXON_EXE_EXT"
-        echo "FUZZ_COMPILER=$compiler" >> "$GITHUB_ENV"
+        echo "LANE_COMPILER=$compiler" >> "$GITHUB_ENV"
+        if [ "$DEVELOPMENT" = true ]; then
+          development="$(maxon_development_compiler_path .)"
+          [ -x "$development" ] || { echo "::error::$development is not there: the job has no maxon-dev"; exit 1; }
+          echo "FUZZ_COMPILER=$development" >> "$GITHUB_ENV"
+        fi

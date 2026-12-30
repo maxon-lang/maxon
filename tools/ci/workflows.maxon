@@ -26,6 +26,11 @@ let mainPushOrResume = "github.ref == 'refs/heads/main' && (github.event_name ==
 
 let actionsDirectory = ".github/actions"
 
+// The workflow that cross-builds the compiler and the action by which the nightly fuzz takes it.
+let crossBuiltWorkflow = "cross-built-compiler.yml"
+
+let nightlyCompilerAction = "nightly-fuzz-compiler"
+
 let actionFile = "action.yml"
 
 // The one workflow whose verdict job also posts the commit status ci/main-verdict and keeps the issue of a red main.
@@ -596,6 +601,25 @@ function checkActions(root String, mutates findings Findings) throws CheckHalt
 	end 'actions'
 end 'checkActions'
 
+// checkCrossBuilt holds the compiler that one job cross-builds, and each that takes it, to maxon-dev going with it: a job that
+// took maxon alone would have none for a step that fuzzes, or build one of a compiler of its own.
+function checkCrossBuilt(root String, mutates findings Findings) throws CheckHalt
+	let built = "{workflowDirectory}/{crossBuiltWorkflow}"
+	let build = try readWorkflow(root, path: built)
+	requireLines(build.jobBody("build"), wanted: ["run: ./tools/gate.sh cross-build \"$TARGET\"", "path: bin/cross-built"], refusal: "{built} job build must upload the maxon and maxon-dev that the gate cross-builds", findings: findings)
+	let ci = try readWorkflow(root, path: ciWorkflow)
+	requireLines(ci.jobBody("cross-built-lanes"), wanted: ["run: chmod +x bin/maxon bin/maxon-dev"], refusal: "{ciWorkflow} job cross-built-lanes must take maxon-dev with maxon", findings: findings)
+	let action = "{actionsDirectory}/{nightlyCompilerAction}/{actionFile}"
+	let lines = try fileLines(root, path: action) otherwise (error) 'unread'
+		throw CheckHalt.broken(error.text())
+	end 'unread'
+	var trimmed = StringArray.create(0)
+	for line in lines 'lines'
+		trimmed.push(line.trim().clone())
+	end 'lines'
+	requireLines(trimmed, wanted: ["mv bin/maxon bin/maxon-dev maxon-bin/.maxon/"], refusal: "{action} must take maxon-dev with maxon", findings: findings)
+end 'checkCrossBuilt'
+
 // servicesRunner is the runner of the one native target with the role `services`.
 function servicesRunner(table TargetTable) returns String throws CheckHalt
 	let runners = try table.cells(runnerColumn, selectors: [nativeSelector.clone(), servicesSelector.clone()]) otherwise (error) 'refused'
@@ -632,6 +656,7 @@ function checkWorkflows(root String, args StringArray, mutates findings Findings
 	if args.count() == 0 'repository'
 		try checkActions(root, findings: findings)
 		try checkCiLanes(root, table: table, findings: findings)
+		try checkCrossBuilt(root, findings: findings)
 	end 'repository'
 	var directory = operand.clone()
 	if directory.isEmpty() then directory = workflowDirectory

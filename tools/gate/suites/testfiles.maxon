@@ -6,6 +6,37 @@ let manualTimeoutMs = 600000 as Count
 
 export typealias TestRuns = Array with StringArray
 
+// developmentTree holds the development program's own modules, whose tests run commands of it, so maxon-dev runs them.
+let developmentTree = "maxon-bin/dev"
+
+// developmentDoor is the function of the server tests' harness that gives maxon-dev, which a test of a command of it calls.
+let developmentDoor = "installDevelopmentCompiler"
+
+// developmentCompilerVariable names maxon-dev to the server tests.
+let developmentCompilerVariable = "MAXON_DEV_COMPILER"
+
+// Development is maxon-dev where a run needs it: the development program's tests are run by it, and a server test that runs a
+// command of it is told of it.
+export union Development
+	unneeded
+	built(compiler String)
+end 'Development'
+
+function runsInDevelopmentProgram(dir String) returns bool
+	return dir == developmentTree or dir.startsWith("{developmentTree}{pathSeparator}")
+end 'runsInDevelopmentProgram'
+
+// needsDevelopment is whether the runs of the files and of the chosen tests need maxon-dev.
+function needsDevelopment(root String, files StringArray, chosen ChosenTests) returns bool throws sys.Failure
+	var held = files.clone()
+	if chosen.names.count() > 0 then held.push(chosen.file.clone())
+	for file in held 'files'
+		if runsInDevelopmentProgram(runDirectoryOf(root, file: file)) then return true
+		if file.startsWith("{serverTestsSource}/") and (try sys.readText(sys.inRoot(root, path: file))).contains(developmentDoor) then return true
+	end 'files'
+	return false
+end 'needsDevelopment'
+
 export function inTestProject(root String, path String) returns bool
 	_ = try testProjectOf(root, path: path) otherwise return false
 	return true
@@ -109,8 +140,9 @@ export type NamedTests implements stamp.Stamped
 	// reads are the paths that the chosen tests read beside what their run compiles.
 	var reads as StringArray
 	export var runs as TestRuns
+	var development as Development
 
-	export static function of(root String, compiler String, env EnvMap, target String, files StringArray, declaring StringArray, chosen ChosenTests = ChosenTests.none()) returns NamedTests throws sys.Failure
+	export static function of(root String, compiler String, env EnvMap, target String, files StringArray, declaring StringArray, chosen ChosenTests = ChosenTests.none(), development Development = Development.unneeded) returns NamedTests throws sys.Failure
 		var held = StringArray.create(0)
 		for file in files 'files'
 			if declaring.contains(file) then held.push(file.clone())
@@ -123,12 +155,27 @@ export type NamedTests implements stamp.Stamped
 			// Filters add up, so the file's path beside them would select every test of it.
 			runs.push(testRunArguments(runDirectoryOf(root, file: chosen.file), files: chosen.names, manual: chosen.file.endsWith(manualTestFileSuffix), manualTimeoutMs: manualTimeoutMs))
 		end 'chosen'
-		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: env.clone(), target: target.clone(), files: held, reads: reads, runs: runs}
+		var runEnv = env.clone()
+		match development 'development'
+			unneeded then break
+			built(named) then runEnv.upsert(developmentCompilerVariable.clone(), value: named.clone())
+		end 'development'
+		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: runEnv, target: target.clone(), files: held, reads: reads, runs: runs, development: development.clone()}
 	end 'of'
+
+	// compilerOf is the compiler of the run of the arguments, whose second is the directory that it runs.
+	function compilerOf(args StringArray) returns String throws sys.Failure
+		let dir = try args.get(1) otherwise panic("testfiles: a run names a directory")
+		if not runsInDevelopmentProgram(dir) then return compiler.clone()
+		return match development 'development'
+			unneeded gives panic("testfiles: {dir} is of the development program, whose tests take maxon-dev")
+			built(named) gives named.clone()
+		end 'development'
+	end 'compilerOf'
 
 	export function run(mutates self) throws sys.Failure
 		for args in runs 'runs'
-			_ = try compilers.checked(root, env: env, name: compiler, args: args)
+			_ = try compilers.checked(root, env: env, name: try self.compilerOf(args), args: args)
 		end 'runs'
 	end 'run'
 

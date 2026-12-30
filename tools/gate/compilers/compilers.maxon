@@ -12,11 +12,11 @@ export let binDirectory = "bin"
 // as it leaves out every directory whose name starts with a dot.
 export let compilerDirectory = "maxon-bin/.maxon"
 
-let compilerName = "maxon"
+export let compilerName = "maxon"
 
 let stampName = "maxon.stamp"
 
-let developmentName = "maxon-dev"
+export let developmentName = "maxon-dev"
 
 let developmentStampName = "maxon-dev.stamp"
 
@@ -35,6 +35,15 @@ let localStampLine = "built local"
 
 // givenStampPrefix begins the stamp of a maxon-dev that a run's compiler built, and names that compiler's digest.
 let givenStampPrefix = "built by "
+
+// pairStampPrefix begins the stamp that `gate cross-build` writes beside the maxon and maxon-dev of another target, which names
+// the digest of each.
+let pairStampPrefix = "pair "
+
+// crossBuiltName is the directory of bin/ that `gate cross-build` writes, and CI's job cross-built-compiler uploads.
+export let crossBuiltName = "cross-built"
+
+export let crossBuildCommand = "cross-build"
 
 // libraryStampPrefix begins the stamp's line of the digest of the runtime/ and stdlib/ that the compiler was built against.
 let libraryStampPrefix = "library "
@@ -69,6 +78,12 @@ end 'developmentCompilerPath'
 function developmentStampPath() returns String
 	return FilePath.joinedSpelling(compilerDirectory, name: developmentStampName)
 end 'developmentStampPath'
+
+// developmentBeside are the maxon-dev and its stamp that lie beside the compiler at path, which `gate cross-build` puts there.
+export function developmentBeside(compiler String) returns StringArray throws sys.Failure
+	let directory = try sys.directoryOf(compiler)
+	return [executableIn(directory, name: developmentName), FilePath.joinedSpelling(directory, name: developmentStampName)]
+end 'developmentBeside'
 
 function keptC1Path() returns String
 	return executableIn(compilerDirectory, name: keptC1Name)
@@ -634,6 +649,13 @@ export type Builder
 		return "{try self.compilerStamp(table, producer: producer)}\n{developmentProgramFlag}"
 	end 'developmentStamp'
 
+	// pairStamp is the stamp of the maxon-dev that lies beside a compiler: of the two files and of the sources, by their content
+	// and names, so that the checkout of another machine gives the same.
+	function pairStamp(compiler String, development String) returns String throws sys.Failure
+		let sources = try stamp.treeDigest(root, paths: compilerTrees())
+		return "{pairStampPrefix}{try stamp.contentDigest(compiler)} {try stamp.contentDigest(development)}\nsources {sources}\n{developmentProgramFlag}"
+	end 'pairStamp'
+
 	// canBuildLocally is whether the compiler that is there may build the next one: it was built against the runtime/ and stdlib/ as
 	// they are. Against others the code it makes and the runtime it links could disagree with no error.
 	function canBuildLocally() returns bool throws sys.Failure
@@ -760,16 +782,57 @@ export type Builder
 	end 'current'
 
 	// developmentCompiler is maxon-dev of the sources as they are for a run under the compiler at compiler, as an absolute path.
-	// Where that is the repository's own and was built through C1 from these sources, C1 builds maxon-dev. Another, as the one CI
-	// cross-builds or one that `build --local` made, builds it itself: the compiler that is there is never built again here, where
-	// other steps may be running it.
+	// Where that is the repository's own and was built through C1 from these sources, C1 builds maxon-dev. Another that has one
+	// beside it, as CI's cross-built one, is given that one, and refused it where their stamp says it is of another pair; one with
+	// none, as `build --local` makes, builds it itself: the compiler that is there is never built again here, where other steps
+	// may be running it.
 	export function developmentCompiler(table hosts.Targets, compiler String) returns String throws sys.Failure
-		let own = (try sys.absolute(root, path: compiler)) == (try sys.absolute(root, path: compilerPath()))
+		let given = try sys.absolute(root, path: compiler)
+		let own = given == (try sys.absolute(root, path: compilerPath()))
+		if not own 'given'
+			let beside = try developmentBeside(given)
+			let development = try beside.get(0) otherwise panic("gate: no maxon-dev beside {given}")
+			if File.exists(try sys.pathOf(development)) then return try self.pairedDevelopment(given, development: development, stampAt: try beside.get(1) otherwise panic("gate: no stamp beside {given}"))
+		end 'given'
 		var maker = DevelopmentMaker.given(compiler.clone())
 		if own and (try self.isCurrent(table, producer: chainStampLine)) then maker = DevelopmentMaker.keptC1
 		try self.buildDevelopment(table, maker: maker)
 		return try sys.absolute(root, path: developmentCompilerPath())
 	end 'developmentCompiler'
+
+	// pairedDevelopment is the maxon-dev that lies beside a compiler, where the stamp beside them says it is of that compiler and
+	// of the sources as they are.
+	function pairedDevelopment(compiler String, development String, stampAt String) returns String throws sys.Failure
+		if not stamp.stampHolds(root, file: stampAt, stamp: try self.pairStamp(compiler, development: development)) 'other'
+			throw sys.fail("gate: {development} is not of {compiler} and of the sources as they are: build both with `gate {crossBuildCommand}`, or remove it")
+		end 'other'
+		return development.clone()
+	end 'pairedDevelopment'
+
+	// crossBuild has the compiler of these sources build maxon and maxon-dev of them for the target into bin/{crossBuiltName}/, with
+	// the stamp of the pair. Neither build takes the cache.
+	export function crossBuild(table hosts.Targets, target String) throws sys.Failure
+		let compiler = try self.current(table)
+		let crossBuilt = FilePath.joinedSpelling(binDirectory, name: crossBuiltName)
+		let directory = sys.inRoot(root, path: crossBuilt)
+		sys.removeTree(directory)
+		try sys.makeDirectories(directory)
+		let suffix = hosts.executableSuffixOf(target)
+		let maxon = FilePath.joinedSpelling(crossBuilt, name: "{compilerName}{suffix}")
+		let development = FilePath.joinedSpelling(crossBuilt, name: "{developmentName}{suffix}")
+		try self.crossBuildProgram(compiler, path: maxon, target: target, program: StringArray.create(0))
+		try self.crossBuildProgram(compiler, path: development, target: target, program: [developmentProgramFlag])
+		let stampPath = FilePath.joinedSpelling(crossBuilt, name: developmentStampName)
+		try sys.writeText(sys.inRoot(root, path: stampPath), text: try self.pairStamp(try sys.absolute(root, path: maxon), development: try sys.absolute(root, path: development)))
+		print("cross-build: {maxon} and {development} built for {target}\n")
+	end 'crossBuild'
+
+	function crossBuildProgram(compiler String, path String, target String, program StringArray) throws sys.Failure
+		var extra = ["--target={target}"]
+		extra.append(program.clone())
+		let args = try self.selfBuildArgs(compiler, path: path, extra: extra)
+		printError(try succeededBuild(root, env: cacheOffEnvironment(), compiler: compiler, args: args, what: "gate: {compiler}'s build of {path}"))
+	end 'crossBuildProgram'
 
 	// buildDevelopment has maker build maxon-dev, unless it already has from the sources as they are. The build takes the cache.
 	function buildDevelopment(table hosts.Targets, maker DevelopmentMaker) throws sys.Failure

@@ -714,3 +714,50 @@ test 'a suite gives its programs no hash seed or tier of its own, and those of i
 	if pinsSeen(pinned).trim() != "0123456789abcdef software" then panic("a program of the suite sees {pinsSeen(pinned)}")
 	setPins(seed, tier: tier)
 end 'a suite gives its programs no hash seed or tier of its own, and those of its caller reach them'
+
+test 'the compiler\'s tests of the shared modules are run by maxon, and those of the development program by maxon-dev'
+	var got = StringArray.create(0)
+	for run in selfTestRuns() 'runs'
+		got.push("{run.stem} {run.buildFlags.joined(separator: " ")}: {run.args.joined(separator: " ")}")
+	end 'runs'
+	if got.joined(separator: "; ") != "maxon : test maxon-bin; maxon-dev --program=dev: test maxon-bin --program=dev" then panic("the tests are run as {got.joined(separator: "; ")}")
+end 'the compiler\'s tests of the shared modules are run by maxon, and those of the development program by maxon-dev'
+
+// A checkout with a file of tests of the development program, one of the shared modules and two of the server tests.
+function testFilesCheckout() returns String
+	let root = try sys.temporaryDirectory("maxon-testfiles-") otherwise panic("no directory")
+	for made in ["maxon-bin/dev", "maxon-bin/driver", "tests/servers/cli"] 'made'
+		try sys.makeDirectories(FilePath.joinedSpelling(root, name: made)) otherwise panic("no {made}")
+	end 'made'
+	for (path, text) in [("tests/servers/servers.maxproj", ""), ("tests/servers/cli/dev.maxtest", "harness.installDevelopmentCompiler"), ("tests/servers/cli/own.maxtest", "harness.installTestedCompiler")] 'files'
+		try sys.writeText(FilePath.joinedSpelling(root, name: path), text: text) otherwise panic("{path} was not written")
+	end 'files'
+	return root
+end 'testFilesCheckout'
+
+test 'the runs of named files take maxon-dev for the development program\'s tests and for a server test that installs it, and no other'
+	let root = testFilesCheckout()
+	var needing = StringArray.create(0)
+	for file in ["maxon-bin/dev/a.maxtest", "maxon-bin/driver/a.maxtest", "tests/servers/cli/dev.maxtest", "tests/servers/cli/own.maxtest"] 'files'
+		let needed = try needsDevelopment(root, files: [file.clone()], chosen: ChosenTests.none()) otherwise (error) 'failed'
+			panic("{error.text()}")
+		end 'failed'
+		if needed then needing.push(file.clone())
+	end 'files'
+	let files = ["maxon-bin/dev/a.maxtest", "maxon-bin/driver/a.maxtest"]
+	let named = try NamedTests.of(root, compiler: "maxon", env: sys.noEnvironment(), target: "x64-linux", files: files, declaring: files, development: Development.built("maxon-dev")) otherwise panic("no runs")
+	var by = StringArray.create(0)
+	for args in named.runs 'runs'
+		by.push(try named.compilerOf(args) otherwise panic("no compiler"))
+	end 'runs'
+	sys.removeTree(root)
+	if needing.joined(separator: " ") != "maxon-bin/dev/a.maxtest tests/servers/cli/dev.maxtest" then panic("maxon-dev is taken for {needing.joined(separator: " ")}")
+	if by.joined(separator: " ") != "maxon-dev maxon" then panic("the runs are of {by.joined(separator: " ")}")
+end 'the runs of named files take maxon-dev for the development program\'s tests and for a server test that installs it, and no other'
+
+// The server tests take maxon-dev by the door and the variable that the gate names.
+test 'the harness of the server tests installs maxon-dev under the names the gate gives'
+	let harness = try sys.readText(sys.inRoot(repositoryRoot, path: "{serverTestsSource}/harness/Checkout.maxon")) otherwise panic("the harness cannot be read")
+	if not harness.contains("public function {developmentDoor}(") then panic("the harness has no {developmentDoor}")
+	if not harness.contains("\"{developmentCompilerVariable}\"") then panic("the harness reads no {developmentCompilerVariable}")
+end 'the harness of the server tests installs maxon-dev under the names the gate gives'
