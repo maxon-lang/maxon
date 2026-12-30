@@ -10,8 +10,8 @@ category: memory
 
 A generic type's body is compiled once for every instantiation, and the element of an `Array with Element` that body
 creates is a type parameter there. The record is nonetheless stamped with the stride of the concrete element the
-instantiation binds: `elementSize()` is 1 for a `Byte`, a `bool` and a range that fits a byte, 8 for a 16-bit or a 32-bit
-element and for a `String`, and a word to each field for a record whose `let` fields each fit a word. An array a shared body
+instantiation binds: `elementSize()` is 1 for a `Byte` and a range that fits a byte, 8 for a `bool`, a 16-bit or a 32-bit
+element and a record held by its address, as one with a `String` field is, and 16 for a `String`. An array a shared body
 creates has the stride of the element it was instantiated with, and a record read through its substituted type reads
 exactly what was stored.
 
@@ -197,7 +197,7 @@ reserve 1 count 3 capacity-ok true
 
 <!-- test: a-generic-born-array-strides-by-its-element-at-every-narrow-and-wide-width -->
 <!-- tier: stdlib -->
-The same `Bag uses Element` at `Bag with 16-bit`, `Bag with 32-bit`, `Bag with bool`, `Bag with int(0 to 3)` and `Bag with int(0 to 15)`: the record's `elementSize()` is 8 for the 16-bit and 32-bit elements and 1 for the `bool` and the two ranges, at every instantiation. An element of the wrong stride is a different wrong answer at every width, so each instantiation pushes, sets, inserts, removes, pops, clones, slices, appends, iterates and grows through the shared body and reads the same elements back through its substituted type.
+The same `Bag uses Element` at `Bag with 16-bit`, `Bag with 32-bit`, `Bag with bool`, `Bag with int(0 to 3)` and `Bag with int(0 to 15)`: the record's `elementSize()` is 8 for the 16-bit and 32-bit elements and the `bool` and 1 for the two ranges, at every instantiation. An element of the wrong stride is a different wrong answer at every width, so each instantiation pushes, sets, inserts, removes, pops, clones, slices, appends, iterates and grows through the shared body and reads the same elements back through its substituted type.
 ```maxon
 typealias Total = int(0 to u64.max)
 
@@ -495,10 +495,10 @@ wide born 8 count 300 sum 119051413050
 wide edit 4000000000 3000000000 50434276 18581056 18581056 count 299 sum 125175449457
 wide clone 8 125175449457 window 8 39683804350 append 8 79367608700 replay 8 125175449447
 wide grow 8 count 70 sum 53666624
-flag born 1 count 300 sum 100
+flag born 8 count 300 sum 100
 flag edit 1 1 0 0 0 count 299 sum 102
-flag clone 1 102 window 1 33 append 1 66 replay 1 101
-flag grow 1 count 70 sum 70
+flag clone 8 102 window 8 33 append 8 66 replay 8 101
+flag grow 8 count 70 sum 70
 crumb born 1 count 300 sum 450
 crumb edit 3 3 0 0 0 count 299 sum 454
 crumb clone 1 454 window 1 150 append 1 300 replay 1 453
@@ -883,7 +883,7 @@ big appended onto concrete count 3 sum 70000
 
 <!-- test: a-generic-born-array-of-a-string-and-of-a-record-strides-by-its-element -->
 <!-- tier: stdlib -->
-A `Bag` of `String` creates its array at the machine word, and a `Bag` of a struct whose `let` fields each fit a word strides a word to each field, 16 for the two-field `Stamp`. Elements move through `push`, `get`, `clone`, `slice` and iteration and read back whole.
+A `Bag` of `String` strides the two words of a `String`, 16, and a `Bag` of `Stamp`, a record with a `String` field, strides the one word of the record's address, 8. Elements move through `push`, `get`, `clone`, `slice` and iteration and read back whole.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -947,6 +947,6 @@ end 'main'
 0
 ```
 ```stdout
-strides 8 16 8 16
+strides 16 8 16 8
 text text 7 text 39 stamp stamp 12 10 ticks 145 count 10
 ```
