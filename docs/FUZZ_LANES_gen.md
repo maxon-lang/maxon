@@ -47,7 +47,7 @@ No night runs `proofs`.
 | brands | `fuzz-brands` | `fuzz --brands` | 20000 | one each processor | the services runner | 60, 45 | `fuzz-brands-failures` |
 | mutants | `fuzz-mutants` | `fuzz --mutants --every-target` | 16000 | one each processor | the services runner | 60, 45 | `fuzz-mutants-failures` |
 | concurrent | `fuzz-concurrent` | `fuzz --concurrent --native --move-stacks=1` | 10000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-concurrent-failures-<target>` |
-| scheduler | `fuzz-scheduler` | `fuzz --scheduler` | 20000 | one | the services runner | 180, 165 | `fuzz-scheduler-failures` |
+| scheduler | `fuzz-scheduler` | `fuzz --scheduler` | 40000 | one | the services runner | 180, 165 | `fuzz-scheduler-failures` |
 | scheduler_windows | `fuzz-scheduler-windows` | `fuzz --scheduler --model=x64-windows` | 5000 | one | each of the role `model-windows` | 120, 105 | `fuzz-scheduler-windows-failures-<target>` |
 | stacks | `fuzz-stacks` | `fuzz --stacks --move-stacks=509` | 2000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-stacks-failures-<target>` |
 | joins | `fuzz-joins` | `fuzz --joins` | 5000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-joins-failures-<target>` |

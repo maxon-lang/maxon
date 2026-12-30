@@ -39,6 +39,13 @@ let millisecondsPerSecond = 1000 as Count
 
 let manualCommand = "test"
 
+let jsonReportFlag = "--json"
+
+let manualReportName = "the report of `maxon test`"
+
+// The word by which the report in JSON says that a test passed.
+let passedState = "passed"
+
 let shareDelimiter = "/"
 
 enum ManualJob
@@ -58,6 +65,16 @@ type ManualBounds
 		return Self{processMs: processMs, runMs: runMs}
 	end 'make'
 end 'ManualBounds'
+
+// The plants job asks for the report as JSON: the report in text gives the output of a failed test alone, and a row of the plants
+// that is found says on its error stream by which seed.
+function reportsAsJson(job ManualJob) returns bool
+	return match job 'job'
+		first or
+		second gives false
+		plants gives true
+	end 'job'
+end 'reportsAsJson'
 
 function boundsOf(job ManualJob) returns ManualBounds
 	return match job 'job'
@@ -316,14 +333,57 @@ function ranOneFile(report String) returns bool
 	return report.contains(" across 1 file.") or report.contains(" across 1 file,")
 end 'ranOneFile'
 
+// What the report of a run says of its tests.
+type ReportedTests
+	let passedOne as bool
+	let oneFile as bool
+	// said is the report as the log takes it, a report in text as it is.
+	let said as String
+
+	static function make(passedOne bool, oneFile bool, consumes said String) returns Self
+		return Self{passedOne: passedOne, oneFile: oneFile, said: said}
+	end 'make'
+end 'ReportedTests'
+
+// The tests of the report of a run of the job, none where it is a report in JSON that does not parse.
+function reportedTests(job ManualJob, report String) returns Option with ReportedTests throws CiFault
+	if not reportsAsJson(job) then return Option.some(ReportedTests.make(ranATest(report), oneFile: ranOneFile(report), said: report.clone()))
+	let doc = try Json.parse(report) otherwise return Option.none
+	var lines = StringArray.create(0)
+	var files = StringArray.create(0)
+	var passedOne = false
+	for row in try listOf(doc, node: doc.root, name: "results", source: manualReportName) 'rows'
+		let file = try textOf(doc, node: row, name: "file", source: manualReportName)
+		if not files.contains(file) then files.push(file.clone())
+		let state = try textOf(doc, node: row, name: "state", source: manualReportName)
+		if state == passedState then passedOne = true
+		lines.push("{state}  {try textOf(doc, node: row, name: "name", source: manualReportName)}")
+		for member in ["note", "output"] 'members'
+			let written = try optionalTextOf(doc, node: row, name: member, source: manualReportName)
+			if not written.isSome() then continue 'members'
+			for line in written.unwrap().lines() 'lines'
+				lines.push("    {line}")
+			end 'lines'
+		end 'members'
+	end 'rows'
+	return Option.some(ReportedTests.make(passedOne, oneFile: files.count() == 1, said: lines.joined(separator: "\n")))
+end 'reportedTests'
+
 // Why the run of a file is red; none where tests of that file alone ran and every one passed.
-function faultOfRun(run CompilerRun) returns Option with String
+function faultOfRun(run CompilerRun, tests Option with ReportedTests) returns Option with String
 	let unclean = uncleanRun(run, command: manualCommand)
 	if unclean.isSome() then return unclean
-	if not ranATest(run.stdout) then return Option.some("it ran no test")
-	if not ranOneFile(run.stdout) then return Option.some("its filter selected tests of another file too")
-	return Option.none
+	return match tests 'reported'
+		some(reported) gives faultOfTests(reported)
+		none gives Option.some("it wrote no report in JSON")
+	end 'reported'
 end 'faultOfRun'
+
+function faultOfTests(tests ReportedTests) returns Option with String
+	if not tests.passedOne then return Option.some("it ran no test")
+	if not tests.oneFile then return Option.some("its filter selected tests of another file too")
+	return Option.none
+end 'faultOfTests'
 
 // What the report of the whole job says of one run.
 type ManualResult
@@ -347,15 +407,23 @@ end 'ManualResult'
 typealias ManualResults = Array with ManualResult
 
 // Makes one run with the hash seed of its own, and the tier where one is named, both of which its command carries.
-function runManual(manual ManualRun, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult throws CiFault where R implements CompilerRunner, L implements Log
+function runManual(manual ManualRun, compiler String, root String, tier String, job ManualJob, mutates runner R, mutates log L) uses R, L returns ManualResult throws CiFault where R implements CompilerRunner, L implements Log
+	let bounds = boundsOf(job)
 	let seed = runner.seed()
-	let arguments = testRunArguments(runDirectoryOf(root, file: manual.file), files: manual.filters, manual: true, manualTimeoutMs: bounds.processMs)
+	var arguments = testRunArguments(runDirectoryOf(root, file: manual.file), files: manual.filters, manual: true, manualTimeoutMs: bounds.processMs)
+	if reportsAsJson(job) then arguments.push(jsonReportFlag.clone())
 	let command = CompilerCommand.make(compiler, arguments: arguments, root: root, tier: tier, seed: seed)
-	let run = saidRun(manual.subject, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
+	let run = namedRun(manual.subject, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
+	let tests = try reportedTests(job, report: run.stdout)
+	match tests 'reported'
+		some(reported) then sayWritten(reported.said, log: log)
+		none then sayWritten(run.stdout, log: log)
+	end 'reported'
+	sayWritten(run.stderr, log: log)
 	let took = (run.milliseconds / millisecondsPerSecond) as LaneSeconds
 	let bound = try (bounds.runMs / millisecondsPerSecond) as LimitSeconds otherwise throw CiFault.refused("the bound of {manual.subject} is under a second")
 	let near = try nearLimitWarning(manual.subject, took: took, limit: bound, limitText: durationText(bound as LaneSeconds))
-	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run), near: near)
+	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run, tests: tests), near: near)
 end 'runManual'
 
 // The line of a run's result and its time.
@@ -413,7 +481,7 @@ function runManualTests(arguments StringArray, root String, tier String, mutates
 	var results = ManualResults.create(0)
 	var red = StringArray.create(0)
 	for manual in runs 'each'
-		let result = try runManual(manual, compiler: compiler, root: root, tier: tier, bounds: boundsOf(job), runner: runner, log: log)
+		let result = try runManual(manual, compiler: compiler, root: root, tier: tier, job: job, runner: runner, log: log)
 		try reportManualResult(result, log: log)
 		if result.fault.isSome() then red.push(manual.subject.clone())
 		results.push(result)

@@ -112,7 +112,14 @@ function plantsRepository() returns FilePath
 	return root
 end 'plantsRepository'
 
+// The report in JSON of a run of the plants file whose one test came to `state`, having written `output`.
+function plantsReport(state String, output String) returns String
+	return "\{\"results\":[\{\"file\":\"{plantTestsFile}\",\"name\":\"it holds\",\"state\":\"{state}\",\"output\":\"{output}\"\}]\}\n"
+end 'plantsReport'
+
+// A run of the plants is answered with the run that the test holds for it, and else with a green one.
 function plantsTestsOver(mutates runner StandInRunner, mutates log RecordedLog, share String) returns String
+	runner.hold("--json", run: exitedRun(0, stdout: plantsReport("passed", output: "")))
 	return manualTestsIn(plantsRepository(), words: ["plants", share.clone(), standInCompiler.clone()], runner: runner, log: log)
 end 'plantsTestsOver'
 
@@ -126,7 +133,7 @@ function plantsCommandOf(names StringArray) returns String
 	for name in names 'names'
 		filters = "{filters} --filter={name}"
 	end 'names'
-	return "{standInCompiler} --hash-seed=0000000000000001 test maxon-bin/driver --manual --timeout=1800000{filters}"
+	return "{standInCompiler} --hash-seed=0000000000000001 test maxon-bin/driver --manual --timeout=1800000{filters} --json"
 end 'plantsCommandOf'
 
 function commandOf(seed String, dir String, file String, timeout String = "600000") returns String
@@ -247,6 +254,29 @@ test 'a share of the plants runs the tests dealt to it, each by a filter of its 
 	try Expect.equal(other.runs.joined(separator: "\n"), expected: plantsCommandOf([plantTestName("one", harness: "a")]))
 end 'a share of the plants runs the tests dealt to it, each by a filter of its name, the rows that build a compiler dealt first'
 
+test 'the log of a share of the plants holds what each of its tests wrote, a passed one too'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold("--json", run: exitedRun(0, stdout: plantsReport("passed", output: "a.plants: row `one`: by seed 3 of the 32 that it may take")))
+	try Expect.equal(plantsTestsOver(runner, log: log, share: "2/2"), expected: "")
+	try Expect.contains(log.text(), needle: "\npassed  it holds\n    a.plants: row `one`: by seed 3 of the 32 that it may take\n")
+end 'the log of a share of the plants holds what each of its tests wrote, a passed one too'
+
+// What the plants job comes to where the run of its second share writes `report`.
+function shareOver(report String) returns String
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	runner.hold("--json", run: exitedRun(0, stdout: report))
+	return plantsTestsOver(runner, log: log, share: "2/2")
+end 'shareOver'
+
+test 'a share of the plants whose report tells of no passed test, or is none, is red'
+	let red = "1: 1 of 1 manual files red: {plantTestsFile}, share 2/2"
+	try Expect.equal(shareOver(plantsReport("failed", output: "")), expected: red)
+	try Expect.equal(shareOver("\{\"results\":[]\}\n"), expected: red)
+	try Expect.equal(shareOver(greenReport(plantTestsFile)), expected: red)
+end 'a share of the plants whose report tells of no passed test, or is none, is red'
+
 // The tests of the shares of `count` over the tests, each share's apart by `; `.
 function sharesOf(tests PlantTests, count ShareNumber) returns String
 	var shares = StringArray.create(0)
@@ -288,8 +318,7 @@ end 'a word that names no share, and a share that holds no test, are refused'
 function nearWarningOf(milliseconds Count) returns String
 	var runner = StandInRunner.make()
 	var log = RecordedLog.make()
-	let name = plantTestName("one", harness: "a")
-	runner.hold("--filter={name}", run: CompilerRun.make(CompilerEnding.ended(TerminationStatus.exited(0)), stdout: greenReport(plantTestsFile), stderr: "", milliseconds: milliseconds))
+	runner.hold("--json", run: CompilerRun.make(CompilerEnding.ended(TerminationStatus.exited(0)), stdout: plantsReport("passed", output: ""), stderr: "", milliseconds: milliseconds))
 	try Expect.equal(plantsTestsOver(runner, log: log, share: "2/2"), expected: "") otherwise panic("the share is not green")
 	for line in log.text().lines() 'lines'
 		if line.startsWith("::warning") then return line.clone()

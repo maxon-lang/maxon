@@ -1,0 +1,116 @@
+// Waves of behaviours, made by hand without `when`. A behaviour adds its depth to its wave's tally and, above depth 0, schedules `fanOut`
+// children a level down from the thread it runs on, so each root makes a known tree of behaviours. main, a green thread, parks until the last
+// behaviour of the first wave readies it, and reports the wave; it parks again for the second, the last of whose behaviours reports it, sets
+// the exit code, which replaces main's, and readies main.
+
+// A behaviour's record: the header that the scheduler reads, then its depth and the address of its wave's tally.
+// A constant cannot be computed from another file's, so runWaves checks that the depth is where the header ends.
+let waveDepthOffset = 16 as Count
+
+let waveTallyOffset = 32 as Count
+
+let waveRecordBytes = 40 as Count
+
+// A wave's tally: how many of its behaviours have not finished, how many ran, the sum of their depths, its number, the
+// green thread its last behaviour readies, and how many children a behaviour has.
+let tallyRemainingOffset = 0 as Count
+
+let tallyBehavioursOffset = 8 as Count
+
+let tallyDepthSumOffset = 16 as Count
+
+let tallyWaveOffset = 24 as Count
+
+let tallyWaiterOffset = 32 as Count
+
+let tallyFanOutOffset = 40 as Count
+
+let tallyBytes = 48 as Count
+
+let reportedWave = 2 as Count
+
+let reportedExit = 5 as Count
+
+// runWaves runs both waves, each of `roots` trees of `depth` levels below the root. The program ends with reportedExit.
+export function runWaves(roots Count, depth Count, fanOut Count)
+	if waveDepthOffset != behaviourSlotsOffset 'layout'
+		panic("the test's record does not start where the behaviour header ends")
+	end 'layout'
+	let first = startWave(1, roots: roots, depth: depth, fanOut: fanOut)
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	reportWave(first)
+	free(first)
+	_ = startWave(reportedWave, roots: roots, depth: depth, fanOut: fanOut)
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+end 'runWaves'
+
+// startWave schedules a wave's roots and gives its tally.
+function startWave(wave Count, roots Count, depth Count, fanOut Count) returns Count
+	let tally = alloc(tallyBytes)
+	__Raw.storeWord(tally, offset: tallyRemainingOffset, value: try roots * treeSize(depth, fanOut: fanOut) otherwise panic("the waves are too large"))
+	__Raw.storeWord(tally, offset: tallyBehavioursOffset, value: 0)
+	__Raw.storeWord(tally, offset: tallyDepthSumOffset, value: 0)
+	__Raw.storeWord(tally, offset: tallyWaveOffset, value: wave)
+	__Raw.storeWord(tally, offset: tallyWaiterOffset, value: greenCurrent())
+	__Raw.storeWord(tally, offset: tallyFanOutOffset, value: fanOut)
+	for i in 0 upto roots 'roots'
+		scheduleOne(tally, depth: depth)
+	end 'roots'
+	return tally
+end 'startWave'
+
+// treeSize is how many behaviours a root makes, itself among them.
+function treeSize(depth Count, fanOut Count) returns Count
+	var size = 0 as Count
+	var level = 1 as Count
+	for i in 0 to depth 'levels'
+		size = try size + level otherwise panic("the trees are too large")
+		level = try level * fanOut otherwise panic("the trees are too large")
+	end 'levels'
+	return size
+end 'treeSize'
+
+function scheduleOne(tally Count, depth Count)
+	let record = alloc(waveRecordBytes)
+	__Raw.storeWord(record, offset: behaviourRunOffset, value: __Raw.codeAddress("runOne"))
+	__Raw.storeWord(record, offset: waveDepthOffset, value: depth)
+	__Raw.storeWord(record, offset: waveTallyOffset, value: tally)
+	schedPush(record)
+end 'scheduleOne'
+
+// runOne is a behaviour: it counts itself, schedules its children, frees its record, and when it is the last of the
+// reported wave writes the tally and sets the exit code; the last of each readies main.
+function runOne(record Count)
+	let depth = __Raw.loadWord(record, offset: waveDepthOffset)
+	let tally = __Raw.loadWord(record, offset: waveTallyOffset)
+	free(record)
+	_ = __Raw.atomicAdd(tally, offset: tallyBehavioursOffset, value: 1)
+	_ = __Raw.atomicAdd(tally, offset: tallyDepthSumOffset, value: depth)
+	if depth > 0 'children'
+		for i in 0 upto __Raw.loadWord(tally, offset: tallyFanOutOffset) 'childrenBlock'
+			scheduleOne(tally, depth: depth - 1)
+		end 'childrenBlock'
+	end 'children'
+	if __Raw.atomicAdd(tally, offset: tallyRemainingOffset, value: stepDown) == 1 'last'
+		if __Raw.loadWord(tally, offset: tallyWaveOffset) == reportedWave 'reported'
+			reportWave(tally)
+			let waiter = __Raw.loadWord(tally, offset: tallyWaiterOffset)
+			free(tally)
+			osSetExitCode(reportedExit)
+			greenReady(waiter)
+		end 'reported' else 'waited'
+			greenReady(__Raw.loadWord(tally, offset: tallyWaiterOffset))
+		end 'waited'
+	end 'last'
+end 'runOne'
+
+function reportWave(tally Count)
+	let stream = standardOutputStream
+	write(stream, text: "wave ")
+	write(stream, text: itoa(__Raw.loadWord(tally, offset: tallyWaveOffset), unsigned: true))
+	write(stream, text: ": ")
+	write(stream, text: itoa(__Raw.loadWord(tally, offset: tallyBehavioursOffset), unsigned: true))
+	write(stream, text: " behaviours, depth sum ")
+	write(stream, text: itoa(__Raw.loadWord(tally, offset: tallyDepthSumOffset), unsigned: true))
+	write(stream, text: "\n")
+end 'reportWave'
