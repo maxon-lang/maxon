@@ -6045,3 +6045,68 @@ end 'main'
 ```maxoncstderr
 error E3005: specs/arrays/error.parallel-oob.maxon:36:3: Value 98 is outside the range of 'Index' (int(0 to 3))
 ```
+
+<!-- test: error.a-lazy-function-that-cannot-be-compiled-is-reported-once-however-many-call-it -->
+A function with a `lazy` parameter has no code of its own, and what only an instance shows cannot be compiled in it is reported at its place in its body: once, where a closure calls it and another function with a `lazy` parameter does.
+```maxon
+typealias Percent = int(1 to 100)
+typealias Ps = FixedArray with 2 Percent
+typealias Count = int(0 to u64.max)
+typealias Make = function() returns Count
+
+extension FixedArray
+	function fresh(lazy note String) returns Self
+		print(note)
+		return Self{}
+	end 'fresh'
+end 'FixedArray'
+
+function relay(lazy note String) returns Count
+	let s = Ps.create(value: 5)
+	let f = s.fresh(note)
+	return f.count() as Count
+end 'relay'
+
+function main() returns ExitCode
+	let s = Ps.create(value: 6)
+	let run = (function() gives s.fresh("closure\n").count() as Count) as Make
+	print("{run()}\n")
+	print("{relay("relayed\n")}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3106: specs/arrays/error.a-lazy-function-that-cannot-be-compiled-is-reported-once-however-many-call-it.maxon:10:10: 'FixedArray.create' cannot publish slots of a type parameter: 'FixedArray with 2 Percent' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+```
+
+<!-- test: error.a-lazy-function-of-another-module-that-cannot-be-compiled-is-reported-once -->
+Each module that calls it copies it, and the two copies are one error, at its place in the module that writes it.
+```maxon
+// --- file: lib/lib.maxon
+export typealias Percent = int(1 to 100)
+export typealias Ps = FixedArray with 2 Percent
+
+export extension FixedArray
+	export function fresh(lazy note String) returns Self
+		print(note)
+		return Self{}
+	end 'fresh'
+end 'FixedArray'
+
+// --- file: other/other.maxon
+export function show()
+	let s = lib.Ps.create(value: 5)
+	print("{s.fresh("other\n").count()}\n")
+end 'show'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let s = lib.Ps.create(value: 6)
+	print("{s.fresh("main\n").count()}\n")
+	other.show()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3106: lib/specs/arrays/error.a-lazy-function-of-another-module-that-cannot-be-compiled-is-reported-once.maxon:9:10: 'FixedArray.create' cannot publish slots of a type parameter: 'FixedArray with 2 Percent' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'
+```

@@ -11551,7 +11551,10 @@ own level, which would be sound, is not made yet. Calls of it stay calls.
 *The call rule.* A function at level avx2 may be called only from a function at level avx2, or in the **then-branch of an `if` whose condition
 is `__Builtins.cpuHasAvx2()` itself**: a nested block or loop in that branch is covered, and `else`, an early return (`if not cpuHasAvx2() then
 return`), the answer kept in a variable or a longer condition (`cpuHasAvx2() and ...`) are not; a closure's body is a function of its own at the
-baseline, so a call in a closure made inside a guard is not covered. Any other call is `E3980`, whose message names the fix. The rule is simple because the
+baseline, so a call in a closure made inside a guard is not covered. Any other call is `E3980`, whose message names the fix. A function
+that is copied into its calls (a lazy parameter or a vector in its signature) takes the level of the code each copy is in, which no guard
+raises, so it is called only from the own body of a function at level avx2, neither a closure's nor a parallel loop's, the same places
+that may use a 256-bit vector operation (`E3982`). The rule is simple because the
 guard is syntactic: `checkIf` sets `Checker.guardFn` to the function being checked for the then-branch of such an `if` (`isAvx2Probe`), and `callFunction`
 asks `refusesLevelCall`. A function at level avx2 is no function value (`E3981`: a call through a value is none that a guard can be shown to cover, and a
 method of an interface cannot carry the marker either). Only a module that has such a function judges calls and conditions (`Checker.hasLevels`), so every

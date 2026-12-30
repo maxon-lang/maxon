@@ -631,6 +631,9 @@ release's version as its heading when the release is cut.
   Holder with (T) where T implements Mark`, where an extension of `Holder` adds the `tap` that `Tap` requires), since an
   instance that does not meet the condition has no such method. 0.7.0 compiled one that no such instance used.
   Fix: add the condition to the `where` of the conformance (`extension Fin implements Tap where T implements Mark`).
+- What only an instance of generic code shows cannot be compiled (`E3106`, `E3217`, `E3926`, `E9000`) is refused in a
+  function that is called and has a `lazy` parameter, as in any other. 0.7.0 accepted such a program, which could crash.
+  Fix: make the change that the error names, in the function's body.
 
 #### Text
 

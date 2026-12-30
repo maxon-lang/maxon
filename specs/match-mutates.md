@@ -7194,3 +7194,48 @@ none
 1 1 left and more of it on the heap right and more of it on the heap
 left and more of it on the heap | right and more of it on the heap
 ```
+
+<!-- test: error.a-lazy-method-of-a-generic-union-lends-self-to-be-changed -->
+### `self` lent to be changed by a method with a `lazy` parameter
+A method with a `lazy` parameter is copied into its calls, and is judged at each instance as any other: one error for both calls.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var opened as Turns
+
+	static function create() returns Self
+		return Self{opened: 0}
+	end 'create'
+end 'Port'
+
+union Slot uses T where T implements Droppable
+	full(value T)
+	empty
+
+	function me(mutates self, lazy note String) returns borrowed Self
+		print(note)
+		return self
+	end 'me'
+
+	function show()
+		match self 'm'
+			full(_) then print("full\n")
+			empty then print("empty\n")
+		end 'm'
+	end 'show'
+end 'Slot'
+
+typealias PortSlot = Slot with Port
+
+function main() returns ExitCode
+	var s = PortSlot.full(Port.create())
+	s.me("one\n").show()
+	s.me("two\n").show()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E9000: specs/match-mutates/error.a-lazy-method-of-a-generic-union-lends-self-to-be-changed.maxon:18:10: 'me' lends 'self' to be changed, which is not supported for a 'Slot with Port': only a record held in place, one with no destructor whose fields are all scalars or such records, is lent as 'self'; return a field or an element of 'self', or make the change in 'me'
+```

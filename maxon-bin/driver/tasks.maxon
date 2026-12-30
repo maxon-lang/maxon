@@ -217,6 +217,8 @@ type ModuleWork
 	// copies are the expanded functions that the module calls, as its lower expanded them, which a function lowered again from
 	// its declaration has copied into it the same way (Relowering).
 	var copies as ir.IrFunctionList
+	// refusals are the places that the lower could not make, the first of each function and copy it lowered (reportRefusals).
+	var refusals as frozen with ir.RefusalList
 	var inlineSource as frozen with ir.IrFunctionList
 	var code as frozen with ir.IrFunctionList
 	var leaves as frozen with opt.Leaves
@@ -312,7 +314,7 @@ type ModuleWork
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
 		let display = home.display()
-		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.TopRefList.create(0)), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false}
+		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), refusals: freeze(ir.RefusalList.create(0)), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.TopRefList.create(0)), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -368,7 +370,7 @@ type ModuleWork
 	// A module checked again for a later target counts as moved until settledLower proves otherwise. Where the check
 	// failed, the check may have only partial facts and modules that name it must check again too.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), lowered: share(interpreted), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), runtimeFacts: share(runtimeFacts), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade, remadeReason: remadeReason.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), lowered: share(interpreted), refusals: share(refusals), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), runtimeFacts: share(runtimeFacts), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: remade, remade: remade, remadeReason: remadeReason.clone()))
 	end 'product'
 end 'ModuleWork'
 
@@ -498,6 +500,8 @@ type Product
 	// lowered are the module's functions as lowered, which the interpreter runs, of a compile that keeps them (keepsInterpreted), and
 	// none of any other.
 	var lowered as frozen with ir.IrFunctionList
+	// refusals are ModuleWork's.
+	var refusals as frozen with ir.RefusalList
 	// restored is whether inlineSource and code are what the module's checked state in the cache holds (restoreChecked): the
 	// bodies of its leaves and of no other function, which stands as an empty function in its place. Its emit links the unit
 	// the cache holds.
@@ -532,14 +536,14 @@ type Product
 	var remade as bool
 	var remadeReason as String
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool, consumes remadeReason String) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, lowered: lowered, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade, remadeReason: remadeReason}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, consumes lowered frozen with ir.IrFunctionList, consumes refusals frozen with ir.RefusalList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, consumes runtimeFacts frozen with TakenFacts, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, consumes functions frozen with FunctionTable, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool, consumes remadeReason String) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, lowered: lowered, refusals: refusals, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, runtimeFacts: runtimeFacts, entry: entry, tests: tests, digests: digests, functions: functions, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade, remadeReason: remadeReason}
 	end 'make'
 
 	// settledAs is this, which a module that a later target's check settles gives the others, with the facts that the audits read of
 	// the module for that target.
 	function settledAs(consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.TopRefList, isMoved bool, isRemade bool, consumes reason String) returns Product
-		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), lowered: share(lowered), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, runtimeFacts: share(runtimeFacts), entry: entry, tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade, remadeReason: reason)
+		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), lowered: share(lowered), refusals: share(refusals), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, runtimeFacts: share(runtimeFacts), entry: entry, tests: tests.clone(), digests: digests.clone(), functions: share(functions), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade, remadeReason: reason)
 	end 'settledAs'
 
 	function segments() returns Count
@@ -1903,6 +1907,11 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
 	end 'unread'
+	// Of the functions and the copies, since a copy is no code of the module: its callers take its instructions alone.
+	var refusals = ir.RefusalList.create(0)
+	addFirstRefusals(lowered, firsts: refusals)
+	addFirstRefusals(copies, firsts: refusals)
+	work.refusals = freeze(refusals)
 	if found.count() == 0 'expanded'
 		opt.expandCalls(lowered, copies: copies, p: view, ms: ms)
 		// After the expansion, which copies a callee's closures into an instance: each body in one needs its digest.
@@ -2671,10 +2680,11 @@ function modulesMarked(order check.ModuleOrder, marks Placed, marked bool) retur
 end 'modulesMarked'
 
 // holdProgram holds the runtime's source to the functions the compiler calls in it and gives the lint's findings on the whole
-// program (judgeLint), which alone it gives past a failure of the check (failedBefore); then a compile that makes code writes
-// --emit-ir and reports what only the interpreter runs. A compile that makes code verifies the IR that the emits get (--verify-ir)
-// here, before any emit runs and so before any unit is kept in the cache: units as well as an executable, since the units of
-// the runtime and of a shared library are linked into programs that never see their IR. There too the code of the runtime's
+// program (judgeLint), which alone it gives past a failure of the check (failedBefore); then it reports what lowering could
+// not make (reportRefusals), of a compile that lowers for the interpreter too, and a compile that makes code writes --emit-ir.
+// A compile that makes code verifies the IR that the emits get (--verify-ir) here, before any emit runs and so before any
+// unit is kept in the cache: units as well as an executable, since the units of the runtime and of a shared library are
+// linked into programs that never see their IR. There too the code of the runtime's
 // tier is held to what the table of its entries says (holdRuntimeTier). It reads the project whole, which holds the modules'
 // homes while it runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the
 // cache holds, made, verified and held so with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
@@ -2688,8 +2698,12 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 	judgeLint(c, p: p, known: known, reached: reached, earlier: c.ready.effects, refused: refused, errs: errs)
 	let judged = errs.count()
 	statics = staticLibrariesOf(c, p: p, reached: reached, refused: refused, errs: errs)
-	if endsAtProgram(c.goal) or refused or errs.count() > judged then return ""
-	let lowered = madeCode(known.products())
+	if refused or errs.count() > judged then return ""
+	let products = known.products()
+	// Before the return of a compile that ends here: the interpreter's, which runs no program with a refusal.
+	reportRefusals(products, errs: errs)
+	if endsAtProgram(c.goal) then return ""
+	let lowered = madeCode(products)
 	var irText = ""
 	if c.goal == Goal.executable and c.options.emitIr then writeIr(c, p: p, known: known, reached: reached, path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
 	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(c, p: p, known: known, reached: reached)
@@ -2698,7 +2712,6 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 		verifyIr(p, compiled: c.compiled, lowered: lowered)
 		if p.keepsSpans then verifySpans(p, lowered: lowered)
 	end 'verifyIr'
-	reportRefusals(lowered, errs: errs)
 	if makesCode(c.goal) then holdRuntimeTier(c, p: p, known: known, lowered: lowered, errs: errs)
 	return irText
 end 'holdProgram'

@@ -1,0 +1,60 @@
+// A function at level avx2 that is copied into its calls, for a lazy parameter or a vector in its signature, is compiled with
+// the code around each call, which a guard does not raise to the level: it is called from the own body of a function at
+// level avx2. A parallel loop's body in such a function is a function of its own, at the baseline.
+// unsupported-targets: arm64-linux, arm64-macos, wasm32-wasi
+// expect-error: E3980 at 24:10
+// expect-error: E3980 at 31:7
+// expect-error: E3980 at 39:7
+// expect-error: E3982 at 48:13
+typealias Counts = Array with Count
+
+function doubled(lazy seed Count) returns Count
+	__Raw.avx2Level()
+	let n = seed
+	return __Raw.vector256MatchMask(__Raw.vector256OfWords(n, w1: n, w2: n, w3: n))
+end 'doubled'
+
+function spread(n Count) returns __Vector256
+	__Raw.avx2Level()
+	return __Raw.vector256OfWords(n, w1: n, w2: n, w3: n)
+end 'spread'
+
+function testGuardedLazy(n Count) returns Count
+	if __Builtins.cpuHasAvx2() 'has'
+		return doubled(n)
+	end 'has'
+	return n
+end 'testGuardedLazy'
+
+function testGuardedVector(n Count)
+	if __Builtins.cpuHasAvx2() 'has'
+		_ = spread(n)
+	end 'has'
+end 'testGuardedVector'
+
+function testCopyInLoop(n Count) returns Count
+	__Raw.avx2Level()
+	var xs = Counts.filled(4, value: n)
+	parallel x in xs 'each'
+		x = doubled(x)
+	end 'each'
+	return try xs.get(0) otherwise 0
+end 'testCopyInLoop'
+
+function testVectorInLoop(n Count) returns Count
+	__Raw.avx2Level()
+	var xs = Counts.filled(4, value: n)
+	parallel x in xs 'each'
+		x = __Raw.vector256MatchMask(__Raw.vector256Load(x, offset: 0))
+	end 'each'
+	return try xs.get(0) otherwise 0
+end 'testVectorInLoop'
+
+function main() returns ExitCode
+	print("{testGuardedLazy(1)}\n")
+	testGuardedVector(2)
+	if __Builtins.cpuHasAvx2() 'has'
+		print("{testCopyInLoop(3)} {testVectorInLoop(4)}\n")
+	end 'has'
+	return 0
+end 'main'

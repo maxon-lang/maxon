@@ -11973,3 +11973,72 @@ Stack trace:
   in export::boom
   in export::run
 ```
+
+<!-- test: refused.a-fallback-bound-to-its-green-thread-in-a-method-with-a-lazy-parameter -->
+A method with a `lazy` parameter is copied into its calls, and is refused at its instance all the same: one error for both calls.
+```maxon
+typealias Pins = Array with MachinePin
+typealias Counts = Array with Count
+
+type Look uses T
+	export var items as View
+	export var label as String
+
+	typealias View = ArrayView with T
+
+	static function of(items View) returns Self
+		return Self{items: items, label: "a look at {items.count()} items"}
+	end 'of'
+end 'Look'
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function len(s String) returns Count
+	print("len of '{s}'\n")
+	return s.byteLength()
+end 'len'
+
+type Looker uses T
+	export var items as Items
+
+	typealias Items = Array with T
+	typealias LookT = Look with T
+
+	static function make(consumes items Items) returns Self
+		return Self{items: items}
+	end 'make'
+
+	function finish(destructs self)
+		self.items.dropEmpty()
+	end 'finish'
+
+	static function pick(at Count, look LookT) returns borrowed LookT throws Missing
+		if at > 0 then throw Missing.missing
+		return look
+	end 'pick'
+
+	function look(at Count, lazy note String)
+		print(note)
+		let mine = LookT.of(self.items)
+		print("{len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)}\n")
+		let p = async len((try Self.pick(at, look: mine) otherwise LookT.of(self.items)).label)
+		print("{await p}\n")
+	end 'look'
+end 'Looker'
+
+typealias CountLooker = Looker with Count
+typealias PinLooker = Looker with MachinePin
+
+function main() returns ExitCode
+	let q = PinLooker.make(Pins.create(0))
+	q.look(8, note: "eight\n")
+	q.look(0, note: "zero\n")
+	q.finish()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3217: specs/async-as-call/refused.a-fallback-bound-to-its-green-thread-in-a-method-with-a-lazy-parameter.maxon:48:17: an argument of this `async` call is made from a 'Look with MachinePin' that ends with the statement, so that value would move into the coroutine, and it is bound to the green thread that made it: its graph reaches '__ManagedPin', a machine pin is lifted only by the green thread that took it; bind it to a variable first, and make the argument from that variable. It is given there in the instance '(Looker with MachinePin).look'
+```

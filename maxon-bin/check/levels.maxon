@@ -2,6 +2,7 @@
 // starting its body with the marker __Raw.avx2Level(), and instruction selection then picks those instructions for it. Such a
 // function faults on a processor without them, so a call of it is a compile error unless the caller is at level avx2 as well
 // or stands in the then-branch of an `if` whose condition is `__Builtins.cpuHasAvx2()` itself, and it is no function value.
+// One that is copied into its calls (ast.expandedBy) takes the level of the code each copy is in, which a guard does not raise.
 //
 // The level is read from the declaration (the first statement of the body), so every call, in any
 // order of the module's functions, is judged against it; a module with no such function judges nothing (Checker.hasLevels).
@@ -46,13 +47,19 @@ end 'refusesLevelMarker'
 
 // refusesVectorWithoutLevel refuses a call of a 256-bit vector operation (ast.intrinsicNeedsAvx2) in a function that is not at level
 // avx2: its instructions fault on a processor without AVX2, and instruction selection takes them only for a function at that level.
-// The marker is what puts a function there, never its use of a value of the type, so the fix is named; a closure, whose body is a
-// function of its own at the baseline, is refused whatever function it is in.
+// The marker is what puts a function there, never its use of a value of the type, so the fix is named.
 function refusesVectorWithoutLevel(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	if c.fn != ast.noFunc and not c.inClosure and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2 then return false
-	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' clauses), which a value of the type does not imply", errs: errs)
+	if compiledAtLevel(c, p: p, ms: ms) then return false
+	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelVector, msg: "'__Raw.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is a 256-bit vector operation, whose instructions fault on a processor without AVX2: the function it is in is at level avx2 only when its first statement is '__Raw.avx2Level()' (in a function that is no method, message, closure or generic, after its 'requires' clauses), which a value of the type does not imply; the body of a closure or of a parallel loop is a function of its own, at the baseline", errs: errs)
 	return true
 end 'refusesVectorWithoutLevel'
+
+// compiledAtLevel is whether the code being checked is compiled into a function at level avx2: the own body of one, and not that
+// of a closure or a parallel loop in it, each a function of its own at the baseline.
+function compiledAtLevel(c Checker, p ast.Project, ms ast.ModuleState) returns bool
+	if c.fn == ast.noFunc or c.inClosure or inParallel(c) then return false
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).facts.level == ast.CpuLevel.avx2
+end 'compiledAtLevel'
 
 // holdsLevel is whether the code being checked runs only where the processor has what a function at level avx2 uses: the
 // function being checked is at that level itself, or the statement is in the then-branch of its `if` on the probe.
@@ -66,6 +73,12 @@ end 'holdsLevel'
 // other module names a function of it.
 function refusesLevelCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if not c.hasLevels or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).facts.level == ast.CpuLevel.baseline then return false
+	let expansion = expansionAt(p, ms: ms, fid: target)
+	if expansion != ast.Expansion.notExpanded 'copied'
+		if compiledAtLevel(c, p: p, ms: ms) then return false
+		failAt(c, p: p, ms: ms, node: call, code: diag.errLevelCall, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is at level avx2 and {expansion.reason()}, so each call of it is a copy of its body, compiled with the code around the call: call it from the own body of a function at level avx2 (its first statement '__Raw.avx2Level()'). The then-branch of 'if __Builtins.cpuHasAvx2()' does not raise the level of that code, and the body of a closure or of a parallel loop is at the baseline", errs: errs)
+		return true
+	end 'copied'
 	if holdsLevel(c, p: p, ms: ms) then return false
 	failAt(c, p: p, ms: ms, node: call, code: diag.errLevelCall, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}' is at level avx2: it uses instructions that fault on a processor without AVX2, BMI1 and BMI2, so it is called from a function at level avx2 (its first statement '__Raw.avx2Level()'), or inside the then-branch of 'if __Builtins.cpuHasAvx2()', the condition being that call alone: an 'else' branch, an early return and a stored result do not guard it", errs: errs)
 	return true

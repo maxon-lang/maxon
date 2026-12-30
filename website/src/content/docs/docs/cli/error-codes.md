@@ -1734,7 +1734,7 @@ The marker \_\_Raw.avx2Level(), which puts a function at level avx2, is anywhere
 
 ### E3980 — `levelCall`
 
-A function at level avx2, whose code runs only on a processor with AVX2, BMI1 and BMI2, is called from a function below that level, outside the then-branch of an 'if' on \_\_Builtins.cpuHasAvx2() written as the condition itself.
+A function at level avx2, whose code runs only on a processor with AVX2, BMI1 and BMI2, is called from a function below that level, outside the then-branch of an 'if' on \_\_Builtins.cpuHasAvx2() written as the condition itself. One that is copied into its calls, for a lazy parameter or a vector in its signature, is called only from the own body of a function at level avx2: the then-branch does not raise the level of the copy.
 
 ### E3981 — `levelValue`
 

@@ -5506,7 +5506,8 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   the body's last parameters (`ir/startreads.maxon`). The body of such a function crosses modules as its source does, as a generic's does: a
   module's public text keeps it (`ast.Surface`), so an edit of it rebuilds the modules that call it and no others. A
   function with a lazy parameter that nothing calls is never lowered, so an error that only lowering finds in its body is
-  reported at its first call, as a generic's is at its first instance.
+  reported only once something calls it, as a generic's is only once it has an instance. It is at its place in the body,
+  and one error however many calls and modules copy the function, or one for each instance that the message names apart.
 
 ### Expanded functions
 
