@@ -2335,6 +2335,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-30 16:49:17 | dfe50976 | The file commands read each program of a source root, and what compiles one takes `--program` | 601014 | 10263 | 10587 | 10498 | 29189312 | 2234.6 | 2350.2 | eric-pc x64-windows | Lint +3.8%, Instructions +0.88% since 8e481f52 | — | 125461 | 5.2 | — | 1.2 | 33069 | — | 286966967976 (index 95.412597, 4b8f42d0) |
 | 2026-12-30 16:55:42 | 5a26dad4 | The tests of `lint --fix` and a needless `try` block whose names clash pin the repair | 601014 | 10809 | 10890 | 10767 | 29189312 | 2236.4 | 2349.8 | eric-pc x64-windows | Lint +6.2%, Instructions +0.89% since 8e481f52 | — | 125461 | 7.6 | — | 0.4 | 33854 | — | 287247551617 (index 95.416889, 4b8f42d0) |
 | 2026-12-30 17:10:42 | e78f43ad | A hinted method compiles, keeps what C gave and returns what its hint says | 601638 | 10815 | 10728 | 10474 | 29222848 | 2232.6 | 2351.3 | eric-pc x64-windows | Lint +3.6% since 5a26dad4, Instructions +0.78% since 8e481f52 | — | 125461 | 9.4 | — | 1.8 | 33027 | — | 287668350869 (index 95.319326, 4b8f42d0) |
+| 2026-12-30 17:27:13 | f14f4f76 | A default that leaves an empty array of Replies behind is read by its stub again | 601640 | 10558 | 10902 | 10561 | 29222848 | 2245.2 | 2359.9 | eric-pc x64-windows | Lint +4.0% since 5a26dad4, Instructions +0.72% since 8e481f52 | — | 125461 | 5.1 | — | 0.2 | 33162 | — | 287022580700 (index 95.260670, 4b8f42d0) |
 
 ## Accepted rises
 
@@ -3839,6 +3840,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-30 16:49:17 | dfe50976 | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 30437 | 4295.0 | 2.001 | 2.92 | 2.43 | — | 28458972 | 2.004 |
 | 2026-12-30 16:55:42 | 5a26dad4 | eric-pc x64-windows | 6 | 47821982 | 25569.6 | 32093 | 4145.7 | 2.001 | 3.45 | 2.62 | — | 28458972 | 2.004 |
 | 2026-12-30 17:10:42 | e78f43ad | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 30875 | 4615.0 | 2.001 | 3.29 | 2.57 | — | 28454792 | 2.004 |
+| 2026-12-30 17:27:13 | f14f4f76 | eric-pc x64-windows | 6 | 47815217 | 25568.2 | 28578 | 4708.3 | 2.001 | 3.06 | 2.41 | — | 28457217 | 2.004 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
