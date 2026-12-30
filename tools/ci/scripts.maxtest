@@ -1,0 +1,82 @@
+type ScriptList
+	let scripts as StringArray
+	var covered as StringArray
+	var problems as StringArray
+
+	static function of(files StringArray) returns Self
+		var scripts = StringArray.create(0)
+		for file in files 'files'
+			let lower = file.toLower()
+			for suffix in [".sh", ".ps1", ".py", ".mjs", ".js"] 'suffixes'
+				if lower.endsWith(suffix) then scripts.push(file.clone())
+			end 'suffixes'
+		end 'files'
+		return Self{scripts: scripts, covered: StringArray.create(0), problems: StringArray.create(0)}
+	end 'of'
+
+	function allow(mutates self, path String, reason String)
+		if reason.trim().isEmpty() then self.problems.push("give a reason for {path}")
+		let before = self.covered.count()
+		for script in self.scripts 'scripts'
+			let inBuild = path.endsWith("/") and script.startsWith(path) and (script.endsWith(".js") or script.endsWith(".mjs"))
+			if script == path or inBuild then self.covered.push(script.clone())
+		end 'scripts'
+		if self.covered.count() == before then self.problems.push("remove stale script row {path} ({reason})")
+	end 'allow'
+
+	function findings() returns String
+		var issues = self.problems.clone()
+		for script in self.scripts 'scripts'
+			if not self.covered.contains(script) then issues.push("write {script:q} in Maxon or explain why it must be a script")
+		end 'scripts'
+		return issues.joined(separator: "\n")
+	end 'findings'
+end 'ScriptList'
+
+test 'every tracked script has a reason to run outside Maxon'
+	let files = try trackedFiles(checkoutRoot, pattern: "*") otherwise (fault) 'unlisted'
+		panic("{fault.message()}")
+	end 'unlisted'
+	var list = ScriptList.of(files)
+	list.allow(".claude/hooks/no-heredoc.sh", reason: "the agent checks commands before running them")
+	list.allow(".claude/hooks/statusline.mjs", reason: "the agent displays session status without a build")
+	list.allow(".claude/hooks/sweep-temp.sh", reason: "the agent cleans its scratch space at startup")
+	list.allow("tools/gate.ps1", reason: "PowerShell starts the gate from a clean checkout")
+	list.allow("tools/gate.sh", reason: "the shell starts the gate from a clean checkout")
+	list.allow("tools/scripts/fetch-seed.ps1", reason: "PowerShell fetches the first compiler")
+	list.allow("tools/scripts/fetch-seed.sh", reason: "the shell fetches the first compiler")
+	list.allow("tools/scripts/lib/archive.sh", reason: "the seed fetch unpacks the first compiler")
+	list.allow("tools/scripts/lib/checksums.sh", reason: "the seed fetch verifies its download")
+	list.allow("tools/scripts/lib/download.ps1", reason: "the PowerShell installer and seed fetch share their download policy")
+	list.allow("tools/scripts/lib/download.sh", reason: "the shell installer and seed fetch share their download policy")
+	list.allow("tools/scripts/lib/host-binaries.sh", reason: "the seed fetch needs the host target and executable suffix")
+	list.allow("tools/scripts/lib/seed.sh", reason: "the gate locates the seed before building itself")
+	list.allow("tools/scripts/lib/system-temp.sh", reason: "the remote Mac needs to clean temporary files without a compiler")
+	list.allow("tools/scripts/mac-host.sh", reason: "the Mac reached over SSH has no compiler")
+	list.allow("tools/scripts/openssl-for-interop.sh", reason: "the runner prepares OpenSSL for TLS tests before the build")
+	list.allow("tools/seed.ps1", reason: "PowerShell starts seed renewal through the gate")
+	list.allow("tools/seed.sh", reason: "the shell starts seed renewal through the gate")
+	list.allow("vscode-extension/", reason: "VS Code runs the extension and its build uses Node")
+	list.allow("website/astro.config.mjs", reason: "Astro loads its build configuration as JavaScript")
+	list.allow("website/public/install.ps1", reason: "PowerShell installs Maxon before there is a compiler")
+	list.allow("website/public/install.sh", reason: "the shell installs Maxon before there is a compiler")
+	list.allow("website/scripts/", reason: "the site build runs under Node")
+	Expect.equal(list.findings(), expected: "")
+end 'every tracked script has a reason to run outside Maxon'
+
+test 'the script list refuses stale rows and unexpected scripts even beside site JavaScript'
+	var list = ScriptList.of(["site/build.mjs", "site/helper.py", "site/readme.md", "site-old/new.js", "new.sh", "extra.ps1"])
+	list.allow("site/", reason: "site build")
+	list.allow("gone.ps1", reason: "bootstrap")
+	list.allow("gone/", reason: "retired build")
+	list.allow("extra.ps1", reason: " ")
+	let findings = list.findings()
+	Expect.contains(findings, needle: "gone.ps1")
+	Expect.contains(findings, needle: "gone/")
+	Expect.contains(findings, needle: "give a reason for extra.ps1")
+	Expect.contains(findings, needle: "site/helper.py")
+	Expect.contains(findings, needle: "site-old/new.js")
+	Expect.contains(findings, needle: "new.sh")
+	Expect.isFalse(findings.contains("site/build.mjs"))
+	Expect.isFalse(findings.contains("site/readme.md"))
+end 'the script list refuses stale rows and unexpected scripts even beside site JavaScript'

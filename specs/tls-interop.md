@@ -44,9 +44,14 @@ removed afterwards.
 
 `MAXON_OPENSSL` names the `openssl` binary to spawn. Without it the cases spawn `openssl` from `PATH`. They need
 OpenSSL 1.1.1 or later (`-ciphersuites`, `-naccept`, `-attime`). LibreSSL, the macOS default, lacks those options,
-so on macOS point `MAXON_OPENSSL` at the `openssl` binary from Homebrew's `openssl@3`. For WSL,
-`tools/scripts/cross-target-gate.sh` sets `MAXON_OPENSSL` to the path that `tools/scripts/openssl-for-interop.sh`
-prints inside the distribution. A host without a usable OpenSSL fails these cases. `wasm32-wasi`
+so on macOS the helper selects Homebrew's `openssl@3`. For a manual run, set the path from the repository
+root in the shell that will run the tests. For WSL, run these commands inside the distribution.
+
+```sh
+MAXON_OPENSSL="$(sh tools/scripts/openssl-for-interop.sh)" && export MAXON_OPENSSL
+```
+
+A host without a usable OpenSSL fails these cases. `wasm32-wasi`
 has no process spawning (E3074) and is excluded.
 
 ## Tests

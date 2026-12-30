@@ -1,8 +1,8 @@
-# Sourced. Every path `temp_make` or `temp_register` names is removed when the script exits, a HUP, INT
+# Sourced. Every path `temp_make_directory` or `temp_register` names is removed when the script exits, a HUP, INT
 # or TERM included. A script that installs its own EXIT trap calls `temp_remove_all` from it, or what it
 # made outlives it.
 #
-# The first `temp_make` of a run also removes this prefix's entries older than `temp-names.tsv` allows,
+# The first `temp_make_directory` of a run also removes this prefix's entries older than `temp-names.tsv` allows,
 # which a killed run left. Write permission is restored first: a directory a gate left without it cannot
 # have its entries removed.
 TempNamesTable="${TempNamesTable:-tools/scripts/lib/temp-names.tsv}"
@@ -56,9 +56,7 @@ temp_register() {
 "
 }
 
-temp_make() {
-	temp_kind="$1"
-	temp_label="$2"
+temp_make_directory() {
 	temp_base="${TMPDIR:-/tmp}"
 	temp_base="${temp_base%/}"
 
@@ -66,12 +64,6 @@ temp_make() {
 		temp_sweep_stale "$temp_base"
 	fi
 
-	case "$temp_kind" in
-		dir)  temp_made="$(mktemp -d "$temp_base/$TempNamePrefix$temp_label-XXXXXX")" || return 1 ;;
-		file) temp_made="$(mktemp "$temp_base/$TempNamePrefix$temp_label-XXXXXX")" || return 1 ;;
-		*)    echo "system-temp.sh: temp_make takes 'dir' or 'file', got '$temp_kind'" >&2; return 1 ;;
-	esac
-
-	temp_register "$temp_made"
-	TempMade="$temp_made"
+	TempMade="$(mktemp -d "$temp_base/$TempNamePrefix$1-XXXXXX")" || return 1
+	temp_register "$TempMade"
 }

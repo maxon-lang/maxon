@@ -1197,7 +1197,7 @@ cmd_clone() {
 
 	if [ -n "$seeding" ] && [ -z "$seed_from" ]; then
 		[ -n "$tag" ] || tag="$(cd "$repo_root" && . tools/scripts/lib/seed.sh && seed_pinned_tag mac-host.sh)"
-		temp_make dir mac-host-seed
+		temp_make_directory mac-host-seed
 		seed_from="$TempMade"
 		(cd "$repo_root" && . tools/scripts/lib/seed.sh && seed_release_download "$tag" "$MacTarget" "$seed_from") \
 			|| die "cannot download the $MacTarget archive of $tag and its checksums"
