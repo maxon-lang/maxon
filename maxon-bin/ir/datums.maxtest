@@ -1,0 +1,68 @@
+// An array of records held in place is no constant of a program (ast.arrayInData), so its elements are placed here by hand in
+// the narrow layout: each record a stride of its 12 bytes past the one before it, with its padding zero.
+
+// handPlacedRecord is a box of a record of the type record whose fields are values, each placed where the narrow layout has it.
+function handPlacedRecord(mutates b DatumBuild, p ast.Project, mutates ms ast.ModuleState, record ast.TypeID, values WordList) returns DatumValue
+	let at = reserveBox(b.d)
+	var parts = BoxParts.empty()
+	let layout = b.layoutOf(p, ms: ms, t: record, holding: ast.HoldingKind.inPlace)
+	for (i, value) in values.enumerated() 'fields'
+		let field = ast.fieldTypeIn(ms.types, reads: p.types, owner: record, index: i as Count)
+		let place = b.layoutOf(p, ms: ms, t: field, holding: ast.HoldingKind.word)
+		let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: i as Count)
+		placeValue(b, p: p, ms: ms, parts: parts, at: offset, t: field, holding: ast.HoldingKind.word, layout: place, v: scalarValue(value))
+	end 'fields'
+	finishWordsBox(b.d, at: at, parts: parts, bytes: layout.bytes)
+	return DatumValue.whole(DatumWord.make(DatumPart.box, value: wordAt(at)))
+end 'handPlacedRecord'
+
+// saidParts is each value of the box of d at index as its number and the bytes it takes.
+function saidParts(d Datum, index Count) returns String
+	let box = try d.boxes.get(index) otherwise panic("datums: no box {index}")
+	var said = ast.StringList.create(0)
+	for i in box.first upto try box.first + box.count otherwise panic("datums: a box past memory") 'each'
+		said.push("{d.wordAt(i).value}/{d.wordAt(i).bytes}")
+	end 'each'
+	return said.joined(separator: " ")
+end 'saidParts'
+
+test 'the elements of an odd-length array of a record held in place lie a stride of its narrow bytes apart'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.linuxX64())
+	var ms = ast.lendProject(p)
+	let byte = rangeOf(ms, p: p, low: 0, high: 255)
+	let long = rangeOf(ms, p: p, low: 0, high: 4294967295)
+	let record = recordHolding(ms, name: "Padded", held: ast.TypeIDList from [byte, long, byte])
+	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: record)
+	var b = DatumBuild.make("padded elements", purpose: ast.LayoutPurpose.proposed)
+	var elements = DatumElements.forArray(b, p: p, ms: ms, array: array)
+	for first in WordList from [1, 4, 7] 'records'
+		let values = WordList from [first, try first + 1 otherwise panic("datums: a value past a word"), try first + 2 otherwise panic("datums: a value past a word")]
+		let value = handPlacedRecord(b, p: p, ms: ms, record: record, values: values)
+		elements.add(b, p: p, ms: ms, v: value)
+	end 'records'
+	let made = wholeWord(finishDatumArray(b, shape: DatumShape.array, elements: elements, capacity: 0))
+	b.d.root = boxIndex(made)
+	let d = reachedOf(b.d)
+	ast.giveBack(p, ms: ms)
+	if d.boxes.count() != 1 then panic("the array keeps {d.boxes.count()} boxes, not the one that holds its records")
+	let box = d.boxes.get(0)
+	if box.length != 3 or box.capacity != 3 then panic("the array of 3 records has {box.length} of {box.capacity}")
+	table.assertEqStr(saidParts(d, index: 0), expected: "1/1 0/3 2/4 3/1 0/3 4/1 0/3 5/4 6/1 0/3 7/1 0/3 8/4 9/1 0/3", label: "the values of the elements")
+	// The header of 24 bytes, then 36 of elements in whole words.
+	let room = datumBoxBytes(d, box: box)
+	if room != 64 then panic("the array takes {room} bytes of the data, not 64")
+end 'the elements of an odd-length array of a record held in place lie a stride of its narrow bytes apart'
+
+test 'a number of a constant fits its bytes as a signed one or not'
+	let rows = WordList from [-128, 127, -129, 128, 0, 255, -1, 256, -32768, 32767, 32768, 4294967295, 4294967296]
+	let wanted = ast.StringList from ["1s", "1s", "no", "no", "1u", "1u", "no", "no", "2s", "2s", "no", "4u", "no"]
+	let asked = ast.StringList from ["1s", "1s", "1s", "1s", "1u", "1u", "1u", "1u", "2s", "2s", "2s", "4u", "4u"]
+	for (i, value) in rows.enumerated() 'rows'
+		let how = try asked.get(i as Count) otherwise panic("datums: a row without its question")
+		let want = try wanted.get(i as Count) otherwise panic("datums: a row without its answer")
+		let bytes = 1 as Count if how.startsWith("1") else (2 as Count if how.startsWith("2") else 4 as Count)
+		let got = how.clone() if ast.scalarHolds(bytes, signed: how.endsWith("s"), value: value as FullRangeInt) else "no"
+		if got != want then panic("{value} in {how}: {got}, not {want}")
+	end 'rows'
+	if not ast.scalarHolds(8, signed: false, value: -1 as FullRangeInt) then panic("a word holds every pattern of its bits")
+end 'a number of a constant fits its bytes as a signed one or not'

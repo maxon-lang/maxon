@@ -62,10 +62,10 @@ export union DataSize
 		end 'size'
 	end 'less'
 
-	// paddedToWords is the size rounded up to whole words, as the data pads a buffer of bytes.
+	// paddedToWords is the size of the room that the data gives so many bytes (datumRoom).
 	function paddedToWords() returns DataSize
 		return match self 'size'
-			counted(bytes) gives sizeOf(table.alignUp(bytes, alignment: wordBytes)) if bytes <= u64MaxCount - wordBytes else DataSize.uncounted
+			counted(bytes) gives sizeOf(datumRoom(bytes)) if bytes <= u64MaxCount - wordBytes else DataSize.uncounted
 			uncounted gives DataSize.uncounted
 		end 'size'
 	end 'paddedToWords'
@@ -102,13 +102,19 @@ export function pastLimitMessage(subject String, size DataSize) returns String
 	return "{subject} would lay out {size.toString()} bytes in the executable's data, past the limit of {mostConstantBytes}: build it in a function that returns it"
 end 'pastLimitMessage'
 
+// datumRoom is the bytes of the data that a box of a constant, or its buffer, of bytes bytes takes: whole words, on which the
+// next starts.
+export function datumRoom(bytes Count) returns Count
+	return table.alignUp(bytes, alignment: wordBytes)
+end 'datumRoom'
+
 // textRoom is how many bytes the bytes of a text take in the data: whole words, so a word-at-a-time read of them stays in
 // their piece, and at least one byte for the empty text, whose address, never 0, is what tells it from an empty place and
 // must name a byte of the piece that holds it, which the link moves whole.
 export function textRoom(text String) returns Count
 	var bytes = text.byteLength() as Count
 	if bytes == 0 then bytes = 1
-	return table.alignUp(bytes, alignment: wordBytes)
+	return datumRoom(bytes)
 end 'textRoom'
 
 // ConstData is what a value that is not built adds to the executable's data: size is the bytes of the boxes and the texts it
@@ -575,14 +581,24 @@ end 'textForm'
 
 // arraySize is the box of an array of the type ty, its header and a buffer of capacity elements.
 function arraySize(p Project, ms ModuleState, ty TypeID, capacity Count, mutates targetReads TargetReads) returns DataSize
-	let stride = arrayStride(ms.types, reads: p.types, b: p.builtins, ty: ty, targetReads: targetReads)
+	let stride = arrayStride(p, tt: ms.types, ty: ty, targetReads: targetReads)
 	return DataSize.counted(stride).times(capacity).paddedToWords().and(arrayHeader(p, ms: ms, ty: ty))
 end 'arraySize'
 
 // arrayHeader is the box of an array of the type ty, but for its buffer.
 function arrayHeader(p Project, ms ModuleState, ty TypeID) returns Count
-	return emittedBoxBytes(p, tt: ms.types, t: contentType(ms.types, reads: p.types, t: ty))
+	return boxRoom(p, ms: ms, t: contentType(ms.types, reads: p.types, t: ty))
 end 'arrayHeader'
+
+// boxRoom is the room that the data gives a box of the contents of a value of the type t.
+function boxRoom(p Project, ms ModuleState, t TypeID) returns Count
+	return datumRoom(emittedBoxBytes(p, tt: ms.types, t: t))
+end 'boxRoom'
+
+// caseRoom is the room that the data gives a box of the case caseIndex of the union t.
+function caseRoom(p Project, ms ModuleState, t TypeID, caseIndex Count) returns Count
+	return datumRoom(emittedCaseBytes(p, tt: ms.types, t: t, caseIndex: caseIndex))
+end 'caseRoom'
 
 // nameForm is what a name in a value is: another constant, or the argument a parameter of the literal factory being read is
 // bound to, which is laid out at the call and lays out no more here. A function named as a value is a box in another piece of
@@ -616,7 +632,7 @@ function memberForm(p Project, ms ModuleState, typing Typing, e NodeID, ty TypeI
 	if kind != MemberKind.memberUnionCase then return Walked.built()
 	if inNoBox(p, ms: ms, t: ty) then return Walked.word()
 	let caseIndex = typing.members.expect(e as Count, what: "member").enumCase
-	return Walked.make(ConstForm.box, size: DataSize.counted(emittedCaseBytes(p, tt: ms.types, t: ty, caseIndex: caseIndex)), reported: false)
+	return Walked.make(ConstForm.box, size: DataSize.counted(caseRoom(p, ms: ms, t: ty, caseIndex: caseIndex)), reported: false)
 end 'memberForm'
 
 // inNoBox is whether a case of the type t is held in no box (unionForm): its word is its payload, for the case that carries
@@ -667,7 +683,7 @@ function callForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 		end 'payload'
 		let parts = together(walkedEach(w, p: p, ms: ms, typing: typing, tree: tree, values: info.ordered))
 		if parts.form == ConstForm.built then return parts
-		return Walked.make(parts.form, size: parts.data.size.and(emittedCaseBytes(p, tt: ms.types, t: ty, caseIndex: info.unionCase)), reported: parts.data.reported)
+		return Walked.make(parts.form, size: parts.data.size.and(caseRoom(p, ms: ms, t: ty, caseIndex: info.unionCase)), reported: parts.data.reported)
 	end 'ctor'
 	if info.kind != CallKind.callStatic or info.fn == noFunc then return Walked.built()
 	let op = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
@@ -793,8 +809,9 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	end 'array'
 	var form = ConstForm.box
 	var size = DataSize.counted(0)
-	// within are the bytes of the box that parts count with themselves, and unread those of the fields whose values the walk
-	// did not see that it counts nothing of: all but the word of an address, and all of a field held in place.
+	// within are the bytes of the boxes of the parts held in place, which those parts count and this box holds, and unread those
+	// of the fields whose values the walk did not see that it counts nothing of: all but the word of an address, and all of a
+	// field held in place.
 	var within = 0 as Count
 	var unread = 0 as Count
 	var reported = false
@@ -814,9 +831,10 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		let inPlace = isInlinedField(ms.types, reads: p.types, owner: lit.ty, index: i)
 		if part.isUnseen() 'unseen'
 			let address = 0 as Count if inPlace else currentStride(HoldingKind.word)
-			unread = try unread + fieldRoom(p, ms: ms, t: lit.ty, index: i) - address otherwise panic("ast: a record past memory")
-		end 'unseen' else if inPlace 'inline'
 			let room = fieldRoom(p, ms: ms, t: lit.ty, index: i)
+			if room > address then unread = try unread + room - address otherwise panic("ast: a record past memory")
+		end 'unseen' else if inPlace 'inline'
+			let room = boxRoom(p, ms: ms, t: fieldTypeIn(ms.types, reads: p.types, owner: lit.ty, index: i))
 			match part.argument 'held'
 				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copiedIn).
 				param(at) then w.bound.copyIn(at, bytes: room)
@@ -826,7 +844,7 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		size = size.plus(part.data.size)
 		reported = reported or part.data.reported
 	end 'each'
-	var own = try emittedBoxBytes(p, tt: ms.types, t: lit.ty) - unread otherwise panic("ast: a record whose fields take more than its box")
+	var own = try boxRoom(p, ms: ms, t: lit.ty) - unread otherwise panic("ast: a record whose fields take more than its box")
 	// A box takes a word at least, so one is counted where every field is held in place and unseen.
 	if own < currentStride(HoldingKind.word) then own = currentStride(HoldingKind.word)
 	return Walked.make(form, size: size.and(try own - within otherwise panic("ast: a record whose parts take more than its box")), reported: reported)

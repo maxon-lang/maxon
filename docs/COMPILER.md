@@ -6800,8 +6800,8 @@ holder keeps it (`ast.HoldingKind`, which `ast.holdingKind` decides), a target a
 a scalar takes the least of 1, 2, 4 and 8 bytes that hold its values and an address the target's, and `proposedLanguage` the measure
 of that one, the same on every target: a union held as a value measures that value's bytes, an integer by its bounds over every
 system, and an address a word. No program sees the two proposed ones. Lowering and the back end ask for the emitted code by the
-project, which gives the target compiled for and the purpose: `ast.emittedContents` of a type's contents and `ast.emittedStride`
-of the distance from one value to the next. No record of a module's reads of the target holds such a question
+project, which gives the target compiled for, in the purpose that `ast.emittedPurpose` names: `ast.emittedContents` of a type's
+contents and `ast.emittedStride` of the distance from one value to the next. No record of a module's reads of the target holds such a question
 (`Project.layoutTarget`); a stride that the program sees is `ast.elementStride`'s, which records what decides it. The answer is an `ast.StorageLayout`: what the bytes are, how many and what
 they are aligned to, whether a read extends a sign, the spare pattern, the bytes of a case index, and whether the addresses among
 them are the holder's to drop. Where the way alone decides the emitted distance it is `ast.currentStride`, and the word that no
@@ -7080,7 +7080,8 @@ A value that would lay out more than 16777216 bytes (2^24) is refused with `E322
 case's raw value and a field's default. The walk that gives a value its form (below) sizes it too (`ast.DataSize`): every
 box with its header and buffer, each text, a constant named inside at its full size and a `create`'s value once for each
 element, checked, a sum past a `Count` being past the limit. The limit and its message are the walk's, so no other code
-decides what is too big. The constants stage refuses a constant whose size it knows, and the verify the others, which a
+decides what is too big. A box and its buffer take whole words of the data (`ast.datumRoom`), which the walk and the
+layout of a datum both count. The constants stage refuses a constant whose size it knows, and the verify the others, which a
 literal factory's body or a field's default takes part in, with the raw values and the defaults
 (`check.refuseOversized`). A value past the limit keeps the form that it would have below it, a box of the data, so that
 its size decides nothing of what owns a read of it. The walk marks what takes it from the constant or the field's default
@@ -7093,9 +7094,14 @@ the box of one that the literal only copies into a box that holds it in place (`
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
-A datum is one piece of the data, its boxes laid out as lowering would build them on the heap (a record's or a case's values where
-its layout has them, a field held in place among them, an array's header and buffer) followed by its strings, named
-`const <module>::<name>` or `raw <type>.<case>`. It holds only the boxes its value reaches. Every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
+A datum is one piece of the data, its boxes laid out as lowering would build them on the heap, followed by its strings, named
+`const <module>::<name>` or `raw <type>.<case>`. It holds only the boxes its value reaches. Each value of a box (`ir.DatumWord`)
+says how many bytes it takes, and `ir.placeValue` gives it those of the layout owner's place for it, in the layout
+`ast.emittedPurpose`: a record's or a case's values at its offsets, a field held in place among them, and an array's elements a
+stride apart after its header. A number is written in its place's bytes, little-endian in two's complement, and one that does not
+fit them stops the compile; the padding between values and after the last is zero, a box ends where its layout does, and the
+next starts on a word. A reference takes the word that the link fills in, and the back end stops on a place that is narrower
+for one. Every unit that reads it defines it and the link keeps one, as it does an instance. The words that hold an
 address of the piece are written by the link and listed in the image's base relocations (`.reloc`, `IMAGE_REL_BASED_DIR64`
 entries in blocks of a page, in address order), so the loader moves them with the image. The data section stays writable and a
 constant has no count and no marker: the checker refuses writing a constant or moving a part out of it (`E2013`, `E3901`), a
@@ -7108,7 +7114,7 @@ for the element; here the copy is the only change that keeps the meaning, since 
 says. How a constant is held is one decision, `ast.ConstForm` (built where it is read, a word, a box of the data, or
 assumed), made by one walk (`ast.checkedForm`) that the checker runs when it types each constant and keeps in
 `ConstValue.form`, so a module that reads another's constant knows it from that module's tables; lowering lays out a
-datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumWord`) decides nothing. A union held
+datum exactly where that form is a box (`ast.constantForm`), and its layout (`ir.datumValue`) decides nothing. A union held
 in no box is a word, its payload's or the word of its case (a niche, the String niche, the null form's 0), and a tagged
 word is a datum part that names the payload's box and adds the key, or holds the key alone. A field's
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is

@@ -301,29 +301,38 @@ export function storageLayout(mutates tt TypeSlot, reads TypeTable, t TypeID, ho
 	return wordLayout(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose)
 end 'storageLayout'
 
+// emittedPurpose is the layout that the code a project is compiled to keeps values in.
+export let emittedPurpose = LayoutPurpose.current
+
 // storageStride is the bytes from one value to the next in a run of them, as an array's buffer holds its elements. It lays out no
 // more than that takes: of the current layout, nothing but the contents of a value held in place.
-function storageStride(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Count
+export function storageStride(mutates tt TypeSlot, reads TypeTable, t TypeID, holding HoldingKind, target Target, purpose LayoutPurpose) returns Count
 	if holding == HoldingKind.inPlace then return keptContents(tt, reads: reads, t: t, target: target, purpose: purpose).room().stride()
 	return wordRoom(tt, reads: reads, t: t, holding: holding, target: target, purpose: purpose).stride()
 end 'storageStride'
 
 // emittedContents is the layout of the contents of a value of the type t as the code that p is compiled to keeps them.
 export function emittedContents(p Project, mutates tt TypeSlot, t TypeID) returns StorageLayout
-	return keptContents(tt, reads: p.types, t: t, target: p.layoutTarget(), purpose: LayoutPurpose.current)
+	return keptContents(tt, reads: p.types, t: t, target: p.layoutTarget(), purpose: emittedPurpose)
 end 'emittedContents'
 
 // emittedStride is storageStride in the code that p is compiled to.
 export function emittedStride(p Project, mutates tt TypeSlot, t TypeID, holding HoldingKind) returns Count
-	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current)
+	return storageStride(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose)
 end 'emittedStride'
+
+// emittedWordStride is emittedStride of a value that is not held in place, which takes no walk, for a holder that may not write
+// the slot.
+function emittedWordStride(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns Count
+	return wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).stride()
+end 'emittedWordStride'
 
 // emittedBytes is how the code that p is compiled to reads and writes a value of the type t that its holder keeps as holding, any way
 // but in place: how many bytes it takes, and whether a read of fewer than a word's extends its sign.
 export function emittedBytes(p Project, tt TypeSlot, t TypeID, holding HoldingKind) returns (Count, bool)
-	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current).bytes
+	let bytes = wordRoom(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).bytes
 	if bytes >= wordBytes then return (bytes, false)
-	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: LayoutPurpose.current).signed)
+	return (bytes, wordLayout(tt, reads: p.types, t: t, holding: holding, target: p.layoutTarget(), purpose: emittedPurpose).signed)
 end 'emittedBytes'
 
 // ContentRun is the parts of a box that lie one after another: all of those of a record or a tuple, or the payloads of a case of a
@@ -338,13 +347,13 @@ end 'ContentRun'
 // not laid out yet is laid out for this answer alone.
 export function emittedPlaces(p Project, tt TypeSlot, t TypeID, run ContentRun, mutates places LayoutOffsets)
 	let target = p.layoutTarget()
-	if let at = try viewFor(tt.layouts, target: target, purpose: LayoutPurpose.current) 'asked'
+	if let at = try viewFor(tt.layouts, target: target, purpose: emittedPurpose) 'asked'
 		if let layout = try tt.layoutView(at).kept(t) 'kept'
 			addPlaces(tt.layoutView(at), layout: layout, run: run, places: places)
 			return
 		end 'kept'
 	end 'asked'
-	var view = LayoutView.make(0, target: target, purpose: LayoutPurpose.current)
+	var view = LayoutView.make(0, target: target, purpose: emittedPurpose)
 	let laid = contentsIn(view, tt: tt, reads: p.types, t: t)
 	addPlaces(view, layout: laid, run: run, places: places)
 end 'emittedPlaces'
@@ -353,12 +362,12 @@ end 'emittedPlaces'
 // emittedCaseBytes those of a box of the case caseIndex of the union t. Both are for a holder that may not write the slot,
 // as emittedPlaces is.
 function emittedBoxBytes(p Project, tt TypeSlot, t TypeID) returns Count
-	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: LayoutPurpose.current)
+	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: emittedPurpose)
 	return contentsIn(view, tt: tt, reads: p.types, t: t).bytes
 end 'emittedBoxBytes'
 
 function emittedCaseBytes(p Project, tt TypeSlot, t TypeID, caseIndex Count) returns Count
-	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: LayoutPurpose.current)
+	var view = LayoutView.make(0, target: p.layoutTarget(), purpose: emittedPurpose)
 	let laid = contentsIn(view, tt: tt, reads: p.types, t: t)
 	return try view.offsetAt(laid.first, at: caseEntryAt(caseIndex, entry: caseBytesEntry)) otherwise panic("ast: {typeName(tt, reads: p.types, t: t)} has no case {caseIndex}")
 end 'emittedCaseBytes'
@@ -693,6 +702,15 @@ end 'storageBounds'
 
 let bitsPerByte = 8 as Count
 
+// scalarHolds is whether a scalar of bytes holds value, signed or not as it is read back. A word's bytes hold every pattern.
+export function scalarHolds(bytes Count, signed bool, value FullRangeInt) returns bool
+	if bytes >= wordBytes then return true
+	let span = ((1 as Count) shl (bytes * bitsPerByte)) as FullRangeInt
+	let low = 0 - span / 2 if signed else 0 as FullRangeInt
+	let high = low + span
+	return value >= low and value < high
+end 'scalarHolds'
+
 // spareBelow is the pattern below the least of bounds, where the storage stored of bytes bytes has one more than they take: of
 // a least value that is the storage's own, its greatest, which the pattern below wraps to. At a word's width an immediate of a
 // compare has to reach it, as it reaches any narrower one.
@@ -904,7 +922,7 @@ export let caseIndexBytes = wordBytes
 
 // emptyCaseBytes is the box of a case without a payload in the emitted code, whichever union's: it has the room of a word that
 // holds nothing past the case index.
-export let emptyCaseBytes = 2 * wordBytes
+let emptyCaseBytes = 2 * wordBytes
 
 // caseBytes is the bytes of a box of one case.
 function caseBytes(reach PartReach, purpose LayoutPurpose) returns Count

@@ -3,7 +3,7 @@
 // counts, writes or frees it; the strings in it are immortal as every string of the data section is.
 
 // layOutDatum writes the datum d at the end of the data as a piece of its own, and gives where its value is: its root box.
-function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
+export function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	let at = data.startPiece(false)
 	var boxAt = project.CountList.create(0)
 	var next = at
@@ -20,34 +20,16 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	end 'texts'
 	for i in 0 upto d.boxes.count() 'write'
 		let box = d.boxes.get(i).clone()
-		let finish = try box.first + box.count otherwise panic("backend: a constant past memory")
-		if box.shape == ir.DatumShape.words 'words'
-			for w in box.first upto finish 'each'
-				pushDatumWord(data, d: d, w: w, boxAt: boxAt, textAt: textAt)
-			end 'each'
-			continue 'write'
-		end 'words'
-		let buffer = try (try boxAt.get(i) otherwise panic("boxAt: index out of range")) + arrayHeaderBytes otherwise panic("backend: a constant past memory")
-		target.pushU64(data.bytes, v: box.count)
-		target.pushU64(data.bytes, v: box.capacity)
-		if box.capacity == 0 'empty'
-			// An array that never grew has no buffer, as a new one on the heap has none.
-			target.pushU64(data.bytes, v: 0)
-		end 'empty' else 'buffer'
-			pushPointer(data, address: buffer, addend: 0)
-		end 'buffer'
-		if box.shape == ir.DatumShape.array 'array'
-			for w in box.first upto finish 'each'
-				pushDatumWord(data, d: d, w: w, boxAt: boxAt, textAt: textAt)
-			end 'each'
-			target.pushZeros(data.bytes, n: box.roomBytes)
-		end 'array' else 'bytes'
-			for w in box.first upto finish 'each'
-				data.bytes.push(try ir.bitsOfWord(d.wordAt(w).value) as Byte otherwise panic("backend: an element of a packed constant is no byte"))
-			end 'each'
-			target.pushZeros(data.bytes, n: box.roomBytes)
-			data.align8()
-		end 'bytes'
+		match box.shape 'shape'
+			words then break
+			array or
+			bytes then pushArrayHeader(data, box: box, at: try boxAt.get(i) otherwise panic("boxAt: index out of range"))
+		end 'shape'
+		for w in box.first upto try box.first + box.count otherwise panic("backend: a constant past memory") 'each'
+			pushDatumWord(data, d: d, w: w, boxAt: boxAt, textAt: textAt)
+		end 'each'
+		target.pushZeros(data.bytes, n: box.roomBytes)
+		data.align8()
 	end 'write'
 	for i in 0 upto d.texts.count() 'strings'
 		data.pushTextBytes(d.texts.get(i))
@@ -58,19 +40,43 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	return try boxAt.get(d.root) otherwise panic("boxAt: index out of range")
 end 'layOutDatum'
 
-// pushDatumWord writes the word w of the datum: a number or the null form's 0 as it is, a string or a box as its address.
+// pushDatumWord writes the value w of the datum in the bytes it takes: a number as its low bytes, a string or a box as its
+// address. A reference and a String are written as they are wide, which their place has to be.
 function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt project.CountList, textAt project.CountList)
 	let word = d.wordAt(w).clone()
+	let at = data.bytes.count()
 	match word.part 'part'
 		scalar or
-		nullNiche then target.pushU64(data.bytes, v: ir.bitsOfWord(word.value))
+		nullNiche then pushNumber(data, value: ir.bitsOfWord(word.value), bytes: word.bytes)
 		text then pushText(data, d: d, index: textIndexOf(word), textAt: textAt)
 		box then pushPointer(data, address: boxAddress(word, boxAt: boxAt), addend: 0)
 		taggedBox then pushPointer(data, address: boxAddress(word, boxAt: boxAt), addend: ir.datumTaggedKey(word))
-		taggedEmpty then target.pushU64(data.bytes, v: ir.datumTaggedKey(word))
+		taggedEmpty then pushNumber(data, value: ir.datumTaggedKey(word), bytes: word.bytes)
 		stringNiche then pushStringNiche(data)
 	end 'part'
+	if data.bytes.count() != target.sum(at, b: word.bytes) 'width'
+		panic("backend: the constant '{d.symbol}' holds a value that is written in {try data.bytes.count() - at otherwise 0} bytes in a place of {word.bytes}")
+	end 'width'
 end 'pushDatumWord'
+
+// pushArrayHeader writes the box of an array, at at of the data, whose buffer follows it.
+function pushArrayHeader(mutates data DataSection, box ir.DatumBox, at Count)
+	target.pushU64(data.bytes, v: box.length)
+	target.pushU64(data.bytes, v: box.capacity)
+	if box.capacity == 0 'empty'
+		// An array that never grew has no buffer, as a new one on the heap has none.
+		target.pushU64(data.bytes, v: 0)
+	end 'empty' else 'buffer'
+		pushPointer(data, address: try at + arrayHeaderBytes otherwise panic("backend: a constant past memory"), addend: 0)
+	end 'buffer'
+end 'pushArrayHeader'
+
+// pushNumber writes value in bytes bytes, little-endian.
+function pushNumber(mutates data DataSection, value Count, bytes Count)
+	let at = data.bytes.count()
+	target.pushZeros(data.bytes, n: bytes)
+	target.writeLittle(data.bytes, at: at, width: bytes, value: value)
+end 'pushNumber'
 
 function boxAddress(word ir.DatumWord, boxAt project.CountList) returns Count
 	return try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range")
