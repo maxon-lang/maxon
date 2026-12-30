@@ -186,28 +186,6 @@ type PlaceSpan
 	end 'make'
 end 'PlaceSpan'
 
-// RelationSource is what a relation is known from. A full state gives up a derived one first, then a bound one (makeRoom).
-enum RelationSource
-	// derived is one that two others gave, through a place that both name.
-	derived
-	// bound is one that a binding or an assignment gave its place.
-	bound
-	// stated is one that a test, a loop, a table or a type gave.
-	stated
-end 'RelationSource'
-
-// Relation says that hi - lo >= gap: what 'hi >= lo' or 'hi > lo' proves, which a subtraction of the two reads.
-type Relation
-	export var hi as Place
-	export var lo as Place
-	export var gap as ast.I128
-	export var source as RelationSource
-
-	static function make(consumes hi Place, consumes lo Place, consumes gap ast.I128, source RelationSource) returns Relation
-		return Relation{hi: hi, lo: lo, gap: gap, source: source}
-	end 'make'
-end 'Relation'
-
 // SidePlace is the place that a side of a comparison moves, where it is no constant.
 union SidePlace
 	constant
@@ -306,12 +284,12 @@ type RangeState
 	export var chunkFloor as Count
 	export var nodeFloor as Count
 	export var fields as PlaceSpanList
-	export var relations as RelationList
+	export var compared as Comparisons
 	export var dead as bool
 	export var kept as bool
 
 	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, dead bool, kept bool) returns RangeState
-		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), relations: Array.create(0), dead: dead, kept: kept}
+		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), compared: Comparisons.none(), dead: dead, kept: kept}
 	end 'make'
 
 	// fieldIndex is where fields holds what is known of the place p.
@@ -348,123 +326,28 @@ type RangeState
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
 	end 'refineField'
 
-	// relate records that hi - lo >= gap. In a state that holds maxRelations already it takes the room of a lesser one (makeRoom),
-	// so that the bindings before a guard do not cost the access behind it, or is forgotten, which knowing less allows.
-	function relate(mutates self, hi Place, lo Place, gap ast.I128, source RelationSource = RelationSource.stated)
-		for i in 0 upto relations.count() 'each'
-			if relations.get(i).hi.same(hi) and relations.get(i).lo.same(lo) 'found'
-				let wider = ast.maxI128(relations.get(i).gap, b: gap)
-				relations.get(i).gap = wider
-				if relations.get(i).source == RelationSource.derived then relations.get(i).source = source
-				return
-			end 'found'
-		end 'each'
-		if relations.count() >= maxRelations and not self.makeRoom(source) then return
-		relations.push(Relation.make(hi.clone(), lo: lo.clone(), gap: gap.clone(), source: source))
+	// relate records that hi - lo >= gap.
+	function relate(mutates self, hi Place, lo Place, gap ast.I128)
+		compared.relate(hi, lo: lo, gap: gap)
 	end 'relate'
-
-	// makeRoom takes out the oldest derived relation, or else the oldest bound one, for a relation from source, and says whether it did.
-	// It takes none out for a derived one, which equate and bridge add while they walk the relations by index.
-	function makeRoom(mutates self, source RelationSource) returns bool
-		if source == RelationSource.derived then return false
-		let oldest = try self.firstFrom(RelationSource.derived) otherwise try self.firstFrom(RelationSource.bound) otherwise return false
-		_ = try relations.remove(oldest) otherwise panic("ranges: no relation at its own index")
-		return true
-	end 'makeRoom'
-
-	function firstFrom(source RelationSource) returns Count throws ast.Miss
-		for i in 0 upto relations.count() 'each'
-			if relations.get(i).source == source then return i
-		end 'each'
-		throw ast.Miss.notFound
-	end 'firstFrom'
-
-	// equate records that v is w + by, as a binding or an assignment of 'w + by' leaves it, which nothing else known names
-	// yet: v is as far from every place w is related to as w is, moved by by, so 'hi = mid' keeps a relation of hi itself
-	// that a join with a path where hi did not change can find.
-	function equate(mutates self, v Place, w Place, by ast.I128)
-		for i in 0 upto relations.count() 'copies'
-			if (try relations.get(i) otherwise panic("relations: index out of range")).lo.same(w) and not v.changes((try relations.get(i) otherwise panic("relations: index out of range")).hi) 'above'
-				let hi = (try relations.get(i) otherwise panic("relations: index out of range")).hi.clone()
-				let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.sub(by)
-				self.relate(hi, lo: v, gap: gap, source: RelationSource.derived)
-			end 'above' else if (try relations.get(i) otherwise panic("relations: index out of range")).hi.same(w) and not v.changes((try relations.get(i) otherwise panic("relations: index out of range")).lo) 'below'
-				let lo = (try relations.get(i) otherwise panic("relations: index out of range")).lo.clone()
-				let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.add(by)
-				self.relate(v, lo: lo, gap: gap, source: RelationSource.derived)
-			end 'below'
-		end 'copies'
-		self.relate(v, lo: w, gap: by, source: RelationSource.bound)
-		self.relate(w, lo: v, gap: by.neg(), source: RelationSource.bound)
-	end 'equate'
-
-	// gap is how far hi is known to lie above lo, if anything is known of it.
-	function gap(hi Place, lo Place) returns ast.I128 throws ast.Miss
-		for i in 0 upto relations.count() 'each'
-			if relations.get(i).hi.same(hi) and relations.get(i).lo.same(lo) then return relations.get(i).gap.clone()
-		end 'each'
-		throw ast.Miss.notFound
-	end 'gap'
-
-	// least is the least that hi - lo can be by the relations, along a chain of at most three of them from hi down to lo:
-	// each says one place lies at least its gap above the next, so the gaps add, and 0 for one place. Gaps are bounded by the
-	// spans of the words and counts they relate, so three of them add far inside an I128.
-	function least(hi Place, lo Place) returns ast.I128 throws ast.Miss
-		if hi.same(lo) then return ast.I128.zero()
-		var found = false
-		var best = ast.I128.zero()
-		for i in 0 upto relations.count() 'first'
-			if relations.get(i).hi.same(hi) 'fromHi'
-				if relations.get(i).lo.same(lo) 'one'
-					best = betterGap(found, best: best, gap: relations.get(i).gap)
-					found = true
-				end 'one'
-				for j in 0 upto relations.count() 'second'
-					if relations.get(j).hi.same(relations.get(i).lo) 'next'
-						let two = relations.get(i).gap.add(relations.get(j).gap)
-						if relations.get(j).lo.same(lo) 'two'
-							best = betterGap(found, best: best, gap: two)
-							found = true
-						end 'two'
-						for k in 0 upto relations.count() 'third'
-							if relations.get(k).hi.same(relations.get(j).lo) and relations.get(k).lo.same(lo) 'three'
-								best = betterGap(found, best: best, gap: two.add(relations.get(k).gap))
-								found = true
-							end 'three'
-						end 'third'
-					end 'next'
-				end 'second'
-			end 'fromHi'
-		end 'first'
-		if not found then throw ast.Miss.notFound
-		return best
-	end 'least'
 
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
 	// high - m >= 1, each only where m is not the place of the other side, which the write changed.
 	function relateMidpoint(mutates self, m Place, low Place, high Place)
-		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero(), source: RelationSource.bound)
-		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one(), source: RelationSource.bound)
+		if not m.changes(low) then self.relate(m, lo: low, gap: ast.I128.zero())
+		if not m.changes(high) then self.relate(high, lo: m, gap: ast.I128.one())
 	end 'relateMidpoint'
 
 	// shiftPlace moves what is known of how p compares with other places by exactly by, as 'p = p + by' does where the sum is
 	// exact; what names a place inside p or holding it goes. The caller gives p its new span.
 	function shiftPlace(mutates self, p Place, by ast.I128)
 		self.drop(Gone.apart(p.clone()))
-		self.shiftRelations(p, by: by)
+		compared.shift(p, by: by)
 	end 'shiftPlace'
 
-	function shiftRelations(mutates self, p Place, by ast.I128)
-		for i in 0 upto relations.count() 'each'
-			if relations.get(i).hi.same(p) then relations.get(i).gap = relations.get(i).gap.add(by)
-			if relations.get(i).lo.same(p) then relations.get(i).gap = relations.get(i).gap.sub(by)
-		end 'each'
-	end 'shiftRelations'
-
-	// drop forgets the fields and relations that name a place gone says is gone. A local's own span stays: whoever changed
+	// drop forgets the fields and the comparisons of each place that gone says is gone. A local's own span stays: whoever changed
 	// it sets the new one.
 	function drop(mutates self, gone Gone)
-		if fields.count() == 0 and relations.count() == 0 then return
 		var keptFields = 0 as Count
 		for i in 0 upto fields.count() 'fields'
 			if not gone.isGone(fields.get(i).at) 'stays'
@@ -475,37 +358,12 @@ type RangeState
 			end 'stays'
 		end 'fields'
 		fields.truncate(keptFields)
-		self.bridge(gone)
-		var keptRelations = 0 as Count
-		for i in 0 upto relations.count() 'relations'
-			if not gone.isGone(relations.get(i).hi) and not gone.isGone(relations.get(i).lo) 'stays'
-				if keptRelations != i 'shift'
-					try relations.set(keptRelations, value: relations.get(i).clone()) otherwise panic("ranges: no element {keptRelations} in relations")
-				end 'shift'
-				keptRelations = keptRelations + 1
-			end 'stays'
-		end 'relations'
-		relations.truncate(keptRelations)
+		var forgotten = PlaceFlags.create(0)
+		for member in compared.members 'members'
+			forgotten.push(gone.isGone(member.at))
+		end 'members'
+		compared.forget(forgotten)
 	end 'drop'
-
-	// bridge keeps what two relations through a place that is gone said of the places on either side of it, which stay: x - d
-	// >= g1 and d - y >= g2 give x - y >= g1 + g2, true before d changed and so after. 'hi = mid' in a search then keeps how
-	// far the old hi, and so mid, lay below the count.
-	function bridge(mutates self, gone Gone)
-		let n = relations.count()
-		for i in 0 upto n 'above'
-			if gone.isGone((try relations.get(i) otherwise panic("relations: index out of range")).lo) and not gone.isGone((try relations.get(i) otherwise panic("relations: index out of range")).hi) 'through'
-				for j in 0 upto n 'below'
-					if (try relations.get(j) otherwise panic("relations: index out of range")).hi.same((try relations.get(i) otherwise panic("relations: index out of range")).lo) and not gone.isGone((try relations.get(j) otherwise panic("relations: index out of range")).lo) and not (try relations.get(j) otherwise panic("relations: index out of range")).lo.same((try relations.get(i) otherwise panic("relations: index out of range")).hi) 'bridged'
-						let hi = (try relations.get(i) otherwise panic("relations: index out of range")).hi.clone()
-						let lo = (try relations.get(j) otherwise panic("relations: index out of range")).lo.clone()
-						let gap = (try relations.get(i) otherwise panic("relations: index out of range")).gap.add((try relations.get(j) otherwise panic("relations: index out of range")).gap)
-						self.relate(hi, lo: lo, gap: gap, source: RelationSource.derived)
-					end 'bridged'
-				end 'below'
-			end 'through'
-		end 'above'
-	end 'bridge'
 
 	// affect applies what a call that changes nothing else the state follows inside the collection at holder does to its
 	// count: a fact on the count that the effect cannot falsify stays, moved by an exact amount, and the others go, as does
@@ -534,12 +392,11 @@ type RangeState
 		self.affect(holder, effect: effect)
 	end 'affectCollection'
 
-	// widenCount is a count that grows, or shrinks, by an amount not known: a relation that has the count on the side it
-	// moves away from stays, and its bound on that side, as does what two relations through the count said of others (bridge).
+	// widenCount is a count that grows, or shrinks, by an amount not known: what lies on the side it moves away from stays, and its
+	// bound on that side (Comparisons.loosen).
 	function widenCount(mutates self, holder Place, grows bool)
 		self.drop(Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
-		self.bridge(Gone.overlapping(measure.clone()))
 		for i in 0 upto fields.count() 'fields'
 			if fields.get(i).at.same(measure) 'count'
 				var moved = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
@@ -547,20 +404,10 @@ type RangeState
 				fields.get(i).span = moved
 			end 'count'
 		end 'fields'
-		var stay = 0 as Count
-		for i in 0 upto relations.count() 'relations'
-			let falsified = relations.get(i).lo.same(measure) if grows else relations.get(i).hi.same(measure)
-			if not falsified 'stays'
-				if stay != i 'shift'
-					try relations.set(stay, value: relations.get(i).clone()) otherwise panic("ranges: no element {stay} in relations")
-				end 'shift'
-				stay = stay + 1
-			end 'stays'
-		end 'relations'
-		relations.truncate(stay)
+		compared.loosen(measure, rises: grows)
 	end 'widenCount'
 
-	// keepFactsThrough is keepThrough (States) on the fields and relations of the state.
+	// keepFactsThrough is keepThrough (States) on the fields and the comparisons of the state.
 	function keepFactsThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
 		var keptFields = 0 as Count
 		for i in 0 upto fields.count() 'fields'
@@ -578,16 +425,7 @@ type RangeState
 			end 'stays'
 		end 'fields'
 		fields.truncate(keptFields)
-		var keptRelations = 0 as Count
-		for i in 0 upto relations.count() 'relations'
-			if risesOnly(scans.effectOn(loop, q: relations.get(i).hi, mutable: mutable)) and fallsOnly(scans.effectOn(loop, q: relations.get(i).lo, mutable: mutable)) 'stays'
-				if keptRelations != i 'shift'
-					try relations.set(keptRelations, value: relations.get(i).clone()) otherwise panic("ranges: no element {keptRelations} in relations")
-				end 'shift'
-				keptRelations = keptRelations + 1
-			end 'stays'
-		end 'relations'
-		relations.truncate(keptRelations)
+		compared.keepThrough(scans, loop: loop, mutable: mutable)
 	end 'keepFactsThrough'
 
 	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
@@ -615,16 +453,12 @@ type RangeState
 				fields.get(i).span = Span.make(lo, hi: hi)
 			end 'count'
 		end 'fields'
-		self.shiftRelations(measure, by: by)
+		compared.shift(measure, by: by)
 	end 'shiftCount'
 
 	function fieldAt(at Count) returns borrowed PlaceSpan
 		return try fields.get(at) otherwise panic("RangeState.fields: an index past the end")
 	end 'fieldAt'
-
-	function relationAt(at Count) returns borrowed Relation
-		return try relations.get(at) otherwise panic("RangeState.relations: an index past the end")
-	end 'relationAt'
 end 'RangeState'
 
 // PlaceEffect is what the body of a loop may do to a place: the count effect of a call on the collection at the place,
@@ -868,15 +702,6 @@ function narrowedSpan(cur Span, op String, other Span) returns Span
 	return next
 end 'narrowedSpan'
 
-// betterGap is the larger of the best gap found so far and gap, or gap where none was found.
-function betterGap(found bool, best ast.I128, gap ast.I128) returns ast.I128
-	if not found then return gap.clone()
-	return ast.maxI128(best, b: gap)
-end 'betterGap'
-
-// maxRelations is how many relations a state holds at most, which bounds the chains least follows.
-let maxRelations = 64 as Count
-
 // shiftedSpan is the values of s moved by by.
 function shiftedSpan(s Span, by ast.I128) returns Span
 	if by.isZero() then return s.clone()
@@ -996,7 +821,7 @@ type States
 	end 'knownAt'
 
 	function leastAt(s Count, hi Place, lo Place) returns ast.I128 throws ast.Miss
-		return try self.listAt(s).least(hi, lo: lo)
+		return try self.listAt(s).compared.least(hi, lo: lo)
 	end 'leastAt'
 
 	// spanAt is the span of the local at slot in the state s.
@@ -1076,23 +901,33 @@ type States
 		throw ast.Miss.notFound
 	end 'knownSpan'
 
-	// tightened is the span cur of the place p in the state s, cut by each relation that bounds p by a place whose span is
-	// known: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
+	// tightened is the span cur of the place p in the state s, cut by each place whose span is known and that one relation compares
+	// with p, or that lies a constant apart from it: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest
+	// plus g.
 	function tightened(s Count, p Place, cur Span) returns Span
+		let at = try self.listAt(s).compared.indexOf(p) otherwise return cur.clone()
+		let group = self.listAt(s).compared.memberAt(at).group
+		let by = self.listAt(s).compared.memberAt(at).by.clone()
+		var near = RelationList.create(0)
+		for relation in self.listAt(s).compared.relations 'near'
+			if relation.touches(group) then near.push(relation.clone())
+		end 'near'
 		var lo = cur.lo.clone()
 		var hi = cur.hi.clone()
-		for i in 0 upto self.listAt(s).relations.count() 'each'
-			if self.listAt(s).relationAt(i).lo.same(p) 'below'
-				if let known = try self.knownSpan(s, p: self.listAt(s).relationAt(i).hi) 'hi'
-					hi = ast.minI128(hi, b: known.hi.sub(self.listAt(s).relationAt(i).gap))
-				end 'hi'
-			end 'below'
-			if self.listAt(s).relationAt(i).hi.same(p) 'above'
-				if let known = try self.knownSpan(s, p: self.listAt(s).relationAt(i).lo) 'lo'
-					lo = ast.maxI128(lo, b: known.lo.add(self.listAt(s).relationAt(i).gap))
-				end 'lo'
-			end 'above'
-		end 'each'
+		for member in self.listAt(s).compared.members 'members'
+			if member.at.same(p) then continue 'members'
+			let known = try self.knownSpan(s, p: member.at) otherwise continue 'members'
+			let apart = by.sub(member.by)
+			if member.group == group 'beside'
+				lo = ast.maxI128(lo, b: known.lo.add(apart))
+				hi = ast.minI128(hi, b: known.hi.add(apart))
+				continue 'members'
+			end 'beside'
+			for relation in near 'relations'
+				if relation.hi == member.group then hi = ast.minI128(hi, b: known.hi.add(apart).sub(relation.gap))
+				if relation.lo == member.group then lo = ast.maxI128(lo, b: known.lo.add(apart).add(relation.gap))
+			end 'relations'
+		end 'members'
 		var out = Span.make(lo, hi: hi)
 		out.nonZero = cur.nonZero
 		return out
@@ -1200,11 +1035,8 @@ type States
 				joinField(list, out: out, a: a, i: i, other: other)
 			end 'other'
 		end 'fields'
-		for i in 0 upto self.listAt(a).relations.count() 'relations'
-			if let gap = try self.listAt(b).gap(self.listAt(a).relationAt(i).hi, lo: self.listAt(a).relationAt(i).lo) 'other'
-				joinRelation(list, out: out, a: a, i: i, other: gap)
-			end 'other'
-		end 'relations'
+		let compared = Comparisons.joined(self.listAt(a).compared, b: self.listAt(b).compared)
+		(try list.get(out) otherwise panic("ranges: a state past the arena's")).compared = compared
 		return out
 	end 'joined'
 
@@ -1219,14 +1051,6 @@ function joinField(mutates list RangeStateList, out Count, a Count, i Count, oth
 	(try list.get(out) otherwise panic("list: index out of range")).fields.push(both)
 end 'joinField'
 
-// joinRelation gives the joined state out the relation i of a, with the gap both a and the other state know of it.
-function joinRelation(mutates list RangeStateList, out Count, a Count, i Count, other ast.I128)
-	let both = Relation.make((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).hi.clone(), lo: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).lo.clone(), gap: ast.minI128((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).gap, b: other), source: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).source)
-	(try list.get(out) otherwise panic("list: index out of range")).relations.push(both)
-end 'joinRelation'
-
 typealias PlaceSpanList = Array with PlaceSpan
-
-typealias RelationList = Array with Relation
 
 typealias RangeStateList = Array with RangeState

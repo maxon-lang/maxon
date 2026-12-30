@@ -459,7 +459,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		r.st = deadState
 		return anySpan()
 	end 'panic'
-	if isBranching(k) then return rangeBranches(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: t)
+	if isBranching(k) then return rangeBranches(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned)
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e, awaited: 0 as ast.NodeID)
 	if k == ast.NodeKind.fromExpr 'from'
@@ -648,12 +648,11 @@ end 'rangeCallExpr'
 
 // rangeArgument walks the argument e of a call, or the value of a record literal's field, and gives its span. One whose own code
 // relates its value to a place is given to a place of its own, as a let bound to it before the call is, so that what is proven
-// of the argument is what is proven of the let. The place lasts until the statement ends (rangeStmt). A statement has at most
-// as many as a state has relations, which bounds what rangeOffsetOf looks through. since is how many places had been written when
-// the call or the literal began.
+// of the argument is what is proven of the let. The place lasts until the statement ends (rangeStmt). since is how many
+// places had been written when the call or the literal began.
 function rangeArgument(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Span
 	rangeNoteStart(r, e: e, since: since)
-	if r.fn == ast.noFunc or r.arguments.count() >= maxRelations or not relatesItsValue(r, p: p, ms: ms, e: e) then return rangeEval(r, p: p, ms: ms, e: e)
+	if r.fn == ast.noFunc or not relatesItsValue(r, p: p, ms: ms, e: e) then return rangeEval(r, p: p, ms: ms, e: e)
 	let v = rangeAssignValue(r, p: p, ms: ms, place: argumentValuePlace(r, e: e), value: e, t: typeOf(r, e: e))
 	r.arguments.push(e)
 	return v
@@ -1297,25 +1296,26 @@ function contentWithin(p ast.Project, ms ast.ModuleState, t ast.TypeID, records 
 	return content
 end 'contentWithin'
 
-// ValueTarget is the place that the value of a conditional expression, a match or a try goes to, where it goes to one.
+// ValueTarget is the place, of the type t, that the value of a conditional expression, a match or a try goes to, where it goes to
+// one.
 union ValueTarget
 	unassigned
-	assigned(place Place)
+	assigned(place Place, t ast.TypeID)
 end 'ValueTarget'
 
-// rangeBranches walks the expression e, a conditional one, a match or a try (isBranching), whose value, of the type t, goes to
-// target, and gives its span.
-function rangeBranches(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
+// rangeBranches walks the expression e, a conditional one, a match or a try (isBranching), whose value goes to target, and
+// gives its span.
+function rangeBranches(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget) returns Span
 	if r.stopped then return anySpan()
 	let k = ms.tree().kindOf(e)
 	var given as Span
 	if k == ast.NodeKind.condExpr 'cond'
-		given = rangeCondValue(r, p: p, ms: ms, e: e, target: target, t: t)
+		given = rangeCondValue(r, p: p, ms: ms, e: e, target: target)
 	end 'cond' else if k == ast.NodeKind.tryExpr 'try'
-		given = rangeTryValue(r, p: p, ms: ms, e: e, target: target, t: t)
+		given = rangeTryValue(r, p: p, ms: ms, e: e, target: target)
 	end 'try' else if k == ast.NodeKind.matchExpr 'match'
 		var unfit = ast.U32List.create(0)
-		given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, t: t, converts: ast.noType, unfit: unfit)
+		given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, converts: ast.noType, unfit: unfit)
 	end 'match' else 'other'
 		panic("ranges: the node {e} of kind {k.name} has no arms")
 	end 'other'
@@ -1325,10 +1325,10 @@ end 'rangeBranches'
 // rangeArm walks an arm of a conditional expression, a match or a try and gives its span; where the expression's value goes to a
 // place, the arm is assigned to it too, an arm that branches again through its own arms. since is how many places had been written
 // when the expression began.
-function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target ValueTarget, t ast.TypeID, since Count) returns Span
+function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target ValueTarget, since Count) returns Span
 	rangeNoteStart(r, e: arm, since: since)
 	return match target 'place'
-		assigned(place) gives rangeAssignValue(r, p: p, ms: ms, place: place, value: arm, t: t)
+		assigned(place, t) gives rangeAssignValue(r, p: p, ms: ms, place: place, value: arm, t: t)
 		unassigned gives rangeEval(r, p: p, ms: ms, e: arm)
 	end 'place'
 end 'rangeArm'
@@ -1336,13 +1336,13 @@ end 'rangeArm'
 // rangeCondValue walks 'x if c else y' and gives its span. Where the value goes to a place, each arm is assigned to it where the
 // arm ends, as the branches of an 'if' that assign it are, so that what each arm says of how the place compares with others
 // (the place is 'at', or is 'size - 8') is what the join of the two keeps.
-function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
+function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget) returns Span
 	let since = r.written.count()
 	let whenFalse = rangeFork(r, p: p, ms: ms, c: ast.condExprCond(ms.tree(), id: e))
-	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, t: t, since: since)
+	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, since: since)
 	let thenEnd = r.st
 	r.st = whenFalse
-	let els = rangeArm(r, p: p, ms: ms, arm: ast.condExprElse(ms.tree(), id: e), target: target, t: t, since: since)
+	let els = rangeArm(r, p: p, ms: ms, arm: ast.condExprElse(ms.tree(), id: e), target: target, since: since)
 	let elseEnd = r.st
 	r.st = r.states.joined(thenEnd, b: elseEnd)
 	if isDead(r, s: thenEnd) then return els
@@ -1353,10 +1353,10 @@ end 'rangeCondValue'
 // rangeTryValue walks a try expression and gives its span. It covers the failures of its expression: a try with 'otherwise'
 // catches them, and one without passes them to the caller. Where the value goes to a place, the expression is assigned to it where
 // it ends, past every failure, so that the fallback, which starts from the states at the failures, finds the place as it was before.
-function rangeTryValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
+function rangeTryValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget) returns Span
 	let entered = rangeEnterTryExpr(r, p: p, ms: ms, e: e)
-	let v = rangeArm(r, p: p, ms: ms, arm: ast.tryExprE(ms.tree(), id: e), target: target, t: t, since: entered.began)
-	return rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: v, target: target, t: t)
+	let v = rangeArm(r, p: p, ms: ms, arm: ast.tryExprE(ms.tree(), id: e), target: target, since: entered.began)
+	return rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: v, target: target)
 end 'rangeTryValue'
 
 function rangeEnterTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns RangeTry
@@ -1364,20 +1364,19 @@ function rangeEnterTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 end 'rangeEnterTryExpr'
 
 // rangeEndTryExpr ends the try expression entered, whose expression has been walked, given to target and has the span v, and gives
-// the span of the try. A value that it falls back to, of the type t, goes to target too.
-function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry, v Span, target ValueTarget, t ast.TypeID) returns Span
+// the span of the try. A value that it falls back to goes to target too.
+function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, entered RangeTry, v Span, target ValueTarget) returns Span
 	let failure = ast.tryFailure(ms.tree(), e: entered.site)
 	rangeCheckTry(r, p: p, ms: ms, entered: entered)
 	if not entered.added then return v.clone()
 	let h = rangeLeaveTry(r)
 	if h.propagates then return v.clone()
 	let ended = rangeKeep(r)
-	let written = r.written.count()
-	let reads = r.readOrder.count()
+	let covered = walkedTo(r)
 	r.st = h.entry
 	var other = anySpan()
 	match failure 'failure'
-		value(fallback) then other = rangeArm(r, p: p, ms: ms, arm: fallback, target: target, t: t, since: entered.began)
+		value(fallback) then other = rangeArm(r, p: p, ms: ms, arm: fallback, target: target, since: entered.began)
 		panics(call) then other = rangeEval(r, p: p, ms: ms, e: call)
 		handler(block) then rangeBlock(r, p: p, ms: ms, body: ast.handlerBlockBodyRef(ms.tree(), id: block))
 		returns(ret) then rangeReturnStmt(r, p: p, ms: ms, s: ret)
@@ -1391,7 +1390,7 @@ function rangeEndTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, en
 	r.st = r.states.joined(ended, b: failed)
 	if isDead(r, s: failed) 'left'
 		// What a failure that leaves changed is not changed where the value is used.
-		forgetWalked(r, written: written, reads: reads)
+		forgetWalked(r, from: covered)
 		return v.clone()
 	end 'left'
 	if isDead(r, s: ended) then return other
@@ -1588,7 +1587,7 @@ end 'rangeRequireWord'
 // rangeTightened is the span v of an operand e, cut by the relations of its place where it names one that nothing changed
 // since it was read: an index below a count is below the count's highest, which keeps 'i + 1' inside the word.
 function rangeTightened(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, since Count) returns Span
-	if isDead(r, s: r.st) or r.states.listAt(r.st).relations.count() == 0 or not ast.isIntegerFor(ms.types, reads: p.types, t: typeOf(r, e: e), use: ast.SelfUse.comparison) 'nothing'
+	if isDead(r, s: r.st) or r.states.listAt(r.st).compared.members.count() == 0 or not ast.isIntegerFor(ms.types, reads: p.types, t: typeOf(r, e: e), use: ast.SelfUse.comparison) 'nothing'
 		return v.clone()
 	end 'nothing'
 	let place = try rangePlaceOf(r, p: p, ms: ms, e: e) otherwise return v.clone()
@@ -1613,7 +1612,7 @@ end 'withinBound'
 function rangeDifferenceLow(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, low ast.I128) returns ast.I128
 	let x = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e)) otherwise return low.clone()
 	let y = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e)) otherwise return low.clone()
-	let gap = try r.states.listAt(r.st).least(x, lo: y) otherwise return low.clone()
+	let gap = try r.states.listAt(r.st).compared.least(x, lo: y) otherwise return low.clone()
 	return ast.maxI128(low, b: gap)
 end 'rangeDifferenceLow'
 
@@ -2021,6 +2020,11 @@ function rangeFallible(mutates r Ranges, p ast.Project, ms ast.ModuleState, site
 		let entry = r.handlerAt(last).entry
 		let joined = r.states.joined(entry, b: kept)
 		(try r.handlers.get(last) otherwise panic("ranges: no element {last} in handlers")).entry = joined
+		// The failure that a test's own handler catches ends the test.
+		if r.handlerAt(last).site != 0 'goesOn'
+			let taken = rangeWayOut(r)
+			r.handlerAt(last).taken = taken
+		end 'goesOn'
 	end 'caught'
 end 'rangeFallible'
 

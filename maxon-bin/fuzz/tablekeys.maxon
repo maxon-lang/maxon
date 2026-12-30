@@ -8,6 +8,7 @@ enum KeyTaker
 	walked = "a loop over a copy of a part of a table's owner"
 	copied = "a key read out of a copy of a part of a table's owner"
 	armed = "a key that a match on a part of a table's owner gives"
+	left = "a key from before a handler"
 end 'KeyTaker'
 
 // OwnerField is a field that the literal of an owner writes before the table.
@@ -37,6 +38,7 @@ union KeyCell
 	walked(replaces bool, links Count, place LoopCall)
 	copied(door CopiedDoor, change CopiedChange)
 	armed(shape ArmedShape, replaces bool, place ArmedPlace)
+	left(way LeftWay, moves bool)
 end 'KeyCell'
 
 typealias KeyCells = Array with KeyCell
@@ -66,6 +68,9 @@ function keyCells() returns KeyCells
 				if shape.isWritten(place, replaces: replaces) then out.push(KeyCell.armed(shape, replaces: replaces, place: place))
 			end 'armed'
 		end 'shapes'
+		for way in LeftWay.allCases 'left'
+			out.push(KeyCell.left(way, moves: replaces))
+		end 'left'
 	end 'changes'
 	for change in CopiedChange.allCases 'copies'
 		for door in CopiedDoor.allCases 'doors'
@@ -77,7 +82,7 @@ end 'keyCells'
 
 // keyStride is the step by which the cells are taken: coprime to their number, so that every cell comes once before any comes again, and
 // one that brings some cell of any four side by side, as those that differ by the door of a copy alone, within a few dozen turns.
-let keyStride = 34 as Count
+let keyStride = 36 as Count
 
 // keyCellInTurn is the cell that a turn takes: as many turns one after another as there are cells take each of them once, and turns
 // near each other cells that lie far apart.
@@ -95,6 +100,7 @@ function keyCase(cell KeyCell, parts Count, helper String, calm bool) returns Ca
 		walked(replaces, links, place) gives walkedCase(g, replaces: replaces, links: links, place: place, calm: calm)
 		copied(door, change) gives copiedCase(g, door: door, change: change, calm: calm)
 		armed(shape, replaces, place) gives armedCase(g, shape: shape, replaces: replaces, place: place, calm: calm)
+		left(way, moves) gives leftCase(g, way: way, moves: moves, calm: calm)
 	end 'cell'
 end 'keyCase'
 
@@ -183,7 +189,7 @@ function walkedCase(mutates g OrderedGen, replaces bool, links Count, place Loop
 	let makes = method("{kwStatic} {kwFunction} make({kwConsumes} up Option {kwWith} NodeKey) {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("up: up")}"])
 	g.helpers.push(typeDeclaration("{kwType} {link}", name: link, fields: ["{kwVar} up {kwAs} Option {kwWith} NodeKey"], methods: [makes]))
 	g.helpers.push([aliased(list, to: "Array {kwWith} {link}")])
-	let filled = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined(["{kwVar} o = Self{braced("links: {list}.create(0), nodes: nodesOf(4)")}"], after: labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: ["{kwLet} k = o.nodes.push(9)", "o.links.push({link}.make(Option.some(k)))"])), after: ["{kwReturn} o"]))
+	let filled = filledMake("{kwVar} o = Self{braced("links: {list}.create(0), nodes: nodesOf(4)")}", fill: ["{kwLet} k = o.nodes.push(9)", "o.links.push({link}.make(Option.some(k)))"])
 	var walk = StringList.create(0)
 	if place == LoopCall.before then walk.push("got = mixed(got, worth: {changes}(o))")
 	let before = "mixed(got, worth: {changes}(o))" if place == LoopCall.within else "got"

@@ -1,0 +1,123 @@
+// expect-error: E3057 at 100:27 containing 'gs.get(l).rows.get(tie.0)'
+// expect-error: E3057 at 86:27 containing 'gs.get(l).rows.get(tie.0)'
+// expect-error: E3057 at 74:27 containing 'gs.get(l).rows.get(tie.0)'
+// expect-error: E3057 at 107:15 containing 'xs.get(last)' needs last < xs.count()
+// expect-error: E3057 at 114:31 containing 'xs.set(q, value: 7)' needs q < xs.count()
+
+// A handler that throws to a try around it, or breaks a match, goes on in the function, and what it wrote is written there: an index
+// then names another element, and a count that an expression read is another. A handler that returns goes nowhere, so what it
+// writes changes nothing where the value is used (heldIndex and heldCount).
+
+typealias Key = int(0 to i64.max) implements TableKey
+
+enum Lost implements Error
+	lost
+end 'Lost'
+
+type Grove
+	export var rows as Table with (Key, Count)
+	export var ties as Array with ((Key, Count))
+
+	static function made(n Count) returns Self
+		var g = Self{rows: Table.create(), ties: Array.create(0)}
+		for i in 0 upto n 'rows'
+			g.ties.push((g.rows.push(i), i))
+		end 'rows'
+		return g
+	end 'made'
+end 'Grove'
+
+function emptied(mutates xs Array with Count) returns Lost
+	xs.clear()
+	return Lost.lost
+end 'emptied'
+
+function lowered(mutates i Count) returns Lost
+	i = 0
+	return Lost.lost
+end 'lowered'
+
+function heldIndex(gs Array with Grove, d Count) returns Count
+	var l = 0 as Count
+	if gs.count() < 2 or gs.get(l).ties.count() < 6 then return 0
+	let tie = gs.get(l).ties.get(5)
+	let z = try d - 3 otherwise 'low'
+		l = 1
+		return l
+	end 'low'
+	return gs.get(l).rows.get(tie.0) xor z
+end 'heldIndex'
+
+function heldCount(mutates xs Array with Count, d Count) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (1 if (try d - 3 otherwise 'low'
+		xs.clear()
+		return 0
+	end 'low') > 3 else 1)
+	return xs.get(last)
+end 'heldCount'
+
+// thrownToABlock has a handler that writes the index of the owner and throws to the block around it.
+function thrownToABlock(gs Array with Grove, d Count) returns Count
+	var l = 0 as Count
+	if gs.count() < 2 or gs.get(l).ties.count() < 6 then return 0
+	let tie = gs.get(l).ties.get(5)
+	try 'block'
+		let z = try d - 3 otherwise 'low'
+			l = 1
+			throw Lost.lost
+		end 'low'
+		print("{z}\n")
+	end 'block' otherwise 'caught'
+		print("lost\n")
+	end 'caught'
+	return gs.get(l).rows.get(tie.0)
+end 'thrownToABlock'
+
+function thrownToAnExpression(gs Array with Grove, d Count) returns Count
+	var l = 0 as Count
+	if gs.count() < 2 or gs.get(l).ties.count() < 6 then return 0
+	let tie = gs.get(l).ties.get(5)
+	let z = try (1 if (try d - 3 otherwise 'low'
+		l = 1
+		throw Lost.lost
+	end 'low') > 3 else 2) otherwise 0
+	print("{z}\n")
+	return gs.get(l).rows.get(tie.0)
+end 'thrownToAnExpression'
+
+function brokenOutOfAMatch(gs Array with Grove, d Count) returns Count
+	var l = 0 as Count
+	if gs.count() < 2 or gs.get(l).ties.count() < 6 then return 0
+	let tie = gs.get(l).ties.get(5)
+	match d 'arms'
+		1 then _ = try d - 3 otherwise 'low'
+			l = 1
+			break 'arms'
+		end 'low'
+		default then return 0
+	end 'arms'
+	return gs.get(l).rows.get(tie.0)
+end 'brokenOutOfAMatch'
+
+// thrownValueEmpties has the value that a handler throws empty the array whose count the expression has read.
+function thrownValueEmpties(mutates xs Array with Count, d Count) returns Count
+	if xs.count() < 2 then return 0
+	let last = xs.count() - (try (1 if (try d - 3 otherwise throw emptied(xs)) > 3 else 1) otherwise 1)
+	return xs.get(last)
+end 'thrownValueEmpties'
+
+function thrownValueLowers(mutates xs Array with Count, at Count, d Count)
+	var i = at
+	if i > 100000 then return
+	let q = i + (try (0 if (try d - 3 otherwise throw lowered(i)) > 3 else 0) otherwise 0)
+	if i < xs.count() then xs.set(q, value: 7)
+end 'thrownValueLowers'
+
+function main() returns ExitCode
+	var xs = [5 as Count, 6]
+	let gs = [Grove.made(6), Grove.made(1)]
+	print("{heldIndex(gs, d: 1)}{heldCount(xs, d: 5)}{thrownToABlock(gs, d: 1)}{thrownToAnExpression(gs, d: 1)}{brokenOutOfAMatch(gs, d: 1)}{thrownValueEmpties(xs, d: 1)}\n")
+	thrownValueLowers(xs, at: 90000, d: 1)
+	return 0
+end 'main'

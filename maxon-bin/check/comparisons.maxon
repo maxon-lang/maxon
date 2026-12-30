@@ -1,0 +1,487 @@
+// Member is a place whose value is that of its group moved by by. A group is a value that Comparisons relates to others. No code
+// names it: the places that lie a constant apart share one, and what is known of it holds whichever of them changes.
+type Member
+	export var at as Place
+	export var group as Count
+	export var by as ast.I128
+
+	static function make(consumes at Place, group Count, consumes by ast.I128) returns Member
+		return Member{at: at, group: group, by: by}
+	end 'make'
+end 'Member'
+
+// Relation says that the value of the group hi lies at least gap above that of the group lo: what 'x >= y' or 'x > y' proves,
+// which a subtraction of the two reads.
+type Relation
+	export var hi as Count
+	export var lo as Count
+	export var gap as ast.I128
+
+	static function make(hi Count, lo Count, consumes gap ast.I128) returns Relation
+		return Relation{hi: hi, lo: lo, gap: gap}
+	end 'make'
+
+	// touches is whether the relation is one of the group.
+	function touches(group Count) returns bool
+		return hi == group or lo == group
+	end 'touches'
+end 'Relation'
+
+typealias MemberList = Array with Member
+
+typealias RelationList = Array with Relation
+
+typealias GapList = Array with ast.I128
+
+typealias PlaceFlags = Array with bool
+
+// SharedGroup is a group of the state where two paths meet: the value of the group a in the one, and in the other that of the group
+// b moved by apart.
+type SharedGroup
+	export var a as Count
+	export var b as Count
+	export var apart as ast.I128
+
+	static function make(a Count, b Count, consumes apart ast.I128) returns SharedGroup
+		return SharedGroup{a: a, b: b, apart: apart}
+	end 'make'
+end 'SharedGroup'
+
+typealias SharedGroupList = Array with SharedGroup
+
+// GroupRows are lists of groups, by group.
+typealias GroupRows = Array with LoopIndexes
+
+// SharedGroups are the groups of the state where the paths of two others meet. Those made of the same a and b are a family, which
+// its first group stands for: families has the groups of each by that one, ofA and ofB the first of each by its a and its b.
+type SharedGroups
+	export var groups as SharedGroupList
+	export var families as GroupRows
+	export var ofA as GroupRows
+	export var ofB as GroupRows
+
+	static function among(a Count, b Count) returns SharedGroups
+		var out = SharedGroups{groups: SharedGroupList.create(0), families: GroupRows.create(0), ofA: GroupRows.create(0), ofB: GroupRows.create(0)}
+		for _ in 0 upto a 'a'
+			out.ofA.push(LoopIndexes.create(0))
+		end 'a'
+		for _ in 0 upto b 'b'
+			out.ofB.push(LoopIndexes.create(0))
+		end 'b'
+		return out
+	end 'among'
+
+	function at(group Count) returns borrowed SharedGroup
+		return table.itemAt(groups, at: group)
+	end 'at'
+
+	// of is the group that is a's in the one state, and b's moved by apart in the other.
+	function of(mutates self, a Count, b Count, apart ast.I128) returns Count
+		let made = groups.count()
+		for family in table.itemAt(ofA, at: a) 'families'
+			if self.at(family).b != b then continue 'families'
+			for group in table.itemAt(families, at: family) 'groups'
+				if self.at(group).apart.eq(apart) then return group
+			end 'groups'
+			groups.push(SharedGroup.make(a, b: b, apart: apart.clone()))
+			families.push(LoopIndexes.create(0))
+			(try families.get(family) otherwise panic("comparisons: a family past those made")).push(made)
+			return made
+		end 'families'
+		groups.push(SharedGroup.make(a, b: b, apart: apart.clone()))
+		families.push([made])
+		(try ofA.get(a) otherwise panic("comparisons: a group past those of a state")).push(made)
+		(try ofB.get(b) otherwise panic("comparisons: a group past those of a state")).push(made)
+		return made
+	end 'of'
+end 'SharedGroups'
+
+// Comparisons is how the places of a state compare. It holds what the code proved and forgets a fact only where a place it names is
+// written, so what is known of two places never rests on how many others the code relates: a binding of a place moved by a constant
+// joins the place's group, and adds no relation.
+type Comparisons
+	export var members as MemberList
+	export var relations as RelationList
+	// groups is the number that the next group takes.
+	export var groups as Count
+
+	static function none() returns Comparisons
+		return Comparisons{members: Array.create(0), relations: Array.create(0), groups: 0 as Count}
+	end 'none'
+
+	function memberAt(at Count) returns borrowed Member
+		return try members.get(at) otherwise panic("Comparisons.members: an index past the end")
+	end 'memberAt'
+
+	// indexOf is where members holds the place p, sought from from on and then before it.
+	function indexOf(p Place, from Count = 0) returns Count throws ast.Miss
+		for i in from upto members.count() 'after'
+			if members.get(i).at.same(p) then return i
+		end 'after'
+		for i in 0 upto members.count() 'before'
+			if i >= from then break 'before'
+			if members.get(i).at.same(p) then return i
+		end 'before'
+		throw ast.Miss.notFound
+	end 'indexOf'
+
+	function newGroup(mutates self) returns Count
+		let made = groups
+		groups = table.successor(groups)
+		return made
+	end 'newGroup'
+
+	// grouped is where members holds the place p, in a group of its own where nothing related it yet.
+	function grouped(mutates self, p Place) returns Count
+		if let at = try self.indexOf(p) 'known'
+			return at
+		end 'known'
+		let at = members.count()
+		let group = self.newGroup()
+		members.push(Member.make(p.clone(), group: group, by: ast.I128.zero()))
+		return at
+	end 'grouped'
+
+	// relate records that hi - lo >= gap.
+	function relate(mutates self, hi Place, lo Place, gap ast.I128)
+		let above = self.grouped(hi)
+		let below = self.grouped(lo)
+		let between = gap.sub(self.memberAt(above).by).add(self.memberAt(below).by)
+		let hiGroup = self.memberAt(above).group
+		let loGroup = self.memberAt(below).group
+		self.relateGroups(hiGroup, lo: loGroup, gap: between)
+	end 'relate'
+
+	function relateGroups(mutates self, hi Count, lo Count, gap ast.I128)
+		if hi == lo then return
+		for i in 0 upto relations.count() 'each'
+			if relations.get(i).hi == hi and relations.get(i).lo == lo 'found'
+				let wider = ast.maxI128(relations.get(i).gap, b: gap)
+				relations.get(i).gap = wider
+				return
+			end 'found'
+		end 'each'
+		relations.push(Relation.make(hi, lo: lo, gap: gap.clone()))
+	end 'relateGroups'
+
+	// equate records that v is w + by, as a binding or an assignment of 'w + by' leaves it, which nothing else known names yet.
+	function equate(mutates self, v Place, w Place, by ast.I128)
+		let from = self.grouped(w)
+		let group = self.memberAt(from).group
+		let moved = self.memberAt(from).by.add(by)
+		members.push(Member.make(v.clone(), group: group, by: moved))
+	end 'equate'
+
+	// least is the least that hi - lo can be by what is known of the two, and 0 for one place.
+	function least(hi Place, lo Place) returns ast.I128 throws ast.Miss
+		if hi.same(lo) then return ast.I128.zero()
+		let above = try self.indexOf(hi)
+		let below = try self.indexOf(lo)
+		let gap = try self.groupsGap(self.memberAt(above).group, lo: self.memberAt(below).group)
+		return gap.add(self.memberAt(above).by).sub(self.memberAt(below).by)
+	end 'least'
+
+	// groupedGap is what one relation says of how far the group hi lies above the group lo, 0 for one group.
+	function groupedGap(hi Count, lo Count) returns ast.I128 throws ast.Miss
+		if hi == lo then return ast.I128.zero()
+		for relation in relations 'each'
+			if relation.hi == hi and relation.lo == lo then return relation.gap.clone()
+		end 'each'
+		throw ast.Miss.notFound
+	end 'groupedGap'
+
+	// joins is whether some relation has hi on its upper side and some relation has lo on its lower one, without which no chain
+	// leads from the one to the other.
+	function joins(hi Count, lo Count) returns bool
+		var leaves = false
+		var arrives = false
+		for relation in relations 'each'
+			leaves = leaves or relation.hi == hi
+			arrives = arrives or relation.lo == lo
+		end 'each'
+		return leaves and arrives
+	end 'joins'
+
+	// groupsGap is the least that the group hi lies above the group lo, along any chain of relations from the one down to the other:
+	// each says that one value lies at least its gap above the next, so the gaps add.
+	function groupsGap(hi Count, lo Count) returns ast.I128 throws ast.Miss
+		if hi == lo then return ast.I128.zero()
+		if not self.joins(hi, lo: lo) then throw ast.Miss.notFound
+		// place says by group where gaps holds its gap below hi, or groups where no chain has reached it.
+		var place = LoopIndexes.filled(groups, value: groups)
+		var gaps = [ast.I128.zero()] as GapList
+		try place.set(hi, value: 0) otherwise panic("comparisons: a group past those made")
+		var rounds = 0 as Count
+		var farther = true
+		// The relations of code that nothing reaches may go round and up, where no gap is the farthest: no chain that goes nowhere twice
+		// has more links than there are groups.
+		while farther and rounds < gaps.count() 'round'
+			farther = false
+			rounds = table.successor(rounds)
+			for i in 0 upto relations.count() 'each'
+				// The links of a chain may stand in either order, so every other round goes back.
+				let last = relations.count() - 1
+				let relation = table.itemAt(relations, at: i if rounds mod 2 == 0 else last - i)
+				let from = table.itemAt(place, at: relation.hi)
+				if from == groups then continue 'each'
+				let gap = table.itemAt(gaps, at: from).add(relation.gap)
+				let to = table.itemAt(place, at: relation.lo)
+				if to == groups 'first'
+					try place.set(relation.lo, value: gaps.count()) otherwise panic("comparisons: a group past those made")
+					gaps.push(gap)
+					farther = true
+				end 'first' else if gap.gt(table.itemAt(gaps, at: to)) 'more'
+					try gaps.set(to, value: gap) otherwise panic("comparisons: a gap past those found")
+					farther = true
+				end 'more'
+			end 'each'
+		end 'round'
+		let found = table.itemAt(place, at: lo)
+		if found == groups then throw ast.Miss.notFound
+		return table.itemAt(gaps, at: found).clone()
+	end 'groupsGap'
+
+	// shift moves the place p by exactly by, and with it all that is known of how it compares.
+	function shift(mutates self, p Place, by ast.I128)
+		let at = try self.indexOf(p) otherwise return
+		let moved = self.memberAt(at).by.add(by)
+		self.memberAt(at).by = moved
+	end 'shift'
+
+	// loosen moves the place p up, or down, by an amount not known. Its new value is still at least, or at most, all that the old one
+	// was, and what the old one said of others stays.
+	function loosen(mutates self, p Place, rises bool)
+		let at = try self.indexOf(p) otherwise return
+		let old = self.memberAt(at).group
+		if self.isShared(old) 'left'
+			let by = self.memberAt(at).by.clone()
+			let made = self.newGroup()
+			self.memberAt(at).group = made
+			self.memberAt(at).by = ast.I128.zero()
+			if rises 'above'
+				self.relateGroups(made, lo: old, gap: by)
+			end 'above' else 'below'
+				self.relateGroups(old, lo: made, gap: by.neg())
+			end 'below'
+			return
+		end 'left'
+		self.bridge(old)
+		self.unrelate(old, above: not rises, below: rises)
+	end 'loosen'
+
+	// isShared is whether two places at least are of the group.
+	function isShared(group Count) returns bool
+		var seen = false
+		for member in members 'each'
+			if member.group != group then continue 'each'
+			if seen then return true
+			seen = true
+		end 'each'
+		return false
+	end 'isShared'
+
+	function hasPlace(group Count) returns bool
+		for member in members 'each'
+			if member.group == group then return true
+		end 'each'
+		return false
+	end 'hasPlace'
+
+	// bridge keeps what two relations through the group say of the groups on either side of it: x - g >= a and g - y >= b give
+	// x - y >= a + b, which outlives g. 'hi = mid' in a search then keeps how far the old hi, and so mid, lay below the count.
+	function bridge(mutates self, group Count)
+		var above = RelationList.create(0)
+		var below = RelationList.create(0)
+		for relation in relations 'each'
+			if relation.lo == group then above.push(relation.clone())
+			if relation.hi == group then below.push(relation.clone())
+		end 'each'
+		for upper in above 'above'
+			for lower in below 'below'
+				self.relateGroups(upper.hi, lo: lower.lo, gap: upper.gap.add(lower.gap))
+			end 'below'
+		end 'above'
+	end 'bridge'
+
+	// unrelate takes out the relations with the group on the upper side, where above, and on the lower one, where below.
+	function unrelate(mutates self, group Count, above bool, below bool)
+		var kept = 0 as Count
+		for i in 0 upto relations.count() 'each'
+			if (above and relations.get(i).hi == group) or (below and relations.get(i).lo == group) then continue 'each'
+			if kept != i 'shift'
+				try relations.set(kept, value: relations.get(i).clone()) otherwise panic("comparisons: no relation {kept}")
+			end 'shift'
+			kept = kept + 1
+		end 'each'
+		relations.truncate(kept)
+	end 'unrelate'
+
+	// forget takes out each place that gone says is gone, by its index in members, and the groups that are left with none (bridge).
+	function forget(mutates self, gone PlaceFlags)
+		var left = LoopIndexes.create(0)
+		var kept = 0 as Count
+		for i in 0 upto members.count() 'members'
+			if table.itemAt(gone, at: i) 'gone'
+				left.push(members.get(i).group)
+				continue 'members'
+			end 'gone'
+			if kept != i 'shift'
+				try members.set(kept, value: members.get(i).clone()) otherwise panic("comparisons: no member {kept}")
+			end 'shift'
+			kept = kept + 1
+		end 'members'
+		members.truncate(kept)
+		for group in left 'groups'
+			if self.hasPlace(group) then continue 'groups'
+			self.bridge(group)
+			self.unrelate(group, above: true, below: true)
+		end 'groups'
+	end 'forget'
+
+	// keepThrough is keepThrough (States) on the comparisons of the state.
+	function keepThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
+		var gone = PlaceFlags.create(0)
+		var rising = PlaceList.create(0)
+		var falling = PlaceList.create(0)
+		for member in members 'members'
+			let moves = scans.effectOn(loop, q: member.at, mutable: mutable)
+			gone.push(moves == ast.CountEffect.countChange)
+			if moves == ast.CountEffect.countGrow then rising.push(member.at.clone())
+			if moves == ast.CountEffect.countShrink then falling.push(member.at.clone())
+		end 'members'
+		self.forget(gone)
+		for place in rising 'rising'
+			self.loosen(place, rises: true)
+		end 'rising'
+		for place in falling 'falling'
+			self.loosen(place, rises: false)
+		end 'falling'
+	end 'keepThrough'
+
+	function same(other Comparisons) returns bool
+		if members.count() != other.members.count() or relations.count() != other.relations.count() then return false
+		for (i, member) in members.enumerated() 'members'
+			let beside = other.memberAt(i as Count)
+			if member.group != beside.group or not member.at.same(beside.at) or not member.by.eq(beside.by) then return false
+		end 'members'
+		for (i, relation) in relations.enumerated() 'relations'
+			let beside = table.itemAt(other.relations, at: i as Count)
+			if relation.hi != beside.hi or relation.lo != beside.lo or not relation.gap.eq(beside.gap) then return false
+		end 'relations'
+		return true
+	end 'same'
+
+	// joined is what a and b both know, where the paths of the two meet: a relation of either, as far as the other has it too, by a
+	// chain or by one group.
+	static function joined(a Comparisons, b Comparisons) returns Comparisons
+		if a.same(b) then return a.clone()
+		var out = Comparisons.none()
+		var shared = SharedGroups.among(a.groups, b: b.groups)
+		var next = 0 as Count
+		for member in a.members 'members'
+			let at = try b.indexOf(member.at, from: next) otherwise continue 'members'
+			next = table.successor(at)
+			let group = shared.of(member.group, b: b.memberAt(at).group, apart: b.memberAt(at).by.sub(member.by))
+			out.members.push(Member.make(member.at.clone(), group: group, by: member.by.clone()))
+		end 'members'
+		out.groups = shared.groups.count()
+		for (i, relation) in a.relations.enumerated() 'ofA'
+			for x in table.itemAt(shared.ofA, at: relation.hi) 'above'
+				for y in table.itemAt(shared.ofA, at: relation.lo) 'below'
+					let enough = relation.gap.add(shared.at(y).apart).sub(shared.at(x).apart)
+					let other = try b.gapUpTo(shared.at(x).b, lo: shared.at(y).b, enough: enough, near: i as Count) otherwise continue 'below'
+					out.relateFamilies(shared, x: x, y: y, ofA: relation.gap, ofB: other)
+				end 'below'
+			end 'above'
+		end 'ofA'
+		for (i, relation) in b.relations.enumerated() 'ofB'
+			for x in table.itemAt(shared.ofB, at: relation.hi) 'above'
+				for y in table.itemAt(shared.ofB, at: relation.lo) 'below'
+					if a.hasRelation(shared.at(x).a, lo: shared.at(y).a, near: i as Count) then continue 'below'
+					let other = try a.groupsGap(shared.at(x).a, lo: shared.at(y).a) otherwise continue 'below'
+					out.relateFamilies(shared, x: x, y: y, ofA: other, ofB: relation.gap)
+				end 'below'
+			end 'above'
+		end 'ofB'
+		out.relateWithin(shared)
+		out.trim()
+		return out
+	end 'joined'
+
+	// relateFamilies records the relation of the families x and y of shared, that x lies ofA above y by the groups of the one state
+	// and ofB by those of the other. The relation of the first of each says what holds of the others too (relateWithin), but where
+	// both moved alike.
+	function relateFamilies(mutates self, shared SharedGroups, x Count, y Count, ofA ast.I128, ofB ast.I128)
+		let above = shared.at(x)
+		let below = shared.at(y)
+		let first = ast.minI128(ofA, b: ofB.add(above.apart).sub(below.apart))
+		relations.push(Relation.make(x, lo: y, gap: first.clone()))
+		for i in table.itemAt(shared.families, at: x) 'above'
+			for j in table.itemAt(shared.families, at: y) 'below'
+				let gap = ast.minI128(ofA, b: ofB.add(shared.at(i).apart).sub(shared.at(j).apart))
+				let known = first.add(notAbove(shared.at(i).apart.sub(above.apart))).add(notAbove(below.apart.sub(shared.at(j).apart)))
+				if gap.gt(known) then relations.push(Relation.make(i, lo: j, gap: gap))
+			end 'below'
+		end 'above'
+	end 'relateFamilies'
+
+	// relateWithin relates the groups of each family of shared, which are equal in one state and lie as far apart in the other as
+	// their aparts do: each with the next by its apart, from which a chain leads on to the others.
+	function relateWithin(mutates self, shared SharedGroups)
+		for family in shared.families 'families'
+			for i in family 'each'
+				var next = i
+				for j in family 'others'
+					if shared.at(j).apart.gt(shared.at(i).apart) and (next == i or shared.at(j).apart.lt(shared.at(next).apart)) then next = j
+				end 'others'
+				if next == i then continue 'each'
+				relations.push(Relation.make(next, lo: i, gap: ast.I128.zero()))
+				relations.push(Relation.make(i, lo: next, gap: shared.at(i).apart.sub(shared.at(next).apart)))
+			end 'each'
+		end 'families'
+	end 'relateWithin'
+
+	// isRelation is whether the relation at at is that of hi with lo.
+	function isRelation(at Count, hi Count, lo Count) returns bool
+		return at < relations.count() and relations.get(at).hi == hi and relations.get(at).lo == lo
+	end 'isRelation'
+
+	// hasRelation is whether one relation relates hi with lo, which may stand at near.
+	function hasRelation(hi Count, lo Count, near Count) returns bool
+		if self.isRelation(near, hi: hi, lo: lo) then return true
+		for relation in relations 'each'
+			if relation.hi == hi and relation.lo == lo then return true
+		end 'each'
+		return false
+	end 'hasRelation'
+
+	// gapUpTo is groupsGap, or the gap of one relation, which may stand at near, where that is enough already.
+	function gapUpTo(hi Count, lo Count, enough ast.I128, near Count) returns ast.I128 throws ast.Miss
+		if self.isRelation(near, hi: hi, lo: lo) and table.itemAt(relations, at: near).gap.ge(enough) then return table.itemAt(relations, at: near).gap.clone()
+		return try self.groupsGap(hi, lo: lo)
+	end 'gapUpTo'
+
+	// trim takes out the places that nothing is known to compare with.
+	function trim(mutates self)
+		var known = PlaceFlags.filled(groups, value: false)
+		var seen = PlaceFlags.filled(groups, value: false)
+		for relation in relations 'relations'
+			table.setItemAt(known, at: relation.hi, value: true)
+			table.setItemAt(known, at: relation.lo, value: true)
+		end 'relations'
+		for member in members 'members'
+			if table.itemAt(seen, at: member.group) then table.setItemAt(known, at: member.group, value: true)
+			table.setItemAt(seen, at: member.group, value: true)
+		end 'members'
+		var kept = MemberList.create(0)
+		for member in members 'kept'
+			if table.itemAt(known, at: member.group) then kept.push(member.clone())
+		end 'kept'
+		members = kept
+	end 'trim'
+end 'Comparisons'
+
+// notAbove is v, or 0 where v is more.
+function notAbove(v ast.I128) returns ast.I128
+	return ast.minI128(v, b: ast.I128.zero())
+end 'notAbove'

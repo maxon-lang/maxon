@@ -9,15 +9,26 @@ enum OutdatedUse
 	looped = "the bound of a loop"
 end 'OutdatedUse'
 
+// OutdatedCall is where in the expression the call that empties an array stands.
+enum OutdatedCall
+	computed = "a call"
+	thrown = "a call that gives the error a handler leaves to a try in the expression"
+end 'OutdatedCall'
+
 // outdatedCase reads an array by an index that is its count less one, where a call in the subtraction empties that array or another.
 // A read of the emptied one is E3057, and is past its end. Calmed, the call empties the other.
 function outdatedCase(mutates g OrderedGen, calm bool) returns CaseText
 	let use = chosen(g.rng, from: OutdatedUse.allCases)
+	let call = chosen(g.rng, from: OutdatedCall.allCases)
 	let refused = g.rng.chance(writtenPercent)
 	let empties = "{g.helper}Empties"
-	let runs = "{g.helper}Runs"
-	g.helpers.push(method("{kwFunction} {empties}({kwMutates} xs Tags) {kwReturns} Tag", name: empties, body: ["xs.clear()", "{kwReturn} 7"]))
-	let last = "xs.count() - (1 {kwIf} {empties}({"xs" if refused and not calm else "other"}) == 7 {kwElse} 1)"
+	let emptying = "{empties}({"xs" if refused and not calm else "other"})"
+	let leaves = call == OutdatedCall.thrown
+	let fails = failingNumber(g) if leaves else ""
+	g.helpers.push(method("{kwFunction} {empties}({kwMutates} xs Tags) {kwReturns} {"Boom" if leaves else "Tag"}", name: empties, body: ["xs.clear()", "{kwReturn} {"Boom.bang" if leaves else "7"}"]))
+	let given = "({tried("{fails}(1)", fallback: "{kwThrow} {emptying}")})" if leaves else emptying.clone()
+	let one = "(1 {kwIf} {given} == 7 {kwElse} 1)"
+	let last = "xs.count() - {"({tried(one, fallback: "1")})" if leaves else one.clone()}"
 	var body = ["{kwVar} xs = [11, 12, 13] {kwAs} Tags", "{kwVar} other = xs.clone()", "{kwIf} xs.count() < 2 {kwThen} {kwReturn} 0"]
 	match use 'use'
 		bound then body.append(["{kwLet} last = {last}", "{kwReturn} xs.get(last)"])
@@ -25,15 +36,29 @@ function outdatedCase(mutates g OrderedGen, calm bool) returns CaseText
 		armed then body.append(["{kwLet} last = {last} {kwIf} other.count() == 3 {kwElse} xs.count() - 1", "{kwReturn} xs.get(last)"])
 		looped then body.append(outdatedLoop(last))
 	end 'use'
-	g.helpers.push(method("{kwFunction} {runs}() {kwReturns} Tag", name: runs, body: body))
 	// The loop ends before the last element, which the others read.
 	let result = 12 if use == OutdatedUse.looped else 13
-	let facts = "{OrderedTaker.outdated.rawValue}, taken by {use.rawValue}, beside a call that empties {"that array" if refused else "another"}"
-	var out = CaseText.make([printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{runs}()")}\\n")}{printClose}"], facts: facts)
+	let facts = "{OrderedTaker.outdated.rawValue}, taken by {use.rawValue}, beside {call.rawValue}, which empties {"that array" if refused else "another"}"
+	return readCase(g, body: body, result: result, facts: facts, refused: refused)
+end 'outdatedCase'
+
+// failingNumber declares a function that throws for a number below 100 and gives any other, and is its name.
+function failingNumber(mutates g OrderedGen) returns String
+	let fails = "{g.helper}Fails"
+	g.helpers.push(method("{kwFunction} {fails}(n Tag) {kwReturns} Tag {kwThrows} Boom", name: fails, body: ["{kwIf} n < 100 {kwThen} {kwThrow} Boom.bang", "{kwReturn} n"]))
+	return fails
+end 'failingNumber'
+
+// readCase is the case that prints result by a function of the lines body, whose read is E3057 where the case is refused, and
+// lies past the end of what it reads.
+function readCase(mutates g OrderedGen, body StringList, result Count, facts String, refused bool) returns CaseText
+	let runs = "{g.helper}Runs"
+	g.helpers.push(method("{kwFunction} {runs}() {kwReturns} Tag", name: runs, body: body))
+	var out = CaseText.make([printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{runs}()")}\\n")}{printClose}"], facts: facts.clone())
 	out.helpers = g.helpers.clone()
 	out.judged(refused, broken: refused, code: diag.errUncheckedFailure, shown: provenKinds())
 	return out
-end 'outdatedCase'
+end 'readCase'
 
 // outdatedLoop reads the array at each index below last, and gives what it read there the last time.
 function outdatedLoop(last String) returns StringList

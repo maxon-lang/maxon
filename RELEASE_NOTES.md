@@ -123,6 +123,11 @@ release's version as its heading when the release is cut.
   a `get` by the name of an `if let` or by an assigned `at = try at - 8 otherwise at`, and around a `get`, a `set` or a call at an
   argument that is a `try` itself (`try xs.get(try xs.count() - 1 otherwise return 0) otherwise 0`).
   Fix: remove the `try` and its handler, or run `maxon fix`.
+- What guards and bindings prove of how variables and counts lie to one another holds until one of them changes, however many
+  others the function compares or binds beside them, and through any number of comparisons between the two: 0.7.0 kept 32 such
+  facts at a time and followed three. So a `try` around an access or arithmetic that such a guard rules out is `E3944`, as
+  around `xs.get(i)` behind `if i >= xs.count() then return 0` and forty other guards.
+  Fix: remove the `try` and its handler, or run `maxon fix`.
 - A `try` around a `get` or `set` at a conditional expression whose arms are both proven inside
   (`try xs.get(a if a > b else b)`) is `E3944`, as the call cannot fail.
   Fix: remove the `try` and its handler, or run `maxon fix`.
@@ -532,7 +537,9 @@ release's version as its heading when the release is cut.
   `let last = xs.count() - (1 if emptied(xs) else 1)`, where `emptied` clears `xs`, `xs.get(last)` is `E3057`, and so where an
   assignment, an arm, an index of another array, an end of a `slice` or a bound of a `for` takes the expression; a `requires` line that
   needs it is `E3976`. The order of the parts makes no difference, so `(1 if emptied(xs) else 1) + xs.count()` proves nothing of
-  `xs` either. 0.7.0 compiled these, and read past the end of the array with no check.
+  `xs` either, and a change in the handler of a `try` inside the expression counts where that handler throws to a `try` around it,
+  as in `xs.count() - (try (1 if (try risky() otherwise throw emptied(xs)) else 1) otherwise 1)`. 0.7.0 compiled these, and read
+  past the end of the array with no check.
   Fix: compute the part that changes the variable or the collection into a variable first, and test the index after it.
 - A step or a test in a `while` loop whose condition is `i + k < n` is bounded by `k` only where the loop leaves `k` as it was:
   where the body assigns `k`, an `i = i + 1` that needs that bound is `E3057`. 0.7.0 compiled it, and `i` could pass the range

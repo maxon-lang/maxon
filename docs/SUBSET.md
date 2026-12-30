@@ -459,7 +459,7 @@ end 'forms'
   `let last = try xs.count() - 1 otherwise return`, `xs.get(last)` is proven, and after `k = try k - 1 otherwise k` a `k`
   below a count is still below it; `try xs.count() - 1 otherwise 0` proves nothing of an array that may be empty. This holds
   of an integer, a run of a table's keys, a table and a side table. A question of how far apart two places are
-  follows chains of up to three relations (two places between), adding their gaps, and an operand of an arithmetic or an
+  follows chains of relations of any length, adding their gaps, and an operand of an arithmetic or an
   index is cut by its relations to places whose spans are known: an index below a count is below 2^62, so `i + 1` cannot
   overflow, and `n - 1` cannot go below 0 where `n` lies above an index. An index may be a place moved by a constant
   (`xs.get(i + 1)`, `xs.get(n - 1)`). A requirement on two arguments asks how far one lies above the other
@@ -468,8 +468,9 @@ end 'forms'
   constants, so `slice(i, endIndex: i + 4)` and `slice(a, endIndex: b)` after `if a <= b` are ordered. A `for i in a upto b` whose bound `b` is a count or a local, or one moved by a
   constant, that the loop's body only raises or leaves alone (a `var` it does not assign, an array it pushes to) gives its
   body `b - i >= 1`, and a start `a` that the body only lowers or leaves alone gives `i - a >= 0`; what is known where the
-  loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). A state keeps at most 64 relations; a full one gives up those that follow
-  from two others first and then the oldest that a binding gave, so no guard is lost to the bindings before it. Every rule is checked by brute force against what the operations do to
+  loop is entered stays at its top unless the body may falsify it ("Checked arithmetic"). What is known of how two places
+  compare is given up only where one of them is written, or may be, however many others the code relates before or after
+  (`check.Comparisons`). Every rule is checked by brute force against what the operations do to
   values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no
   `try` covers it is `E3057`, which says what it needs (`'xs.get(i)' needs i < xs.count()`) and names the guard and the
   `try` that would give it (`'xs.pop()' needs xs.count() > 0`); a slice names the facts of its run that are not known
@@ -654,7 +655,10 @@ what is known of it when it is assigned, passed to a call that may change it, re
 (below), or captured by a closure that borrows it to change it (the closure changes it whenever it is called, and the ownership pass lets nothing read it while the closure
 lives), so no loop is walked twice (but see accumulators, below); an expression says nothing of a place that it changes
 itself, whether it is a condition, as in `if a > 5 and reset(a)`, or a value that something takes, as in
-`let last = xs.count() - (1 if emptied(xs) else 1)` (`rangeOffsetOf`, which is told when the expression began). Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
+`let last = xs.count() - (1 if emptied(xs) else 1)` (`rangeOffsetOf`, which is told when the expression began). What a path
+wrote counts wherever the path goes on: a handler of a `try` that throws to a `try` around it, in a statement or in the same
+expression, or that breaks or continues, has changed what it wrote in the code after, and only one that ends in a return, a
+panic or an error of the function has not (`check.forgetWalked`). Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
 every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
 `mutates` or `sets` argument, a receiver a call takes to change (by its row's `Count` effect, or a change of everything
 in it), of a written call or of one the code makes with no call syntax (an interpolation's `toString`, and the `current` and

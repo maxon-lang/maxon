@@ -16,9 +16,11 @@ type RangeHandler
 	export var failures as Count
 	export var proofs as Count
 	export var proven as ast.NodeID
+	// taken is Ranges.waysOut as the last path that goes on in the handler left it.
+	export var taken as Count
 
 	static function make(propagates bool, takes ast.TypeID, adopts bool, site ast.NodeID) returns RangeHandler
-		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, adopts: adopts, first: 0 as ast.NodeID, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID}
+		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, adopts: adopts, first: 0 as ast.NodeID, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID, taken: 0 as Count}
 	end 'make'
 end 'RangeHandler'
 
@@ -43,22 +45,35 @@ type RangeTry
 end 'RangeTry'
 
 // RangeFrame is a loop or a match being walked, which a break leaves for the state after it. invariant is what a while loop
-// requires, which every continue of it must keep, or 0.
+// requires, which every continue of it must keep, or 0. taken is Ranges.waysOut as the last path that a break or a continue ends
+// left it.
 type RangeFrame
 	export var node as ast.NodeID
 	export var breaks as Count
 	export var invariant as ast.NodeID
+	export var taken as Count
 
 	static function make(node ast.NodeID) returns RangeFrame
-		return RangeFrame{node: node, breaks: deadState, invariant: 0 as ast.NodeID}
+		return RangeFrame{node: node, breaks: deadState, invariant: 0 as ast.NodeID, taken: 0 as Count}
 	end 'make'
 
 	static function requiring(node ast.NodeID, invariant ast.NodeID) returns RangeFrame
-		return RangeFrame{node: node, breaks: deadState, invariant: invariant}
+		return RangeFrame{node: node, breaks: deadState, invariant: invariant, taken: 0 as Count}
 	end 'requiring'
 end 'RangeFrame'
 
 typealias RangeFrameList = Array with RangeFrame
+
+// WalkedTo is where a walk stands, for forgetWalked to go back to: how many places were written and gets read, and Ranges.waysOut.
+type WalkedTo
+	export let written as Count
+	export let reads as Count
+	export let waysOut as Count
+
+	static function make(written Count, reads Count, waysOut Count) returns Self
+		return Self{written: written, reads: reads, waysOut: waysOut}
+	end 'make'
+end 'WalkedTo'
 
 export typealias ElementReads = table.IntMap with Count
 
@@ -219,6 +234,9 @@ type Ranges
 	export var st as Count
 	export var handlers as RangeHandlerList
 	export var frames as RangeFrameList
+	// waysOut is how many times a path that something reaches has gone on in a handler, or past or back to the top of a loop or a
+	// match (rangeWayOut).
+	export var waysOut as Count
 	// behaviour is whether fn is the body of a behaviour, which nothing waits for.
 	export var behaviour as bool
 	// written are the places the walk has seen assigned or given to a call that may change them, in order: what a
@@ -296,7 +314,7 @@ type Ranges
 			spare(made) gives made
 			unmade gives ast.DeclMembersByDecl.new()
 		end 'members'
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), waysOut: 0 as Count, behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
@@ -502,7 +520,6 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerDeclared = r.declared
 	let outerSt = r.st
 	let outerBehaviour = r.behaviour
-	let outerWritten = r.written.count()
 	let outerBase = r.base
 	let outerSlots = r.slots
 	let outerHandlers = exchange(r.handlers, value: RangeHandlerList.create(0))
@@ -511,6 +528,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerLocals = exchange(r.locals, value: functionLocals(r, p: p, ms: ms, fid: fid))
 	let outerMutable = exchange(r.mutable, value: ByteArray.create(0))
 	let outerReads = exchange(r.readOrder, value: ast.NodeIDList.create(0))
+	let outerWalked = walkedTo(r)
 	let outerLoops = r.scans.loops.count()
 	let outerEffects = r.scans.effects.count()
 	r.fn = fid
@@ -550,7 +568,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	r.mutable = outerMutable
 	r.wide = outerWide
 	r.scans.truncate(outerLoops, effectCount: outerEffects)
-	forgetWalked(r, written: outerWritten, reads: 0)
+	forgetWalked(r, from: outerWalked)
 	r.readOrder = outerReads
 end 'rangeFunction'
 
@@ -591,16 +609,42 @@ function localAt(r Ranges, slot Count) returns ast.LocalID
 	return try (r.base + slot) as ast.LocalID otherwise panic("ranges: the slot {slot} names no local")
 end 'localAt'
 
-// forgetWalked takes off what a walk noted since there were written places written and reads gets read.
-function forgetWalked(mutates r Ranges, written Count, reads Count)
-	while r.written.count() > written 'unwritten'
+function walkedTo(r Ranges) returns WalkedTo
+	return WalkedTo.make(r.written.count(), reads: r.readOrder.count(), waysOut: r.waysOut)
+end 'walkedTo'
+
+// rangeWayOut counts a path that goes on at a handler, or past or back to the top of a loop or a match, and gives the count for it
+// to keep.
+function rangeWayOut(mutates r Ranges) returns Count
+	r.waysOut = table.successor(r.waysOut)
+	return r.waysOut
+end 'rangeWayOut'
+
+// goesOn is whether a path walked since from left for a handler, a loop or a match that is still being walked, and so for code
+// that the walk has yet to judge. One that ended in a return or a panic, or passed its error to the caller, went nowhere.
+function goesOn(r Ranges, from WalkedTo) returns bool
+	for handler in r.handlers 'handlers'
+		if handler.taken > from.waysOut then return true
+	end 'handlers'
+	for frame in r.frames 'frames'
+		if frame.taken > from.waysOut then return true
+	end 'frames'
+	return false
+end 'goesOn'
+
+// forgetWalked takes off what a walk noted since from, where no path of it reaches what is walked next. Where one goes on it takes
+// off nothing: what a place was read as before may be asked of it where that path arrives. It judges the walk whole, since a path
+// that leaves from inside a loop has made the writes that stand after its way out too.
+function forgetWalked(mutates r Ranges, from WalkedTo)
+	if goesOn(r, from: from) then return
+	while r.written.count() > from.written 'unwritten'
 		_ = r.written.pop()
 	end 'unwritten'
 	while r.grown.count() > 0 'ungrown'
-		if r.grown.get(r.grown.count() - 1).write < written then break
+		if r.grown.get(r.grown.count() - 1).write < from.written then break
 		_ = r.grown.pop()
 	end 'ungrown'
-	while r.readOrder.count() > reads 'unread'
+	while r.readOrder.count() > from.reads 'unread'
 		r.elementReads.insert(r.readOrder.pop() as Count, value: maxElementCount)
 	end 'unread'
 end 'forgetWalked'
@@ -975,7 +1019,7 @@ function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 	end 'for'
 	if k == ast.NodeKind.matchStmt 'match'
 		var unfit = ast.U32List.create(0)
-		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, t: ast.noType, converts: ast.noType, unfit: unfit)
+		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, converts: ast.noType, unfit: unfit)
 		return
 	end 'match'
 	if k == ast.NodeKind.tryStmt 'try'
@@ -1051,7 +1095,7 @@ end 'rangeAssignPlace'
 // given to the place by each of its arms (givenByArms), as the branches of an 'if' that assign it are: 'let window = at if at + 8 <=
 // size else size - 8' leaves the window as far below the size as each arm does. It gives the value's span.
 function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID) returns Span
-	if givenByArms(p, ms: ms, e: value, t: t) then return rangeBranches(r, p: p, ms: ms, e: value, target: ValueTarget.assigned(place.clone()), t: t)
+	if givenByArms(p, ms: ms, e: value, t: t) then return rangeBranches(r, p: p, ms: ms, e: value, target: ValueTarget.assigned(place.clone(), t: t))
 	let since = r.written.count()
 	let v = rangeEval(r, p: p, ms: ms, e: value)
 	// A walk that an error stopped has noted nothing of the value that rangeAssignTo reads.
@@ -1166,7 +1210,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if not isDead(r, s: r.st) and not place.changes(o.at) 'related'
 		let st = r.st
-		r.states.listAt(st).equate(place, w: o.at, by: o.by)
+		r.states.listAt(st).compared.equate(place, w: o.at, by: o.by)
 	end 'related'
 end 'rangeAssignOffset'
 
@@ -1519,7 +1563,7 @@ function rangeEndNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, c
 	var given = v.clone()
 	while left.count() > 0 'up'
 		let entered = left.pop()
-		given = rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: given, target: ValueTarget.unassigned, t: ast.noType)
+		given = rangeEndTryExpr(r, p: p, ms: ms, entered: entered, v: given, target: ValueTarget.unassigned)
 	end 'up'
 	return given
 end 'rangeEndNeedless'
@@ -1673,7 +1717,7 @@ function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, valu
 		var unfit = ast.U32List.create(0)
 		var v as Span
 		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.stopped 'arms'
-			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, t: ret, converts: ret, unfit: unfit)
+			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, converts: ret, unfit: unfit)
 		end 'arms' else 'one'
 			v = rangeEval(r, p: p, ms: ms, e: value)
 		end 'one'
@@ -1708,11 +1752,20 @@ function rangeBreakStmt(mutates r Ranges, s ast.NodeID)
 			let breaks = r.frameAt(i).breaks
 			let joined = r.states.joined(breaks, b: kept)
 			r.frameAt(i).breaks = joined
+			rangeLeaveFor(r, frame: i)
 			break 'frames'
 		end 'found'
 	end 'frames'
 	r.st = deadState
 end 'rangeBreakStmt'
+
+// rangeLeaveFor notes that a break or a continue ends the path here, if there is one, at the loop or the match of the frame at
+// frame.
+function rangeLeaveFor(mutates r Ranges, frame Count)
+	if isDead(r, s: r.st) then return
+	let taken = rangeWayOut(r)
+	r.frameAt(frame).taken = taken
+end 'rangeLeaveFor'
 
 // rangeContinueStmt goes back to the top of the loop it repeats, which must keep the loop's invariant if it states one.
 function rangeContinueStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
@@ -1725,6 +1778,7 @@ function rangeContinueStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 			if invariant != 0 'requires'
 				rangeRequireInvariant(r, p: p, ms: ms, loop: target, at: s, where: "at this 'continue': keep it true on every path back to the top of the loop")
 			end 'requires'
+			rangeLeaveFor(r, frame: i)
 			break 'frames'
 		end 'found'
 	end 'frames'
@@ -1745,11 +1799,11 @@ function narrowsByPatterns(p ast.Project, ms ast.ModuleState, t ast.TypeID) retu
 end 'narrowsByPatterns'
 
 // rangeMatch walks each arm from the state after the subject, narrowed by the arm's patterns when the subject is an
-// integer place, and gives the span of the values the arms give. Where the match's value, of the type t, goes to a place, each arm
+// integer place, and gives the span of the values the arms give. Where the match's value goes to a place, each arm
 // that gives one assigns it (rangeArm). Where it is converted to the integer type
 // converts, as a return converts it, the values of the arms that may not fit it are added to unfit, the arms of a match
 // that an arm gives among them: a fix converts each of them, since a match spans lines that a cast around it cannot.
-function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, t ast.TypeID, converts ast.TypeID, mutates unfit ast.U32List) returns Span
+function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, converts ast.TypeID, mutates unfit ast.U32List) returns Span
 	let since = r.written.count()
 	let reads = r.readOrder.count()
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
@@ -1791,9 +1845,9 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
 			var v as Span
 			if converts != ast.noType and ms.tree().kindOf(value) == ast.NodeKind.matchExpr 'nested'
-				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, t: t, converts: converts, unfit: unfit)
+				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, converts: converts, unfit: unfit)
 			end 'nested' else 'value'
-				v = rangeArm(r, p: p, ms: ms, arm: value, target: target, t: t, since: since)
+				v = rangeArm(r, p: p, ms: ms, arm: value, target: target, since: since)
 				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts, targetReads: r.reads).here != ast.failNone 'unfit'
 					unfit.push(value as diag.U32)
 				end 'unfit'

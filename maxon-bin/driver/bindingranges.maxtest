@@ -48,7 +48,7 @@ function keyFact() returns BoundFact
 	return BoundFact.make("key", tried: "g.rows.check(n as Key)", staleTried: "(root if renewed(g) else g.rows.check(n as Key))", movesTried: "(g.rows.check(n as Key) if renewed(g) else g.rows.check(n as Key))", kept: "root", outside: "(n as Key)", changes: "renewed(g)", outlived: false, holds: "Key", usedBy: "g.rows.get")
 end 'keyFact'
 
-let bindingProgram = "typealias Num = int(0 to 1000)\ntypealias Digit = int(0 to 9)\ntypealias Nums = Array with Num\ntypealias Key = int(0 to i64.max) implements TableKey\ntypealias Rows = Table with (Key, Num)\n\nunion Link\n\tempty\n\tatKey(key Key)\n\tatDigit(digit Digit)\nend 'Link'\n\nunion Branch\n\tleaf(link Link)\nend 'Branch'\n\ntype Graph\n\texport var link as Link\n\texport var branch as Branch\n\texport var rows as Rows\n\n\tstatic function new() returns Graph\n\t\treturn Graph\{link: Link.empty, branch: Branch.leaf(Link.empty), rows: Rows.create()\}\n\tend 'new'\nend 'Graph'\n\ntype HeldCount\n\texport var at as Count\n\n\tstatic function make(at Count) returns HeldCount\n\t\treturn HeldCount\{at: at\}\n\tend 'make'\nend 'HeldCount'\n\ntype HeldKey\n\texport var at as Key\n\n\tstatic function make(at Key) returns HeldKey\n\t\treturn HeldKey\{at: at\}\n\tend 'make'\nend 'HeldKey'\n\nenum Lost implements Error\n\tlost\nend 'Lost'\n\nfunction nine(k Count) returns Count requires k <= 9\n\treturn k\nend 'nine'\n\nfunction low(k Digit) returns Count requires k <= 9\n\treturn k as Count\nend 'low'\n\nfunction raised(mutates n Count) returns bool\n\tn = 1000\n\treturn true\nend 'raised'\n\nfunction emptied(mutates xs Nums) returns bool\n\txs.clear()\n\treturn true\nend 'emptied'\n\nfunction renewed(mutates g Graph) returns bool\n\tg = Graph.new()\n\treturn true\nend 'renewed'\n\nfunction raisedAsked(mutates n Count) returns bool throws Lost\n\tn = 1000\n\treturn try asked(n)\nend 'raisedAsked'\n\nfunction asked(n Count) returns bool throws Lost\n\tif n == 7 then throw Lost.lost\n\treturn n > 3\nend 'asked'\n\n"
+let bindingProgram = "typealias Num = int(0 to 1000)\ntypealias Digit = int(0 to 9)\ntypealias Nums = Array with Num\ntypealias Key = int(0 to i64.max) implements TableKey\ntypealias Rows = Table with (Key, Num)\ntypealias Keys = Array with Key\ntypealias Ties = Array with ((Key, Num))\n\nunion Link\n\tempty\n\tatKey(key Key)\n\tatDigit(digit Digit)\nend 'Link'\n\nunion Branch\n\tleaf(link Link)\nend 'Branch'\n\ntype Graph\n\texport var link as Link\n\texport var branch as Branch\n\texport var ties as Ties\n\texport var keys as Keys\n\texport var rows as Rows\n\n\tstatic function new() returns Graph\n\t\tvar rows = Rows.create()\n\t\tlet first = rows.push(1)\n\t\treturn Graph\{link: Link.empty, branch: Branch.leaf(Link.empty), ties: [(first, 1)], keys: Keys.create(0), rows: rows\}\n\tend 'new'\nend 'Graph'\n\ntype HeldCount\n\texport var at as Count\n\n\tstatic function make(at Count) returns HeldCount\n\t\treturn HeldCount\{at: at\}\n\tend 'make'\nend 'HeldCount'\n\ntype HeldKey\n\texport var at as Key\n\n\tstatic function make(at Key) returns HeldKey\n\t\treturn HeldKey\{at: at\}\n\tend 'make'\nend 'HeldKey'\n\nenum Lost implements Error\n\tlost\nend 'Lost'\n\nfunction nine(k Count) returns Count requires k <= 9\n\treturn k\nend 'nine'\n\nfunction low(k Digit) returns Count requires k <= 9\n\treturn k as Count\nend 'low'\n\nfunction raised(mutates n Count) returns bool\n\tn = 1000\n\treturn true\nend 'raised'\n\nfunction emptied(mutates xs Nums) returns bool\n\txs.clear()\n\treturn true\nend 'emptied'\n\nfunction renewed(mutates g Graph) returns bool\n\tg = Graph.new()\n\treturn true\nend 'renewed'\n\nfunction raisedAsked(mutates n Count) returns bool throws Lost\n\tn = 1000\n\treturn try asked(n)\nend 'raisedAsked'\n\nfunction emptiedLost(mutates xs Nums) returns Lost\n\txs.clear()\n\treturn Lost.lost\nend 'emptiedLost'\n\nfunction moved(mutates l Count) returns Count\n\tl = 1\n\treturn 1\nend 'moved'\n\nfunction asked(n Count) returns bool throws Lost\n\tif n == 7 then throw Lost.lost\n\treturn n > 3\nend 'asked'\n\n"
 
 // BoundCases is a program of one function for each case, with the name of each and whether it must be refused.
 type BoundCases
@@ -189,17 +189,115 @@ test 'a payload that an arm binds keeps its range and its table in each form of 
 	cases.judge()
 end 'a payload that an arm binds keeps its range and its table in each form of arm'
 
-test 'a guard proves its access however many bindings stand before it, and no key is asked for where no path goes'
+// manyBindings is how many bindings stand between a fact and its use, more than any state related before it forgot some.
+let manyBindings = 100 as Count
+
+test 'what a guard or a binding proves holds however many bindings stand before it and after it'
 	var cases = BoundCases.none()
-	for form in ["try n - # otherwise return 0", "n + #"] 'forms'
-		var body = ""
+	for form in ["try n - # otherwise return 0", "n + #", "b@ + 1", "(n xor #)"] 'forms'
+		var many = ""
 		var names = ""
-		for k in 1 to 40 'bindings'
-			body = "{body}let b{k} = {form.replace("#", with: "{k}")}\n"
+		for k in 1 to manyBindings 'bindings'
+			let bound = "let b{k} = {form.replace("#", with: "{k}").replace("b@", with: "b{k - 1}" if k > 1 else "n")}\n"
+			// A comparison of two of them is a fact too, which gives nothing of what came before it up.
+			let compared = "if b{k} > b{k - 1} + 5 then return 0\n" if k > 1 and form.startsWith("(") else ""
+			many = "{many}{bound}{compared}"
 			names = "{names}\{b{k}\}"
 		end 'bindings'
-		cases.add("a guard past 40 of '{form}'", body: "{body}print(\"{names}\")\nif s < xs.count() then return xs.get(s)\nreturn 0", refusal: false)
+		let read = "print(\"{names}\")\n"
+		let what = "{manyBindings} of '{form}'"
+		cases.add("a guard after {what}", body: "{many}{read}if s < xs.count() then return xs.get(s)\nreturn 0", refusal: false)
+		cases.add("a guard before {what}", body: "if s >= xs.count() then return 0\n{many}{read}return xs.get(s)", refusal: false)
+		cases.add("a binding before {what}", body: "let last = xs.count() - 1\n{many}{read}return xs.get(last)", refusal: false)
+		cases.add("a binding under a guard before {what}", body: "if s >= xs.count() then return 0\nlet j = s\n{many}{read}return xs.get(j)", refusal: false)
+		cases.add("a binding whose source is assigned after {what}", body: "var source = s\nif source >= xs.count() then return 0\nlet j = source\n{many}{read}source = n\nreturn xs.get(j)", refusal: false)
+		cases.add("a guard before {what}, of an index assigned after them", body: "if s >= xs.count() then return 0\n{many}{read}s = n\nreturn xs.get(s)", refusal: true)
+		cases.add("a binding before {what}, of a count that is less after them", body: "let last = xs.count() - 1\n{many}{read}xs.clear()\nreturn xs.get(last)", refusal: true)
 	end 'forms'
+	cases.judge()
+end 'what a guard or a binding proves holds however many bindings stand before it and after it'
+
+test 'the values that two paths give two places keep what lies between them, and a chain of guards has no longest'
+	var cases = BoundCases.none()
+	cases.add("moved alike on one path", body: "var a = n\nvar b = s\nif a >= b then return 0\nif at > 3 'both'\n\ta = a + 2\n\tb = b + 2\nend 'both'\nif b < xs.count() then return xs.get(a)\nreturn 0", refusal: false)
+	cases.add("moved apart on one path", body: "var a = n\nvar b = s\nif a >= b then return 0\nif at > 3 'both'\n\ta = a + 3\n\tb = b + 1\nend 'both'\nif b < xs.count() then return xs.get(a)\nreturn 0", refusal: true)
+	cases.add("equal on one path and below on the other", body: "var a = n\nif at > 3 'same'\n\ta = s\nend 'same' else 'less'\n\tif s == 0 then return 0\n\ta = s - 1\nend 'less'\nif s < xs.count() then return xs.get(a)\nreturn 0", refusal: false)
+	cases.add("equal on one path and above on the other", body: "var a = n\nif at > 3 'same'\n\ta = s\nend 'same' else 'more'\n\ta = s + 1\nend 'more'\nif s < xs.count() then return xs.get(a)\nreturn 0", refusal: true)
+	for whole in [true, false] 'chains'
+		var chain = "let c0 = n xor s\n"
+		for k in 1 to manyBindings 'links'
+			let link = "let c{k} = c{k - 1} xor n\n"
+			chain = "{chain}{link}{"if c{k} < c{k - 1} then return 0\n" if whole or k != 50 else ""}"
+		end 'links'
+		cases.add("a chain of {manyBindings} guards{"" if whole else " that lacks one"}", body: "{chain}if c{manyBindings} < xs.count() then return xs.get(c0)\nreturn 0", refusal: not whole)
+	end 'chains'
+	cases.judge()
+end 'the values that two paths give two places keep what lies between them, and a chain of guards has no longest'
+
+test 'no key is asked for where no path goes'
+	var cases = BoundCases.none()
 	cases.add("a key where no path goes", body: "if n > 200 then return g.rows.get(n as Key)\nreturn 0", refusal: false)
 	cases.judge()
-end 'a guard proves its access however many bindings stand before it, and no key is asked for where no path goes'
+end 'no key is asked for where no path goes'
+
+// LeavingWay is a way that a path leaves the handler of a try. made is the handler as code, # being what it writes, and goesOn is
+// whether the path goes on in the function past the handler.
+type LeavingWay
+	export let name as String
+	export let made as String
+	export let goesOn as bool
+
+	static function make(name String, made String, goesOn bool) returns Self
+		return Self{name: name.clone(), made: made.clone(), goesOn: goesOn}
+	end 'make'
+
+	export function writing(write String) returns String
+		return made.replace("#", with: write)
+	end 'writing'
+end 'LeavingWay'
+
+typealias LeavingWays = Array with LeavingWay
+
+// leavingWays are the ways out of a handler for an error of a try around it, for the function's caller or for none.
+function leavingWays() returns LeavingWays
+	return [LeavingWay.make("a throw", made: "'left'\n\t#\n\tthrow Lost.lost\nend 'left'", goesOn: true), LeavingWay.make("a call that fails", made: "'left'\n\t#\n\treturn 1 if (try asked(7)) else 2\nend 'left'", goesOn: true), LeavingWay.make("a throw in an if", made: "'left'\n\t#\n\tif at > 2 then throw Lost.lost\n\treturn 0\nend 'left'", goesOn: true), LeavingWay.make("a throw at the next lap of a loop", made: "'left'\n\tfor lap in 0 upto 2 'laps'\n\t\tif lap == 1 then throw Lost.lost\n\t\t#\n\tend 'laps'\n\treturn 0\nend 'left'", goesOn: true), LeavingWay.make("a throw of a handler in the handler", made: "'left'\n\t#\n\tlet inner = try n - 101 otherwise throw Lost.lost\n\treturn inner\nend 'left'", goesOn: true), LeavingWay.make("a throw past a handler that returns", made: "'left'\n\t#\n\tlet inner = try n - 101 otherwise return 0\n\tif inner > 1 then throw Lost.lost\n\treturn inner\nend 'left'", goesOn: true), LeavingWay.make("a return", made: "'left'\n\t#\n\treturn 0\nend 'left'", goesOn: false), LeavingWay.make("a panic", made: "'left'\n\t#\n\tpanic(\"left\")\nend 'left'", goesOn: false), LeavingWay.make("a return past a handler in the handler", made: "'left'\n\t#\n\tlet inner = try n - 101 otherwise 0\n\treturn inner\nend 'left'", goesOn: false), LeavingWay.make("a return past a loop that breaks", made: "'left'\n\twhile at > 3 'laps'\n\t\t#\n\t\tif at > 5 then break 'laps'\n\tend 'laps'\n\treturn 0\nend 'left'", goesOn: false)]
+end 'leavingWays'
+
+// takenAt are, by name, the statements that take taken, a try whose handler may leave for a place in the function, each with what
+// takes the error. The last is a loop, which reads by a key of its own and then runs guard.
+function takenAt(taken String, guard String) returns StringPairs
+	return [("a try block", "try 'block'\n\tlet z = {deeper(taken)}\n\tprint(\"\{z\}\")\nend 'block' otherwise 'caught'\n\tprint(\"lost\")\nend 'caught'\n"), ("a try block, given to a call", "try 'block'\n\t_ = asked({deeper(taken)})\nend 'block' otherwise 'caught'\n\tprint(\"lost\")\nend 'caught'\n"), ("a try expression", "let z = try (1 if ({taken}) > 3 else 1) otherwise 1\nprint(\"\{z\}\")\n"), ("a try expression that is discarded", "_ = try asked({taken}) otherwise false\n"), ("an if let", "if let z = try (1 if ({taken}) > 3 else 1) 'got'\n\tprint(\"\{z\}\")\nend 'got' else 'lost'\n\tprint(\"lost\")\nend 'lost'\n"), ("an arm", "match at 'arm'\n\t3 then _ = try (1 if ({deeper(taken)}) > 3 else 1) otherwise 1\n\tdefault then print(\"arm\")\nend 'arm'\n"), ("a loop", "for turn in 0 upto 2 'turns'\n\tif l >= gs.count() or gs.get(l).ties.isEmpty() then return 0\n\tlet lent = gs.get(l).ties.get(0)\n\t_ = try (1 if ({deeper(taken)}) > 3 else 1) otherwise 1\n\tprint(\"\{turn\}\")\n\t{guard.replace("\n", with: "\n\t")}return gs.get(l).rows.get(lent.0)\nend 'turns'\n")]
+end 'takenAt'
+
+test 'a write on a path that leaves a handler counts wherever that path goes on, in the statements after it'
+	var cases = BoundCases.none()
+	let before = "var gs = [Graph.new(), Graph.new()]\nvar l = 0 as Count\nif gs.count() < 2 or gs.get(l).ties.isEmpty() then return 0\nlet tie = gs.get(l).ties.get(0)\n"
+	let after = "return gs.get(l).rows.get(tie.0)"
+	for (what, write) in [("an index", "l = 1"), ("an index, by a call", "_ = moved(l)"), ("an index, in an if", "if at > 1 then l = 1")] 'writes'
+		let guard = "if l >= gs.count() then return 0\n" if write.startsWith("_") else ""
+		for way in leavingWays() 'ways'
+			for (form, body) in takenAt("try n - 100 otherwise {way.writing(write)}", guard: guard) 'forms'
+				cases.add("{what}, {way.name}, {form}", body: "{before}{body}{guard}{"return 0" if form == "a loop" else after.clone()}", refusal: way.goesOn)
+			end 'forms'
+		end 'ways'
+		for (way, body) in [("a break of a match", "match at 'arm'\n\t3 then _ = try n - 100 otherwise 'left'\n\t\t{write}\n\t\tbreak 'arm'\n\tend 'left'\n\tdefault then print(\"arm\")\nend 'arm'\n"), ("a break of a loop", "while at > 3 'turns'\n\t_ = try n - 100 otherwise 'left'\n\t\t{write}\n\t\tbreak 'turns'\n\tend 'left'\nend 'turns'\n"), ("a continue", "for turn in 0 upto 2 'turns'\n\tlet z = try n - 100 otherwise 'left'\n\t\t{write}\n\t\tcontinue 'turns'\n\tend 'left'\n\tprint(\"\{z\}\{turn\}\")\nend 'turns'\n")] 'jumps'
+			cases.add("{what}, {way}", body: "{before}{body}{guard}{after}", refusal: true)
+		end 'jumps'
+	end 'writes'
+	cases.judge()
+end 'a write on a path that leaves a handler counts wherever that path goes on, in the statements after it'
+
+test 'a write on a path that leaves a handler counts wherever that path goes on, in the expression around it'
+	var cases = BoundCases.none()
+	// Each has # for what a try gives there, 0 or, where it says so, 1.
+	for (what, one, write, body) in [("a let", true, "xs.clear()", "let last = xs.count() - #\nreturn xs.get(last)"), ("an assignment", true, "xs.clear()", "i = xs.count() - #\nreturn xs.get(i)"), ("a let of an index that is lowered", false, "i = 0", "let q = i + #\nif i < xs.count() then return xs.get(q)\nreturn 0"), ("a comparison", false, "s = 1000", "if s < xs.count() and # == 0 'below'\n\treturn xs.get(s)\nend 'below'\nreturn 0"), ("a condition of a while", false, "s = 1000", "while s < xs.count() and # == 0 'while'\n\treturn xs.get(s)\nend 'while'\nreturn 0"), ("a bound of a for", false, "xs.clear()", "for k in 0 upto xs.count() + # 'each'\n\treturn xs.get(k)\nend 'each'\nreturn 0"), ("a key of a copy", false, "g = Graph.new()", "let k = try g.keys.clone().get(#) otherwise return 0\nreturn g.rows.get(k)")] 'takers'
+		let given = "1" if one else "0"
+		for way in leavingWays() 'ways'
+			let nested = "(try ({given} if (try n - 100 otherwise {way.writing(write)}) > 3 else {given}) otherwise {given})"
+			cases.add("{what}, {way.name}", body: body.replace("#", with: nested), refusal: way.goesOn)
+		end 'ways'
+		cases.add("{what}, a call that throws", body: body.replace("#", with: "(try ({given} if raisedAsked(s) else {given}) otherwise {given})"), refusal: write == "s = 1000")
+	end 'takers'
+	cases.add("a let, a thrown value", body: "let last = xs.count() - (try (1 if (try n - 100 otherwise throw emptiedLost(xs)) > 3 else 1) otherwise 1)\nreturn xs.get(last)", refusal: true)
+	cases.judge()
+end 'a write on a path that leaves a handler counts wherever that path goes on, in the expression around it'

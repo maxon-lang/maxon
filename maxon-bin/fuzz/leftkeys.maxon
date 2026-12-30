@@ -1,0 +1,44 @@
+// LeftWay is how a case leaves the handler of a try that fails, for a place in the function past it.
+enum LeftWay
+	blocked = "throws to a try block"
+	enclosed = "throws to a try in the same expression"
+	bound = "throws to an if let"
+	thrown = "throws what the change gives"
+	nested = "throws from a handler of its own"
+	broken = "breaks a match"
+end 'LeftWay'
+
+// leftCase reads the table of an element of an array by a key read out of that element before, where a try between the two fails: its
+// handler gives the index of the element, or another number, a new value, and leaves. The index then names an owner that the key is
+// none of, E3057, whose table ends before it. Calmed, the handler changes the other number.
+function leftCase(mutates g OrderedGen, way LeftWay, moves bool, calm bool) returns CaseText
+	let owner = "{g.helper}Owner"
+	let link = "{g.helper}Link"
+	let owners = "{g.helper}Owners"
+	let changed = "{g.helper}Changed"
+	let fails = failingNumber(g)
+	g.helpers.push(typeDeclaration("{kwType} {link}", name: link, fields: ["{kwVar} key {kwAs} NodeKey"], methods: [method("{kwStatic} {kwFunction} make(key NodeKey) {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("key: key")}"])]))
+	let makes = filledMake("{kwVar} o = Self{braced("links: {link}s.create(0), nodes: nodesOf(4)")}", fill: ["o.links.push({link}.make(o.nodes.push(9)))"])
+	g.helpers.push([aliased("{link}s", to: "Array {kwWith} {link}")])
+	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} links {kwAs} {link}s", "{kwVar} nodes {kwAs} Nodes"], methods: [makes]))
+	g.helpers.push([aliased(owners, to: "Array {kwWith} {owner}")])
+	g.helpers.push(method("{kwFunction} {changed}({kwMutates} at Count) {kwReturns} Boom", name: changed, body: ["at = 1", "{kwReturn} Boom.bang"]))
+	let target = "at" if moves and not calm else "other"
+	let change = "{target} = 1"
+	let failing = "{kwTry} {fails}(1) {kwOtherwise} "
+	let leaves = block("{failing}'left'", label: "left", body: [change.clone(), "{kwThrow} Boom.bang"])
+	let caught = "({kwTry} (1 {kwIf} ("
+	let around = ") > 0 {kwElse} 2) {kwOtherwise} 5)"
+	var body = ["{kwVar} os = {owners}.create(0)", "os.push({owner}.make(2))", "os.push({owner}.make(1))", "{kwVar} at = 0 {kwAs} Count", "{kwVar} other = 0 {kwAs} Count", "{kwIf} os.count() < 2 {kwOr} os.get(at).links.count() < 2 {kwThen} {kwReturn} 0", "{kwLet} link = os.get(at).links.get(1)"]
+	match way 'way'
+		blocked then body.append(joined(joined(["{kwTry} 'block'"], after: indented(spliced("{kwLet} got = ", lines: leaves, after: ""))), after: ["\t{printedText("no failure")}", "\t{printCall}{quoted(braced("got"))}{printClose}", "{kwEnd} 'block' {kwOtherwise} 'caught'", "\t{printCall}{quoted("")}{printClose}", "{kwEnd} 'caught'"]))
+		enclosed then body.append(spliced("_ = {caught}", lines: leaves, after: around))
+		bound then body.append(joined(spliced("{kwIf} {kwLet} got = {kwTry} (1 {kwIf} (", lines: leaves, after: ") > 0 {kwElse} 2) 'got'"), after: ["\t{printCall}{quoted(braced("got"))}{printClose}", "{kwEnd} 'got'"]))
+		thrown then body.push("_ = {caught}{failing}{kwThrow} {changed}({target}){around}")
+		nested then body.append(spliced("_ = {caught}", lines: block("{failing}'left'", label: "left", body: [change.clone(), "{kwReturn} {failing}{kwThrow} Boom.bang"]), after: around))
+		broken then body.append(labelled("{kwMatch} other", label: "arms", body: joined(spliced("0 {kwThen} _ = ", lines: block("{failing}'left'", label: "left", body: [change, "{kwBreak} 'arms'"]), after: ""), after: ["{kwDefault} {kwThen} {panicking("no arm")}"])))
+	end 'way'
+	body.push("{kwReturn} mixed(1 {kwIf} other > 0 {kwElse} 0, worth: os.get(at).nodes.get(link.key))")
+	let facts = "{KeyTaker.left.rawValue}, which {way.rawValue} and changes {"the index of the owner" if moves else "another number"}"
+	return readCase(g, body: body, result: mixedOf(0 if moves and not calm else 1, worth: 9), facts: facts, refused: moves)
+end 'leftCase'

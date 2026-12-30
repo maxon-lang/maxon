@@ -97,7 +97,7 @@ function copiedState(mutates into States, from States, at Count) returns Count
 		end 'each'
 	end 'spans'
 	into.listAt(s).fields = from.listAt(at).fields.clone()
-	into.listAt(s).relations = from.listAt(at).relations.clone()
+	into.listAt(s).compared = from.listAt(at).compared.clone()
 	into.listAt(s).dead = from.listAt(at).dead
 	return s
 end 'copiedState'
@@ -227,6 +227,31 @@ function spanOf(st States, p Place) returns Span
 	return try st.knownAt(theState, place: p) otherwise countSpan()
 end 'spanOf'
 
+// KnownGap is what one relation of a state, or one group, says of two places: hi - lo >= gap.
+type KnownGap
+	export let hi as Place
+	export let lo as Place
+	export let gap as ast.I128
+
+	static function make(consumes hi Place, consumes lo Place, consumes gap ast.I128) returns Self
+		return Self{hi: hi, lo: lo, gap: gap}
+	end 'make'
+end 'KnownGap'
+
+typealias KnownGaps = Array with KnownGap
+
+function knownGaps(st States) returns KnownGaps
+	var out = KnownGaps.create(0)
+	for (i, x) in st.listAt(theState).compared.members.enumerated() 'above'
+		for (j, y) in st.listAt(theState).compared.members.enumerated() 'below'
+			if i == j then continue 'below'
+			let between = try st.listAt(theState).compared.groupedGap(x.group, lo: y.group) otherwise continue 'below'
+			out.push(KnownGap.make(x.at.clone(), lo: y.at.clone(), gap: between.add(x.by).sub(y.by)))
+		end 'below'
+	end 'above'
+	return out
+end 'knownGaps'
+
 // holdsIn is whether a valuation is one the state describes.
 function holdsIn(st States, v Ints) returns bool
 	if st.listAt(theState).dead then return false
@@ -236,11 +261,11 @@ function holdsIn(st States, v Ints) returns bool
 	for i in 0 upto st.listAt(theState).fields.count() 'fields'
 		if not st.listAt(theState).fieldAt(i).span.has(ast.I128.fromCount(try v.get(quantityOf(st.listAt(theState).fieldAt(i).at)) otherwise panic("v: index out of range"))) then return false
 	end 'fields'
-	for i in 0 upto st.listAt(theState).relations.count() 'relations'
-		let hi = ast.I128.fromCount(try v.get(quantityOf(st.listAt(theState).relationAt(i).hi)) otherwise panic("v: index out of range"))
-		let lo = ast.I128.fromCount(try v.get(quantityOf(st.listAt(theState).relationAt(i).lo)) otherwise panic("v: index out of range"))
-		if hi.sub(lo).lt(st.listAt(theState).relationAt(i).gap) then return false
-	end 'relations'
+	for known in knownGaps(st) 'gaps'
+		let hi = ast.I128.fromCount(try v.get(quantityOf(known.hi)) otherwise panic("v: index out of range"))
+		let lo = ast.I128.fromCount(try v.get(quantityOf(known.lo)) otherwise panic("v: index out of range"))
+		if hi.sub(lo).lt(known.gap) then return false
+	end 'gaps'
 	return true
 end 'holdsIn'
 
@@ -262,9 +287,9 @@ function stateText(st States) returns String
 	for i in 0 upto st.listAt(theState).fields.count() 'fields'
 		text = "{text}, {quantityText(st.listAt(theState).fieldAt(i).at)} in {spanText(st.listAt(theState).fieldAt(i).span)}"
 	end 'fields'
-	for i in 0 upto st.listAt(theState).relations.count() 'relations'
-		text = "{text}, {quantityText(st.listAt(theState).relationAt(i).hi)} - {quantityText(st.listAt(theState).relationAt(i).lo)} >= {st.listAt(theState).relationAt(i).gap.toString()}"
-	end 'relations'
+	for known in knownGaps(st) 'gaps'
+		text = "{text}, {quantityText(known.hi)} - {quantityText(known.lo)} >= {known.gap.toString()}"
+	end 'gaps'
 	return text
 end 'stateText'
 
@@ -635,7 +660,7 @@ end 'provenAccess'
 // countAbove is the least that count lies above the place i, by their spans and by a chain of relations.
 function countAbove(st States, count Place, known Span, i Place) returns ast.I128
 	let bySpans = known.lo.sub(spanOf(st, p: i).hi)
-	let g = try st.listAt(theState).least(count, lo: i) otherwise return bySpans
+	let g = try st.listAt(theState).compared.least(count, lo: i) otherwise return bySpans
 	return ast.maxI128(bySpans, b: g)
 end 'countAbove'
 
@@ -689,7 +714,7 @@ function bindShifted(mutates st States, target Count, source Count, k FullRangeI
 	end 'moved'
 	st.listAt(theState).drop(Gone.overlapping(pt.clone()))
 	st.refine(theState, p: pt, v: within)
-	if not ps.overlaps(pt) then st.listAt(theState).equate(pt, w: ps, by: by)
+	if not ps.overlaps(pt) then st.listAt(theState).compared.equate(pt, w: ps, by: by)
 end 'bindShifted'
 
 // bindMidpoint gives the local quantity target the value 'low + (high - low) / 2', as the walk's rangeOperate and
@@ -994,12 +1019,12 @@ type Bounds
 		for i in 0 upto st.listAt(theState).fields.count() 'fields'
 			out.addSpan(quantityIn(st.listAt(theState).fieldAt(i).at, places: places), s: st.listAt(theState).fieldAt(i).span)
 		end 'fields'
-		for i in 0 upto st.listAt(theState).relations.count() 'relations'
-			out.addGap(quantityIn(st.listAt(theState).relationAt(i).hi, places: places), lo: quantityIn(st.listAt(theState).relationAt(i).lo, places: places), gap: st.listAt(theState).relationAt(i).gap)
-		end 'relations'
+		for known in knownGaps(st) 'gaps'
+			out.addGap(quantityIn(known.hi, places: places), lo: quantityIn(known.lo, places: places), gap: known.gap)
+		end 'gaps'
 		out.spanFacts = out.qs.count()
 		out.gapFacts = out.his.count()
-		if derive and st.listAt(theState).relations.count() > 0 then out.derive(st, places: places)
+		if derive and st.listAt(theState).compared.members.count() > 0 then out.derive(st, places: places)
 		return out
 	end 'of'
 
@@ -1007,7 +1032,7 @@ type Bounds
 		for hi in 0 upto quantities 'hi'
 			for lo in 0 upto quantities 'lo'
 				if hi != lo 'apart'
-					if let found = try st.listAt(theState).least(try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range")) 'found'
+					if let found = try st.listAt(theState).compared.least(try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range")) 'found'
 						self.addGap(hi, lo: lo, gap: found)
 					end 'found'
 				end 'apart'
@@ -1312,6 +1337,7 @@ end 'appendShifted'
 
 test 'relations follow chains, bindings, offsets and moves only as far as the values do'
 	checkAll(relationStates(), ops: relationOps(), u: Universe.holding(heldAtCollection))
+	checkAll(groupedStates(), ops: relationOps(), u: Universe.holding(heldAtCollection))
 end 'relations follow chains, bindings, offsets and moves only as far as the values do'
 
 // joinStates are the states the join is checked on: spans of a and count(c), at most one relation between them, and the
@@ -1342,8 +1368,38 @@ function joinStates() returns Abstracts
 end 'joinStates'
 
 test 'a join keeps only what both paths know'
-	let starts = joinStates()
-	let u = Universe.holding(heldAtCollection or heldSecond)
+	checkJoins(joinStates(), u: Universe.holding(heldAtCollection or heldSecond))
+end 'a join keeps only what both paths know'
+
+// groupedStates are states of no known span in which one of a, count(c) and n lies a constant from another, or none does, and one
+// relation holds between two of them, or none does.
+function groupedStates() returns Abstracts
+	let spans = spanChoices()
+	let qs = sideQuantities()
+	var out = Abstracts.create(0)
+	for pair in relationPairs(qs) 'grouped'
+		for by in -1 to 1 'by'
+			var tied = startState(spans, pick: Ints.create(quantities))
+			if by >= 0 then tied.listAt(theState).compared.equate(quantityPlace(pair / quantities), w: quantityPlace(pair mod quantities), by: ast.I128.fromInt(by))
+			out.push(tied.clone())
+			for related in relationPairs(qs) 'related'
+				if by < 0 and related != pair then continue 'related'
+				for gap in 0 to 2 'gap'
+					var both = tied.clone()
+					relateChoice(both, pair: related, gap: gapBias + gap)
+					out.push(both)
+				end 'gap'
+			end 'related'
+		end 'by'
+	end 'grouped'
+	return out
+end 'groupedStates'
+
+test 'a join of places a constant apart keeps only what both paths know'
+	checkJoins(groupedStates(), u: Universe.holding(heldAtCollection))
+end 'a join of places a constant apart keeps only what both paths know'
+
+function checkJoins(starts Abstracts, u Universe)
 	var v = Ints.create(quantities)
 	for i in 0 upto starts.count() 'first'
 		for j in 0 upto starts.count() 'second'
@@ -1362,7 +1418,7 @@ test 'a join keeps only what both paths know'
 			end 'values'
 		end 'second'
 	end 'first'
-end 'a join keeps only what both paths know'
+end 'checkJoins'
 
 // narrowSpans are every span from -2 to 2, with and without 0 ruled out.
 function narrowSpans() returns SpanList
@@ -1745,8 +1801,8 @@ function loopBodies() returns LoopBodies
 end 'loopBodies'
 
 // loopStates are the states a loop is entered with: none known, each span of a, count(c), count(g.0) and n, and each
-// relation between two of them. A loop's top keeps or forgets each fact by itself, by the effects of the body alone, so a
-// fact kept from a state of one fact is kept from every state that holds it, which holds of fewer valuations.
+// relation between two of them, and two that share a place. A loop's top keeps or forgets each place by itself, by the effects of
+// the body alone, and what it keeps of two through a third it makes of two facts at a time.
 function loopStates() returns Abstracts
 	let spans = spanChoices()
 	let qs = relationQuantities()
@@ -1761,6 +1817,7 @@ function loopStates() returns Abstracts
 		end 'span'
 	end 'spans'
 	appendOneRelation(out, spans: spans, pick: Ints.create(quantities), pairs: pairs)
+	out.append(groupedStates())
 	return out
 end 'loopStates'
 
