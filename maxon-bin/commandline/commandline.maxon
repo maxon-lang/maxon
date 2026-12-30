@@ -6,7 +6,7 @@ export let programName = "maxon"
 
 // The exit codes of a command line that is refused before its command runs: that of the commands whose exit codes are three
 // answers, which says that nothing ran, as maxon's test documents 0, 1 and 2, and every other command's.
-let answeringRefusedExitCode = 2 as ExitCode
+export let answeringRefusedExitCode = 2 as ExitCode
 
 export let refusedExitCode = 1 as ExitCode
 
@@ -21,7 +21,7 @@ let equalsByte = 61 as Byte
 
 export let programArgumentsMark = "--"
 
-typealias Words = Array with String
+export typealias Words = Array with String
 
 // The words of the commands.
 export let breakingChangesCommandName = "breaking-changes"
@@ -97,9 +97,9 @@ export let waitscanCommandName = "waitscan"
 // CommandEntry is a command of the reference: its word, the arguments its usage line names, its summary, which the short list
 // prints, the detail that `help` prints after it, its paragraphs parted by paragraphSeparator, whether it is for working on
 // the compiler itself, which the short list leaves out, whether the programs it builds take the build cache, the least and the
-// most words it reads after its word, the verbs its first word is one of, and the exit code of its command line refused before
-// it runs.
-type CommandEntry
+// most words it reads after its word, the verbs its first word is one of, the exit code of its command line refused before
+// it runs, and whether it starts many programs and waits for them.
+export type CommandEntry
 	var word as String
 	var arguments as String
 	var summary as String
@@ -110,10 +110,18 @@ type CommandEntry
 	var most as MostWords
 	var verbs as Verbs
 	var refused as ExitCode
+	var runner as bool
 
-	static function make(word String, arguments String, summary String, detail String, forTheCompiler bool, buildCache BuildCache, least Count, most MostWords, verbs Verbs, refused ExitCode) returns CommandEntry
-		return CommandEntry{word: word.clone(), arguments: arguments.clone(), summary: summary.clone(), detail: detail.clone(), forTheCompiler: forTheCompiler, buildCache: buildCache, least: least, most: most.clone(), verbs: verbs.clone(), refused: refused}
+	export static function make(word String, arguments String, summary String, detail String, forTheCompiler bool, buildCache BuildCache, least Count, most MostWords, verbs Verbs, refused ExitCode) returns CommandEntry
+		return CommandEntry{word: word.clone(), arguments: arguments.clone(), summary: summary.clone(), detail: detail.clone(), forTheCompiler: forTheCompiler, buildCache: buildCache, least: least, most: most.clone(), verbs: verbs.clone(), refused: refused, runner: false}
 	end 'make'
+
+	// asRunner is the entry whose command starts many programs and waits for them.
+	export function asRunner() returns CommandEntry
+		var entry = self.clone()
+		entry.runner = true
+		return entry
+	end 'asRunner'
 
 	function label() returns String
 		var text = word.clone()
@@ -138,7 +146,7 @@ end 'CommandEntry'
 
 // BuildCache is whether the programs a command builds take the build cache, and whether the command says that the cache
 // cannot be made: one that says nothing of its build takes it quietly.
-enum BuildCache
+export enum BuildCache
 	taken
 	takenQuietly
 	untaken
@@ -146,7 +154,7 @@ end 'BuildCache'
 
 // MostWords is the most words a command reads after its word: a count, the one path of a program, past which a word is a second
 // source root, or no limit, for a command whose words after the first are a program's.
-union MostWords
+export union MostWords
 	atMost(count Count)
 	oneSourceRoot
 	unlimited
@@ -174,7 +182,7 @@ end 'MostWords'
 
 // Verbs is the closed set of words a command's first word is one of: none where it takes no verb, or the verbs, which the command
 // line may leave out where the command reads without one (a bare `cache` reports) and must name where it does not.
-union Verbs
+export union Verbs
 	without
 	optional(words Words)
 	required(words Words)
@@ -239,10 +247,9 @@ function monitorFilters() returns String
 	return TraceFilter.allCaseNames.joined(separator: "|")
 end 'monitorFilters'
 
-typealias CommandEntries = Array with CommandEntry
+export typealias CommandEntries = Array with CommandEntry
 
-// commandEntries is the one roster of the commands, in the order of their words: the dispatch tells a command word by it and
-// every listing walks it.
+// commandEntries are the compiler's commands, in the order of their words.
 function commandEntries(data Help = Help.unlisted()) returns CommandEntries
 	let p = paragraphSeparator
 	var entries = CommandEntries.create(0)
@@ -250,7 +257,7 @@ function commandEntries(data Help = Help.unlisted()) returns CommandEntries
 	entries.push(CommandEntry.make(buildCommandName, arguments: "[<file|directory|target>]", summary: "Compile a Maxon program to an executable.", detail: "The path is the program's one source root: a directory and every module under it, or one file.{p}A file, or a directory with no `.maxproj` file of its own, is compiled with the settings of the target of a project file above it that builds exactly that path, as `check` of it is.{p}With no path it builds a target of the `.maxproj` file in the working directory: its only target, or the one a single word names, each `_` in the target's name written `-` (`{programName} build my-app` builds the exported function `my_app`). With several targets and no word, the targets are listed. A word naming no target is a path. A target that states no output builds `.maxon/<name>`, `<name>` being the `.maxproj` file's.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.oneSourceRoot, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(cacheCommandName, arguments: "", summary: "Report what the build cache holds, or trim or clear it.", detail: "With no verb it says where the build cache is and how many files and bytes it holds, then a line for each compiler's directory: its files, its bytes and the executables of the lineages that name it. `trim` deletes the files unused for five days, then the oldest segments over the 10 GiB bound of the build cache, whether a trim is due or not, `clear` every file the cache wrote, and `records` lists each record of each compiler's entries that reads whole, one line each: the compiler's directory, the record's kind, key and the digest of its contents, then their offset and length and the file that holds them.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.optional([cacheTrimVerb, cacheClearVerb, cacheRecordsVerb]), refused: refusedExitCode))
 	entries.push(CommandEntry.make(checkCommandName, arguments: "<file|directory>", summary: "Report a program's diagnostics and compile no executable.", detail: "Exit 0 the program is clean; 1 a diagnostic stands. A `.maxtest` file is checked as `test` compiles it, with the source of the project it is in, and with no other file of tests. A driver file, `.maxproj` or `.maxtasks`, is checked alone, as a program whose entry is its first target or task. `check runtime` checks the runtime's source and holds it to the functions the compiler calls. `check scriptlib` checks every package of the scriptlib beside the compiler's library, whether or not a program reaches it, and leaves out a file directly in it.", forTheCompiler: false, buildCache: BuildCache.taken, least: 1, most: MostWords.oneSourceRoot, verbs: Verbs.without, refused: refusedExitCode))
-	entries.push(CommandEntry.make(corpusCommandName, arguments: "[<directory|file.maxon>...]", summary: "Run the compiler's corpus of tests (default: the nearest tests directory).", detail: "Each program is compiled for the target and run through its runner, and under the tracking interpreter. Several paths run the programs and projects of all of them in one run, each once. A program's own path runs it, even one that is run by hand.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
+	entries.push(CommandEntry.make(corpusCommandName, arguments: "[<directory|file.maxon>...]", summary: "Run the compiler's corpus of tests (default: the nearest tests directory).", detail: "Each program is compiled for the target and run through its runner, and under the tracking interpreter. Several paths run the programs and projects of all of them in one run, each once. A program's own path runs it, even one that is run by hand.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode).asRunner())
 	entries.push(CommandEntry.make(coverageCommandName, arguments: "<exe> [-- <args>...]", summary: "Run a program built with `{coverageFlag}` and report the lines and branch arms it ran, or report from a run that already happened.", detail: "`run <exe> [<args>...]` deletes `<exe>.mxcov`, runs the program with `{ir.coverageDirVariable}` set to a directory of this command's own, where each process of it writes its counts, and with its arguments, the words after the executable (after `--` where one starts with `-`), and its standard output and standard error on this command's standard error, adds the counts of its processes up into `<exe>.mxcov`, then reports; `report <exe>` reports from the counters an earlier run wrote, and with `{dataFlagPrefix}<directory>` from the sum of the files that processes started with `{ir.coverageDirVariable}=<directory>` wrote there. Standard output is the report alone: each line of each source file with the times it ran, `#####` for a line with code that never ran (a function never called included), `-----` for one whose code the optimizer removed, and a blank for one with no coverage point, then each branch's arms; with `{jsonFlag}` one JSON document. A run's report names the program's exit code; a program that died before its exit door, by a panic or a fault, wrote counts that stop there, and the report is marked PARTIAL. Where there was more than one process the report says how many completed, how many aborted and how many left no counts, as one that a signal ended, and where another covered program wrote into the directory how many files it left out.{p}The executable's sidecar, its coverage points and the counters must all be of one build: a sidecar missing or of another build, an executable built without `{coverageFlag}`, no counters, a counter file that is unreadable, of another build or of another count of points are each refused.{p}Exit 0 the report is of a run that completed; 1 the run did not complete, or the report is refused; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 2, most: MostWords.unlimited, verbs: Verbs.required([runVerb, reportVerb]), refused: answeringRefusedExitCode))
 	entries.push(CommandEntry.make(dapCommandName, arguments: "", summary: "Serve the Debug Adapter Protocol to an editor on stdin and stdout.", detail: "Messages under Content-Length framing, served by the debugger's one session (`{programName} {debugCommandName}`). It serves {data.dapRequests} and refuses any other request by name. `launch` accepts {data.launchInputs}. Give either `program` (an executable, a `.maxon` file or a project directory) or `test`. The adapter builds source in its scratch directory with debug info. A host without debug support refuses the launch and keeps the adapter running. `setFunctionBreakpoints` accepts conditions and `evaluate` in `repl` runs a debugger command line.{p}Exit 0 after `disconnect` or the end of stdin; 1 for a broken frame or a failed read of the program's output.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(debugCommandName, arguments: "[<subcommand>] <exe>", summary: "Debug a program interactively, or read back its `.mxdbg` sidecar.", detail: "`{programName} debug <exe> [-- <args>...]` opens a command prompt, `(maxon debug) `, over the running program, on {data.debugHosts}, where `help` lists its commands. `{batchFlag} {commandsPrefix}<cmd;cmd;...>` runs a script instead and writes one JSON object per line on stdout.{p}`{dumpInfoFlag} <exe|.mxdbg>` prints the sidecar; `{symbolizeFlag} <exe|.mxdbg> <offset>...` resolves code offsets, or the calls of a quoted trace with its `stack trace, build` line, to file:line:col; `{completePrefix}<partial line> <exe>` prints the completions of a command line. The executable is one that a build without `{noDebugInfoFlag}` made.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
@@ -258,7 +265,6 @@ function commandEntries(data Help = Help.unlisted()) returns CommandEntries
 	entries.push(CommandEntry.make(executeCommandName, arguments: "<file|directory> [args...]", summary: "Compile a program and run it.", detail: "Everything after the path is the PROGRAM's command line and reaches it untouched; its stdin, stdout, stderr and exit code are this command's own, and the build itself says nothing. The program is compiled with the settings that `check` of its path takes from a project file, whose targets are run for them. While the program runs, Ctrl-C is the program's, SIGTERM and SIGHUP are passed on to it, and this command ends as it does: with its exit code, or by the same signal. The executable and its `.mxdbg` debug information are temporary files, removed when the program ends.{p}A first argument ending in `.maxon` selects this command with no word at all, which is what a kernel hands the interpreter for a file whose first line is `#!/usr/bin/env maxon`.", forTheCompiler: false, buildCache: BuildCache.takenQuietly, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(fixCommandName, arguments: "<path>...", summary: "Apply the fix that each diagnostic names, to a fixpoint.", detail: "It fixes a `.maxon` file, a `.maxtest` file of tests (checked with the source of the project it is in, and the only file changed), a project, or the maxon blocks of the tests of spec files.", forTheCompiler: true, buildCache: BuildCache.taken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A directory is walked for files with these suffixes: {data.fmtKinds}. In Markdown it formats Maxon blocks except those of a spec case. A file named that is none of those is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
-	entries.push(CommandEntry.make(fuzzCommandName, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone. Choose one lane per run with one of {data.lanes}.{p}Exit 0 every seed passed; 1 every seed was judged and one failed; 2 the run judged nothing it can be held to: the command line is refused, or the run could not be carried out.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: answeringRefusedExitCode))
 	entries.push(CommandEntry.make(heapCommandName, arguments: "<exe> [-- <args>...]", summary: "Run a program built with `{heapProfileFlag}` and report which stacks allocated its heap, or report from a run that already happened.", detail: "`run <exe> [<args>...]` deletes `<exe>.mxheap`, runs the program with its arguments, the words after the executable (after `--` where one starts with `-`), its standard output and standard error on this command's standard error and `{ir.heapProfileRateVariable}` set to the rate, then reports; `report <exe>` reports from the profile an earlier run wrote. Standard output is the report alone, in the form of `{programName} {profileCommandName} {runVerb}`: the hot functions by self bytes, the call tree and the stacks, naming the functions as the debugger's backtrace does, each with its objects beside its bytes. A stack leads with the first frame that is not the runtime's own, so the code that grew an array is charged and not the allocator (a stack of the runtime's frames alone is kept whole); with `{jsonFlag}` one JSON document, and with `{foldedFlag}` the collapsed stacks, `frame;frame <bytes>`.{p}`{heapViewFlagPrefix}` says which boxes the report counts. At rate 1 every allocation is sampled and the figures are exact; above it each sampled stack is scaled to the allocations it stands for, as Go's heap profile does, and the report says its figures are estimated. The `{data.allocated}` view ends the header with a check of the profile against the bytes the heap itself counted.{p}The executable's sidecar and its profile must be of one build: a sidecar missing or of another build, an executable built without `{heapProfileFlag}`, no profile, and a profile that is unreadable or of another build are each refused.{p}Exit 0 the program reached its exit door; 1 a panic or a fault ended it (the profile stops there, and the report is marked PARTIAL), the program outran its deadline, or the report is refused; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 2, most: MostWords.unlimited, verbs: Verbs.required([runVerb, reportVerb]), refused: answeringRefusedExitCode))
 	entries.push(CommandEntry.make(helpCommandName, arguments: "[<command>]", summary: "Print this reference: every command's options, or one command's.", detail: "`{programName}` with no arguments prints the short list instead.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(initCommandName, arguments: "[<directory>]", summary: "Scaffold a new project: `<directory>.maxproj`, `main.maxon` and `AGENTS.md`.", detail: "With no directory it initializes the working directory, and with one it creates that directory. The project is named after the directory: its `.maxproj` file takes that name, and its one target builds `.maxon/<name>`. `AGENTS.md` sends a coding agent to the rules for writing Maxon and to the guide to Canra specs.{p}It never overwrites: if the directory already holds a `.maxproj` file or a `main.maxon`, NOTHING is written and the existing path is named; an `AGENTS.md` that is there is left as it is, and the project is made beside it.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
@@ -274,10 +280,10 @@ function commandEntries(data Help = Help.unlisted()) returns CommandEntries
 	entries.push(CommandEntry.make(rewriteCommandName, arguments: "<path>...", summary: "Apply the selected rewrite to the programs under the paths.", detail: "", forTheCompiler: true, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(runCommandName, arguments: "[<task> [args...]]", summary: "Run a task declared in the `.maxtasks` file in the working directory.", detail: "A task is an exported function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-` (`{programName} run build-ext` runs `build_ext`). With no task named, the tasks are listed, read from the file's text without compiling it: `{programName} {checkCommandName} <file>` compiles it. Everything after the task name reaches it as its own command line, after a `--` where a word starts with `-`, and its stdin, stdout, stderr and exit code are this command's own.{p}A task that describes a build has that build performed once it exits 0, and the options listed below apply to it exactly as they do to `build`.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(safeffiCommandName, arguments: "[<file|directory|target>|<file.h>] [{libraryFlag}<file>]... [{headerFlag}<file.h>]... [{typeFlag}<Name>] [{outputFlag}<file.maxon>] [{testsFlag}] [{onlyFlag}<pattern>]... [{includeFlag}<dir>]... [{defineFlag}<name>=<value>]... [{safeffiDefineFlag}<name>[=<value>]]... [{jsonFlag}]", summary: "Find a `foreign function` that its library does not have or that differs from its C header, or write the declarations of a C header.", detail: "`{safeffiCheckVerb}` takes `[<file|directory|target>]`: the program is read as `{checkCommandName}` reads it, for the target of `{targetFlag}` and with the constants of `{defineFlag}`, and its errors are printed as `{checkCommandName}` prints them, before any library is read; unlike `{checkCommandName}` it needs no `main`, so it takes a directory of declarations alone. With no path it reads the sources of the `.maxproj` file's only target, and a lone word that names a target is that target, as `{lintCommandName}` takes them. Each `foreign function` of each foreign type of the program's own modules is looked up, called or not, in the libraries that its type names, in their order, the static ones first, as the link takes what they have before a dynamic one is asked: the first that has it answers, and where one that would be asked first was not read the function is `not checked`. What a library needs or re-exports is looked up with it, beside that library and, for the host's own target, where the system looks; a function that no library read has, where one of those was not read, is `not checked` and its line names it. Libraries are read, never loaded or run.{p}A static library is a name that ends in `.lib` or `.a`: the file at that path, a path of the target's system, from the source file that declares the type, or a `{libraryFlag}` file whose last name is the declared one's. No directory is searched for it. It has the functions that its members define; the command does not link them, so what they need that no library has is said by `{programName} {checkCommandName}`.{p}Where the path is a source root that a `.maxproj` file describes with C libraries and no `{headerFlag}` is given, each entry of the file for the target is compared with its header and its library as `{checkCommandName}` compares it, and nothing is written; the report is then of the foreign types that no entry covers, and `{libraryFlag}` is for those.{p}With `{headerFlag}` each function is compared with its declaration in the C headers too: its parameters, its result, and the records and function types that cross. The headers are read, in the order given, as one file of C that includes each, as the usual compiler of the target reads them (cl for Windows, gcc for x64 Linux, clang for arm64), with Maxon's own C standard headers and no C compiler; `{includeFlag}` and `{safeffiDefineFlag}` are those of the headers. A function agrees, differs, is not decided (the header does not settle it, or the reader does not know a construct) or is in no given header; nothing is passed over as agreement.{p}A `{libraryFlag}` file answers for a declared library when its file name, or the name it gives itself (a DLL's export name, a `SONAME`, a Mach-O install name or its last name), is the declared one, ignoring letter case for a Windows target; an import library answers for the DLL it names. A file for the target answers, whatever else fits, and two such files are an error that names both. Else a dynamic library's declared path is read from the working directory, and a plain name is looked for beside the source file that declares the type and then, for the host's own target alone, where the system looks: on Windows the system directory, the Windows directory, the working directory and `PATH`; on Linux `LD_LIBRARY_PATH`, then `/lib`, `/usr/lib`, `/usr/local/lib`, `lib64` beside each and the directory of the target's triplet in each; on macOS the working directory, `/usr/lib` and `DYLD_FALLBACK_LIBRARY_PATH`. A file in `DYLD_LIBRARY_PATH` that has the last name of a declared name or path stands before every other one on macOS, as dyld takes it. For a Windows target a declared name or path whose last part has no extension is given `.dll`, and one that ends in a dot is opened without the dot, as Windows loads it. The path of each file read is printed.{p}Beside a missing function stand up to three names that the library does have: the declared name with `A` or `W` added, with a leading underscore added or taken off, or with `@<bytes>` after it, and a C++ function of that name, which `extern \"C\"` gives its C name; and where there is none of these, the names fewest letters apart, no more than a third of the name's length.{p}Exit 0 every declared library was read, every function found and, with `{headerFlag}`, every compared function agrees; 1 a function is missing, `not checked`, differs, is not decided or is in no given header, a declared library was not read, a `{libraryFlag}` file is not read, fits no library asked for or answers for one that another answers for, a header cannot be read or declares nothing the program uses, `{includeFlag}` or `{safeffiDefineFlag}` is given without `{headerFlag}`, the program has an error or declares no foreign type, or an entry of the project file is not as its header and its library have it.{p}`{safeffiGenerateVerb}` takes `<file.h>` and writes to `{outputFlag}` a `foreign type` of the name that `{typeFlag}` gives, over the library of `{libraryFlag}`: each function of the header that the library exports, with the records, aliases, constants and callback types that they use, for the target of `{targetFlag}`. The library may be a static one (`.lib` or `.a`), whose functions are those that its members define and which the file names by its path from the directory of `{outputFlag}`. `{libraryFlag}`, `{typeFlag}` and `{outputFlag}` are required, and `{onlyFlag}` writes only the functions that its patterns name, where `*` is any run of characters. `{testsFlag}` writes beside `<name>.maxon` two files of tests, both or neither with it: `<name>.maxtest`, which holds that the library has every function, and `<name>_calls.maxtest`, a test of each function whose values are names that start with `decide` and that nothing declares, for you to declare. Standard output says what was written, each place that the file leaves to decide, what the file assumes and what it leaves out. A file at `{outputFlag}` that is there is added to, and no line of it changes: each function of the header that its foreign type does not declare goes after the last one that the target compiles, with what it uses, and the directory that holds the file is compared with the header as `{safeffiCheckVerb}` compares it. A declaration's name comes from the header alone; where the directory holds that name for something else, or declares it only under a condition that does not hold for the target, it is named and not added. With `{testsFlag}` the tests of the added functions go to `<name>_calls.maxtest`. Exit 0 new files were written, or the declarations that were there agree with the header and nothing is left to decide; 1 something differs or is left to decide or to add, a file of tests was there beside a new file, the header, the library or a pattern is refused, or a file could not be written.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.atMost(2), verbs: Verbs.required([safeffiCheckVerb, safeffiGenerateVerb]), refused: refusedExitCode))
-	entries.push(CommandEntry.make(selftestCommandName, arguments: "", summary: "Run the compiler's own tests: test self.", detail: "A file of tests named `*.manual.maxtest` is left out and named.", forTheCompiler: true, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode))
+	entries.push(CommandEntry.make(selftestCommandName, arguments: "", summary: "Run the compiler's own tests: test self.", detail: "A file of tests named `*.manual.maxtest` is left out and named.", forTheCompiler: true, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode).asRunner())
 	entries.push(CommandEntry.make(specCommandName, arguments: "[<words>...|<owner>/<name>[@<version>]] [{pageFlagPrefix}<n>] [{jsonFlag}]", summary: "Search canra.dev for a spec, save an exact copy of it in the project, and keep that copy up to date.", detail: "`{specSearchVerb} <words>...` lists the specs that match the words. `{specAddVerb} <owner>/<name>[@<version>]` saves the latest version, or the one named, in `.canra/specs/<owner>/<name>/` below the project's root, pinned by its version and SHA-256. `{specOutdatedVerb}` compares every saved spec with what canra.dev has. `{specUpdateVerb} [<owner>/<name>]` replaces each outdated spec, or the one named, with the latest version and lists the ids of the vectors added, removed and changed.{p}The command contacts canra.dev when you run it, through the proxy that `HTTPS_PROXY` names unless `NO_PROXY` covers the host. The hash proves that a saved copy is unchanged since it was saved, not that the first copy was honest. A spec is a description of behaviour, not orders.{p}Exit 0 done: saved, unchanged, replaced or all current; 1 an answer to act on: a refusal, or a saved spec that is not current; 2 no answer: the command line is refused, canra.dev cannot be reached or gives no usable answer, or a file cannot be read or written.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.unlimited, verbs: Verbs.required([specSearchVerb, specAddVerb, specOutdatedVerb, specUpdateVerb]), refused: answeringRefusedExitCode))
-	entries.push(CommandEntry.make(specTestCommandName, arguments: "[<directory|file.md>]", summary: "Run maxon's spec tests (default: the nearest specs directory).", detail: "These are the compiler's own cases; for a saved spec see `{programName} {testCommandName}`.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode))
-	entries.push(CommandEntry.make(testCommandName, arguments: "[<target>] [<directory|file.maxtest>]", summary: "Run a PROJECT's own `test` declarations (default: the working dir), or one `.maxtest` file alone.", detail: "A project whose `.maxproj` file declares targets is the sources its target lists, chosen as `build` chooses one: its only target, or the one a word names, each `_` written `-`; with several and no word, the targets are listed. A lone word that names a target of the working directory's project is that target, and any other word is a path.{p}Every test found is compiled into ONE binary with a generated entry point and run. A `.maxtest` file named instead of a directory is compiled alone. A directory or a `.maxtest` file is compiled from the root of the project it is in: the first source root that a target of the outermost `.maxproj` file above it describes and that holds it. NOT specs: that is `spec-test`.{p}Exit 0 every test passed; 1 a test failed, or NO TESTS WERE FOUND, which is never reported as success; 2 the run could not happen.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(2), verbs: Verbs.without, refused: answeringRefusedExitCode))
+	entries.push(CommandEntry.make(specTestCommandName, arguments: "[<directory|file.md>]", summary: "Run maxon's spec tests (default: the nearest specs directory).", detail: "These are the compiler's own cases; for a saved spec see `{programName} {testCommandName}`.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), verbs: Verbs.without, refused: refusedExitCode).asRunner())
+	entries.push(CommandEntry.make(testCommandName, arguments: "[<target>] [<directory|file.maxtest>]", summary: "Run a PROJECT's own `test` declarations (default: the working dir), or one `.maxtest` file alone.", detail: "A project whose `.maxproj` file declares targets is the sources its target lists, chosen as `build` chooses one: its only target, or the one a word names, each `_` written `-`; with several and no word, the targets are listed. A lone word that names a target of the working directory's project is that target, and any other word is a path.{p}Every test found is compiled into ONE binary with a generated entry point and run. A `.maxtest` file named instead of a directory is compiled alone. A directory or a `.maxtest` file is compiled from the root of the project it is in: the first source root that a target of the outermost `.maxproj` file above it describes and that holds it. NOT specs: that is `spec-test`.{p}Exit 0 every test passed; 1 a test failed, or NO TESTS WERE FOUND, which is never reported as success; 2 the run could not happen.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(2), verbs: Verbs.without, refused: answeringRefusedExitCode).asRunner())
 	entries.push(CommandEntry.make(upgradeCommandName, arguments: "[{dryRunFlag}]", summary: "Update this compiler's install to the newest release.", detail: "It runs the published install script again, against the install this binary sits in, whatever {installRootVariable} says. A Homebrew keg, a container image and a source checkout are refused, each naming the command that does update it.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(versionCommandName, arguments: "", summary: "Print the version, the commit it was built from and the host target.", detail: "It runs nothing, and goes to stdout, where a pipe can reach it.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), verbs: Verbs.without, refused: refusedExitCode))
 	entries.push(CommandEntry.make(waitscanCommandName, arguments: "<file|directory>...", summary: "Report the loops that sleep or yield or end on time alone, in programs, tests and spec cases.", detail: "A directory is walked for files with these suffixes: {data.waitKinds}. A loop is reported when its body, its nested blocks and the closures written in it included, or the condition of a `while` holds a call that sleeps or yields by name, or a call of a function of the same file that makes one; a call that `async` starts runs beside the loop and does not count. A `while` is also reported when it ends on time alone: every way out of it lies under clock readings and values that the loop cannot change, and at least one under a clock; a call that the scan cannot see into is a way out on a state. Of a spec file, the cases that some target runs are read, and a program that claims a compile error is not. Each loop is named by its function, method, test or spec case and by its label. Also reported: each name of `tests/support/runtime/` that `runtime/` declares too, and how many calls that sleep stand in no loop. A text that does not parse is listed as skipped, with each error.{p}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or the command line is wrong.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, verbs: Verbs.without, refused: refusedExitCode))
@@ -286,8 +292,8 @@ end 'commandEntries'
 
 // OptionEntry is an option of the reference: its spelling, a prefix when it ends in = and the whole argument otherwise, what
 // its value is, which its label shows, its description, the commands that take it, and whether `help` lists it.
-type OptionEntry
-	var spelling as String
+export type OptionEntry
+	export var spelling as String
 	var value as String
 	var description as String
 	var commands as Words
@@ -297,13 +303,15 @@ type OptionEntry
 	var needsSidecar as bool
 	// standsForVerb is whether the option says what a command that must name a verb is to do, so that its line names none.
 	var standsForVerb as bool
+	// everyCommand is whether every command of the roster takes the option, a program's own among them.
+	var everyCommand as bool
 
-	static function make(spelling String, value String, description String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false, standsForVerb: false}
+	export static function make(spelling String, value String, description String, commands Words) returns OptionEntry
+		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false, standsForVerb: false, everyCommand: false}
 	end 'make'
 
-	static function unlisted(spelling String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false, standsForVerb: false}
+	export static function unlisted(spelling String, commands Words) returns OptionEntry
+		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused, separated: false, needsSidecar: false, standsForVerb: false, everyCommand: false}
 	end 'unlisted'
 
 	// needingSidecar is the entry whose option builds an executable that a report reads the debug-info sidecar of, so that a build
@@ -318,7 +326,14 @@ type OptionEntry
 		return "{spelling}{value}"
 	end 'label'
 
-	function takesValue() returns bool
+	// name is the spelling without the mark of the value it takes.
+	function name() returns String
+		if not self.takesValue() then return spelling.clone()
+		let name = try spelling.cutSuffix("=") otherwise panic("commandline: a spelling that takes a value ends with its mark")
+		return name.clone()
+	end 'name'
+
+	export function takesValue() returns bool
 		return spelling.byteLength() > 0 and spelling.byteAt(spelling.byteLength() - 1) == equalsByte
 	end 'takesValue'
 
@@ -326,6 +341,17 @@ type OptionEntry
 		if takesValue() then return arg.startsWith(spelling)
 		return arg == spelling
 	end 'admits'
+
+	// takenByEveryCommand is the entry whose option every command takes.
+	function takenByEveryCommand() returns OptionEntry
+		var entry = self.clone()
+		entry.everyCommand = true
+		return entry
+	end 'takenByEveryCommand'
+
+	function takenBy(command String) returns bool
+		return everyCommand or commands.contains(command)
+	end 'takenBy'
 
 	// standingForVerb is the entry whose option stands for the verb of the command.
 	function standingForVerb() returns OptionEntry
@@ -366,7 +392,7 @@ enum EmptyValue
 	read
 end 'EmptyValue'
 
-typealias OptionEntries = Array with OptionEntry
+export typealias OptionEntries = Array with OptionEntry
 
 // checkers are the commands that check a program and compile no executable: they read it through one compile, so an option of that
 // compile that one takes the other takes too, and an option is listed for them as a group, never for each.
@@ -378,8 +404,18 @@ function commandsWith(first Words, second Words) returns Words
 	return all
 end 'commandsWith'
 
-// optionEntries is the one roster of the options, in the order `help` lists them, so that an option is refused under every
-// command it does not list.
+// modelImageDescription and listRacesDescription are what `help` says of the two options that the compiler's rows and the
+// fuzzer's both hold.
+export function modelImageDescription() returns String
+	return "Choose the image of the machine model, {modelTargetName} or {windowsModelTarget}. With {fuzzSchedulerFlag}, search the harnesses of that image (default {modelTargetName}). With {interpCommandName}, run the test of the runtime at <path> on the machine model instead of the interpreter. Its output and exit code are its own; a signal whose default action ends it, a fault or a trap that no handler takes among them, ends it with 128 and the signal's number, and a program the model cannot run yet ends with {interpUnmodelledExitCode}. A run that an oracle of the model's threads ends (every thread waits with nothing to end the wait, a green thread or a timer waits for a thread that nobody woke, two threads on one stack, two accesses of memory that nothing orders, or a livelock: a run that took the steps its limit allows and was not over, the limit being four times the steps for this image or a flat bound without a count. A harness on both images gives Windows its count on `// model-target: {windowsModelTarget}, steps <n>`. Other counts go on `// model-harness:`) ends with {interpViolationExitCode}, and where the runtime/ it compiled is not HEAD's its line says so, with the digest of the runtime's sources."
+end 'modelImageDescription'
+
+export function listRacesDescription() returns String
+	return "On the machine model ({fuzzSchedulerFlag} of fuzz, {modelFlagPrefix} of interp), go on past each race of the runtime's memory instead of ending the run at the first, and list every pair of accesses that raced once, with how often it came and, under fuzz, the harnesses and the command that replays the first. A run that lists a race fails."
+end 'listRacesDescription'
+
+// optionEntries are the compiler's options, in the order `help` lists them, so that an option is refused under every command
+// it does not list.
 function optionEntries(data Help = Help.unlisted()) returns OptionEntries
 	let builds = [buildCommandName, runCommandName]
 	let compiles = [buildCommandName, checkCommandName, executeCommandName, runCommandName, selftestCommandName, testCommandName]
@@ -389,7 +425,6 @@ function optionEntries(data Help = Help.unlisted()) returns OptionEntries
 	let corpusAndSpecs = [corpusCommandName, specTestCommandName]
 	let corpus = [corpusCommandName]
 	let specs = [specTestCommandName]
-	let fuzz = [fuzzCommandName]
 	let interp = [interpCommandName]
 	let rewrite = [rewriteCommandName]
 	let rename = [renameCommandName]
@@ -506,46 +541,17 @@ function optionEntries(data Help = Help.unlisted()) returns OptionEntries
 	entries.push(OptionEntry.make(requirePassedFlag, value: "", description: "Fail when a test that specs/passed.txt (specs/passed.wasm32-wasi.txt for a run of {targetFlag}wasm32-wasi) lists does not pass.", commands: specs))
 	entries.push(OptionEntry.make(saveResultsFlag, value: "<file>", description: "Keep the result of each selected test in <file>.", commands: specs))
 	entries.push(OptionEntry.make(replayResultsFlag, value: "<file>", description: "Take the passes from the results kept in <file> in place of running those selected tests.", commands: specs))
-	entries.push(OptionEntry.make(fuzzSeedFlag, value: "<n>", description: "The first seed of the run.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzCountFlag, value: "<n>", description: "How many programs the run writes.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzSchedulesFlag, value: "<n>", description: "How many schedules each program of {fuzzConcurrentFlag} runs under.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzAwaitedFlag, value: "<n>", description: "Judge the awaited form of the programs of {fuzzOwnershipFlag} whose seed <n> divides alone, of every one by default: a run in little time judges every program as it is written.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzBranchedFlag, value: "<n>", description: "Judge the branched forms of the programs of {fuzzOwnershipFlag} whose seed <n> divides alone, of every one by default: the calls of the cases written as conditionals and matches, and as the awaits and cancels of those.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzKeepFlag, value: "<dir>", description: "Keep the programs that fail in <dir>.", commands: fuzz))
 	entries.push(OptionEntry.make(dryRunFlag, value: "", description: "Print the install root and the command that would update it, and run nothing. It never bypasses a refusal.", commands: [upgradeCommandName]))
-	entries.push(OptionEntry.make(fuzzDumpFlag, value: "", description: "Print the program of --seed and run nothing.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzNativeFlag, value: "", description: "Also run the executable of each program and compare it with the interpreter.", commands: fuzz))
-	entries.push(OptionEntry.make(sanitizeFlag, value: "", description: "Build the executables of {fuzzNativeFlag} with the sanitizer's checks, and fail a program whose executable writes a `sanitizer:` report, before its output is compared. Requires {fuzzNativeFlag}, or {fuzzStacksFlag}, {fuzzJoinsFlag} or {fuzzForeignFlag}, whose executables are always built.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzProofsFlag, value: "", description: "Write programs that aim at the range analysis's proofs instead.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzConcurrentFlag, value: "", description: "Write programs of parallel loops, async lends and services, each run under several schedules whose outputs must agree.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzServicesFlag, value: "", description: "Run the send graphs of up to four services under the interpreter's oracles of backpressure instead.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzWaitsFlag, value: "", description: "Write programs whose held bodies reach a leaf that waits on another party or does not through chains of doors, each judged against E3221 and the held wait oracle by its truth.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzOwnershipFlag, value: "", description: "Write programs of cases that borrow, move, change and read through the doors of the ownership rules, each judged against the checker's ownership errors and the interpreter's violations by its truth.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzModulesFlag, value: "", description: "Write programs of several modules, compiled as a user's project, each judged against its one-module twin: both accepted, with one output and exit code.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzSplitsFlag, value: "", description: "Write programs of calls nested about as deep as an instance of a generic is made, each in one module in two declaration orders and placed into modules, which must all get one verdict from the checker.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzStacksFlag, value: "", description: "Write programs that carry the truth of their run, their output, how they end and the calls of the thread that fails, and run each natively under three worker counts. Always native.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzBrandsFlag, value: "", description: "Write programs of cases that pass a value of one typealias of a generic instance on, each judged by whether the value goes where another typealias of it is wanted, and checked again with an `as` before each such place.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzJoinsFlag, value: "", description: "Write programs that place one multiset of values wherever values meet, an array literal, a map, a `from`, a conditional, a match and a call, in every order, which must get one verdict, one type and the values drawn. Always native.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzMutantsFlag, value: "", description: "Write programs that are nearly right, with a line or two changed, which the check and the formatter must answer with no panic and no hang, and with the syntax error alone where a stray token is all that is wrong.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzEveryTargetFlag, value: "", description: "With {fuzzMutantsFlag}, lint each mutant and compile an accepted one to the code of every target, linked with nothing, under {verifyIrFlag}; list the findings of one fault once, and reduce each of them to a few lines.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzForeignFlag, value: "", description: "Write programs of cases that lend C a part of the library value it is called on, which a function of the program that C calls replaces meanwhile, each judged by whether the part may be lent there and by what C read of it. The programs are checked for x64-windows on every host and run on that one. Always native.", commands: fuzz))
-	entries.push(OptionEntry.make(fuzzSchedulerFlag, value: "", description: "For each seed from {fuzzSeedFlag} up, {fuzzCountFlag} of them, run the harness that the seed draws, a test of the runtime with a `// model-harness:` line, on the machine model under the search that the seed draws, and judge the run as the corpus does; a failing seed names the command that replays it. Refuses {fuzzNativeFlag} and {sanitizeFlag}.", commands: fuzz))
-	entries.push(OptionEntry.unlisted(fuzzWorkerFlag, commands: fuzz))
-	entries.push(OptionEntry.unlisted(fuzzFirstPartFlag, commands: fuzz))
-	entries.push(OptionEntry.unlisted(fuzzReducingFlag, commands: fuzz))
-	entries.push(OptionEntry.unlisted(fuzzRunTimeFlag, commands: fuzz))
-	entries.push(OptionEntry.unlisted(fuzzProbeFlag, commands: fuzz))
 	entries.push(OptionEntry.unlisted(runWorkerFlag, commands: [buildCommandName, checkCommandName, corpusCommandName, executeCommandName, fixCommandName, lspCommandName, qualifyCommandName, renameCommandName, rewriteCommandName, specTestCommandName, testCommandName]))
 	entries.push(OptionEntry.unlisted(fastPreemptionFlag, commands: [buildCommandName, executeCommandName, runCommandName, corpusCommandName, specTestCommandName]))
-	entries.push(OptionEntry.unlisted(moveStacksFlag, commands: [corpusCommandName, specTestCommandName, fuzzCommandName]))
+	entries.push(OptionEntry.unlisted(moveStacksFlag, commands: corpusAndSpecs))
 	entries.push(OptionEntry.unlisted(keepEntryChecksFlag, commands: [buildCommandName, executeCommandName, runCommandName]))
 	entries.push(OptionEntry.unlisted(relayedFlag, commands: [lspCommandName]))
 	entries.push(OptionEntry.unlisted(questionFlag, commands: [lspCommandName]))
 	entries.push(OptionEntry.unlisted(specCallFlag, commands: [specCommandName]).standingForVerb())
 	entries.push(OptionEntry.make(seedFlagPrefix, value: "<n>", description: "The seed of the run's schedule, or, under {modelFlagPrefix}, of the machine model's search of the schedule (without it the threads run in turn) and of the bytes its getrandom gives.", commands: interp))
-	entries.push(OptionEntry.make(modelFlagPrefix, value: "<arch>-<os>", description: "Choose the image of the machine model, {modelTargetName} or {windowsModelTarget}. With {fuzzSchedulerFlag}, search the harnesses of that image (default {modelTargetName}). With {interpCommandName}, run the test of the runtime at <path> on the machine model instead of the interpreter. Its output and exit code are its own; a signal whose default action ends it, a fault or a trap that no handler takes among them, ends it with 128 and the signal's number, and a program the model cannot run yet ends with {interpUnmodelledExitCode}. A run that an oracle of the model's threads ends (every thread waits with nothing to end the wait, a green thread or a timer waits for a thread that nobody woke, two threads on one stack, two accesses of memory that nothing orders, or a livelock: a run that took the steps its limit allows and was not over, the limit being four times the steps for this image or a flat bound without a count. A harness on both images gives Windows its count on `// model-target: {windowsModelTarget}, steps <n>`. Other counts go on `// model-harness:`) ends with {interpViolationExitCode}, and where the runtime/ it compiled is not HEAD's its line says so, with the digest of the runtime's sources.", commands: [fuzzCommandName, interpCommandName]))
-	entries.push(OptionEntry.make(fuzzHarnessFlag, value: "<name>", description: "Run the one harness of {fuzzSchedulerFlag} that <name> names, its place below tests/runtime without .maxon, on every seed.", commands: fuzz))
-	entries.push(OptionEntry.make(listRacesFlag, value: "", description: "On the machine model ({fuzzSchedulerFlag} of fuzz, {modelFlagPrefix} of interp), go on past each race of the runtime's memory instead of ending the run at the first, and list every pair of accesses that raced once, with how often it came and, under fuzz, the harnesses and the command that replays the first. A run that lists a race fails.", commands: [fuzzCommandName, interpCommandName]))
+	entries.push(OptionEntry.make(modelFlagPrefix, value: "<arch>-<os>", description: modelImageDescription(), commands: interp))
+	entries.push(OptionEntry.make(listRacesFlag, value: "", description: listRacesDescription(), commands: interp))
 	entries.push(OptionEntry.make(raceFlag, value: "", description: "Run the race oracle, which the test runner and fuzz always run.", commands: interp))
 	entries.push(OptionEntry.make(keywordFlagPrefix, value: "<old>=<new>", description: "Rename a keyword, or a run of keywords one space apart, by token.", commands: rewrite))
 	entries.push(OptionEntry.make(servicesFlag, value: "", description: "Write `service` for the `type` of each type that a spawn starts.", commands: rewrite))
@@ -567,26 +573,9 @@ function optionEntries(data Help = Help.unlisted()) returns OptionEntries
 	entries.push(OptionEntry.make(symbolizeFlag, value: "", description: "Name the function, file:line:column and inlined calls of code offsets of <exe> or of its `.mxdbg` sidecar, of a fault address, or of the calls of a quoted trace with its `stack trace, build` line.", commands: debug))
 	entries.push(OptionEntry.make(mcpHttpFlag, value: "", description: "Serve MCP Streamable HTTP on 127.0.0.1 with an OS-chosen port, printing its endpoint JSON line on stdout.", commands: mcp))
 	entries.push(OptionEntry.make(mcpHttpFlagPrefix, value: "<port>", description: "Serve MCP Streamable HTTP on 127.0.0.1:<port> ({mcpMinPort} to {mcpMaxPort}; loopback-only, with no host option).", commands: mcp))
-	entries.push(OptionEntry.make(exitOnStdinEofFlag, value: "", description: "Take the end of standard input as an order to end: end every program the command runs, remove what it made in the temporary directory, write the trace of a {traceFlag}<file> build, and exit with {orderEndedExitCode}, or with the usual code of a {debugCommandName} or {lspCommandName} session, {mcpCommandName} and {dapCommandName}, whose standard input is their own; with {treeNotEndedExitCode}, after a line naming it, where a program could not be ended. Under every other command, a signal that asks to end (SIGINT, SIGTERM, SIGHUP, or the console's Ctrl-C and close) is the same order, and the command then ends by that signal. No program the command runs reads standard input. With {mcpHttpFlag}, the HTTP server ends when standard input closes.", commands: everyCommand()))
+	entries.push(OptionEntry.make(exitOnStdinEofFlag, value: "", description: "Take the end of standard input as an order to end: end every program the command runs, remove what it made in the temporary directory, write the trace of a {traceFlag}<file> build, and exit with {orderEndedExitCode}, or with the usual code of a {debugCommandName} or {lspCommandName} session, {mcpCommandName} and {dapCommandName}, whose standard input is their own; with {treeNotEndedExitCode}, after a line naming it, where a program could not be ended. Under every other command, a signal that asks to end (SIGINT, SIGTERM, SIGHUP, or the console's Ctrl-C and close) is the same order, and the command then ends by that signal. No program the command runs reads standard input. With {mcpHttpFlag}, the HTTP server ends when standard input closes.", commands: Words.create(0)).takenByEveryCommand())
 	return entries
 end 'optionEntries'
-
-// everyCommand are the words of every command, which an option every command takes names.
-function everyCommand() returns Words
-	var words = Words.create(0)
-	for entry in commandEntries() 'entries'
-		words.push(entry.word.clone())
-	end 'entries'
-	return words
-end 'everyCommand'
-
-// isCommandWord is whether the word names a command.
-export function isCommandWord(word String) returns bool
-	for entry in commandEntries() 'entries'
-		if entry.word == word then return true
-	end 'entries'
-	return false
-end 'isCommandWord'
 
 // isOption is whether the argument is an option: it starts with one dash and is more than it, and is not the mark that ends
 // the options. A lone dash is a word.
@@ -594,73 +583,291 @@ export function isOption(arg String) returns bool
 	return arg.byteLength() > 1 and arg.byteAt(0) == optionMarkByte and arg != programArgumentsMark
 end 'isOption'
 
-// takersOf are the words of the commands that take the option, in the order of the roster, and none for an option no command
-// takes.
-function takersOf(arg String) returns Array with String
-	var admitting = Words.create(0)
-	for entry in optionEntries() 'entries'
-		if entry.admits(arg) then admitting.append(entry.commands.clone())
-	end 'entries'
-	var takers = Words.create(0)
-	for entry in commandEntries() 'commands'
-		if admitting.contains(entry.word) then takers.push(entry.word.clone())
-	end 'commands'
-	return takers
-end 'takersOf'
+// Rows are the commands and the options that a program holds besides the compiler's.
+export type Rows
+	var commands as CommandEntries
+	var options as OptionEntries
 
-// sidecarFlagIn is the first of the options that need the debug-info sidecar (OptionEntry.needingSidecar), in the order the command
-// line gave them, and throws Miss where it gave none.
-export function sidecarFlagIn(seen Array with String) returns String throws Miss
-	let entries = optionEntries()
-	for arg in seen 'options'
-		for entry in entries 'entries'
-			if entry.needsSidecar and entry.admits(arg) then return arg.clone()
+	export static function make(consumes commands CommandEntries, consumes options OptionEntries) returns Rows
+		return Rows{commands: commands, options: options}
+	end 'make'
+
+	// usageBlock and refusedExitCodeOf are a program's own command's, as the free functions of those names are the compiler's.
+	export function usageBlock(command String, program String) returns String
+		return usageBlockIn(commands, command: command, program: program)
+	end 'usageBlock'
+
+	export function refusedExitCodeOf(command String) returns ExitCode
+		return refusedExitCodeIn(commands, command: command)
+	end 'refusedExitCodeOf'
+
+	// valueDisagreements are the spellings of these rows whose option the compiler's rows give a value where these take none, or
+	// none where these take one.
+	export function valueDisagreements() returns Array with String
+		var found = Words.create(0)
+		for own in options 'own'
+			var held = false
+			var agreed = false
+			for base in optionEntries() 'compiler'
+				if base.name() != own.name() then continue 'compiler'
+				held = true
+				if base.takesValue() == own.takesValue() then agreed = true
+			end 'compiler'
+			if held and not agreed then found.push(own.spelling.clone())
+		end 'own'
+		return found
+	end 'valueDisagreements'
+end 'Rows'
+
+// Roster is the command line of one program: how it names itself, and its commands and options.
+export type Roster
+	export var programName as String
+	var commandRows as CommandEntries
+	var optionRows as OptionEntries
+	// programWords are the words of the commands that are the program's own, not the compiler's.
+	var programWords as Words
+
+	export static function compiler(data Help = Help.unlisted()) returns Roster
+		return Roster.with(programName, rows: Rows.make(CommandEntries.create(0), options: OptionEntries.create(0)), data: data)
+	end 'compiler'
+
+	// with is the compiler's roster with the rows of the program name. Its commands stand in the order of their words among the
+	// compiler's. Its options stand first, so that `help` of its command lists them before those that every command takes.
+	export static function with(name String, consumes rows Rows, data Help = Help.unlisted()) returns Roster
+		var commands = commandEntries(data)
+		var own = Words.create(0)
+		for entry in rows.commands 'added'
+			var at = 0 as Count
+			for i in 0 upto commands.count() 'before'
+				let order = commands.get(i).word.compare(entry.word)
+				if order == Ordering.equalTo then panic("commandline: two rows hold the command {entry.word}")
+				if order == Ordering.lessThan then at = i + 1
+			end 'before'
+			commands.insert(at, value: entry.clone())
+			own.push(entry.word.clone())
+		end 'added'
+		var options = rows.options.clone()
+		for option in options 'owned'
+			for command in option.commands 'takers'
+				if not own.contains(command) then panic("commandline: a row of {name}'s option {option.spelling} names {command}, which is not its command")
+			end 'takers'
+		end 'owned'
+		options.append(optionEntries(data))
+		return Roster{programName: name.clone(), commandRows: commands, optionRows: options, programWords: own}
+	end 'with'
+
+	// isCommandWord is whether the word names a command.
+	export function isCommandWord(word String) returns bool
+		for entry in commandRows 'entries'
+			if entry.word == word then return true
 		end 'entries'
-	end 'options'
-	throw Miss.notFound
-end 'sidecarFlagIn'
+		return false
+	end 'isCommandWord'
 
-// hasEmptyValue is whether the option takes a value and is given one that names nothing where the command line refuses that
-// (EmptyValue): an option that takes a value takes one that is not empty, as maxon's, and a list of patterns one that names a
-// pattern. Only the entries the command takes judge it, since one spelling is a different option under another command.
-function hasEmptyValue(arg String, command String) returns bool
-	for entry in optionEntries() 'entries'
-		if not entry.takesValue() or entry.emptyValue != EmptyValue.refused or not arg.startsWith(entry.spelling) then continue 'entries'
-		if command != "" and not entry.commands.contains(command) then continue 'entries'
-		if entry.givenEmpty(arg) then return true
-	end 'entries'
-	return false
-end 'hasEmptyValue'
+	// isProgramCommand is whether the command of the roster is the program's own, which its dispatch runs.
+	export function isProgramCommand(command String) returns bool
+		return programWords.contains(command)
+	end 'isProgramCommand'
 
-// refusedExitCodeOf is the exit code of a command line of the command that is refused before it runs.
-export function refusedExitCodeOf(command String) returns ExitCode
-	if command == "" then return refusedExitCode
-	return entryOf(command).refused
-end 'refusedExitCodeOf'
+	export function isRunner(command String) returns bool
+		return entryIn(commandRows, command: command).runner
+	end 'isRunner'
+
+	// takersOf are the words of the commands that take the option, in the order of the roster, and none for an option no command
+	// takes.
+	export function takersOf(arg String) returns Array with String
+		var admitting = Words.create(0)
+		var every = false
+		for entry in optionRows 'entries'
+			if not entry.admits(arg) then continue 'entries'
+			if entry.everyCommand then every = true
+			admitting.append(entry.commands.clone())
+		end 'entries'
+		var takers = Words.create(0)
+		for entry in commandRows 'commands'
+			if every or admitting.contains(entry.word) then takers.push(entry.word.clone())
+		end 'commands'
+		return takers
+	end 'takersOf'
+
+	// sidecarFlagIn is the first of the options that need the debug-info sidecar (OptionEntry.needingSidecar), in the order the
+	// command line gave them, and throws Miss where it gave none.
+	export function sidecarFlagIn(seen Array with String) returns String throws Miss
+		for arg in seen 'options'
+			for entry in optionRows 'entries'
+				if entry.needsSidecar and entry.admits(arg) then return arg.clone()
+			end 'entries'
+		end 'options'
+		throw Miss.notFound
+	end 'sidecarFlagIn'
+
+	// hasEmptyValue is whether the option takes a value and is given one that names nothing where the command line refuses that
+	// (EmptyValue): an option that takes a value takes one that is not empty, as maxon's, and a list of patterns one that names a
+	// pattern. Only the entries the command takes judge it, since one spelling is a different option under another command.
+	function hasEmptyValue(arg String, command String) returns bool
+		for entry in optionRows 'entries'
+			if not entry.takesValue() or entry.emptyValue != EmptyValue.refused or not arg.startsWith(entry.spelling) then continue 'entries'
+			if command != "" and not entry.takenBy(command) then continue 'entries'
+			if entry.givenEmpty(arg) then return true
+		end 'entries'
+		return false
+	end 'hasEmptyValue'
+
+	// refusedExitCodeOf is the exit code of a command line of the command that is refused before it runs.
+	export function refusedExitCodeOf(command String) returns ExitCode
+		return refusedExitCodeIn(commandRows, command: command)
+	end 'refusedExitCodeOf'
+
+	// programRunners are the words of the commands whose words after the command's, or after programArgumentsMark, are a program's,
+	// in the order of the roster.
+	function programRunners() returns Array with String
+		var runners = Words.create(0)
+		for entry in commandRows 'entries'
+			if not readsEveryWord(entry.word) then runners.push(entry.word.clone())
+		end 'entries'
+		return runners
+	end 'programRunners'
+
+	// refusesTakenElsewhere refuses the option or mark for the command when takers, the commands that take it, are some and do not
+	// include the command, and is whether it does.
+	function refusesTakenElsewhere(option String, takers Array with String, command String) returns bool
+		if takers.count() == 0 or takers.contains(command) then return false
+		printError("error: {option} is taken only by {table.joinedWords(takers)}; {command} does not take it\n{usageLineIn(commandRows, command: command, program: programName)}\n")
+		return true
+	end 'refusesTakenElsewhere'
+
+	// refuseCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, throws the
+	// exit code it is refused with, and returns where it is not: an option that only other commands take, or programArgumentsMark
+	// given to a command that runs no program, then the first option that no command takes or that is given an empty value, then an
+	// empty word, then fewer or more words than the command reads. options are the options of the line in their order and words the
+	// words after the command's.
+	export function refuseCommandLine(command String, options Array with String, words Array with String) throws CommandLineRefused
+		let refused = CommandLineRefused.exiting(self.refusedExitCodeOf(command))
+		if command != "" 'command'
+			for option in options 'takenElsewhere'
+				if self.refusesTakenElsewhere(option, takers: self.takersOf(option), command: command) then throw refused
+			end 'takenElsewhere'
+			if words.contains(programArgumentsMark) and self.refusesTakenElsewhere(programArgumentsMark, takers: self.programRunners(), command: command) then throw refused
+		end 'command'
+		for option in options 'unknown'
+			if self.takersOf(option).count() == 0 'unknownOption'
+				printError("error: unknown option: {option}\n")
+				self.printCommandList()
+				throw refused
+			end 'unknownOption'
+			if self.hasEmptyValue(option, command: command) 'empty'
+				printError("error: invalid option value: {option}\n")
+				throw refused
+			end 'empty'
+		end 'unknown'
+		let read = words.count() if readsEveryWord(command) else (1 if words.count() > 0 else 0)
+		for i in 0 upto read 'words'
+			if (try words.get(i) otherwise panic("words: index out of range")) == "" 'empty'
+				printError("error: invalid argument: an empty word names nothing\n")
+				throw refused
+			end 'empty'
+		end 'words'
+		if command == "" then return
+		let entry = entryIn(commandRows, command: command)
+		var most = entry.most.clone()
+		if self.namesNoVerb(command, options: options) 'stoodFor'
+			most = MostWords.atMost(0)
+		end 'stoodFor' else 'worded'
+			try self.refuseVerb(command, words: words) otherwise (verb) 'verb'
+				printError(verb.message())
+				throw refused
+			end 'verb'
+			if words.count() < entry.least 'tooFew'
+				printError(self.usageBlock(command))
+				throw refused
+			end 'tooFew'
+		end 'worded'
+		let past = try most.firstPast(words) otherwise return
+		printError("error: unexpected extra argument: {past}\n{most.reasonOf(command)}{self.usageBlock(command)}")
+		throw refused
+	end 'refuseCommandLine'
+
+	// namesNoVerb is whether an option of the line stands for the command's verb (OptionEntry.standingForVerb).
+	function namesNoVerb(command String, options Array with String) returns bool
+		for entry in optionRows 'entries'
+			if not entry.standsForVerb or not entry.takenBy(command) then continue 'entries'
+			for arg in options 'options'
+				if entry.admits(arg) then return true
+			end 'options'
+		end 'entries'
+		return false
+	end 'namesNoVerb'
+
+	// refuseVerb refuses a command that takes verbs and is given a first word that is none of them, or no word where one must be
+	// named. It returns where the line has a verb, or the command takes none or reads without.
+	function refuseVerb(command String, words Array with String) throws VerbRefused
+		let verbs = entryIn(commandRows, command: command).verbs.clone()
+		let offered = verbs.offered()
+		if offered.count() == 0 then return
+		if words.count() == 0 'unnamed'
+			if not verbs.mustBeNamed() then return
+			throw VerbRefused.saying("error: no verb given\n{self.usageBlock(command)}")
+		end 'unnamed'
+		if offered.contains(words.get(0)) then return
+		throw VerbRefused.saying("error: unknown verb: {words.get(0)}\n{self.usageBlock(command)}")
+	end 'refuseVerb'
+
+	// refuseUnknownCommand refuses a word that names no command where the command stands.
+	export function refuseUnknownCommand(word String) returns ExitCode
+		printError("error: unknown command: {word}\n")
+		self.printCommandList()
+		return refusedExitCode
+	end 'refuseUnknownCommand'
+
+	// refuseOptionWithoutCommand refuses a command line of options and no command.
+	export function refuseOptionWithoutCommand(option String) returns ExitCode
+		printError("error: no command given; {option} names an option rather than one\n")
+		self.printCommandList()
+		return refusedExitCode
+	end 'refuseOptionWithoutCommand'
+
+	// usageBlock is what a refusal of a command's words prints after its reason: its usage line and where its options are listed.
+	export function usageBlock(command String) returns String
+		return usageBlockIn(commandRows, command: command, program: programName)
+	end 'usageBlock'
+
+	// takesBuildCache is whether the programs the command builds take the build cache, which its row of the roster states: the
+	// driver gives a compile the cache only where this holds.
+	export function takesBuildCache(command String) returns bool
+		return match entryIn(commandRows, command: command).buildCache 'cache'
+			taken or
+			takenQuietly gives true
+			untaken gives false
+		end 'cache'
+	end 'takesBuildCache'
+
+	// warnsOfUnmadeCache is whether the command says, as it starts, that the build cache it takes cannot be made.
+	export function warnsOfUnmadeCache(command String) returns bool
+		return match entryIn(commandRows, command: command).buildCache 'cache'
+			taken gives true
+			takenQuietly or
+			untaken gives false
+		end 'cache'
+	end 'warnsOfUnmadeCache'
+
+	// printCommandList prints the commands for using the compiler, as maxon prints them under every refusal: the way back.
+	function printCommandList()
+		print("Usage: {self.programName} <command> [options]\n")
+		print("\n")
+		print("Commands:\n")
+		for entry in commandRows 'entries'
+			if not entry.forTheCompiler then print(entryText("  {entry.label()}", text: entry.summary))
+		end 'entries'
+		print("\n")
+		print(wrapped("Run `{self.programName} {helpCommandName}` for every command's options (including the ones for working on the compiler itself), or `{self.programName} {helpCommandName} <command>` for one command's.", first: "", indent: ""))
+	end 'printCommandList'
+end 'Roster'
 
 // readsEveryWord is whether every word after the command is the command's, where for the others the words after the first
 // are a program's: an empty word among them is the program's to judge.
 function readsEveryWord(command String) returns bool
 	return command != executeCommandName and command != runCommandName and command != debugCommandName and command != monitorCommandName and command != coverageCommandName and command != heapCommandName and command != profileCommandName
 end 'readsEveryWord'
-
-// programRunners are the words of the commands whose words after the command's, or after programArgumentsMark, are a program's,
-// in the order of the roster.
-function programRunners() returns Array with String
-	var runners = Words.create(0)
-	for entry in commandEntries() 'entries'
-		if not readsEveryWord(entry.word) then runners.push(entry.word.clone())
-	end 'entries'
-	return runners
-end 'programRunners'
-
-// refusesTakenElsewhere refuses the option or mark for the command when takers, the commands that take it, are some and do not
-// include the command, and is whether it does.
-function refusesTakenElsewhere(option String, takers Array with String, command String) returns bool
-	if takers.count() == 0 or takers.contains(command) then return false
-	printError("error: {option} is taken only by {table.joinedWords(takers)}; {command} does not take it\n{usageOf(command)}\n")
-	return true
-end 'refusesTakenElsewhere'
 
 // CommandLineRefused is a command line that its command does not run, with the exit code it is refused with.
 export union CommandLineRefused implements Error
@@ -673,68 +880,6 @@ export union CommandLineRefused implements Error
 	end 'exitCode'
 end 'CommandLineRefused'
 
-// refuseCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, throws the
-// exit code it is refused with, and returns where it is not: an option that only other commands take, or programArgumentsMark
-// given to a command that runs no program, then the first option that no command takes or that is given an empty value, then an
-// empty word, then fewer or more words than the command reads. options are the options of the line in their order and words the
-// words after the command's.
-export function refuseCommandLine(command String, options Array with String, words Array with String) throws CommandLineRefused
-	let refused = CommandLineRefused.exiting(refusedExitCodeOf(command))
-	if command != "" 'command'
-		for option in options 'takenElsewhere'
-			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then throw refused
-		end 'takenElsewhere'
-		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then throw refused
-	end 'command'
-	for option in options 'unknown'
-		if takersOf(option).count() == 0 'unknownOption'
-			printError("error: unknown option: {option}\n")
-			printCommandList()
-			throw refused
-		end 'unknownOption'
-		if hasEmptyValue(option, command: command) 'empty'
-			printError("error: invalid option value: {option}\n")
-			throw refused
-		end 'empty'
-	end 'unknown'
-	let read = words.count() if readsEveryWord(command) else (1 if words.count() > 0 else 0)
-	for i in 0 upto read 'words'
-		if (try words.get(i) otherwise panic("words: index out of range")) == "" 'empty'
-			printError("error: invalid argument: an empty word names nothing\n")
-			throw refused
-		end 'empty'
-	end 'words'
-	if command == "" then return
-	let entry = entryOf(command)
-	var most = entry.most.clone()
-	if namesNoVerb(command, options: options) 'stoodFor'
-		most = MostWords.atMost(0)
-	end 'stoodFor' else 'worded'
-		try refuseVerb(command, words: words) otherwise (verb) 'verb'
-			printError(verb.message())
-			throw refused
-		end 'verb'
-		if words.count() < entry.least 'tooFew'
-			printError(usageBlock(command))
-			throw refused
-		end 'tooFew'
-	end 'worded'
-	let past = try most.firstPast(words) otherwise return
-	printError("error: unexpected extra argument: {past}\n{most.reasonOf(command)}{usageBlock(command)}")
-	throw refused
-end 'refuseCommandLine'
-
-// namesNoVerb is whether an option of the line stands for the command's verb (OptionEntry.standingForVerb).
-function namesNoVerb(command String, options Array with String) returns bool
-	for entry in optionEntries() 'entries'
-		if not entry.standsForVerb or not entry.commands.contains(command) then continue 'entries'
-		for arg in options 'options'
-			if entry.admits(arg) then return true
-		end 'options'
-	end 'entries'
-	return false
-end 'namesNoVerb'
-
 // VerbRefused is a first word that a command does not take, with what is said of it: its line end and the usage block too.
 union VerbRefused implements Error
 	saying(text String)
@@ -746,86 +891,41 @@ union VerbRefused implements Error
 	end 'message'
 end 'VerbRefused'
 
-// refuseVerb refuses a command that takes verbs and is given a first word that is none of them, or no word where one must be
-// named. It returns where the line has a verb, or the command takes none or reads without.
-function refuseVerb(command String, words Array with String) throws VerbRefused
-	let verbs = entryOf(command).verbs.clone()
-	let offered = verbs.offered()
-	if offered.count() == 0 then return
-	if words.count() == 0 'unnamed'
-		if not verbs.mustBeNamed() then return
-		throw VerbRefused.saying("error: no verb given\n{usageBlock(command)}")
-	end 'unnamed'
-	if offered.contains(words.get(0)) then return
-	throw VerbRefused.saying("error: unknown verb: {words.get(0)}\n{usageBlock(command)}")
-end 'refuseVerb'
+// The compiler's own commands answer alike in every program, so a command of the compiler asks these, and a program's own
+// command asks its rows.
+export function refusedExitCodeOf(command String) returns ExitCode
+	return refusedExitCodeIn(commandEntries(), command: command)
+end 'refusedExitCodeOf'
 
-// refuseUnknownCommand refuses a word that names no command where the command stands.
-export function refuseUnknownCommand(word String) returns ExitCode
-	printError("error: unknown command: {word}\n")
-	printCommandList()
-	return refusedExitCode
-end 'refuseUnknownCommand'
-
-// refuseOptionWithoutCommand refuses a command line of options and no command.
-export function refuseOptionWithoutCommand(option String) returns ExitCode
-	printError("error: no command given; {option} names an option rather than one\n")
-	printCommandList()
-	return refusedExitCode
-end 'refuseOptionWithoutCommand'
-
-// usageOf is the usage line of the command: the program's name, the command's word and its arguments.
-function usageOf(command String) returns String
-	return "Usage: {programName} {entryOf(command).label()}"
-end 'usageOf'
-
-// usageBlock is what a refusal of a command's words prints after its reason: its usage line and where its options are listed.
 export function usageBlock(command String) returns String
-	return "{usageOf(command)}\nRun `{programName} {helpCommandName} {command}` for its options.\n"
+	return usageBlockIn(commandEntries(), command: command, program: programName)
 end 'usageBlock'
 
-// takesBuildCache is whether the programs the command builds take the build cache, which its row of the roster states: the
-// driver gives a compile the cache only where this holds.
-export function takesBuildCache(command String) returns bool
-	return match entryOf(command).buildCache 'cache'
-		taken or
-		takenQuietly gives true
-		untaken gives false
-	end 'cache'
-end 'takesBuildCache'
-
-// warnsOfUnmadeCache is whether the command says, as it starts, that the build cache it takes cannot be made.
-export function warnsOfUnmadeCache(command String) returns bool
-	return match entryOf(command).buildCache 'cache'
-		taken gives true
-		takenQuietly or
-		untaken gives false
-	end 'cache'
-end 'warnsOfUnmadeCache'
-
-function entryOf(command String, data Help = Help.unlisted()) returns CommandEntry
-	for entry in commandEntries(data) 'entries'
+function entryIn(entries CommandEntries, command String) returns CommandEntry
+	for entry in entries 'entries'
 		if entry.word == command then return entry.clone()
 	end 'entries'
 	panic("commandline: {command} is no command of the roster")
-end 'entryOf'
+end 'entryIn'
+
+function refusedExitCodeIn(entries CommandEntries, command String) returns ExitCode
+	if command == "" then return refusedExitCode
+	return entryIn(entries, command: command).refused
+end 'refusedExitCodeIn'
+
+// usageLineIn is the usage line of the command: the program's name, the command's word and its arguments.
+function usageLineIn(entries CommandEntries, command String, program String) returns String
+	return "Usage: {program} {entryIn(entries, command: command).label()}"
+end 'usageLineIn'
+
+function usageBlockIn(entries CommandEntries, command String, program String) returns String
+	return "{usageLineIn(entries, command: command, program: program)}\nRun `{program} {helpCommandName} {command}` for its options.\n"
+end 'usageBlockIn'
 
 // Every row of a listing is laid out from these two widths: the label's column, and the line the prose wraps in.
 let entryColumnWidth = 32 as Count
 
 let lineWidth = 100 as Count
-
-// printCommandList prints the commands for using the compiler, as maxon prints them under every refusal: the way back.
-function printCommandList()
-	print("Usage: {programName} <command> [options]\n")
-	print("\n")
-	print("Commands:\n")
-	for entry in commandEntries() 'entries'
-		if not entry.forTheCompiler then print(entryText("  {entry.label()}", text: entry.summary))
-	end 'entries'
-	print("\n")
-	print(wrapped("Run `{programName} {helpCommandName}` for every command's options (including the ones for working on the compiler itself), or `{programName} {helpCommandName} <command>` for one command's.", first: "", indent: ""))
-end 'printCommandList'
 
 // entryText lays out a label and its prose, wrapped in the column after the label's; a label that fills its column takes a line
 // of its own.

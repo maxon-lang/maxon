@@ -10,10 +10,10 @@ test 'an option is taken by the commands the roster names and by no other'
 	requireTakers("--timings", want: "build check execute lint run")
 	requireTakers("--tests", want: "check lint safeffi")
 	requireTakers("--compile-only", want: "corpus selftest spec-test test")
-	requireTakers("--seed=3", want: "fuzz interp")
+	requireTakers("--seed=3", want: "interp")
 	requireTakers("--http", want: "mcp")
 	requireTakers("--http=8080", want: "mcp")
-	requireTakers("--exit-on-stdin-eof", want: "breaking-changes build cache check corpus coverage dap debug dupescan execute fix fmt fuzz heap help init interp ircount lint lsp mcp monitor profile qualify rename rewrite run safeffi selftest spec spec-test test upgrade version waitscan")
+	requireTakers("--exit-on-stdin-eof", want: "breaking-changes build cache check corpus coverage dap debug dupescan execute fix fmt heap help init interp ircount lint lsp mcp monitor profile qualify rename rewrite run safeffi selftest spec spec-test test upgrade version waitscan")
 	requireTakers("--heap-profile", want: "build")
 	requireTakers("--view=exit", want: "heap")
 	requireTakers("--data=heap.mxheap", want: "coverage heap profile")
@@ -36,7 +36,7 @@ test 'a lone dash and the mark that ends the options are no option'
 end 'a lone dash and the mark that ends the options are no option'
 
 test 'the roster lists the commands in the order of their words'
-	let words = commandline.takersOf(commandline.exitOnStdinEofFlag)
+	let words = probeRoster().takersOf(commandline.exitOnStdinEofFlag)
 	var sorted = words.clone()
 	sorted.sort()
 	for i in 0 upto words.count() 'words'
@@ -82,28 +82,28 @@ test 'the options that need the debug-info sidecar are found by the roster in th
 end 'the options that need the debug-info sidecar are found by the roster in the order the command line gave them'
 
 function requireSidecarFlag(seen Array with String, want String)
-	let got = try commandline.sidecarFlagIn(seen) otherwise "none"
+	let got = try commandline.Roster.compiler().sidecarFlagIn(seen) otherwise "none"
 	if got != want then panic("commandline: the options {seen.count()} given need the sidecar by '{got}', not '{want}'")
 end 'requireSidecarFlag'
 
 test 'the child of a spec tool call names no verb, and takes no word'
 	let call = ["{commandline.specCallFlag}\{\}"]
-	try commandline.refuseCommandLine(commandline.specCommandName, options: call, words: StringArray.create(0)) otherwise panic("commandline: the child of a spec tool call is refused")
+	try commandline.Roster.compiler().refuseCommandLine(commandline.specCommandName, options: call, words: StringArray.create(0)) otherwise panic("commandline: the child of a spec tool call is refused")
 	var takesWord = true
-	try commandline.refuseCommandLine(commandline.specCommandName, options: call, words: [commandline.specOutdatedVerb]) otherwise 'refused'
+	try commandline.Roster.compiler().refuseCommandLine(commandline.specCommandName, options: call, words: [commandline.specOutdatedVerb]) otherwise 'refused'
 		takesWord = false
 	end 'refused'
 	if takesWord then panic("commandline: the child of a spec tool call takes a word")
 end 'the child of a spec tool call names no verb, and takes no word'
 
 function requireVerbAccepted(command String, words Array with String)
-	try commandline.refuseVerb(command, words: words) otherwise (refused) 'refused'
+	try commandline.Roster.compiler().refuseVerb(command, words: words) otherwise (refused) 'refused'
 		panic("commandline: {command} refuses its verb: {refused.message()}")
 	end 'refused'
 end 'requireVerbAccepted'
 
 function requireVerbRefused(command String, words Array with String, want String)
-	try commandline.refuseVerb(command, words: words) otherwise (refused) 'refused'
+	try commandline.Roster.compiler().refuseVerb(command, words: words) otherwise (refused) 'refused'
 		if refused.message() != want then panic("commandline: {command} refuses its verb with '{refused.message()}', not '{want}'")
 		return
 	end 'refused'
@@ -112,8 +112,52 @@ end 'requireVerbRefused'
 
 function requireTakers(arg String, want String)
 	var got = ""
-	for word in commandline.takersOf(arg) 'takers'
+	for word in commandline.Roster.compiler().takersOf(arg) 'takers'
 		got = "{got} {word}" if got != "" else word.clone()
 	end 'takers'
 	if got != want then panic("commandline: {arg} is taken by '{got}', not '{want}'")
 end 'requireTakers'
+
+// probeRows are the rows of a program with one command, `probe`, which takes an option of its own and one that the compiler
+// takes too.
+function probeRows(sharedSpelling String = commandline.sanitizeFlag) returns commandline.Rows
+	var commands = commandline.CommandEntries.create(0)
+	commands.push(commandline.CommandEntry.make("probe", arguments: "<file>", summary: "Probe.", detail: "", forTheCompiler: true, buildCache: commandline.BuildCache.untaken, least: 1, most: commandline.MostWords.atMost(1), verbs: commandline.Verbs.without, refused: 7 as ExitCode))
+	var options = commandline.OptionEntries.create(0)
+	options.push(commandline.OptionEntry.make("--probe-depth=", value: "<n>", description: "D.", commands: ["probe"]))
+	options.push(commandline.OptionEntry.make(sharedSpelling, value: "", description: "D.", commands: ["probe"]))
+	return commandline.Rows.make(commands, options: options)
+end 'probeRows'
+
+function probeRoster() returns commandline.Roster
+	return commandline.Roster.with("probe-dev", rows: probeRows())
+end 'probeRoster'
+
+test 'the command of a program is a command of that program alone'
+	let roster = probeRoster()
+	if not roster.isCommandWord("probe") or not roster.isProgramCommand("probe") then panic("commandline: the program's roster has no command of its own")
+	if not roster.isCommandWord(commandline.buildCommandName) or roster.isProgramCommand(commandline.buildCommandName) then panic("commandline: the program's roster has not the compiler's command")
+	if commandline.Roster.compiler().isCommandWord("probe") then panic("commandline: the compiler's roster has a program's command")
+end 'the command of a program is a command of that program alone'
+
+test 'an option of a program is taken by its command, and one of every command by it too'
+	let roster = probeRoster()
+	if roster.takersOf("--probe-depth=3") != ["probe"] then panic("commandline: --probe-depth= is not the program's command's alone")
+	if roster.takersOf(commandline.sanitizeFlag).count() < 2 or not roster.takersOf(commandline.sanitizeFlag).contains("probe") then panic("commandline: a spelling of both sides loses one")
+	if not roster.takersOf(commandline.exitOnStdinEofFlag).contains("probe") then panic("commandline: the program's command takes not what every command takes")
+	if commandline.Roster.compiler().takersOf("--probe-depth=3").count() != 0 then panic("commandline: the compiler's roster takes a program's option")
+end 'an option of a program is taken by its command, and one of every command by it too'
+
+test 'a program names itself in what tells the reader what to type, and its own command keeps its exit code'
+	let roster = probeRoster()
+	let want = "Usage: probe-dev probe <file>\nRun `probe-dev help probe` for its options.\n"
+	if roster.usageBlock("probe") != want then panic("commandline: the usage block is '{roster.usageBlock("probe")}'")
+	if probeRows().usageBlock("probe", program: "probe-dev") != want then panic("commandline: the rows give another usage block")
+	if roster.refusedExitCodeOf("probe") != 7 or probeRows().refusedExitCodeOf("probe") != 7 then panic("commandline: the program's command is refused with another code")
+end 'a program names itself in what tells the reader what to type, and its own command keeps its exit code'
+
+test 'a spelling that a program shares with the compiler takes a value on both sides or on neither'
+	if probeRows().valueDisagreements().count() != 0 then panic("commandline: a flag of both sides is said to disagree")
+	let valued = probeRows("{commandline.sanitizeFlag}=")
+	if valued.valueDisagreements() != ["{commandline.sanitizeFlag}="] then panic("commandline: a value where the compiler takes none is not found")
+end 'a spelling that a program shares with the compiler takes a value on both sides or on neither'
