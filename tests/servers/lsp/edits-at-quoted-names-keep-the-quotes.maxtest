@@ -1,0 +1,136 @@
+// A label, an end label, a test's name and a character are placed at their opening quote, and an edit of one writes inside its
+// quotes or before them. Each row is a document, what is asked of it and the document that the edits leave.
+
+// CursorMark stands in the text of a rename where it is asked, and in no text otherwise.
+let CursorMark = "^"
+
+let SmallAlias = "typealias Small = int(0 to 9)\n\n"
+
+let MainOpener = "function main() returns ExitCode\n"
+
+let MainCloser = "\treturn 0\nend 'main'\n"
+
+let MismatchedEndLabelCode = "E2008"
+
+let UntriedCallCode = "E3057"
+
+let FirstArgumentLabelCode = "E2052"
+
+union QuotedEdit
+	renamed(newName String)
+	repaired(code String)
+end 'QuotedEdit'
+
+type QuotedRow
+	export let what as String
+	export let fileName as String
+	export let before as String
+	export let edit as QuotedEdit
+	export let expected as String
+
+	static function rename(what String, before String, newName String, expected String, fileName String = "row.maxon") returns QuotedRow
+		return QuotedRow{what: what.clone(), fileName: fileName.clone(), before: before.clone(), edit: QuotedEdit.renamed(newName.clone()), expected: expected.clone()}
+	end 'rename'
+
+	static function repair(what String, before String, code String, expected String, fileName String = "row.maxon") returns QuotedRow
+		return QuotedRow{what: what.clone(), fileName: fileName.clone(), before: before.clone(), edit: QuotedEdit.repaired(code.clone()), expected: expected.clone()}
+	end 'repair'
+end 'QuotedRow'
+
+typealias QuotedRowArray = Array with QuotedRow
+
+// inMain is a main of body, below the declarations of above.
+function inMain(body String, above String = "") returns String
+	return "{above}{MainOpener}{body}{MainCloser}"
+end 'inMain'
+
+function renameRows() returns QuotedRowArray
+	let named = inMain("\tvar n = 0 as Small\n\twhile n < 3 'rows'\n\t\tn = n + 1\n\t\tif n == 2 then break 'rows'\n\tend 'rows'\n", above: SmallAlias)
+	let marks = inMain("\tprint(\"\{Mark.N.rawValue\}\\n\")\n", above: "enum Mark\n\t'N'\n\t'S'\nend 'Mark'\n\n")
+	let marksRenamed = inMain("\tprint(\"\{Mark.Up.rawValue\}\\n\")\n", above: "enum Mark\n\tUp = 'N'\n\t'S'\nend 'Mark'\n\n")
+	return [QuotedRow.rename("a label", before: named.replace("rows", with: "each").replace("3 'each'", with: "3 '^each'"), newName: "rows", expected: named), QuotedRow.rename("an end label", before: named.replace("rows", with: "each").replace("end 'each'", with: "end '^each'"), newName: "rows", expected: named), QuotedRow.rename("the label of a break", before: named.replace("rows", with: "each").replace("break 'each'", with: "break 'eac^h'"), newName: "rows", expected: named), QuotedRow.rename("a character that names a case", before: marks.replace("'N'", with: "'^N'"), newName: "Up", expected: marksRenamed), QuotedRow.rename("a case that a character names, at its use", before: marks.replace("Mark.N", with: "Mark.^N"), newName: "Up", expected: marksRenamed)]
+end 'renameRows'
+
+function repairRows() returns QuotedRowArray
+	let labelled = inMain("\tif true 'big'\n\t\tprint(\"big\\n\")\n\tend 'big' else 'small'\n\t\tprint(\"small\\n\")\n\tend 'small'\n")
+	let tested = "test 'a count\\'s end'\n\t_ = 1\nend 'a count\\'s end'\n"
+	let shifted = inMain("\tprint(\"\{shifted(1)\}\\n\")\n", above: "typealias Integer = int(i64.min to i64.max)\n\nfunction shifted(n Integer) returns Integer\n\treturn '0' + n\nend 'shifted'\n\n")
+	let shown = inMain("\tshown('a')\n", above: "function shown(letter Character)\n\tprint(\"\{letter\}\\n\")\nend 'shown'\n\n")
+	let noted = inMain("\t'a'.noted()\n", above: "extension Character\n\tfunction noted() returns ExitCode\n\t\tprint(\"noted\\n\")\n\t\treturn 0\n\tend 'noted'\nend 'Character'\n\n")
+	return [QuotedRow.repair("the end label of a block", before: labelled.replace("end 'small'", with: "end 'little'"), code: MismatchedEndLabelCode, expected: labelled), QuotedRow.repair("the end label of a block before its else", before: labelled.replace("end 'big'", with: "end 'b'"), code: MismatchedEndLabelCode, expected: labelled), QuotedRow.repair("the end label of a function", before: labelled.replace("end 'main'", with: "end 'start'"), code: MismatchedEndLabelCode, expected: labelled), QuotedRow.repair("the end label of a test, whose name holds a quote", before: tested.replace("end 'a count", with: "end 'one count"), code: MismatchedEndLabelCode, expected: tested, fileName: "row.maxtest"), QuotedRow.repair("a character that starts an expression", before: shifted, code: UntriedCallCode, expected: shifted.replace("return '0'", with: "return try '0'").replace("+ n\n", with: "+ n otherwise panic(\"out of range\")\n")), QuotedRow.repair("a character that is a labelled argument", before: shown.replace("shown('a')", with: "shown(letter: 'a')"), code: FirstArgumentLabelCode, expected: shown), QuotedRow.repair("a character that starts a statement that is deleted", before: inMain("\t'a'.hash()\n"), code: harness.DiscardedPureResultCode, expected: inMain("")), QuotedRow.repair("a character that starts a statement whose result is dropped", before: noted, code: harness.DiscardedImpureResultCode, expected: noted.replace("\t'a'", with: "\t_ = 'a'"))]
+end 'repairRows'
+
+// editedText is the document that the edits of row leave, and what the server answered where it offers none.
+function editedText(mutates client LspClient, row QuotedRow, directory FilePath) returns String throws LspClientError
+	harness.writeCorpusFile(directory, fileName: row.fileName, content: row.before)
+	let uri = fileUriOf(directory.join(row.fileName))
+	match row.edit 'edit'
+		renamed(newName) then return try renamedText(client, uri: uri, marked: row.before, newName: newName)
+		repaired(code) then return try repairedText(client, uri: uri, text: row.before, code: code)
+	end 'edit'
+end 'editedText'
+
+function renamedText(mutates client LspClient, uri String, marked String, newName String) returns String throws LspClientError
+	let text = marked.replace(CursorMark, with: "")
+	try client.openDocument(uri, content: text)
+	for (line, written) in marked.split("\n").enumerated() 'lines'
+		if not written.contains(CursorMark) then continue 'lines'
+		let before = try written.split(CursorMark).get(0).clone() otherwise panic("renamedText: a split of no part")
+		let atLine = try line as LspCoordinate otherwise panic("renamedText: a row of too many lines")
+		let atCharacter = before.count() as LspCoordinate
+		let answer = try client.rename(uri, line: atLine, character: atCharacter, newName: newName, edited: uri)
+		return try appliedEdits(text, edits: answer.edits)
+	end 'lines'
+	panic("renamedText: a row with no cursor")
+end 'renamedText'
+
+function repairedText(mutates client LspClient, uri String, text String, code String) returns String throws LspClientError
+	try client.openDocument(uri, content: text)
+	let published = (try client.awaitPublishedDiagnostics(uri)).items.clone()
+	for asked in try askedAtEachDiagnostic(client, uri: uri, published: published) 'asked'
+		if asked.diagnostic.code.describe() != code then continue 'asked'
+		match singleFixIn(asked.answer, diagnostic: asked.diagnostic) 'search'
+			found(fix) then return try appliedEdits(text, edits: fix.edits)
+			none(reason) then return reason.clone()
+		end 'search'
+	end 'asked'
+	return "no {code} among {projectDiagnosticsRendering(published)}"
+end 'repairedText'
+
+// rowDirectoryName names the directory of the project that the document at index of the rows of kind is alone in.
+function rowDirectoryName(kind String, index Count) returns String
+	return "lsp-quoted-{kind}-{index}"
+end 'rowDirectoryName'
+
+// otherTexts tells each row whose edits leave another text than it expects.
+function otherTexts(mutates client LspClient, kind String, rows QuotedRowArray) returns String throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	var told = ""
+	for (index, row) in rows.enumerated() 'rows'
+		let text = try editedText(client, row: row, directory: stagedProjectDiagnosticsRoot(rowDirectoryName(kind, index: index as Count)))
+		if text != row.expected then told = "{told}\n== {row.what}: expected\n{row.expected}\n== got\n{text}"
+	end 'rows'
+	return told
+end 'otherTexts'
+
+function expectEdits(kind String, rows QuotedRowArray) throws TestFailure
+	var client = LspClient.start()
+	let told = try otherTexts(client, kind: kind, rows: rows) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "editing at quoted names")
+		return
+	end 'failed'
+	client.release()
+	for index in 0 upto rows.count() 'directories'
+		harness.discardStagedDir(harness.outsideCheckoutPath(rowDirectoryName(kind, index: index)))
+	end 'directories'
+	try Expect.equal(told, expected: "", message: "an edit at a quoted name left another text")
+end 'expectEdits'
+
+test 'a rename at a label, an end label or a character that names a case writes inside the quotes'
+	try expectEdits("renames", rows: renameRows())
+end 'a rename at a label, an end label or a character that names a case writes inside the quotes'
+
+test 'a repair at an end label, a test\'s name or a character leaves the quotes of each'
+	try expectEdits("repairs", rows: repairRows())
+end 'a repair at an end label, a test\'s name or a character leaves the quotes of each'

@@ -270,6 +270,19 @@ end 'main'
 error E2010: <fragment>:4:30: Expected 'string literal' but got 'name'
 ```
 
+<!-- test: builtins-ucd.label-written-as-a-character -->
+<!-- tier: stdlib -->
+A call that stops at a table label that is no string literal is refused at the label. A character is named by its text and placed
+at its opening quote.
+```maxon
+function main() returns ExitCode
+	return __Builtins.ucdByteAt('x') as ExitCode
+end 'main'
+```
+```maxoncstderr
+error E2010: <fragment>:3:30: Expected 'string literal' but got 'x'
+```
+
 <!-- test: builtins-ucd.label-must-name-a-readable-table -->
 <!-- tier: stdlib -->
 A literal that names no table this intrinsic reads is refused with `E2070`, however it is spelled.
