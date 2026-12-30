@@ -49,7 +49,7 @@ test 'the stated rule refuses every case that breaks, and a seen door on a strai
 		for c in ownershipProgramOf(seed).cases 'cases'
 			if c.breaks() and not c.refused() then panic("fuzz: seed {seed}, {c.text()}: it breaks and the rule as stated accepts it")
 			let straight = c.conditionOf() == OwnershipCondition.straight
-			if ownershipDoorSeen(c.doorOf()) and straight and c.refused() != c.breaks() then panic("fuzz: seed {seed}, {c.text()}: a door seen precisely is refused where it does not break, or accepted where it does")
+			if isSeen(c.door) and straight and c.refused() != c.breaks() then panic("fuzz: seed {seed}, {c.text()}: a door seen precisely is refused where it does not break, or accepted where it does")
 			if c.seen() != (not c.leftOpen() and (not c.refused() or c.breaks())) then panic("fuzz: seed {seed}, {c.text()}: seen is not the absence of stated conservatism")
 			if c.refusalStage() != RefusalStage.standing and not c.refused() then panic("fuzz: seed {seed}, {c.text()}: it states a stage of a refusal and is not refused")
 			if c.codes.count() != 1 then panic("fuzz: seed {seed}, {c.text()}: it names {c.codes.count()} codes, not the one a refusal of it carries")
@@ -68,8 +68,8 @@ test 'a door states one stage for its refusals unless its shape stages it'
 	var stated = DoorStages.new()
 	for seed in 1 to ownershipTestSeeds 'seeds'
 		for c in ownershipProgramOf(seed).cases 'cases'
-			if not c.refused() or doorsStagedByShape.contains(c.doorOf()) then continue 'cases'
-			let door = ownershipDoorName(c.doorOf())
+			if not c.refused() or c.door.isStagedByShape() then continue 'cases'
+			let door = c.door.name()
 			if not stated.has(door) then stated.insert(door.clone(), value: c.refusalStage())
 			let first = try stated.get(door) otherwise panic("fuzz: {door}: no stage kept")
 			if c.refusalStage() != first then panic("fuzz: seed {seed}, {c.text()}: it states the stage {c.refusalStage().name} where another case of the door states {first.name}")
@@ -114,12 +114,32 @@ test 'a calmed case keeps its truth and the other cases their text'
 		for (i, c) in calmed.cases.enumerated() 'cases'
 			let was = try program.cases.get(i) otherwise panic("fuzz: seed {seed} calmed draws another count of cases")
 			if c.calmed() != calm.contains(c.unitNumber()) or was.calmed() then panic("fuzz: seed {seed}, {c.text()}: calmed where it was not asked, or not where it was")
-			if c.refused() != was.refused() or c.breaks() != was.breaks() or c.doorOf() != was.doorOf() then panic("fuzz: seed {seed}, {c.text()}: calming changes its truth")
+			if c.refused() != was.refused() or c.breaks() != was.breaks() or c.door.name() != was.door.name() then panic("fuzz: seed {seed}, {c.text()}: calming changes its truth")
 			if c.calmed() then continue 'cases'
 			if caseSource(now, unit: c) != caseSource(before, unit: was) then panic("fuzz: seed {seed}, {c.text()}: calming another case changes its text")
 		end 'cases'
 	end 'seeds'
 end 'a calmed case keeps its truth and the other cases their text'
+
+// isSeen is ownershipDoorSeen of the door of a case. The generator decides what a cell taken in turn breaks.
+function isSeen(door CaseDoor) returns bool
+	return match door 'door'
+		drawn(drawn) gives ownershipDoorSeen(drawn)
+		inTurn gives false
+	end 'door'
+end 'isSeen'
+
+// turnDoorRefuses is whether some cell of the door is refused, and some such cell breaks at run time. Each door has a cell that is
+// accepted, and one that breaks nothing.
+function turnDoorRefuses(door TurnDoor) returns bool
+	return match door 'door'
+		tableKeys or
+		heldForm gives true
+		takenField or
+		lazyNamed or
+		rangeLent gives false
+	end 'door'
+end 'turnDoorRefuses'
 
 // doorCanBreak is whether some draw of the door breaks at run time: a refusal stated unconditionally of a place that outlives
 // the borrow, and a scalar, which is copied, never do.
@@ -137,9 +157,6 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		lendWritten or
 		lendTuple or
 		elidedCopy or
-		takenField or
-		lazyNamed or
-		rangeLent or
 		genericLayout or
 		constantTaken or
 		tupleCarried or
@@ -216,8 +233,6 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		startedCall or
 		valueInFlight or
 		partsOrdered or
-		tableKeys or
-		heldForm or
 		lentKept gives true
 	end 'door'
 end 'doorCanBreak'
@@ -290,9 +305,6 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		hookWalk or
 		hookScope or
 		elidedCopy or
-		takenField or
-		lazyNamed or
-		rangeLent or
 		genericLayout or
 		constantTaken or
 		tupleCarried or
@@ -308,7 +320,6 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		tableKeys or
 		sortedBoxes or
 		replyDropped or
 		unendedDropped or
@@ -317,32 +328,42 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		functionGiven or
 		walkedRead or
 		fieldsDrained or
-		heldForm or
 		armTemporary or
 		lentKept gives true
 	end 'door'
 end 'doorHasTwin'
 
+// isSwarmed is whether the door is one that a seed may leave out: every seed ends with cases of the others.
+function isSwarmed(door CaseDoor) returns bool
+	return match door 'door'
+		drawn(drawn) gives not endingDoors.contains(drawn) and drawn != OwnershipDoor.startedCall and drawn != OwnershipDoor.nestedDefault
+		inTurn gives false
+	end 'door'
+end 'isSwarmed'
+
 test 'a seed passes half of the doors, and the seeds together every door, both ways'
-	let doors = OwnershipDoor.allCases
 	let half = (drawnDoors().count() + 1) / 2
-	var breaking = OwnershipDoors.create(0)
-	var clean = OwnershipDoors.create(0)
+	var breaking = StringList.create(0)
+	var clean = StringList.create(0)
 	for seed in 1 to ownershipTestSeeds 'seeds'
-		var used = OwnershipDoors.create(0)
+		var used = StringList.create(0)
 		for c in ownershipProgramOf(seed).cases 'cases'
-			// Every seed ends with cases of these, whatever its doors.
-			let ends = endingDoors.contains(c.doorOf()) or c.doorOf() == OwnershipDoor.startedCall or c.doorOf() == OwnershipDoor.nestedDefault
-			if not used.contains(c.doorOf()) and not ends then used.push(c.doorOf())
-			if c.breaks() and not breaking.contains(c.doorOf()) then breaking.push(c.doorOf())
-			if not c.breaks() and not clean.contains(c.doorOf()) then clean.push(c.doorOf())
+			let name = c.door.name()
+			if isSwarmed(c.door) and not used.contains(name) then used.push(name.clone())
+			if c.breaks() and not breaking.contains(name) then breaking.push(name.clone())
+			if not c.breaks() and not clean.contains(name) then clean.push(name.clone())
 		end 'cases'
-		if used.count() > half then panic("fuzz: seed {seed} passes {used.count()} doors, more than half of {doors.count()}")
+		if used.count() > half then panic("fuzz: seed {seed} passes {used.count()} doors, more than half of those that are drawn")
 	end 'seeds'
-	for door in doors 'doors'
-		if not breaking.contains(door) and doorCanBreak(door) then panic("fuzz: no seed breaks through {ownershipDoorName(door)}")
-		if not clean.contains(door) and doorHasTwin(door) then panic("fuzz: no seed passes {ownershipDoorName(door)} with nothing broken")
-	end 'doors'
+	for door in OwnershipDoor.allCases 'drawn'
+		let name = ownershipDoorName(door)
+		if not breaking.contains(name) and doorCanBreak(door) then panic("fuzz: no seed breaks through {name}")
+		if not clean.contains(name) and doorHasTwin(door) then panic("fuzz: no seed passes {name} with nothing broken")
+	end 'drawn'
+	for door in TurnDoor.allCases 'inTurn'
+		if not breaking.contains(door.rawValue) and turnDoorRefuses(door) then panic("fuzz: no seed breaks through {door.rawValue}")
+		if not clean.contains(door.rawValue) then panic("fuzz: no seed passes {door.rawValue} with nothing broken")
+	end 'inTurn'
 end 'a seed passes half of the doors, and the seeds together every door, both ways'
 
 // doorCanRefuse is whether the rule as SUBSET.md states it refuses some draw of the door: a lend that is only read while
@@ -352,9 +373,6 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		lendRead or
 		nestedDefault or
 		elidedCopy or
-		takenField or
-		lazyNamed or
-		rangeLent or
 		genericLayout or
 		interfaceCarried or
 		constantTaken or
@@ -433,7 +451,6 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		valueInFlight or
 		droppedDefault or
 		partsOrdered or
-		tableKeys or
 		replyDropped or
 		unendedDropped or
 		setGiven or
@@ -441,7 +458,6 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		functionGiven or
 		walkedRead or
 		fieldsDrained or
-		heldForm or
 		lentKept gives true
 	end 'door'
 end 'doorCanRefuse'
@@ -471,7 +487,6 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		functionGiven or
 		walkedRead or
 		fieldsDrained or
-		heldForm or
 		viewNarrow or
 		viewKept or
 		lentTry or
@@ -521,9 +536,6 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		hookCompare or
 		hookWalk or
 		elidedCopy or
-		takenField or
-		lazyNamed or
-		rangeLent or
 		genericLayout or
 		constantTaken or
 		tupleCarried or
@@ -539,7 +551,6 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		tableKeys or
 		sortedBoxes or
 		armTemporary or
 		lentKept gives true
@@ -550,31 +561,50 @@ end 'doorCanAccept'
 let drawnCases = 200 as Count
 
 function drawnCase(mutates rng Rand, door OwnershipDoor) returns CaseText
-	return caseText(CaseDraw.draw(rng, door: door), number: 1, calm: false)
+	return caseText(CaseDraw.draw(rng, door: CaseDoor.drawn(door)), number: 1, calm: false)
 end 'drawnCase'
+
+typealias CaseTexts = Array with CaseText
+
+// requireOutcomes fails unless cases, those of the door name, come out as the tables say they can: refused, accepted, broken and whole.
+function requireOutcomes(name String, cases CaseTexts, refuses bool, accepts bool, breaks bool, hasTwin bool)
+	var refused = false
+	var accepted = false
+	var broken = false
+	var whole = false
+	for written in cases 'cases'
+		refused = refused or written.ruled
+		accepted = accepted or not written.ruled
+		broken = broken or written.breaks
+		whole = whole or not written.breaks
+		if written.breaks and not written.ruled then panic("fuzz: {name}, {written.facts}: it breaks and the rule as stated accepts it")
+		if written.codes.count() != 1 then panic("fuzz: {name}, {written.facts}: it names {written.codes.count()} codes")
+		if written.breaks != (written.kinds.count() > 0) then panic("fuzz: {name}, {written.facts}: a break no violation shows, or violations where it does not break")
+	end 'cases'
+	if refused != refuses then panic("fuzz: {name} is refused where the table says it cannot be, or never")
+	if accepted != accepts then panic("fuzz: {name} is accepted where the table says it cannot be, or never")
+	if broken != breaks then panic("fuzz: {name} breaks where the table says it cannot, or never")
+	if whole != hasTwin then panic("fuzz: {name} has a case that breaks nothing where the table says it has none, or has none")
+end 'requireOutcomes'
 
 test 'every door comes out both accepted and refused where it can, and a case that breaks is one the rule refuses'
 	var rng = Rand.new(1)
-	for door in OwnershipDoor.allCases 'doors'
-		var refused = false
-		var accepted = false
-		var broken = false
-		var whole = false
+	for door in OwnershipDoor.allCases 'drawn'
+		var cases = CaseTexts.create(0)
 		for _ in 0 upto drawnCases 'draws'
-			let written = drawnCase(rng, door: door)
-			refused = refused or written.ruled
-			accepted = accepted or not written.ruled
-			broken = broken or written.breaks
-			whole = whole or not written.breaks
-			if written.breaks and not written.ruled then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: it breaks and the rule as stated accepts it")
-			if written.codes.count() != 1 then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: it names {written.codes.count()} codes")
-			if written.breaks != (written.kinds.count() > 0) then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: a break no violation shows, or violations where it does not break")
+			cases.push(drawnCase(rng, door: door))
 		end 'draws'
-		if refused != doorCanRefuse(door) then panic("fuzz: {ownershipDoorName(door)} is refused where the table says it cannot be, or never")
-		if accepted != doorCanAccept(door) then panic("fuzz: {ownershipDoorName(door)} is accepted where the table says it cannot be, or never")
-		if broken != doorCanBreak(door) then panic("fuzz: {ownershipDoorName(door)} breaks where the table says it cannot, or never")
-		if whole != doorHasTwin(door) then panic("fuzz: {ownershipDoorName(door)} has a case that breaks nothing where the table says it has none, or has none")
-	end 'doors'
+		requireOutcomes(ownershipDoorName(door), cases: cases, refuses: doorCanRefuse(door), accepts: doorCanAccept(door), breaks: doorCanBreak(door), hasTwin: doorHasTwin(door))
+	end 'drawn'
+	for door in TurnDoor.allCases 'inTurn'
+		var cases = CaseTexts.create(0)
+		for turn in 0 upto drawnCases 'turns'
+			for cell in door.cellsInTurn(turn) 'cells'
+				cases.push(cell.write(rng.uint64(), helper: caseHelper(1), calm: false))
+			end 'cells'
+		end 'turns'
+		requireOutcomes(door.rawValue, cases: cases, refuses: turnDoorRefuses(door), accepts: true, breaks: turnDoorRefuses(door), hasTwin: true)
+	end 'inTurn'
 end 'every door comes out both accepted and refused where it can, and a case that breaks is one the rule refuses'
 
 // shapeSeen is whether some case's facts say shape.
@@ -1104,7 +1134,7 @@ test 'a lent tuple is changed each way through every reach'
 	var seen = StringList.create(0)
 	for at in 0 upto drawnCases * 32 'draws'
 		// lendWritten as it draws a tuple, and lendTuple.
-		var d = CaseDraw.draw(rng, door: OwnershipDoor.lendWritten if at mod 2 == 0 else OwnershipDoor.lendTuple)
+		var d = CaseDraw.draw(rng, door: CaseDoor.drawn(OwnershipDoor.lendWritten if at mod 2 == 0 else OwnershipDoor.lendTuple))
 		d.lent.word = LentWord.tuple
 		d.lent.listed = false
 		let written = caseText(d, number: 1, calm: false)
