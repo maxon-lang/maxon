@@ -2637,7 +2637,8 @@ ByteArray` first. `maxon-bin/backend/golden.maxtest` holds the shipped encoders 
 every form, choice and sequence that the Go compiler's x64 assembler wrote, at registers `rax` to `r15`, displacements from
 none to 32 bits, bases of `rsp`, `rbp`, `r12` and `r13`, immediates at the limits of each kind and every condition code
 (`maxon-bin/backend/testdata/x64.golden`), and the forms added after that assembler was removed (the indexed and atomic forms, a
-word load and store at a base plus an index, `or` and `xor` with an immediate, the three-address `imul` with an immediate, the
+word load and store at a base plus an index, the loads and stores of 1, 2 and 4 bytes at a scaled index and the loads that
+sign-extend at a base and a displacement, `or` and `xor` with an immediate, the three-address `imul` with an immediate, the
 shifts by a constant, `cmp` of a register with memory, the 32-bit zeroing `xor`, `leave`, and the forms of the VEX prefix,
 BMI2 and the search of bytes: `rorx`, `shlx`, `shrx`, `sarx` and `andn` of 64 and of 32 bits, `vzeroupper`, the VEX twins of
 the xmm forms (below), `pcmpeqb`, `pmovmskb` and `xgetbv`) at encodings written from the Intel manual and read back with
@@ -2668,7 +2669,7 @@ counterpart differ in the length bit alone, which `'the x64 256-bit forms encode
 a counterpart of and are rows of their own: `Vperm2i128YmmRegRegRegImm8`, `Vinserti128YmmRegRegRegImm8`, `VpblenddYmmRegRegRegImm8` and `Vbroadcasti128YmmRegRip`. No form reads a 32-byte constant: the
 constants are 16 bytes, a 256-bit one is made of its halves (`vbroadcasti128` of the 16 bytes in both). Every one is compared with the bytes of LLVM's assembler (clang 22, read back with `llvm-objdump`) in
 `maxon-bin/backend/testdata/x64.literal` (at least one line of each, and both prefix lengths), and some are in `maxon-bin/backend/pe.maxtest`. The machine IR's tables know a twin's counterpart (`isa.Form.WideTwin`: `wideTwin` of
-`machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has 267 forms and `isa.FormRange`, the FormIDs each
+`machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has ~300 forms and `isa.FormRange`, the FormIDs each
 instruction set has, is 512 (arm64's range starts there).
 
 The allocation columns are what the machine IR asks of a form (see "The machine IR"), and the generator refuses a table in
@@ -2706,7 +2707,8 @@ as one instruction that makes its result from its immediate alone, so the alloca
 spill it. arm64's forms are the FormIDs from 512. `maxon-bin/backend/golden.maxtest` holds every form's shipped encoder,
 at the registers 0, 1, 30 and `sp`, the limits of each field and every condition, to the words that the Go toolchain's arm64
 assembler wrote (`maxon-bin/backend/testdata/arm64.golden`); the words no assembler syntax gives (adrp, adr, a write of `sp`) are
-written from the Arm manual and the search of bytes is LLVM's (`arm64.literal`), and `arm64IsLogicalImmediate` is held to
+written from the Arm manual, as are the loads that sign-extend at an unscaled offset or a register index, and the search of
+bytes is LLVM's (`arm64.literal`), and `arm64IsLogicalImmediate` is held to
 logical immediates of every element size and to words that are none. `selftest` runs the generated Maxon on a set of them
 by name as well (`maxon-bin/backend/arm64.maxtest`).
 
