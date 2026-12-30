@@ -1,0 +1,199 @@
+// A run's reaper may be ended at any moment, before it has told the start of the run what became of the program. The start fails where the program
+// never ran, with the error of its execve where that was refused, and else it is a start: the program runs, and the end of its tree says that a
+// part may run on. A start that finds the program ended and waited for by another fails as a tree that was not ended.
+//
+// Each reaper but the last is killed at a system call of its own or of its clone of the program, which a filter of the program's one thread, which
+// both start with, hands over to a thread of the test. The last is killed by hand, at the hold of a start that its reaper has answered.
+// with: runtime/denials
+// with: runtime/ends
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes shell
+// deadline-ms: 60000
+//> after its answer, the program gone: the start fails as a tree not ended: true
+//> before its clone of the program: the start fails: true
+//> before the clone's last steps: the program runs, and its tree's end is unconfirmed: true
+//> before the execve: the program runs, and its tree's end is unconfirmed: true
+//> before a refused execve: the start fails by the refusal: true
+//> after the execve: the program runs, and its tree's end is unconfirmed: true
+//> before the execve of a program that is traced: the start is one: true, and its tree's end is unconfirmed: true
+//> a refused execve whose reaper runs on: the start fails by the refusal: true
+
+let runLine = "run"
+
+// What the thread that answers is told: the descriptor of the calls; the number of the call to act at, 0 for none; whether the reaper makes it or
+// its clone; whether the reaper is killed there; the errno that the call is answered with, 0 to have it go on. And what it tells: the reaper of the
+// start, the first process that makes a call of one, and whether it has ended.
+let callsOffset = 0 as Count
+
+let actsAtOffset = 8 as Count
+
+let ofReaperOffset = 16 as Count
+
+let killsOffset = 24 as Count
+
+let errnoOffset = 32 as Count
+
+let reaperOffset = 40 as Count
+
+let endedOffset = 48 as Count
+
+let answersBytes = 56 as Count
+
+let numbersCount = 4 as Count
+
+let boundNanos = 20000 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	programGone(rendezvous)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let answers = keep(answersBytes)
+	fillWords(answers, bytes: answersBytes, word: 0)
+	let numbers = __Raw.frameBuffer(numbersCount * wordBytes)
+	__Raw.storeWord(numbers, offset: 0, value: linuxSysExecve)
+	__Raw.storeWord(numbers, offset: wordBytes, value: linuxSysSignalfd4)
+	__Raw.storeWord(numbers, offset: 2 * wordBytes, value: linuxSysDup3)
+	__Raw.storeWord(numbers, offset: 3 * wordBytes, value: linuxSysSetsid)
+	// The thread is made before the filter, so that no call of its own waits for it.
+	let answering = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("answersCalls"), argument: answers)
+	if answering == 0 then panic("no thread answers")
+	__Raw.storeRelease(answers, offset: callsOffset, value: callsOfNumbersHandedOver(numbers, count: numbersCount))
+	testStateChanged(schedulerOfThread())
+	actsAt(answers, number: linuxSysSignalfd4, ofReaper: true, kills: true)
+	print("before its clone of the program: the start fails: {started(rendezvous, flags: 0) == noHandle}\n")
+	runsOn(answers, rendezvous: rendezvous, number: linuxSysDup3, ofReaper: false, step: "before the clone's last steps")
+	runsOn(answers, rendezvous: rendezvous, number: linuxSysExecve, ofReaper: false, step: "before the execve")
+	actsAt(answers, number: linuxSysExecve, ofReaper: false, kills: true, errno: linuxEacces)
+	print("before a refused execve: the start fails by the refusal: {refused(rendezvous)}\n")
+	runsOn(answers, rendezvous: rendezvous, number: linuxSysSetsid, ofReaper: true, step: "after the execve")
+	tracedRunsOn(answers, rendezvous: rendezvous)
+	actsAt(answers, number: linuxSysExecve, ofReaper: false, kills: false, errno: linuxEacces)
+	print("a refused execve whose reaper runs on: the start fails by the refusal: {refused(rendezvous)}\n")
+	rendezvousClose(rendezvous)
+	if __Raw.syscall0(linuxSysSetsid) != __Raw.wrappingSub(0, right: linuxEperm) then panic("the last call got another answer")
+	awaitCount(answers, offset: endedOffset, count: 1)
+	closeFd(__Raw.loadWord(answers, offset: callsOffset))
+	schedUnpin()
+	return 0
+end 'main'
+
+// started is what the start of a program that says its line at the rendezvous answers.
+function started(rendezvous Count, flags Count) returns Count
+	return tokensSpawned(memberTokens(runLine, port: portOfRendezvous(rendezvous)), argc: memberTokenCount, output: spawnOutputDiscard, flags: flags)
+end 'started'
+
+// refused is whether a start fails with the error of the execve's refusal.
+function refused(rendezvous Count) returns bool
+	return started(rendezvous, flags: 0) == noHandle and failureCodeOf(subprocessLastErrorCode()) == codeAccessDenied
+end 'refused'
+
+function actsAt(answers Count, number Count, ofReaper bool, kills bool, errno Count = 0)
+	__Raw.storeWord(answers, offset: reaperOffset, value: 0)
+	__Raw.storeWord(answers, offset: ofReaperOffset, value: set if ofReaper else unset)
+	__Raw.storeWord(answers, offset: killsOffset, value: set if kills else unset)
+	__Raw.storeWord(answers, offset: errnoOffset, value: errno)
+	__Raw.storeRelease(answers, offset: actsAtOffset, value: number)
+end 'actsAt'
+
+function runsOn(answers Count, rendezvous Count, number Count, ofReaper bool, step String)
+	actsAt(answers, number: number, ofReaper: ofReaper, kills: true)
+	let handle = started(rendezvous, flags: 0)
+	let member = heldMember(rendezvous, line: runLine, step: "the program of the start {step}")
+	var unconfirmed = false
+	if handle != noHandle and handle != startTreeNotEnded 'began'
+		unconfirmed = subprocessEndTree(handle) == endTreeUnconfirmed and failureStepOf(subprocessLastErrorCode()) == failureStepUntold
+		subprocessReleaseHandle(handle)
+	end 'began'
+	memberLetGo(member)
+	print("{step}: the program runs, and its tree's end is unconfirmed: {unconfirmed}\n")
+end 'runsOn'
+
+// tracedRunsOn has the program stopped at its execve, which its tracer, this thread, never lets go on: it says nothing at the rendezvous.
+function tracedRunsOn(answers Count, rendezvous Count)
+	actsAt(answers, number: linuxSysExecve, ofReaper: false, kills: true)
+	let handle = started(rendezvous, flags: spawnFlagTraced)
+	let began = handle != noHandle and handle != startTreeNotEnded
+	var unconfirmed = false
+	if began 'began'
+		unconfirmed = subprocessEndTree(handle) == endTreeUnconfirmed
+		subprocessReleaseHandle(handle)
+	end 'began'
+	print("before the execve of a program that is traced: the start is one: {began}, and its tree's end is unconfirmed: {unconfirmed}\n")
+end 'tracedRunsOn'
+
+// programGone holds a start that its reaper has answered until neither the reaper nor the program is left.
+function programGone(rendezvous Count)
+	let answer = alloc(wordBytes)
+	let place = alloc(2 * wordBytes)
+	__Raw.storeWord(place, offset: 0, value: rendezvous)
+	__Raw.storeWord(place, offset: wordBytes, value: answer)
+	let starting = startHeld(__Raw.codeAddress("startsHeld"), argument: place, holds: testHoldHolderMade, step: "the start")
+	let member = heldMember(rendezvous, line: runLine, step: "the program of the held start")
+	let program = memberPid(member)
+	killedAndEnded(parentOf(program))
+	killedAndEnded(program)
+	if not lookUntil(UnsignalledState.reapedByAnother(program), withinNanos: boundNanos) then panic("the program was not waited for")
+	memberLetGo(member)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	_ = greenAwait(starting)
+	print("after its answer, the program gone: the start fails as a tree not ended: {__Raw.loadWord(answer, offset: 0) == startTreeNotEnded}\n")
+	free(place)
+	free(answer)
+end 'programGone'
+
+function startsHeld(g Count) returns Count
+	let place = greenArgument(g, index: 0)
+	__Raw.storeWord(__Raw.loadWord(place, offset: wordBytes), offset: 0, value: started(__Raw.loadWord(place, offset: 0), flags: 0))
+	return 0
+end 'startsHeld'
+
+// killedAndEnded kills a process and returns once it has ended, whoever waits for it.
+function killedAndEnded(pid Count)
+	let process = pidfdOpened(pid)
+	if failed(process) then panic("the process {pid} did not open")
+	if failed(pidfdSendSignal(process, number: killSignal)) then panic("the process {pid} took no kill")
+	if not readableBy(process, bound: eventDeadline(boundNanos)) then panic("the process {pid} did not end")
+	closeFd(process)
+end 'killedAndEnded'
+
+function filtered(answers Count) returns bool
+	return __Raw.loadAcquire(answers, offset: callsOffset) != 0
+end 'filtered'
+
+// answersCalls answers each call that is handed over, up to the one that the test itself makes. It waits in the system for each, so a call alone
+// ends it, and the count of the live boxes at the program's end waits for it as for every thread of the scheduler's (quiesceForCount).
+function answersCalls(context Count)
+	let answers = testThreadArgument(context)
+	watchUntil(__Raw.codeAddress("filtered"), argument: answers)
+	let calls = __Raw.loadWord(answers, offset: callsOffset)
+	let call = __Raw.frameBuffer(handedBytes)
+	var over = false
+	while not over 'answers'
+		if handedCallTaken(calls, call: call) 'taken'
+			let last = handedCallNumber(call) == linuxSysSetsid and handedCallMaker(call) == osProcessId()
+			let given = handedCallGiven(calls, call: call, errno: linuxEperm if last else answered(answers, call: call))
+			over = last and given
+		end 'taken'
+	end 'answers'
+	countTold(answers, offset: endedOffset)
+	endTestThread(context)
+end 'answersCalls'
+
+// answered is the errno that a call of a start is given, once what is to be done at it is.
+function answered(answers Count, call Count) returns Count
+	let maker = handedCallMaker(call)
+	if __Raw.loadWord(answers, offset: reaperOffset) == 0 then __Raw.storeWord(answers, offset: reaperOffset, value: maker)
+	let reaper = __Raw.loadWord(answers, offset: reaperOffset)
+	if __Raw.loadAcquire(answers, offset: actsAtOffset) != handedCallNumber(call) then return 0
+	if (__Raw.loadWord(answers, offset: ofReaperOffset) == set) != (maker == reaper) then return 0
+	__Raw.storeRelease(answers, offset: actsAtOffset, value: 0)
+	if __Raw.loadWord(answers, offset: killsOffset) == set then killedAndEnded(reaper)
+	return __Raw.loadWord(answers, offset: errnoOffset)
+end 'answered'

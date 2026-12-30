@@ -188,7 +188,7 @@
 	let standardSignalCount = 32 as Count
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
-	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
+	// (0 once it executed; a child whose exec failed sends it too: linux_subprocess.maxon: failChild), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
 	// REAPED whether the reaper has no child left once it has reaped the child, set or unset, then the wait status that the reap read, and
 	// CHILDLESS, whose content says nothing, that no process of the run's tree runs. The run reads each by its length, and START, as long as
 	// REAPED, only before any other record can come.
@@ -202,8 +202,9 @@
 	// asks to be told once no child of the reaper runs, the child it holds having ended: at once where none does, after STATUS, and
 	// once for all the requests made before the answer. The program's close or shutdown of its side is the run's release, which
 	// drops a request not yet answered; a CHILDLESS may still be on its way then, so every read of an answer passes it by
-	// (linux_subprocess.maxon: relayAnswer). A traced run's child, before its execve and so before START, sends HELD, its id, and
-	// the program answers it TRACED, the errno of the trace it made of the child, 0 for none (linux_subprocess.maxon: awaitTracer).
+	// (linux_subprocess.maxon: relayAnswer). The run's child, before its execve and so before START, sends HELD, its id, by which the
+	// program knows that it may run though no START comes (linux_subprocess.maxon: reaperStarted), and to a traced run's
+	// the program answers TRACED, the errno of the trace it made of the child, 0 for none (linux_subprocess.maxon: awaitTracer).
 	let relayStartBytes = 16 as Count
 
 	let relayHeldBytes = 8 as Count
@@ -383,12 +384,16 @@
 		return fd != noFd and not failed(fdExecFlags(fd))
 	end 'fdOpen'
 
+	// noRelay is the relay of a record that has none, or none yet (isRelayed).
+	let noRelay = 0 as Count
+
 	// startedRecord is the run record of a reaper or a launcher, which has the name that ps and /proc show (an image exec'd from
 	// /proc/self/exe is otherwise named "exe") and is the subreaper of what it starts.
 	function startedRecord(name String) returns Count
 		let run = allocUncounted(runRecordBytes)
 		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsNothing)
 		__Raw.storeWord(run, offset: runTracedOffset, value: unset)
+		__Raw.storeWord(run, offset: runRelayOffset, value: noRelay)
 		let shown = fieldAt(run, offset: runRelayRecordOffset)
 		let length = __Raw.stringLength(name)
 		copyBytes(__Raw.stringBytes(name), target: shown, count: length)
@@ -435,7 +440,7 @@
 		let record = fieldAt(run, offset: runRelayRecordOffset)
 		__Raw.storeWord(record, offset: 0, value: pid)
 		__Raw.storeWord(record, offset: relayErrnoOffset, value: errno)
-		relaySend(relay, record: record, length: relayStartBytes)
+		_ = relaySend(relay, record: record, length: relayStartBytes)
 	end 'relayStart'
 
 	function relayStartAndExit(run Count, relay Count, pid Count, errno Count)
@@ -443,13 +448,14 @@
 		exitProcess(0)
 	end 'relayStartAndExit'
 
-	// relaySend sends a record to the program; a program that has closed its end has let the run go, and a send to it fails with
-	// EPIPE and no signal.
-	function relaySend(relay Count, record Count, length Count)
+	// relaySend sends a record to the other end of the relay, and gives what the send answered; a program that has closed its end has let the
+	// run go, and a send to it fails with EPIPE and no signal.
+	function relaySend(relay Count, record Count, length Count) returns Count
 		while true 'send'
 			let sent = __Raw.syscall6(linuxSysSendto, arg1: relay, arg2: record, arg3: length, arg4: linuxMsgNosignal, arg5: 0, arg6: 0)
-			if not interrupted(sent) then return
+			if not interrupted(sent) then return sent
 		end 'send'
+		panic("a send to a relay left the loop that only its answer leaves")
 	end 'relaySend'
 
 	// takeStreams keeps in the run's words of the child's streams, above the standard streams and closed on exec, the fds that the
@@ -655,7 +661,7 @@
 			// ended left, only the kernel's word counts, never an empty listing.
 			let noneRuns = childless or (relayed and taken == 0 and onlyEnded and not newlyEnded and (pinned != 0 or ended != 0))
 			if childlessAsked and noneRuns 'childless'
-				relaySend(relay, record: scratch, length: relayChildlessBytes)
+				_ = relaySend(relay, record: scratch, length: relayChildlessBytes)
 				childlessAsked = false
 			end 'childless'
 			if reapAsked or (released and pinned == 0 and not releaseAnswered) 'answer'
@@ -763,7 +769,7 @@
 	function relayReaped(record Count, relay Count, childless bool, status Count)
 		__Raw.storeWord(record, offset: 0, value: set if childless else unset)
 		__Raw.storeWord(record, offset: relayReapedStatusOffset, value: status)
-		relaySend(relay, record: record, length: relayReapedBytes)
+		_ = relaySend(relay, record: record, length: relayReapedBytes)
 	end 'relayReaped'
 
 	// What a read of the relay found the program asking (relayAsked): nothing yet (a read that a signal interrupted or that found no
@@ -824,7 +830,7 @@
 		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
 			__Raw.storeWord(record, offset: 0, value: statusTold(statusPlanted(waitStatusOfSiginfo(info)), serverStatus: serverStatus) or (serverStatusMark(serverWatch, child: child) if serverStatus == noServerStatus else 0))
-			relaySend(relay, record: record, length: relayStatusBytes)
+			_ = relaySend(relay, record: record, length: relayStatusBytes)
 		end 'ended'
 		freeUncounted(info)
 		return ended

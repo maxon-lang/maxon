@@ -1,0 +1,44 @@
+// A program that ends its run's reaper as its first act may do so before the reaper has told the run that the program started. The program runs all
+// the same: the start gives a run, whose status is lost and whose tree nothing can say has ended.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2, steps 400000
+// with: runtime/ends
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/runs
+// with: runtime/threads
+//> the start gave a run: true, its status is lost: true, its tree's end is unconfirmed: true
+
+let endsItsReaper = "end"
+
+let invocationTokens = 2 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(verbArgument), right: endsItsReaper) 'child'
+		reaperOfOwnEnded()
+		_ = syscallRetrying(linuxSysRead, arg1: 0, arg2: __Raw.frameBuffer(wordBytes), arg3: 1)
+		panic("the run released the child's input before it killed the child")
+	end 'child'
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: endsItsReaper)
+	let child = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: invocationTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if child == noHandle or child == startTreeNotEnded then panic("the start of a program that runs failed")
+	let lost = subprocessAwaitLoss(child)
+	let ended = subprocessEndTree(child)
+	_ = subprocessWaitExit(child, ms: noDeadline)
+	subprocessReleaseHandle(child)
+	print("the start gave a run: true, its status is lost: {lost}, its tree's end is unconfirmed: {ended == endTreeUnconfirmed}\n")
+	return 0
+end 'main'
+
+function reaperOfOwnEnded()
+	let reaper = pidfdOpened(parentOf(osProcessId()))
+	if failed(reaper) then panic("the reaper did not open")
+	if failed(pidfdSendSignal(reaper, number: killSignal)) then panic("the reaper took no kill")
+	closeFd(reaper)
+end 'reaperOfOwnEnded'

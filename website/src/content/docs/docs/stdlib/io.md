@@ -1689,7 +1689,7 @@ once it has exited, so the dump of a Linux program that runs under WSL, where th
 | `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
 | `MxSubprocess.runDetachedConfiguration(config Configuration)` | `ProcessHandle` | Start detached; `config.runDetached()` calls this. |
 
-All of them throw `MxSubprocessError`. A run that fails on macOS after its child ran, where its end of the child's tree
+All of them throw `MxSubprocessError`. A run whose start fails on Linux or macOS after its child ran, where its end of the child's tree
 did not finish, throws `treeNotEnded` with the cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 
 ### WaitDeadline
@@ -2287,12 +2287,15 @@ for access denied), `survived` where a process of the tree was seen to run on af
 so: the time for the end passed before it was done, the tree could not all be listed, or the run's reaper had ended. Its reason is the cause's and then the tree's, such as
 `timed out after 5000ms, but part of the process tree ran on after its end`.
 
-A start throws `treeNotEnded` too. On macOS a start (`MxSubprocess.run`, `Configuration.run()`, a spawn of
-[`StreamingSubprocess`](#streamingsubprocess)) whose child ran but whose exit the event queue refused to watch ends the
+A start throws `treeNotEnded` too. On Linux and macOS a start (`MxSubprocess.run`, `Configuration.run()`, a spawn of
+[`StreamingSubprocess`](#streamingsubprocess)) whose child ran but whose exit cannot be watched ends the
 child's tree, as a deadline would, and fails: with `spawnFailed` where that end finished, and where it did not, with
 `treeNotEnded` whose `cause` is `TreeEndCause.start`, since processes the child started may still run. It carries no
 output, and its reason is such as
 `the start failed after the child ran, but part of the process tree ran on after its end`.
+On Linux that is also the answer of a start whose reaper was ended from outside and whose child had ended by then and was waited for
+by another process. Where the child of such a start still runs, the start gives a run as any other, which has lost its status
+([`statusLost`](#mxsubprocesserror)). A start throws `spawnFailed` only where the child never ran, or its tree was ended.
 
 `detachRefused` is what `runDetached()` throws on Windows when the job this program runs in does not allow
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
@@ -2343,7 +2346,7 @@ child that has ended with an exit status that this program cannot have, as where
 child runs answers `timeout` or `treeNotEnded` wherever the status went. It carries the
 output `run` collected; `wait` throws empty fields. Whether the status is available
 depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go.
-On Linux it is also the answer of a run whose reaper was ended from outside before it relayed the child's status
+On Linux it is also the answer of a run whose reaper was ended from outside, at any moment, before it relayed the child's status
 (the reaper's report of the child's exit comes first, so the answer never depends on timing). An end of that run's
 tree then reaches only what descends from the child, and nothing says whether that is the whole tree: a process whose own
 parent had ended may run on. So `endTree()`, and a deadline or a `RunEnd`, which throws `treeNotEnded`, say `TreeLeft.unconfirmed`. It is also the answer of a run whose deadline came after the child's exit while
@@ -2394,7 +2397,7 @@ A program starts processes through `Subprocess`, which reports its failures as `
 
 A child whose standard streams stay open as pipes the caller drives, for a long-lived worker that answers
 request after request. A read or a wait parks the calling green thread, so its siblings keep running. A spawn that
-fails on macOS after its child ran, where its end of the child's tree did not finish, throws `treeNotEnded` with the
+fails on Linux or macOS after its child ran, where its end of the child's tree did not finish, throws `treeNotEnded` with the
 cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 
 | Member | Returns | Throws | Description |

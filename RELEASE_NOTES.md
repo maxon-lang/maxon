@@ -1251,6 +1251,11 @@ release's version as its heading when the release is cut.
   and what descends from it, but a process of the tree whose own parent had ended may run on, and nothing tells of it.
   Fix: treat `TreeLeft.unconfirmed` as a tree that may still run, and end by its own handle (`Process.open`) a process
   that must not.
+- On Linux a start whose `maxon-reaper` is ended from outside before it has told the start that the child runs is a start:
+  `Subprocess.run` then throws `treeNotEnded` at its deadline or `statusLost` once the child has ended, and a spawn of
+  `StreamingSubprocess` gives the child, where 0.7.0 threw `spawnFailed` and left the child running. A start that finds the child
+  ended and waited for by another process throws `treeNotEnded` with the cause `TreeEndCause.start`.
+  Fix: handle `treeNotEnded` and `statusLost` beside `spawnFailed`, and start nothing again after them as if nothing ran.
 - A `RunEnd` that ends a run before the run's deadline is the run's end for a fed run (`runChildFedAfterLine`) and for a
   streaming child that `endAtDeadline` ends, as it is for a collected run: the fed run's `ending` is `deadline`, and a read
   of the child's output reaches its end. 0.7.0 could answer the child's exit, a kill's among them, or `outputHeld` where the

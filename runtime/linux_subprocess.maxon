@@ -148,7 +148,7 @@
 
 	// launchChild makes the child of a run that startChild filled, of the program's path, the vector of the arguments, the
 	// zero-terminated directory unless it is noDirectory and the vector of the environment: an attached run's through its reaper,
-	// whose START it reads, a detached child directly. It keeps the child's pid in the run's wait, and an attached run's reaper's, and
+	// whose answer it reads (reaperStarted), a detached child directly. It keeps the child's pid in the run's wait, and an attached run's reaper's, and
 	// gives 0, or the failure of the step that failed, with the status pipe and the relay closed and a clone that did not execute
 	// waited for.
 	function launchChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
@@ -300,34 +300,37 @@
 		freeUncounted(wordAt(run, offset: runReaperVectorOffset))
 	end 'releaseReaperArguments'
 
-	// reaperStarted reads the reaper's START, which it sends once the child's exec has succeeded or failed, while the thread blocks as
-	// on the status pipe, and keeps the child's pid and the reaper's in the run's wait. A reaper that did not start the child, or ended
-	// before it said, is waited for and the start fails.
+	// reaperStarted reads what becomes of the child, while the thread blocks as on the status pipe, and keeps the child's pid and the
+	// reaper's in the run's wait: HELD, from the child itself before its execve, then START, once the execve has succeeded or failed.
+	// Whatever ends the reaper meanwhile ends no child, and closes no relay before the child has executed or ended, which both do. So a relay
+	// that ends with no HELD is one of a child that never came to its execve, and the start fails; and one that ends after HELD with no
+	// START, which a child whose execve failed sends itself (failChild), is one of a child that runs, or that a signal ended first: that is a
+	// start, whose run then finds its reaper lost as it finds one that is ended later (relayExited, endTree). A reaper that did not start the
+	// child is waited for.
 	function reaperStarted(run Count, reaper Count) returns Count
 		let relay = relayFd(run, reaperEnd: false)
 		let record = fieldAt(run, offset: runRelayRecordOffset)
-		enterBlocking()
-		var got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		var got = relayRead(relay, record: record)
 		var seized = 0 as Count
-		exitBlocking()
-		if got == relayHeldBytes and wordAt(run, offset: runTracedOffset) != unset 'traced'
-			seized = tracedStart(relay, record: record)
-			enterBlocking()
-			got = readRetrying(relay, buffer: record, length: relayStatusBytes)
-			exitBlocking()
-		end 'traced'
+		var child = 0 as Count
+		if got == relayHeldBytes 'held'
+			child = wordAt(record, offset: 0)
+			if wordAt(run, offset: runTracedOffset) != unset then seized = tracedStart(relay, record: record)
+			got = relayRead(relay, record: record)
+		end 'held'
+		if got != relayStartBytes and got != 0 and not failed(got) then panic("a run's relay holds another record before its START")
 		var failure = 0 as Count
 		// A refused seize fails the clone before its execve, which the START says as a failure of the program: the step of the seize
 		// names the call and what refuses it instead.
 		if failed(seized) 'refused'
 			failure = systemFailure(failureStepSeize, code: errnoOf(seized))
-		end 'refused' else if got != relayStartBytes 'silent'
-			failure = setupFailure()
-		end 'silent' else if wordAt(record, offset: relayErrnoOffset) != 0 'unexecuted'
+		end 'refused' else if got == relayStartBytes and wordAt(record, offset: relayErrnoOffset) != 0 'unexecuted'
 			let errno = wordAt(record, offset: relayErrnoOffset)
 			let step = failureStepNullDevice if (errno and nullDeviceMark) != 0 else failureStepServerWatch if (errno and serverWatchMark) != 0 else failureStepProgram
 			failure = systemFailure(step, code: errno and failureCodeMask)
-		end 'unexecuted'
+		end 'unexecuted' else if child == 0 'unmade'
+			failure = setupFailure()
+		end 'unmade'
 		if failure != 0 'failed'
 			closeFd(relay)
 			reapClone(reaper)
@@ -335,7 +338,7 @@
 		end 'failed'
 		setFdStatusFlags(relay, flags: fdStatusFlags(relay) or linuxOpenNonblock)
 		let wait = waitOf(run)
-		__Raw.storeWord(wait, offset: waitPidOffset, value: wordAt(record, offset: 0))
+		__Raw.storeWord(wait, offset: waitPidOffset, value: child)
 		__Raw.storeWord(wait, offset: waitReaperOffset, value: reaper)
 		return 0
 	end 'reaperStarted'
@@ -353,7 +356,7 @@
 		let child = wordAt(record, offset: 0)
 		let seized = traceSeized(child, options: linuxPtraceExitKill or linuxPtraceTraceExec)
 		__Raw.storeWord(record, offset: 0, value: errnoOf(seized) if failed(seized) else 0)
-		relaySend(relay, record: record, length: relayTracedBytes)
+		_ = relaySend(relay, record: record, length: relayTracedBytes)
 		if not failed(seized) then awaitExecStop(child, record: record)
 		return seized
 	end 'tracedStart'
@@ -524,6 +527,7 @@
 			end 'streams'
 		end 'kept'
 		if kind != launchReaped then keepListedFds(run)
+		if kind == launchReaped and isRelayed(run) then heldTold(run)
 		if kind == launchReaped and wordAt(run, offset: runTracedOffset) != unset then awaitTracer(run)
 		if givenMask(run) then handedSignals(run)
 		var mask = execMask(run, kind: kind)
@@ -602,15 +606,26 @@
 		end 'listed'
 	end 'keepListedFds'
 
-	// awaitTracer holds the reaped clone of a traced run before its execve until the run's thread traces it (tracedStart): it sends
-	// the run its pid (HELD) down the reaper's end of the relay, which the reaper, waiting in this clone, does not read, and reads the
-	// run's answer (TRACED), the errno of its seize, which fails the child unless it is 0. A relay that ends unanswered is a run that
-	// has gone.
+	// isRelayed is whether a reaped clone has a relay to a run: a reaper's has, whose number is above the standard streams (socketPairMade),
+	// and WSL's launcher's has none (startedRecord).
+	function isRelayed(run Count) returns bool
+		return relayFd(run, reaperEnd: true) >= standardStreams
+	end 'isRelayed'
+
+	// heldTold sends the run the pid of the reaped clone (HELD) down the reaper's end of the relay, which the reaper waits in this clone and does
+	// not read. A child that cannot say it does not execute: the run would take it for one that never ran, were the reaper then ended.
+	function heldTold(run Count)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(record, offset: 0, value: __Raw.syscall0(linuxSysGetpid))
+		failChildUnless(run, result: relaySend(relayFd(run, reaperEnd: true), record: record, length: relayHeldBytes))
+	end 'heldTold'
+
+	// awaitTracer holds the reaped clone of a traced run, which has said its pid (heldTold), before its execve until the run's thread
+	// traces it (tracedStart): it reads the run's answer (TRACED), the errno of its seize, which fails the child unless it is 0. A relay that
+	// ends unanswered is a run that has gone.
 	function awaitTracer(run Count)
 		let relay = relayFd(run, reaperEnd: true)
 		let record = fieldAt(run, offset: runRelayRecordOffset)
-		__Raw.storeWord(record, offset: 0, value: __Raw.syscall0(linuxSysGetpid))
-		relaySend(relay, record: record, length: relayHeldBytes)
 		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
 		failChildUnless(run, result: got)
 		if got != relayTracedBytes then failChild(run, errno: linuxEpipe)
@@ -623,10 +638,13 @@
 		if failed(result) then failChild(run, errno: errnoOf(result))
 	end 'failChildUnless'
 
-	// failChild writes the errno of the step of the child that failed down the status pipe and exits.
+	// failChild writes the errno of the step of the child that failed down the status pipe and exits. A reaper's child sends the run the
+	// failure's START too, since the reaper that is to read the pipe may have been ended: the run takes the first of the two and lets the
+	// other go unread.
 	function failChild(run Count, errno Count)
 		__Raw.storeWord(run, offset: runExecErrnoOffset, value: errno)
 		_ = writeAll(pipeFd(fieldAt(run, offset: runStatusPipeOffset), writeEnd: true), data: fieldAt(run, offset: runExecErrnoOffset), length: wordBytes)
+		if wordAt(run, offset: runLaunchKindOffset) == launchReaped and isRelayed(run) then relayStart(run, relay: relayFd(run, reaperEnd: true), pid: 0, errno: errno)
 		exitProcess(execFailedExitCode)
 	end 'failChild'
 
@@ -686,9 +704,11 @@
 	// watchChild makes the relay the run's event entry, which wakes the run's wait for the child's exit, and opens the child, pinned
 	// by its reaper, as the identity that a signal and an end of the tree go by. Once the reaper is ended from outside the child's pidfd alone
 	// wakes a wait for its end (foreignEndFd), so a run has one: an open that the system gives none for is no watch, though it is an open
-	// elsewhere (hostOpen). The program has one of itself by then (prepareReaper), so only a filter that tells the two apart refuses it. A run it
-	// cannot watch is ended and let go, its reaper held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it
-	// before what it is let go to (noteDetached). A test has the watch refused with testRefuseWatch, and holds the start before the reaper is held (testHoldHolderMade).
+	// elsewhere (hostOpen). The program has one of itself by then (prepareReaper), so only a filter that tells the two apart refuses it. The
+	// child of a reaper that has been ended by now is pinned by nothing, and its id is still its own but for a wrap of the kernel's counter
+	// (hostSignal); one that has ended and was waited for by another is no process to open. A run it cannot watch is ended (unwatchedEnded) and
+	// let go, its reaper held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it before what it is let go to
+	// (noteDetached), and the start fails: with the setup's failure when the end finished, and with what the end left when it did not. A test has the watch refused with testRefuseWatch, and holds the start before the reaper is held (testHoldHolderMade).
 	function watchChild(run Count) returns Count
 		endHold(true, hold: testHoldHolderMade)
 		let wait = waitOf(run)
@@ -701,18 +721,34 @@
 		let isPinned = child != noMember and wordAt(child, offset: openHostOffset) != noPidfd
 		if isPinned and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
 		if entry == noEntry 'unwatched'
+			let left = unwatchedEnded(wait, child: child)
 			if child != noMember then memberRelease(child)
-			// The reaper holds the child unreaped until the relay closes, so its id is its own here.
-			_ = signalProcess(pid, signal: killSignal)
 			closeFd(relay)
 			noteDetached(wordAt(wait, offset: waitReaperOffset))
 			closeOurEnds(wait)
+			if left != unset then return treeLeftFailure(failureClassTreeNotEnded, refused: endRefusalOf(wait), left: left)
 			return setupFailure()
 		end 'unwatched'
 		storeEntryKey(wait, offset: waitProcessKeyOffset, entry: entry)
 		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
 		return 0
 	end 'watchChild'
+
+	// unwatchedEnded ends the tree of a run whose child cannot be watched, and gives what the end left (waitSweptOffset), unset for nothing. A
+	// child that could not be opened is no root of an end: it is killed by its id, which is its own as long as its reaper holds it, and nothing
+	// is known of the rest.
+	function unwatchedEnded(wait Count, child Count) returns Count
+		if child == noMember 'unopened'
+			if isHungUp(relayFd(runOfWait(wait), reaperEnd: false)) then return sweptUntold
+			_ = signalProcess(wordAt(wait, offset: waitPidOffset), signal: killSignal)
+			return leftUnlisted
+		end 'unopened'
+		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
+		_ = endTree(wait, names: false)
+		remainedLetGo(wait)
+		__Raw.storeWord(wait, offset: waitChildOffset, value: noMember)
+		return wordAt(wait, offset: waitSweptOffset)
+	end 'unwatchedEnded'
 
 	// Where the reap of a run's child stands (waitReapedOffset): its STATUS not read (unset), read (set: isReaped), the reap no longer the
 	// run's to ask for, since the reaper has reaped the child (REAPED) or has ended, leaving it to the next subreaper, and asked for with
@@ -1045,7 +1081,7 @@
 	function relayAsk(relay Count, request Count)
 		let record = __Raw.frameBuffer(relayRequestBytes)
 		__Raw.storeWord(record, offset: 0, value: request)
-		relaySend(relay, record: record, length: relayRequestBytes)
+		_ = relaySend(relay, record: record, length: relayRequestBytes)
 	end 'relayAsk'
 
 	// relayRead reads the next record of the run's end of a relay into a record, in the blocking bracket: the bytes read or -errno. A reaper
