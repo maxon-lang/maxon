@@ -79,12 +79,7 @@
 			__Raw.storeWord(words, offset: useCyclesOffset, value: __Raw.loadWord(profile, offset: cpuProfileCyclesOffset))
 			var most = 0 as Count
 			for _ in 0 upto useSpans 'spans'
-				let cycles = threadCpuTime()
-				let began = monotonicNanos()
-				while __Raw.wrappingSub(monotonicNanos(), right: began) < cycleSpanNanos 'span'
-					procyield(1)
-				end 'span'
-				let ran = __Raw.wrappingSub(threadCpuTime(), right: cycles)
+				let ran = cyclesOfSpan(spanNotHeld, computes: false)
 				if ran > most then most = ran
 			end 'spans'
 			let measured = __Raw.loadWord(words, offset: useCyclesOffset)
@@ -92,6 +87,52 @@
 		#endif
 		return words
 	end 'useRecord'
+
+	#if os(Windows)
+		// Where a test holds its thread up in a span (cyclesOfSpan): nowhere, between the first readings of the clock and of the cycles, between the readings of the
+		// cycles, or between the last ones.
+		export let spanNotHeld = 0 as Count
+
+		export let spanBegins = 1 as Count
+
+		export let spanRuns = 2 as Count
+
+		export let spanEnds = 3 as Count
+
+		// spanHeldNanos is many times cycleSpanNanos.
+		let spanHeldNanos = 4 * nanosPerMilli
+
+		// cyclesOfSpan is how many cycles the running thread is counted in cycleSpanNanos, by one span of at least that long. The span may last longer, and
+		// the cycles go on meanwhile where the system does not know that the thread stands: a host that takes a virtual machine's processor away counts them. So
+		// they are set against the time that has passed, read outside them, and whatever holds the thread up makes fewer of them and never more.
+		export function cyclesOfSpan(held Count, computes bool) returns Count
+			let began = monotonicNanos()
+			if held == spanBegins then spanHeld(computes)
+			let cycles = threadCpuTime()
+			if held == spanRuns then spanHeld(computes)
+			while __Raw.wrappingSub(monotonicNanos(), right: began) < cycleSpanNanos 'span'
+				procyield(1)
+			end 'span'
+			let ran = __Raw.wrappingSub(threadCpuTime(), right: cycles)
+			if held == spanEnds then spanHeld(computes)
+			let passed = __Raw.wrappingSub(monotonicNanos(), right: began)
+			return try (try ran * cycleSpanNanos otherwise panic("a span's cycles are few")) / passed otherwise panic("a span takes time")
+		end 'cyclesOfSpan'
+
+		// spanHeld holds the running thread up, computing, which its cycles count, or asleep, which they do not.
+		function spanHeld(computes bool)
+			if not computes 'sleeps'
+				let note = keep(wordBytes)
+				noteclear(note, offset: 0)
+				if notetsleep(note, offset: 0, nanos: spanHeldNanos) then panic("a note that nobody wakes was woken")
+				return
+			end 'sleeps'
+			let until = __Raw.wrappingAdd(monotonicNanos(), right: spanHeldNanos)
+			while monotonicNanos() < until 'computes'
+				procyield(1)
+			end 'computes'
+		end 'spanHeld'
+	#endif
 
 	// ownUse is the processor time that the running thread has used, in nanoseconds.
 	export function ownUse(words Count) returns Count

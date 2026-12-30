@@ -1,0 +1,58 @@
+// How many cycles Windows counts a thread in a time is measured over spans, of which the most is taken, so that a span in which the thread lost its processor
+// does not count. That is right only if a delay makes fewer cycles of a span and never more, wherever in it the thread stands, and whether the system counts
+// the thread cycles meanwhile or not. The test holds the thread up at each place in both ways, for many times the span's length.
+//
+// A span is held to what no processor counts in its time, and not to another measure, which delays may leave too low.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-target: x64-windows
+// expect-scheduler: used
+//> no delay: no more cycles than a processor counts: yes
+//> computes between the first readings: no more cycles than a processor counts: yes
+//> computes between the readings of the cycles: no more cycles than a processor counts: yes
+//> computes between the last readings: no more cycles than a processor counts: yes
+//> sleeps between the first readings: no more cycles than a processor counts: yes
+//> sleeps between the readings of the cycles: no more cycles than a processor counts: yes
+//> sleeps between the last readings: no more cycles than a processor counts: yes
+
+// No processor counts so many cycles in a nanosecond.
+let testCyclesMost = 10 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		let measures = greenSpawn(__Raw.codeAddress("testMeasures"))
+		greenReady(measures)
+		_ = greenAwait(measures)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testMeasures(g Count) returns Count
+		_ = schedPin()
+		testSpan("no delay", held: spanNotHeld, computes: false)
+		testDelays("computes", computes: true)
+		testDelays("sleeps", computes: false)
+		_ = schedUnpin()
+		return 0
+	end 'testMeasures'
+
+	function testDelays(how String, computes bool)
+		testSpan("{how} between the first readings", held: spanBegins, computes: computes)
+		testSpan("{how} between the readings of the cycles", held: spanRuns, computes: computes)
+		testSpan("{how} between the last readings", held: spanEnds, computes: computes)
+	end 'testDelays'
+
+	function testSpan(name String, held Count, computes bool)
+		let cycles = cyclesOfSpan(held, computes: computes)
+		let right = cycles != 0 and cycles < testCyclesMost * cycleSpanNanos
+		reportIs("{name}: no more cycles than a processor counts", ok: right)
+		if not right then print("{cycles} cycles in {cycleSpanNanos} ns\n")
+	end 'testSpan'
+#endif
