@@ -33,7 +33,7 @@ enum RowKind
 	basis = tsv.Shape.of(3)
 	judged = tsv.Shape.of(3)
 	only = tsv.Shape.of(3)
-	low = tsv.Shape.of(3)
+	low = tsv.Shape.of(4)
 	keys = tsv.Shape.of(3)
 	option = tsv.Shape.of(5)
 	kept = tsv.Shape.of(3)
@@ -435,6 +435,8 @@ type Table
 	var judged as Roots
 	var only as FieldRowList
 	var low as FieldRowList
+	// left is the constant of the bits that the stored value of a low field leaves out, by its field, - for none.
+	var left as Derived
 	var keys as FieldRowList
 	var derived as Derived
 	var options as OptionRows
@@ -448,8 +450,14 @@ type Table
 	var placeRows as FieldRowList
 
 	static function new() returns Table
-		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
+		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), left: Derived.create(), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
 	end 'new'
+
+	// addLow adds the low row row, which leaves out the bits of the constant leaves.
+	function addLow(mutates self, consumes row FieldRow, leaves String)
+		left.upsert(row.field.clone(), value: leaves.clone())
+		low.push(row)
+	end 'addLow'
 
 	// keeperOf is the field of its record whose KeptParts place what a checked state keeps of field, a miss for a field
 	// held whole.
@@ -541,7 +549,7 @@ function readTable(src String) returns Table throws Problem
 			judged then table.judged.append(try rootsOf(row, kind: kind))
 			derived then table.derived.upsert(row.column(1), value: (try fieldOf(named, row: row, kind: kind)).value.clone())
 			only then table.only.push(try fieldOf(named, row: row, kind: kind))
-			low then table.low.push(try fieldOf(named, row: row, kind: kind))
+			low then table.addLow(try fieldOf(named, row: row, kind: kind), leaves: row.column(3))
 			keys then table.keys.push(try fieldOf(named, row: row, kind: kind))
 			option then table.options.push(try optionOf(named, row: row))
 			kept then table.kept.push(try fieldOf(named, row: row, kind: kind))

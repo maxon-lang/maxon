@@ -282,18 +282,32 @@ end 'a stored record is written with its fields and its load at a place'
 test 'a field of a low row is stored and read as the narrower type it names'
 	let src = "typealias Wide = bits(64)\ntype Facts\n\tvar held as Wide\nend 'Facts'"
 	let w = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
-	let got = try generatedLayer(w, rows: "root\tast\tFacts\nlow\tast.Facts.held\tByte\n", module: "ast") otherwise (error) 'refused'
+	let got = try generatedLayer(w, rows: "root\tast\tFacts\nlow\tast.Facts.held\tByte\t-\n", module: "ast") otherwise (error) 'refused'
 		panic("the low row is refused: {error.text()}")
 	end 'refused'
 	if not got.contains("w.word8(v.held as Word64)") then panic("the store does not keep the low byte: {got}")
 	if not got.contains("r.word8() as Wide") then panic("the load does not read a byte: {got}")
 	let again = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
-	let wide = try generatedLayer(again, rows: "root\tast\tFacts\nlow\tast.Facts.held\tWide\n", module: "ast") otherwise (error) 'same'
+	let wide = try generatedLayer(again, rows: "root\tast\tFacts\nlow\tast.Facts.held\tWide\t-\n", module: "ast") otherwise (error) 'same'
 		Expect.equal(error.text(), expected: "maxon-bin/driver/cache.tsv:2: ast.Facts.held is no unsigned integer wider than Wide, whose bytes a low row keeps of it")
 		return
 	end 'same'
 	panic("a low row of the field's own width is taken: {wide}")
 end 'a field of a low row is stored and read as the narrower type it names'
+
+// lowStore is what stores ast.Facts.held, which a low row stores a byte of and leaves left out.
+function lowStore(left String) returns String
+	let w = try worldOf("typealias Wide = bits(64)\nlet high = 65280 as Wide\ntype Facts\n\tvar held as Wide\nend 'Facts'") otherwise panic("the source of a low field is refused")
+	return try generatedLayer(w, rows: "root\tast\tFacts\nlow\tast.Facts.held\tByte\t{left}\n", module: "ast") otherwise (error) 'refused'
+		panic("the low row is refused: {error.text()}")
+	end 'refused'
+end 'lowStore'
+
+test 'a store by a low row refuses a bit that the row neither stores nor names as left out'
+	let refusal = "then panic(\"cache: ast.Facts.held has a bit that its low row neither stores nor leaves out\")\n\tw.word8(v.held as Word64)\n"
+	Expect.contains(lowStore("-"), needle: "\tif v.held > 255 {refusal}")
+	Expect.contains(lowStore("high"), needle: "\tif (v.held and not high) > 255 {refusal}")
+end 'a store by a low row refuses a bit that the row neither stores nor names as left out'
 
 // rootedFile is the file of ast of stem that rows generate of a record that a root row sends to a file of its own and of one
 // that another row stores, which share the type of a field.

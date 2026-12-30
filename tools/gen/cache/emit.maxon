@@ -924,11 +924,25 @@ type Gen
 			if let keeper = try table.keeperOf(derivedKey(d, f: f)) 'kept'
 				b = "{b}\t{try keptStore(ft, e: "v.{f.name}", keep: "v.{keeper}", home: home, place: fieldWhere(d, f: f))}\n"
 			end 'kept' else 'none'
-				b = "{b}\t{fieldStmt(ft, e: "v.{f.name}", key: derivedKey(d, f: f), home: home, place: fieldWhere(d, f: f))}\n"
+				b = "{b}{lowGuard(d, f: f, stored: ft)}\t{fieldStmt(ft, e: "v.{f.name}", key: derivedKey(d, f: f), home: home, place: fieldWhere(d, f: f))}\n"
 			end 'none'
 		end 'fields'
 		return withinRecord(d, stores: b)
 	end 'fieldStores'
+
+	// lowGuard is the statement that stops the compiler where the field f of d has a bit that its low row neither stores nor names as
+	// left out, and nothing for a field of no low row.
+	function lowGuard(d Decl, f Field, stored Count) returns String
+		let key = derivedKey(d, f: f)
+		let left = try table.left.get(key) otherwise return ""
+		let scalar = try ty(stored).scalarOf() otherwise panic("cache: a low field stored as no scalar, which its row refuses")
+		var most = 0 as Word64
+		for _ in 0 upto (scalar.width as Count) 'bytes'
+			most = (most shl 8) or 255
+		end 'bytes'
+		let kept = "v.{f.name}" if left == tsv.noneCell else "(v.{f.name} and not {left})"
+		return "\tif {kept} > {most} then panic(\"cache: {key} has a bit that its low row neither stores nor leaves out\")\n"
+	end 'lowGuard'
 
 	// fieldLoad is the expression that loads the field f of the record d, of type ft, in module home, as fieldStores stored it.
 	function fieldLoad(mutates self, d Decl, f Field, ft Count, home String) returns String throws Problem
