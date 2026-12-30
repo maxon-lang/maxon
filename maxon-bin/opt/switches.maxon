@@ -689,14 +689,8 @@ export type Switches
 				values.push(y.value)
 			end 'cases'
 		end 'runs'
-		let span = values.count()
-		let step = try table.itemAt(values, at: 1) - table.itemAt(values, at: 0) otherwise panic("opt: a step past the word")
-		var progression = not gaps and step != 0
-		var expected = table.itemAt(values, at: 0)
-		for i in 0 upto span 'progression'
-			if table.itemAt(values, at: i) != expected then progression = false
-			expected = try expected + step otherwise table.itemAt(values, at: i)
-		end 'progression'
+		var step as ir.Word
+		let progression = formsProgression(values, gaps: gaps, step: step)
 		if not progression and not self.tableFits() then return false
 		var index as ir.Reg
 		let inside = self.rangeTest(f, block: block, tested: tested, low: low, length: values.count() as ir.Word, index: index)
@@ -933,7 +927,8 @@ export type Switches
 			let e = table.itemAt(arms, at: table.predecessor(run.arm)).clone()
 			while next <= run.hi 'values'
 				self.pushCase(f, v: next, e: e)
-				next = try next + 1 otherwise panic("opt: a table past the largest word")
+				if next >= i64.max then break 'runs'
+				next = next + 1
 			end 'values'
 		end 'runs'
 		let out = self.emitted(f, e: fb)
@@ -1062,6 +1057,19 @@ function yieldOf(f ir.IrFunction, e SwitchEdge) returns SwitchYield
 	if t.kind == ir.TermKind.termJump and ir.jumpArgsCount(t) == 1 and table.itemAt(f.args, at: ir.jumpArgsStart(t)) == x.dst then return SwitchYield.make(ir.constValue(x), exits: false, join: ir.jumpTarget(t))
 	return SwitchYield.none()
 end 'yieldOf'
+
+function formsProgression(values ir.WordList, gaps bool, sets step ir.Word) returns bool
+	step = 0
+	if gaps then return false
+	var expected = table.itemAt(values, at: 1)
+	step = try expected - table.itemAt(values, at: 0) otherwise return false
+	if step == 0 then return false
+	for i in 2 upto values.count() 'terms'
+		expected = try expected + step otherwise return false
+		if table.itemAt(values, at: i) != expected then return false
+	end 'terms'
+	return true
+end 'formsProgression'
 
 // distanceOf is how many values high is above low, which is no lower and no more than a table spans.
 function distanceOf(low ir.Word, toward ir.Word) returns Count

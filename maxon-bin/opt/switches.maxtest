@@ -1,0 +1,86 @@
+function loweredSwitch(arch ast.TargetArch, keys ir.WordList, values ir.WordList, fallback ir.Word = 5, indexed bool = false) returns ir.IrFunction
+	var p = ir.irProject(ast.Target.make(arch, system: ast.TargetSystem.linux))
+	var b = ir.BpFn.ofTwoWords(p)
+	let head = b.block()
+	let input = b.loadedParam(head, param: 0)
+	let other = b.loadedParam(head, param: 1)
+	var targets = ir.BlockIDList.create(0)
+	for _ in keys 'arms'
+		targets.push(b.block())
+	end 'arms'
+	let missed = b.block()
+	let term = b.b.switch(input, values: keys, targets: targets, def: missed)
+	b.b.terminate(head, t: term)
+	for (i, value) in values.enumerated() 'returns'
+		b.returnsConstant(table.itemAt(targets, at: i as Count), value: value)
+	end 'returns'
+	if indexed 'fallback'
+		b.b.terminate(missed, t: ir.newRet(other))
+	end 'fallback' else 'constant'
+		b.returnsConstant(missed, value: fallback)
+	end 'constant'
+	var f = b.b.finish()
+	var o = Optimizer.new(false, arch: arch)
+	optimizeFunction(o, f: f)
+	let ms = ast.ModuleState.ofProject()
+	refine(o, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+	return f
+end 'loweredSwitch'
+
+function checkSwitchLimit(arch ast.TargetArch, limit String, consumes progression ir.WordList)
+	let keys = [0, 1, 2, 3] as ir.WordList
+	let exact = loweredSwitch(arch, keys: keys, values: progression)
+	expectCompare(exact, op: ir.CmpOp.cmpLt, label: "{arch.name} to {limit}")
+	var repeated = progression
+	_ = try repeated.remove(0) otherwise panic("empty progression at {limit}")
+	let last = table.itemAt(repeated, at: table.predecessor(repeated.count()))
+	repeated.push(last)
+	let past = loweredSwitch(arch, keys: keys, values: repeated)
+	expectOps(past, op: ir.Opcode.opCmp, count: keys.count(), label: "{arch.name} past {limit}")
+end 'checkSwitchLimit'
+
+function checkSwitchSteps(arch ast.TargetArch)
+	let up = [i64.max - 3, i64.max - 2, i64.max - 1, i64.max] as ir.WordList
+	let down = [i64.min + 3, i64.min + 2, i64.min + 1, i64.min] as ir.WordList
+	checkSwitchLimit(arch, limit: "max", progression: up)
+	checkSwitchLimit(arch, limit: "min", progression: down)
+end 'checkSwitchSteps'
+
+test 'a switch computes a progression up to either limit but not a repeat after it'
+	checkSwitchSteps(ast.TargetArch.x64)
+	checkSwitchSteps(ast.TargetArch.arm64)
+end 'a switch computes a progression up to either limit but not a repeat after it'
+
+function checkSwitchTable(arch ast.TargetArch)
+	let small = loweredSwitch(arch, keys: [0, 1, 2, 3], values: [i64.max, -5, 12, 40])
+	expectOps(small, op: ir.Opcode.opCmp, count: 4, label: "{arch.name} first step below min")
+	let large = loweredSwitch(arch, keys: [0, 1, 2, 4, 5, 6], values: [i64.min, 5, 12, 40, 7, -1], fallback: 19)
+	expectOps(large, op: ir.Opcode.opElemAt, count: 1, label: "{arch.name} first step above max")
+	let wanted = [i64.min, 5, 12, 19, 40, 7, -1] as ir.WordList
+	var actual = ir.WordList.create(0)
+	for word in large.datumAt(0).words 'table'
+		actual.push(word.value)
+	end 'table'
+	if actual != wanted then panic("{arch.name} switch table: {actual.joined(separator: " ")}")
+end 'checkSwitchTable'
+
+test 'a switch with a first step outside the word keeps comparisons or reads the exact table with gaps'
+	checkSwitchTable(ast.TargetArch.x64)
+	checkSwitchTable(ast.TargetArch.arm64)
+end 'a switch with a first step outside the word keeps comparisons or reads the exact table with gaps'
+
+function checkLastSwitchKey(arch ast.TargetArch)
+	let keys = [i64.max - 6, i64.max - 5, i64.max - 4, i64.max - 2, i64.max - 1, i64.max] as ir.WordList
+	let f = loweredSwitch(arch, keys: keys, values: [1, 2, 3, 4, 5, 6], indexed: true)
+	let term = f.blockAt(0).term.clone()
+	if term.kind != ir.TermKind.termSwitch or not ir.switchIndexed(term) then panic("{arch.name}: expected an indexed jump")
+	let first = ir.switchCasesStart(term)
+	if ir.switchCasesCount(term) != 7 then panic("{arch.name}: missing entry in the indexed jump")
+	if f.caseAt(sum(first, b: 3)).target != ir.switchFallback(term) then panic("{arch.name}: the gap missed the fallback")
+	if f.caseAt(sum(first, b: 6)).value != i64.max then panic("{arch.name}: missing last key")
+end 'checkLastSwitchKey'
+
+test 'an indexed jump can end at the greatest signed word'
+	checkLastSwitchKey(ast.TargetArch.x64)
+	checkLastSwitchKey(ast.TargetArch.arm64)
+end 'an indexed jump can end at the greatest signed word'
