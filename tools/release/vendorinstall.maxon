@@ -1,0 +1,102 @@
+let vendorLibraries = ["libbinaryen.dylib", "libbinaryen.so"]
+
+let vendorStaging = ".fetch-vendor-*"
+
+let extractedDirectory = "unpacked"
+
+let preparedDirectory = "prepared"
+
+let earlierDirectory = "earlier"
+
+function downloadVendor(url String, archive String, directory String, mutates http H, mutates clock C, mutates terminal T) uses H, C, T throws Refusal where H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let failure = "{vendorCommand}: download failed: {url}"
+	var outcome as HttpOutcome
+	match consumes followedGet(HttpCall.get(url), http: http, clock: clock, terminal: terminal) 'followed'
+		refused(why) then throw Refusal.because("{failure} ({why})")
+		arrived(_, answer) then outcome = answer
+	end 'followed'
+	var response as HttpReply
+	match consumes outcome 'result'
+		answered(reply) then response = reply
+		failed(error) then throw Refusal.because("{failure} ({error.text()})")
+	end 'result'
+	if response.status != assetStatusFound then throw Refusal.because("{failure} (HTTP {response.status})")
+	try writeFile(try atRoot(directory, name: archive), text: response.body)
+end 'downloadVendor'
+
+function stageMembers(directory FilePath, binary String, prepared FilePath, mutates staged StringArray) throws Refusal
+	for entry in try entriesOf(directory) 'entries'
+		let mode = try File.linkMode(entry) otherwise throw Refusal.because(cannotReadMessage(entry.path))
+		if mode.kind == FileKind.directory 'below'
+			try stageMembers(entry, binary: binary, prepared: prepared, staged: staged)
+			continue 'entries'
+		end 'below'
+		let name = entry.filename()
+		if mode.kind != FileKind.regular or staged.contains(name) then continue 'entries'
+		if name != binary and not vendorLibraries.contains(name) then continue 'entries'
+		let permission = FilePermission.executable if name == binary else try permissionOf(entry)
+		try copyFile(entry, to: prepared.join(name.clone()), mode: permission)
+		staged.push(name.clone())
+	end 'entries'
+end 'stageMembers'
+
+function prepareVendor(pin VendorPin, binary String, host ReleaseHost, work FilePath, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns FilePath throws Refusal where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let archive = (try pin.url.split(pathSeparator).last() otherwise panic("a pinned URL has a file name")).clone()
+	try downloadVendor(pin.url, archive: archive, directory: work.path, http: http, clock: clock, terminal: terminal)
+	let got = try fileSha256(work.join(archive.clone()))
+	if got != pin.digest 'mismatch'
+		throw Refusal.because("{vendorCommand}: SHA256 MISMATCH for {pin.tool} {pin.version} ({pin.target}) — deleted the download\n  expected {pin.digest}\n  got      {got}\n  {pin.url}")
+	end 'mismatch'
+	try unpackArchive(archive, into: extractedDirectory, host: host, root: work.path, processes: processes, terminal: terminal) otherwise (error) 'broken'
+		throw Refusal.because("{vendorCommand}: cannot unpack {archive}: {error.message()}")
+	end 'broken'
+	let prepared = work.join(preparedDirectory)
+	try makeDirectory(prepared)
+	var staged = StringArray.create(0)
+	try stageMembers(work.join(extractedDirectory), binary: binary, prepared: prepared, staged: staged)
+	if not staged.contains(binary) then throw Refusal.because("{vendorCommand}: no {binary} inside {archive}")
+	try writeFile(prepared.join(vendorStamp), text: pin.stamp())
+	return prepared
+end 'prepareVendor'
+
+function placeVendor(prepared FilePath, destination FilePath, work FilePath) throws Refusal
+	let earlier = work.join(earlierDirectory)
+	var displaced = true
+	try renameNewWhileBusy(destination, to: earlier) otherwise (error) 'unmoved'
+		if error != FileRenameError.notFound 'failed'
+			try removeDirectory(work)
+			throw Refusal.because("{vendorCommand}: cannot set aside {destination.path}: {error.name}")
+		end 'failed'
+		displaced = false
+	end 'unmoved'
+	try renameNewWhileBusy(prepared, to: destination) otherwise (error) 'unplaced'
+		if displaced 'restore'
+			try renameNewWhileBusy(earlier, to: destination) otherwise (restoreError) 'stranded'
+				// The staging directory holds the only copy of the displaced installation.
+				throw Refusal.because("{vendorCommand}: cannot replace {destination.path}: {error.name}, cannot restore from {earlier.path}: {restoreError.name}")
+			end 'stranded'
+		end 'restore'
+		try removeDirectory(work)
+		throw Refusal.because("{vendorCommand}: cannot place {destination.path}: {error.name}")
+	end 'unplaced'
+	try removeDirectory(work)
+end 'placeVendor'
+
+function installVendor(pin VendorPin, root String, host ReleaseHost, binary String, force bool, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns bool throws Refusal where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let vendor = try atRoot(root, name: vendorDirectory)
+	let destination = vendor.join(pin.tool.clone())
+	if not force and pin.present(destination, binary: binary) 'current'
+		terminal.say("{vendorCommand}: {pin.tool} {pin.version} ({pin.target}) already present")
+		return false
+	end 'current'
+	terminal.say("{vendorCommand}: fetching {pin.tool} {pin.version} for {pin.target}")
+	try makeDirectory(vendor)
+	// The prepared directory and its destination must share a filesystem for the rename.
+	let work = try Directory.createTemporary(vendorStaging, parent: vendor) otherwise throw Refusal.because("{vendorCommand}: cannot stage under {vendor.path}")
+	let prepared = try prepareVendor(pin, binary: binary, host: host, work: work, processes: processes, http: http, clock: clock, terminal: terminal) otherwise (error) 'unprepared'
+		try removeDirectory(work)
+		throw error
+	end 'unprepared'
+	try placeVendor(prepared, destination: destination, work: work)
+	return true
+end 'installVendor'

@@ -3292,8 +3292,9 @@ with `--target=<arch>-<os>` to build the tests without running them.
 
 To run `corpus` or `spec-test` with `--target=wasm32-wasi`, install Wasmtime 27.0.0 or later and put
 `wasmtime` on `PATH`. A compiler running from a checkout looks first in the checkout's `vendor/wasmtime/`
-and falls back to `PATH`. Only a checkout compiler suggests running `tools/scripts/fetch-vendor.sh wasmtime`
-when it finds no runner. The gate and CI use the pinned copy in `vendor/wasmtime/`.
+and falls back to `PATH`. When the checkout compiler finds no runner, it suggests building the release program
+with `./tools/gate.sh program tools/release` (Windows `.\tools\gate.ps1 program tools/release`) and running
+`bin/release fetch-vendor wasmtime`. The gate and CI use the pinned copy in `vendor/wasmtime/`.
 
 Maxon checks the version of `wasmtime` found on `PATH` and reports both the version it found and the minimum
 if the tool is too old for `-S cli-exit-with-code=y`. It calls `wasmtime run -S cli-exit-with-code=y` with

@@ -1,6 +1,4 @@
-# HOW THE SCRIPTS UNPACK AN ARCHIVE — written ONCE, for every script that reads one: sourced by
-# `tools/scripts/fetch-seed.sh` and `tools/scripts/fetch-vendor.sh`. `tools/release` packs the release archives and
-# the seed's.
+# The seed fetch must unpack the compiler before the release program can be built.
 
 . tools/scripts/lib/host-binaries.sh
 

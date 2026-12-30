@@ -121,7 +121,7 @@ The arms' flags, the output directory, the verification of the rows and the exit
 - **`--profile`** runs `maxon profile run` on each Maxon arm at repeats 20, divisor 1, which computes for a second or more, saves the report as
   `out/<lane>/<arm>/profile.txt` and prints its hot-function table. It needs a host that runs the lane
   natively.
-- **`--lane=wasm`** needs `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`); the log's `host` carries the
+- **`--lane=wasm`** needs `vendor/wasmtime` (build `tools/release` as described in [the release program](../../docs/RELEASING.md#the-release-program), then run `bin/release fetch-vendor wasmtime`); the log's `host` carries the
   wasmtime version.
 - **`--lane=arm64` on an x64 host** ships the run to the shared Mac through `tools/scripts/mac-host.sh`. HEAD
   must be on a remote branch and the tree clean apart from the log, because the Mac clones the pushed

@@ -1,0 +1,336 @@
+let vendorVersion = "v1"
+
+let vendorArchive = "release.zip"
+
+let vendorProgram = "wasmtime.exe"
+
+let vendorRecord = "wasmtime v1 x64-windows"
+
+let vendorImage = "new\u0000program"
+
+let partialSignatureBytes = 2
+
+type VendorResult
+	var run as VerbResult
+	var pauses as String
+	var answers as StringArray
+
+	static function make(consumes run VerbResult, pauses String) returns Self
+		return Self{run: run, pauses: pauses.clone(), answers: StringArray.create(0)}
+	end 'make'
+end 'VendorResult'
+
+function vendorClient(root String, args StringArray, pins VendorPins, port NetworkPort) returns VendorResult
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	var processes = LiveProcesses.make()
+	var http = LiveHttp.make()
+	let status = runVendor(args, root: root, host: liveHost(), pins: pins, processes: processes, http: http, clock: clock, terminal: terminal)
+	stopHost(port)
+	return VendorResult.make(VerbResult.of(status, terminal: terminal), pauses: clock.pauses)
+end 'vendorClient'
+
+type VendorFixture
+	var root as FilePath
+	var mirror as FilePath
+	var installed as FilePath
+
+	static function make() returns Self
+		let root = testDirectory("vendor")
+		writeRepositoryTable(root.path)
+		let installed = root.join("vendor/wasmtime")
+		return Self{root: root, mirror: testDirectory("mirror"), installed: installed}
+	end 'make'
+
+	function remove()
+		if not Directory.removeTree(root).isEmpty() then panic("cannot remove {root.path}")
+		if not Directory.removeTree(mirror).isEmpty() then panic("cannot remove {mirror.path}")
+	end 'remove'
+
+	function release(name String = vendorProgram, format ArchiveFormat = ArchiveFormat.zip, archive String = vendorArchive)
+		var writer = try Archive.create(mirror.join(archive.clone()), format: format) otherwise panic("cannot create {archive}")
+		let program = try ArchivePath.from("release/bin/{name}") otherwise panic("invalid archive member {name}")
+		writer.addBytes(vendorImage.toByteArray(), at: program)
+		writer.addBytes(b"readme", at: ArchivePath from "release/README")
+		if format == ArchiveFormat.tarGzip 'binaryen'
+			writer.addBytes(b"mac", at: ArchivePath from "release/lib/libbinaryen.dylib")
+			writer.addBytes(b"linux", at: ArchivePath from "release/lib/libbinaryen.so")
+		end 'binaryen'
+		try writer.finish() otherwise panic("cannot complete {archive}")
+	end 'release'
+
+	function fetch(args StringArray = [windowsTarget, "wasmtime"], tool String = "wasmtime", target String = windowsTarget, archive String = vendorArchive, rules HostScript = HostScript.make(), wrongHash bool = false) returns VendorResult
+		var server = hostListener()
+		let port = server.port()
+		let url = "{hostBase(port)}/{archive}"
+		let digest = try fileSha256(mirror.join(archive.clone())) otherwise panic("cannot hash {archive}")
+		let pin = VendorPin.make(tool, target: target, version: vendorVersion, url: url, digest: "0".repeated(sha256HexLength) if wrongHash else digest)
+		let client = async vendorClient(root.path.clone(), args: args.clone(), pins: [pin], port: port)
+		var answers = rules.clone()
+		let served = serveReleases(server, root: mirror.path, rules: answers)
+		try server.close() otherwise panic("cannot close vendor listener")
+		var result = await client
+		result.answers = served
+		return result
+	end 'fetch'
+
+	function seed(stamp String, withProgram bool = true)
+		writeTestFile(installed.join(".fetched"), text: stamp)
+		if withProgram then writeTestFile(installed.join(vendorProgram), text: "old", mode: FilePermission.executable)
+	end 'seed'
+
+	function expectInstalled(program String, stamp String) throws TestFailure
+		try Expect.equal(assetListing(root.join("vendor")), expected: "wasmtime")
+		try Expect.equal(assetListing(installed), expected: ".fetched {vendorProgram}")
+		try Expect.equal(fileText(installed.join(".fetched")), expected: stamp)
+		try expectVendorProgram(installed.join(vendorProgram), image: program)
+	end 'expectInstalled'
+
+	function expectReplacement(args StringArray = [windowsTarget, "wasmtime"]) throws TestFailure
+		let result = self.fetch(args: args)
+		try Expect.equal(result.run.status, expected: 0, message: result.run.errors)
+		try Expect.equal(result.answers.joined(separator: " "), expected: "200 release.zip")
+		try Expect.isFalse(Link.exists(installed), message: "the installation is still a link")
+		try self.expectInstalled(vendorImage, stamp: vendorRecord)
+	end 'expectReplacement'
+
+	function expectKept(result VendorResult, reason String) throws TestFailure
+		try Expect.equal(result.run.status, expected: 1, message: result.run.output)
+		try Expect.contains(result.run.errors, needle: reason)
+		try self.expectInstalled("old", stamp: "previous")
+	end 'expectKept'
+end 'VendorFixture'
+
+function expectVendorProgram(binary FilePath, image String) throws TestFailure
+	try Expect.equal(fileText(binary), expected: image)
+	let mode = try File.mode(binary) otherwise panic("missing {binary.path}")
+	match mode.permissions 'mode'
+		bits then try Expect.isTrue(mode.isExecutableByOwner(), message: binary.path)
+		notReported then break
+	end 'mode'
+end 'expectVendorProgram'
+
+test 'fetch-vendor retries a transient error then installs the verified executable and stamp'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	let result = fixture.fetch(rules: timingOutOnce([vendorArchive]))
+	Expect.equal(result.answers.joined(separator: " "), expected: "504 release.zip 200 release.zip", message: result.run.errors)
+	Expect.equal(result.pauses, expected: "1000")
+	Expect.contains(result.run.errors, needle: "HTTP 504")
+	Expect.equal(result.run.status, expected: 0, message: result.run.errors)
+	Expect.contains(result.run.output, needle: "1 tool(s) fetched for x64-windows into vendor/")
+	fixture.expectInstalled(vendorImage, stamp: vendorRecord)
+	fixture.remove()
+end 'fetch-vendor retries a transient error then installs the verified executable and stamp'
+
+test 'fetch-vendor stages Binaryen libraries beside its Unix executable'
+	let fixture = VendorFixture.make()
+	let archive = "binaryen.tar.gz"
+	fixture.release(name: "wasm-opt", format: ArchiveFormat.tarGzip, archive: archive)
+	let result = fixture.fetch(args: ["wasm-opt", linuxTarget], tool: "wasm-opt", target: linuxTarget, archive: archive)
+	Expect.equal(result.run.status, expected: 0, message: result.run.errors)
+	let directory = fixture.root.join("vendor/wasm-opt")
+	Expect.equal(assetListing(directory), expected: ".fetched libbinaryen.dylib libbinaryen.so wasm-opt")
+	expectVendorProgram(directory.join("wasm-opt"), image: vendorImage)
+	Expect.equal(fileText(directory.join("libbinaryen.so")), expected: "linux")
+	Expect.equal(fileText(directory.join("libbinaryen.dylib")), expected: "mac")
+	fixture.remove()
+end 'fetch-vendor stages Binaryen libraries beside its Unix executable'
+
+test 'fetch-vendor installs an executable Wasmtime from a tar.xz'
+	let fixture = VendorFixture.make()
+	let archive = "payload.{tarXzSuffix}"
+	writeTestFile(fixture.mirror.join("payload/wasmtime"), text: vendorImage)
+	packPayload(fixture.mirror, suffix: tarXzSuffix)
+	let result = fixture.fetch(args: [linuxTarget, "wasmtime"], target: linuxTarget, archive: archive)
+	Expect.equal(result.run.status, expected: 0, message: result.run.errors)
+	Expect.equal(assetListing(fixture.installed), expected: ".fetched wasmtime")
+	expectVendorProgram(fixture.installed.join("wasmtime"), image: vendorImage)
+	fixture.remove()
+end 'fetch-vendor installs an executable Wasmtime from a tar.xz'
+
+test 'fetch-vendor refuses a wrong digest and removes the download without changing the installation'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	fixture.seed("previous")
+	let result = fixture.fetch(wrongHash: true)
+	fixture.expectKept(result, reason: "SHA256 MISMATCH")
+	Expect.contains(result.run.errors, needle: "0".repeated(sha256HexLength))
+	Expect.contains(result.run.errors, needle: try fileSha256(fixture.mirror.join(vendorArchive)) otherwise panic("no mirror archive"))
+	fixture.remove()
+end 'fetch-vendor refuses a wrong digest and removes the download without changing the installation'
+
+test 'fetch-vendor keeps the old installation if the archive lacks the requested executable'
+	let fixture = VendorFixture.make()
+	fixture.release(name: "wasmtime")
+	fixture.seed("previous")
+	fixture.expectKept(fixture.fetch(), reason: "no wasmtime.exe inside release.zip")
+	fixture.remove()
+end 'fetch-vendor keeps the old installation if the archive lacks the requested executable'
+
+test 'fetch-vendor ignores links while looking for an executable'
+	let fixture = VendorFixture.make()
+	writeTestFile(fixture.installed.join(vendorProgram), text: "outside")
+	linkTo(fixture.installed, link: fixture.mirror.join("bin"))
+	#if not os(Windows)
+		try Link.create(fixture.mirror.join(vendorProgram), target: fixture.installed.join(vendorProgram).path) otherwise panic("cannot link the executable")
+	#endif
+	var staged = StringArray.create(0)
+	try stageMembers(fixture.mirror, binary: vendorProgram, prepared: fixture.root, staged: staged) otherwise (error) 'failed'
+		panic("{error.message()}")
+	end 'failed'
+	fixture.remove()
+	Expect.isTrue(staged.isEmpty(), message: "staged {staged.joined(separator: ", ")} through a link")
+end 'fetch-vendor ignores links while looking for an executable'
+
+test 'fetch-vendor replaces a stale file or dangling link at the installation path'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	writeTestFile(fixture.installed, text: "stale")
+	fixture.expectReplacement()
+	try removeDirectory(fixture.installed) otherwise panic("cannot remove first installation")
+	linkTo(fixture.root.join("missing"), link: fixture.installed)
+	fixture.expectReplacement()
+	fixture.remove()
+end 'fetch-vendor replaces a stale file or dangling link at the installation path'
+
+test 'fetch-vendor restores the displaced entry when placement fails'
+	let fixture = VendorFixture.make()
+	let work = fixture.root.join("work")
+	try makeDirectory(work) otherwise panic("cannot create staging directory")
+	writeTestFile(fixture.installed, text: "original")
+	try placeVendor(work.join("missing"), destination: fixture.installed, work: work) otherwise (error) 'failed'
+		try Expect.contains(error.message(), needle: "cannot place")
+		try Expect.equal(fileText(fixture.installed), expected: "original")
+		try Expect.isFalse(Directory.isDirectory(work), message: "staging remains after rollback")
+		fixture.remove()
+		return
+	end 'failed'
+	panic("placed a missing directory")
+end 'fetch-vendor restores the displaced entry when placement fails'
+
+test 'fetch-vendor keeps the old installation if a correctly hashed archive is cut short'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	let archive = fixture.mirror.join(vendorArchive)
+	var bytes = try File.readBinary(archive) otherwise panic("missing archive")
+	bytes.truncate(partialSignatureBytes)
+	try File.writeBinary(archive, content: bytes) otherwise panic("cannot truncate archive")
+	fixture.seed("previous")
+	fixture.expectKept(fixture.fetch(), reason: "cannot unpack release.zip")
+	fixture.remove()
+end 'fetch-vendor keeps the old installation if a correctly hashed archive is cut short'
+
+test 'fetch-vendor stops on a missing download and leaves the old tree intact'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	fixture.seed("previous")
+	var rules = HostScript.make()
+	rules.always(vendorArchive, answer: HostAnswer.status(404))
+	let result = fixture.fetch(rules: rules)
+	fixture.expectKept(result, reason: "HTTP 404")
+	Expect.equal(result.answers.joined(separator: " "), expected: "404 release.zip")
+	fixture.remove()
+end 'fetch-vendor stops on a missing download and leaves the old tree intact'
+
+test 'fetch-vendor follows a redirect and bounds each of six attempts at the destination'
+	var http = ScriptedHttp.make()
+	let url = "{assetUrl}/release.zip"
+	http.redirects(url, location: assetTestUrl)
+	for failure in [TransportFailure.cutShort, TransportFailure.timedOut, TransportFailure.receiveFailed, TransportFailure.sendFailed, TransportFailure.tlsBroken, TransportFailure.timedOut] 'interrupted'
+		http.fails(assetTestUrl, failure: failure)
+	end 'interrupted'
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	let root = testDirectory("redirect")
+	try downloadVendor(url, archive: vendorArchive, directory: root.path, http: http, clock: clock, terminal: terminal) otherwise (failure) 'refused'
+		try Expect.contains(failure.message(), needle: "nothing in time")
+		try Expect.equal(http.calls.count(), expected: 7)
+		for call in http.calls 'attempts'
+			try Expect.equal(call.deadline, expected: httpDeadlineMs)
+		end 'attempts'
+		try Expect.equal(clock.pauses, expected: "1000 2000 4000 8000 16000")
+		try Expect.equal(assetListing(root), expected: "")
+		_ = Directory.removeTree(root)
+		return
+	end 'refused'
+	panic("accepted a failed transfer")
+end 'fetch-vendor follows a redirect and bounds each of six attempts at the destination'
+
+test 'fetch-vendor requires the tool version and target in the stamp'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	for stamp in ["wasmtime v0 x64-windows", "wasmtime v1 x64-linux", "wasm-tools v1 x64-windows"] 'stale'
+		fixture.seed(stamp)
+		try fixture.expectReplacement()
+	end 'stale'
+	fixture.remove()
+end 'fetch-vendor requires the tool version and target in the stamp'
+
+test 'fetch-vendor replaces a missing executable even with a matching stamp'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	fixture.seed(vendorRecord, withProgram: false)
+	fixture.expectReplacement()
+	fixture.remove()
+end 'fetch-vendor replaces a missing executable even with a matching stamp'
+
+test 'fetch-vendor reuses a stamped executable until forced'
+	let fixture = VendorFixture.make()
+	fixture.release()
+	fixture.seed(vendorRecord)
+	let cached = fixture.fetch()
+	Expect.isTrue(cached.answers.isEmpty(), message: "a cache hit fetched the tool")
+	Expect.equal(cached.run.status, expected: 0, message: cached.run.errors)
+	Expect.contains(cached.run.output, needle: "already present")
+	fixture.expectInstalled("old", stamp: vendorRecord)
+	fixture.expectReplacement(args: ["wasmtime", "--force", windowsTarget])
+	fixture.remove()
+end 'fetch-vendor reuses a stamped executable until forced'
+
+function vendorArguments(args StringArray, root String = repositoryRoot) returns VerbResult
+	var processes = ScriptedProcesses.make()
+	var http = ScriptedHttp.make()
+	var clock = FixedClock.make()
+	var terminal = RecordedTerminal.make()
+	let status = runVendor(args, root: root, host: hostOf(windowsTarget), pins: vendorPins(), processes: processes, http: http, clock: clock, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'vendorArguments'
+
+test 'fetch-vendor defaults to the two host tools in order'
+	let fixture = VendorFixture.make()
+	var expected = ""
+	for tool in ["wasmtime", "wasm-tools"] 'defaults'
+		let pin = try vendorPin(vendorPins(), tool: tool, target: windowsTarget) otherwise panic("no Windows pin for {tool}")
+		let directory = fixture.root.join("vendor/{tool}")
+		writeTestFile(directory.join(".fetched"), text: "{tool} {pin.version} x64-windows")
+		writeTestFile(directory.join("{tool}.exe"), text: tool, mode: FilePermission.executable)
+		expected = "{expected}fetch-vendor: {tool} {pin.version} (x64-windows) already present\n"
+	end 'defaults'
+	vendorArguments(StringArray.create(0), root: fixture.root.path).expect(0, stdout: "{expected}fetch-vendor: 0 tool(s) fetched for x64-windows into vendor/\n", stderr: "")
+	fixture.remove()
+end 'fetch-vendor defaults to the two host tools in order'
+
+test 'fetch-vendor names a repeated target or an unknown argument before fetching'
+	vendorArguments(["wasmtime", linuxTarget, windowsTarget]).expect(2, stdout: "", stderr: "fetch-vendor: two targets named: x64-linux and x64-windows\n")
+	vendorArguments(["--force", "typo"]).expect(2, stdout: "", stderr: "fetch-vendor: unknown argument: typo\n")
+end 'fetch-vendor names a repeated target or an unknown argument before fetching'
+
+test 'fetch-vendor prints its help whatever CDPATH says'
+	let before = try SuppliedText.given(Process.environmentVariable("CDPATH")) otherwise SuppliedText.omitted
+	try Process.setEnvironmentVariable("CDPATH", value: ".") otherwise panic("cannot set CDPATH")
+	let help = vendorArguments(["--help"])
+	match consumes before 'restore'
+		given(value) then try Process.setEnvironmentVariable("CDPATH", value: value) otherwise panic("cannot restore CDPATH")
+		omitted then try Process.removeEnvironmentVariable("CDPATH") otherwise panic("cannot remove CDPATH")
+	end 'restore'
+	Expect.equal(help.status, expected: 0)
+	Expect.equal(help.errors, expected: "")
+	Expect.contains(help.output.toLower(), needle: "usage")
+	let targets = try releaseTargets(repositoryRoot) otherwise panic("no targets")
+	Expect.contains(help.output, needle: "Targets: {targetNames(targets)}")
+	for word in ["fetch-vendor", "wasmtime", "wasm-tools", "wasm-opt", "--force"] 'words'
+		Expect.contains(help.output, needle: word)
+	end 'words'
+	vendorArguments(["-h"]).expect(0, stdout: help.output, stderr: "")
+end 'fetch-vendor prints its help whatever CDPATH says'

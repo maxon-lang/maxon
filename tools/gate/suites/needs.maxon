@@ -46,7 +46,7 @@ export enum Need
 			extension then try requireInstalledAsLocked(root, step: self.directory(), directory: self.directory())
 			seed then _ = try compilers.librarySeed(root, table: host.table)
 			release then _ = try compilers.installedRelease(root)
-			wasmtime then try fetchWasmtime(root)
+			wasmtime then try fetchWasmtime(root, host: host)
 			linuxRecording or
 			wsl then try specs.assertWsl()
 			valgrind then try requireValgrind(root, host: host, notes: notes)
@@ -79,12 +79,18 @@ export enum Need
 			linuxRecording or
 			wsl gives "wsl --install"
 			valgrind gives "{"wsl -- " if host.windows() else ""}sudo apt install valgrind"
-			wasmtime gives "bash {fetchVendorScript} {wasmtimeTool}"
+			wasmtime gives wasmtimeRemedy(host)
 			release gives "bash tools/scripts/fetch-seed.sh $(cat {compilers.releasePinFile}) --output=.bootstrap/release/maxon{hosts.executableSuffix()}"
 			seed gives "bash tools/scripts/fetch-seed.sh --if-stale"
 		end 'need'
 	end 'remedy'
 end 'Need'
+
+function wasmtimeRemedy(host Host) returns String
+	let gate = ".\\tools\\gate.ps1" if host.windows() else "./tools/gate.sh"
+	let release = ".\\bin\\release.exe" if host.windows() else "bin/release"
+	return "{gate} program {programs.releaseSource}` then `{release} {fetchVendor} {wasmtimeTool}"
+end 'wasmtimeRemedy'
 
 let versionArgument = "--version"
 
@@ -154,6 +160,7 @@ export type Missing
 			if need == Need.linuxRecording and needs.contains(Need.wsl) then continue 'needs'
 			seen.push(need)
 			if need == Need.valgrind and absent.contains(Need.wsl) then continue 'needs'
+			if need == Need.wasmtime and absent.contains(Need.seed) then continue 'needs'
 			try need.probe(root, host: host, notes: lines) otherwise (error) 'absent'
 				absent.push(need)
 				let why = unready(need, host: host, error: error)

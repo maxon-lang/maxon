@@ -1,0 +1,129 @@
+let vendorCommand = "fetch-vendor"
+
+let vendorDirectory = "vendor"
+
+let vendorStamp = ".fetched"
+
+let vendorForceFlag = "--force"
+
+let vendorDefaults = ["wasmtime", "wasm-tools"]
+
+let wasmtimeVersion = "v44.0.0"
+
+let wasmToolsVersion = "1.250.0"
+
+let binaryenVersion = "version_129"
+
+type VendorPin
+	var tool as String
+	var target as String
+	var version as String
+	var url as String
+	var digest as String
+
+	static function make(tool String, target String, version String, url String, digest String) returns Self
+		return Self{tool: tool.clone(), target: target.clone(), version: version.clone(), url: url.clone(), digest: digest.clone()}
+	end 'make'
+
+	function stamp() returns String
+		return "{tool} {version} {target}"
+	end 'stamp'
+
+	function present(directory FilePath, binary String) returns bool
+		let mode = try File.mode(directory.join(binary.clone())) otherwise return false
+		if not runsAsProgram(mode) then return false
+		let stampText = try File.readText(directory.join(vendorStamp)) otherwise return false
+		return stampText == self.stamp()
+	end 'present'
+end 'VendorPin'
+
+typealias VendorPins = Array with VendorPin
+
+function vendorPins() returns VendorPins
+	var pins = VendorPins.create(0)
+	pins.push(VendorPin.make("wasmtime", target: "x64-windows", version: wasmtimeVersion, url: "https://github.com/bytecodealliance/wasmtime/releases/download/{wasmtimeVersion}/wasmtime-{wasmtimeVersion}-x86_64-windows.zip", digest: "6139de7554514c2df1e30cec9b1e6ca493685ece23a039f987b55bf32bc42a57"))
+	pins.push(VendorPin.make("wasmtime", target: "x64-linux", version: wasmtimeVersion, url: "https://github.com/bytecodealliance/wasmtime/releases/download/{wasmtimeVersion}/wasmtime-{wasmtimeVersion}-x86_64-linux.tar.xz", digest: "52eba06fe9f4364aa6164a4a3eafb2ca692ba9a756cbe8137b5574871f8cbfc8"))
+	pins.push(VendorPin.make("wasmtime", target: "arm64-linux", version: wasmtimeVersion, url: "https://github.com/bytecodealliance/wasmtime/releases/download/{wasmtimeVersion}/wasmtime-{wasmtimeVersion}-aarch64-linux.tar.xz", digest: "294cae921fb88cbbcb60a914eaaaf313df3249d718609afb5804186b3f1912f5"))
+	pins.push(VendorPin.make("wasmtime", target: "arm64-macos", version: wasmtimeVersion, url: "https://github.com/bytecodealliance/wasmtime/releases/download/{wasmtimeVersion}/wasmtime-{wasmtimeVersion}-aarch64-macos.tar.xz", digest: "38a3b9d9fe64cee21bc9d9268e2c19fa35a7be59e030717545b84da0e6514eab"))
+	pins.push(VendorPin.make("wasm-tools", target: "x64-windows", version: wasmToolsVersion, url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v{wasmToolsVersion}/wasm-tools-{wasmToolsVersion}-x86_64-windows.zip", digest: "e6ab7924618d1caeb6eaa9debdf2a20ad9248f830731493776b283e42e1cd62e"))
+	pins.push(VendorPin.make("wasm-tools", target: "x64-linux", version: wasmToolsVersion, url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v{wasmToolsVersion}/wasm-tools-{wasmToolsVersion}-x86_64-linux.tar.gz", digest: "b746c34e7c4162b8812eb29397ebe076834e496a8c46fe68d793379a2741eb50"))
+	pins.push(VendorPin.make("wasm-tools", target: "arm64-linux", version: wasmToolsVersion, url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v{wasmToolsVersion}/wasm-tools-{wasmToolsVersion}-aarch64-linux.tar.gz", digest: "a6f7684f4bc618068cf9ae09cf3c1ccfe72a97061324c8f7a15f409f6a4c18c3"))
+	pins.push(VendorPin.make("wasm-tools", target: "arm64-macos", version: wasmToolsVersion, url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v{wasmToolsVersion}/wasm-tools-{wasmToolsVersion}-aarch64-macos.tar.gz", digest: "1efe40e1923a80947db3a9a8b84c64442c539988a25cfd4ebe516d00bb5c4ba3"))
+	pins.push(VendorPin.make("wasm-opt", target: "x64-windows", version: binaryenVersion, url: "https://github.com/WebAssembly/binaryen/releases/download/{binaryenVersion}/binaryen-{binaryenVersion}-x86_64-windows.tar.gz", digest: "1405d2f51377859ccf5fcd2c59c0a8c5756373e691ca0eeb5219f646b743e3aa"))
+	pins.push(VendorPin.make("wasm-opt", target: "x64-linux", version: binaryenVersion, url: "https://github.com/WebAssembly/binaryen/releases/download/{binaryenVersion}/binaryen-{binaryenVersion}-x86_64-linux.tar.gz", digest: "50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba"))
+	pins.push(VendorPin.make("wasm-opt", target: "arm64-linux", version: binaryenVersion, url: "https://github.com/WebAssembly/binaryen/releases/download/{binaryenVersion}/binaryen-{binaryenVersion}-aarch64-linux.tar.gz", digest: "81d46b86b10876ab615eec67e09fcc5615115a7b189cfe3d466725ee36c46ac2"))
+	pins.push(VendorPin.make("wasm-opt", target: "arm64-macos", version: binaryenVersion, url: "https://github.com/WebAssembly/binaryen/releases/download/{binaryenVersion}/binaryen-{binaryenVersion}-arm64-macos.tar.gz", digest: "d1bb014775ca3002506712b81b4406d126ff6845e8b2f343bc2696a1a88b7117"))
+	return pins
+end 'vendorPins'
+
+function vendorUsage() returns StringArray
+	return ["release {vendorCommand} [target] [{vendorForceFlag}] [wasmtime|wasm-tools|wasm-opt]...", "    Fetch the vendored wasm toolchain for one platform into {vendorDirectory}/, verifying each archive's SHA-256.", "    Usage: release {vendorCommand} defaults to {vendorDefaults.joined(separator: " ")} for this host.", "    Give another native target and tool names in any order, e.g. release {vendorCommand} arm64-macos wasm-opt.", "    {vendorForceFlag} fetches again even when the tool, version and target match the stamp."]
+end 'vendorUsage'
+
+function vendorPin(pins VendorPins, tool String, target String) returns VendorPin throws Refusal
+	for pin in pins 'pins'
+		if pin.tool == tool and pin.target == target then return pin.clone()
+	end 'pins'
+	throw Refusal.because("{vendorCommand}: no {tool} artifact for {target}")
+end 'vendorPin'
+
+function runVendor(args StringArray, root String, host ReleaseHost, pins VendorPins, mutates processes P, mutates http H, mutates clock C, mutates terminal T) uses P, H, C, T returns ExitCode where P implements ProcessDoor, H implements HttpDoor, C implements ClockDoor, T implements Terminal
+	let targets = try releaseTargetsOrRefuse(root) otherwise (error) 'unread'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'unread'
+	var selected = SuppliedText.omitted
+	var tools = StringArray.create(0)
+	var force = false
+	for arg in args 'arguments'
+		if isHelpFlag(arg) 'help'
+			var usage = vendorUsage()
+			usage.push("    Targets: {targetNames(targets)}")
+			return saidUsage(usage, terminal: terminal)
+		end 'help'
+		if arg == vendorForceFlag 'force'
+			force = true
+			continue 'arguments'
+		end 'force'
+		if vendorDefaults.contains(arg) or arg == "wasm-opt" 'tool'
+			tools.push(arg.clone())
+			continue 'arguments'
+		end 'tool'
+		for target in targets 'targets'
+			if target.name != arg then continue 'targets'
+			match selected 'selection'
+				given(name) then return refusedArguments("{vendorCommand}: two targets named: {name} and {arg}", terminal: terminal)
+				omitted then selected = SuppliedText.given(arg.clone())
+			end 'selection'
+			continue 'arguments'
+		end 'targets'
+		return refusedArguments("{vendorCommand}: unknown argument: {arg}", terminal: terminal)
+	end 'arguments'
+	if tools.isEmpty() then tools = vendorDefaults.clone()
+	let name = match selected 'target'
+		given(named) gives named.clone()
+		omitted gives host.target.clone()
+	end 'target'
+	let target = try namedReleaseTarget(targets, name: name, asked: "unsupported host: {name}") otherwise (error) 'unsupported'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'unsupported'
+	var fetched = 0 as Count
+	for tool in tools 'tools'
+		let pin = try vendorPin(pins, tool: tool, target: target.name) otherwise (error) 'unpinned'
+			terminal.complain(error.message())
+			return exitFailed
+		end 'unpinned'
+		let placed = try installVendor(pin, root: root, host: host, binary: "{tool}{target.executableSuffix}", force: force, processes: processes, http: http, clock: clock, terminal: terminal) otherwise (error) 'failed'
+			terminal.complain(error.message())
+			return exitFailed
+		end 'failed'
+		if placed then fetched = try fetched + 1 otherwise panic("more downloads than arguments")
+	end 'tools'
+	terminal.say("{vendorCommand}: {fetched} tool(s) fetched for {target.name} into {vendorDirectory}/")
+	return exitOK
+end 'runVendor'
+
+function vendorVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runVendor(args, root: runRoot, host: liveHost(), pins: vendorPins(), processes: doors.processes, http: doors.http, clock: doors.clock, terminal: doors.terminal)
+end 'vendorVerb'

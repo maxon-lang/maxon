@@ -85,7 +85,7 @@ done
 IS_WINDOWS="$MAXON_HOST_IS_WINDOWS"
 
 MAXON="$(maxon_compiler_path .)"
-# ⚠ `tools/scripts/fetch-vendor.sh` places THIS host's build under its natural name, so the host suffix is the whole of it: there is
+# ⚠ `bin/release fetch-vendor wasmtime` places THIS host's build under its natural name, so the host suffix is the whole of it: there is
 #   no other platform's binary in that directory to pick by accident.
 WASMTIME="./vendor/wasmtime/wasmtime${MAXON_EXE_EXT}"
 
@@ -231,7 +231,7 @@ if [ -x "$WASMTIME" ]; then
 		fail_row "wasm32-wasi" "suite via wasmtime (exit $?)"
 	fi
 else
-	echo "No vendored wasmtime at $WASMTIME — skipping wasm32-wasi (tools/scripts/fetch-vendor.sh fetches it)."
+	echo "No vendored wasmtime at $WASMTIME — skipping wasm32-wasi (bin/release fetch-vendor wasmtime fetches it)."
 	skip_row "wasm32-wasi" "vendor/wasmtime missing"
 fi
 

@@ -152,6 +152,7 @@ bin/release help                           # bin\release.exe help
 | Verb | Does | Run by |
 |---|---|---|
 | `ref <git ref>` | says whether a run at the ref publishes, and refuses a ref that is no release | `release.yml` |
+| `fetch-vendor [target] [--force] [tool...]` | installs the pinned WebAssembly tools under `vendor/` | the gate, a person |
 | `notes` | prints a release's entry of `RELEASE_NOTES.md`, or the commits since a tag | `release.yml`, a person |
 | `extension` | says whether a release publishes the VS Code extension | `release.yml`, `vscode-extension.yml`, a person |
 | `package` | packages one target into `dist/` | `release.yml`, a person |
@@ -164,6 +165,17 @@ bin/release help                           # bin\release.exe help
 | `announce <X.Y.Z>` | writes the website's release material | a person |
 | `preflight <X.Y.Z>` | asks before the tag what the release is asked at it | a person |
 | `postflight <X.Y.Z>` | asks what a published release actually serves | a person |
+
+`bin/release fetch-vendor` installs `wasmtime` and `wasm-tools` for the host. Name the tools to install just those,
+including the optional `wasm-opt`. For example, `bin/release fetch-vendor arm64-macos wasm-opt` stages Binaryen
+and its shared library for Apple silicon. The target, tool names and `--force` can appear in any order.
+Use `--help` for the supported targets.
+
+Each tool lives in `vendor/<tool>/` with its executable and a `.fetched` stamp recording the tool, version and target.
+A matching stamp and executable let the next run reuse that installation. `--force` fetches a fresh copy.
+The HTTP client allows ten minutes per exchange and retries transient failures up to five times.
+The command verifies the archive's pinned SHA-256 and locates the executable before replacing the installed tool.
+For a version change, download each target's artifact and compute its digest for `tools/release/vendor.maxon`.
 
 A workflow builds it with the action `.github/actions/seed-tool`, as it builds `tools/ci`: **the pinned seed
 compiles it, never a compiler of the commit being released.** `guard` runs it before any compiler of the tag
@@ -285,7 +297,7 @@ in turn, none for `-`. The added dimensions follow the columns.
 2. This table is the release matrix only. The compiler's own targets are `maxon-bin/backend/targets.tsv`, from which
    `gate generate` writes the target model (`docs/COMPILER.md`, "Generated code"): what a target means — its backend,
    its runtime and its debugger — is compiler code, and a row here without it builds nothing.
-3. Build, run the gate, and fix what it names: `tools/scripts/fetch-vendor.sh` needs a URL and a
+3. Build, run the gate, and fix what it names: `tools/release/vendor.maxon` needs a URL and a
    hash for every tool on every native target.
 
 The installers take the new target from the release itself, whose `SHA256SUMS` lists its archive.
