@@ -33,10 +33,16 @@ type FixtureGitHub implements GitHub
 	var asked as StringArray
 	var posted as StringArray
 	var afterPost as FixtureAnswers
+	// What the history query is refused with, where it is.
+	var queryRefusal as SuppliedText
 
 	static function make() returns Self
-		return Self{answers: FixtureAnswers.create(0), asked: StringArray.create(0), posted: StringArray.create(0), afterPost: FixtureAnswers.create(0)}
+		return Self{answers: FixtureAnswers.create(0), asked: StringArray.create(0), posted: StringArray.create(0), afterPost: FixtureAnswers.create(0), queryRefusal: SuppliedText.omitted}
 	end 'make'
+
+	function refuseQuery(mutates self, why String)
+		self.queryRefusal = SuppliedText.given(why.clone())
+	end 'refuseQuery'
 
 	// What the request answers once a POST has been made.
 	function holdAfterPost(mutates self, request String, body String)
@@ -80,6 +86,14 @@ type FixtureGitHub implements GitHub
 		return try self.answer("GET {path}")
 	end 'get'
 
+	function getEach(mutates self, paths StringArray) returns JsonDocs throws CiFault
+		var docs = JsonDocs.create(0)
+		for path in paths 'paths'
+			docs.push(try self.get(path))
+		end 'paths'
+		return docs
+	end 'getEach'
+
 	function getPages(mutates self, path String) returns JsonDocs throws CiFault
 		let request = "PAGES {path}"
 		self.asked.push(request.clone())
@@ -104,7 +118,10 @@ type FixtureGitHub implements GitHub
 	end 'patch'
 
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
-		return try self.answer("HISTORY {repository} {expression}")
+		let request = "HISTORY {repository} {expression}"
+		let why = try self.queryRefusal.value() otherwise return try self.answer(request)
+		self.asked.push(request.clone())
+		throw CiFault.forbidden(why.clone())
 	end 'history'
 
 	function posts() returns String

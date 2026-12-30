@@ -11,6 +11,9 @@ typealias RequestTries = int(1 to 6)
 interface HistorySource
 	// The answer of a GET of `path`, a path below the API's root.
 	function get(mutates self, path String) returns JsonDoc throws CiFault
+	// The answers of a GET of each of `paths`, in their order.
+	function getEach(mutates self, paths StringArray) returns JsonDocs throws CiFault
+	// The answer of the GraphQL query of the history of `expression`.
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
 end 'HistorySource'
 
@@ -110,6 +113,8 @@ let successFirst = 200
 
 let successLast = 299
 
+let forbiddenStatus = 403
+
 let serverErrorFirst = 500
 
 let serverErrorLast = 599
@@ -137,6 +142,14 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 		let response = try self.repeatable(HttpMethod.get, url: url, body: "")
 		return try parsedAnswer(response.body(), what: "GET {url}")
 	end 'get'
+
+	function getEach(mutates self, paths StringArray) returns JsonDocs throws CiFault
+		var answers = JsonDocs.create(0)
+		for path in paths 'paths'
+			answers.push(try self.get(path))
+		end 'paths'
+		return answers
+	end 'getEach'
 
 	function getPages(mutates self, path String) returns JsonDocs throws CiFault
 		var pages = JsonDocs.create(0)
@@ -258,7 +271,9 @@ function successBody(response HttpResponse, what String, token SuppliedText) ret
 	let status = response.statusCode().number()
 	if status >= successFirst and status <= successLast then return response.body()
 	let hint = "" if token.isGiven() else " ({tokenVariable} is not set)"
-	throw CiFault.failed("GitHub answered {what} with HTTP {status}: {refusalText(response.body())}{hint}")
+	let message = "GitHub answered {what} with HTTP {status}: {refusalText(response.body())}{hint}"
+	if status == forbiddenStatus then throw CiFault.forbidden(message)
+	throw CiFault.failed(message)
 end 'successBody'
 
 // What an answer that refuses says: its `message`, or else the start of its body.

@@ -248,6 +248,52 @@ test 'the history query is a read, tried again, and its errors are failures'
 	try Expect.equal(historyOf(refused), expected: "GitHub's history query failed: API rate limit exceeded")
 end 'the history query is a read, tried again, and its errors are failures'
 
+let graphqlRefused = "\{\"message\":\"GitHub GraphQL is not available\"\}"
+
+test 'a history query refused with HTTP 403 is read by REST, a status a request'
+	let list = "[\{\"sha\":\"c3\",\"parents\":[\{\"sha\":\"c2\"\}]\},\{\"sha\":\"c2\",\"parents\":[\{\"sha\":\"c1\"\}]\},\{\"sha\":\"c1\",\"parents\":[]\}]"
+	let green = "\{\"statuses\":[\{\"context\":\"ci/main-verdict\",\"state\":\"success\",\"target_url\":null\}]\}"
+	let none = "\{\"statuses\":[]\}"
+	var github = scripted([answer(403, body: graphqlRefused), answer(200, body: list), answer(200, body: none), answer(200, body: none), answer(200, body: green)])
+	try Expect.equal(historyOf(github), expected: "3")
+	try Expect.equal(github.sender.sent.count(), expected: 5)
+	let query = try github.sender.sent.first().clone() otherwise panic("a request")
+	try Expect.startsWith(query, needle: "POST https://api.github.com/graphql ")
+	var reads = StringArray.create(0)
+	for (at, request) in github.sender.sent.enumerated() 'requests'
+		if at > 0 then reads.push(request.clone())
+	end 'requests'
+	let asked = "[maxon-ci] [Bearer secret-token] "
+	try Expect.equal(reads.joined(separator: "\n"), expected: "GET https://api.github.com/repos/o/r/commits?sha=main&per_page=15 {asked}\nGET https://api.github.com/repos/o/r/commits/c3/status?per_page=100 {asked}\nGET https://api.github.com/repos/o/r/commits/c2/status?per_page=100 {asked}\nGET https://api.github.com/repos/o/r/commits/c1/status?per_page=100 {asked}")
+end 'a history query refused with HTTP 403 is read by REST, a status a request'
+
+test 'a history query and a REST read that are both refused give both reasons'
+	var github = scripted([answer(403, body: graphqlRefused), answer(403, body: "\{\"message\":\"API rate limit exceeded\"\}")])
+	try Expect.equal(historyOf(github), expected: "GitHub answered POST https://api.github.com/graphql with HTTP 403: GitHub GraphQL is not available; by REST: GitHub answered GET https://api.github.com/repos/o/r/commits?sha=main&per_page=15 with HTTP 403: API rate limit exceeded")
+end 'a history query and a REST read that are both refused give both reasons'
+
+test 'a history query that fails with another status is not asked by REST'
+	var github = scripted([answer(401, body: "\{\"message\":\"Bad credentials\"\}")])
+	try Expect.equal(historyOf(github), expected: "GitHub answered POST https://api.github.com/graphql with HTTP 401: Bad credentials")
+	try Expect.equal(github.sender.sent.count(), expected: 1)
+end 'a history query that fails with another status is not asked by REST'
+
+test 'a gh that was answered with HTTP 403 is told apart from any other failure'
+	try Expect.equal(isForbidden(ghFault("gh: GitHub GraphQL is not available (HTTP 403)\n")), expected: true)
+	try Expect.equal(ghFault("gh: GitHub GraphQL is not available (HTTP 403)\n").message(), expected: "gh api failed: gh: GitHub GraphQL is not available (HTTP 403)")
+	try Expect.equal(isForbidden(ghFault("gh: Bad credentials (HTTP 401)")), expected: false)
+end 'a gh that was answered with HTTP 403 is told apart from any other failure'
+
+function isForbidden(fault CiFault) returns bool
+	return match fault 'fault'
+		forbidden gives true
+		usage or
+		refused or
+		unfinished or
+		failed gives false
+	end 'fault'
+end 'isForbidden'
+
 test 'a local history query lets gh resolve the repository and sends a textual revision'
 	let query = try HistoryQuery.of("\{owner\}/\{repo\}", expression: "refs/heads/main") otherwise panic("a repository placeholder")
 	try Expect.equal(query.arguments().joined(separator: " "), expected: "api graphql -f query={historyQueryText()} -F owner=\{owner\} -F name=\{repo\} -f expression=refs/heads/main -F depth=100")

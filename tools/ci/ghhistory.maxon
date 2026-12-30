@@ -1,5 +1,10 @@
 let adviceDeadlineMs = 15000 as DurationMs
 
+// How `gh` ends the message of a request that GitHub answered with HTTP 403.
+let ghForbidden = "(HTTP 403)"
+
+typealias GhAnswers = Array with Promise with (JsonDoc, CiFault)
+
 // A local landing can use gh's login without reading a credential into the CI tool.
 type GhHistory implements HistorySource
 	let started as InstantMs
@@ -8,26 +13,48 @@ type GhHistory implements HistorySource
 		return Self{started: Clock.nowMs()}
 	end 'make'
 
-	function ask(arguments StringArray) returns JsonDoc throws CiFault
-		let elapsed = Clock.elapsedMs(started)
-		if elapsed >= adviceDeadlineMs then throw CiFault.failed("the GitHub query reached its {adviceDeadlineMs} ms deadline")
-		let remaining = (adviceDeadlineMs - elapsed) as WaitDeadlineMs
-		let run = try MxSubprocess.run(Executable.name("gh"), arguments: arguments, deadline: remaining) otherwise (error) 'failed'
-			throw CiFault.failed("gh api failed: {error.displayReason()}")
-		end 'failed'
-		if not run.succeeded() then throw CiFault.failed("gh api failed: {run.stderr.trim()}")
-		return try parsedAnswer(run.stdout, what: "gh api")
-	end 'ask'
-
 	function get(mutates self, path String) returns JsonDoc throws CiFault
-		return try self.ask(["api", path.clone()])
+		return try askGh(["api", path.clone()], started: self.started)
 	end 'get'
+
+	// A `gh` for each at once: one after another, the verdicts of a page take most of the deadline.
+	function getEach(mutates self, paths StringArray) returns JsonDocs throws CiFault
+		var asked = GhAnswers.create(0)
+		for path in paths 'paths'
+			asked.push(async askGh(["api", path.clone()], started: self.started))
+		end 'paths'
+		var answers = JsonDocs.create(0)
+		while asked.count() > 0 'answers'
+			let next = asked.remove(0)
+			answers.push(try await next)
+		end 'answers'
+		return answers
+	end 'getEach'
 
 	function history(mutates self, repository String, expression String) returns JsonDoc throws CiFault
 		let query = try HistoryQuery.of(repository, expression: expression)
-		return try self.ask(query.arguments())
+		return try askGh(query.arguments(), started: self.started)
 	end 'history'
 end 'GhHistory'
+
+// The answer of one run of `gh`, within what is left of the deadline that began at `started`.
+function askGh(arguments StringArray, started InstantMs) returns JsonDoc throws CiFault
+	let elapsed = Clock.elapsedMs(started)
+	if elapsed >= adviceDeadlineMs then throw CiFault.failed("the GitHub query reached its {adviceDeadlineMs} ms deadline")
+	let remaining = (adviceDeadlineMs - elapsed) as WaitDeadlineMs
+	let run = try MxSubprocess.run(Executable.name("gh"), arguments: arguments, deadline: remaining) otherwise (error) 'failed'
+		throw CiFault.failed("gh api failed: {error.displayReason()}")
+	end 'failed'
+	if not run.succeeded() then throw ghFault(run.stderr)
+	return try parsedAnswer(run.stdout, what: "gh api")
+end 'askGh'
+
+// What a `gh api` that failed comes to, by what it wrote to its standard error.
+function ghFault(stderr String) returns CiFault
+	let message = "gh api failed: {stderr.trim()}"
+	if stderr.contains(ghForbidden) then return CiFault.forbidden(message)
+	return CiFault.failed(message)
+end 'ghFault'
 
 function mainAdviceCommand(args StringArray) returns ExitCode
 	var log = ActionsLog.ofEnvironment()

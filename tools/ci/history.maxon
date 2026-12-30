@@ -1,31 +1,41 @@
 // The verdicts that main's commits carry.
 
-// A commit's status of `VerdictContext`: its state, and the URL of the run behind it, `null` where it names none.
+// A commit's status of `VerdictContext`: its state, and the URL of the run behind it where it names one.
 type CommitVerdict
 	let state as String
-	let url as String
+	let url as SuppliedText
 
-	static function make(consumes state String, consumes url String) returns Self
+	static function make(consumes state String, consumes url SuppliedText) returns Self
 		return Self{state: state, url: url}
 	end 'make'
+
+	// The URL as the commands print it.
+	function shownUrl() returns String
+		return try self.url.value() otherwise "null"
+	end 'shownUrl'
 end 'CommitVerdict'
 
 typealias CommitVerdicts = Array with CommitVerdict
 
-// The commit's statuses of `VerdictContext`: none, or one.
-function commitVerdicts(mutates github G, repository String, commit String) uses G returns CommitVerdicts throws CiFault where G implements GitHub
-	let answer = try github.get("repos/{repository}/commits/{commit}/status?per_page=100")
+function commitStatusPath(repository String, commit String) returns String
+	return "repos/{repository}/commits/{commit}/status?per_page=100"
+end 'commitStatusPath'
+
+// The statuses of `VerdictContext` in the answer to a commit's `commitStatusPath`: none, or one.
+function verdictsIn(answer JsonDoc) returns CommitVerdicts throws CiFault
 	var verdicts = CommitVerdicts.create(0)
 	for status in try listOf(answer, node: answer.root, name: "statuses") 'statuses'
 		let context = try textOf(answer, node: status, name: "context")
 		if context != VerdictContext then continue 'statuses'
-		var url = "null"
-		if let child = try memberOf(answer, node: status, name: "target_url") 'target'
-			url = try memberText(answer, child: child, name: "target_url")
-		end 'target'
+		var url = SuppliedText.omitted
+		try readTextIfPresent(answer, node: status, name: "target_url", field: url)
 		verdicts.push(CommitVerdict.make(try textOf(answer, node: status, name: "state"), url: url))
 	end 'statuses'
 	return verdicts
+end 'verdictsIn'
+
+function commitVerdicts(mutates github G, repository String, commit String) uses G returns CommitVerdicts throws CiFault where G implements GitHub
+	return try verdictsIn(try github.get(commitStatusPath(repository, commit: commit)))
 end 'commitVerdicts'
 
 // A commit of a history, and the state of its verdict in GraphQL's capitals, absent where it has none.
@@ -60,22 +70,30 @@ union HistoryLimit
 	advice
 end 'HistoryLimit'
 
+// The pages that the advice reads: a landing waits for it.
 let advicePages = 3
 
-function historyNodes(answer JsonDoc, repository String, expression String) returns JsonNodeIdArray throws CiFault
-	try refuseQueryErrors(answer)
-	let data = try requiredMember(answer, node: answer.root, name: "data")
-	let found = try requiredMember(answer, node: data, name: "repository")
-	let object = try memberOf(answer, node: found, name: "object") otherwise throw CiFault.failed("{repository} has no commit '{expression}'")
-	let commits = try requiredMember(answer, node: object, name: "history")
-	return try listOf(answer, node: commits, name: "nodes")
-end 'historyNodes'
+// The commits of a page of the REST history. Each costs a request for its verdict.
+let restHistoryDepth = 15
+
+// A commit of a page of history, and its first parent where it has one.
+type HistoryNode
+	let entry as HistoryEntry
+	let parent as SuppliedText
+
+	static function make(consumes entry HistoryEntry, consumes parent SuppliedText) returns Self
+		return Self{entry: entry, parent: parent}
+	end 'make'
+end 'HistoryNode'
+
+typealias HistoryNodes = Array with HistoryNode
 
 // The second parent of a release merge can carry a green verdict without covering any of main's paused pushes.
 // GitHub interleaves both histories, so restart at the first parent whenever it falls outside the page.
 function historyVerdicts(mutates github G, repository String, expression String, limit HistoryLimit = HistoryLimit.previousDecision) uses G returns History throws CiFault where G implements HistorySource
 	var history = History.create(0)
 	var next = expression.clone()
+	var queryRefusal = SuppliedText.omitted
 	let bounded = match limit 'limit'
 		advice gives true
 		previousDecision or
@@ -84,13 +102,12 @@ function historyVerdicts(mutates github G, repository String, expression String,
 	var pages = 0 as Count
 	while true 'pages'
 		if bounded 'bounded'
-			if pages >= advicePages then throw CiFault.failed("no decided {VerdictContext} in {advicePages} pages of GitHub history (up to {historyDepth} commits per page)")
+			if pages >= advicePages then return history
 			pages = pages + 1
 		end 'bounded'
 		let before = history.count()
-		let answer = try github.history(repository, expression: next)
-		for node in try historyNodes(answer, repository: repository, expression: next) 'nodes'
-			let entry = try historyEntry(answer, node: node)
+		for node in try historyPage(github, repository: repository, expression: next, queryRefusal: queryRefusal) 'nodes'
+			let entry = node.entry.clone()
 			if history.count() != 0 and entry.commit != next then continue 'nodes'
 			let done = match limit 'limit'
 				previousDecision gives history.count() != 0 and entry.isDecided()
@@ -99,14 +116,86 @@ function historyVerdicts(mutates github G, repository String, expression String,
 			end 'limit'
 			history.push(entry)
 			if done then return history
-			let parents = try requiredMember(answer, node: node, name: "parents")
-			let first = try listOf(answer, node: parents, name: "nodes")
-			if first.count() == 0 then return history
-			next = try textOf(answer, node: first.first(), name: "oid")
+			next = try node.parent.value() otherwise return history
 		end 'nodes'
 		if before == history.count() then throw CiFault.refused("GitHub's history of {next} has no such commit")
 	end 'pages'
 end 'historyVerdicts'
+
+// A page of the history of `expression`: by the query, and by REST once GitHub has refused the query with HTTP 403, as it
+// does a cloud session of Claude Code. `queryRefusal` keeps what it said, so that it is asked once.
+function historyPage(mutates github G, repository String, expression String, mutates queryRefusal SuppliedText) uses G returns HistoryNodes throws CiFault where G implements HistorySource
+	if not queryRefusal.isGiven() 'query'
+		let answer = try github.history(repository, expression: expression) otherwise (fault) 'unanswered'
+			match fault 'fault'
+				forbidden(why) then queryRefusal = SuppliedText.given(why.clone())
+				usage or
+				refused or
+				unfinished or
+				failed then throw fault
+			end 'fault'
+			return try historyPage(github, repository: repository, expression: expression, queryRefusal: queryRefusal)
+		end 'unanswered'
+		return try queriedPage(answer, repository: repository, expression: expression)
+	end 'query'
+	return try restPage(github, repository: repository, expression: expression) otherwise (fault) 'both'
+		let why = try queryRefusal.value() otherwise panic("historyPage: the query was refused")
+		throw CiFault.failed("{why}; by REST: {fault.message()}")
+	end 'both'
+end 'historyPage'
+
+function queriedPage(answer JsonDoc, repository String, expression String) returns HistoryNodes throws CiFault
+	try refuseQueryErrors(answer)
+	let data = try requiredMember(answer, node: answer.root, name: "data")
+	let found = try requiredMember(answer, node: data, name: "repository")
+	let object = try memberOf(answer, node: found, name: "object") otherwise throw CiFault.failed("{repository} has no commit '{expression}'")
+	let commits = try requiredMember(answer, node: object, name: "history")
+	var page = HistoryNodes.create(0)
+	for node in try listOf(answer, node: commits, name: "nodes") 'nodes'
+		let parents = try requiredMember(answer, node: node, name: "parents")
+		let first = try listOf(answer, node: parents, name: "nodes")
+		page.push(HistoryNode.make(try historyEntry(answer, node: node), parent: try firstParent(answer, parents: first, name: "oid")))
+	end 'nodes'
+	return page
+end 'queriedPage'
+
+// REST lists commits without their verdicts, so each commit's is asked for.
+function restPage(mutates github G, repository String, expression String) uses G returns HistoryNodes throws CiFault where G implements HistorySource
+	let listed = try github.get("repos/{repository}/commits?sha={queryValue(expression)}&per_page={restHistoryDepth}")
+	let commits = try elementsOf(listed, node: listed.root, name: "commits")
+	var paths = StringArray.create(0)
+	for node in commits 'asked'
+		paths.push(commitStatusPath(repository, commit: try textOf(listed, node: node, name: "sha")))
+	end 'asked'
+	let statuses = try github.getEach(paths)
+	var page = HistoryNodes.create(0)
+	for (at, node) in commits.enumerated() 'commits'
+		let commit = try textOf(listed, node: node, name: "sha")
+		var entry = HistoryEntry.make(commit.clone(), state: SuppliedText.omitted)
+		let answer = try statuses.get(at) otherwise panic("restPage: an answer for each commit")
+		for verdict in try verdictsIn(answer) 'verdicts'
+			entry = HistoryEntry.make(commit.clone(), state: SuppliedText.given(try queriedState(verdict.state)), url: verdict.url.clone())
+		end 'verdicts'
+		let parents = try listOf(listed, node: node, name: "parents")
+		page.push(HistoryNode.make(entry, parent: try firstParent(listed, parents: parents, name: "sha")))
+	end 'commits'
+	return page
+end 'restPage'
+
+// The name that the member `name` of the first of a commit's `parents` holds, absent where it has none.
+function firstParent(answer JsonDoc, parents JsonNodeIdArray, name String) returns SuppliedText throws CiFault
+	if parents.count() == 0 then return SuppliedText.omitted
+	return SuppliedText.given(try textOf(answer, node: parents.first(), name: name))
+end 'firstParent'
+
+// The status API's state as the query spells it.
+function queriedState(state String) returns String throws CiFault
+	if state == "success" then return "SUCCESS"
+	if state == "failure" then return "FAILURE"
+	if state == "pending" then return "PENDING"
+	if state == "error" then return "ERROR"
+	throw CiFault.refused("unknown commit status '{state}'")
+end 'queriedState'
 
 // A commit with no status, or none of `VerdictContext`, has no state.
 function historyEntry(answer JsonDoc, node JsonNodeId) returns HistoryEntry throws CiFault

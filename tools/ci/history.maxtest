@@ -1,26 +1,134 @@
 // The verdicts of main's commits.
 
-// Each entry names the commit, its status (NONE for no status) and optionally a first parent other than the next entry.
-function historyJson(commits StringArray, urls bool = false) returns String
-	var nodes = StringArray.create(0)
+// Each entry of a history names the commit, its status (NONE for no status) and optionally a first parent other than the next
+// entry.
+type ListedCommit
+	let sha as String
+	let state as String
+	// The first parent as an object of the member that the answer names it by, empty where there is none.
+	let parent as String
+
+	static function make(consumes sha String, consumes state String, consumes parent String) returns Self
+		return Self{sha: sha, state: state, parent: parent}
+	end 'make'
+end 'ListedCommit'
+
+typealias ListedCommits = Array with ListedCommit
+
+function listedCommits(commits StringArray, member String) returns ListedCommits
+	var listed = ListedCommits.create(0)
 	for (at, commit) in commits.enumerated() 'commits'
 		let parts = commit.split(" ")
-		let sha = try parts.first().clone() otherwise panic("historyJson: a commit")
-		let state = try parts.get(1).clone() otherwise panic("historyJson: a state")
-		let url = ",\"targetUrl\":\"https://ci/{sha}\"" if urls else ""
-		let status = "null" if state == "NONE" else "\{\"context\":\{\"state\":\"{state}\"{url}\}\}"
-		var parents = StringArray.create(0)
-		let next = try at + 1 as ElementIndex otherwise panic("historyJson: too many commits")
+		let sha = try parts.first().clone() otherwise panic("listedCommits: a commit")
+		let state = try parts.get(1).clone() otherwise panic("listedCommits: a state")
+		var parent = ""
 		if parts.count() == 3 'explicit'
-			parents.push("\{\"oid\":\"{parts.get(2)}\"\}")
-		end 'explicit' else if next < commits.count() 'following'
-			let parent = firstPiece(commits.get(next), delimiter: " ")
-			parents.push("\{\"oid\":\"{parent}\"\}")
+			parent = "\{\"{member}\":\"{parts.get(2)}\"\}"
+		end 'explicit' else 'following'
+			let next = try at + 1 as ElementIndex otherwise panic("listedCommits: too many commits")
+			if let following = try commits.get(next).clone() 'more'
+				let first = firstPiece(following, delimiter: " ")
+				parent = "\{\"{member}\":\"{first}\"\}"
+			end 'more'
 		end 'following'
-		nodes.push("\{\"oid\":\"{sha}\",\"status\":{status},\"parents\":\{\"nodes\":[{parents.joined(separator: ",")}]\}\}")
+		listed.push(ListedCommit.make(sha, state: state, parent: parent))
+	end 'commits'
+	return listed
+end 'listedCommits'
+
+function historyJson(commits StringArray, urls bool = false) returns String
+	var nodes = StringArray.create(0)
+	for commit in listedCommits(commits, member: "oid") 'commits'
+		let url = ",\"targetUrl\":\"https://ci/{commit.sha}\"" if urls else ""
+		let status = "null" if commit.state == "NONE" else "\{\"context\":\{\"state\":\"{commit.state}\"{url}\}\}"
+		nodes.push("\{\"oid\":\"{commit.sha}\",\"status\":{status},\"parents\":\{\"nodes\":[{commit.parent}]\}\}")
 	end 'commits'
 	return "\{\"data\":\{\"repository\":\{\"object\":\{\"history\":\{\"nodes\":[{nodes.joined(separator: ",")}]\}\}\}\}\}"
 end 'historyJson'
+
+function restListRequest(expression String) returns String
+	return "GET repos/o/r/commits?sha={expression}&per_page=15"
+end 'restListRequest'
+
+function restStatusRequest(commit String) returns String
+	return "GET repos/o/r/commits/{commit}/status?per_page=100"
+end 'restStatusRequest'
+
+// REST's answer to a commit's status, the state in `historyJson`'s words.
+function restStatusJson(commit String, state String) returns String
+	if state == "NONE" then return "\{\"state\":\"pending\",\"statuses\":[]\}"
+	var spelled = "success"
+	if state == "FAILURE" then spelled = "failure"
+	if state == "PENDING" then spelled = "pending"
+	if state == "ERROR" then spelled = "error"
+	return "\{\"statuses\":[\{\"context\":\"ci/main-verdict\",\"state\":\"{spelled}\",\"target_url\":\"https://ci/{commit}\"\}]\}"
+end 'restStatusJson'
+
+// Holds what REST answers for the page of commits from `expression`: its list, and each commit's status.
+function holdRestPage(mutates github FixtureGitHub, expression String, commits StringArray)
+	var listed = StringArray.create(0)
+	for commit in listedCommits(commits, member: "sha") 'commits'
+		listed.push("\{\"sha\":\"{commit.sha}\",\"parents\":[{commit.parent}]\}")
+		github.hold(restStatusRequest(commit.sha), body: restStatusJson(commit.sha, state: commit.state))
+	end 'commits'
+	github.hold(restListRequest(expression), body: "[{listed.joined(separator: ",")}]")
+end 'holdRestPage'
+
+// A GitHub that refuses the history query as it refuses a cloud session.
+function queryless() returns FixtureGitHub
+	var github = FixtureGitHub.make()
+	github.refuseQuery("GraphQL is refused")
+	return github
+end 'queryless'
+
+// The note of main's last decided verdict, or the fault.
+function noteOfMain(mutates github FixtureGitHub) returns String
+	return try mainAdvice(github, repository: "o/r") otherwise (fault) 'failed'
+		return fault.message()
+	end 'failed'
+end 'noteOfMain'
+
+let mainByRest = "refs%2Fheads%2Fmain"
+
+test 'where the history query is refused, REST gives the newest decided commit of main'
+	var github = queryless()
+	holdRestPage(github, expression: mainByRest, commits: ["c3 NONE", "c2 PENDING", "c1 SUCCESS", "c0 FAILURE"])
+	github.hold("GET repos/o/r/actions/workflows/ci.yml/runs?branch=main&per_page=100", body: "\{\"total_count\":0,\"workflow_runs\":[]\}")
+	try Expect.equal(noteOfMain(github), expected: "main's last decided CI verdict: c1 green (https://ci/c1), main is 2 commits ahead\nno newer main CI run under way\nNOTE: main is undecided at c2: a lane got no runner, and its re-run is due (https://ci/c2)")
+	try Expect.equal(github.asked.joined(separator: "\n"), expected: "HISTORY o/r refs/heads/main\n{restListRequest(mainByRest)}\n{restStatusRequest("c3")}\n{restStatusRequest("c2")}\n{restStatusRequest("c1")}\n{restStatusRequest("c0")}\nGET repos/o/r/actions/workflows/ci.yml/runs?branch=main&per_page=100")
+end 'where the history query is refused, REST gives the newest decided commit of main'
+
+test 'with no decided commit among those asked by REST, the note says how many were asked'
+	var github = queryless()
+	for page in 0 upto 3 'pages'
+		var commits = StringArray.create(0)
+		for n in 0 upto 15 'commits'
+			commits.push("p{page}c{n} NONE p{page + 1}c0" if n == 14 else "p{page}c{n} NONE")
+		end 'commits'
+		holdRestPage(github, expression: mainByRest if page == 0 else "p{page}c0", commits: commits)
+	end 'pages'
+	github.hold("GET repos/o/r/actions/workflows/ci.yml/runs?branch=main&per_page=100", body: "\{\"total_count\":0,\"workflow_runs\":[]\}")
+	try Expect.equal(noteOfMain(github), expected: "NOTE: main's last decided CI verdict is not known (none of main's newest 45 commits has a decided ci/main-verdict): look it up before the report\nno main CI run under way")
+	// The query once, a list for each page, a status for each commit and the runs.
+	try Expect.equal(github.asked.count(), expected: 50)
+end 'with no decided commit among those asked by REST, the note says how many were asked'
+
+test 'a release parent in a REST list cannot decide the paused commits on main'
+	var github = queryless()
+	holdRestPage(github, expression: "head", commits: ["tip SUCCESS paused", "release SUCCESS", "paused NONE", "old FAILURE"])
+	try Expect.equal(outcomeOn(["last-decided", "o/r", "head"], github: github).text(), expected: "old failure")
+end 'a release parent in a REST list cannot decide the paused commits on main'
+
+test 'a refused query and a REST request that fails give both reasons'
+	var github = queryless()
+	try Expect.equal(noteOfMain(github), expected: "GraphQL is refused; by REST: no fixture for {restListRequest(mainByRest)}")
+end 'a refused query and a REST request that fails give both reasons'
+
+test 'a query that fails for another reason is not asked by REST'
+	var github = FixtureGitHub.make()
+	try Expect.equal(noteOfMain(github), expected: "no fixture for HISTORY o/r refs/heads/main")
+	try Expect.equal(github.asked.count(), expected: 1)
+end 'a query that fails for another reason is not asked by REST'
 
 function mixedHistory() returns StringArray
 	return ["c5 NONE", "c4 ERROR", "c3 PENDING", "c2 FAILURE", "c1 SUCCESS"]

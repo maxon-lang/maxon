@@ -310,6 +310,10 @@ queue. The first run that tests main again names the commits it covers in its su
 missing and undecided statuses. A release tag merged as the second parent cannot hide the main commits held during the
 pause. The comparison from the previous decision includes every page of commits.
 
+The history comes from one GraphQL query for each page of 100 commits, each with its status. Where GitHub refuses that query with HTTP 403,
+as it does a cloud session of Claude Code, the same walk reads REST: a list of 15 commits for each page, and a request for the
+status of each of them. Any other failure of the query is the command's, and where REST fails too the message holds both reasons.
+
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
 rule every workflow holds, below), `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below),
@@ -1080,10 +1084,11 @@ prints each step's time and processor use, ends with `gate time: total X min; sl
 and exits 1 at the first step that fails.
 
 The focused gate gives `bin/ci main-advice` 15 seconds to find main's last decided CI verdict ("Continuous integration").
-It starts at main's tip and follows first parents for up to three GraphQL pages of 100 commits each. It gives the commit with
-the newest green or red `ci/main-verdict`, how many commits main has advanced, and a NOTE for a newer undecided verdict.
+It starts at main's tip and follows first parents for up to three pages of the history, which is up to 300 commits by the query and
+45 by REST. It gives the commit with the newest green or red `ci/main-verdict`, how many commits main has advanced, and a NOTE
+for a newer undecided verdict. Where none of the commits it read is decided, it says how many it read.
 When main has advanced, it checks the latest 100 runs of `ci.yml` on main for a run under way on a newer first-parent commit.
-The note reports an unavailable answer or a search limit. This inquiry is advisory, so a red or unknown verdict leaves the gate running.
+The note reports an unavailable answer. This inquiry is advisory, so a red or unknown verdict leaves the gate running.
 
 A focused gate that passes on a working tree that holds `HEAD`'s commit and nothing else, and leaves it so but for
 the rows that its own steps write in the lists of passes, records
