@@ -435,6 +435,24 @@ function openRecord(mutates p ast.Project, consumes name String, fields ast.Type
 	return record
 end 'openRecord'
 
+// NestedPart is an access of a byte: of the field at a place of a part, whose type comes first, in a record of the next type, at the offset
+// that comes next in the record, and whether the layout keeps such a part there.
+typealias NestedPart = (ast.TypeID, ast.TypeID, Count, Count, bool)
+
+function expectNested(mutates p ast.Project, places Array with NestedPart)
+	for (owner, around, index, at, kept) in places 'places'
+		var trial = PlaceTrial.of(p)
+		let place = trial.named(StoragePlace.make(StoragePlaceKind.nested, owner: owner, holding: ast.HoldingKind.word, index: index, around: around), access: scalarAccess(1, signed: false))
+		let read = newLoadField(trial.into, obj: trial.address, offset: at, place: place)
+		let label = "field {index} of a part of type {owner} at {at} of type {around}"
+		if kept 'kept'
+			trial.accepted(p, label: label, x: read)
+			continue 'places'
+		end 'kept'
+		trial.refused(p, label: label, x: read, fragment: "which keeps none in place there")
+	end 'places'
+end 'expectNested'
+
 test 'a part of a generic s instance lies where a record around it keeps an instance over a type parameter, and no other instance s does'
 	var p = irProject()
 	p.switches.emittedLayout = ast.LayoutPurpose.numeric
@@ -456,16 +474,34 @@ test 'a part of a generic s instance lies where a record around it keeps an inst
 	let wideCell = instanceOf(p, origin: cell, args: ast.oneType(numbers.wide))
 	// A byte's cell from the byte 1 on, and a wide number's, whose own bytes start at 4.
 	let cells = plainRecord(p, name: "Cells", fields: ast.TypeIDList from [numbers.small, byteCell, wideCell])
-	let byte = scalarAccess(1, signed: false)
-	for (owner, around, at, kept) in [(sinkOfText, boxOfText, 1, true), (sinkOfText, boxOfText, 0, false), (twinOfText, boxOfText, 1, false), (boxOfText, crateOfText, 1, true), (sinkOfText, crateOfText, 2, true), (sinkOfText, crateOfText, 1, false), (twinOfText, crateOfText, 2, false), (byteCell, cells, 1, true), (wideCell, cells, 4, true), (wideCell, cells, 1, false), (byteCell, cells, 4, false)] 'places'
-		var trial = PlaceTrial.of(p)
-		let place = trial.named(StoragePlace.make(StoragePlaceKind.nested, owner: owner, holding: ast.HoldingKind.word, around: around), access: byte)
-		let read = newLoadField(trial.into, obj: trial.address, offset: at as Count, place: place)
-		let label = "a part of type {owner} at {at} of type {around}"
-		if kept 'kept'
-			trial.accepted(p, label: label, x: read)
-			continue 'places'
-		end 'kept'
-		trial.refused(p, label: label, x: read, fragment: "which keeps none in place there")
-	end 'places'
+	expectNested(p, places: [(sinkOfText, boxOfText, 0, 1, true), (sinkOfText, boxOfText, 0, 0, false), (twinOfText, boxOfText, 0, 1, false), (boxOfText, crateOfText, 0, 1, true), (sinkOfText, crateOfText, 0, 2, true), (sinkOfText, crateOfText, 0, 1, false), (twinOfText, crateOfText, 0, 2, false), (byteCell, cells, 0, 1, true), (wideCell, cells, 0, 4, true), (wideCell, cells, 0, 1, false), (byteCell, cells, 0, 4, false)])
 end 'a part of a generic s instance lies where a record around it keeps an instance over a type parameter, and no other instance s does'
+
+// A duo holds a number of its first argument and a small one, and nothing of its second.
+test 'a part over a type parameter lies where its other arguments are the same, and where they are others, one deep or two, none does'
+	var p = irProject()
+	p.switches.emittedLayout = ast.LayoutPurpose.numeric
+	let numbers = NarrowNumbers.of(p)
+	let text = p.builtins.stringTy
+	var ms = ast.lendProject(p)
+	let (duo, first) = genericRecord(ms, name: "Duo")
+	_ = addedParam(ms, owner: duo, name: "B")
+	addPair(ms, owner: duo, first: first, second: numbers.small)
+	let (box, param) = genericRecord(ms, name: "Box")
+	let open = ast.instantiateType(ms.types, reads: p.types, origin: duo, args: ast.TypeIDList from [numbers.small, param])
+	addPair(ms, owner: box, first: numbers.small, second: open)
+	let (deep, deepParam) = genericRecord(ms, name: "Deep")
+	let inner = ast.instantiateType(ms.types, reads: p.types, origin: duo, args: ast.TypeIDList from [numbers.small, deepParam])
+	let outer = ast.instantiateType(ms.types, reads: p.types, origin: duo, args: ast.TypeIDList from [inner, deepParam])
+	addPair(ms, owner: deep, first: numbers.small, second: outer)
+	ast.giveBack(p, ms: ms)
+	let boxOfText = instanceOf(p, origin: box, args: ast.oneType(text))
+	let deepOfText = instanceOf(p, origin: deep, args: ast.oneType(text))
+	let own = instanceOf(p, origin: duo, args: ast.TypeIDList from [numbers.small, text])
+	let otherSecond = instanceOf(p, origin: duo, args: ast.TypeIDList from [numbers.small, numbers.wide])
+	let wide = instanceOf(p, origin: duo, args: ast.TypeIDList from [numbers.wide, text])
+	let ownOuter = instanceOf(p, origin: duo, args: ast.TypeIDList from [own, text])
+	let wideOuter = instanceOf(p, origin: duo, args: ast.TypeIDList from [wide, text])
+	// The small number lies behind the first argument's: 1 byte of the part, 4, 2 or 8.
+	expectNested(p, places: [(own, boxOfText, 1, 2, true), (own, boxOfText, 1, 1, false), (otherSecond, boxOfText, 1, 2, true), (wide, boxOfText, 1, 5, false), (ownOuter, deepOfText, 1, 3, true), (own, deepOfText, 1, 2, true), (wideOuter, deepOfText, 1, 9, false), (wide, deepOfText, 1, 5, false)])
+end 'a part over a type parameter lies where its other arguments are the same, and where they are others, one deep or two, none does'

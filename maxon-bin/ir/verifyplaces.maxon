@@ -289,17 +289,29 @@ function holdsAt(p ast.Project, tt ast.TypeSlot, t ast.TypeID, held ast.TypeID, 
 		let part = ast.fieldTypeIn(tt, reads: p.types, owner: t, index: i)
 		let start = table.itemAt(offsets, at: i)
 		if start > at or ast.fieldKind(tt, reads: p.types, t: part, owner: t, index: i) != ast.HoldingKind.inPlace then continue 'parts'
-		if (start == at and isLaidAs(p, tt: tt, part: part, held: held)) or holdsAt(p, tt: tt, t: part, held: held, at: at - start) then return true
+		var met = ast.TypeIDList.create(0)
+		if (start == at and isLaidAs(p, tt: tt, part: part, held: held, met: met)) or holdsAt(p, tt: tt, t: part, held: held, at: at - start) then return true
 	end 'parts'
 	return false
 end 'holdsAt'
 
 // isLaidAs is whether a part that a record keeps in place, whose type it gives as part, is laid out as a value of the type held: one of the
-// type, or, where part is an instance over the type parameters of a record around it, one of its generic at any arguments. No argument
-// has a say in the layout of such an instance, as it would be a box if a part of it were a type parameter's (ast.isInlinedField).
-function isLaidAs(p ast.Project, tt ast.TypeSlot, part ast.TypeID, held ast.TypeID) returns bool
-	if part == held then return true
-	return ast.originOf(tt, reads: p.types, t: part) == ast.originOf(tt, reads: p.types, t: held) and ast.mentionsTypeParam(tt, reads: p.types, t: part)
+// type, or, where part is an instance over the type parameters of a record around it, one of its generic whose arguments are laid out as
+// those of part, each of which may be such an instance itself. An argument that is a type parameter has no say, and any other does: the
+// record would hold the part in a box if one of its fields were of that parameter (ast.isInlinedField), so no byte of the part depends on
+// what the parameter stands for, while a field of another argument's type lies there as that type does. met has the pairs of arguments that
+// the walk entered, so that it enters each once however often the types name them.
+function isLaidAs(p ast.Project, tt ast.TypeSlot, part ast.TypeID, held ast.TypeID, mutates met ast.TypeIDList) returns bool
+	if part == held or ast.typeKind(tt, reads: p.types, t: part) == ast.TypeKind.typeParam then return true
+	let count = ast.typeEntry(tt, reads: p.types, t: part).typeArgs.count()
+	if ast.originOf(tt, reads: p.types, t: part) != ast.originOf(tt, reads: p.types, t: held) or count != ast.typeEntry(tt, reads: p.types, t: held).typeArgs.count() then return false
+	if ast.metPair(met, a: part, b: held) then return true
+	met.push(part)
+	met.push(held)
+	for i in 0 upto count 'arguments'
+		if not isLaidAs(p, tt: tt, part: ast.typeArgAt(tt, reads: p.types, t: part, index: i), held: ast.typeArgAt(tt, reads: p.types, t: held, index: i), met: met) then return false
+	end 'arguments'
+	return true
 end 'isLaidAs'
 
 // holdGiven holds the access x of place, a value of the box box of a body, to the layout of the box.
