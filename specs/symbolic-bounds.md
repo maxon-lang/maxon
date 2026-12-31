@@ -16,6 +16,11 @@ each iteration's test). A bounds check of a proven index against its length goes
 `index <= length - n` (`n` a constant, no wrap), where the path also holds `length >= n`, proves the index below the length by
 `n`, so `index + c` is below it for each `c` under `n`.
 
+An inclusive counter starts at or below its limit and exits on equality. The step by one therefore
+starts strictly below the limit, even when the limit is the largest unsigned word. If the limit is the
+result of a successful subtraction of a positive constant from the length, the counter stays below
+the length on every iteration, including the last.
+
 ### The shape it exists for
 
 The array length is one value that the loop reads once, and every access's bound is a compare against it. `for i in 0 upto a.count()`
@@ -207,9 +212,8 @@ end 'main'
 ```
 
 <!-- test: an-inclusive-loop-to-the-length-fires-at-the-length -->
-Control for an inclusive counter. `for i in 0 to a.count()` tests `i <= n` at its header, so the
-increment may wrap and the counter widens; no bound attaches to it at all, the check stays and
-fires once, at `i == count`.
+An inclusive loop through `a.count()` visits the length itself. The bounds check stays and
+fires once, at `i == count`, before the loop exits.
 ```maxon
 typealias Word = int(i64.min to i64.max)
 

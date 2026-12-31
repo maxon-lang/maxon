@@ -1,0 +1,62 @@
+enum InclusiveLoop
+	fromZero
+	fromGuardedStart
+	fromUncheckedStart
+	extraEntry
+	stepTwo
+	otherTop
+	otherCounter
+	uncheckedSubtraction
+	noMargin
+end 'InclusiveLoop'
+
+function passCounter(mutates b ir.Builder, from ir.BlockID, head ir.BlockID, value ir.Reg)
+	let edge = b.jumpWith(head, args: ir.regs1(value))
+	b.terminate(from, t: edge)
+end 'passCounter'
+
+function inclusiveRead(shape InclusiveLoop) returns ir.IrFunction
+	var s = FitStart.start(shape.name)
+	let step = fitsKonst(s.b, block: s.entry, value: 2 if shape == InclusiveLoop.stepTwo else 1)
+	let margin = fitsKonst(s.b, block: s.entry, value: 0 if shape == InclusiveLoop.noMargin else 1)
+	let fail = ir.noBlock if shape == InclusiveLoop.uncheckedSubtraction else sumsFailure(s.b)
+	let top = s.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.emit(s.entry, i: ir.newBin(top, op: ir.BinOp.binSub, left: s.length, right: margin, unsigned: true, fail: fail))
+	let head = s.b.newBlock()
+	let advance = s.b.newBlock()
+	let exit = s.b.newBlock()
+	let i = s.b.blockParam(head, kind: ir.IrKind.kindScalar)
+	var first = s.entry
+	var start = s.index
+	if shape == InclusiveLoop.fromGuardedStart or shape == InclusiveLoop.extraEntry 'guarded'
+		first = s.b.newBlock()
+		let skip = s.b.newBlock()
+		fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpGt, left: start, right: top, ifTrue: skip, ifFalse: first)
+		if shape == InclusiveLoop.extraEntry 'unchecked'
+			passCounter(s.b, from: skip, head: head, value: start)
+		end 'unchecked' else 'empty'
+			s.b.terminate(skip, t: ir.newRet(start))
+		end 'empty'
+	end 'guarded' else if shape != InclusiveLoop.fromUncheckedStart 'zero'
+		start = fitsKonst(s.b, block: first, value: 0)
+	end 'zero'
+	passCounter(s.b, from: first, head: head, value: start)
+	sumsBounds(s.b, block: head, index: i, length: s.length)
+	let counter = s.index if shape == InclusiveLoop.otherCounter else i
+	let limit = s.length if shape == InclusiveLoop.otherTop else top
+	fitsBranch(s.b, block: head, op: ir.CmpOp.cmpEq, left: counter, right: limit, ifTrue: exit, ifFalse: advance)
+	let next = fitsBin(s.b, block: advance, op: ir.BinOp.binAdd, left: i, right: step)
+	passCounter(s.b, from: advance, head: head, value: next)
+	s.b.terminate(exit, t: ir.newRet(i))
+	var f = s.b.finish()
+	_ = eliminated(f)
+	return f
+end 'inclusiveRead'
+
+test 'a runtime inclusive top proves the read only when every entry and the unit step respect the last index'
+	for shape in InclusiveLoop.allCases 'cases'
+		let f = inclusiveRead(shape)
+		let proven = shape == InclusiveLoop.fromZero or shape == InclusiveLoop.fromGuardedStart
+		expectOps(f, op: ir.Opcode.opBounds, count: 0 if proven else 1, label: shape.name)
+	end 'cases'
+end 'a runtime inclusive top proves the read only when every entry and the unit step respect the last index'

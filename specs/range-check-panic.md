@@ -1573,9 +1573,9 @@ total=0
 
 
 <!-- test: range-check-panic.an-inclusive-counted-loop-to-i64-max-keeps-its-guard -->
-⚠ An inclusive loop ending at `i64.max` never fails its own test — the step WRAPS to `i64.min`, which
-`NonNeg` does not admit — so no interval is stated and the `try` stays. No run can show that (the
-wrap is 2^63 trips away).
+The inclusive counter stays in `NonNeg` through `i64.max` because the loop exits on equality before
+incrementing. The addition to the running total has its own overflow check. The break keeps this
+case to one iteration.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

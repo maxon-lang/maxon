@@ -404,7 +404,7 @@ export type Cse
 		leastMarks.push(leastReg.count())
 		passedMarks.push(passed.count())
 		self.learnBranch(f, s: s, analysis: analysis)
-		self.learnParams(f, s: s, analysis: analysis)
+		self.learnParams(f, s: s, analysis: analysis, facts: facts)
 		// The check that ended the segment before this one passed here. One the walk unchecked was recorded where it is.
 		if let check = try passedCheck(f, flow: analysis.flow, s: s) 'passed'
 			if not editor.isRemoved(check) 'stands'
@@ -700,16 +700,13 @@ export type Cse
 		provenSlack.push(slack)
 	end 'prove'
 
-	// learnFits proves an index below a length by a constant where a branch says that a word of that many bytes fits: the
-	// index is at most limit, the length less the constant, and the length is at least the constant on the path, so the
-	// subtraction does not wrap and index + (constant - 1) is below the length, as the check of a read of a word at the
-	// index is.
+	// A checked difference is defined only on success. An unchecked one needs a separate proof that it cannot wrap.
 	function learnFits(mutates self, f ir.IrFunction, index ir.Reg, limit ir.Reg, analysis Analysis)
 		let s = try self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis) otherwise return
-		if ir.binOp(s) != ir.BinOp.binSub or not ir.binUnsigned(s) or ir.binHasFail(s) then return
+		if ir.binOp(s) != ir.BinOp.binSub or not ir.binUnsigned(s) then return
 		let length = ir.binLeft(s)
 		let slack = try self.constantCount(ir.binRight(s)) otherwise return
-		if slack == 0 or self.leastKnown(length) < slack then return
+		if slack == 0 or (not ir.binHasFail(s) and self.leastKnown(length) < slack) then return
 		self.prove(index, length: self.canon(length), slack: slack)
 	end 'learnFits'
 
@@ -814,35 +811,52 @@ export type Cse
 		return implied(asked, fact: pathFact, holds: said == Decided.holds)
 	end 'decidedAsTruth'
 
-	// learnParams proves each parameter of the block that s starts below a length where every edge into it gives a value
-	// below that length, and the length is defined in a segment that dominates s.
-	function learnParams(mutates self, f ir.IrFunction, s Count, analysis Analysis)
+	function learnParams(mutates self, f ir.IrFunction, s Count, analysis Analysis, facts LoopFacts)
 		let b = analysis.flow.segBlockAt(s)
 		if s == 0 or s != analysis.flow.segBaseAt(b) or f.blockAt(b).paramCount == 0 then return
 		for j in 0 upto f.blockAt(b).paramCount 'params'
-			var length = ir.noReg
-			var edges = 0 as Count
-			var proven = true
-			for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'edges'
-				let p = analysis.flow.graph.pred.entryAt(e)
-				if not analysis.flow.graph.reachedAt(p) then continue 'edges'
-				let n = try self.edgeBound(f, p: p, to: b, j: j, analysis: analysis) otherwise 'unknown'
-					proven = false
-					break 'edges'
-				end 'unknown'
-				if edges == 0 'first'
-					length = n
-				end 'first' else if not self.sameOperand(self.canon(length), b: self.canon(n)) 'differs'
-					proven = false
-					break 'edges'
-				end 'differs'
-				edges = table.successor(edges)
-			end 'edges'
-			if proven and edges > 0 and self.definedAbove(length, s: s, analysis: analysis) 'proves'
-				self.prove(f.blockParam(b, i: j), length: self.canon(length), slack: 1)
-			end 'proves'
+			let index = f.blockParam(b, i: j)
+			if let length = try self.paramLimit(f, s: s, j: j, inclusive: false, analysis: analysis) 'strict'
+				self.prove(index, length: length, slack: 1)
+			end 'strict' else if facts.headerOfAt(s) != ir.noLoop 'loop'
+				let top = try self.paramLimit(f, s: s, j: j, inclusive: true, analysis: analysis) otherwise continue 'params'
+				self.learnFits(f, index: index, limit: top, analysis: analysis)
+			end 'loop'
 		end 'params'
 	end 'learnParams'
+
+	function paramLimit(f ir.IrFunction, s Count, j Count, inclusive bool, analysis Analysis) returns ir.Reg throws Miss
+		let b = analysis.flow.segBlockAt(s)
+		var limit = ir.noReg
+		for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'edges'
+			let p = analysis.flow.graph.pred.entryAt(e)
+			if not analysis.flow.graph.reachedAt(p) then continue 'edges'
+			if analysis.flow.endsInFailure(p) then throw Miss.notFound
+			let from = analysis.flow.segBlockAt(p)
+			let arg = try edgeArg(f, from: from, to: b, j: j)
+			let back = inclusive and analysis.flow.graph.dominates(s, b: p)
+			if inclusive and not back and self.isZero(arg) then continue 'edges'
+			let (cond, holds) = try self.edgeGuard(f, from: from, to: b, analysis: analysis)
+			var n as ir.Reg
+			if back 'step'
+				// If i <= top, the unequal edge has i < top. Even at the word maximum, i + 1 cannot wrap.
+				let (base, by, unsigned, _) = try self.sumDefining(f, r: arg, analysis: analysis)
+				if not unsigned or by != 1 or base != f.blockParam(b, i: j) then throw Miss.notFound
+				n = try self.differentFrom(f, cond: cond, holds: holds, value: base, analysis: analysis)
+			end 'step' else 'entry'
+				n = try self.boundAt(f, cond: cond, holds: holds, index: arg, strict: not inclusive, analysis: analysis)
+			end 'entry'
+			let high = self.canon(n)
+			if limit == ir.noReg 'first'
+				if not self.definedAbove(high, s: s, analysis: analysis) then throw Miss.notFound
+				limit = high
+			end 'first' else if not self.sameOperand(limit, b: high) 'differs'
+				throw Miss.notFound
+			end 'differs'
+		end 'edges'
+		if limit == ir.noReg then throw Miss.notFound
+		return limit
+	end 'paramLimit'
 
 	// definedAbove is whether a constant gives r, or its definition is in a segment that dominates s and is not s, so that
 	// r holds one value wherever s is entered from.
@@ -854,14 +868,7 @@ export type Cse
 		return d != s and analysis.flow.graph.dominates(d, b: s)
 	end 'definedAbove'
 
-	// edgeBound is the length that the edge from segment p into block b proves the value it passes to the parameter j of
-	// b below: the edge leaves a branch, or a block that ends in a jump and is entered from one segment, whose own edge
-	// leaves such a branch, on the side where the branch's condition says so. Values are SSA registers, so what the
-	// branch compared holds all the way along.
-	function edgeBound(f ir.IrFunction, p Count, to Count, j Count, analysis Analysis) returns ir.Reg throws Miss
-		if analysis.flow.endsInFailure(p) then throw Miss.notFound
-		let from = analysis.flow.segBlockAt(p)
-		let arg = try edgeArg(f, from: from, to: to, j: j)
+	function edgeGuard(f ir.IrFunction, from Count, to Count, analysis Analysis) returns (ir.Reg, bool) throws Miss
 		var block = from
 		var into = to
 		for _ in 0 upto maxProofSteps 'back'
@@ -869,7 +876,7 @@ export type Cse
 				let yes = ir.blockIndex(ir.branchIfTrue(f.blockAt(block).term))
 				let no = ir.blockIndex(ir.branchIfFalse(f.blockAt(block).term))
 				if yes == no then throw Miss.notFound
-				return try self.boundAt(f, cond: ir.branchCond(f.blockAt(block).term), holds: yes == into, index: arg, analysis: analysis)
+				return (ir.branchCond(f.blockAt(block).term), yes == into)
 			end 'branch'
 			let start = analysis.flow.segBaseAt(block)
 			if f.blockAt(block).term.kind != ir.TermKind.termJump or analysis.flow.graph.pred.rowLength(start) != 1 'notPassing'
@@ -881,25 +888,16 @@ export type Cse
 			block = analysis.flow.segBlockAt(before)
 		end 'back'
 		throw Miss.notFound
-	end 'edgeBound'
+	end 'edgeGuard'
 
-	// boundAt is the length that the branch on cond proves index below, on its true side where holds says so and on its
-	// false side otherwise.
-	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns ir.Reg throws Miss
-		if let length = try self.lengthAbove(f, cond: cond, holds: holds, index: index, analysis: analysis) 'below'
-			return length
-		end 'below'
-		if self.isZero(index) then return try self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
-		throw Miss.notFound
-	end 'boundAt'
-
-	// lengthAbove is the register that the comparison cond says index is below, on its true side where holds says so and on
-	// its false side otherwise.
-	function lengthAbove(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns ir.Reg throws Miss
-		let (low, high) = try self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis)
+	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, strict bool, analysis Analysis) returns ir.Reg throws Miss
+		let (low, high) = try self.orders(f, cond: cond, holds: holds, strict: strict, analysis: analysis) otherwise 'notOrdered'
+			if not strict or not self.isZero(index) then throw Miss.notFound
+			return try self.differentFrom(f, cond: cond, holds: holds, value: index, analysis: analysis)
+		end 'notOrdered'
 		if not self.sameOperand(self.canon(low), b: self.canon(index)) then throw Miss.notFound
 		return high
-	end 'lengthAbove'
+	end 'boundAt'
 
 	// orders is the operands of the unsigned comparison that defines cond, the lower first, where the comparison says the one
 	// below the other (strict), or at most it, when it holds, or when it fails where holds is false.
@@ -913,16 +911,14 @@ export type Cse
 		throw Miss.notFound
 	end 'orders'
 
-	// nonZero is the register that the comparison cond proves is not 0, which 0 is below, where it holds, or fails when
-	// holds is false.
-	function nonZero(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns ir.Reg throws Miss
+	function differentFrom(f ir.IrFunction, cond ir.Reg, holds bool, value ir.Reg, analysis Analysis) returns ir.Reg throws Miss
 		let c = try self.definedBy(f, r: cond, op: ir.Opcode.opCmp, analysis: analysis)
 		let op = ir.cmpOp(c)
 		if not ((op == ir.CmpOp.cmpNe and holds) or (op == ir.CmpOp.cmpEq and not holds)) then throw Miss.notFound
-		if self.isZero(ir.cmpRight(c)) then return ir.cmpLeft(c)
-		if self.isZero(ir.cmpLeft(c)) then return ir.cmpRight(c)
+		if self.sameOperand(ir.cmpRight(c), b: value) then return ir.cmpLeft(c)
+		if self.sameOperand(ir.cmpLeft(c), b: value) then return ir.cmpRight(c)
 		throw Miss.notFound
-	end 'nonZero'
+	end 'differentFrom'
 
 	// definedBy is the instruction of the operation op that defines r, if one does.
 	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode, analysis Analysis) returns ir.Instr throws Miss
