@@ -2476,6 +2476,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 22:38:14 | a0cb04b7 | A local takes the area its first value was made in | 487372 | 8856 | 9086 | 7601 | 22116992 | 1444.0 | 1476.3 | eric-pc x64-windows | Peak MB +2.8% since a7af4157, Lint +1.0% since 29cc50f8, Instructions +1.79% since aad48d30 | 5054 | 126806 | 4.0 | 1.4 | 0.2 | 29817 | — | 239529603707 (index 92.836046, f9abec09) |
 | 2026-12-31 22:48:41 | 50712b08 | The IR has a select, the word of two that a condition chooses, which is cmov, csel or wasm's select | 487841 | 8522 | 8879 | 7343 | 22133760 | 1442.7 | 1475.6 | eric-pc x64-windows | Peak MB +2.6% since a7af4157, Instructions +1.85% since aad48d30 | 5074 | 126806 | 6.6 | 0.9 | 0.1 | 29471 | — | 239742793570 (index 92.888669, f9abec09) |
 | 2026-12-31 22:52:25 | 66e0e439 | An element of an array of records held in place is found through the hoisted buffer at any stride | 487897 | 8450 | 8892 | 7555 | 21839104 | 1462.1 | 1499.8 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5078 | 126806 | 1.1 | 0.6 | 0.2 | 29063 | — | 228939139964 (index 88.547984, f9abec09) |
+| 2026-12-31 23:02:17 | 70e74ae6 | The corpus case of the sends that wait is formatted | 487897 | 8470 | 8978 | 7593 | 21839104 | 1462.1 | 1499.0 | eric-pc x64-windows | Peak MB +4.0% since a7af4157 | 5079 | 126806 | 0.9 | 1.9 | 0.1 | 29057 | — | 228369988880 (index 88.522645, f9abec09) |
 
 ## Accepted rises
 
@@ -2517,6 +2518,7 @@ its row by hand.
 | 2026-12-31 21:24:08 | fc2406f3 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 | 2026-12-31 22:48:41 | 50712b08 | eric-pc x64-windows | Cached | a gain that 2 quiet rows in turn show |
 | 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4139,6 +4141,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 22:38:14 | a0cb04b7 | eric-pc x64-windows | 6 | 50631391 | 9306.6 | 63203 | 1003.7 | 1.994 | 5.84 | 4.28 | — | 31395004 | 2.001 |
 | 2026-12-31 22:48:41 | 50712b08 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 65109 | 1003.3 | 1.994 | 5.93 | 4.36 | — | 31395004 | 2.001 |
 | 2026-12-31 22:52:25 | 66e0e439 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 62421 | 1005.0 | 1.994 | 5.85 | 4.33 | — | 31395004 | 2.001 |
+| 2026-12-31 23:02:17 | 70e74ae6 | eric-pc x64-windows | 6 | 50631389 | 9306.6 | 62828 | 1004.9 | 1.994 | 5.93 | 4.34 | — | 31395004 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
