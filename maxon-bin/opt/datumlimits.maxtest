@@ -1,0 +1,66 @@
+function expectFieldRead(consumes d ir.Datum, at Count, place ir.Placed, label String, kind ir.IrKind = ir.IrKind.kindScalar)
+	let (f, _) = foldedDatumField(d, at: at, place: place, kind: kind)
+	expectOps(f, op: ir.Opcode.opLoadField, count: 1, label: label)
+end 'expectFieldRead'
+
+test 'a datum read must cover exactly one numeric field'
+	let pair = readDatum([ir.DatumWord.number(3, bytes: 4, signed: false), ir.DatumWord.number(7, bytes: 4, signed: false)])
+	expectFieldRead(pair.clone(), at: 0, place: rawAs(2), label: "part of a field")
+	expectFieldRead(pair.clone(), at: 2, place: rawAs(4), label: "across the boundary")
+	expectFieldRead(pair, at: 0, place: ir.rawAccess(), label: "both fields")
+	expectFieldRead(nestedDatum(), at: 0, place: ir.rawAccess(), label: "address read as a word")
+	expectFieldRead(nestedDatum(), at: 0, place: ir.rawAccess(ir.IrKind.kindManaged), label: "address of a box", kind: ir.IrKind.kindManaged)
+end 'a datum read must cover exactly one numeric field'
+
+test 'a mutable global and a seed written at startup stay reads'
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newGlobalAddr(address, symbol: ir.Rt.rtHeap))
+	let read = readIn(fn, at: address, place: ir.rawAccess())
+	let seed = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newLoadGlobal(seed, symbol: ir.Rt.rtHashState))
+	let combined = fn.bin(ir.block(0), op: ir.BinOp.binXor, left: read, right: seed, fail: ir.noBlock)
+	let f = foldedRead(fn, r: combined)
+	expectOps(f, op: ir.Opcode.opLoadAt, count: 1, label: "mutable global")
+	expectOps(f, op: ir.Opcode.opLoadGlobal, count: 1, label: "startup seed")
+end 'a mutable global and a seed written at startup stay reads'
+
+test 'a callback datum waits for the target to supply its contents'
+	for fill in [ir.DatumFill.callbackArguments, ir.DatumFill.callbackResult] 'callbacks'
+		var d = ir.Datum.make("callback")
+		d.fill = fill
+		expectFieldRead(d, at: 0, place: ir.rawAccess(), label: "callback")
+	end 'callbacks'
+end 'a callback datum waits for the target to supply its contents'
+
+function sampleWordArray() returns ir.Datum
+	return readDatum([ir.DatumWord.make(ir.DatumPart.scalar, value: 31), ir.DatumWord.make(ir.DatumPart.scalar, value: 41), ir.DatumWord.make(ir.DatumPart.scalar, value: 59)], shape: ir.DatumShape.array)
+end 'sampleWordArray'
+
+test 'a constant array header is outside the element data'
+	for at in [ast.arrayLengthOffset, ast.arrayCapacityOffset, ast.arrayDataOffset] 'header'
+		expectFieldRead(sampleWordArray(), at: at, place: ir.rawAccess(), label: "array header at {at}")
+	end 'header'
+end 'a constant array header is outside the element data'
+
+function wordElementIn(mutates fn ir.BpFn, root ir.Reg, index ir.Reg) returns ir.Reg
+	let value = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newElemLoad(value, arr: root, index: index, shift: ir.wordElementShift, filled: false, signed: false))
+	return value
+end 'wordElementIn'
+
+test 'a constant array read needs a known index inside the buffer'
+	var p = ir.irProject()
+	var fn = ir.BpFn.ofTwoWords(p)
+	let entry = fn.block()
+	let d = sampleWordArray()
+	let length = d.words.count()
+	let root = datumInBlock(fn, d: d)
+	let index = fn.loadedParam(entry, param: 0)
+	let unknown = wordElementIn(fn, root: root, index: index)
+	let past = fn.konst(entry, value: length as ir.Word)
+	let outside = wordElementIn(fn, root: root, index: past)
+	let combined = fn.bin(entry, op: ir.BinOp.binAdd, left: unknown, right: outside, fail: ir.noBlock)
+	expectOps(foldedRead(fn, r: combined), op: ir.Opcode.opElemLoad, count: 2, label: "unknown and past the end")
+end 'a constant array read needs a known index inside the buffer'

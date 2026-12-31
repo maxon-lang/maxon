@@ -1,0 +1,96 @@
+function readDatum(consumes words ir.DatumWordList, shape ir.DatumShape = ir.DatumShape.words) returns ir.Datum
+	var d = ir.Datum.make("constant")
+	d.boxes.push(ir.DatumBox.make(shape, first: 0, count: words.count()))
+	d.words = words
+	return d
+end 'readDatum'
+
+function datumInBlock(mutates fn ir.BpFn, consumes d ir.Datum) returns ir.Reg
+	let root = fn.b.f.newReg(d.kind())
+	let x = fn.b.datum(root, d: d)
+	emitIn(fn, x: x)
+	return root
+end 'datumInBlock'
+
+function foldedRead(mutates fn ir.BpFn, r ir.Reg) returns ir.IrFunction
+	fn.b.terminate(ir.block(0), t: ir.newRet(r))
+	var f = fn.b.clone().finish()
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	return f
+end 'foldedRead'
+
+function expectFoldedRead(mutates fn ir.BpFn, r ir.Reg, value ir.Word, label String)
+	let f = foldedRead(fn, r: r)
+	expectConstant(f, r: r, value: value, label: label)
+end 'expectFoldedRead'
+
+function foldedDatumField(consumes d ir.Datum, at Count, place ir.Placed, kind ir.IrKind = ir.IrKind.kindScalar) returns (ir.IrFunction, ir.Reg)
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let root = datumInBlock(fn, d: d)
+	let field = fieldIn(fn, box: root, at: at, place: place, kind: kind)
+	return (foldedRead(fn, r: field), field)
+end 'foldedDatumField'
+
+function expectDatumField(consumes d ir.Datum, at Count, place ir.Placed, value ir.Word, label String)
+	let (f, field) = foldedDatumField(d, at: at, place: place)
+	expectConstant(f, r: field, value: value, label: label)
+end 'expectDatumField'
+
+test 'the rank of a constant log level folds beside its name'
+	var d = readDatum([ir.DatumWord.make(ir.DatumPart.scalar, value: -4), ir.DatumWord.make(ir.DatumPart.text, value: 0)])
+	d.texts.push("debug")
+	expectDatumField(d, at: 0, place: ir.rawAccess(), value: -4, label: "debug rank")
+end 'the rank of a constant log level folds beside its name'
+
+function nestedDatum() returns ir.Datum
+	var d = readDatum([ir.DatumWord.make(ir.DatumPart.box, value: 1)])
+	d.boxes.push(ir.DatumBox.make(ir.DatumShape.words, first: d.words.count(), count: 2))
+	d.words.push(ir.DatumWord.make(ir.DatumPart.scalar, value: 7))
+	d.words.push(ir.DatumWord.make(ir.DatumPart.scalar, value: 19))
+	return d
+end 'nestedDatum'
+
+test 'a constant field folds inside a second box and through an in-place address'
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let root = datumInBlock(fn, d: nestedDatum())
+	let box = fieldIn(fn, box: root, at: 0, place: ir.rawAccess(ir.IrKind.kindManaged), kind: ir.IrKind.kindManaged)
+	let address = addressIn(fn, box: box, at: ir.wordBytes)
+	let field = readIn(fn, at: address, place: ir.rawAccess())
+	expectFoldedRead(fn, r: field, value: 19, label: "second field of the nested constant")
+end 'a constant field folds inside a second box and through an in-place address'
+
+test 'a constant array element folds before and after splitting the buffer read'
+	var p = ir.irProject()
+	for split in [false, true] 'forms'
+		var fn = narrowFn(p)
+		let root = datumInBlock(fn, d: sampleWordArray())
+		let index = fn.konst(ir.block(0), value: 1)
+		if split 'buffer'
+			let data = bufferIn(fn, array: root)
+			let read = wordRegister(fn.b.f)
+			emitIn(fn, x: ir.newElemAt(read, data: data, index: index, shift: ir.wordElementShift, disp: 1, filled: false, signed: false))
+			expectFoldedRead(fn, r: read, value: 59, label: "element with displacement")
+		end 'buffer' else 'direct'
+			let read = wordElementIn(fn, root: root, index: index)
+			expectFoldedRead(fn, r: read, value: 41, label: "element")
+		end 'direct'
+	end 'forms'
+end 'a constant array element folds before and after splitting the buffer read'
+
+test 'a narrow constant read extends the bytes of the matching field'
+	let d = readDatum([ir.DatumWord.number(3, bytes: 1, signed: false), ir.DatumWord.number(255, bytes: 1, signed: false), ir.DatumWord.number(-2, bytes: 2, signed: true), ir.DatumWord.number(4294967295, bytes: 4, signed: false)])
+	expectDatumField(d.clone(), at: 1, place: typedAs(1, signed: true), value: -1, label: "signed byte")
+	expectDatumField(d.clone(), at: 2, place: typedAs(2, signed: false), value: 65534, label: "unsigned halfword")
+	expectDatumField(d, at: 4, place: typedAs(4, signed: false), value: 4294967295, label: "unsigned four bytes")
+end 'a narrow constant read extends the bytes of the matching field'
+
+test 'a constant float field preserves the sign of zero and the payload of a NaN'
+	let negativeZero = i64.min as ir.Word
+	let quietNaN = 0x7FF8000000000042 as ir.Word
+	let d = readDatum([ir.DatumWord.make(ir.DatumPart.scalar, value: negativeZero), ir.DatumWord.make(ir.DatumPart.scalar, value: quietNaN)])
+	expectDatumField(d.clone(), at: 0, place: ir.rawAccess(), value: negativeZero, label: "negative zero")
+	expectDatumField(d, at: ir.wordBytes, place: ir.rawAccess(), value: quietNaN, label: "NaN payload")
+end 'a constant float field preserves the sign of zero and the payload of a NaN'

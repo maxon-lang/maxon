@@ -211,14 +211,19 @@ test 'an element that a loop keeps in a slot is stored whole, and reads back as 
 	if keepsElement(1, place: rawAs(2)) then panic("the low bytes of a register are taken for all of it")
 end 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
 
+function elementCallIn(mutates fn ir.BpFn, array ir.Reg, at ir.Word, symbol ir.Rt) returns ir.Reg
+	let index = fn.konst(ir.block(0), value: at)
+	let result = wordRegister(fn.b.f)
+	callIn(fn, block: ir.block(0), dst: result, symbol: symbol, args: ir.regs2(array, b: index))
+	return result
+end 'elementCallIn'
+
 // readsWhole is whether the expansion makes one read of an element out of its address and a read there that place says.
 function readsWhole(place ir.Placed) returns bool
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let array = heldParam(fn)
-	let index = fn.konst(ir.block(0), value: 1)
-	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
-	callIn(fn, block: ir.block(0), dst: address, symbol: ir.Rt.rtArrayElem, args: ir.regs2(array, b: index))
+	let address = elementCallIn(fn, array: array, at: 1, symbol: ir.Rt.rtArrayElem)
 	_ = readIn(fn, at: address, place: place)
 	var f = finishedIn(fn)
 	var expander = Expander.new()
@@ -348,11 +353,16 @@ function elementFreedAs(shift Count, signed bool) returns ir.Word
 	end 'read'
 end 'elementFreedAs'
 
+function bufferIn(mutates fn ir.BpFn, array ir.Reg) returns ir.Reg
+	let data = wordRegister(fn.b.f)
+	emitIn(fn, x: ir.newBuffer(data, src: array))
+	return data
+end 'bufferIn'
+
 // byteAddressIn is the address of the second element of the byte array that the first parameter is.
 function byteAddressIn(mutates fn ir.BpFn) returns ir.Reg
 	let bytes = heldParam(fn)
-	let data = fn.b.f.newReg(ir.IrKind.kindScalar)
-	emitIn(fn, x: ir.newBuffer(data, src: bytes))
+	let data = bufferIn(fn, array: bytes)
 	let index = fn.konst(ir.block(0), value: 1)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
 	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement))

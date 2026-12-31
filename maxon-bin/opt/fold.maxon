@@ -548,6 +548,11 @@ export type Fold
 			opCallRuntime gives self.evaluateRuntimeCall(f, k: k)
 			opLoadByte gives self.evaluateLoadByte(f, k: k)
 			opByteAt gives self.evaluateByteAt(f, k: k)
+			opLoadField or
+			opLoadAt or
+			opLoadByteAt or
+			opElemLoad or
+			opElemAt gives self.evaluateDatum(f, k: k)
 			opDrop gives self.evaluateDrop(f, k: k)
 			opCmp gives self.evaluatePair(f, k: k, l: ir.cmpLeft(f.instrAt(k)), r: ir.cmpRight(f.instrAt(k)))
 			opComplement gives self.evaluateUnary(f, k: k, src: ir.complementSrc(f.instrAt(k)))
@@ -574,12 +579,9 @@ export type Fold
 			opLazyArg or
 			opLazyRead or
 			opLazyRelease or
-			opLoadField or
 			opStoreField or
 			opFieldAddr or
-			opLoadAt or
 			opStoreAt or
-			opLoadByteAt or
 			opStoreByteAt or
 			opLoadGlobal or
 			opLoadRaw or
@@ -608,7 +610,6 @@ export type Fold
 			opCarry or
 			opRotateLeft32 or
 			opElemAddr or
-			opElemLoad or
 			opLoadWord or
 			opWordAt or
 			opVecLoad or
@@ -636,7 +637,6 @@ export type Fold
 			opXgetbv or
 			opArm64Crc32 or
 			opBuffer or
-			opElemAt or
 			opElemAddrAt or
 			opStrPtr or
 			opStrBytes or
@@ -728,16 +728,98 @@ export type Fold
 	end 'evaluateRuntimeCall'
 
 	function evaluateLoadByte(mutates self, mutates f ir.IrFunction, k Count) returns bool
-		if ir.loadByteOf(f.instrAt(k)) != ir.Collection.collectionString then return false
+		if ir.loadByteOf(f.instrAt(k)) != ir.Collection.collectionString then return self.evaluateDatum(f, k: k)
 		return self.foldLiteralByte(f, k: k, text: ir.loadByteSrc(f.instrAt(k)), index: ir.loadByteIndex(f.instrAt(k)), disp: ir.noDisplacement)
 	end 'evaluateLoadByte'
 
 	function evaluateByteAt(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		let data = self.find(ir.byteAtData(f.instrAt(k)))
-		if not definedBy(f, defs: defs, r: data, op: ir.Opcode.opStrBytes) then return false
+		if not definedBy(f, defs: defs, r: data, op: ir.Opcode.opStrBytes) then return self.evaluateDatum(f, k: k)
 		let text = ir.strBytesSrc(f.instrAt(defOf(defs, r: data)))
 		return self.foldLiteralByte(f, k: k, text: text, index: ir.byteAtIndex(f.instrAt(k)), disp: ir.byteAtDisp(f.instrAt(k)))
 	end 'evaluateByteAt'
+
+	function evaluateDatum(mutates self, mutates f ir.IrFunction, k Count) returns bool
+		if f.datums.count() == 0 or f.kindAt(f.instrAt(k).dst) != ir.IrKind.kindScalar then return false
+		let item = try self.datumPath(f, k: k) otherwise return false
+		let v = try self.datumNumber(f, d: f.datumAt(item)) otherwise return false
+		return self.fold(f, k: k, v: v)
+	end 'evaluateDatum'
+
+	// Every projection takes its base in a. The stack lets a nested read follow the boxes from the root without recursion.
+	function datumPath(mutates self, f ir.IrFunction, k Count) returns Count throws Miss
+		walkTop = 0
+		var at = k
+		while walkTop < regCount 'toRoot'
+			let base = self.find(f.instrAt(at).a)
+			if not hasDef(defs, r: base) then throw Miss.notFound
+			put(walk, at: walkTop, v: at)
+			walkTop = table.successor(walkTop)
+			at = defOf(defs, r: base)
+			let op = f.instrAt(at).op
+			if op == ir.Opcode.opDatum then return ir.datumItem(f.instrAt(at))
+			let field = op == ir.Opcode.opLoadField or op == ir.Opcode.opLoadAt or op == ir.Opcode.opFieldAddr
+			let element = op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAt or op == ir.Opcode.opElemAddr or op == ir.Opcode.opElemAddrAt
+			if not field and not element and op != ir.Opcode.opBuffer then throw Miss.notFound
+		end 'toRoot'
+		throw Miss.notFound
+	end 'datumPath'
+
+	function datumNumber(mutates self, f ir.IrFunction, d ir.Datum) returns ir.Word throws Miss
+		if d.fill != ir.DatumFill.lowered or d.rootKey != 0 then throw Miss.notFound
+		var which = d.root
+		var offset = 0 as Count
+		var buffer = false
+		while walkTop > 0 'path'
+			walkTop = walkTop - 1
+			let x = f.instrAt(try walk.get(walkTop) otherwise panic("opt: missing datum projection"))
+			let box = try d.boxes.get(which) otherwise throw Miss.notFound
+			if x.op == ir.Opcode.opBuffer 'elements'
+				if buffer or offset != 0 or box.shape == ir.DatumShape.words then throw Miss.notFound
+				buffer = true
+				continue
+			end 'elements'
+			if x.op == ir.Opcode.opFieldAddr 'inPlace'
+				offset = try offset + ir.fieldAddrOffset(x) otherwise throw Miss.notFound
+				continue
+			end 'inPlace'
+			var access as ir.AccessCode
+			if x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadByteAt 'field'
+				// An array's parts describe its buffer alone. No offset into its header names one of them.
+				if not buffer and box.shape != ir.DatumShape.words then throw Miss.notFound
+				if x.op == ir.Opcode.opLoadField 'addField'
+					offset = try offset + ir.loadFieldOffset(x) otherwise throw Miss.notFound
+				end 'addField'
+				access = ir.bitsMoved(x.placed())
+			end 'field' else 'element'
+				if box.shape == ir.DatumShape.words or offset != 0 then throw Miss.notFound
+				let (shift, disp, signed, split) = datumIndexing(x)
+				if split != buffer or shift > ir.wordElementShift then throw Miss.notFound
+				let index = self.find(x.b)
+				if not self.isKnown(index) then throw Miss.notFound
+				let place = try self.valueOf(index) + disp otherwise throw Miss.notFound
+				if place < 0 or (place as Count) >= box.length then throw Miss.notFound
+				access = ir.elementMoved(shift, signed: signed)
+				offset = try (place as Count) * ir.accessBytes(access) otherwise throw Miss.notFound
+				if x.op == ir.Opcode.opElemAddr or x.op == ir.Opcode.opElemAddrAt 'address'
+					buffer = true
+					continue
+				end 'address'
+			end 'element'
+			let part = try datumPartAt(d, box: box, offset: offset) otherwise throw Miss.notFound
+			let word = d.wordAt(part)
+			if ir.accessBytes(access) != word.bytes then throw Miss.notFound
+			if walkTop == 0 'result'
+				if word.part != ir.DatumPart.scalar then throw Miss.notFound
+				return ir.wordOfBits(ir.extendedAs(ir.bitsOfWord(word.value) as Word64, access: access) as Count)
+			end 'result'
+			if word.part != ir.DatumPart.box then throw Miss.notFound
+			which = try word.value as Count otherwise throw Miss.notFound
+			offset = 0
+			buffer = false
+		end 'path'
+		throw Miss.notFound
+	end 'datumNumber'
 
 	function evaluateDrop(mutates self, f ir.IrFunction, k Count) returns bool
 		let src = ir.dropSrc(f.instrAt(k))
@@ -1592,6 +1674,34 @@ export type Fold
 		return at
 	end 'edgeArgs'
 end 'Fold'
+
+function datumIndexing(x ir.Instr) returns (Count, ir.Word, bool, bool)
+	if x.op == ir.Opcode.opElemLoad then return (ir.elemLoadShift(x), ir.noDisplacement, ir.elemLoadSigned(x), false)
+	if x.op == ir.Opcode.opElemAt then return (ir.elemAtShift(x), ir.elemAtDisp(x), ir.elemAtSigned(x), true)
+	if x.op == ir.Opcode.opElemAddr then return (ir.elemAddrShift(x), ir.noDisplacement, false, false)
+	if x.op == ir.Opcode.opElemAddrAt then return (ir.elemAddrAtShift(x), ir.elemAddrAtDisp(x), false, true)
+	if x.op == ir.Opcode.opLoadByte then return (ir.byteElementShift, ir.noDisplacement, false, false)
+	if x.op == ir.Opcode.opByteAt then return (ir.byteElementShift, ir.byteAtDisp(x), false, true)
+	panic("opt: {ir.opcodeName(x.op)} does not index a datum")
+end 'datumIndexing'
+
+function datumPartAt(d ir.Datum, box ir.DatumBox, offset Count) returns Count throws Miss
+	// A buffer with a single part per element has a uniform stride, even when the elements are narrow.
+	if box.shape != ir.DatumShape.words and box.count == box.length and box.count > 0 'uniform'
+		let stride = d.wordAt(box.first).bytes
+		if stride == 0 then throw Miss.notFound
+		let index = offset / stride
+		if offset mod stride != 0 or index >= box.count then throw Miss.notFound
+		return try box.first + index otherwise throw Miss.notFound
+	end 'uniform'
+	var left = offset
+	for i in 0 upto box.count 'parts'
+		let at = try box.first + i otherwise throw Miss.notFound
+		if left == 0 then return at
+		left = try left - d.wordAt(at).bytes otherwise throw Miss.notFound
+	end 'parts'
+	throw Miss.notFound
+end 'datumPartAt'
 
 // item is the worklist's name for an index of a kind.
 function item(index Count, kind Count) returns Count

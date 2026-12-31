@@ -1920,12 +1920,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	var ownPreemptible = Leaves.of(own.slot)
 	for i in 0 upto fns.count() 'expand'
 		ast.functionBegins(p, ms: ms, f: fns.get(i).decl)
-		if o.expander.expandFunction(fns.get(i)) then o.checked(fns.get(i), phase: OptPhase.expansion)
-		o.lap(OptPhase.expansion)
-		if holdsRaising(fns.get(i)) 'raising'
-			o.fold.foldFunction(fns.get(i), raises: true)
-			o.checked(fns.get(i), phase: OptPhase.fold)
-		end 'raising'
+		expandForInlining(o, f: fns.get(i))
 		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 		ast.functionEnds(p, ms: ms)
 	end 'expand'
@@ -2078,17 +2073,31 @@ function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 	end 'blocks'
 end 'findCalleesInLoops'
 
-// holdsRaising is whether f, or a body of its closures and behaviours, holds an instruction that a rule which may raise
-// register pressure could rewrite (pressure.rules), which only a fold past the source form applies.
-function holdsRaising(f ir.IrFunction) returns bool
+function expandForInlining(mutates o Optimizer, mutates f ir.IrFunction)
+	let expanded = o.expander.expandFunction(f)
+	if expanded then o.checked(f, phase: OptPhase.expansion)
+	o.lap(OptPhase.expansion)
+	if foldsAfterExpansion(f, expanded: expanded) 'fold'
+		o.fold.foldFunction(f, raises: true)
+		o.checked(f, phase: OptPhase.fold)
+	end 'fold'
+end 'expandForInlining'
+
+// The source fold sees calls where expansion exposes an element read, and leaves the rules of pressure.rules to this fold.
+function foldsAfterExpansion(f ir.IrFunction, expanded bool) returns bool
 	for i in 0 upto f.bodies.count() 'bodies'
-		if holdsRaising(f.bodies.get(i)) then return true
+		if foldsAfterExpansion(f.bodies.get(i), expanded: expanded) then return true
 	end 'bodies'
+	let hasData = expanded and f.datums.count() > 0
 	for k in 0 upto f.instrs.count() 'instrs'
-		if mayRaise(f.instrs.get(k)) then return true
+		let x = f.instrAt(k)
+		if mayRaise(x) then return true
+		if hasData 'data'
+			if x.op == ir.Opcode.opElemLoad or x.op == ir.Opcode.opElemAddr or splitsByte(x) then return true
+		end 'data'
 	end 'instrs'
 	return false
-end 'holdsRaising'
+end 'foldsAfterExpansion'
 
 // mayLoop is whether f, or a body of its closures and behaviours, may hold a loop: whether an edge goes to a block that
 // is not after its own. Every cycle of blocks has such an edge.
