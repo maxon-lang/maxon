@@ -2426,6 +2426,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 11:21:28 | 0b0c4892 | A fill of narrow elements spreads its value by one product, and one of 0 by nothing | 538770 | 9078 | 9458 | 8740 | 21757696 | 1558.3 | 1607.3 | eric-pc x64-windows | Instructions +0.79% since 42c4ee71 | 5259 | 126319 | 3.9 | 3.0 | 0.2 | 29384 | — | 252896920367 (index 91.657781, aeb347fe) |
 | 2026-12-31 11:32:55 | 1b086231 | A loop over records of 1, 2 or 4 bytes names its record where the record has been found (#1217) | 538770 | 9622 | 10613 | 8816 | 21757376 | 1550.8 | 1596.6 | eric-pc x64-windows | Instructions +0.86% since 42c4ee71 | 5253 | 126319 | 3.4 | 1.1 | 0.5 | 29452 | — | 253400699770 (index 91.719150, aeb347fe) |
 | 2026-12-31 11:36:36 | 078e52b2 | The interpreter finds what a load or a store of a part moves in fewer looks, and writes the text of a report only for one (#1217) | 538790 | 8977 | 9629 | 8691 | 21757376 | 1549.2 | 1597.8 | eric-pc x64-windows |  | 5267 | 126319 | 0.8 | 2.1 | 2.0 | 29265 | — | 252774478210 (index 91.782326, aeb347fe) |
+| 2026-12-31 11:47:22 | d1634891 | The compiler runs under valgrind on Linux: the image's inode comes from an open of its link | 538790 | 8763 | 9093 | 8583 | 21761088 | 1544.6 | 1590.7 | eric-pc x64-windows |  | 5274 | 126378 | 1.4 | 1.8 | 0.2 | 29412 | — | 253094373519 (index 91.658246, aeb347fe) |
 
 ## Accepted rises
 
@@ -2458,6 +2459,7 @@ its row by hand.
 | 2026-12-31 10:27:49 | 1611e5d2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | Instructions | numbers kept in the bytes that hold their values (maxon#1217) and small steps before it, for 23% less peak memory |
 | 2026-12-31 11:32:55 | 1b086231 | eric-pc x64-windows | C2, Cached, Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-31 11:47:22 | d1634891 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -4030,6 +4032,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 64671 | 1002.0 | 1.994 | 6.42 | 4.43 | — | 31363338 | 2.001 |
 | 2026-12-31 11:32:55 | 1b086231 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 63359 | 1000.1 | 1.994 | 5.62 | 4.25 | — | 31363338 | 2.001 |
 | 2026-12-31 11:36:36 | 078e52b2 | eric-pc x64-windows | 6 | 50872736 | 9241.7 | 63421 | 1000.2 | 1.994 | 5.92 | 4.37 | — | 31363338 | 2.001 |
+| 2026-12-31 11:47:22 | d1634891 | eric-pc x64-windows | 6 | 50873011 | 9241.8 | 62765 | 996.0 | 1.994 | 5.87 | 4.34 | — | 31363838 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
