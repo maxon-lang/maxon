@@ -1,0 +1,1116 @@
+// The program of spots that two names reach. Each of its functions has a run of stores and reads of one spot, with drawn
+// between them what may change it and what may not, and prints each read beside the value that the generator says the spot
+// holds. No two values that a function stores at a spot are one value, but at the ends of a narrow range, so a read that takes
+// another store's value prints another line. The values are parameters of a function that calls itself, so that none is a
+// constant where it is stored.
+
+// aliasedSeedOffset keeps the draws of this program apart from those of the seed's other programs.
+let aliasedSeedOffset = 1204938571 as Count
+
+// aliasedTakenSeedOffset keeps the draw of the seeds that have the program apart from the draws of what is in it.
+let aliasedTakenSeedOffset = 1734029161 as Count
+
+// aliasedSeedsIn is how many seeds there are for each one that takes such a program.
+let aliasedSeedsIn = 4 as Count
+
+// aliasedElements is how many elements each array of a function has.
+let aliasedElements = 4 as Count
+
+// aliasedTurns is the most turns of a loop around a run, and so how many values each store of a looped run is given.
+let aliasedTurns = 3 as Count
+
+let aliasedLeastTurns = 2 as Count
+
+let aliasedLeastEpisodes = 2 as Count
+
+let aliasedEpisodesExtra = 2 as Count
+
+let aliasedCoinPercent = 50 as Count
+
+// aliasedSameIndexPercent is how often an element's other index is the same as its first where the program runs.
+let aliasedSameIndexPercent = 70 as Count
+
+// aliasedOtherNamePercent is how often the read that ends an episode goes by the name that its store did not.
+let aliasedOtherNamePercent = 70 as Count
+
+let aliasedSecondBetweenPercent = 40 as Count
+
+let aliasedThrowPercent = 30 as Count
+
+let aliasedReadOtherPercent = 30 as Count
+
+let aliasedLoopPercent = 50 as Count
+
+// aliasedDraws is how many counts the first value of a function is drawn from. The others take the counts that follow, and
+// together they are fewer than the narrowest kind has values, so that they differ.
+let aliasedDraws = 100 as Count
+
+typealias AliasedNumber = int(i64.min to i64.max)
+
+typealias AliasedSpan = int(256 to 4294967296)
+
+// AliasedKind is what a spot holds: an integer of each width and sign, or a float of each format.
+enum AliasedKind
+	u8
+	i8
+	u16
+	i16
+	u32
+	i32
+	word
+	single
+	double
+
+	function typeName() returns String
+		return match self 'kind'
+			u8 gives "AliasedU8"
+			i8 gives "AliasedI8"
+			u16 gives "AliasedU16"
+			i16 gives "AliasedI16"
+			u32 gives "AliasedU32"
+			i32 gives "AliasedI32"
+			word gives "AliasedWord"
+			single gives "AliasedF32"
+			double gives "AliasedF64"
+		end 'kind'
+	end 'typeName'
+
+	function range() returns String
+		return match self 'kind'
+			u8 gives "int(0 {kwTo} 255)"
+			i8 gives "int(-128 {kwTo} 127)"
+			u16 gives "int(0 {kwTo} 65535)"
+			i16 gives "int(-32768 {kwTo} 32767)"
+			u32 gives "int(0 {kwTo} 4294967295)"
+			i32 gives "int(-2147483648 {kwTo} 2147483647)"
+			word gives "int(i64.min {kwTo} i64.max)"
+			single gives "float32(f32.min {kwTo} f32.max)"
+			double gives "float(f64.min {kwTo} f64.max)"
+		end 'kind'
+	end 'range'
+
+	function isNarrow() returns bool
+		return match self 'kind'
+			u8 or
+			i8 or
+			u16 or
+			i16 or
+			u32 or
+			i32 gives true
+			word or
+			single or
+			double gives false
+		end 'kind'
+	end 'isNarrow'
+
+	function lowest() returns AliasedNumber
+		return match self 'kind'
+			u8 or
+			u16 or
+			u32 gives 0
+			i8 gives -128
+			i16 gives -32768
+			i32 gives -2147483648
+			word or
+			single or
+			double gives panic("fuzz: no narrow kind, which alone has ends")
+		end 'kind'
+	end 'lowest'
+
+	function highest() returns AliasedNumber
+		return match self 'kind'
+			u8 gives 255
+			i8 gives 127
+			u16 gives 65535
+			i16 gives 32767
+			u32 gives 4294967295
+			i32 gives 2147483647
+			word or
+			single or
+			double gives panic("fuzz: no narrow kind, which alone has ends")
+		end 'kind'
+	end 'highest'
+
+	// value is the literal of the count n, another for each of any counts that lie closer than a byte has values.
+	function value(n Count) returns String
+		let count = try n as AliasedNumber otherwise panic("fuzz: a count past a word")
+		return match self 'kind'
+			u8 or
+			i8 gives self.spread(count, stride: 37, span: 256)
+			u16 or
+			i16 gives self.spread(count, stride: 251, span: 65536)
+			u32 or
+			i32 gives self.spread(count, stride: 1000003, span: 4294967296)
+			word gives "{(try count * 1000003 otherwise panic("fuzz: a word past its range")) - 77000231}"
+			single or
+			double gives "{"-" if (n mod 2) == 1 else ""}{n}.5"
+		end 'kind'
+	end 'value'
+
+	function spread(count AliasedNumber, stride AliasedNumber, span AliasedSpan) returns String
+		let within = (try count * stride otherwise panic("fuzz: a count past its range")) mod span
+		return "{try self.lowest() + within otherwise panic("fuzz: a value past its range")}"
+	end 'spread'
+end 'AliasedKind'
+
+typealias AliasedKinds = Array with AliasedKind
+
+// AliasedHolder is where the spot of a function lies: a record that is a box, or whose words are held in place where it has
+// no String, lent to the function or made in it and lent on; such a record in another; or an array's element.
+enum AliasedHolder
+	lentBox
+	lentWords
+	takenBox
+	boxInBox
+	wordsInBox
+	wordsInWords
+	elements
+
+	// boxed is whether the record that holds the spot has a String, and so is a box.
+	function boxed() returns bool
+		return match self 'holder'
+			lentBox or
+			takenBox or
+			boxInBox gives true
+			lentWords or
+			wordsInBox or
+			wordsInWords or
+			elements gives false
+		end 'holder'
+	end 'boxed'
+
+	function nested() returns bool
+		return match self 'holder'
+			boxInBox or
+			wordsInBox or
+			wordsInWords gives true
+			lentBox or
+			lentWords or
+			takenBox or
+			elements gives false
+		end 'holder'
+	end 'nested'
+
+	// outerBoxed is whether the record around the nested one is a box.
+	function outerBoxed() returns bool
+		return self == AliasedHolder.boxInBox or self == AliasedHolder.wordsInBox
+	end 'outerBoxed'
+
+	// takes is whether a run of this holder can have between. A record made in the run is gone where it throws, and an array's
+	// element is replaced by every store.
+	function takes(between AliasedBetween) returns bool
+		if between == AliasedBetween.thrown then return self != AliasedHolder.takenBox
+		if between == AliasedBetween.replaced then return self != AliasedHolder.elements
+		return true
+	end 'takes'
+end 'AliasedHolder'
+
+// AliasedName is a way to a spot: written where it is, as the `mutates` parameter of a helper that is copied in, or by a
+// `mutates self` method.
+enum AliasedName
+	direct
+	helper
+	method
+end 'AliasedName'
+
+// AliasedBetween is what stands between a store of the spot and a read of it.
+enum AliasedBetween
+	otherField
+	otherName
+	narrowEdge
+	called
+	thrown
+	oneArm
+	replaced
+end 'AliasedBetween'
+
+typealias AliasedBetweens = Array with AliasedBetween
+
+// AliasedLoop is the loop around a run: none, one of a number of turns that is written, or one whose turns are a parameter.
+enum AliasedLoop
+	once
+	written
+	given
+end 'AliasedLoop'
+
+// AliasedPlace is how the program writes a spot: a field of the record base, or an element.
+union AliasedPlace
+	field(base String, field String)
+	element(array String, subscript String)
+
+	function read() returns String
+		return match self 'place'
+			field(base, field) gives "{base}.{field}"
+			element(array, subscript) gives "{kwTry} {array}.get({subscript}) {kwOtherwise} panic(\"aliased\")"
+		end 'place'
+	end 'read'
+
+	function written(value String) returns String
+		return match self 'place'
+			field(base, field) gives "{base}.{field} = {value}"
+			element(array, subscript) gives "{kwTry} {array}.set({subscript}, value: {value}) {kwOtherwise} panic(\"aliased\")"
+		end 'place'
+	end 'written'
+
+	function method(prefix String, arguments String) returns String
+		match self 'place'
+			field(base, field) then return "{base}.{prefix}_{field}({arguments})"
+			element then panic("fuzz: an element has no method")
+		end 'place'
+	end 'method'
+end 'AliasedPlace'
+
+// joinedKinds is first, then each of rest.
+function joinedKinds(first AliasedKind, rest AliasedKinds) returns AliasedKinds
+	var kinds = [first] as AliasedKinds
+	kinds.append(rest.clone())
+	return kinds
+end 'joinedKinds'
+
+// AliasedSpot is a spot that a run names: its kind, the cell of the model that it is, and how it is written.
+type AliasedSpot
+	var kind as AliasedKind
+	var cell as Count
+	var place as AliasedPlace
+
+	static function make(kind AliasedKind, cell Count, consumes place AliasedPlace) returns AliasedSpot
+		return AliasedSpot{kind: kind, cell: cell, place: place}
+	end 'make'
+
+	function readBy(name AliasedName) returns String
+		return match name 'name'
+			direct gives self.place.read()
+			helper gives "aliasedRead_{self.kind.typeName()}({self.place.read()})"
+			method gives self.place.method("got", arguments: "")
+		end 'name'
+	end 'readBy'
+
+	function storedBy(name AliasedName, value String) returns String
+		return match name 'name'
+			direct gives self.place.written(value)
+			helper gives "aliasedPut_{self.kind.typeName()}({self.place.read()}, v: {value})"
+			method gives self.place.method("put", arguments: value)
+		end 'name'
+	end 'storedBy'
+end 'AliasedSpot'
+
+typealias AliasedSpots = Array with AliasedSpot
+
+// AliasedSlot is a value that a run stores: a literal for each turn that its store may run in.
+type AliasedSlot
+	var kind as AliasedKind
+	var literals as StringList
+
+	static function make(kind AliasedKind, consumes literals StringList) returns AliasedSlot
+		return AliasedSlot{kind: kind, literals: literals}
+	end 'make'
+
+	function at(turn Count) returns String
+		let found = try self.literals.get(0 if self.literals.count() == 1 else turn) otherwise panic("fuzz: a turn without a value")
+		return found.clone()
+	end 'at'
+end 'AliasedSlot'
+
+typealias AliasedSlots = Array with AliasedSlot
+
+// AliasedStep is a statement of a run, which names its spots, values and flags by their places.
+union AliasedStep
+	stored(spot Count, by AliasedName, slot Count)
+	read(spot Count, by AliasedName, local Count)
+	poked(spot Count, slot Count, flag Count)
+	armed(spot Count, by AliasedName, slot Count, flag Count)
+	// stopped is a throw on a flag, after that many reads of the turn.
+	stopped(flag Count, reads Count)
+	// replaced gives every field of the record that holds the spot a value at once, by a store of a whole record.
+	replaced(slots project.CountList)
+end 'AliasedStep'
+
+typealias AliasedSteps = Array with AliasedStep
+
+// AliasedText is the program as it is written: its declarations, the statements of main, the helpers it declared, and what
+// its functions drew, which a test holds the gate's seeds to.
+type AliasedText
+	var rng as Rand
+	var declarations as StringList
+	var calls as StringList
+	var declared as StringList
+	var drawn as StringList
+
+	static function of(seed Count) returns AliasedText
+		var rng = Rand.new((seed mod maxWord) + aliasedSeedOffset)
+		var declarations = [aliased("AliasedDepth", to: "int(0 {kwTo} 9)"), aliased("AliasedTurn", to: "int(0 {kwTo} 9)")] as StringList
+		for kind in AliasedKind.allCases 'kinds'
+			declarations.push(aliased(kind.typeName(), to: kind.range()))
+			declarations.push(aliased("{kind.typeName()}Row", to: "Array {kwWith} {kind.typeName()}"))
+		end 'kinds'
+		declarations.push("")
+		eitherDeclared(declarations, lines: block("{kwEnum} AliasedStop {kwImplements} Error", label: "AliasedStop", body: ["early"]))
+		return AliasedText{rng: rng, declarations: declarations, calls: StringList.create(0), declared: StringList.create(0), drawn: StringList.create(0)}
+	end 'of'
+
+	function took(mutates self, what String)
+		if not self.drawn.contains(what) then self.drawn.push(what.clone())
+	end 'took'
+
+	// helpers declares the two helpers of a kind, once.
+	function helpers(mutates self, kind AliasedKind)
+		let of = kind.typeName()
+		if self.declared.contains(of) then return
+		self.declared.push(of.clone())
+		eitherDeclared(self.declarations, lines: block("{kwFunction} aliasedPut_{of}({kwMutates} p {of}, v {of})", label: "aliasedPut_{of}", body: ["p = v"]))
+		eitherDeclared(self.declarations, lines: block("{kwFunction} aliasedRead_{of}({kwMutates} p {of}) {kwReturns} {of}", label: "aliasedRead_{of}", body: ["{kwReturn} p"]))
+	end 'helpers'
+end 'AliasedText'
+
+// AliasedRun is one function: its spot and the spots beside it, the statements of its run, and the model that says what each
+// of its reads has to give. Spot 0 is the spot that the run is about, by either of its names.
+type AliasedRun
+	var holder as AliasedHolder
+	var number as Count
+	var loop as AliasedLoop
+	var turns as Count
+	var second as AliasedName
+	var spots as AliasedSpots
+	var other as project.CountList
+	var narrow as project.CountList
+	var alias as Count
+	var slots as AliasedSlots
+	var flags as project.CountList
+	var steps as AliasedSteps
+	var fields as AliasedKinds
+	var cells as StringList
+	var locals as AliasedKinds
+	var subscripts as StringList
+	var indices as project.CountList
+	var next as Count
+	// opening is the store of the spot that stands before a loop, for the read at the top of its turns.
+	var opening as project.CountList
+	// stopped is what the reads of the turn that throws have to give before its throw, and nothing where no turn does.
+	var stopped as StringList
+	var drawn as StringList
+
+	static function of(mutates rng Rand, holder AliasedHolder, number Count) returns AliasedRun
+		var loop = AliasedLoop.once
+		if rng.chance(aliasedLoopPercent) then loop = AliasedLoop.written if rng.chance(aliasedCoinPercent) else AliasedLoop.given
+		let turns = 1 as Count if loop == AliasedLoop.once else rng.atLeast(aliasedLeastTurns, extra: aliasedLeastTurns)
+		var second = AliasedName.helper
+		if holder != AliasedHolder.elements and rng.chance(aliasedCoinPercent) then second = AliasedName.method
+		var run = AliasedRun{holder: holder, number: number, loop: loop, turns: turns, second: second, spots: AliasedSpots.create(0), other: project.CountList.create(0), narrow: project.CountList.create(0), alias: 0, slots: AliasedSlots.create(0), flags: project.CountList.create(0), steps: AliasedSteps.create(0), fields: AliasedKinds.create(0), cells: StringList.create(0), locals: AliasedKinds.create(0), subscripts: StringList.create(0), indices: project.CountList.create(0), next: rng.pick(aliasedDraws), opening: project.CountList.create(0), stopped: StringList.create(0), drawn: StringList.create(0)}
+		run.drawn.push("{holder.name} second {second.name}")
+		run.drawn.push("{holder.name} loop {loop.name}")
+		if holder == AliasedHolder.elements 'elements'
+			run.arrays(rng)
+		end 'elements' else 'record'
+			run.record(rng)
+		end 'record'
+		return run
+	end 'of'
+
+	// fresh is a literal of kind that the function has given no store yet.
+	function fresh(mutates self, kind AliasedKind) returns String
+		self.next = table.successor(self.next)
+		return kind.value(self.next)
+	end 'fresh'
+
+	function narrowKind(mutates rng Rand) returns AliasedKind
+		var kinds = AliasedKind.allCases.clone()
+		kinds = kinds.filter(function(kind AliasedKind) gives kind.isNarrow())
+		return chosen(rng, from: kinds)
+	end 'narrowKind'
+
+	// root is what the run calls what holds the record: the parameter it is lent, or its own local.
+	function root() returns String
+		return "o" if self.holder.nested() else "r"
+	end 'root'
+
+	function base() returns String
+		return "{self.root()}.inner" if self.holder.nested() else self.root()
+	end 'base'
+
+	// record lays out the record of a function: its spot, a field of any kind and two narrow ones, in a drawn order; around a
+	// nested record, a word of the record that holds it.
+	function record(mutates self, mutates rng Rand)
+		let tagged = 1 as Count if self.holder.nested() else 0 as Count
+		let target = chosen(rng, from: AliasedKind.allCases)
+		self.drawn.push("{self.holder.name} kind {target.name}")
+		let kinds = [target, chosen(rng, from: AliasedKind.allCases), self.narrowKind(rng), self.narrowKind(rng)] as AliasedKinds
+		let order = rng.perm(kinds.count())
+		for role in order 'fields'
+			let kind = try kinds.get(role) otherwise panic("fuzz: a field past the last")
+			self.fields.push(kind)
+		end 'fields'
+		var cellKinds = self.fields.clone()
+		if tagged == 1 then cellKinds = joinedKinds(AliasedKind.word, rest: cellKinds)
+		for kind in cellKinds 'values'
+			let value = self.fresh(kind)
+			self.cells.push(value)
+		end 'values'
+		for role in 0 upto kinds.count() 'spots'
+			let field = try order.findFirst(role) otherwise panic("fuzz: a role with no field")
+			let kind = kinds.get(role)
+			let base = self.base()
+			self.spots.push(AliasedSpot.make(kind, cell: table.successor(field as Count) if tagged == 1 else field as Count, place: AliasedPlace.field(base, field: "f{field}")))
+		end 'spots'
+		self.other.push(1)
+		self.narrow.push(2)
+		self.narrow.push(3)
+		if tagged == 1 'tag'
+			let root = self.root()
+			self.spots.push(AliasedSpot.make(AliasedKind.word, cell: 0, place: AliasedPlace.field(root, field: "tag")))
+			self.other.push(table.predecessor(self.spots.count()))
+		end 'tag'
+	end 'record'
+
+	// element is the spot of array number at the index that subscript writes, which is value where the program runs.
+	function element(mutates self, array Count, subscript String, value Count) returns Count
+		let kind = try self.fields.get(array) otherwise panic("fuzz: an array past the last")
+		let cell = try array * aliasedElements + value otherwise panic("fuzz: a cell past the last")
+		self.spots.push(AliasedSpot.make(kind, cell: cell, place: AliasedPlace.element("a{array}", subscript: subscript.clone())))
+		return table.predecessor(self.spots.count())
+	end 'element'
+
+	// subscript writes the index value as the constant it is, or as the parameter name, which the run is given it in.
+	function subscript(mutates self, mutates rng Rand, name String, value Count) returns String
+		if rng.chance(aliasedCoinPercent) then return "{value}"
+		self.subscripts.push(name.clone())
+		self.indices.push(value)
+		return name.clone()
+	end 'subscript'
+
+	// arrays lays out the arrays of a function: that of its spot, one of any kind and one narrow. The spot is one element, and
+	// its other name an element of the same array whose index is the same where the program runs, or another.
+	function arrays(mutates self, mutates rng Rand)
+		let target = chosen(rng, from: AliasedKind.allCases)
+		self.drawn.push("{self.holder.name} kind {target.name}")
+		self.fields = [target, chosen(rng, from: AliasedKind.allCases), self.narrowKind(rng)] as AliasedKinds
+		for kind in self.fields.clone() 'kinds'
+			for _ in 0 upto aliasedElements 'elements'
+				let value = self.fresh(kind)
+				self.cells.push(value)
+			end 'elements'
+		end 'kinds'
+		let at = rng.pick(aliasedElements)
+		let shifted = try at + rng.atLeast(1, extra: table.predecessor(aliasedElements)) otherwise panic("fuzz: an index past its range")
+		let apart = shifted mod aliasedElements
+		let same = rng.chance(aliasedSameIndexPercent)
+		let here = self.subscript(rng, name: "i", value: at)
+		let there = self.subscript(rng, name: "j", value: at if same else apart)
+		self.drawn.push("index {"given" if here == "i" else "written"} {"given" if there == "j" else "written"} {"same" if same else "apart"}")
+		_ = self.element(0, subscript: here, value: at)
+		self.alias = self.element(0, subscript: there, value: at if same else apart)
+		let beside = self.element(1, subscript: here, value: at)
+		let distinct = self.element(0, subscript: "{apart}", value: apart)
+		self.other = [beside, distinct]
+		let elsewhere = rng.pick(aliasedElements)
+		let far = self.element(2, subscript: "{elsewhere}", value: elsewhere)
+		let near = self.element(2, subscript: here, value: at)
+		self.narrow = [far, near]
+	end 'arrays'
+
+	function spot(at Count) returns borrowed AliasedSpot
+		return try self.spots.get(at) otherwise panic("fuzz: a spot past the last")
+	end 'spot'
+
+	// slot is a new value of kind for a store.
+	function slot(mutates self, kind AliasedKind) returns Count
+		var literals = StringList.create(0)
+		for _ in 0 upto 1 if self.loop == AliasedLoop.once else aliasedTurns 'turns'
+			literals.push(self.fresh(kind))
+		end 'turns'
+		self.slots.push(AliasedSlot.make(kind, literals: literals))
+		return table.predecessor(self.slots.count())
+	end 'slot'
+
+	// endSlot is a value of a narrow kind at the ends of its range, the other end from one turn to the next.
+	function endSlot(mutates self, mutates rng Rand, kind AliasedKind) returns Count
+		var high = rng.chance(aliasedCoinPercent)
+		var literals = StringList.create(0)
+		for _ in 0 upto 1 if self.loop == AliasedLoop.once else aliasedTurns 'turns'
+			literals.push("{kind.highest() if high else kind.lowest()}")
+			high = not high
+		end 'turns'
+		self.slots.push(AliasedSlot.make(kind, literals: literals))
+		return table.predecessor(self.slots.count())
+	end 'endSlot'
+
+	// flag is a test that holds percent of the time: of a parameter, or of the turn of a loop. Its number is the turn that it
+	// holds in, aliasedTurns for none, or in a run with no loop 1 where it holds.
+	function flag(mutates self, mutates rng Rand, between AliasedBetween, percent Count) returns Count
+		let holds = rng.chance(percent)
+		var value = 1 as Count if holds else 0 as Count
+		if self.loop != AliasedLoop.once then value = rng.pick(self.turns) if holds else aliasedTurns
+		self.drawn.push("{between.name} {"holding" if holds else "not holding"}")
+		self.flags.push(value)
+		return table.predecessor(self.flags.count())
+	end 'flag'
+
+	// named is either name of the spot.
+	function named(mutates rng Rand) returns AliasedName
+		return AliasedName.direct if rng.chance(aliasedCoinPercent) else self.second
+	end 'named'
+
+	// nameOf is a name for spot at: a word of the record around has no method.
+	function nameOf(mutates rng Rand, at Count) returns AliasedName
+		let name = self.named(rng)
+		if name == AliasedName.method and at >= self.fields.count() then return AliasedName.direct
+		return name
+	end 'nameOf'
+
+	function reads(mutates self, at Count, by AliasedName)
+		self.steps.push(AliasedStep.read(at, by: by, local: self.locals.count()))
+		let kind = self.spot(at).kind
+		self.locals.push(kind)
+	end 'reads'
+
+	function stores(mutates self, at Count, by AliasedName)
+		let kind = self.spot(at).kind
+		let value = self.slot(kind)
+		self.steps.push(AliasedStep.stored(at, by: by, slot: value))
+	end 'stores'
+
+	// draws writes the steps of the run: episodes of a store of the spot, what stands between, and a read of it. In the first
+	// episode of every function a store by the other name alone stands between: the store that has to end what the first is
+	// known to hold, with no call or join beside it that would end that too.
+	function draws(mutates self, mutates rng Rand)
+		if self.loop != AliasedLoop.once 'looped'
+			let kind = self.spot(0).kind
+			let value = self.slot(kind)
+			self.opening.push(value)
+			self.reads(0, by: self.named(rng))
+		end 'looped'
+		var allowed = AliasedBetween.allCases.clone()
+		let lent = self.holder
+		allowed = allowed.filter(function(between AliasedBetween) gives lent.takes(between))
+		for episode in 0 upto rng.atLeast(aliasedLeastEpisodes, extra: aliasedEpisodesExtra) 'episodes'
+			let first = self.named(rng)
+			let otherWay = self.second if first == AliasedName.direct else AliasedName.direct
+			self.stores(0, by: first)
+			if rng.chance(aliasedCoinPercent) then self.reads(0, by: self.named(rng))
+			if episode == 0 'alone'
+				self.between(rng, between: AliasedBetween.otherName)
+			end 'alone' else 'drawn'
+				for _ in 0 upto 2 if rng.chance(aliasedSecondBetweenPercent) else 1 'betweens'
+					let picked = chosen(rng, from: allowed)
+					self.between(rng, between: picked)
+				end 'betweens'
+			end 'drawn'
+			self.reads(0, by: otherWay if rng.chance(aliasedOtherNamePercent) else first)
+		end 'episodes'
+	end 'draws'
+
+	function between(mutates self, mutates rng Rand, between AliasedBetween)
+		self.drawn.push("{self.holder.name} between {between.name}")
+		match between 'what'
+			otherField then self.storesOther(rng)
+			otherName then self.storesAlias(rng)
+			narrowEdge then self.storesEnd(rng)
+			called then self.calls(rng)
+			thrown then self.stops(rng)
+			oneArm then self.arms(rng)
+			replaced then self.replaces()
+		end 'what'
+	end 'between'
+
+	function storesOther(mutates self, mutates rng Rand)
+		let at = chosen(rng, from: self.other)
+		self.stores(at, by: self.nameOf(rng, at: at))
+		if rng.chance(aliasedReadOtherPercent) then self.reads(at, by: self.nameOf(rng, at: at))
+	end 'storesOther'
+
+	// storesAlias stores the spot by its other name, or the element that may be the spot.
+	function storesAlias(mutates self, mutates rng Rand)
+		if self.holder == AliasedHolder.elements 'element'
+			self.stores(self.alias, by: self.named(rng))
+			if rng.chance(aliasedReadOtherPercent) then self.reads(self.alias, by: self.named(rng))
+		end 'element' else 'field'
+			self.stores(0, by: self.second)
+		end 'field'
+	end 'storesAlias'
+
+	function storesEnd(mutates self, mutates rng Rand)
+		let at = chosen(rng, from: self.narrow)
+		let kind = self.spot(at).kind
+		let value = self.endSlot(rng, kind: kind)
+		self.steps.push(AliasedStep.stored(at, by: self.nameOf(rng, at: at), slot: value))
+		self.reads(at, by: self.nameOf(rng, at: at))
+	end 'storesEnd'
+
+	// writtenSpot is the spot that a call and an arm write: the spot, or the element that may be it.
+	function writtenSpot() returns Count
+		return self.alias
+	end 'writtenSpot'
+
+	function calls(mutates self, mutates rng Rand)
+		let at = self.writtenSpot()
+		let kind = self.spot(at).kind
+		let value = self.slot(kind)
+		let flag = self.flag(rng, between: AliasedBetween.called, percent: aliasedCoinPercent)
+		self.steps.push(AliasedStep.poked(at, slot: value, flag: flag))
+	end 'calls'
+
+	function stops(mutates self, mutates rng Rand)
+		let flag = self.flag(rng, between: AliasedBetween.thrown, percent: aliasedThrowPercent)
+		self.steps.push(AliasedStep.stopped(flag, reads: self.locals.count()))
+	end 'stops'
+
+	function arms(mutates self, mutates rng Rand)
+		let at = self.writtenSpot()
+		let kind = self.spot(at).kind
+		let value = self.slot(kind)
+		let by = self.named(rng)
+		let flag = self.flag(rng, between: AliasedBetween.oneArm, percent: aliasedCoinPercent)
+		self.steps.push(AliasedStep.armed(at, by: by, slot: value, flag: flag))
+	end 'arms'
+
+	function replaces(mutates self)
+		var values = project.CountList.create(0)
+		for kind in self.fields.clone() 'fields'
+			values.push(self.slot(kind))
+		end 'fields'
+		self.steps.push(AliasedStep.replaced(values))
+	end 'replaces'
+
+	function looped() returns bool
+		return self.loop != AliasedLoop.once
+	end 'looped'
+
+	function holds(flag Count, turn Count) returns bool
+		let value = try self.flags.get(flag) otherwise panic("fuzz: a flag past the last")
+		return value == turn if self.looped() else value == 1
+	end 'holds'
+
+	// throwing is whether the function declares that it throws.
+	function throwing() returns bool
+		for step in self.steps 'steps'
+			match step 'step'
+				stopped then return true
+				stored or
+				read or
+				poked or
+				armed or
+				replaced then continue 'steps'
+			end 'step'
+		end 'steps'
+		return false
+	end 'throwing'
+
+	function wrote(mutates self, spot Count, slot Count, turn Count)
+		let cell = self.spot(spot).cell
+		let value = (try self.slots.get(slot) otherwise panic("fuzz: a value past the last")).at(turn)
+		try self.cells.set(cell, value: value) otherwise panic("fuzz: a cell past the last")
+	end 'wrote'
+
+	function wroteRecord(mutates self, values project.CountList, turn Count)
+		let first = 1 as Count if self.holder.nested() else 0 as Count
+		for (field, slot) in values.enumerated() 'fields'
+			let value = (try self.slots.get(slot) otherwise panic("fuzz: a value past the last")).at(turn)
+			let cell = try first + (field as Count) otherwise panic("fuzz: a cell past the last")
+			try self.cells.set(cell, value: value) otherwise panic("fuzz: a cell past the last")
+		end 'fields'
+	end 'wroteRecord'
+
+	function wroteWhere(mutates self, spot Count, slot Count, flag Count, turn Count)
+		if self.holds(flag, turn: turn) then self.wrote(spot, slot: slot, turn: turn)
+	end 'wroteWhere'
+
+	// runs runs the model, and gives the line that each turn which ends prints of its reads. A turn that throws ends the run.
+	function runs(mutates self) returns StringList
+		var lines = StringList.create(0)
+		var ended = false
+		for slot in self.opening.clone() 'opening'
+			self.wrote(0, slot: slot, turn: 0)
+		end 'opening'
+		for turn in 0 upto self.turns 'turns'
+			var got = StringList.create(0)
+			for step in self.steps.clone() 'steps'
+				match step 'step'
+					stored(spot, _, slot) then self.wrote(spot, slot: slot, turn: turn)
+					read(spot, _, _) then got.push((try self.cells.get(self.spot(spot).cell) otherwise panic("fuzz: a cell past the last")).clone())
+					poked(spot, slot, flag) then self.wroteWhere(spot, slot: slot, flag: flag, turn: turn)
+					armed(spot, _, slot, flag) then self.wroteWhere(spot, slot: slot, flag: flag, turn: turn)
+					stopped(flag, _) then ended = self.holds(flag, turn: turn)
+					replaced(values) then self.wroteRecord(values, turn: turn)
+				end 'step'
+				if ended 'thrown'
+					self.stopped = got
+					return lines
+				end 'thrown'
+			end 'steps'
+			lines.push(got.joined(separator: " "))
+		end 'turns'
+		return lines
+	end 'runs'
+
+	function recordName() returns String
+		return "AliasedRec{self.number}"
+	end 'recordName'
+
+	function outerName() returns String
+		return "AliasedOuter{self.number}"
+	end 'outerName'
+
+	// held is the type of what the run is lent or makes.
+	function held() returns String
+		return self.outerName() if self.holder.nested() else self.recordName()
+	end 'held'
+
+	// made is the literal that makes a record of the values that values name, the first unlabelled.
+	function made(values StringList) returns String
+		var arguments = StringList.create(0)
+		for (at, value) in values.enumerated() 'values'
+			arguments.push(value.clone() if at == 0 else "f{at}: {value}")
+		end 'values'
+		return "{self.recordName()}.make({arguments.joined(separator: ", ")})"
+	end 'made'
+
+	// madeHeld is made of what the run is lent or makes, whose cells the values are.
+	function madeHeld(values StringList) returns String
+		if not self.holder.nested() then return self.made(values)
+		var arguments = StringList.create(0)
+		for (at, value) in values.enumerated() 'values'
+			arguments.push(value.clone() if at == 0 else "f{at - 1}: {value}")
+		end 'values'
+		return "{self.outerName()}.make({arguments.joined(separator: ", ")})"
+	end 'madeHeld'
+
+	// types declares the records of a function.
+	function types(mutates text AliasedText)
+		var members = StringList.create(0)
+		var parameters = StringList.create(0)
+		var stored = StringList.create(0)
+		if self.holder.boxed() 'named'
+			members.push("{kwExport} {kwVar} name {kwAs} String")
+			stored.push("name: \"aliased\"")
+		end 'named'
+		for (field, kind) in self.fields.enumerated() 'fields'
+			members.push("{kwExport} {kwVar} f{field} {kwAs} {kind.typeName()}")
+			parameters.push("f{field} {kind.typeName()}")
+			stored.push("f{field}: f{field}")
+		end 'fields'
+		members.push("")
+		members.append(block("{kwStatic} {kwFunction} make({parameters.joined(separator: ", ")}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{stored.joined(separator: ", ")}{closeBrace}"]))
+		if self.second == AliasedName.method 'methods'
+			for (field, kind) in self.fields.enumerated() 'each'
+				members.push("")
+				members.append(block("{kwFunction} put_f{field}({kwMutates} {kwSelf}, v {kind.typeName()})", label: "put_f{field}", body: ["f{field} = v"]))
+				members.push("")
+				members.append(block("{kwFunction} got_f{field}() {kwReturns} {kind.typeName()}", label: "got_f{field}", body: ["{kwReturn} f{field}"]))
+			end 'each'
+		end 'methods'
+		let record = self.recordName()
+		eitherDeclared(text.declarations, lines: block("{kwType} {record}", label: record, body: members))
+		if not self.holder.nested() then return
+		let outer = self.outerName()
+		var around = StringList.create(0)
+		var given = StringList.create(0)
+		given.push("tag {AliasedKind.word.typeName()}")
+		given.append(parameters)
+		var held = StringList.create(0)
+		if self.holder.outerBoxed() 'boxed'
+			around.push("{kwExport} {kwVar} name {kwAs} String")
+			held.push("name: \"aliased\"")
+		end 'boxed'
+		around.push("{kwExport} {kwVar} tag {kwAs} {AliasedKind.word.typeName()}")
+		around.push("{kwExport} {kwVar} inner {kwAs} {record}")
+		around.push("")
+		var names = StringList.create(0)
+		for field in 0 upto self.fields.count() 'names'
+			names.push("f{field}")
+		end 'names'
+		held.push("tag: tag")
+		held.push("inner: {self.made(names)}")
+		around.append(block("{kwStatic} {kwFunction} make({given.joined(separator: ", ")}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}{held.joined(separator: ", ")}{closeBrace}"]))
+		eitherDeclared(text.declarations, lines: block("{kwType} {outer}", label: outer, body: around))
+	end 'types'
+
+	function pokeName() returns String
+		return "aliasedPoke{self.number}"
+	end 'pokeName'
+
+	// poke declares the function that writes the spot of a call where it is told to, and calls itself, so that no call of it is
+	// copied.
+	function poke(mutates text AliasedText)
+		let name = self.pokeName()
+		let at = self.writtenSpot()
+		let kind = self.spot(at).kind.typeName()
+		var parameters = StringList.create(0)
+		var passed = StringList.create(0)
+		var write = ""
+		if self.holder == AliasedHolder.elements 'element'
+			parameters.push("{kwMutates} a0 {kind}Row")
+			parameters.push("at ElementIndex")
+			passed.push("a0")
+			passed.push("at: at")
+			write = AliasedPlace.element("a0", subscript: "at").written("v")
+		end 'element' else 'field'
+			parameters.push("{kwMutates} {self.root()} {self.held()}")
+			passed.push(self.root())
+			write = self.spot(at).place.written("v")
+		end 'field'
+		parameters.push("v {kind}")
+		parameters.push("on bool")
+		parameters.push("depth AliasedDepth")
+		passed.push("v: v")
+		passed.push("on: on")
+		passed.push("depth: depth - 1")
+		let body = ["{kwIf} depth > 0 {kwThen} {name}({passed.joined(separator: ", ")})"] as StringList
+		eitherDeclared(text.declarations, lines: block("{kwFunction} {name}({parameters.joined(separator: ", ")})", label: name, body: joined(body, after: labelled("{kwIf} on", label: "write", body: [write]))))
+	end 'poke'
+
+	function condition(flag Count) returns String
+		return "turn == w{flag}" if self.looped() else "w{flag}"
+	end 'condition'
+
+	// value is what a store of the run calls the value of slot at.
+	function value(at Count) returns String
+		return "v{at}" if self.looped() else "p{at}"
+	end 'value'
+
+	// poked is the call that writes the spot with value where on holds.
+	function pokedCall(value String, on String) returns String
+		if self.holder != AliasedHolder.elements then return "{self.pokeName()}({self.root()}, v: {value}, on: {on}, depth: depth)"
+		match self.spot(self.writtenSpot()).place 'place'
+			element(_, subscript) then return "{self.pokeName()}(a0, at: {subscript}, v: {value}, on: {on}, depth: depth)"
+			field then panic("fuzz: an element spot that is a field")
+		end 'place'
+	end 'pokedCall'
+
+	// replacement is the store of a whole record of the values that values name.
+	function replacement(values project.CountList) returns String
+		var names = StringList.create(0)
+		for slot in values 'values'
+			names.push(self.value(slot))
+		end 'values'
+		return "{self.base()} = {self.made(names)}"
+	end 'replacement'
+
+	// throwLines is the throw on flag. Where the flag holds, the reads that the turn has made are printed first, since the throw
+	// leaves the line that would print them unreached.
+	function throwLines(flag Count, reads Count) returns StringList
+		let thrown = "{kwThrow} AliasedStop.early"
+		let holds = (try self.flags.get(flag) otherwise panic("fuzz: a flag past the last")) != (aliasedTurns if self.looped() else 0 as Count)
+		if not holds or reads == 0 then return ["{kwIf} {self.condition(flag)} {kwThen} {thrown}"]
+		let wanted = self.stopped.joined(separator: " ")
+		var body = heldToLine(wanted, shown: [printedText(self.shown(reads))])
+		body.push(thrown)
+		return labelled("{kwIf} {self.condition(flag)}", label: "stop{flag}", body: body)
+	end 'throwLines'
+
+	// statements are the lines of the steps of one turn of the run.
+	function statements() returns StringList
+		var lines = StringList.create(0)
+		for step in self.steps 'steps'
+			match step 'step'
+				stored(spot, by, slot) then lines.push(self.spot(spot).storedBy(by, value: self.value(slot)))
+				read(spot, by, local) then lines.push("{kwLet} g{local} = {self.spot(spot).readBy(by)}")
+				poked(_, slot, flag) then lines.push(self.pokedCall(self.value(slot), on: self.condition(flag)))
+				armed(spot, by, slot, flag) then lines.append(labelled("{kwIf} {self.condition(flag)}", label: "arm{lines.count()}", body: [self.spot(spot).storedBy(by, value: self.value(slot))]))
+				stopped(flag, reads) then lines.append(self.throwLines(flag, reads: reads))
+				replaced(values) then lines.push(self.replacement(values))
+			end 'step'
+		end 'steps'
+		return lines
+	end 'statements'
+
+	// shown is the line that prints the first reads of a turn.
+	function shown(reads Count) returns String
+		var names = StringList.create(0)
+		for local in 0 upto reads 'locals'
+			names.push(braced("g{local}"))
+		end 'locals'
+		return names.joined(separator: " ")
+	end 'shown'
+
+	// cellNames are the fields that hold the cells of a record, as the value name reads them.
+	function cellNames(name String) returns StringList
+		var names = StringList.create(0)
+		if self.holder.nested() then names.push("{name}.tag")
+		let base = "{name}.inner" if self.holder.nested() else name.clone()
+		for field in 0 upto self.fields.count() 'fields'
+			names.push("{base}.f{field}")
+		end 'fields'
+		return names
+	end 'cellNames'
+
+	// printsCells are the lines that hold what the record that name calls holds to the model.
+	function printsCells(name String) returns StringList
+		var shown = StringList.create(0)
+		for cell in self.cellNames(name) 'cells'
+			shown.push(braced(cell))
+		end 'cells'
+		return heldToLine(self.cells.joined(separator: " "), shown: [printedText(shown.joined(separator: " "))])
+	end 'printsCells'
+
+	// function writes the run function, whose parameters and the arguments that main gives them are collected as they go.
+	function function(wanted StringList, initial StringList, mutates arguments StringList) returns StringList
+		var parameters = StringList.create(0)
+		var passed = StringList.create(0)
+		if self.holder == AliasedHolder.elements 'arrays'
+			for (array, kind) in self.fields.enumerated() 'each'
+				parameters.push("{kwMutates} a{array} {kind.typeName()}Row")
+				passed.push("a{array}" if array == 0 else "a{array}: a{array}")
+				arguments.push("aliased{self.number}a{array}" if array == 0 else "a{array}: aliased{self.number}a{array}")
+			end 'each'
+		end 'arrays' else if self.holder != AliasedHolder.takenBox 'lent'
+			parameters.push("{kwMutates} {self.root()} {self.held()}")
+			passed.push(self.root())
+			arguments.push("aliased{self.number}")
+		end 'lent'
+		var body = StringList.create(0)
+		var taken = StringList.create(0)
+		if self.holder == AliasedHolder.takenBox 'taken'
+			var names = StringList.create(0)
+			for (field, literal) in initial.enumerated() 'initial'
+				let kind = try self.fields.get(field) otherwise panic("fuzz: a field past the last")
+				parameters.push("s{field} {kind.typeName()}")
+				names.push("s{field}")
+				arguments.push(literal.clone() if field == 0 else "s{field}: {literal}")
+				passed.push("s{field}" if field == 0 else "s{field}: s{field}")
+			end 'initial'
+			match self.spot(self.writtenSpot()).place 'spot'
+				field(_, field) then taken.push(self.pokedCall("{self.root()}.{field}", on: "depth > 0"))
+				element then panic("fuzz: a record spot that is an element")
+			end 'spot'
+			body.push("{kwVar} r = {self.made(names)}")
+			body.append(taken.clone())
+		end 'taken'
+		for (at, slot) in self.slots.enumerated() 'slots'
+			for (turn, literal) in slot.literals.enumerated() 'turns'
+				let name = "p{at}" if turn == 0 else "p{at}t{turn}"
+				parameters.push("{name} {slot.kind.typeName()}")
+				passed.push("{name}: {name}")
+				arguments.push("{name}: {literal}")
+			end 'turns'
+		end 'slots'
+		for (at, value) in self.flags.enumerated() 'flags'
+			parameters.push("w{at} AliasedTurn" if self.looped() else "w{at} bool")
+			passed.push("w{at}: w{at}")
+			var literal = "{value}"
+			if not self.looped() then literal = kwTrue.clone() if value == 1 else kwFalse.clone()
+			arguments.push("w{at}: {literal}")
+		end 'flags'
+		for (at, name) in self.subscripts.enumerated() 'indices'
+			parameters.push("{name} ElementIndex")
+			passed.push("{name}: {name}")
+			arguments.push("{name}: {try self.indices.get(at as Count) otherwise panic("fuzz: an index past the last")}")
+		end 'indices'
+		if self.loop == AliasedLoop.given 'turns'
+			parameters.push("turns AliasedTurn")
+			passed.push("turns: turns")
+			arguments.push("turns: {self.turns}")
+		end 'turns'
+		parameters.push("depth AliasedDepth")
+		passed.push("depth: depth - 1")
+		arguments.push("depth: 0")
+		let name = "aliasedRun{self.number}"
+		let again = "{name}({passed.joined(separator: ", ")})"
+		let inner = "{kwTry} {again}" if self.throwing() else again
+		var lines = ["{kwIf} depth > 0 {kwThen} {inner}"] as StringList
+		lines.append(body)
+		var turn = self.statements()
+		if self.looped() 'looped'
+			for (at, slot) in self.slots.enumerated() 'locals'
+				for round in 0 upto aliasedTurns 'rounds'
+					let local = "v{at}" if round == 0 else "v{at}t{round}"
+					let parameter = "p{at}" if round == 0 else "p{at}t{round}"
+					lines.push("{kwVar} {local} = {parameter} {kwAs} {slot.kind.typeName()}")
+				end 'rounds'
+			end 'locals'
+			for slot in self.opening 'opening'
+				lines.push(self.spot(0).storedBy(AliasedName.direct, value: self.value(slot)))
+			end 'opening'
+			for (at, line) in wanted.enumerated() 'wanted'
+				turn.push("{kwIf} turn == {at} {kwThen} {printedText("{wantedLine}{line}")}")
+			end 'wanted'
+			turn.push(printedText(self.shown(self.locals.count())))
+			for at in 0 upto self.slots.count() 'rotations'
+				turn.push("{kwLet} keep{at} = v{at}")
+				for round in 1 upto aliasedTurns 'rounds'
+					let before = "v{at}" if round == 1 else "v{at}t{round - 1}"
+					turn.push("{before} = v{at}t{round}")
+				end 'rounds'
+				turn.push("v{at}t{table.predecessor(aliasedTurns)} = keep{at}")
+			end 'rotations'
+			let bound = "turns" if self.loop == AliasedLoop.given else "{self.turns}"
+			lines.append(labelled("{kwFor} turn {kwIn} 0 {kwUpto} {bound}", label: "turns", body: turn))
+		end 'looped' else 'once'
+			lines.append(turn)
+			for line in wanted 'wanted'
+				lines.append(heldToLine(line, shown: [printedText(self.shown(self.locals.count()))]))
+			end 'wanted'
+		end 'once'
+		if self.holder == AliasedHolder.takenBox 'after'
+			lines.append(taken)
+			lines.append(self.printsCells("r"))
+		end 'after'
+		let clause = " {kwThrows} AliasedStop" if self.throwing() else ""
+		return block("{kwFunction} {name}({parameters.joined(separator: ", ")}){clause}", label: name, body: lines)
+	end 'function'
+
+	// writes adds the function and what it needs to text, and the statements of main that call it and hold to the model what
+	// the record or the arrays hold after it.
+	function writes(mutates self, mutates text AliasedText)
+		for spot in self.spots 'spots'
+			text.helpers(spot.kind)
+		end 'spots'
+		if self.holder != AliasedHolder.elements then self.types(text)
+		self.poke(text)
+		let initial = self.cells.clone()
+		let wanted = self.runs()
+		var arguments = StringList.create(0)
+		eitherDeclared(text.declarations, lines: self.function(wanted, initial: initial, arguments: arguments))
+		let call = "aliasedRun{self.number}({arguments.joined(separator: ", ")})"
+		let holds = "aliased{self.number}"
+		if self.holder == AliasedHolder.elements 'arrays'
+			for (array, kind) in self.fields.enumerated() 'each'
+				var literals = StringList.create(0)
+				for at in 0 upto aliasedElements 'elements'
+					let cell = try (array as Count) * aliasedElements + at otherwise panic("fuzz: a cell past the last")
+					literals.push((try initial.get(cell) otherwise panic("fuzz: a cell past the last")).clone())
+				end 'elements'
+				text.calls.push("{kwVar} {holds}a{array} = [{literals.joined(separator: ", ")}] {kwAs} {kind.typeName()}Row")
+			end 'each'
+		end 'arrays' else if self.holder != AliasedHolder.takenBox 'lent'
+			text.calls.push("{kwVar} {holds} = {self.madeHeld(initial)}")
+		end 'lent'
+		if self.throwing() 'throws'
+			text.calls.append(block("{kwTry} {call} {kwOtherwise} 'stopped{self.number}'", label: "stopped{self.number}", body: [printedText("stopped")]))
+		end 'throws' else 'returns'
+			text.calls.push(call)
+		end 'returns'
+		if self.holder == AliasedHolder.elements 'read'
+			var shown = StringList.create(0)
+			for array in 0 upto self.fields.count() 'each'
+				for at in 0 upto aliasedElements 'elements'
+					let name = "{holds}e{array}x{at}"
+					text.calls.push("{kwLet} {name} = {AliasedPlace.element("{holds}a{array}", subscript: "{at}").read()}")
+					shown.push(braced(name))
+				end 'elements'
+			end 'each'
+			text.calls.append(heldToLine(self.cells.joined(separator: " "), shown: [printedText(shown.joined(separator: " "))]))
+		end 'read' else if self.holder != AliasedHolder.takenBox 'record'
+			text.calls.append(self.printsCells(holds))
+		end 'record'
+		for what in self.drawn 'drawn'
+			text.took(what)
+		end 'drawn'
+	end 'writes'
+end 'AliasedRun'
+
+// writtenAliased is the program of a seed as it is written: a function for each holder, each called by main.
+function writtenAliased(seed Count) returns AliasedText throws Miss
+	if not seedTaken(seed, offset: aliasedTakenSeedOffset, among: aliasedSeedsIn) then throw Miss.notFound
+	var text = AliasedText.of(seed)
+	for (number, holder) in AliasedHolder.allCases.clone().enumerated() 'holders'
+		var run = AliasedRun.of(text.rng, holder: holder, number: number as Count)
+		run.draws(text.rng)
+		run.writes(text)
+	end 'holders'
+	return text
+end 'writtenAliased'
+
+// generateAliased is the program of spots of two names of a seed. It throws on a seed that takes none.
+export function generateAliased(seed Count) returns GeneratedProgram throws Miss
+	let text = try writtenAliased(seed)
+	return calledProgram(text.declarations, calls: text.calls)
+end 'generateAliased'
