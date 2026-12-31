@@ -1,0 +1,102 @@
+// The ticker of a CPU profile on macOS samples a thread in a call as the system tells what the thread has used, and there are two ways for the thread to compute on
+// while tick after tick gives no sample. The system tells late, by up to ten milliseconds, of a thread that runs on with no way into the kernel: the ticks
+// until then find that it runs and has used nothing. And a thread whose last signal is still on its way is sent no other. Nobody saw where the thread was at such ticks, so the
+// periods that they were to sample are lost samples: kept as owed, later calls would be charged for them.
+//
+// The test has a thread compute in one call for some milliseconds with no other way into the kernel. A sleep comes first, so that the thread is owed nearly nothing at the first
+// tick, which so sends no signal: that would have the system know. Another thread computes in a call with its signals blocked. Its calls are owed the part of a period that has gone by and less than one beside it.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+//> told late, its calls are owed no more than a period: yes
+//> with a signal on its way, its calls are owed no more than a period: yes
+//> the periods whose ticks gave no sample are lost: yes
+
+let testPath = "computes.mxcpu"
+
+let testRate = 1000 as Count
+
+let testNapNanos = 3000000 as Count
+
+// Longer than the system takes to tell of a thread that runs.
+let testComputesNanos = 15000000 as Count
+
+let testWork = 100 as Count
+
+let testCodeOffset = 0 as Count
+
+let testOwedOffset = 8 as Count
+
+let testLostOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		_ = testProfiled("told late", code: __Raw.codeAddress("testToldLate"))
+		let lost = testProfiled("with a signal on its way", code: __Raw.codeAddress("testSignalWaits"))
+		reportIs("the periods whose ticks gave no sample are lost", ok: lost != 0)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	// testProfiled profiles a thread that runs code in one call, and gives how many samples it lost.
+	function testProfiled(name String, code Count) returns Count
+		let words = keep(testWordsBytes)
+		__Raw.storeWord(words, offset: testCodeOffset, value: code)
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = lotAwaited(lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1), count: 1)
+		_ = cpuProfileEnded(testPath)
+		let owed = __Raw.loadWord(words, offset: testOwedOffset)
+		let lost = __Raw.loadWord(words, offset: testLostOffset)
+		reportIs("{name}, its calls are owed no more than a period", ok: owed <= 1)
+		if owed > 1 'owes'
+			print("{owed} owed\n")
+			printTicks(testRate)
+		end 'owes'
+		fileRemoved(testPath)
+		return lost
+	end 'testProfiled'
+
+	function testComputes(g Count) returns Count
+		_ = schedPin()
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testInCall"), arg1: greenArgument(g, index: 0))
+		_ = schedUnpin()
+		return 0
+	end 'testComputes'
+
+	function testInCall(words Count) returns Count
+		_ = __Raw.callCode1(__Raw.loadWord(words, offset: testCodeOffset), arg1: words)
+		__Raw.storeRelease(words, offset: testOwedOffset, value: ticksOwedAsked(schedulerOfThread(), period: tickPeriod(testRate) as Count))
+		__Raw.storeRelease(words, offset: testLostOffset, value: ticksLost(__Raw.threadContext()))
+		return 0
+	end 'testInCall'
+
+	// testToldLate looks at the clock alone, which macOS answers with no way into the kernel.
+	function testToldLate(_ Count) returns Count
+		threadNap(testNapNanos)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testComputesNanos)
+		while monotonicNanos() < until 'computes'
+			procyield(testWork)
+		end 'computes'
+		return 0
+	end 'testToldLate'
+
+	// testSignalWaits asks for its own time over and over, so that the system knows it at each tick.
+	function testSignalWaits(_ Count) returns Count
+		let blocked = asynchronousSignalsBlocked()
+		let until = __Raw.wrappingAdd(threadCpuTime(), right: testComputesNanos)
+		while threadCpuTime() < until 'computes'
+			procyield(testWork)
+		end 'computes'
+		if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
+		return 0
+	end 'testSignalWaits'
+#endif

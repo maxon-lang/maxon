@@ -73,6 +73,7 @@
 		__Raw.storeWord(context, offset: contextOwedOffset, value: taken)
 		#if os(Windows) or os(macOS)
 			__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut)
+			__Raw.storeWord(context, offset: contextUntakenOffset, value: 0)
 		#endif
 		#if os(macOS)
 			// The ticker asks again for a thread that was refused an account, which has the mark: its handler may add to the two meanwhile, for time of no account.
@@ -100,7 +101,7 @@
 			var since = 0 as Count
 			if let used = try useOfThread(context) 'used'
 				told = true
-				since = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
+				since = usedSince(context, used: used)
 			end 'used'
 			let known = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: since)
 			let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
@@ -113,6 +114,13 @@
 		end 'met'
 		threadLetGo(context)
 	end 'useEnded'
+
+	// usedSince is what a held thread has used since the last question, by the use that the system tells now. That may be less than its account knows: the account may have
+	// begun by the thread's own clock, which is ahead of what macOS tells another thread. Then it has used nothing yet.
+	function usedSince(context Count, used Count) returns Count
+		let since = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
+		return 0 if isNegative(since, unsigned: false) else since
+	end 'usedSince'
 
 	// useUntold takes the whole periods that are left untold once every account has ended: samples that are lost. Where the samples are ahead of the use there is
 	// nothing to tell.
@@ -232,12 +240,13 @@
 	// Two kinds of whole periods are lost samples, since the system said that the thread used that time and nobody saw where. The first are those that
 	// the ticks left out meanwhile would have sampled, or those made that gave no sample (missedPeriods): kept as owed, they would be charged to a
 	// later call. spares is how many of them the tick that asks may still sample, 1 in a call and else 0, since a thread in no call is
-	// signalled whatever it is owed. The other kind is what is past the most that may be owed.
-	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftBefore Count, spares Count) returns bool
+	// signalled whatever it is owed. The other kind is what is past the most that may be owed. late is whether the system may not
+	// have told yet all that the thread used, and leftBefore how many ticks were left out before the last one (missedPeriods).
+	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, late bool, leftBefore Count, spares Count) returns bool
 		// The caller has asked for the use by now, so the ticks of all that time are among these, however late the ticker came to ask.
 		let leftOut = ticksLeftOut(profile, period: period)
-		let more = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
-		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
+		let more = usedSince(context, used: used)
+		if more != 0 then __Raw.storeWord(context, offset: contextUsedOffset, value: used)
 		let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
 		let before = __Raw.loadWord(context, offset: contextOwedOffset)
 		let owed = __Raw.wrappingAdd(before, right: more)
@@ -254,7 +263,7 @@
 			// The ticker of Windows takes each sample itself, and counts one that it does not get as lost at once.
 			let unsampled = 0 as Count
 		#endif
-		let missed = missedPeriods(context, owed: whole, used: periodsBegun(more, period: period), leftOut: leftOut, leftBefore: leftBefore, unsampled: unsampled, spares: spares)
+		let missed = missedPeriods(context, owed: whole, used: periodsBegun(more, period: period), leftOut: leftOut, unsampled: unsampled, late: late, leftBefore: leftBefore, spares: spares)
 		let behind = __Raw.wrappingSub(whole, right: missed)
 		let lost = __Raw.wrappingAdd(missed, right: __Raw.wrappingSub(behind, right: lesser(behind, right: mostOwedPeriods)))
 		let dropped = try lost * (period as Count) otherwise panic("whole periods of a time are no longer than it")
@@ -269,23 +278,26 @@
 	end 'settleUse'
 
 	// missedPeriods is how many of the periods that a thread is owed fell to ticks that were left out or that gave no sample, where it has used so many since
-	// the last question, and takes those that were left out as told. Each would have sampled a period that the thread was owed as it ran, and it ran at no more
+	// the last question. Each would have sampled a period that the thread was owed as it ran, and it ran at no more
 	// of them than it has begun periods since. By the whole periods that it has come to owe, a question early in its period would have one tick too few, and that period would stay owed.
 	//
-	// It takes the older ticks as told whatever the thread used, and of the ones since the last tick no more than it
-	// has periods for: the system may know the rest of what it used in them only at the next. Where more are told than were left out, none is left to tell.
-	//
-	// The ticks that gave no sample come first, and count at this question alone: all of them were made before it, so the thread had used by then what they
-	// were to sample.
+	// A tick that takes no period here is done with once the system has told all that the thread used by then: it was owed none. The answer about a thread that waits tells all of it
+	// up to the last tick at least, so only the ticks left out since then, past leftBefore, go on counting. One about a thread that runs may be late: macOS tells what it uses as of its last way into
+	// the kernel, and on some machines of its last switch alone, up to ten milliseconds ago. Where such an answer tells of nothing new, every tick goes on counting; where it does, those that came
+	// due since the last question. Where more were left out at the last question than now, none is new.
 	//
 	// So of the ticks that have come due, each takes a period that the thread is owed by then, in a sample or a lost one, and what the calls of a thread that
 	// computes are owed after a question in one of them stays below two periods: the part of one that has gone by, and less than one from before.
-	function missedPeriods(context Count, owed Count, used Count, leftOut Count, leftBefore Count, unsampled Count, spares Count) returns Count
-		let told = __Raw.loadWord(context, offset: contextLeftOutOffset)
+	function missedPeriods(context Count, owed Count, used Count, leftOut Count, unsampled Count, late bool, leftBefore Count, spares Count) returns Count
+		let before = __Raw.loadWord(context, offset: contextLeftOutOffset)
+		let since = __Raw.wrappingAdd(unsampled, right: leftUntil(leftOut, now: before))
+		let ticks = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextUntakenOffset), right: since)
 		let loses = __Raw.wrappingSub(owed, right: lesser(owed, right: spares))
-		let missed = lesser(lesser(used, right: loses), right: __Raw.wrappingAdd(unsampled, right: leftUntil(leftOut, now: told)))
-		let tells = __Raw.wrappingAdd(told, right: leftUntil(missed, now: unsampled))
-		__Raw.storeWord(context, offset: contextLeftOutOffset, value: tells if tells > leftBefore else leftBefore)
+		let missed = lesser(lesser(used, right: loses), right: ticks)
+		var untold = lesser(since, right: leftUntil(leftOut, now: leftBefore))
+		if late then untold = ticks if used == 0 else since
+		__Raw.storeWord(context, offset: contextUntakenOffset, value: lesser(__Raw.wrappingSub(ticks, right: missed), right: untold))
+		__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut if leftOut > before else before)
 		return missed
 	end 'missedPeriods'
 

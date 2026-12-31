@@ -3,9 +3,10 @@
 // at the same place: were the thread believed to wait on, nine ticks would come and pass it over while it runs. One that is owed samples already is
 // asked about sooner in the one call too: before it could use more than its calls may be owed, which would be lost though no tick was left out.
 // A thread in a sleep of the runtime's own, as an idle one is, which has the profile's mark too, is asked about not even once.
+// A call that is no blocking one has no number to tell it from the next at its place, so a thread in it is asked about at each tick.
 // A thread that waits is not sampled, though its calls are owed samples: those stay owed. The test looks as the ticker does, at the times
-// it names, at a thread in a read of an empty pipe. One that computes is asked about once for the ticks that were left out, at the second tick after them, and
-// else never. Of the periods that a thread used while ticks were left out, one in a call keeps one, for the tick that asks to sample, and one that
+// it names, at a thread in a read of an empty pipe. One that computes is asked about for the ticks that were left out at the second tick after them and at the third, since
+// the system may tell late what a thread that runs has used, and else never. Of the periods that a thread used while ticks were left out, one in a call keeps one, for the tick that asks to sample, and one that
 // computes keeps none, since that tick signals it whatever it is owed. And the deadlines of the ticks stand a period apart, however late one ends: those that have passed by then are left out.
 // with: runtime/cpuprofiles
 // with: runtime/looks
@@ -27,6 +28,7 @@
 //> asked in the nine ticks after it, each in the next call at that place: 9
 //> believed once more: waits, until 29000000
 //> it runs on in such calls, asked in nine ticks and the tenth: 10, still owed 3, lost 0
+//> asked in nine ticks, in a call with no number: 9
 //> owed three periods in one call: waits, until 40000000
 //> has used all the time since, and the tick comes late: waits, until 0
 //> they are still owed: 10
@@ -41,6 +43,8 @@
 //> as the second does: runs, until 0
 //> asked: yes
 //> as the third does: runs, until 0
+//> asked: yes
+//> as the fourth does: runs, until 0
 //> asked: no
 //> used three periods while three ticks were left out: runs, until 0
 //> they are still owed: 0
@@ -99,6 +103,7 @@ end 'main'
 		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
 		testLook("believed once more", thread: thread, due: 22 * testMillis)
 		testRunsOn(thread)
+		testUnnumbered(thread)
 		__Raw.storeWord(thread, offset: contextWaitSpOffset, value: 0)
 		testLook("owed three periods in one call", thread: thread, due: 33 * testMillis)
 		__Raw.storeWord(thread, offset: contextUsedOffset, value: __Raw.wrappingSub(__Raw.loadWord(thread, offset: contextUsedOffset), right: 7 * testMillis + testLateNanos))
@@ -119,6 +124,7 @@ end 'main'
 		testComputes("as the first tick after two that were left out finds it", due: 18 * testMillis, leftOut: 2, leftBefore: 0)
 		testComputes("as the second does", due: 19 * testMillis, leftOut: 2, leftBefore: 2)
 		testComputes("as the third does", due: 20 * testMillis, leftOut: 2, leftBefore: 2)
+		testComputes("as the fourth does", due: 21 * testMillis, leftOut: 2, leftBefore: 2)
 		testMissed("used three periods while three ticks were left out", thread: __Raw.threadContext(), due: 24 * testMillis)
 		letThreadGo(schedulerOfThread())
 	end 'testAsks'
@@ -161,6 +167,23 @@ end 'main'
 		print("it runs on in such calls, asked in nine ticks and the tenth: {asked}, still owed {__Raw.loadWord(thread, offset: contextOwedOffset) / testMillis}, lost {testLost()}\n")
 	end 'testRunsOn'
 
+	// testUnnumbered looks at a thread in nine ticks as if it stood at the one place in a call that is no blocking one, and so has no number.
+	function testUnnumbered(thread Count)
+		let call = __Raw.loadWord(thread, offset: contextSyscallOffset)
+		__Raw.storeWord(thread, offset: contextSyscallOffset, value: unset)
+		var asked = 0 as Count
+		for i in 0 upto 9 'ticks'
+			// A question tells the account of the ticks left out by then.
+			ticksCounted(i + 1)
+			try usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (24 + i) * testMillis, period: testPeriod, leftBefore: i + 1) otherwise ignore
+			if __Raw.loadWord(thread, offset: contextLeftOutOffset) == i + 1 then asked = __Raw.wrappingAdd(asked, right: 1)
+		end 'ticks'
+		ticksCounted(0)
+		__Raw.storeWord(thread, offset: contextLeftOutOffset, value: 0)
+		__Raw.storeWord(thread, offset: contextSyscallOffset, value: call)
+		print("asked in nine ticks, in a call with no number: {asked}\n")
+	end 'testUnnumbered'
+
 	function testLost() returns Count
 		return __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickLostOffset)
 	end 'testLost'
@@ -178,14 +201,16 @@ end 'main'
 		print("they are still owed: {__Raw.loadWord(thread, offset: contextOwedOffset) / testMillis}\n")
 	end 'testOwed'
 
-	// testComputes looks at the test's own thread, and says whether the system was asked about it: the thread has used something by then.
+	// testComputes looks at the test's own thread, and says whether the system was asked about it: the thread has used something by then, and
+	// less than a period, so no tick takes one.
 	function testComputes(name String, due Count, leftOut Count, leftBefore Count)
 		let thread = __Raw.threadContext()
 		ticksCounted(leftOut)
 		if leftOut == 0 then _ = meetThread(thread, mark: testMark)
-		__Raw.storeWord(thread, offset: contextUsedOffset, value: 0)
+		let known = __Raw.wrappingSub(threadCpuTime(), right: 1)
+		__Raw.storeWord(thread, offset: contextUsedOffset, value: known)
 		testLook(name, thread: thread, due: due, leftOut: leftOut, leftBefore: leftBefore)
-		print("asked: {"yes" if __Raw.loadWord(thread, offset: contextUsedOffset) != 0 else "no"}\n")
+		print("asked: {"yes" if __Raw.loadWord(thread, offset: contextUsedOffset) != known else "no"}\n")
 	end 'testComputes'
 
 	function testAfter(name String, now Count)
