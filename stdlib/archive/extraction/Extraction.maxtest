@@ -109,6 +109,8 @@
 		rename(path filepath.FilePath, to filepath.FilePath)
 		// Give the file a second name.
 		nameTwice(path filepath.FilePath, as filepath.FilePath)
+		publishFile(into filepath.FilePath, name String)
+		publishLink(path filepath.FilePath, target String)
 		// Write another file and move it over the one that is there, as an editor saves.
 		save(path filepath.FilePath, text String)
 		// Let everyone write in the private directory that is in `into`.
@@ -205,6 +207,7 @@
 	function isAskedAgain(step ExtractionStep) returns bool
 		return match step 'step'
 			place or
+			unlinkStaged or
 			exchange or
 			setAside or
 			unplace or
@@ -217,6 +220,13 @@
 			makePrivate or
 			openPrivate or
 			tryMove or
+			makeTree or
+			tryHardLink or
+			identifyLink or
+			verifyTaken or
+			privateReply or
+			verifyPrivate or
+			restoreLink or
 			makeDirectory or
 			makeFile or
 			writeFile or
@@ -235,6 +245,8 @@
 			fifoInstead(path) then putFifoInstead(path)
 			rename(path, to) then renamed(path, to: to)
 			nameTwice(path, second) then tool("ln", arguments: [path.path.clone(), second.path.clone()])
+			publishFile(into, name) then try File.createHardLink(into.join(name), existing: stageIn(into).join(TreeName).join(name)) otherwise panic("cannot publish {name}")
+			publishLink(path, target) then link(path, target: target)
 			save(path, text) then saved(path, text: text)
 			openToAll(into) then tool("chmod", arguments: ["777", stageIn(into).path.clone()])
 			stageInstead(into) then putDirectoryInstead(stageIn(into), name: TreeName)
@@ -476,7 +488,7 @@
 
 	// Extract `new` and what `subject` says over what is there at the name `s`, once for each answer of ExistingFiles, and
 	// hold the answer and the place to what is expected. An answer other than `done` leaves everything as it was.
-	function judge(there There, subject Listed, refuse String, replace String, keep String, done String, kept String)
+	function judge(there There, subject Listed, refuse String, replace String, keep String, done String, kept String, hasMove bool = true)
 		for existing in [ExistingFiles.refuse, ExistingFiles.replace, ExistingFiles.keep] 'answers'
 			let base = filled()
 			makeAll(base.join("into/inside"))
@@ -493,7 +505,9 @@
 				keep gives keep.clone()
 			end 'existing'
 			let what = "{there.name}, {existing.name}"
-			requireText(extracting(listed, into: base.join("into"), existing: existing), expected: expected, what: what)
+			var steps = ScriptedSteps.plain() if hasMove else withoutMove()
+			requireText(scripted(listed, steps: steps, into: base.join("into"), existing: existing), expected: expected, what: what)
+			if not hasMove then requireProbes(steps)
 			let after = kept.clone() if existing == ExistingFiles.keep else done.clone()
 			let wanted = before if expected != "done" else sortedLines("{FilledPicture}\ninto/inside/\ninto/new = new\n{after}")
 			requireText(picture(base), expected: wanted, what: what)
@@ -502,8 +516,8 @@
 	end 'judge'
 
 	// `judge` of what every answer of ExistingFiles does alike.
-	function judgeAlike(there There, subject Listed, answer String, left String)
-		judge(there, subject: subject, refuse: answer, replace: answer, keep: answer, done: left, kept: left)
+	function judgeAlike(there There, subject Listed, answer String, left String, hasMove bool = true)
+		judge(there, subject: subject, refuse: answer, replace: answer, keep: answer, done: left, kept: left, hasMove: hasMove)
 	end 'judgeAlike'
 
 	function sortedLines(text String) returns String
@@ -513,35 +527,51 @@
 	end 'sortedLines'
 
 	test 'a file or a link of the archive takes a free name, and at a taken one ExistingFiles says what happens'
-		let subject = [fileOf("s", content: "s")]
-		judgeAlike(There.nothing, subject: subject, answer: "done", left: "into/s = s")
-		judge(There.file, subject: subject, refuse: "inTheWay s regular", replace: "done", keep: "done", done: "into/s = s", kept: "into/s = old")
-		for there in [There.emptyDirectory, There.filledDirectory] 'directories'
-			judgeAlike(there, subject: subject, answer: "inTheWay s directory", left: "")
-		end 'directories'
-		if not linksMade() then return
-		judge(There.linkToFile, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: "into/s = s", kept: "into/s -> ../outside/kept")
-		judge(There.linkOutside, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: "into/s = s", kept: "into/s -> ../outside")
-		judge(There.linkToNothing, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: "into/s = s", kept: "into/s -> nowhere")
-		let linked = [linkOf("s", target: "new")]
-		judgeAlike(There.nothing, subject: linked, answer: "done", left: "into/s -> new")
-		judge(There.file, subject: linked, refuse: "inTheWay s regular", replace: "done", keep: "done", done: "into/s -> new", kept: "into/s = old")
-		judge(There.linkOutside, subject: linked, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: "into/s -> new", kept: "into/s -> ../outside")
-		judgeAlike(There.emptyDirectory, subject: linked, answer: "inTheWay s directory", left: "")
+		judgeLeaves(true)
 	end 'a file or a link of the archive takes a free name, and at a taken one ExistingFiles says what happens'
 
+	test 'without exclusive rename files and links take free and occupied names under every policy'
+		judgeLeaves(false)
+	end 'without exclusive rename files and links take free and occupied names under every policy'
+
+	function judgeLeaves(hasMove bool)
+		let hasLinks = linksMade()
+		judgeLeaf([fileOf("s", content: "s")], done: "into/s = s", hasMove: hasMove, hasLinks: hasLinks)
+		if hasLinks then judgeLeaf([linkOf("s", target: "new")], done: "into/s -> new", hasMove: hasMove, hasLinks: hasLinks)
+	end 'judgeLeaves'
+
+	function judgeLeaf(subject Listed, done String, hasMove bool, hasLinks bool)
+		judgeAlike(There.nothing, subject: subject, answer: "done", left: done, hasMove: hasMove)
+		judge(There.file, subject: subject, refuse: "inTheWay s regular", replace: "done", keep: "done", done: done, kept: "into/s = old", hasMove: hasMove)
+		for there in [There.emptyDirectory, There.filledDirectory] 'directories'
+			judgeAlike(there, subject: subject, answer: "inTheWay s directory", left: "", hasMove: hasMove)
+		end 'directories'
+		if not hasLinks then return
+		judge(There.linkToFile, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: done, kept: "into/s -> ../outside/kept", hasMove: hasMove)
+		judge(There.linkOutside, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: done, kept: "into/s -> ../outside", hasMove: hasMove)
+		judge(There.linkToNothing, subject: subject, refuse: "inTheWay s symbolicLink", replace: "done", keep: "done", done: done, kept: "into/s -> nowhere", hasMove: hasMove)
+	end 'judgeLeaf'
+
 	test 'a directory of the archive goes into one that is there, and anything else in its place stops the extraction'
+		judgeDirectories(true)
+	end 'a directory of the archive goes into one that is there, and anything else in its place stops the extraction'
+
+	test 'without exclusive rename directories merge and conflicts stop every policy'
+		judgeDirectories(false)
+	end 'without exclusive rename directories merge and conflicts stop every policy'
+
+	function judgeDirectories(hasMove bool)
 		for subject in [[fileOf("s/g", content: "g")], [directoryOf("s"), fileOf("s/g", content: "g"), directoryOf("s")]] 'subjects'
-			judgeAlike(There.nothing, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g")
-			judgeAlike(There.emptyDirectory, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g")
-			judgeAlike(There.filledDirectory, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g\ninto/s/old = old")
-			judgeAlike(There.file, subject: subject, answer: "inTheWay s regular", left: "")
+			judgeAlike(There.nothing, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g", hasMove: hasMove)
+			judgeAlike(There.emptyDirectory, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g", hasMove: hasMove)
+			judgeAlike(There.filledDirectory, subject: subject, answer: "done", left: "into/s/\ninto/s/g = g\ninto/s/old = old", hasMove: hasMove)
+			judgeAlike(There.file, subject: subject, answer: "inTheWay s regular", left: "", hasMove: hasMove)
 			if not linksMade() then return
 			for there in [There.linkInside, There.linkOutside, There.linkToNothing, There.linkToFile] 'links'
-				judgeAlike(there, subject: subject, answer: "inTheWay s symbolicLink", left: "")
+				judgeAlike(there, subject: subject, answer: "inTheWay s symbolicLink", left: "", hasMove: hasMove)
 			end 'links'
 		end 'subjects'
-	end 'a directory of the archive goes into one that is there, and anything else in its place stops the extraction'
+	end 'judgeDirectories'
 
 	// Extract an archive that is refused into a directory that is missing and into one that holds files and a link outside,
 	// and hold both to being as they were.
@@ -901,12 +931,229 @@
 		remove(base)
 	end 'a move that stays busy ends as busy, with everything undone'
 
-	test 'a file system that has no move to a free name alone is refused before the archive is read'
+	function withoutMove() returns ScriptedSteps
+		return ScriptedSteps.refusing([Refusal.make(ExtractionStep.tryMove, nth: 0, cause: __HeldDirectoryError.unsupported)])
+	end 'withoutMove'
+
+	function requireCalls(steps ScriptedSteps, step ExtractionStep, calls Count)
+		let seen = try steps.seen.get(step.name) otherwise 0
+		if seen != calls then panic("expected {calls} {step.name} calls, saw {seen}: {steps.taken.joined(", ")}")
+	end 'requireCalls'
+
+	function requireProbes(steps ScriptedSteps)
+		requireCalls(steps, step: ExtractionStep.tryMove, calls: 1)
+		requireCalls(steps, step: ExtractionStep.tryHardLink, calls: 1)
+		requireCalls(steps, step: ExtractionStep.exchange, calls: 0)
+	end 'requireProbes'
+
+	test 'without exclusive rename only an unsupported link makes the file system unfit before reading'
 		let base = filled()
-		let unfit = "unfitFileSystem {base.join("into").path.replace("\\", with: "/")}"
-		let steps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.tryMove, nth: 1, cause: __HeldDirectoryError.unsupported)])
-		requireEndlessRefused(base, archive: EndlessArchive.of(false), steps: steps, limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse, expected: unfit, calls: 0)
-	end 'a file system that has no move to a free name alone is refused before the archive is read'
+		let into = base.join("into")
+		for probe in [ExtractionStep.tryMove, ExtractionStep.tryHardLink] 'probes'
+			for cause in [__HeldDirectoryError.accessDenied, __HeldDirectoryError.failed, __HeldDirectoryError.unsupported] 'errors'
+				if probe == ExtractionStep.tryMove and cause == __HeldDirectoryError.unsupported then continue 'errors'
+				var steps = ScriptedSteps.plain() if probe == ExtractionStep.tryMove else withoutMove()
+				steps.refusals.push(Refusal.make(probe, nth: 0, cause: cause))
+				var reader = EndlessArchive.of(false)
+				let answer = answered(reader, steps: steps, into: into, limits: ArchiveLimits.create(AmpleLimits), existing: ExistingFiles.refuse)
+				if cause == __HeldDirectoryError.unsupported 'neither'
+					requireText(answer, expected: "unfitFileSystem {into.path.replace("\\", with: "/")}", what: "neither operation")
+				end 'neither' else 'error'
+					if not answer.startsWith("uncreated ") or not answer.endsWith(" {cause.failure().name}") then panic("wrong probe error: {answer}")
+				end 'error'
+				if reader.given != 0 then panic("the archive was read before the probe")
+				requireText(picture(base), expected: FilledPicture, what: "probe cleanup")
+				requireCalls(steps, step: ExtractionStep.tryMove, calls: 1)
+				requireCalls(steps, step: ExtractionStep.tryHardLink, calls: 0 if probe == ExtractionStep.tryMove else 1)
+			end 'errors'
+		end 'probes'
+		remove(base)
+	end 'without exclusive rename only an unsupported link makes the file system unfit before reading'
+
+	function beforeCall(steps ScriptedSteps, step ExtractionStep, nth Count) returns String
+		var seen = 0 as Count
+		for (at, name) in steps.taken.enumerated() 'calls'
+			if name != step.name then continue 'calls'
+			seen = try seen + 1 otherwise panic("a step of a test")
+			if seen == nth then return (try steps.pictures.get(at) otherwise panic("a picture for each call")).clone()
+		end 'calls'
+		panic("no {step.name} call {nth}")
+	end 'beforeCall'
+
+	function requireBackup(state String, publicEntries String, what String)
+		requireText(linesOf(state, isPrivate: false), expected: publicEntries, what: what)
+		requireText(lineAt(state, name: "STAGE/old/0"), expected: "STAGE/old/0 = old", what: "backup {what}")
+	end 'requireBackup'
+
+	test 'without exclusive rename a killed process leaves complete files and the originals'
+		let into = workplace()
+		writeText(into.join("a"), text: "old")
+		var steps = withoutMove()
+		steps.watched = into.clone()
+		var listed = [fileOf("a", content: "new"), fileOf("d/b", content: "b")]
+		let hasLink = linksMade()
+		if hasLink then listed.push(linkOf("l", target: "a"))
+		requireText(scripted(listed, steps: steps, into: into, existing: ExistingFiles.replace), expected: "done", what: "publication")
+		requireProbes(steps)
+		let gap = beforeCall(steps, step: ExtractionStep.place, nth: 2)
+		requireBackup(gap, publicEntries: "", what: "gap after save")
+		let both = beforeCall(steps, step: ExtractionStep.unlinkStaged, nth: 1)
+		requireText(lineAt(both, name: "STAGE/tree/a"), expected: "STAGE/tree/a = new", what: "still staged")
+		requireText(linesOf(both, isPrivate: false), expected: "a = new", what: "published")
+		let child = beforeCall(steps, step: ExtractionStep.place, nth: 4)
+		if child.contains("STAGE/tree/a = ") then panic("staged file remains: {child}")
+		requireText(linesOf(child, isPrivate: false), expected: "a = new\nd/", what: "before child")
+		let finished = "a = new\nd/\nd/b = b{"\nl -> a" if hasLink else ""}"
+		let placed = beforeCall(steps, step: ExtractionStep.deleteDirectory, nth: 1)
+		requireBackup(placed, publicEntries: finished, what: "before cleanup")
+		requireText(picture(into), expected: finished, what: "after cleanup")
+		remove(into)
+	end 'without exclusive rename a killed process leaves complete files and the originals'
+
+	function runAndRemove(consumes listed Listed, mutates steps ScriptedSteps, into filepath.FilePath, existing ExistingFiles) returns (String, String)
+		let answer = scripted(listed, steps: steps, into: into, existing: existing)
+		let left = picture(into)
+		remove(into)
+		return (answer, left)
+	end 'runAndRemove'
+
+	function requireUnrestored(answer String, ending String)
+		if not answer.startsWith("unrestored ") or not answer.endsWith(ending) then panic("{answer}")
+	end 'requireUnrestored'
+
+	function refusedReplacement(mutates steps ScriptedSteps, into filepath.FilePath, name String, content String, step ExtractionStep, nth Count) returns (String, String)
+		steps.refusals.push(Refusal.make(step, nth: nth, cause: __HeldDirectoryError.accessDenied))
+		return runAndRemove([fileOf(name, content: content)], steps: steps, into: into, existing: ExistingFiles.replace)
+	end 'refusedReplacement'
+
+	test 'without exclusive rename a lost reply to a private move cannot lose the old file'
+		for unread in [true, false] 'replies'
+			let into = workplace()
+			writeText(into.join("a"), text: "old")
+			var steps = withoutMove()
+			steps.refusals.push(Refusal.make(ExtractionStep.privateReply, nth: 2, cause: __HeldDirectoryError.failed))
+			if unread then steps.refusals.push(Refusal.make(ExtractionStep.verifyPrivate, nth: 1, cause: __HeldDirectoryError.busy))
+			let (answer, left) = refusedReplacement(steps, into: into, name: "a", content: "new", step: ExtractionStep.place, nth: 2)
+			requireCalls(steps, step: ExtractionStep.setAside, calls: 1)
+			if unread 'unknown'
+				requireUnrestored(answer, ending: "not put back: a (check old/0)")
+				requireBackup(left, publicEntries: "", what: "unread after rename")
+				requireCalls(steps, step: ExtractionStep.putBack, calls: 0)
+			end 'unknown' else 'known'
+				requireText(answer, expected: "uncreated a accessDenied", what: "known move")
+				requireText(left, expected: "a = old", what: "restored after lost reply")
+				requireCalls(steps, step: ExtractionStep.putBack, calls: 1)
+			end 'known'
+		end 'replies'
+	end 'without exclusive rename a lost reply to a private move cannot lose the old file'
+
+	function repeatedLink(into filepath.FilePath) returns ScriptedSteps
+		var steps = withoutMove()
+		steps.acts.push(Act.make(ExtractionStep.place, nth: 1, deed: Deed.publishFile(into.clone(), name: "f")))
+		return steps
+	end 'repeatedLink'
+
+	test 'without exclusive rename a repeated creation recognizes only a file by identity'
+		for existing in [ExistingFiles.refuse, ExistingFiles.keep, ExistingFiles.replace] 'policies'
+			let into = workplace()
+			var steps = repeatedLink(into)
+			steps.acts.push(Act.make(ExtractionStep.place, nth: 2, deed: Deed.makeDirectory(into.join("d"))))
+			steps.refusals.push(Refusal.make(ExtractionStep.place, nth: 4, cause: __HeldDirectoryError.failed))
+			let listed = [fileOf("f", content: "f"), fileOf("d/g", content: "g"), fileOf("last", content: "last")]
+			requireText(scripted(listed, steps: steps, into: into, existing: existing), expected: "uncreated last failed", what: existing.name)
+			requireText(picture(into), expected: "d/", what: "only the directory was not ours")
+			requireCalls(steps, step: ExtractionStep.setAside, calls: 0)
+			requireCalls(steps, step: ExtractionStep.unlinkStaged, calls: 2)
+			remove(into)
+		end 'policies'
+	end 'without exclusive rename a repeated creation recognizes only a file by identity'
+
+	test 'without exclusive rename an unread identity after a repeated link leaves the file in place'
+		let into = workplace()
+		var steps = repeatedLink(into)
+		let (answer, left) = refusedReplacement(steps, into: into, name: "f", content: "f", step: ExtractionStep.identifyLink, nth: 1)
+		requireUnrestored(answer, ending: "not taken away: f")
+		requireText(linesOf(left, isPrivate: false), expected: "f = f", what: "unverified link")
+		requireCalls(steps, step: ExtractionStep.setAside, calls: 0)
+	end 'without exclusive rename an unread identity after a repeated link leaves the file in place'
+
+	test 'without exclusive rename an unread file during undo stays in its named private slot'
+		let into = workplace()
+		var steps = withoutMove()
+		steps.refusals.push(Refusal.make(ExtractionStep.place, nth: 2, cause: __HeldDirectoryError.failed))
+		steps.refusals.push(Refusal.make(ExtractionStep.verifyTaken, nth: 1, cause: __HeldDirectoryError.accessDenied))
+		let listed = [fileOf("f", content: "f"), fileOf("last", content: "last")]
+		let (answer, left) = runAndRemove(listed, steps: steps, into: into, existing: ExistingFiles.refuse)
+		requireUnrestored(answer, ending: "left in the private directory: f (taken-1)")
+		requireText(linesOf(left, isPrivate: false), expected: "", what: "no unverified file given back")
+		requireText(lineAt(left, name: "STAGE/taken-1"), expected: "STAGE/taken-1 = f", what: "unverified file retained")
+		requireCalls(steps, step: ExtractionStep.giveBack, calls: 0)
+	end 'without exclusive rename an unread file during undo stays in its named private slot'
+
+	test 'without exclusive rename a racing file or identical link belongs to its creator'
+		for existing in [ExistingFiles.refuse, ExistingFiles.keep, ExistingFiles.replace] 'policies'
+			for isLink in [false, true] 'kinds'
+				if isLink and not linksMade() then continue 'kinds'
+				let into = workplace()
+				var steps = withoutMove()
+				let act = Deed.publishLink(into.join("s"), target: "a") if isLink else Deed.write(into.join("s"))
+				steps.acts.push(Act.make(ExtractionStep.place, nth: 2, deed: act))
+				let subject = linkOf("s", target: "a") if isLink else fileOf("s", content: "new")
+				let listed = [fileOf("a", content: "a"), subject]
+				let kind = "symbolicLink" if isLink else "regular"
+				let expected = "inTheWay s {kind}" if existing == ExistingFiles.refuse else "done"
+				requireText(scripted(listed, steps: steps, into: into, existing: existing), expected: expected, what: existing.name)
+				let prefix = "" if existing == ExistingFiles.refuse else "a = a\n"
+				let text = "new" if existing == ExistingFiles.replace else "another's"
+				let leaf = "s -> a" if isLink else "s = {text}"
+				requireText(picture(into), expected: "{prefix}{leaf}", what: "racing {kind}")
+				requireCalls(steps, step: ExtractionStep.setAside, calls: 1 if existing == ExistingFiles.replace else 0)
+				remove(into)
+			end 'kinds'
+		end 'policies'
+	end 'without exclusive rename a racing file or identical link belongs to its creator'
+
+	test 'without exclusive rename a failed staged unlink undoes publication and replacement'
+		var steps = withoutMove()
+		steps.refusals.push(Refusal.make(ExtractionStep.unlinkStaged, nth: 1, cause: __HeldDirectoryError.accessDenied))
+		requireFilledUnchanged([fileOf("a", content: "new a")], steps: steps, existing: ExistingFiles.replace, hasOldFile: true, expected: "uncreated a accessDenied", what: "staged unlink")
+		requireCalls(steps, step: ExtractionStep.putBack, calls: 1)
+	end 'without exclusive rename a failed staged unlink undoes publication and replacement'
+
+	test 'without exclusive rename undo restores files and links themselves after a later failure'
+		for there in [There.file, There.linkToFile, There.linkToNothing] 'old'
+			if there != There.file and not linksMade() then continue 'old'
+			let base = filled()
+			let into = base.join("into")
+			putThere(there, path: into.join("a"))
+			let before = picture(base)
+			var steps = withoutMove()
+			if there == There.linkToNothing then steps.refusals.push(Refusal.make(ExtractionStep.putBack, nth: 1, cause: __HeldDirectoryError.unsupported))
+			steps.refusals.push(Refusal.make(ExtractionStep.place, nth: 5, cause: __HeldDirectoryError.failed))
+			let child = linkOf("d/l", target: "../a") if linksMade() else fileOf("d/f", content: "f")
+			let listed = [fileOf("a", content: "a"), child, fileOf("last", content: "last")]
+			requireText(scripted(listed, steps: steps, into: into, existing: ExistingFiles.replace), expected: "uncreated last failed", what: there.name)
+			requireText(picture(base), expected: before, what: "undo {there.name}")
+			requireCalls(steps, step: ExtractionStep.restoreLink, calls: 1 if there == There.linkToNothing else 0)
+			remove(base)
+		end 'old'
+	end 'without exclusive rename undo restores files and links themselves after a later failure'
+
+	function raceRestore(mutates steps ScriptedSteps, into filepath.FilePath, name String, nth Count, consumes listed Listed)
+		steps.refusals.push(Refusal.make(ExtractionStep.place, nth: nth, cause: __HeldDirectoryError.failed))
+		steps.acts.push(Act.make(ExtractionStep.putBack, nth: 1, deed: Deed.write(into.join(name))))
+		let answer = scripted(listed, steps: steps, into: into, existing: ExistingFiles.replace)
+		requireUnrestored(answer, ending: "not put back: {name} (old/0)")
+	end 'raceRestore'
+
+	test 'without exclusive rename undo never restores over another writer'
+		let into = workplace()
+		writeText(into.join("a"), text: "old")
+		var steps = withoutMove()
+		raceRestore(steps, into: into, name: "a", nth: 3, listed: [fileOf("a", content: "new"), fileOf("b", content: "b")])
+		requireBackup(picture(into), publicEntries: "a = another's", what: "racing occupant")
+		remove(into)
+	end 'without exclusive rename undo never restores over another writer'
 
 	// Extract `listed` into `into` of a place that has `into/sub/g` too, while another program does `deed` before the `nth` call of a
 	// step, and hold the answer and the lines of the names in `wanted`, a line a name, to what is expected.
@@ -978,10 +1225,7 @@
 		let base = furnishedPlace()
 		var steps = ScriptedSteps.refusing(exchangeRefused())
 		// `first` goes in, `f` finds its name taken, asks for the exchange, finds it taken again and has the old one set aside.
-		steps.refusals.push(Refusal.make(ExtractionStep.place, nth: 4, cause: __HeldDirectoryError.failed))
-		steps.acts.push(Act.make(ExtractionStep.putBack, nth: 1, deed: Deed.write(base.join("into/f"))))
-		let answer = scripted(furnishedArchive(), steps: steps, into: base.join("into"), existing: ExistingFiles.replace)
-		if not answer.startsWith("unrestored ") or not answer.endsWith("not put back: f (old/0)") then panic("{answer}")
+		raceRestore(steps, into: base.join("into"), name: "f", nth: 4, listed: furnishedArchive())
 		let left = picture(base)
 		requireText(lineAt(left, name: "into/f"), expected: "into/f = another's", what: "the name")
 		if not linesOf(left, isPrivate: true).contains("STAGE/old/0 = old f") then panic("the old file is lost: {left}")
@@ -1551,6 +1795,8 @@
 			let expected = "done" if listed.isEmpty() else "archive: not supported: a device or a FIFO, \"d\""
 			requireText(scripted(listed.clone(), steps: earlySteps, into: base.join("into"), existing: ExistingFiles.refuse), expected: expected, what: "early exit")
 			requireWatchedNo(earlySteps.pictures, forbidden: [OldName, GatherName], what: "early exit")
+			requireCalls(earlySteps, step: ExtractionStep.tryMove, calls: 1)
+			if earlySteps.taken.count() != 6 then panic("early exit: {earlySteps.taken.joined(", ")}")
 			if (try earlySteps.seen.get(ExtractionStep.makePrivate.name) otherwise 0) != 2 then panic("early exit made extra private directories")
 			requireText(linesOf(picture(base), isPrivate: true), expected: "", what: "early exit left private dir")
 			remove(base)

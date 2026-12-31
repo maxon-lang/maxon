@@ -27,12 +27,16 @@ type EntryNode
 		return EntryNode{name: name, parent: parent, kind: kind}
 	end 'make'
 
-	function isDirectory() returns bool
+	function diskKind() returns file.FileKind
 		return match self.kind 'kind'
-			directory gives true
-			file or
-			link gives false
+			directory gives file.FileKind.directory
+			file gives file.FileKind.regular
+			link gives file.FileKind.symbolicLink
 		end 'kind'
+	end 'diskKind'
+
+	function isDirectory() returns bool
+		return self.diskKind() == file.FileKind.directory
 	end 'isDirectory'
 end 'EntryNode'
 
@@ -121,6 +125,15 @@ type EntryNodes
 	function noteMade(mutates self, node NodeIndex, consumes made MadeEntry)
 		try self.entries.set(node, value: NodeMade.made(made)) otherwise panic("EntryNodes.noteMade: the node was added")
 	end 'noteMade'
+
+	// A directory or symbolic link made at its final name has a different identity from the staged one.
+	function noteCreation(mutates self, held directory.__HeldDirectory, node NodeIndex) throws __HeldDirectoryError
+		let name = self.at(node).name.clone()
+		let identity = try held.identity(name)
+		if (try held.mode(name)).kind != self.at(node).diskKind() then throw __HeldDirectoryError.otherKind
+		self.noteMade(node, made: MadeEntry.make(identity, content: ContentMark.empty()))
+		if not (try self.isMadeAt(held, name: name, node: node)) then throw __HeldDirectoryError.failed
+	end 'noteCreation'
 
 	// What was made for `node`, whose entry the extraction has made.
 	function madeOf(node NodeIndex) returns borrowed MadeEntry

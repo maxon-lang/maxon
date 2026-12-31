@@ -472,27 +472,41 @@
 		return setInformation(handle, information: information, length: basicInformationBytes, class: fileInformationBasic)
 	end 'setAttributes'
 
-	// atMoveNew moves the entry itself, a link among them, by FileRenameInformation with ReplaceIfExists 0 (Go's Renameat,
-	// which replaces). It asks DELETE alone, as openedForDelete does last, where Go asks SYNCHRONIZE too: what a directory
-	// lets go to a delete it lets go to a move. NTFS refuses a directory that a handle below it is open in, the other
-	// directory's among them.
 	function atMoveNew(directory Count, name String, to Count, toName String, errorAddress Count)
-		var handle = 0 as Count
-		var status = heldEntryStatus(directory, name: name, access: deleteAccess, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(handle))
-		if not ntSuccess(status) 'refused'
-			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
-			return
-		end 'refused'
+		moveHeldEntry(directory, name: name, to: to, toName: toName, freshPrivate: false, errorAddress: errorAddress)
+	end 'atMoveNew'
+
+	// The caller must check for a free name in a private directory. ReplaceIfExists overwrites a racing occupant.
+	function atMoveToFreshPrivate(directory Count, name String, to Count, toName String, errorAddress Count)
+		moveHeldEntry(directory, name: name, to: to, toName: toName, freshPrivate: true, errorAddress: errorAddress)
+	end 'atMoveToFreshPrivate'
+
+	// Go's Renameat asks SYNCHRONIZE too. DELETE alone suffices where a directory lets an entry go to a move.
+	function moveHeldEntry(directory Count, name String, to Count, toName String, freshPrivate bool, errorAddress Count)
+		let handle = try openHeldEntry(directory, name: name, access: deleteAccess, errorAddress: errorAddress) otherwise return
 		// NTFS takes a move of an entry to its own name as done, where that name is taken.
 		if isSameName(directory, name: name, other: to, otherName: toName) 'itself'
 			_ = closeFileHandle(handle, writes: false)
 			failWith(errorAddress, errorCase: heldAlreadyExists)
 			return
 		end 'itself'
-		status = renamedTo(handle, root: to, name: toName)
+		let status = namedUnder(handle, root: to, name: toName, class: fileInformationRename, freshPrivate: freshPrivate)
 		_ = closeFileHandle(handle, writes: false)
 		endWithStatus(errorAddress, status: status, errorCase: renameStatusFailureOf(statusUnder(to, status: status)))
-	end 'atMoveNew'
+	end 'moveHeldEntry'
+
+	function atLinkNew(directory Count, name String, to Count, toName String, errorAddress Count)
+		let record = __Raw.frameBuffer(statRecordBytes)
+		let handle = try lookedEntry(directory, name: name, record: record, errorAddress: errorAddress) otherwise return
+		// A directory link itself has the directory attribute, which rules out a second name even for a symbolic link.
+		if unlinkedKind(record) == modeKindDirectory 'directory'
+			failWith(errorAddress, errorCase: heldUnsupported if recordKind(record) == modeKindSymbolicLink else heldOtherKind)
+		end 'directory' else 'file'
+			let status = namedUnder(handle, root: to, name: toName, class: fileInformationLink)
+			endWithStatus(errorAddress, status: status, errorCase: createLinkStatusFailureOf(statusUnder(to, status: status)))
+		end 'file'
+		_ = closeFileHandle(handle, writes: false)
+	end 'atLinkNew'
 
 	// isSameName is whether two names of held directories are one: the same bytes, of one directory however it is held. A
 	// name that differs in case alone is not, since a move to it changes how the entry is spelled.
@@ -509,19 +523,20 @@
 		return same
 	end 'sameFileHandles'
 
-	function renamedTo(handle Count, root Count, name String) returns Count
+	function namedUnder(handle Count, root Count, name String, class Count, freshPrivate bool = false) returns Count
 		let wide = wideOf(name)
-		let status = setEntryName(handle, root: root, wide: wide, units: wideLength(wide), class: fileInformationRename)
+		let status = setEntryName(handle, root: root, wide: wide, units: wideLength(wide), class: class, freshPrivate: freshPrivate)
 		freeUncounted(wide)
 		return status
-	end 'renamedTo'
+	end 'namedUnder'
 
-	// FILE_LINK_INFORMATION and FILE_RENAME_INFORMATION share a layout. ReplaceIfExists stays zero.
-	function setEntryName(handle Count, root Count, wide Count, units Count, class Count) returns Count
+	// FILE_LINK_INFORMATION and FILE_RENAME_INFORMATION share a layout.
+	function setEntryName(handle Count, root Count, wide Count, units Count, class Count, freshPrivate bool = false) returns Count
 		if units > ntNameUnitsMost then return ntStatusNameTooLong
 		let bytes = units * wideUnitBytes
 		let length = renameInformationBytes + bytes
 		let information = allocUncounted(length)
+		if freshPrivate then __Raw.storeByte(information, offset: 0, value: 1)
 		__Raw.storeWord(information, offset: renameRootOffset, value: root)
 		__Raw.storeWord32(information, offset: renameNameLengthOffset, value: bytes)
 		copyBytes(wide, target: __Raw.wrappingAdd(information, right: renameNameOffset), count: bytes)

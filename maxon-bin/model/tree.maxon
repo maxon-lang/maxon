@@ -704,12 +704,16 @@ type Tree
 	// names gives a node one more name, in a directory, and is its entry.
 	function names(mutates self, holder EntryIndex, name String, node NodeIndex) returns EntryIndex
 		let at = self.entryMade(Entry.make(holder, name: name.clone(), node: node, isNamed: true))
-		let place = (try self.namesOf(self.entry(holder).node) otherwise panic("model: a name in a file that is no directory")) as ElementIndex
-		if place >= directories.count() then panic("model: a directory that the run has not made")
-		directories.get(place).names.push(at)
+		self.addsName(holder, at: at)
 		self.countsName(node)
 		return at
 	end 'names'
+
+	function addsName(mutates self, holder EntryIndex, at EntryIndex)
+		let place = (try self.namesOf(self.entry(holder).node) otherwise panic("model: a name in a file that is no directory")) as ElementIndex
+		if place >= directories.count() then panic("model: a directory that the run has not made")
+		directories.get(place).names.push(at)
+	end 'addsName'
 
 	function countsName(mutates self, node NodeIndex)
 		let slot = node as ElementIndex
@@ -728,14 +732,43 @@ type Tree
 		let slot = at as ElementIndex
 		if slot >= entries.count() then panic("model: a name that the run has not made")
 		entries.get(slot).isNamed = false
+		self.removesName(at, now: now)
+		self.losesName(self.entry(at).node, now: now)
+		return [self.entry(at).node] as NodeIndexes if self.nodeAt(at).isGone() else NodeIndexes.create(0)
+	end 'unnames'
+
+	function removesName(mutates self, at EntryIndex, now Count)
 		let holder = self.entry(self.entry(at).above).node
 		let place = (try self.namesOf(holder) otherwise panic("model: a name removed from a file that is no directory")) as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
 		directories.get(place).loses(at)
 		self.written(holder, now: now)
-		self.losesName(self.entry(at).node, now: now)
-		return [self.entry(at).node] as NodeIndexes if self.nodeAt(at).isGone() else NodeIndexes.create(0)
-	end 'unnames'
+	end 'removesName'
+
+	function isBelow(at EntryIndex, ancestor EntryIndex) returns bool
+		var cursor = at
+		while cursor != ancestor 'up'
+			if cursor == rootEntry then return false
+			cursor = self.entry(cursor).above
+		end 'up'
+		return true
+	end 'isBelow'
+
+	// Open descriptors and descendants keep this entry. Its first holder pins its new parent in place of the old one.
+	function renamed(mutates self, at EntryIndex, into EntryIndex, name String, now Count)
+		let old = self.entry(at).above
+		let transfers = old != into and self.entry(at).holders != 0
+		if transfers then self.holds(into)
+		self.removesName(at, now: now)
+		let slot = at as ElementIndex
+		if slot >= entries.count() then panic("model: a name that the run has not made")
+		entries.get(slot).above = into
+		entries.get(slot).name = name.clone()
+		self.addsName(into, at: at)
+		self.written(self.entry(into).node, now: now)
+		self.changes(self.entry(at).node, now: now)
+		if transfers and not self.letsGo(old).isEmpty() then panic("model: a rename from an unnamed directory")
+	end 'renamed'
 
 	function losesName(mutates self, node NodeIndex, now Count)
 		let slot = node as ElementIndex

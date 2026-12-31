@@ -326,7 +326,7 @@ function removedIfDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count)
 	try succeed(vm, f: f, x: x)
 end 'removedIfDirectory'
 
-// Move is the two sides of rt.at.moveNew and rt.at.exchange: a name of a held directory each.
+// Each side names an entry itself, even when it is a symbolic link.
 type Move
 	var directory as Count
 	var name as String
@@ -366,29 +366,68 @@ function answerOf(answer CallAnswer) returns MoveAnswer
 	end 'answer'
 end 'answerOf'
 
+function entryAtLinkNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let move = try moveArgs(vm, f: f, x: x)
+	match consumes try namedEntry(vm, row: "rt.at.linkNew", directory: move.directory, name: move.name) 'source'
+		node(n) then try heldLink(vm, f: f, x: x, move: move, source: n)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'source'
+end 'entryAtLinkNew'
+
+function heldLink(mutates vm Vm, f ir.IrFunction, x ir.Instr, move Move, source Count) throws Halt
+	if vm.machine.files.windowsMachine() and vm.machine.files.nodeAt(source).leads == LinkLead.directory 'directoryLink'
+		let reason = ast.errorHeldUnsupported if vm.machine.files.nodeAt(source).kind == NodeKind.symbolicLink else ast.errorHeldOtherKind
+		try failWith(vm, f: f, x: x, errorCase: reason)
+		return
+	end 'directoryLink'
+	try hardLinkIn(vm, directory: move.other, name: move.otherName, source: source) otherwise (e) 'refused'
+		let reason = match e 'why'
+			refused(cause) gives heldCaseOf(cause)
+			otherVolume gives ast.errorHeldFailed
+			isDirectory gives ast.errorHeldOtherKind
+			notPermitted gives ast.errorHeldAccessDenied if vm.machine.files.windowsMachine() else ast.errorHeldNotPermitted
+		end 'why'
+		try failWith(vm, f: f, x: x, errorCase: reason)
+		return
+	end 'refused'
+	try succeed(vm, f: f, x: x)
+end 'heldLink'
+
+function entryAtMoveToFreshPrivate(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let move = try moveArgs(vm, f: f, x: x)
+	let answer = try movedNew(vm, move: move, isPrivate: true)
+	try endedMove(vm, f: f, x: x, answer: answer)
+end 'entryAtMoveToFreshPrivate'
+
 function entryAtMoveNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let move = try moveArgs(vm, f: f, x: x)
 	let answer = try movedNew(vm, move: move)
 	try endedMove(vm, f: f, x: x, answer: answer)
 end 'entryAtMoveNew'
 
-// movedNew is renameat2's RENAME_NOREPLACE, in Linux's order: the source not held, a name taken, a directory that would be
-// moved below itself (EINVAL), then what may not be changed.
-function movedNew(mutates vm Vm, move Move) returns MoveAnswer throws Halt
+// A private name is the only destination for which POSIX uses an ordinary rename. Windows always moves exclusively.
+function movedNew(mutates vm Vm, move Move, isPrivate bool = false) returns MoveAnswer throws Halt
+	let row = "rt.at.moveToFreshPrivate" if isPrivate else "rt.at.moveNew"
 	var source = 0 as Count
-	match consumes try namedEntry(vm, row: "rt.at.moveNew", directory: move.directory, name: move.name) 'source'
+	match consumes try namedEntry(vm, row: row, directory: move.directory, name: move.name) 'source'
 		node(n) then source = n
 		refused(refusal) then return MoveAnswer.refused(refusal)
 	end 'source'
 	if vm.machine.files.windowsMachine() 'opened'
-		try contentOf(vm, row: "rt.at.moveNew", n: source)
+		try contentOf(vm, row: row, n: source)
 		try deleteOpenRefusal(vm, n: source) otherwise (refusal) 'refused'
 			return MoveAnswer.refused(refusal)
 		end 'refused'
 	end 'opened'
 	if vm.machine.files.removed(move.other) then return MoveAnswer.refused(Refusal.noEntry)
 	if vm.machine.files.nameTooLong(move.otherName) then return MoveAnswer.refused(Refusal.nameTooLong)
-	if vm.machine.files.holdsName(move.other, name: move.otherName) then return MoveAnswer.refused(Refusal.exists)
+	if vm.machine.files.nodeAt(source).volume != vm.machine.files.nodeAt(move.other).volume then return MoveAnswer.unsupported
+	if let dest = try vm.machine.files.entryOf(move.other, name: move.otherName) 'occupied'
+		if not isPrivate or vm.machine.files.windowsMachine() then return MoveAnswer.refused(Refusal.exists)
+		let held = try changeRefusal(vm, row: row, n: source, fileOnly: false)
+		if held.isRefused() then return answerOf(held)
+		return answerOf(try movedOnto(vm, row: row, s: source, d: dest, separated: false, replace: true))
+	end 'occupied'
 	// The other directory is below the source where the source would move below itself, which Windows refuses as any open
 	// handle below.
 	if vm.machine.files.windowsMachine() 'windows'
@@ -397,7 +436,7 @@ function movedNew(mutates vm Vm, move Move) returns MoveAnswer throws Halt
 		end 'refused'
 	end 'windows'
 	if vm.machine.files.isDirectory(source) and vm.machine.files.within(move.other, directory: source) then return MoveAnswer.unsupported
-	let held = try changeRefusal(vm, row: "rt.at.moveNew", n: source, fileOnly: false)
+	let held = try changeRefusal(vm, row: row, n: source, fileOnly: false)
 	if held.isRefused() then return answerOf(held)
 	try movedInto(vm, source: source, directory: move.other, name: move.otherName, replaced: Displaced.nothing) otherwise (refusal) 'refused'
 		return MoveAnswer.refused(refusal)
@@ -448,11 +487,14 @@ function replaceableNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) th
 	try endedHeld(vm, f: f, x: x, answer: answer)
 end 'replaceableNode'
 
-// Node rows are unique across the machine's volumes and never reused.
+// The library reads the volume from the first word of the runtime's identity.
 function giveIdentity(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Halt
 	try succeed(vm, f: f, x: x)
-	let row = vm.machine.files.nameAt(n).identity
-	let identity = newBytesAppended(vm, buf: "{row}".toByteArray())
+	var bytes = ByteArray.create(0)
+	bytes.appendWord64(vm.machine.files.nodeAt(n).volume as Word64)
+	bytes.appendWord64(vm.machine.files.nameAt(n).identity as Word64)
+	bytes.appendWord64(0)
+	let identity = newBytesAppended(vm, buf: bytes)
 	giveRef(vm, x: x, o: identity)
 end 'giveIdentity'
 

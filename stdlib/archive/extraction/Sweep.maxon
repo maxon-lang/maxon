@@ -57,6 +57,7 @@ union FirstRefusal
 end 'FirstRefusal'
 
 type Sweep
+	let usesLinks as bool
 	// Whether a call that is busy is waited for: until one has stayed busy for its whole wait. The private directory cannot go
 	// then, and the entries behind that one may be as many as an archive has.
 	var waits as bool
@@ -65,8 +66,8 @@ type Sweep
 	// What another program put in or below a directory that came back, and where it is.
 	var strays as StringArray
 
-	static function make() returns Sweep
-		return Sweep{waits: true, refusal: FirstRefusal.nothingRefused, strays: StringArray.create(0)}
+	static function make(usesLinks bool = false) returns Sweep
+		return Sweep{usesLinks: usesLinks, waits: true, refusal: FirstRefusal.nothingRefused, strays: StringArray.create(0)}
 	end 'make'
 
 	// Remove the entry `name` of `held`, which stands for `node` and need not be there, and give whether it is not there now. One
@@ -164,10 +165,14 @@ type Sweep
 
 	// Move the entry `name` of `from` to the number of its node in `to`, and give whether it is there now.
 	function gather(mutates self, mutates steps S, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, node NodeIndex) uses S returns bool where S implements ExtractionSteps
-		try moved(steps, step: ExtractionStep.gather, from: from, name: name, to: to, as: "{node}", isDirectory: true, waits: self.waits) otherwise (e) 'refused'
+		let outcome = try movedInward(steps, step: ExtractionStep.gather, from: from, name: name, to: to, as: "{node}", isDirectory: true, usesLinks: self.usesLinks, waits: self.waits) otherwise (e) 'refused'
 			_ = self.isAbsent(ExtractionStep.gather, name: name, node: node, isDirectory: true, cause: e)
 			return false
 		end 'refused'
+		try outcome.requireConfirmed() otherwise (e) 'unread'
+			_ = self.isAbsent(ExtractionStep.verifyPrivate, name: "{node}", node: node, isDirectory: true, cause: e)
+			return false
+		end 'unread'
 		return true
 	end 'gather'
 
@@ -209,8 +214,8 @@ function straysReason(strays StringArray) returns String
 end 'straysReason'
 
 // Remove the private directory `name` of `within`, whose path is `base`, held as `held`.
-function clearPrivate(mutates steps S, within directory.__HeldDirectory, base filepath.FilePath, consumes held directory.__HeldDirectory, name String, nodes EntryNodes, rest StageRest, hasOld bool, hasGather bool) uses S returns Removal where S implements ExtractionSteps
-	var sweep = Sweep.make()
+function clearPrivate(mutates steps S, within directory.__HeldDirectory, base filepath.FilePath, consumes held directory.__HeldDirectory, name String, nodes EntryNodes, rest StageRest, hasOld bool, hasGather bool, usesLinks bool) uses S returns Removal where S implements ExtractionSteps
+	var sweep = Sweep.make(usesLinks)
 	if not sweep.deleteEmptyTree(steps, stage: held) and hasGather then sweep.deleteTree(steps, stage: held, nodes: nodes, returned: rest.returned, base: base)
 	if hasGather then _ = sweep.delete(steps, held: held, name: GatherName, node: RootNode, isDirectory: true)
 	if hasOld 'old'

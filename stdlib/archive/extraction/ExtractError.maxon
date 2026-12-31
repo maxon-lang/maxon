@@ -1,10 +1,9 @@
 /// Why an archive could not be extracted.
 /// @category Archive
 
-/// Why an archive could not be extracted. The directory is as it was, but for `unrestored` and `leftover`, for the private
-/// directory `.maxon-extract-...` that `uncleared` leaves in it, as does `uncreated` with `accessDenied` of that directory,
-/// and for what other programs put in it meanwhile, which stays, a file of the archive that one wrote in among it. A
-/// `FilePath` here is a place on the disk and an `ArchivePath` a name of the archive, which has no place there yet.
+/// Why an archive could not be extracted. A failure during placement starts an undo. See `unrestored` if that fails.
+/// The private directory `.maxon-extract-...` can remain after `uncleared` or `uncreated` with `accessDenied` for that
+/// directory. A `FilePath` here is a place on the disk and an `ArchivePath` a name of the archive.
 public union ExtractError implements Error
 	/// The archive could not be opened or read, or it has a fault, or an entry that is not extracted: a device or a FIFO, and
 	/// a name or a hard link's target of more than 255 components, is `ArchiveError.unsupported`.
@@ -29,37 +28,33 @@ public union ExtractError implements Error
 	/// The hard link `path` names `target`, which is no file and no symbolic link that the archive has before it. A file of
 	/// that name in the directory is not taken for it.
 	targetMissing(path archiveentry.ArchivePath, target archiveentry.ArchivePath)
-	/// The system refused to make, to look at or to move what is at `path`. `busy` is a file that another program holds and,
-	/// under `ExistingFiles.replace` on Windows, one that a program or a library is loaded from, which is found before
-	/// anything changes. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a
+	/// The system refused to create, inspect or move an entry at `path`, or to remove its private name after making a
+	/// hard link. `busy` is a file that another program holds and, under `ExistingFiles.replace` on Windows, one
+	/// that a program or a library is loaded from, which is found before anything changes. `failed` is a full disk
+	/// among others, a system that lets the process make no symbolic link, and a
 	/// directory that is on another file system than the one it lies in. `accessDenied` of a directory `.maxon-extract-...`,
 	/// which is left as it is, says that another user may write in it, so that one put a directory of their own in the place of
 	/// the private one, or that the file system lets all users write in every directory: extract where they may not.
 	uncreated(path filepath.FilePath, failure file.FileFailure)
-	/// The file system of the directory `path`, the one that was to be extracted into, cannot move a file without replacing
-	/// another (NFS is one by its documentation). An extraction moves every file into place so, which is why what another
-	/// program puts at a name meanwhile is never written over, and is refused before the archive is read. Extract into a
-	/// directory of another file system, and copy from there.
+	/// The file system of `path` supports neither exclusive rename nor hard links, as with FAT under some drivers.
+	/// The extraction stops before reading the first entry. Extract on another file system and copy from there.
 	unfitFileSystem(path filepath.FilePath)
 	/// The archive unpacks to more bytes than `ArchiveLimits.bytes`.
 	tooLarge
 	/// The archive has more entries than `ArchiveLimits.entries`.
 	tooManyEntries
-	/// Moving the files into place failed, and not all that had been moved could be put back: `reason` says why it failed, and
-	/// names what is not as it was and where in the directory `stage` it is. That is an old file whose name another program has
-	/// taken meanwhile, which is never written over; a file that another program put in a directory of the archive, or at the
-	/// name of one of its files, and whose place is gone; and an entry of the archive that could not be taken away, of which
-	/// `stage` has nothing. On a file system that gives a moved file another identity, as FAT may on Windows, nothing is taken
-	/// away, since nobody can tell there whose file is at a name. Move what is wanted out of `stage` before deleting it: no
-	/// later extraction uses or removes it.
+	/// The extraction failed and could not undo every change. `reason` names the entries that could not be removed or
+	/// put back and gives the location of any saved in `stage`. Restoring an entry never overwrites one that another
+	/// program put at its name. On a file system that gives a moved file another identity, as FAT may on Windows, the
+	/// extraction leaves it in place because it cannot tell whose file it is. Move what is wanted out of `stage` before
+	/// deleting it. No later extraction uses or removes it.
 	unrestored(stage filepath.FilePath, reason String)
 	/// Everything is extracted, but the directory `stage` with the files that were replaced could not be removed: delete it.
 	/// On Windows a program that runs from a replaced file is a cause: one that started while the extraction ran, or one
 	/// whose file is read-only.
 	leftover(stage filepath.FilePath)
-	/// The extraction failed, and the directory is as it was but for the directory `stage`, which holds what was unpacked, and
-	/// nothing else, and could not be removed: delete it. `reason` says why the extraction failed, and which call of the
-	/// removal the system refused and why.
+	/// The extraction failed and could not remove its private directory `stage`, which may hold files from the file
+	/// system check or the archive. `reason` says why the extraction failed and which removal failed. Delete `stage`.
 	uncleared(stage filepath.FilePath, reason String)
 
 	/// Renders any case as one line.
@@ -73,7 +68,7 @@ public union ExtractError implements Error
 			linkLeaves(path, target) gives "the symbolic link {path.text:q} to {target:q} may lead out of the directory"
 			targetMissing(path, target) gives "the archive has no file {target.text:q} before its hard link {path.text:q}"
 			uncreated(path, failure) gives "{path.path:q} could not be made, read or moved ({failure.name})"
-			unfitFileSystem(path) gives "the file system of {path.path:q} cannot move a file without replacing another"
+			unfitFileSystem(path) gives "the file system of {path.path:q} supports neither exclusive rename nor hard links"
 			tooLarge gives "the archive unpacks to more bytes than its limit"
 			tooManyEntries gives "the archive has more entries than its limit"
 			unrestored(stage, reason) gives "{reason}; {stage.path:q} is kept"

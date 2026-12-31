@@ -407,6 +407,81 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'namedAgain'
 
+	function renameatCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.placeAsked(argumentAt(args, at: 0), address: argumentAt(args, at: 1), call: SystemCall.renameat, args: args) 'from'
+			refused(outcome) gives outcome
+			name(walk, last) gives self.renaming(walk, last: last, args: args)
+		end 'from'
+	end 'renameatCall'
+
+	function renaming(mutates self, source Walk, last LastName, args Words) returns SyscallOutcome
+		return match consumes self.placeAsked(argumentAt(args, at: 2), address: argumentAt(args, at: 3), call: SystemCall.renameat, args: args) 'to'
+			refused(outcome) gives outcome
+			name(walk, name) gives self.renameInto(source, last: last, target: walk, name: name)
+		end 'to'
+	end 'renaming'
+
+	function existingEntry(walk Walk, last LastName) returns EntryIndex throws SyscallOutcome
+		match consumes system.tree.named(walk, name: last.name) 'named'
+			missing then throw failure(linuxEnoent)
+			refused(outcome) then throw outcome
+			entry(found) then return found
+		end 'named'
+	end 'existingEntry'
+
+	function renameInto(mutates self, source Walk, last LastName, target Walk, name LastName) returns SyscallOutcome
+		if system.tree.nodeAt(source.at).system != system.tree.nodeAt(target.at).system then return failure(linuxExdev)
+		if not last.isOrdinary() or not name.isOrdinary() then return failure(linuxEbusy)
+		self.namesOrdered(source.at)
+		self.namesOrdered(target.at)
+		let at = try self.existingEntry(source, last: last) otherwise (outcome) 'refused'
+			return outcome
+		end 'refused'
+		if (last.slashed or name.slashed) and not system.tree.isDirectory(at) then return failure(linuxEnotdir)
+		if system.tree.isBelow(target.at, ancestor: at) then return failure(linuxEinval)
+		if system.tree.nodeAt(at).system != system.tree.nodeAt(source.at).system then return failure(linuxEbusy)
+		if system.tree.nodeAt(at).system.isMade() then return source.gap()
+		let now = self.nowOfFiles()
+		let there = system.tree.named(target, name: name.name)
+		let same = match there 'same'
+			refused or
+			missing gives false
+			entry(other) gives system.tree.entry(at).node == system.tree.entry(other).node
+		end 'same'
+		if same then return SyscallOutcome.returned(0)
+		try self.requireRemovable(source.at, at: at) otherwise (refusal) 'refused'
+			return failure(refusal.errno())
+		end 'refused'
+		if source.at != target.at and system.tree.isDirectory(at) and not system.tree.nodeAt(at).allows(mayWrite) then return failure(linuxEacces)
+		try self.replaceName(at, target: target.at, there: there, now: now) otherwise (e) 'refused'
+			return e
+		end 'refused'
+		self.namesOrdered(source.at, changed: LockedName.withEntry(at))
+		system.tree.renamed(at, into: target.at, name: name.name, now: now)
+		return SyscallOutcome.returned(0)
+	end 'renameInto'
+
+	function replaceName(mutates self, at EntryIndex, target EntryIndex, consumes there Named, now Count) throws SyscallOutcome
+		match consumes there 'there'
+			refused(outcome) then throw outcome
+			missing then try self.requireCreatableIn(target)
+			entry(other) then try self.displaceName(at, target: target, other: other, now: now)
+		end 'there'
+	end 'replaceName'
+
+	function displaceName(mutates self, at EntryIndex, target EntryIndex, other EntryIndex, now Count) throws SyscallOutcome
+		if system.tree.isBelow(at, ancestor: other) then throw failure(linuxEnotempty)
+		if system.tree.nodeAt(other).system != system.tree.nodeAt(target).system then throw failure(linuxEbusy)
+		try self.requireRemovable(target, at: other) otherwise (e) 'refused'
+			throw failure(e.errno())
+		end 'refused'
+		let directory = system.tree.isDirectory(other)
+		if directory != system.tree.isDirectory(at) then throw failure(linuxEisdir if directory else linuxEnotdir)
+		if directory and not system.tree.directory(other).names.isEmpty() then throw failure(linuxEnotempty)
+		self.namesOrdered(target, changed: LockedName.withEntry(other))
+		self.leaves(system.tree.unnames(other, now: now))
+	end 'displaceName'
+
 	// unlinkatCall is unlinkat(directory, path, flags), of a directory by AT_REMOVEDIR and else of a file that is none.
 	function unlinkatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 2) and intArgumentMask
@@ -420,12 +495,9 @@ extension Machine
 	function unnamed(mutates self, walk Walk, last LastName, asDirectory bool) returns SyscallOutcome
 		if not last.isOrdinary() then return failure(refusalOfRmdir(last) if asDirectory else linuxEisdir)
 		self.namesOrdered(walk.at)
-		var at as EntryIndex
-		match consumes system.tree.named(walk, name: last.name) 'named'
-			missing then return failure(linuxEnoent)
-			refused(outcome) then return outcome
-			entry(named) then at = named
-		end 'named'
+		let at = try self.existingEntry(walk, last: last) otherwise (outcome) 'refused'
+			return outcome
+		end 'refused'
 		let isDirectory = system.tree.isDirectory(at)
 		if last.slashed and not asDirectory then return failure(linuxEisdir if isDirectory else linuxEnotdir)
 		if system.tree.nodeAt(at).system.isMade() then return walk.gap()

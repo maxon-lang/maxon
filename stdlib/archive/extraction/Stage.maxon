@@ -16,6 +16,10 @@ let GatherName = "gone"
 // whether what it moves keeps its identity.
 let TriedName = "tried"
 
+let ProbeName = "probe"
+
+let LinkedName = "linked"
+
 // How far `old` has come.
 union OldDirectory
 	notMade
@@ -51,17 +55,18 @@ type Stage
 	var hasGather as bool
 	// Whether a moved entry keeps its identity here: a file system may number a file by where its name is, as FAT does.
 	let keepsIdentities as bool
+	let usesLinks as bool
 
 	// Make a private directory in `held`, whose path is `base`, for an extraction into `into`. A refusal leaves nothing.
 	static function begin(consumes held directory.__HeldDirectory, base filepath.FilePath, into filepath.FilePath, mutates steps S) uses S returns Stage throws ExtractError where S implements ExtractionSteps
 		var source = random.Random.create()
 		let name = "{StagePrefix}{hex.Hex.encode(source.bytes(StageNameBytes))}"
 		let path = base.join(name)
-		let made = try madePrivate(steps, within: held, name: name) otherwise (e) 'unmade'
+		let made = try madePrivate(steps, within: held, name: name, path: path, into: into) otherwise (e) 'unmade'
 			try held.close() otherwise ignore
-			throw e.of(path, into: into)
+			throw e
 		end 'unmade'
-		return Stage{path: path, name: name, base: base.clone(), into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: OldDirectory.notMade, hasGather: false, keepsIdentities: made.parts.keepsIdentities}
+		return Stage{path: path, name: name, base: base.clone(), into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: OldDirectory.notMade, hasGather: false, keepsIdentities: made.parts.keepsIdentities, usesLinks: made.parts.usesLinks}
 	end 'begin'
 
 	// Ensure `gone` exists exclusively below the private directory before any entry is written into `tree`, so removal needs no
@@ -106,7 +111,7 @@ type Stage
 		self.tree.end()
 		let hasOld = self.old.isMade()
 		closeOld(self.old)
-		let removal = clearPrivate(steps, within: self.into.root(), base: self.base, held: self.held, name: self.name, nodes: nodes, rest: rest, hasOld: hasOld, hasGather: self.hasGather)
+		let removal = clearPrivate(steps, within: self.into.root(), base: self.base, held: self.held, name: self.name, nodes: nodes, rest: rest, hasOld: hasOld, hasGather: self.hasGather, usesLinks: self.usesLinks)
 		self.into.end()
 		return removal
 	end 'clear'
@@ -143,9 +148,10 @@ end 'closeOld'
 type StageParts
 	let tree as directory.__HeldDirectory
 	let keepsIdentities as bool
+	let usesLinks as bool
 
-	static function make(consumes tree directory.__HeldDirectory, keepsIdentities bool) returns StageParts
-		return StageParts{tree: tree, keepsIdentities: keepsIdentities}
+	static function make(consumes tree directory.__HeldDirectory, keepsIdentities bool, usesLinks bool) returns StageParts
+		return StageParts{tree: tree, keepsIdentities: keepsIdentities, usesLinks: usesLinks}
 	end 'make'
 end 'StageParts'
 
@@ -159,60 +165,40 @@ type PrivateDirectory
 	end 'make'
 end 'PrivateDirectory'
 
-// Why no private directory was made, and whether a part of one is left and why.
-union StageError implements Error
-	refused(cause __HeldDirectoryError)
-	partLeft(cause __HeldDirectoryError, removal String)
-
-	// What an extraction into `into` throws for it, where the private directory was to be at `path`.
-	function of(path filepath.FilePath, into filepath.FilePath) returns ExtractError
-		return match self 'e'
-			refused(cause) gives unmadeBecause(cause, path: path, into: into)
-			partLeft(cause, removal) gives ExtractError.uncleared(path.clone(), reason: "{unmadeBecause(cause, path: path, into: into).displayReason()}{removal}")
-		end 'e'
-	end 'of'
-end 'StageError'
-
-// Of the calls that make a private directory only the tried move is refused as `unsupported`, where the file system has no
-// move to a free name alone.
-function unmadeBecause(cause __HeldDirectoryError, path filepath.FilePath, into filepath.FilePath) returns ExtractError
-	if cause == __HeldDirectoryError.unsupported then return ExtractError.unfitFileSystem(into.clone())
-	return ExtractError.uncreated(path.clone(), failure: cause.failure())
-end 'unmadeBecause'
-
-function madePrivate(mutates steps S, within directory.__HeldDirectory, name String) uses S returns PrivateDirectory throws StageError where S implements ExtractionSteps
+function madePrivate(mutates steps S, within directory.__HeldDirectory, name String, path filepath.FilePath, into filepath.FilePath) uses S returns PrivateDirectory throws ExtractError where S implements ExtractionSteps
 	try madeDirectory(steps, step: ExtractionStep.makePrivate, held: within, name: name) otherwise (e) 'unmade'
-		throw StageError.refused(e)
+		throw ExtractError.uncreated(path.clone(), failure: e.failure())
 	end 'unmade'
 	let held = try openedPrivate(steps, within: within, name: name) otherwise (e) 'unopened'
-		throw unmadeAgain(steps, sweep: Sweep.make(), within: within, name: name, cause: e)
+		throw unmadeAgain(steps, sweep: Sweep.make(), within: within, name: name, path: path, cause: ExtractError.uncreated(path.clone(), failure: e.failure()))
 	end 'unopened'
 	// Between the two calls another user who may write in the base can have put a directory of their own at the name, whose
 	// files they could change until they are in place. It is not this extraction's to remove.
 	try requireOwn(held) otherwise (e) 'anothers'
 		try held.close() otherwise ignore
-		throw StageError.refused(e)
+		throw ExtractError.uncreated(path.clone(), failure: e.failure())
 	end 'anothers'
-	var made = StringArray.create(0)
-	let parts = try furnished(steps, held: held, made: made) otherwise (e) 'unfurnished'
+	var setup = StageSetup.make()
+	let parts = try setup.furnished(steps, held: held) otherwise (e) 'unfurnished'
 		var sweep = Sweep.make()
-		for part in made 'parts'
-			_ = sweep.delete(steps, held: held, name: part, node: RootNode, isDirectory: true)
+		for part in setup.made 'parts'
+			_ = sweep.delete(steps, held: held, name: part, node: RootNode, isDirectory: part == TriedName or part == TreeName)
 		end 'parts'
 		try held.close() otherwise ignore
+		let cause = ExtractError.unfitFileSystem(into.clone()) if setup.unfit else ExtractError.uncreated(path.clone(), failure: e.failure())
 		// A new directory has none of the names: one that has is another that was put in its place.
-		if e == __HeldDirectoryError.alreadyExists then throw StageError.refused(e)
-		throw unmadeAgain(steps, sweep: sweep, within: within, name: name, cause: e)
+		if e == __HeldDirectoryError.alreadyExists then throw cause
+		throw unmadeAgain(steps, sweep: sweep, within: within, name: name, path: path, cause: cause)
 	end 'unfurnished'
 	return PrivateDirectory.make(held, parts: parts)
 end 'madePrivate'
 
 // Remove the new directory `name` of `within`, which is empty but for what `sweep` could not remove, and give what is thrown of
 // it, unmade for `cause`.
-function unmadeAgain(mutates steps S, consumes sweep Sweep, within directory.__HeldDirectory, name String, cause __HeldDirectoryError) uses S returns StageError where S implements ExtractionSteps
+function unmadeAgain(mutates steps S, consumes sweep Sweep, within directory.__HeldDirectory, name String, path filepath.FilePath, consumes cause ExtractError) uses S returns ExtractError where S implements ExtractionSteps
 	var ending = sweep
-	if ending.delete(steps, held: within, name: name, node: RootNode, isDirectory: true) then return StageError.refused(cause)
-	return StageError.partLeft(cause, removal: ending.reason(EntryNodes.make()))
+	if ending.delete(steps, held: within, name: name, node: RootNode, isDirectory: true) then return cause
+	return ExtractError.uncleared(path.clone(), reason: "{cause.displayReason()}{ending.reason(EntryNodes.make())}")
 end 'unmadeAgain'
 
 function openedPrivate(mutates steps S, within directory.__HeldDirectory, name String) uses S returns directory.__HeldDirectory throws __HeldDirectoryError where S implements ExtractionSteps
@@ -224,15 +210,49 @@ function requireOwn(held directory.__HeldDirectory) throws __HeldDirectoryError
 	if not (try held.isWritableByThisUserAlone()) then throw __HeldDirectoryError.accessDenied
 end 'requireOwn'
 
-// The tree directory in a private directory, the names of those that are there now in `made`, whether or not this throws. A file
-// system that has no move to a free name alone refuses the tree's here, before the archive is read.
-function furnished(mutates steps S, held directory.__HeldDirectory, mutates made StringArray) uses S returns StageParts throws __HeldDirectoryError where S implements ExtractionSteps
-	try madeDirectory(steps, step: ExtractionStep.makePrivate, held: held, name: TriedName)
-	made.push(TriedName.clone())
-	let tried = try held.identity(TriedName)
-	try movedOnce(steps, step: ExtractionStep.tryMove, from: held, name: TriedName, to: held, as: TreeName)
-	made.push(TreeName.clone())
-	let keepsIdentities = tried == try held.identity(TreeName)
-	let tree = try held.openDirectory(TreeName)
-	return StageParts.make(tree, keepsIdentities: keepsIdentities)
-end 'furnished'
+type StageSetup
+	var made as StringArray
+	var unfit as bool
+
+	static function make() returns StageSetup
+		return StageSetup{made: StringArray.create(0), unfit: false}
+	end 'make'
+
+	function furnished(mutates self, mutates steps S, held directory.__HeldDirectory) uses S returns StageParts throws __HeldDirectoryError where S implements ExtractionSteps
+		try madeDirectory(steps, step: ExtractionStep.makePrivate, held: held, name: TriedName)
+		self.made.push(TriedName.clone())
+		let tried = try held.identity(TriedName)
+		var usesLinks = false
+		try moved(steps, step: ExtractionStep.tryMove, from: held, name: TriedName, to: held, as: TreeName, isDirectory: true, waits: false) otherwise (e) 'refused'
+			if e != __HeldDirectoryError.unsupported then throw e
+			usesLinks = true
+			let outcome = try transferredOnce(steps, step: ExtractionStep.makeTree, from: held, name: TriedName, to: held, as: TreeName, way: Transfer.moveToFreshPrivate)
+			try outcome.requireConfirmed()
+		end 'refused'
+		_ = self.made.pop()
+		self.made.push(TreeName.clone())
+		let keepsIdentities = tried == try held.identity(TreeName)
+		if usesLinks then try self.probeLinks(steps, held: held)
+		let tree = try held.openDirectory(TreeName)
+		return StageParts.make(tree, keepsIdentities: keepsIdentities, usesLinks: usesLinks)
+	end 'furnished'
+
+	function probeLinks(mutates self, mutates steps S, held directory.__HeldDirectory) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		let probe = try madeFile(steps, held: held, name: ProbeName, executable: false)
+		self.made.push(ProbeName.clone())
+		try steps.before(ExtractionStep.closeFile, name: ProbeName) otherwise (e) 'scripted'
+			try probe.close() otherwise ignore
+			throw e
+		end 'scripted'
+		try probe.close() otherwise throw __HeldDirectoryError.failed
+		try linkedNew(steps, step: ExtractionStep.tryHardLink, from: held, name: ProbeName, to: held, as: LinkedName) otherwise (e) 'refused'
+			self.unfit = e == __HeldDirectoryError.unsupported
+			throw e
+		end 'refused'
+		self.made.push(LinkedName.clone())
+		for name in [LinkedName, ProbeName] 'names'
+			try deleted(steps, held: held, name: name, isDirectory: false, waits: true)
+			_ = try self.made.pop() otherwise panic("StageSetup: both probe names were made")
+		end 'names'
+	end 'probeLinks'
+end 'StageSetup'

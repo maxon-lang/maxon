@@ -637,10 +637,26 @@ stranger with `open`, to stop where you choose.
 
 `list` does not check the CRC-32 of the contents of a zip file: it reads the content of none of its files.
 
-`extract` and `extractFrom` read and judge the whole archive before anything in `into` changes. Of an entry's
-permissions a file gets the owner's execute bit alone, and times are not set. Every entry has the mode, the
-owner, the group and the access list that a new one directly in `into` gets, and not those that a directory
-below it would give, by its set-group-ID bit or its default access list, nor those of a file it replaces.
+`extract` and `extractFrom` unpack and check the whole archive in a private directory before putting any
+entry in place. Of an entry's permissions a file gets the owner's execute bit alone, and times are not set.
+New entries get the mode, owner, group and access list of a new entry directly in `into`, with the exception
+below. Replacing a file does not copy its permissions.
+
+Before reading the first entry, the extraction tries an exclusive rename, which takes a name only if it
+is free. Only if the file system reports that it lacks this operation does the extraction try hard links.
+On a file system with hard links but no exclusive rename, such as some NFS mounts, the extraction gives
+each complete file its final name by a hard link and removes its private name. Failure to remove that name
+starts undoing the extraction. Directories and symbolic links are created at their final names and inherit their
+immediate parent's defaults. If another program substitutes an empty directory or a symbolic link with
+the same target before the extraction can read its identity, undoing may remove that substitute.
+If a repeated request finds the name taken, only a hard link to the same file counts as a successful
+creation. The extraction leaves an existing directory in place on undo and treats an existing symbolic
+link according to [`ExistingFiles`](#existingfiles).
+
+If the process is killed during placement, the private directory can remain alongside complete files and
+partly filled directories. A file can have both its private and final names. Under `replace`, a name may
+be free while the old entry and its replacement are both in the private directory. Check that directory
+for files to recover before deleting it. A later extraction leaves it alone.
 
 On Windows a symbolic link is a directory link or a file link by what its target names as the link is made
 ([`Link.create`](/docs/stdlib/io/#link)), and an extraction makes its links before anything is in `into`. So a link whose
@@ -986,10 +1002,10 @@ opened.
 
 ### ExtractError
 
-Why an archive could not be extracted. The directory is as it was, but for `unrestored` and `leftover`, for the
-private directory `.maxon-extract-...` that `uncleared` leaves in it, as does `uncreated` with `accessDenied` of
-that directory, and for what other programs put in it meanwhile, which stays, a file of the archive that one
-wrote in among it. A `FilePath` here is a place on the disk, and an `ArchivePath` a name of the archive.
+Why an archive could not be extracted. Except for `unrestored` and `leftover`, the extraction undoes its
+changes, subject to the [limits on concurrent changes](#archive). The private directory `.maxon-extract-...`
+can remain after `uncleared` or `uncreated` with `accessDenied` for that directory. A `FilePath` here is a
+place on the disk, and an `ArchivePath` a name of the archive.
 
 ```maxon
 union ExtractError implements Error
@@ -1019,13 +1035,13 @@ end 'ExtractError'
 | `behindLink(path, link)` | The entry `path` is at the name of the archive's symbolic link `link`, or below it, so that it would be written through the link | Refuse the archive: no sound one has such an entry |
 | `linkLeaves(path, target)` | The target of the symbolic link `path` may lead out of the directory: it is absolute, begins with a drive, has a `..` behind a name or more of them than the link is deep, or is empty. On Windows it is also one with a `\` or with a name that Windows would read as something else | Refuse the archive, or make it with a link that stays inside |
 | `targetMissing(path, target)` | The hard link `path` names `target`, which is no file and no symbolic link that the archive has before it. A file of that name in the directory is not taken for it | Make the archive with the file in it, before its hard link |
-| `uncreated(path, failure)` | The system refused to make, to look at or to move what is at `path`. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a directory that is on another file system than the one it lies in. `accessDenied` of a directory `.maxon-extract-...`, which is left as it is, says that another user may write in it: one put a directory of their own in the place of the private one that an extraction makes, or the file system lets all users write in every directory | As `failure` says: `busy` is a file that another program holds and, under `replace` on Windows, one that a program or a library is loaded from: end that program. A directory on another file system can be extracted into itself. Extract where no other user may write |
-| `unfitFileSystem(path)` | The file system of `path`, the directory that was to be extracted into, cannot move a file without replacing another, as NFS cannot by its documentation. An extraction moves every file into place so, which is why what another program puts at a name meanwhile is never written over. It is found before the archive is read | Extract into a directory of another file system, and copy from there |
+| `uncreated(path, failure)` | The system refused to create, inspect or move an entry at `path`, or to remove its private name after making a hard link. `failed` is a full disk among others, a system that lets the process make no symbolic link, and a directory that is on another file system than the one it lies in. `accessDenied` of a directory `.maxon-extract-...`, which is left as it is, says that another user may write in it: one put a directory of their own in the place of the private one that an extraction makes, or the file system lets all users write in every directory | As `failure` says: `busy` is a file that another program holds and, under `replace` on Windows, one that a program or a library is loaded from: end that program. A directory on another file system can be extracted into itself. Extract where no other user may write |
+| `unfitFileSystem(path)` | The file system of `path` supports neither exclusive rename nor hard links, as with FAT under some drivers. The extraction stops before reading the first entry | Extract into a directory on another file system and copy from there |
 | `tooLarge` | The archive unpacks to more bytes than `ArchiveLimits.bytes` | Refuse it, or allow more |
 | `tooManyEntries` | The archive has more entries than `ArchiveLimits.entries` | Refuse it, or allow more |
-| `unrestored(stage, reason)` | Moving the files into place failed, and not all that had been moved could be put back. `reason` says for a message why it failed, and names what is not as it was and where in the directory `stage` it is: an old file whose name another program has taken meanwhile, which is never written over; a file that another program put in a directory of the archive, or at the name of one of its files, and whose place is gone; and an entry of the archive that could not be taken away, of which `stage` has nothing. On a file system that gives a moved file another identity, as FAT may on Windows, nothing is taken away, since nobody can tell there whose file is at a name | Move what is wanted out of `stage` before deleting it. No later extraction uses or removes it |
+| `unrestored(stage, reason)` | The extraction failed and could not undo every change. `reason` names the entries that could not be removed or put back and gives the location of any saved in `stage`. Restoring an entry never overwrites one that another program put at its name. On a file system that gives a moved file another identity, as FAT may on Windows, the extraction leaves it in place because it cannot tell whose file it is | Move what is wanted out of `stage` before deleting it. No later extraction uses or removes it |
 | `leftover(stage)` | Everything is extracted, but the directory `stage`, with the files that were replaced, could not be removed. On Windows a program that runs from a replaced file is a cause: one that started while the extraction ran, or one whose file is read-only | Delete `stage` once the program has ended |
-| `uncleared(stage, reason)` | The extraction failed, and the directory is as it was but for the directory `stage`, which holds what was unpacked, and nothing else, and could not be removed. `reason` says for a message why the extraction failed, and which call of the removal the system refused and why | As for the failure that `reason` tells, and delete `stage` |
+| `uncleared(stage, reason)` | The extraction failed and could not remove its private directory `stage`, which may hold files from the file system check or the archive. `reason` says why the extraction failed and which removal failed | Address the failure that `reason` describes and delete `stage` |
 
 | Member | Returns | Description |
 |--------|---------|-------------|

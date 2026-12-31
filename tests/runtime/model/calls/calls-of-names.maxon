@@ -35,6 +35,7 @@
 //> unlinkat: of one name of two leaves the other, and a link to the first leads nowhere: 1, ENOENT
 //> linkat: to another file system, of a file and of a directory: EXDEV, EXDEV
 //> linkat: of a directory, for a name that is there, and in a name that nothing has: EEXIST, ENOENT
+//> renameat: a held directory moves with its file, the old path is gone and the file still has its name inside: 0, ENOENT, 0, true
 // with: runtime/modelcalls
 // with: runtime/modelpaths
 // with: runtime/looks
@@ -93,6 +94,7 @@ function main() returns ExitCode
 	directories(base)
 	links(base)
 	secondNames(base)
+	movedNames(base)
 	removedDirectory(base)
 	return 0
 end 'main'
@@ -296,3 +298,26 @@ function secondNames(base String)
 		required(unlinkAt("{base}/{name}"))
 	end 'names'
 end 'secondNames'
+
+function movedNames(base String)
+	let parent = openAt(base, flags: linuxOpenDirectory)
+	required(parent)
+	required(makeDirectory("old", directory: parent))
+	let held = openAt("old", flags: linuxOpenDirectory, directory: parent)
+	required(held)
+	fileMade("leaf", directory: held)
+	let old = cStringOf("old")
+	let fresh = cStringOf("fresh")
+	let result = __Raw.syscall4(linuxSysRenameat, arg1: parent, arg2: old, arg3: parent, arg4: fresh)
+	freeUncounted(fresh)
+	freeUncounted(old)
+	let inside = statOf("leaf", directory: held)
+	let outside = statOf("fresh/leaf", directory: parent)
+	print("renameat: a held directory moves with its file, the old path is gone and the file still has its name inside: {answerName(result)}, {statName("old", directory: parent)}, {statName("leaf", directory: held)}, {isOneFile(inside, other: outside)}\n")
+	freeUncounted(inside)
+	freeUncounted(outside)
+	required(unlinkAt("leaf", directory: held))
+	closeIt(held)
+	required(unlinkAt("fresh", flags: linuxAtRemoveDirectory, directory: parent))
+	closeIt(parent)
+end 'movedNames'

@@ -7,13 +7,22 @@ typealias MoveArray = Array with Move
 
 // How an entry took its name.
 union MoveKind
-	// It moved to the free name.
 	placed
+	// A direct creation succeeded, but we cannot tell which entry to take away.
+	uncertain
 	// It changed places with what was there, which is at its name in the private directory.
 	exchanged
 	// Nothing took it yet: what was there is among the old files, under this number.
 	setAside(number Count)
+	uncertainAside(number Count)
 end 'MoveKind'
+
+enum Placement
+	moved
+	linked
+	linkTaken
+	created
+end 'Placement'
 
 // A move that has been made, as it is undone.
 type Move
@@ -188,7 +197,8 @@ type Placer
 
 	// Move everything into place. The look before it is not relied on: each move takes a free name alone, and what is at a taken
 	// one is judged then.
-	function place(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S) uses S throws ExtractError where S implements ExtractionSteps
+	function place(mutates self, mutates stage Stage, mutates nodes EntryNodes, mutates steps S) uses S throws ExtractError where S implements ExtractionSteps
+		if stage.usesLinks then self.exchanges = false
 		var settled = NodeMarks.create(0)
 		settled.push(false)
 		for node in 1 upto nodes.count() 'nodes'
@@ -206,15 +216,14 @@ type Placer
 		end 'nodes'
 	end 'place'
 
-	// Move one entry into place, and give whether it and all below it are settled: a directory that was there is not.
-	function placeEntry(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
-		let entry = nodes.at(node)
-		let isDirectory = entry.isDirectory()
+	// Only a directory moved whole settles the entries below it.
+	function placeEntry(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, mutates nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+		let isDirectory = nodes.at(node).isDirectory()
 		for _ in 0 upto PlaceTries 'tries'
 			let isPlaced = try self.took(stage, steps: steps, step: ExtractionStep.place, node: node, nodes: nodes)
-			if isPlaced then return true
+			if isPlaced then return not stage.usesLinks or not isDirectory
 			try self.requireNotPlaced(stage.into.here(), node: node, nodes: nodes)
-			let isTaken = try isThere(stage.into.here(), name: entry.name, isDirectory: isDirectory, existing: self.existing)
+			let isTaken = try isThere(stage.into.here(), name: nodes.at(node).name, isDirectory: isDirectory, existing: self.existing)
 			if not isTaken then continue 'tries'
 			if isDirectory then return false
 			if self.existing == ExistingFiles.keep then return true
@@ -245,28 +254,35 @@ type Placer
 
 	// Take the place of what is there, or, without an exchange, set it aside so that the name is free, and give whether the
 	// entry has its name.
-	function replaced(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
-		let entry = nodes.at(node)
+	function replaced(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, mutates nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
 		if not self.exchanges 'aside'
-			try self.setAside(stage, steps: steps, node: node, name: entry.name)
+			try self.setAside(stage, steps: steps, node: node, name: nodes.at(node).name)
 			return false
 		end 'aside'
 		let isExchanged = try self.took(stage, steps: steps, step: ExtractionStep.exchange, node: node, nodes: nodes)
-		if isExchanged then try requireReplaced(stage.tree.here(), name: entry.name)
+		if isExchanged then try requireReplaced(stage.tree.here(), name: nodes.at(node).name)
 		return isExchanged
 	end 'replaced'
 
-	// Whether the entry took its name by the move `step`: the plain one where the name was free, and the exchange where
-	// something was there still and the file system has one.
-	function took(mutates self, stage Stage, mutates steps S, step ExtractionStep, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
-		let entry = nodes.at(node)
-		try moved(steps, step: step, from: stage.tree.here(), name: entry.name, to: stage.into.here(), as: entry.name, isDirectory: entry.isDirectory()) otherwise (e) 'refused'
+	function took(mutates self, stage Stage, mutates steps S, step ExtractionStep, node NodeIndex, mutates nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+		let how = try putInPlace(stage, steps: steps, step: step, nodes: nodes, node: node) otherwise (e) 'refused'
 			if not step.exchanges() and e == __HeldDirectoryError.alreadyExists then return false
 			if step.exchanges() and e == __HeldDirectoryError.unsupported then self.exchanges = false
 			if step.exchanges() and (e == __HeldDirectoryError.notFound or not self.exchanges) then return false
 			throw NameRefusal.refused(e)
 		end 'refused'
+		let ours = try identified(how, steps: steps, held: stage.into.here(), nodes: nodes, node: node) otherwise (e) 'unread'
+			self.moves.push(Move.make(node, kind: MoveKind.uncertain))
+			throw NameRefusal.refused(e)
+		end 'unread'
+		if not ours then return false
 		self.moves.push(Move.make(node, kind: MoveKind.exchanged if step.exchanges() else MoveKind.placed))
+		// Undo must know of the public name even when removing the staged name fails.
+		if how == Placement.linked or how == Placement.linkTaken 'unlink'
+			try deleted(steps, held: stage.tree.here(), name: nodes.at(node).name, isDirectory: false, waits: true, step: ExtractionStep.unlinkStaged) otherwise (e) 'refused'
+				throw NameRefusal.refused(e)
+			end 'refused'
+		end 'unlink'
 		return true
 	end 'took'
 
@@ -276,15 +292,55 @@ type Placer
 			throw NameRefusal.refused(e)
 		end 'unmade'
 		let number = self.asides
-		try moved(steps, step: ExtractionStep.setAside, from: stage.into.here(), name: name, to: stage.heldOld(), as: "{number}", isDirectory: false) otherwise (e) 'refused'
+		let outcome = try movedInward(steps, step: ExtractionStep.setAside, from: stage.into.here(), name: name, to: stage.heldOld(), as: "{number}", isDirectory: false, usesLinks: stage.usesLinks) otherwise (e) 'refused'
 			if e == __HeldDirectoryError.notFound then return
 			throw NameRefusal.refused(e)
 		end 'refused'
-		self.asides = try number + 1 otherwise panic("Placer.setAside: fewer old files than nodes and tries")
+		try outcome.requireConfirmed() otherwise (cause) 'unread'
+			self.moves.push(Move.make(node, kind: MoveKind.uncertainAside(number)))
+			throw NameRefusal.refused(cause)
+		end 'unread'
 		self.moves.push(Move.make(node, kind: MoveKind.setAside(number)))
+		self.asides = try number + 1 otherwise panic("Placer.setAside: fewer old files than nodes and tries")
 		try requireReplaced(stage.heldOld(), name: "{number}")
 	end 'setAside'
 end 'Placer'
+
+function identified(how Placement, mutates steps S, held directory.__HeldDirectory, mutates nodes EntryNodes, node NodeIndex) uses S returns bool throws __HeldDirectoryError where S implements ExtractionSteps
+	match how 'placement'
+		linkTaken then try steps.before(ExtractionStep.identifyLink, name: nodes.at(node).name)
+		created then try nodes.noteCreation(held, node: node)
+		moved or
+		linked then return true
+	end 'placement'
+	return how == Placement.created or (try sameLink(held, name: nodes.at(node).name, original: nodes.madeOf(node).identity))
+end 'identified'
+
+function putInPlace(stage Stage, mutates steps S, step ExtractionStep, nodes EntryNodes, node NodeIndex) uses S returns Placement throws __HeldDirectoryError where S implements ExtractionSteps
+	let entry = nodes.at(node)
+	let from = stage.tree.here()
+	let to = stage.into.here()
+	if not stage.usesLinks 'move'
+		try moved(steps, step: step, from: from, name: entry.name, to: to, as: entry.name, isDirectory: entry.isDirectory())
+		return Placement.moved
+	end 'move'
+	if entry.diskKind() == file.FileKind.regular 'link'
+		_ = try transferred(steps, step: step, from: from, name: entry.name, to: to, as: entry.name, way: Transfer.linkNew, isDirectory: false, waits: true) otherwise (e) 'refused'
+			if e == __HeldDirectoryError.alreadyExists then return Placement.linkTaken
+			throw e
+		end 'refused'
+		return Placement.linked
+	end 'link'
+	// A direct creation must respect the device boundary that a move or hard link would enforce.
+	let source = try from.ownIdentity()
+	if not source.onSameDevice(try to.ownIdentity()) then throw __HeldDirectoryError.failed
+	if entry.isDirectory() 'directory'
+		try madeDirectory(steps, step: step, held: to, name: entry.name)
+	end 'directory' else 'symbolic'
+		try madeLink(steps, held: to, name: entry.name, target: nodes.linkTarget(node), step: step)
+	end 'symbolic'
+	return Placement.created
+end 'putInPlace'
 
 // Refuse what came out of a taken name where it is no file and no link: a directory or a device that was put there after the look
 // is in the way as one that was there before, and goes back.

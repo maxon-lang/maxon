@@ -1073,7 +1073,7 @@
 		freeUncounted(newPath)
 		if errno == exdev 'volume'
 			failWith(errorAddress, errorCase: hardLinkOtherVolume)
-		end 'volume' else if errno == enotsup or errno == eopnotsupp or errno == enosys 'unsupported'
+		end 'volume' else if unsupportedOperation(errno) 'unsupported'
 			failWith(errorAddress, errorCase: hardLinkUnsupported)
 		end 'unsupported' else if errno == eisdir or (errno == eperm and directoryAt(oldPath)) 'directory'
 			failWith(errorAddress, errorCase: hardLinkIsDirectory)
@@ -1090,6 +1090,19 @@
 		freeUncounted(oldPath)
 	end 'osCreateHardLink'
 
+	function unsupportedOperation(errno Count) returns bool
+		return errno == enotsup or errno == eopnotsupp or errno == enosys
+	end 'unsupportedOperation'
+
+	function heldHardLinkFailureOf(directory Count, cPath Count, errno Count) returns Count
+		if unsupportedOperation(errno) then return heldUnsupported
+		if errno == eperm and directoryItselfAt(directory, cPath: cPath) then return heldOtherKind
+		#if os(Linux)
+			if errno == eperm and volumeRefusesHardLinks(directory) then return heldUnsupported
+		#endif
+		return heldFailureOf(errno)
+	end 'heldHardLinkFailureOf'
+
 	// A directory that holds an entry is EEXIST to rmdir on some file systems.
 	function deleteDirectoryFailureOf(errno Count) returns Count
 		if errno == eexist then return heldNotEmpty
@@ -1100,7 +1113,7 @@
 	// which no system moves in one step. No link-and-unlink or plain rename stands in: nothing has moved. Linux and macOS give
 	// EINVAL for a directory moved below itself too.
 	function renameFailureOf(errno Count) returns Count
-		if errno == enosys or errno == einval or errno == enotsup or errno == eopnotsupp or errno == exdev then return heldUnsupported
+		if unsupportedOperation(errno) or errno == einval or errno == exdev then return heldUnsupported
 		return heldFailureOf(errno)
 	end 'renameFailureOf'
 
@@ -1288,11 +1301,15 @@
 	function unlinkedFile(directory Count, cPath Count) returns (Count, bool)
 		let errno = osErrorOf(unlinkedAt(directory, cPath: cPath, flags: noFlags))
 		if errno != eperm then return (errno, errno == eisdir)
+		return (errno, directoryItselfAt(directory, cPath: cPath))
+	end 'unlinkedFile'
+
+	function directoryItselfAt(directory Count, cPath Count) returns bool
 		let stat = newStat()
 		let isDirectory = not failed(statCString(cPath, stat: stat, followLinks: false, directory: directory)) and statIsDirectory(stat)
 		freeUncounted(stat)
-		return (errno, isDirectory)
-	end 'unlinkedFile'
+		return isDirectory
+	end 'directoryItselfAt'
 
 	function atDeleteDirectory(directory Count, name String, errorAddress Count)
 		let cName = cPathOf(name)
@@ -1310,21 +1327,32 @@
 	end 'unlinkedAt'
 
 	function atMoveNew(directory Count, name String, to Count, toName String, errorAddress Count)
-		renamedAt(directory, name: name, to: to, toName: toName, flags: renameExclusive, errorAddress: errorAddress)
+		namedAt(directory, name: name, to: to, toName: toName, links: false, flags: renameExclusive, errorAddress: errorAddress)
 	end 'atMoveNew'
 
+	// The caller owns a fresh name in a private directory. A public name could be taken and overwritten by this rename.
+	function atMoveToFreshPrivate(directory Count, name String, to Count, toName String, errorAddress Count)
+		namedAt(directory, name: name, to: to, toName: toName, links: false, flags: noFlags, errorAddress: errorAddress)
+	end 'atMoveToFreshPrivate'
+
+	function atLinkNew(directory Count, name String, to Count, toName String, errorAddress Count)
+		namedAt(directory, name: name, to: to, toName: toName, links: true, flags: noFlags, errorAddress: errorAddress)
+	end 'atLinkNew'
+
 	function atExchange(directory Count, name String, other Count, otherName String, errorAddress Count)
-		renamedAt(directory, name: name, to: other, toName: otherName, flags: renameSwap, errorAddress: errorAddress)
+		namedAt(directory, name: name, to: other, toName: otherName, links: false, flags: renameSwap, errorAddress: errorAddress)
 	end 'atExchange'
 
-	function renamedAt(directory Count, name String, to Count, toName String, flags Count, errorAddress Count)
+	function namedAt(directory Count, name String, to Count, toName String, links bool, flags Count, errorAddress Count)
 		let cName = cPathOf(name)
 		let cToName = cPathOf(toName)
 		enterBlocking()
-		let result = renameAtCall(directory, oldPath: cName, newDirectory: to, newPath: cToName, flags: flags)
+		let result = hardLink(cName, newPath: cToName, directory: directory, newDirectory: to) if links else renameAtCall(directory, oldPath: cName, newDirectory: to, newPath: cToName, flags: flags)
 		exitBlocking()
+		let errno = osErrorOf(result)
+		let failure = heldHardLinkFailureOf(directory, cPath: cName, errno: errno) if links else renameFailureOf(errno)
 		freeUncounted(cName)
 		freeUncounted(cToName)
-		endWithCase(errorAddress, osError: osErrorOf(result), errorCase: renameFailureOf(osErrorOf(result)))
-	end 'renamedAt'
+		endWithCase(errorAddress, osError: errno, errorCase: failure)
+	end 'namedAt'
 #endif

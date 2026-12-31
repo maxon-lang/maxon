@@ -858,13 +858,15 @@
 	function refusesHardLinks(cPath Count) returns bool
 		let fd = openTerminated(cPath, flags: linuxOpenIdentity, mode: 0)
 		if failed(fd) then return false
-		let kind = try fileSystemType(fd) otherwise 'unknown'
-			_ = closeFileHandle(fd, writes: false)
-			return false
-		end 'unknown'
+		let refuses = volumeRefusesHardLinks(fd)
 		_ = closeFileHandle(fd, writes: false)
-		return kind == linuxMsdosMagic or kind == linuxExfatMagic
+		return refuses
 	end 'refusesHardLinks'
+
+	function volumeRefusesHardLinks(fd Count) returns bool
+		let kind = try fileSystemType(fd) otherwise return false
+		return kind == linuxMsdosMagic or kind == linuxExfatMagic
+	end 'volumeRefusesHardLinks'
 
 	// writeFile replaces a file with bytes at an address, as Go's os.WriteFile does, and gives the errno that stopped it, the
 	// write's or else the close's, or 0. The mode applies to a file that it creates; one that is there keeps its own. It is a
@@ -902,8 +904,8 @@
 		return syscallRetrying(linuxSysMkdirat, arg1: directory, arg2: cPath, arg3: mode)
 	end 'makeDirectoryAt'
 
-	function hardLink(oldPath Count, newPath Count, followLinks bool = false) returns Count
-		return syscallRetrying(linuxSysLinkat, arg1: atCwd(), arg2: oldPath, arg3: atCwd(), arg4: newPath, arg5: linuxAtSymlinkFollow if followLinks else noFlags)
+	function hardLink(oldPath Count, newPath Count, followLinks bool = false, directory Count = atCwd(), newDirectory Count = atCwd()) returns Count
+		return syscallRetrying(linuxSysLinkat, arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: linuxAtSymlinkFollow if followLinks else noFlags)
 	end 'hardLink'
 
 	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
@@ -911,6 +913,10 @@
 	end 'makeLinkAt'
 
 	function renameAtCall(directory Count, oldPath Count, newDirectory Count, newPath Count, flags Count) returns Count
+		// A missing renameat2 can be the very reason for the plain rename.
+		if flags == noFlags 'plain'
+			return syscallRetrying(linuxSysRenameat, arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath)
+		end 'plain'
 		return syscallRetrying(linuxSysRenameat2, arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: flags)
 	end 'renameAtCall'
 

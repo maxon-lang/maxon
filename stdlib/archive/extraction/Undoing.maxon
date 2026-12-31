@@ -21,9 +21,10 @@ type Undoing
 	var unput as StringArray
 	var untaken as StringArray
 	var strays as StringArray
+	var retained as StringArray
 
 	static function make(base filepath.FilePath) returns Undoing
-		return Undoing{base: base.clone(), returned: NodeSet.create(), unput: StringArray.create(0), untaken: StringArray.create(0), strays: StringArray.create(0)}
+		return Undoing{base: base.clone(), returned: NodeSet.create(), unput: StringArray.create(0), untaken: StringArray.create(0), strays: StringArray.create(0), retained: StringArray.create(0)}
 	end 'make'
 
 	// Undo `moves`, the last first. One that fails does not stop the rest.
@@ -37,28 +38,31 @@ type Undoing
 	end 'undo'
 
 	function isComplete() returns bool
-		return self.unput.isEmpty() and self.untaken.isEmpty() and self.strays.isEmpty()
+		return self.unput.isEmpty() and self.untaken.isEmpty() and self.strays.isEmpty() and self.retained.isEmpty()
 	end 'isComplete'
 
 	// What is told of all that stays undone.
 	function reason() returns String
 		let old = "" if self.unput.isEmpty() else ", and not put back: {self.unput.joined(", ")}"
 		let new = "" if self.untaken.isEmpty() else ", and not taken away: {self.untaken.joined(", ")}"
-		return "{old}{new}{straysReason(self.strays)}"
+		let left = "" if self.retained.isEmpty() else ", and left in the private directory: {self.retained.joined(", ")}"
+		return "{old}{new}{straysReason(self.strays)}{left}"
 	end 'reason'
 
 	function note(mutates self, move Move, nodes EntryNodes)
 		let path = nodes.diskPath(self.base, node: move.node).path.clone()
 		match move.kind 'kind'
-			placed then self.untaken.push(path)
+			placed or
+			uncertain then self.untaken.push(path)
 			exchanged then self.unput.push("{path} ({placeInTree(nodes, node: move.node)})")
+			uncertainAside(slot) then self.unput.push("{path} (check {OldName}/{slot})")
 			setAside(number) then self.unput.push("{path} ({OldName}/{number})")
 		end 'kind'
 	end 'note'
 
 	function undoMove(mutates self, mutates stage Stage, nodes EntryNodes, mutates steps S, move Move) uses S throws ExtractError where S implements ExtractionSteps
 		try goAboveThere(stage.into, nodes: nodes, node: move.node, base: self.base)
-		try stage.goAbove(nodes, node: move.node)
+		if not stage.usesLinks then try stage.goAbove(nodes, node: move.node)
 		try self.movedBack(stage, nodes: nodes, steps: steps, move: move) otherwise (e) 'refused'
 			throw ExtractError.uncreated(nodes.diskPath(self.base, node: move.node), failure: e.failure())
 		end 'refused'
@@ -67,9 +71,11 @@ type Undoing
 	function movedBack(mutates self, stage Stage, nodes EntryNodes, mutates steps S, move Move) uses S throws __HeldDirectoryError where S implements ExtractionSteps
 		let name = nodes.at(move.node).name.clone()
 		match move.kind 'kind'
+			uncertainAside or
+			uncertain then self.note(move, nodes: nodes)
 			placed then try self.takenAway(stage, nodes: nodes, steps: steps, node: move.node, name: name)
 			exchanged then try self.exchangedBack(stage, nodes: nodes, steps: steps, node: move.node, name: name)
-			setAside(number) then try moved(steps, step: ExtractionStep.putBack, from: stage.heldOld(), name: "{number}", to: stage.into.here(), as: name, isDirectory: false)
+			setAside(number) then try self.restore(stage, steps: steps, step: ExtractionStep.putBack, from: stage.heldOld(), saved: "{number}", place: "{OldName}/{number}", name: name)
 		end 'kind'
 	end 'movedBack'
 
@@ -77,6 +83,10 @@ type Undoing
 	function takenAway(mutates self, stage Stage, nodes EntryNodes, mutates steps S, node NodeIndex, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
 		let isDirectory = nodes.at(node).isDirectory()
 		if (try standing(stage, nodes: nodes, node: node, name: name)) != Standing.ours then return
+		if stage.usesLinks 'separate'
+			try self.takenSeparately(stage, nodes: nodes, steps: steps, node: node, name: name)
+			return
+		end 'separate'
 		let isMoved = try movedToTree(stage, steps: steps, step: ExtractionStep.unplace, name: name, isDirectory: isDirectory)
 		if not isMoved then return
 		let isMade = try nodes.isMadeAt(stage.tree.here(), name: name, node: node) otherwise (e) 'unread'
@@ -89,6 +99,43 @@ type Undoing
 		end 'another'
 		if isDirectory then self.returned.insert(node)
 	end 'takenAway'
+
+	// The staged name may still hold a directory with children or a file whose unlink failed.
+	function takenSeparately(mutates self, stage Stage, nodes EntryNodes, mutates steps S, node NodeIndex, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		let saved = "taken-{node}"
+		let entry = nodes.at(node)
+		let outcome = try movedInward(steps, step: ExtractionStep.unplace, from: stage.into.here(), name: name, to: stage.held, as: saved, isDirectory: entry.isDirectory(), usesLinks: true) otherwise (e) 'refused'
+			if e == __HeldDirectoryError.notFound then return
+			throw e
+		end 'refused'
+		let ours = try verifiedTaken(steps, held: stage.held, name: saved, nodes: nodes, node: node, outcome: outcome) otherwise 'unread'
+			self.retained.push("{nodes.diskPath(self.base, node: node).path} ({saved})")
+			return
+		end 'unread'
+		if ours 'remove'
+			try deleted(steps, held: stage.held, name: saved, isDirectory: entry.isDirectory(), waits: true) otherwise 'left'
+				self.retained.push("{nodes.diskPath(self.base, node: node).path} ({saved})")
+			end 'left'
+			return
+		end 'remove'
+		try self.restore(stage, steps: steps, step: ExtractionStep.giveBack, from: stage.held, saved: saved, place: saved, name: name) otherwise 'taken'
+			self.strays.push("{nodes.diskPath(self.base, node: node).path} ({saved})")
+		end 'taken'
+	end 'takenSeparately'
+
+	function restore(mutates self, stage Stage, mutates steps S, step ExtractionStep, from directory.__HeldDirectory, saved String, place String, name String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+		if not stage.usesLinks 'move'
+			try moved(steps, step: step, from: from, name: saved, to: stage.into.here(), as: name, isDirectory: false)
+			return
+		end 'move'
+		try linkedNew(steps, step: step, from: from, name: saved, to: stage.into.here(), as: name) otherwise (e) 'refused'
+			if e != __HeldDirectoryError.unsupported or (try from.mode(saved)).kind != file.FileKind.symbolicLink then throw e
+			try madeLink(steps, held: stage.into.here(), name: name, target: try from.readLink(saved), step: ExtractionStep.restoreLink)
+		end 'refused'
+		try deleted(steps, held: from, name: saved, isDirectory: false, waits: true) otherwise 'left'
+			self.retained.push(place.clone())
+		end 'left'
+	end 'restore'
 
 	// Have the old file, which is in the tree, take its name again: from the new one where that is there still, by an exchange, so
 	// that the name is never without a file.
@@ -124,6 +171,13 @@ type Undoing
 		return "{nodes.diskPath(self.base, node: node).path} ({placeInTree(nodes, node: node)})"
 	end 'strayAt'
 end 'Undoing'
+
+function verifiedTaken(mutates steps S, held directory.__HeldDirectory, name String, nodes EntryNodes, node NodeIndex, outcome TransferOutcome) uses S returns bool throws __HeldDirectoryError where S implements ExtractionSteps
+	try outcome.requireConfirmed()
+	if (try held.mode(name)).kind != nodes.at(node).diskKind() then return false
+	try steps.before(ExtractionStep.verifyTaken, name: name)
+	return try nodes.isMadeAt(held, name: name, node: node)
+end 'verifiedTaken'
 
 function placeInTree(nodes EntryNodes, node NodeIndex) returns String
 	return "{TreeName}/{nodes.spelledBelow(RootNode, node: node)}"

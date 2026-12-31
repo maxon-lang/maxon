@@ -6,6 +6,8 @@ enum ExtractionStep
 	makePrivate
 	openPrivate
 	tryMove
+	makeTree
+	tryHardLink
 	makeDirectory
 	makeFile
 	writeFile
@@ -15,12 +17,18 @@ enum ExtractionStep
 	look
 	// Step 3: into place.
 	place
+	identifyLink
+	unlinkStaged
 	exchange
 	setAside
+	privateReply
+	verifyPrivate
 	// What undoes them. The last gives another program's file its name back.
 	unplace
+	verifyTaken
 	exchangeBack
 	putBack
+	restoreLink
 	giveBack
 	// The removal of the private directory.
 	gather
@@ -35,6 +43,8 @@ enum ExtractionStep
 			makePrivate or
 			openPrivate or
 			tryMove or
+			makeTree or
+			tryHardLink or
 			makeDirectory or
 			makeFile or
 			writeFile or
@@ -42,9 +52,15 @@ enum ExtractionStep
 			makeLink or
 			look or
 			place or
+			identifyLink or
+			unlinkStaged or
 			setAside or
+			privateReply or
+			verifyPrivate or
 			unplace or
+			verifyTaken or
 			putBack or
+			restoreLink or
 			giveBack or
 			gather or
 			deleteFile or
@@ -84,8 +100,8 @@ function madeFile(mutates steps S, held directory.__HeldDirectory, name String, 
 	return try held.createFile(name, executable: executable)
 end 'madeFile'
 
-function madeLink(mutates steps S, held directory.__HeldDirectory, name String, target String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
-	try steps.before(ExtractionStep.makeLink, name: name)
+function madeLink(mutates steps S, held directory.__HeldDirectory, name String, target String, step ExtractionStep = ExtractionStep.makeLink) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(step, name: name)
 	try held.createLink(name, target: target)
 end 'madeLink'
 
@@ -122,34 +138,112 @@ type Patience
 	end 'asksAgain'
 end 'Patience'
 
-// Make the move that is the step `step`, of the entry `name` of `from` and the name `as` of `to`, and, where it `waits`, ask
-// again for a while when it is refused for what may pass in a moment.
+enum Transfer
+	moveNew
+	exchangeNames
+	moveToFreshPrivate
+	linkNew
+end 'Transfer'
+
+union TransferOutcome
+	confirmed
+	uncertain(cause __HeldDirectoryError)
+
+	function requireConfirmed() throws __HeldDirectoryError
+		match self 'outcome'
+			confirmed then return
+			uncertain(cause) then throw cause
+		end 'outcome'
+	end 'requireConfirmed'
+end 'TransferOutcome'
+
 function moved(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String, isDirectory bool, waits bool = true) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	let way = Transfer.exchangeNames if step.exchanges() else Transfer.moveNew
+	let outcome = try transferred(steps, step: step, from: from, name: name, to: to, as: as, way: way, isDirectory: isDirectory, waits: waits)
+	try outcome.requireConfirmed()
+end 'moved'
+
+function movedInward(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String, isDirectory bool, usesLinks bool, waits bool = true) uses S returns TransferOutcome throws __HeldDirectoryError where S implements ExtractionSteps
+	let way = Transfer.moveToFreshPrivate if usesLinks else Transfer.moveNew
+	return try transferred(steps, step: step, from: from, name: name, to: to, as: as, way: way, isDirectory: isDirectory, waits: waits)
+end 'movedInward'
+
+function linkedNew(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	_ = try transferred(steps, step: step, from: from, name: name, to: to, as: as, way: Transfer.linkNew, isDirectory: false, waits: step != ExtractionStep.tryHardLink) otherwise (e) 'refused'
+		if e != __HeldDirectoryError.alreadyExists then throw e
+		// NFS may repeat a successful link when its reply is lost. Only the same inode proves it took the name.
+		let original = try from.identity(name)
+		if not (try sameLink(to, name: as, original: original)) then throw e
+		return
+	end 'refused'
+end 'linkedNew'
+
+function sameLink(held directory.__HeldDirectory, name String, original file.__FileIdentity) returns bool throws __HeldDirectoryError
+	let there = try held.identity(name) otherwise (e) 'unread'
+		if e == __HeldDirectoryError.notFound then return false
+		throw e
+	end 'unread'
+	return there == original
+end 'sameLink'
+
+function transferred(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String, way Transfer, isDirectory bool, waits bool) uses S returns TransferOutcome throws __HeldDirectoryError where S implements ExtractionSteps
 	var patience = Patience.make()
 	while true 'asking'
-		try movedOnce(steps, step: step, from: from, name: name, to: to, as: as) otherwise (e) 'refused'
+		return try transferredOnce(steps, step: step, from: from, name: name, to: to, as: as, way: way) otherwise (e) 'refused'
 			if not waits or not patience.asksAgain(e, isDirectory: isDirectory, pauser: steps.pauser()) then throw e
 			continue 'asking'
 		end 'refused'
-		return
 	end 'asking'
-	panic("moved: the loop returns")
-end 'moved'
+	panic("transferred: the loop returns")
+end 'transferred'
 
-function movedOnce(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+function transferredOnce(mutates steps S, step ExtractionStep, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String, way Transfer) uses S returns TransferOutcome throws __HeldDirectoryError where S implements ExtractionSteps
 	try steps.before(step, name: name)
-	if step.exchanges() 'exchanged'
-		try from.exchange(name, with: to, as: as)
-	end 'exchanged' else 'moved'
-		try from.moveNew(name, to: to, as: as)
-	end 'moved'
-end 'movedOnce'
+	match way 'way'
+		exchangeNames then try from.exchange(name, with: to, as: as)
+		moveNew then try from.moveNew(name, to: to, as: as)
+		linkNew then try from.linkNew(name, to: to, as: as)
+		moveToFreshPrivate then return try movedToPrivate(steps, from: from, name: name, to: to, as: as)
+	end 'way'
+	return TransferOutcome.confirmed
+end 'transferredOnce'
+
+// A plain rename replaces an existing entry. Only the private directory keeps a free name free until the move.
+function movedToPrivate(mutates steps S, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String) uses S returns TransferOutcome throws __HeldDirectoryError where S implements ExtractionSteps
+	if (try privateNameTaken(to, name: as)) then throw __HeldDirectoryError.alreadyExists
+	try privateRename(steps, from: from, name: name, to: to, as: as) otherwise (e) 'refused'
+		// A lost reply can leave the only copy in the private slot. Only a known empty slot permits a retry.
+		let taken = try privateDestinationFound(steps, held: to, name: as) otherwise (cause) 'unread'
+			return TransferOutcome.uncertain(cause)
+		end 'unread'
+		if not taken then throw e
+	end 'refused'
+	return TransferOutcome.confirmed
+end 'movedToPrivate'
+
+function privateDestinationFound(mutates steps S, held directory.__HeldDirectory, name String) uses S returns bool throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(ExtractionStep.verifyPrivate, name: name)
+	return try privateNameTaken(held, name: name)
+end 'privateDestinationFound'
+
+function privateRename(mutates steps S, from directory.__HeldDirectory, name String, to directory.__HeldDirectory, as String) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try from.moveToFreshPrivate(name, to: to, as: as)
+	try steps.before(ExtractionStep.privateReply, name: as)
+end 'privateRename'
+
+function privateNameTaken(held directory.__HeldDirectory, name String) returns bool throws __HeldDirectoryError
+	_ = try held.mode(name) otherwise (e) 'unread'
+		if e == __HeldDirectoryError.notFound then return false
+		throw e
+	end 'unread'
+	return true
+end 'privateNameTaken'
 
 // Remove the entry `name` of `held`, asked again as a move is.
-function deleted(mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool, waits bool) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+function deleted(mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool, waits bool, step ExtractionStep = ExtractionStep.deleteFile) uses S throws __HeldDirectoryError where S implements ExtractionSteps
 	var patience = Patience.make()
 	while true 'asking'
-		try deletedOnce(steps, held: held, name: name, isDirectory: isDirectory) otherwise (e) 'refused'
+		try deletedOnce(steps, held: held, name: name, isDirectory: isDirectory, step: step) otherwise (e) 'refused'
 			if not waits or not patience.asksAgain(e, isDirectory: isDirectory, pauser: steps.pauser()) then throw e
 			continue 'asking'
 		end 'refused'
@@ -158,8 +252,8 @@ function deleted(mutates steps S, held directory.__HeldDirectory, name String, i
 	panic("deleted: the loop returns")
 end 'deleted'
 
-function deletedOnce(mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool) uses S throws __HeldDirectoryError where S implements ExtractionSteps
-	try steps.before(deletionStep(isDirectory), name: name)
+function deletedOnce(mutates steps S, held directory.__HeldDirectory, name String, isDirectory bool, step ExtractionStep = ExtractionStep.deleteFile) uses S throws __HeldDirectoryError where S implements ExtractionSteps
+	try steps.before(deletionStep(isDirectory, fileStep: step), name: name)
 	if isDirectory 'directory'
 		try held.deleteDirectory(name)
 	end 'directory' else 'file'
@@ -167,8 +261,8 @@ function deletedOnce(mutates steps S, held directory.__HeldDirectory, name Strin
 	end 'file'
 end 'deletedOnce'
 
-function deletionStep(isDirectory bool) returns ExtractionStep
-	return ExtractionStep.deleteDirectory if isDirectory else ExtractionStep.deleteFile
+function deletionStep(isDirectory bool, fileStep ExtractionStep = ExtractionStep.deleteFile) returns ExtractionStep
+	return ExtractionStep.deleteDirectory if isDirectory else fileStep
 end 'deletionStep'
 
 // Whether a refusal of a move or a removal may pass by itself: a file that another program holds, and on Windows a directory

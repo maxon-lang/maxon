@@ -208,6 +208,37 @@ function expectFreed(m Machine, system FileSystem, count Count, message String) 
 	try Expect.equal(m.system.tree.freedIn(system).count(), expected: count, message: message)
 end 'expectFreed'
 
+function expectRename(mutates m Machine, source String, destination String, errno Count = noErrno) throws TestFailure
+	putTreePath(m, path: source)
+	putBytes(m, address: treeBuffer, text: "{destination}\0".toByteArray())
+	let args = [currentDirectory, treePath, currentDirectory, treeBuffer] as Words
+	try Expect.equal(failedWith(m, number: linuxSysRenameat, args: args), expected: errno, message: "{source} to {destination}")
+end 'expectRename'
+
+test 'renameat moves an open directory with its children and preserves held names'
+	var m = try treeRig()
+	let root = entryAt(m, path: "/tmp")
+	for name in ["outer", "inner"] 'directories'
+		_ = m.system.tree.directoryIn(root, name: name, permissions: everyPermission, owner: modelUserId, listing: Listing.whole)
+	end 'directories'
+	let dir = try openedIdentity(m, path: "/tmp/inner")
+	let fd = fileMade(m, path: "/tmp/inner/file")
+	let inode = inodeAt(m, path: "/tmp/inner/file")
+	try expectRename(m, source: "/tmp/inner", destination: "/tmp/inner/sub", errno: linuxEinval)
+	try expectRename(m, source: "/tmp/inner", destination: "/tmp/outer/moved")
+	try Expect.equal(errnoOfStat(m, path: "file", flags: 0, directory: dir), expected: noErrno)
+	try Expect.equal(statWord(m, offset: linuxStatInodeOffset), expected: inode)
+	try Expect.equal(inodeAt(m, path: "/tmp/outer/moved/file"), expected: inode)
+	try expectRename(m, source: "/tmp/outer/moved/file", destination: "/tmp/outer/moved", errno: linuxEnotempty)
+	try expectRename(m, source: "/tmp/outer/moved/file", destination: "/dev/shm/out", errno: linuxExdev)
+	try expectRename(m, source: "/tmp/outer/moved/file", destination: "/tmp/to-none")
+	try Expect.equal(inodeAt(m, path: "/tmp/to-none"), expected: inode)
+	try expectRename(m, source: "/tmp/to-none", destination: "/tmp/to-none")
+	try expectHeldIdentity(m, fd: fd, inode: inode)
+	try closeFd(m, fd: fd)
+	try closeFd(m, fd: dir)
+end 'renameat moves an open directory with its children and preserves held names'
+
 // linksAgain gives the file at a path another name.
 function linksAgain(mutates m Machine, path String, second String, flags Count = 0, errno Count = noErrno) throws TestFailure
 	putTreePath(m, path: path)
