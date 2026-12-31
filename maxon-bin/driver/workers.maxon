@@ -25,9 +25,11 @@ typealias SaidCases = Array with bool
 
 // SupervisedRun is a run whose cases workers run, as its supervisor (Supervisor) takes it. A case has the number of its place in
 // the list that the first worker gives, from 0.
-interface SupervisedRun extends Droppable
+export interface SupervisedRun extends Droppable
 	// command is the word of the run's command, which leads what the supervisor says of it.
 	function command() returns String
+	// refusedCode is the code of a run that is refused.
+	function refusedCode() returns ExitCode
 	// settings are what every worker of the run is told besides its cases (WorkerSelection.setting).
 	function settings() returns toolchild.ChildSettings
 	// runsTogether is whether a case that lived alone runs once more, as the compiler usually runs, for the modules alone.
@@ -62,7 +64,7 @@ end 'SupervisedRun'
 // WorkerDeath is a worker that ended with no verdict: how it ended, what the runtime wrote of its death, what its record says it
 // was at, for a worker that kept one, and the cases that it had open, which are those that a lane had begun and that had neither
 // a result nor an executable that waited to run.
-type WorkerDeath
+export type WorkerDeath
 	var ending as String
 	var text as String
 	var record as String
@@ -73,7 +75,7 @@ type WorkerDeath
 	end 'make'
 
 	// described is the death as a failure says it, with note after its first line.
-	function described(note String) returns String
+	export function described(note String) returns String
 		var said = "the compiler {ending}{note}"
 		if text != "" then said = "{said}\n{text}"
 		if record != "" then said = "{said}\n{record}"
@@ -213,7 +215,7 @@ type Supervisor uses R where R implements SupervisedRun
 
 	function refusedRun(reason String) returns ExitCode
 		printError("{run.command()}: {reason}\n")
-		return commandline.refusedExitCodeOf(run.command())
+		return run.refusedCode()
 	end 'refusedRun'
 
 	// unlisted is the code of a run whose first worker ended before it listed the cases: it has refused the run and said why, or
@@ -475,13 +477,13 @@ end 'Supervisor'
 
 // supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch under pins, finishes
 // runScratch and gives the run's code.
-function supervised(consumes run R, consumes runScratch Scratch, pins HashPins, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
+export function supervised(consumes run R, consumes runScratch Scratch, pins HashPins, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
 	var held = run
 	let compiler = try runScratch.copiedCompiler() otherwise (e) 'uncopied'
 		_ = runScratch.finish()
 		held.abandon()
 		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
-		return commandline.refusedExitCodeOf(held.command())
+		return held.refusedCode()
 	end 'uncopied'
 	let command = WorkerCommand.make(compiler, pins: pins, commandLine: commandLine)
 	var supervisor = Supervisor.make(held, command: command, directory: FilePath.init(runScratch.directory), scratches: runScratch.scratches)
@@ -565,7 +567,7 @@ function passedLine(line String, held String, passes bool) returns String
 	return ""
 end 'passedLine'
 
-function startsDeathText(line String) returns bool
+export function startsDeathText(line String) returns bool
 	return line.startsWith(panicLead) or line.startsWith(placedPanicLead) or line.startsWith(fatalLead)
 end 'startsDeathText'
 
@@ -581,7 +583,7 @@ end 'givenWords'
 
 // rerunWords are the command and flags that run one case of this run again: the run's own words, without its paths and without
 // the flags of dropped, which choose what a run takes or writes and a run of one case is not given.
-function rerunWords(commandLine StringArray, command String, dropped StringArray) returns StringArray
+export function rerunWords(commandLine StringArray, command String, dropped StringArray) returns StringArray
 	var words = StringArray.create(0)
 	for word in givenWords(commandLine) 'words'
 		if word == command or (word.startsWith(flagLead) and not startsWithAny(word, leads: dropped)) then words.push(word.clone())
@@ -601,7 +603,7 @@ let flagLead = "-"
 // workerSelection is the selection of the file at path, of a worker that has read names, the names of the cases of the whole
 // run: changed is why it refuses the run where they are not the cases that the selection was made of. The first worker dies here
 // where a death is planted in no case.
-function workerSelection(path String, names ast.StringList, changed String) returns SelectionRead
+export function workerSelection(path String, names ast.StringList, changed String) returns SelectionRead
 	var told = WorkerSelection.new()
 	match consumes readSelection(path) 'selection'
 		read(value) then told = value
@@ -613,7 +615,7 @@ function workerSelection(path String, names ast.StringList, changed String) retu
 end 'workerSelection'
 
 // reportListed writes the lines that say what each case of a run is, and then how many they are.
-function reportListed(mutates lines StringArray, cases Count)
+export function reportListed(mutates lines StringArray, cases Count)
 	lines.push(workerLine(WorkerMessage.listed(cases)))
 	print("{lines.joined(separator: newlineText)}{newlineText}")
 end 'reportListed'

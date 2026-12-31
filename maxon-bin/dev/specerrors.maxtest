@@ -17,17 +17,17 @@ end 'errorsSpec'
 // errorsFound is the diagnostics of a compile that found one error of the code, at line and column of the fragment.
 function errorsFound(code String, message String, line Count, col Count) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
-	diag.pushLocatedError(errs, code: code.clone(), message: message.clone(), file: fragmentToken, line: line, col: col)
+	diag.pushLocatedError(errs, code: code.clone(), message: message.clone(), file: driver.fragmentToken, line: line, col: col)
 	return errs
 end 'errorsFound'
 
 // errorsChecked is the verdict on the case of spec for the compile that found errs, on target.
 function errorsChecked(spec String, errs diag.ErrorList, target ast.Target) returns TestResult
 	var found = errs.clone()
-	let tests = readTests(spec)
+	let tests = driver.readTests(spec)
 	if tests.count() == 0 then panic("the spec holds no case")
 	let test = tests.get(0).clone()
-	return checkSpecError(test, text: spec, stem: "errors", target: target, errs: found, sections: SourceSections.create(0))
+	return checkSpecError(test, text: spec, stem: "errors", target: target, errs: found, sections: driver.SourceSections.create(0))
 end 'errorsChecked'
 
 function requireFailsOn(spec String, errs diag.ErrorList, what String)
@@ -47,7 +47,7 @@ end 'requireNotMinted'
 
 // errorsLine is the line that the compiler's diagnostic prints.
 function errorsLine(code String, line Count, col Count, message String) returns String
-	return "error {code}: {fragmentToken}:{line}:{col}: {message}"
+	return "error {code}: {driver.fragmentToken}:{line}:{col}: {message}"
 end 'errorsLine'
 
 // mintedSpec is spec with the edits of the verdict applied, which must be the verdict's.
@@ -81,7 +81,7 @@ end 'a block that names another place fails, and so does an error that names non
 
 test 'a block lists the errors the compiler printed, all of them, in its order'
 	var two = errorsFound("E3102", message: errorsWords, line: 7, col: 3)
-	diag.pushLocatedError(two, code: "E3102", message: errorsWords, file: fragmentToken, line: 5, col: 3)
+	diag.pushLocatedError(two, code: "E3102", message: errorsWords, file: driver.fragmentToken, line: 5, col: 3)
 	let ordered = "{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 7, col: 3, message: errorsWords)}"
 	let verdict = errorsChecked(errorsSpec(ordered), errs: two, target: ast.Target.linuxX64())
 	if verdict.outcome != TestOutcome.testPassed then panic("the compiler's order of two errors failed: {verdict.detail}")
@@ -103,7 +103,7 @@ test 'a block that lists other codes, or the codes in another order, or another 
 	let other = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: ast.Target.linuxX64())
 	requireNotMinted(other, what: "a block of another code")
 	var two = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
-	diag.pushLocatedError(two, code: "E3103", message: errorsWords, file: fragmentToken, line: 7, col: 3)
+	diag.pushLocatedError(two, code: "E3103", message: errorsWords, file: driver.fragmentToken, line: 7, col: 3)
 	let swapped = "{errorsLine("E3103", line: 7, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}"
 	let reordered = errorsChecked(errorsSpec(swapped), errs: two, target: ast.Target.linuxX64())
 	requireNotMinted(reordered, what: "a block of the codes in another order")
@@ -115,7 +115,7 @@ test 'a run that updates errors counts a mintable failure as passed and keeps it
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
 	let words = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: "old words")), errs: found, target: ast.Target.linuxX64())
 	let codes = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: ast.Target.linuxX64())
-	let job = SpecJob.make(0, key: "errors.md: errors.case", test: SpecTest.make("errors.case"), listed: false, byHand: false, replayed: JobReplay.notReplayed)
+	let job = SpecJob.make(0, key: "errors.md: errors.case", test: driver.SpecTest.make("errors.case"), listed: false, byHand: false, replayed: JobReplay.notReplayed)
 	var updating = SpecOptions.new()
 	updating.updatesErrors = true
 	var run = unwrittenRun(updating, before: PassedRows.create(0), host: "x64-windows")
@@ -131,7 +131,7 @@ test 'every target without an override rewrites the shared error block'
 	let spec = errorsSpec(errorsLine("E3102", line: 4, col: 1, message: "old words"))
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
 	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
-	for target in runTargets(SpecTest.make("errors.case")) 'targets'
+	for target in runTargets(driver.SpecTest.make("errors.case")) 'targets'
 		let rewritten = mintedSpec(spec, verdict: errorsChecked(spec, errs: found, target: target))
 		if rewritten != errorsSpec(compiler) then panic("{target.name()} left a stale default:\n{rewritten}")
 		let held = errorsChecked(rewritten, errs: found, target: ast.Target.linuxX64())
@@ -154,11 +154,11 @@ end 'a target override and the default are updated independently'
 
 // errorsTwoBlocks is a case whose unqualified block is plain and that holds a block qualified for target, then the case that follows.
 function errorsTwoBlocks(plain String, target ast.Target, qualified String) returns String
-	return "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```maxoncstderr\n{plain}\n```\n```Maxoncstderr{targetSeparator}{target.name()}\n{qualified}\n```\n{errorsNext}"
+	return "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```maxoncstderr\n{plain}\n```\n```Maxoncstderr{driver.targetSeparator}{target.name()}\n{qualified}\n```\n{errorsNext}"
 end 'errorsTwoBlocks'
 
 test 'a block of a target that the compiler text now repeats from the unqualified block is deleted, not rewritten'
-	let runs = runTargets(SpecTest.make("errors.case"))
+	let runs = runTargets(driver.SpecTest.make("errors.case"))
 	let other = runs.get(1).clone()
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
 	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
@@ -170,7 +170,7 @@ test 'a block of a target that the compiler text now repeats from the unqualifie
 end 'a block of a target that the compiler text now repeats from the unqualified block is deleted, not rewritten'
 
 test 'an unqualified block that is rewritten takes the blocks of other targets that now have its text with it'
-	let runs = runTargets(SpecTest.make("errors.case"))
+	let runs = runTargets(driver.SpecTest.make("errors.case"))
 	let owner = runs.get(0).clone()
 	let other = runs.get(1).clone()
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
@@ -183,11 +183,11 @@ test 'an unqualified block that is rewritten takes the blocks of other targets t
 end 'an unqualified block that is rewritten takes the blocks of other targets that now have its text with it'
 
 test 'fix names the error a block expects by its code and its line, whatever its words and column'
-	let placed = try namedPlace(errorsLine("E3102", line: 5, col: 3, message: "words")) otherwise panic("a placed error has no name")
-	if placed != "error E3102: {fragmentToken}:5" then panic("a placed error is not named by its line")
-	let code = try namedPlace("error E3102: words") otherwise panic("an unplaced error has no name")
+	let placed = try driver.namedPlace(errorsLine("E3102", line: 5, col: 3, message: "words")) otherwise panic("a placed error has no name")
+	if placed != "error E3102: {driver.fragmentToken}:5" then panic("a placed error is not named by its line")
+	let code = try driver.namedPlace("error E3102: words") otherwise panic("an unplaced error has no name")
 	if code != "error E3102" then panic("an error that names no place is not named by its code")
-	if let name = try namedPlace("  note: declared here") 'note'
+	if let name = try driver.namedPlace("  note: declared here") 'note'
 		panic("a note names an error: {name}")
 	end 'note'
 end 'fix names the error a block expects by its code and its line, whatever its words and column'
@@ -197,16 +197,16 @@ let errorsSectionName = "sub/main.maxon"
 // errorsInCase is the line of an error at file, line 3 and column 4, in a case whose one section is errorsSectionName, two
 // lines into the block.
 function errorsInCase(file String, message String) returns String
-	var sections = SourceSections.create(0)
-	sections.push(SourceSection.make(SectionKind.file, name: errorsSectionName.clone(), text: "", start: 0, lineOffset: 2))
-	return diagnosticText(diag.CompileError.at("E3102", message: message.clone(), file: file.clone(), line: 3, col: 4), sections: sections)
+	var sections = driver.SourceSections.create(0)
+	sections.push(driver.SourceSection.make(driver.SectionKind.file, name: errorsSectionName.clone(), text: "", start: 0, lineOffset: 2))
+	return driver.diagnosticText(diag.CompileError.at("E3102", message: message.clone(), file: file.clone(), line: 3, col: 4), sections: sections)
 end 'errorsInCase'
 
 test 'a place and a named path under the directory of a multi-file case are spelled with a slash on every host'
-	let inSub = FilePath.joinedSpelling(projectRoot, name: FilePath.fromSlash(errorsSectionName))
-	let directory = FilePath.joinedSpelling(projectRoot, name: "export")
+	let inSub = FilePath.joinedSpelling(driver.projectRoot, name: FilePath.fromSlash(errorsSectionName))
+	let directory = FilePath.joinedSpelling(driver.projectRoot, name: "export")
 	table.assertEqStr(errorsInCase(directory, message: "'{inSub}' and '{directory}'"), expected: "error E3102: <project>/export:3:4: '{errorsSectionName}' and 'export'", label: "a directory of the case")
-	table.assertEqStr(errorsInCase(inSub, message: errorsWords), expected: "error E3102: sub/{fragmentToken}:5:4: {errorsWords}", label: "a section of the case")
+	table.assertEqStr(errorsInCase(inSub, message: errorsWords), expected: "error E3102: sub/{driver.fragmentToken}:5:4: {errorsWords}", label: "a section of the case")
 end 'a place and a named path under the directory of a multi-file case are spelled with a slash on every host'
 
 let refusalWords = "'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation"
@@ -215,17 +215,17 @@ let refusalWords = "'Process.id' lowers to the runtime entry 'rt.os.processId', 
 // other, at line other's line.
 function refusalFound(other String, otherLine Count) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
-	diag.pushLocatedError(errs, code: diag.errTargetUnsupported.clone(), message: refusalWords.clone(), file: fragmentToken, line: 5, col: 3)
-	if other != "" then diag.pushLocatedError(errs, code: other.clone(), message: errorsWords.clone(), file: fragmentToken, line: otherLine, col: 3)
+	diag.pushLocatedError(errs, code: diag.errTargetUnsupported.clone(), message: refusalWords.clone(), file: driver.fragmentToken, line: 5, col: 3)
+	if other != "" then diag.pushLocatedError(errs, code: other.clone(), message: errorsWords.clone(), file: driver.fragmentToken, line: otherLine, col: 3)
 	return errs
 end 'refusalFound'
 
 // refusalChecked is what checkSpecTest says of the case of spec for the compile that found errs, on wasm32-wasi.
 function refusalChecked(spec String, errs diag.ErrorList) returns TestResult throws Unjudged
 	var found = errs.clone()
-	let tests = readTests(spec)
+	let tests = driver.readTests(spec)
 	if tests.count() == 0 then panic("the spec holds no case")
-	return try checkSpecTest(tests.get(0).clone(), text: spec, stem: "errors", target: wasmTarget(), errs: found, sections: SourceSections.create(0))
+	return try checkSpecTest(tests.get(0).clone(), text: spec, stem: "errors", target: driver.wasmTarget(), errs: found, sections: driver.SourceSections.create(0))
 end 'refusalChecked'
 
 // requireUnsupportedByRefusal is that the verdict is unsupported on wasm32-wasi and names E3104 and the entry.
@@ -258,8 +258,8 @@ end 'a case that expects E3104 is held to its block as any other'
 test 'a listed case that the target refuses with E3104 is counted unsupported, and a run that requires the list fails it as lost'
 	var run = listRun("wasm32-wasi", list: "s.md: s.listed\n", record: false)
 	let refused = TestResult.unsupported("unsupported on wasm32-wasi: E3104 {refusalWords}")
-	run.take(SpecJob.make(0, key: "s.md: s.listed".clone(), test: SpecTest.make("t"), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: refused)
-	run.take(SpecJob.make(1, key: "s.md: s.unlisted".clone(), test: SpecTest.make("u"), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: refused.clone())
+	run.take(SpecJob.make(0, key: "s.md: s.listed".clone(), test: driver.SpecTest.make("t"), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: refused)
+	run.take(SpecJob.make(1, key: "s.md: s.unlisted".clone(), test: driver.SpecTest.make("u"), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: refused.clone())
 	if run.lost != 1 then panic("the listed case that falls to E3104 is {run.lost} lost, want 1")
 	if run.skipped != 2 then panic("{run.skipped} cases are counted unsupported, want 2")
 end 'a listed case that the target refuses with E3104 is counted unsupported, and a run that requires the list fails it as lost'

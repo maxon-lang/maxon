@@ -116,7 +116,7 @@ end 'firstComparedSeed'
 function numberOfFlag(words StringArray, flag String) returns Count throws driver.Miss
 	for word in words 'words'
 		let number = try word.cutPrefix(flag) otherwise continue 'words'
-		return try driver.parseSeed(number) otherwise panic("fuzz: the word {word} holds no number after {flag}")
+		return try parseSeed(number) otherwise panic("fuzz: the word {word} holds no number after {flag}")
 	end 'words'
 	throw driver.Miss.notFound
 end 'numberOfFlag'
@@ -155,23 +155,23 @@ test 'the range of seeds of each gate step holds a seed that is compared'
 end 'the range of seeds of each gate step holds a seed that is compared'
 
 // loweredText is what a check says that found no error and lowered modules.
-function loweredText(consumes modules driver.LoweredModules) returns driver.BuildText
-	var said = driver.BuildText.ofErrors(diag.ErrorList.create(0))
+function loweredText(consumes modules LoweredModules) returns BuildText
+	var said = BuildText.ofErrors(diag.ErrorList.create(0))
 	said.interpreted = modules
 	return said
 end 'loweredText'
 
 // sharedModules are the modules that a check on a build lowers, in the cases of the rule: the program's and one of the library.
-function sharedModules() returns driver.LoweredModules
-	var modules = driver.LoweredModules.create(0)
-	modules.push(driver.LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
-	modules.push(driver.LoweredModule.make("library/reached", library: true, functions: ["function used\n  two"]))
+function sharedModules() returns LoweredModules
+	var modules = LoweredModules.create(0)
+	modules.push(LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
+	modules.push(LoweredModule.make("library/reached", library: true, functions: ["function used\n  two"]))
 	return modules
 end 'sharedModules'
 
 // expectWholeDiffers panics unless whole differs from what the check on the build lowers, saying fragment, or, where
 // fragment is "", does not differ.
-function expectWholeDiffers(what String, consumes whole driver.LoweredModules, fragment String)
+function expectWholeDiffers(what String, consumes whole LoweredModules, fragment String)
 	var found = ""
 	try loweredText(sharedModules()).differenceFromWhole(loweredText(whole)) otherwise (difference) 'differs'
 		found = difference.message()
@@ -186,22 +186,22 @@ end 'expectWholeDiffers'
 
 test 'a check from nothing may lower more of the library that a program does not reach, and nothing else'
 	var more = sharedModules()
-	more.push(driver.LoweredModule.make("library/unreached", library: true, functions: ["function unused\n  three"]))
+	more.push(LoweredModule.make("library/unreached", library: true, functions: ["function unused\n  three"]))
 	expectWholeDiffers("a module of the library that the program does not reach", whole: more, fragment: "")
-	var changed = driver.LoweredModules.create(0)
-	changed.push(driver.LoweredModule.make("program", library: false, functions: ["function main\n  other"]))
-	changed.push(driver.LoweredModule.make("library/reached", library: true, functions: ["function used\n  two"]))
+	var changed = LoweredModules.create(0)
+	changed.push(LoweredModule.make("program", library: false, functions: ["function main\n  other"]))
+	changed.push(LoweredModule.make("library/reached", library: true, functions: ["function used\n  two"]))
 	expectWholeDiffers("a function of the program that changed", whole: changed, fragment: "differently")
-	var missing = driver.LoweredModules.create(0)
-	missing.push(driver.LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
-	missing.push(driver.LoweredModule.make("library/reached", library: true, functions: ["function used\n  two", "function also\n  four"]))
+	var missing = LoweredModules.create(0)
+	missing.push(LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
+	missing.push(LoweredModule.make("library/reached", library: true, functions: ["function used\n  two", "function also\n  four"]))
 	expectWholeDiffers("a function that the check on the build misses", whole: missing, fragment: "'function also' in the check alone only")
-	var extra = driver.LoweredModules.create(0)
-	extra.push(driver.LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
-	extra.push(driver.LoweredModule.make("library/reached", library: true, functions: ast.StringList.create(0)))
+	var extra = LoweredModules.create(0)
+	extra.push(LoweredModule.make("program", library: false, functions: ["function main\n  one"]))
+	extra.push(LoweredModule.make("library/reached", library: true, functions: ast.StringList.create(0)))
 	expectWholeDiffers("a function that only the check on the build lowers", whole: extra, fragment: "'function used' in the shared check alone")
 	var other = sharedModules()
-	other.push(driver.LoweredModule.make("program/second", library: false, functions: ["function helper\n  five"]))
+	other.push(LoweredModule.make("program/second", library: false, functions: ["function helper\n  five"]))
 	expectWholeDiffers("a module of the program that the check on the build misses", whole: other, fragment: "a module of the program")
 end 'a check from nothing may lower more of the library that a program does not reach, and nothing else'
 
@@ -354,7 +354,7 @@ test 'a program beside the main one is compared on a drawn seed, and leaves what
 end 'a program beside the main one is compared on a drawn seed, and leaves what is owed to a main program'
 
 // calling is module with calls of the functions named.
-function calling(consumes held driver.LoweredModule, names StringArray) returns driver.LoweredModule
+function calling(consumes held LoweredModule, names StringArray) returns LoweredModule
 	var module = held
 	for name in names 'names'
 		module.calls.push(name.clone())
@@ -363,7 +363,7 @@ function calling(consumes held driver.LoweredModule, names StringArray) returns 
 end 'calling'
 
 // defining is module with functions of the names.
-function defining(consumes held driver.LoweredModule, names StringArray) returns driver.LoweredModule
+function defining(consumes held LoweredModule, names StringArray) returns LoweredModule
 	var module = held
 	for name in names 'names'
 		module.defines.push(name.clone())
@@ -372,10 +372,10 @@ function defining(consumes held driver.LoweredModule, names StringArray) returns
 end 'defining'
 
 test 'a module of the library that the check from nothing alone lowers holds no function that the check on the build calls'
-	var shared = driver.LoweredModules.create(0)
-	shared.push(calling(driver.LoweredModule.make("program", library: false, functions: ["function main\n  one"]), names: ["helper"]))
+	var shared = LoweredModules.create(0)
+	shared.push(calling(LoweredModule.make("program", library: false, functions: ["function main\n  one"]), names: ["helper"]))
 	var whole = shared.clone()
-	whole.push(defining(driver.LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
+	whole.push(defining(LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
 	var found = ""
 	try loweredText(shared.clone()).differenceFromWhole(loweredText(whole.clone())) otherwise (difference) 'differs'
 		found = difference.message()
@@ -383,9 +383,9 @@ test 'a module of the library that the check from nothing alone lowers holds no 
 	if found == "" then panic("fuzz: a call into a module that the check on the build lowers nothing of is no difference")
 	if not found.contains("'helper'") then panic("fuzz: a missing callee says: {found}")
 	var own = shared.clone()
-	own.push(defining(driver.LoweredModule.make("library/reached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
+	own.push(defining(LoweredModule.make("library/reached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
 	var both = own.clone()
-	both.push(defining(driver.LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
+	both.push(defining(LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
 	try loweredText(own).differenceFromWhole(loweredText(both)) otherwise (alike) 'refused'
 		panic("fuzz: a function that both checks lower is a difference: {alike.message()}")
 	end 'refused'

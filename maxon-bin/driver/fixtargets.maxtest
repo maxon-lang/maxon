@@ -426,37 +426,6 @@ function cachedReads(root String, target ast.Target, options Options, metrics Fi
 	return compiled.generated.targetReads.clone()
 end 'cachedReads'
 
-// Checks is which of a program's targets a test checks it for: those that fix checks it for, every one, or the first alone.
-enum Checks
-	cheap
-	every
-	first
-end 'Checks'
-
-// checkedAs is the check of prog for the targets that checks names, on the cores that lanes names.
-function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Checks, lanes CheckLanes) returns FixCheck
-	var held = prog
-	if checks == Checks.first 'first'
-		var alone = ast.TargetList.create(0)
-		alone.push((try held.targets.get(0) otherwise panic("a program with no target")).clone())
-		held.targets = alone
-	end 'first'
-	return match checks 'checks'
-		cheap gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.whereVerdictsDiffer)
-		every gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
-		first gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
-	end 'checks'
-end 'checkedAs'
-
-// checkedSource is the check of the program of text, called path, for the codes of tier, on libraries where they hold the
-// library of a target. inLibrary stages the program in the library tier.
-function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, lanes CheckLanes, given Options, libraries FixLibraries, inLibrary bool = false) returns FixCheck
-	var prog = FixProgram.ofText(path, text: text, given: given)
-	prog.checkedTier = tier
-	prog.inLibrary = inLibrary
-	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
-end 'checkedSource'
-
 // checkedPath is the check of the program at path for the codes of the tier that options check, on the library of the first
 // target prepared for it where shared says so.
 function checkedPath(path String, options Options, shared bool, checks Checks, lanes CheckLanes) returns FixCheck
@@ -470,27 +439,6 @@ function checkedPath(path String, options Options, shared bool, checks Checks, l
 	prog.checkedTier = options.checkedTier
 	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
 end 'checkedPath'
-
-// madeIn is the directory called name in dir, which it makes.
-function madeIn(dir String, name String) returns String
-	let below = FilePath.joinedSpelling(dir, name: name)
-	makeTestDirectory(below)
-	return below
-end 'madeIn'
-
-// madeLibrary makes below dir a library whose one module is a core that declares one function, and gives its directory.
-function madeLibrary(dir String) returns String
-	let library = madeIn(dir, name: "stdlib")
-	_ = writtenBelow(madeIn(library, name: "core"), name: "Core.maxon", text: fixtureCore(stagedFunction))
-	return library
-end 'madeLibrary'
-
-// homeOfLibrary is the checkout's home with the library at directory.
-function homeOfLibrary(directory String) returns ast.Home
-	var home = checkoutHome()
-	home.library = ast.HomePath.located(directory.clone())
-	return home
-end 'homeOfLibrary'
 
 // checkedOnEachLane is the errors of the checks of the program at path on every core and on its own lane.
 function checkedOnEachLane(path String, options Options) returns ErrorLists
@@ -520,19 +468,6 @@ function requirePathForced(path String, options Options, shared bool, kind ast.T
 	end 'lanes'
 	requireLanesAgree(path, everyCore: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.everyCore), ownLane: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.ownLane))
 end 'requirePathForced'
-
-// requireLanesAgree holds the check on every core and the check on the caller's own lane to one verdict: the same errors, in
-// the same order and places, the same reads, and the same number of targets checked.
-function requireLanesAgree(name String, everyCore FixCheck, ownLane FixCheck)
-	if everyCore.errs.count() != ownLane.errs.count() then panic("{name}: the check on every core found {joinErrors(everyCore.errs, separator: newlineText, closesLast: true)}\nand the check on its own lane {joinErrors(ownLane.errs, separator: newlineText, closesLast: true)}")
-	for i in 0 upto everyCore.errs.count() 'errors'
-		let e = everyCore.errs.get(i)
-		let o = ownLane.errs.get(i)
-		if e.code != o.code or e.file != o.file or e.line != o.line or e.col != o.col or e.message != o.message then panic("{name}: error {i} is {e.format()} on every core and {o.format()} on its own lane")
-	end 'errors'
-	if everyCore.reads.text() != ownLane.reads.text() then panic("{name}: the check on every core read {everyCore.reads.text()} and the check on its own lane {ownLane.reads.text()}")
-	if everyCore.targets.count() != ownLane.targets.count() then panic("{name}: the check on every core checked {everyCore.targets.count()} targets and the check on its own lane {ownLane.targets.count()}")
-end 'requireLanesAgree'
 
 // requireForced holds the cheap check to a read of kind and to a check of the first target and of each other that answers
 // otherwise than the targets checked before it, targets of them in all, which holds an error that the first target's check alone

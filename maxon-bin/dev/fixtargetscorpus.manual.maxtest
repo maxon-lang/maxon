@@ -6,17 +6,17 @@
 // of the target. It checks each program four times or more, so it is run by hand.
 
 test 'a check of the first target alone where nothing varies gives every target verdict over the corpus'
-	let fixFiles = filesEndingIn(corpusPath(checkoutHome().tests, name: "fix"), suffix: ".fix")
-	let checkFiles = filesEndingIn(corpusPath(checkoutHome().tests, name: "check"), suffix: ".maxon")
-	let specPath = corpusPath(checkoutHome().specs, name: "exit-code-range.md")
+	let fixFiles = driver.filesEndingIn(corpusPath(driver.checkoutHome().tests, name: "fix"), suffix: ".fix")
+	let checkFiles = driver.filesEndingIn(corpusPath(driver.checkoutHome().tests, name: "check"), suffix: ".maxon")
+	let specPath = corpusPath(driver.checkoutHome().specs, name: "exit-code-range.md")
 	let specText = readCorpusText(specPath)
-	let tests = match consumes parseSpec(specText, grantsStaging: false) 'parsed'
+	let tests = match consumes driver.parseSpec(specText, grantsStaging: false) 'parsed'
 		ok(found) gives found
 		malformed(_, _) panic("{specPath} is malformed")
 	end 'parsed'
-	var process = TestProcess.start()
-	let given = process.options(checkoutHome())
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: fixFiles.count() + checkFiles.count() + tests.count(), given: given)
+	var process = driver.TestProcess.start()
+	let given = process.options(driver.checkoutHome())
+	let libraries = driver.prepareFixLibraries(driver.knownTargetFlags(), programs: fixFiles.count() + checkFiles.count() + tests.count(), given: given)
 	var compared = 0 as Count
 	var forced = 0 as Count
 	for file in fixFiles 'fix'
@@ -32,7 +32,7 @@ test 'a check of the first target alone where nothing varies gives every target 
 	for test in tests 'specs'
 		if not test.hasSource then panic("{specPath}: {test.name} has no maxon block")
 		let source = specText.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
-		if splitSections(source).count() > 0 then panic("{specPath}: {test.name} is a program of several files, which compareVerdicts does not compile")
+		if driver.splitSections(source).count() > 0 then panic("{specPath}: {test.name} is a program of several files, which compareVerdicts does not compile")
 		forced = forced + compareVerdicts("{specPath}: {test.name}", text: fragmentText(test, source: source, declaration: CaseDeclaration.ofCase(test)), tier: diag.CodeTier.build, given: given, libraries: libraries)
 		compared = compared + 1
 	end 'specs'
@@ -42,25 +42,25 @@ end 'a check of the first target alone where nothing varies gives every target v
 
 // compareVerdicts holds the check of the program of text, called name, for the codes of tier, to every target's verdict, and is 1
 // where the check checked every target and 0 where it checked one.
-function compareVerdicts(name String, text String, tier diag.CodeTier, given Options, libraries FixLibraries) returns Count
+function compareVerdicts(name String, text String, tier diag.CodeTier, given driver.Options, libraries driver.FixLibraries) returns Count
 	let path = "{ast.lastComponent(name)}.maxon"
-	let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: libraries)
-	let every = checkedSource(path, text: text, tier: tier, checks: Checks.every, lanes: CheckLanes.everyCore, given: given, libraries: libraries)
-	requireLanesAgree(name, everyCore: cheap, ownLane: checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: libraries))
-	if cheap.errs.count() != every.errs.count() then panic("{name} ({tier}): the first target's check found {joinErrors(cheap.errs, separator: newlineText, closesLast: true)}\nand every target's {joinErrors(every.errs, separator: newlineText, closesLast: true)}")
-	let held = spokenBy(cheap.errs, key: errorKey)
+	let cheap = driver.checkedSource(path, text: text, tier: tier, checks: driver.Checks.cheap, lanes: driver.CheckLanes.everyCore, given: given, libraries: libraries)
+	let every = driver.checkedSource(path, text: text, tier: tier, checks: driver.Checks.every, lanes: driver.CheckLanes.everyCore, given: given, libraries: libraries)
+	driver.requireLanesAgree(name, everyCore: cheap, ownLane: driver.checkedSource(path, text: text, tier: tier, checks: driver.Checks.cheap, lanes: driver.CheckLanes.ownLane, given: given, libraries: libraries))
+	if cheap.errs.count() != every.errs.count() then panic("{name} ({tier}): the first target's check found {driver.joinErrors(cheap.errs, separator: driver.newlineText, closesLast: true)}\nand every target's {driver.joinErrors(every.errs, separator: driver.newlineText, closesLast: true)}")
+	let held = driver.spokenBy(cheap.errs, key: driver.errorKey)
 	for e in every.errs 'errors'
-		if not held.has(errorKey(e)) then panic("{name} ({tier}): every target's check found {e.format()}, which the first target's check, which read {cheap.reads.text()}, did not")
+		if not held.has(driver.errorKey(e)) then panic("{name} ({tier}): every target's check found {e.format()}, which the first target's check, which read {cheap.reads.text()}, did not")
 	end 'errors'
-	let faults = targetFaults(cheap, every: every)
-	if not faults.isEmpty() then panic("{name} ({tier}), with later targets\n{remadeText(cheap)}\n{faults.joined(separator: "\n")}")
+	let faults = driver.targetFaults(cheap, every: every)
+	if not faults.isEmpty() then panic("{name} ({tier}), with later targets\n{driver.remadeText(cheap)}\n{faults.joined(separator: "\n")}")
 	if cheap.targets.count() > 1 then return 1
 	return 0
 end 'compareVerdicts'
 
 // corpusPath is the path of name in place, a directory of the checkout's home.
 function corpusPath(place ast.HomePath, name String) returns String
-	return FilePath.joinedSpelling(foundTier(place), name: name)
+	return FilePath.joinedSpelling(driver.foundTier(place), name: name)
 end 'corpusPath'
 
 function readCorpusText(path String) returns String

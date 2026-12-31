@@ -15,25 +15,25 @@ let stringDrop = "drop String"
 
 // modelProgramOf is the corpus's test of the runtime called name compiled for the machine model, which must compile.
 function modelProgramOf(name String) returns ModelProgram
-	return modelProgramAt(runtimeTestFile(name))
+	return modelProgramAt(driver.runtimeTestFile(name))
 end 'modelProgramOf'
 
 // modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile, to be held where isHeld says so,
 // with its values in the layout layout.
 function modelProgramAt(file String, isHeld bool = false, layout ast.LayoutPurpose = ast.RuntimeSwitches.none().emittedLayout as ast.LayoutPurpose) returns ModelProgram
 	let home = project.findHome()
-	let process = TestProcess.start()
+	let process = driver.TestProcess.start()
 	var errs = diag.ErrorList.create(0)
-	let expect = readExpectation(file, errs: errs)
-	var options = modelOptions(process.options(home, cache: TestCache.cold), expect: expect)
+	let expect = driver.readExpectation(file, errs: errs)
+	var options = modelOptions(process.options(home, cache: driver.TestCache.cold), expect: expect)
 	options.runtimeSwitches.emittedLayout = layout
 	let compiled = try compileForModel(file, options: options, reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs) otherwise 'failed'
 		process.ended()
-		if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
+		if errs.count() > 0 then panic("model image: {file} does not compile: {driver.joinErrors(errs)}")
 		panic("model image: {file} compiled to no image")
 	end 'failed'
 	process.ended()
-	if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("model image: {file} does not compile: {driver.joinErrors(errs)}")
 	return compiled
 end 'modelProgramAt'
 
@@ -42,7 +42,7 @@ let elfLoadSegments = 3 as Count
 
 // sourceAt is what the part of the image that symbol resolves to came from.
 function sourceAt(linked backend.Linked, symbol String) returns backend.SectionSource
-	let address = resolved(linked, symbol: symbol)
+	let address = driver.resolved(linked, symbol: symbol)
 	let section = try linked.sectionAt(address) otherwise panic("model image: {symbol} resolves to {address:x}, which no part of the image holds")
 	return section.source
 end 'sourceAt'
@@ -92,7 +92,7 @@ end 'a test of the runtime linked for the model resolves main to its IR, a drop 
 // to the routine that does nothing, which the link puts in its place in a program that reads no hash state.
 function startWritesHash(linked backend.Linked) returns bool
 	let symbol = ir.rtSymbol(ir.Rt.rtHashAtStart)
-	return resolved(linked, symbol: symbol) != resolved(linked, symbol: ir.unbracketedSymbol)
+	return driver.resolved(linked, symbol: symbol) != driver.resolved(linked, symbol: ir.unbracketedSymbol)
 end 'startWritesHash'
 
 // The programs are built without --hash-env, so what they link is what a program of a user's does.
@@ -128,7 +128,7 @@ test 'a test of the runtime linked for the model maps its code, its read-only da
 	let linked = program.image.linked
 	let segments = linked.segments()
 	if segments.count() != elfLoadSegments then panic("model image: {segments.count()} segments, not {elfLoadSegments}")
-	let entry = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtEntry))
+	let entry = driver.resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtEntry))
 	var holders = 0 as Count
 	for segment in segments 'segments'
 		if entry >= segment.address and entry - segment.address < segment.size 'holds'
@@ -151,10 +151,10 @@ test 'the function that says what the parking protocol owes is linked for the mo
 		default panic("model image: {owed} is not IR of the runtime")
 	end 'owed'
 	if modelProgramOf(schedulerFreeTest).image.linked.hasSymbol(owed) then panic("model image: {schedulerFreeTest}, which runs no scheduler, holds {owed}")
-	var made = TestDirectory.make("model-roots", of: scheduledTest)
-	let exe = compileRuntimeTestAt(runtimeTestFile(scheduledTest), made: made, name: "ordinary", target: ast.Target.linuxX64(), countAllocations: false, mapsSymbols: true)
-	if not linksDoor(exe, door: ir.Rt.rtStackSwitch) then panic("model image: the map of an ordinary build of {scheduledTest} names no switch of a stack")
-	if linksDoor(exe, door: ir.Rt.rtSchedOwed) then panic("model image: an ordinary build of {scheduledTest} holds {owed}")
+	var made = driver.TestDirectory.make("model-roots", of: scheduledTest)
+	let exe = driver.compileRuntimeTestAt(driver.runtimeTestFile(scheduledTest), made: made, name: "ordinary", target: ast.Target.linuxX64(), countAllocations: false, mapsSymbols: true)
+	if not driver.linksDoor(exe, door: ir.Rt.rtStackSwitch) then panic("model image: the map of an ordinary build of {scheduledTest} names no switch of a stack")
+	if driver.linksDoor(exe, door: ir.Rt.rtSchedOwed) then panic("model image: an ordinary build of {scheduledTest} holds {owed}")
 	made.ended()
 end 'the function that says what the parking protocol owes is linked for the model of a program that runs the scheduler, and for no other build'
 
@@ -167,10 +167,10 @@ let clocklessTest = "the-exit-door-of-a-plain-build-tests-for-a-cpu-profile-alon
 test 'a program for Linux looks for the clock of the vDSO at its start, and holds the call of it, whether its own code reads a clock or not'
 	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
 		for name in [clockTest, clocklessTest] 'programs'
-			var made = TestDirectory.make("vdso-clock", of: name)
-			let exe = compileRuntimeTestAt(runtimeTestFile(name), made: made, name: "ordinary", target: machine, countAllocations: false, mapsSymbols: true)
+			var made = driver.TestDirectory.make("vdso-clock", of: name)
+			let exe = driver.compileRuntimeTestAt(driver.runtimeTestFile(name), made: made, name: "ordinary", target: machine, countAllocations: false, mapsSymbols: true)
 			for door in [ir.Rt.rtVdsoAtStart, ir.Rt.rtClockGettime, ir.Rt.rtHostCall] as ir.RtList 'doors'
-				if not linksDoor(exe, door: door) then panic("model image: the map of {name} for {machine.name()} lacks {ir.rtSymbol(door)}")
+				if not driver.linksDoor(exe, door: door) then panic("model image: the map of {name} for {machine.name()} lacks {ir.rtSymbol(door)}")
 			end 'doors'
 			made.ended()
 		end 'programs'
@@ -263,12 +263,12 @@ function assertRunsAsNative(name String)
 end 'assertRunsAsNative'
 
 // assertRunsAsNativeUnder is assertRunsAsNative under the schedule the search draws for seed 0 over the program's calibration run
-// where searched holds, as maxon interp --model runs it, and under round robin otherwise.
+// where searched holds, as maxon-dev interp --model runs it, and under round robin otherwise.
 function assertRunsAsNativeUnder(name String, searched bool, layout ast.LayoutPurpose = ast.RuntimeSwitches.none().emittedLayout as ast.LayoutPurpose)
-	let file = runtimeTestFile(name)
+	let file = driver.runtimeTestFile(name)
 	var errs = diag.ErrorList.create(0)
-	let expect = readExpectation(file, errs: errs)
-	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {joinErrors(errs)}")
+	let expect = driver.readExpectation(file, errs: errs)
+	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {driver.joinErrors(errs)}")
 	let program = modelProgramAt(file, layout: layout)
 	var schedule = model.Schedule.roundRobin
 	if searched then schedule = model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound).switchPoints, processors: casewords.ProcessorChoices.every(), start: model.SearchStart.wholeRun)
@@ -276,7 +276,7 @@ function assertRunsAsNativeUnder(name String, searched bool, layout ast.LayoutPu
 	assertModelExit(name, outcome: outcome, expect: expect)
 end 'assertRunsAsNativeUnder'
 
-function assertModelExit(name String, consumes outcome model.ModelOutcome, expect Expectation)
+function assertModelExit(name String, consumes outcome model.ModelOutcome, expect driver.Expectation)
 	let text = outcome.text()
 	match consumes outcome.ending 'ending'
 		exited(code) then assertExited(name, code: code, out: outcome.out, err: outcome.err, expect: expect)
@@ -286,7 +286,7 @@ function assertModelExit(name String, consumes outcome model.ModelOutcome, expec
 	end 'ending'
 end 'assertModelExit'
 
-function assertExited(name String, code Count, out ByteArray, err ByteArray, expect Expectation)
+function assertExited(name String, code Count, out ByteArray, err ByteArray, expect driver.Expectation)
 	table.assertEqStr(String.from(err), expected: "", label: "what {name} wrote to its standard error under the model")
 	table.assertEqStr(String.from(out), expected: expect.stdout, label: "what {name} wrote to its standard output under the model")
 	if code != expect.exit as Count then panic("model run: {name} exited with {code} under the model, not {expect.exit}")
@@ -330,15 +330,15 @@ let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 
 
 // modelProgramOfSource is source, a test of the runtime called name, compiled for the machine model as modelProgramAt compiles it.
 function modelProgramOfSource(name String, source String, isHeld bool = false) returns ModelProgram
-	var made = TestDirectory.make("model-faults", of: name)
+	var made = driver.TestDirectory.make("model-faults", of: name)
 	let program = modelProgramAt(writtenSource(made, name: name, source: source), isHeld: isHeld)
 	made.ended()
 	return program
 end 'modelProgramOfSource'
 
 // writtenSource is the path of the file called name that it writes source to in a test's directory.
-function writtenSource(made TestDirectory, name String, source String) returns String
-	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+function writtenSource(made driver.TestDirectory, name String, source String) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{project.sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
 	return file
 end 'writtenSource'
@@ -348,8 +348,8 @@ end 'writtenSource'
 function outcomeOfSource(name String, source String, steps Count, races model.RaceMode) returns SourceRun
 	let program = modelProgramOfSource(name, source: source)
 	let main = mainOf(routineSteps(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen)))
-	let mainAt = resolved(program.image.linked, symbol: main)
-	let codeStart = resolved(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+	let mainAt = driver.resolved(program.image.linked, symbol: main)
+	let codeStart = driver.resolved(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
 	let outcome = runOnModel(program, file: name, schedule: model.Schedule.roundRobin, steps: steps, races: races)
 	return SourceRun.make(outcome, main: main, mainAt: mainAt, codeStart: codeStart)
 end 'outcomeOfSource'
@@ -535,8 +535,8 @@ let sleepingSteps = 60055 as Count
 let sleepingRuns = 2000 as Count
 
 test 'a run that passes its limit in any step of a sleep and of its call reports the whole dump of the state'
-	var made = TestDirectory.make("model-dump", of: "sleeping")
-	let file = FilePath.joinedSpelling(made.path, name: "sleeping{sourceExtension}")
+	var made = driver.TestDirectory.make("model-dump", of: "sleeping")
+	let file = FilePath.joinedSpelling(made.path, name: "sleeping{project.sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: sleepingSource) otherwise panic("model run: cannot write {file}")
 	let program = modelProgramAt(file)
 	var before = false
@@ -584,17 +584,17 @@ end 'a return changed to rt.returnPreempt goes through the stub on the machine m
 let unlinkedSource = "function main() returns ExitCode\n\tprint(\"\{__Raw.heapProfilePathAddress()\}\")\n\treturn 0\nend 'main'\n"
 
 test 'a program that the link refuses is an error of its compile for the machine model too'
-	var made = TestDirectory.make("model-run", of: "unlinked")
+	var made = driver.TestDirectory.make("model-run", of: "unlinked")
 	let file = writtenSource(made, name: "unlinked", source: unlinkedSource)
-	let process = TestProcess.start()
+	let process = driver.TestProcess.start()
 	var errs = diag.ErrorList.create(0)
 	var compiled = false
-	if let _ = try compileForModel(file, options: modelOptions(process.options(project.findHome(), cache: TestCache.cold), expect: Expectation.new()), reader: ModelReader.runs, errs: errs) 'linked'
+	if let _ = try compileForModel(file, options: modelOptions(process.options(project.findHome(), cache: driver.TestCache.cold), expect: driver.Expectation.new()), reader: ModelReader.runs, errs: errs) 'linked'
 		compiled = true
 	end 'linked'
 	process.ended()
 	made.ended()
 	if compiled then panic("model image: a program that the link refuses has an image")
 	let refused = "reaches 'rt.heapProfilePath', which no unit of the program defines"
-	if errs.count() != 1 or not joinErrors(errs).contains(refused) then panic("model image: expected one error that {refused}, got {joinErrors(errs)}")
+	if errs.count() != 1 or not driver.joinErrors(errs).contains(refused) then panic("model image: expected one error that {refused}, got {driver.joinErrors(errs)}")
 end 'a program that the link refuses is an error of its compile for the machine model too'

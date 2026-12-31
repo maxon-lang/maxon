@@ -34,126 +34,6 @@ test 'a report of the sanitizer once the ending has begun lists no green thread'
 	if not out.stderr.startsWith("sanitizer: ") or out.stderr.contains("green thread ") then panic("panic trace: the report lists the calls: {out.stderr}")
 end 'a report of the sanitizer once the ending has begun lists no green thread'
 
-// TracedRun is the run of a program that ended with exit 2: its standard error, the traces in it, what the link says of its
-// code, and its standard error as `debug --symbolize` names it.
-type TracedRun
-	var stderr as String
-	var traces as CallTraces
-	var named as String
-	// stoppedFrame is the frame, by the sidecar, of the function that holds the first call of the failing thread, 0 where that is outside the code.
-	var stoppedFrame as Count
-
-	static function make(consumes stderr String, consumes traces CallTraces, consumes named String, stoppedFrame Count) returns TracedRun
-		return TracedRun{stderr: stderr, traces: traces, named: named, stoppedFrame: stoppedFrame}
-	end 'make'
-
-	// trace is the one trace of the run.
-	function trace(what String) returns CallTrace
-		if traces.count() != 1 then panic("panic trace: {what} writes {traces.count()} traces, not one: {stderr}")
-		return traces.get(0).clone()
-	end 'trace'
-
-	// failing is what the first thread of the one trace lists: the failing one.
-	function failing(what String) returns TraceItems
-		let failed = self.trace(what)
-		return (try failed.threads.get(0) otherwise panic("panic trace: {what} lists no thread: {stderr}")).clone()
-	end 'failing'
-end 'TracedRun'
-
-// describedRun runs the executable built as name in made with its sidecar, names its traces by it, and holds the run to exit 2
-// and to traces that are its own program's.
-function describedRun(made TestDirectory, name String, code LinkedCode) returns TracedRun
-	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
-	let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "panic trace: {name}")
-	if target.shellExitCodeOf(out.status) != backend.fatalExitCode then panic("panic trace: {name} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
-	let traces = match consumes splitTraces(out.stderr) 'split'
-		parted(found, _) gives found
-		malformed(reason) gives panic("panic trace: {name}: {reason}: {out.stderr}")
-	end 'split'
-	for trace in traces 'traces'
-		try traceFault(trace, stream: out.stderr, code: code, childrenWrite: false) otherwise (fault) 'refused'
-			panic("panic trace: {name}: {fault.message()}: {out.stderr}")
-		end 'refused'
-	end 'traces'
-	return match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, _) gives tracedRun(reader, exe: exe, stderr: out.stderr, traces: traces)
-		refused(reason) gives panic("panic trace: the sidecar of {name} is refused: {reason}")
-	end 'loaded'
-end 'describedRun'
-
-function tracedRun(reader mxdbg.MxdbgReader, exe String, stderr String, consumes traces CallTraces) returns TracedRun
-	let frame = stoppedFrameOf(reader, traces: traces, stderr: stderr, what: exe)
-	return TracedRun.make(stderr.clone(), traces: traces, named: namedText(reader, exe: exe, text: stderr), stoppedFrame: frame)
-end 'tracedRun'
-
-function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr String, what String) returns Count
-	let first = try traces.get(0).threads.get(0).get(0) otherwise panic("panic trace: {what} lists no call: {stderr}")
-	var at as Count
-	match first 'first'
-		call(offset, _) then at = offset
-		outside then return 0
-		missing or
-		leftOut then panic("panic trace: {what} starts with no call: {stderr}")
-	end 'first'
-	let f = try reader.functionAt(at) otherwise panic("panic trace: no function of the sidecar holds 0x{at:x} of {what}: {stderr}")
-	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
-end 'stoppedFrameOf'
-
-function namedText(reader mxdbg.MxdbgReader, exe String, text String) returns String
-	return match consumes namedQuote(reader, sidecar: sidecarNameOf(exe), text: text) 'quote'
-		named(report) gives report
-		refused(reason) gives panic("panic trace: the text is refused, {reason}: {text}")
-	end 'quote'
-end 'namedText'
-
-// runtimeTraced is the run of source as a test of the runtime.
-function runtimeTraced(name String, source String) returns TracedRun
-	var made = TestDirectory.make("panictrace", of: name)
-	let compiled = switchedProbe(made, name: name, source: source, switches: ast.RuntimeSwitches.none(), what: "panic trace", describes: true)
-	let run = describedRun(made, name: name, code: compiled.generated.code)
-	made.ended()
-	return run
-end 'runtimeTraced'
-
-// requireInOrder holds text to each of parts, one after the other.
-function requireInOrder(text String, parts StringArray, what String)
-	var rest = text.clone()
-	for part in parts 'parts'
-		let found = try findText(rest, needle: part) otherwise panic("panic trace: {what} has no `{part}` in its place among {parts.joined(separator: ", ")}: {text}")
-		rest = rest.sliceBytes(found, endPos: rest.byteLength()).clone()
-	end 'parts'
-end 'requireInOrder'
-
-// requireInOrderWithout is requireInOrder of a text that holds no left.
-function requireInOrderWithout(text String, parts StringArray, left String, what String)
-	requireInOrder(text, parts: parts, what: what)
-	if text.contains(left) then panic("panic trace: {what} has `{left}`: {text}")
-end 'requireInOrderWithout'
-
-// recursiveCall is the body of a function of a depth that calls itself down to 0, so that no call of it is inlined whole, and does
-// last there.
-function recursiveCall(name String, last String) returns String
-	return "function {name}(n Depth) returns Depth\n\tif n > 0 then return try {name}(n - 1) + 1 otherwise 0\n\t{last}\nend '{name}'\n\n"
-end 'recursiveCall'
-
-let depthType = "typealias Depth = int(0 to i64.max)\n\n"
-
-// mainEnding is main of a program without the scheduler, whose one act is call.
-function mainEnding(call String) returns String
-	return "function main() returns ExitCode\n\treturn 0 if {call} == 0 else 1\nend 'main'\n"
-end 'mainEnding'
-
-// awaitsParkedMain is a function of a test of the runtime that returns once main has parked, for a list that is to say main waits: one
-// made sooner may find main running, or stopped by the freeze and so runnable. greenWaiting is stored once main's registers, which the
-// list walks from, are saved (leaveGreen).
-let awaitsParkedMain = "function awaitParkedMain()\n\tlet main = __Raw.loadAcquire(schedulerOfThread(), offset: schedMainGreenOffset)\n\twhile greenStatus(main) != greenWaiting 'parks'\n\t\tfreezeWait()\n\tend 'parks'\nend 'awaitParkedMain'\n"
-
-// failsOnThreadSource is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
-// program by a fatal error once main has parked.
-function failsOnThreadSource() returns String
-	return "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsOnceMainParks\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsOnceMainParks(context Count)\n\tawaitParkedMain()\n\truntimeFatal(\"raised on a thread\")\nend 'failsOnceMainParks'\n\n{awaitsParkedMain}"
-end 'failsOnThreadSource'
-
 // requireFaultWhileListing holds a test of the runtime that faults while it writes a trace to exit 2, the parts of what it was writing,
 // then the fault's line, and one trace at most.
 function requireFaultWhileListing(what String, source String, consumes listing StringArray)
@@ -219,15 +99,6 @@ let leafFaults = "function faulting(nowhere Count) returns Count\n\treturn __Raw
 
 // The call comes after the read, so the function has a frame and, on arm64, x30 still holds the return into caller.
 let framedFaults = "function faulting(nowhere Count) returns Count\n\tlet read = __Raw.loadWord(nowhere, offset: 0)\n\treturn __Raw.callCode1(__Raw.codeAddress(\"unreached\"), arg1: read)\nend 'faulting'\n\nfunction unreached(read Count) returns Count\n\treturn read\nend 'unreached'\n"
-
-function isLikely(item TraceItem) returns bool
-	return match item 'item'
-		call(_, likely) gives likely
-		outside or
-		missing or
-		leftOut gives false
-	end 'item'
-end 'isLikely'
 
 // likelyPlaces is the places in a list of the calls marked as only likely.
 function likelyPlaces(items TraceItems) returns String
@@ -356,9 +227,6 @@ test 'a recursion on the worker stack that fills its area lists its calls before
 	let run = runtimeTraced("worker-overflow", source: fillingAreas())
 	requireInOrderWithout(run.named, parts: ["panic: stack overflow\n", "\ngreen thread 0x", " running, id 1: ", "::filling at ", "::filling at ", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "areaGrown", what: "worker-overflow")
 end 'a recursion on the worker stack that fills its area lists its calls before the callers of the green thread'
-
-// missingCaller is what a list says where a caller may be left out.
-let missingCaller = "a caller may be missing"
 
 // tornDoors has the thread's list of nested doors begin at no address of a stack, as a failure may leave it.
 let tornDoors = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextNestedDoorOffset, value: 8)\n"

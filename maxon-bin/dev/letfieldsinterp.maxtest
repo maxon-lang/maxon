@@ -5,16 +5,16 @@
 
 // interpretedLends is the interpreter's run of source, the program name, lowered as compiler's lowered says, which must not
 // refuse it.
-function interpretedLends(compiler LendsCompiler, name String, source String, missesLetFields bool) returns interp.Outcome
+function interpretedLends(compiler driver.LendsCompiler, name String, source String, missesLetFields bool) returns interp.Outcome
 	var errs = diag.ErrorList.create(0)
 	let program = compiler.lowered(name, source: source, missesLetFields: missesLetFields, errs: errs)
-	if errs.count() > 0 then panic("let fields: {name} does not compile: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("let fields: {name} does not compile: {driver.joinErrors(errs)}")
 	return interpretedRun(program)
 end 'interpretedLends'
 
 // reportFaults is what keeps the first count programs of the case from being reported for their writes where the checker
 // takes a let field for a var.
-function reportFaults(compiler LendsCompiler, spec LendsSpec, refused LendsCase, count Count) returns String
+function reportFaults(compiler driver.LendsCompiler, spec driver.LendsSpec, refused driver.LendsCase, count Count) returns String
 	var faults = ""
 	let programs = spec.programsOf(refused)
 	for i in 0 upto count 'programs'
@@ -31,29 +31,29 @@ function reportFaults(compiler LendsCompiler, spec LendsSpec, refused LendsCase,
 end 'reportFaults'
 
 function departureText(out interp.Outcome) returns String
-	return "exit {interpretedExitCode(out)}:\n{interp.violationReportsText(out.violations, separator: newlineText)}{interp.oracleFailuresText(out.oracleFailures)}{out.stderr}"
+	return "exit {interpretedExitCode(out)}:\n{interp.violationReportsText(out.violations, separator: driver.newlineText)}{interp.oracleFailuresText(out.oracleFailures)}{out.stderr}"
 end 'departureText'
 
-function unreported(name String, write LetWrite, out interp.Outcome) throws RunFault
-	let named = write.named("{name}{sourceExtension}")
+function unreported(name String, write driver.LetWrite, out interp.Outcome) throws driver.RunFault
+	let named = write.named("{name}{project.sourceExtension}")
 	if out.violations.count() == 1 'one'
 		let report = out.violations.get(0)
 		if report.kind == ir.letFieldViolation and report.text.contains(named) then return
 	end 'one'
-	throw RunFault.failed("{name} is not reported as one change {named} but ends with {departureText(out)}")
+	throw driver.RunFault.failed("{name} is not reported as one change {named} but ends with {departureText(out)}")
 end 'unreported'
 
-function uncleanRun(name String, out interp.Outcome) throws RunFault
+function uncleanRun(name String, out interp.Outcome) throws driver.RunFault
 	let code = interpretedExitCode(out)
 	if code == 0 and out.stderr == "" and out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and not out.deadlocked and not out.unmodelled.isMet() then return
-	throw RunFault.failed("{name} does not run clean: {departureText(out)}")
+	throw driver.RunFault.failed("{name} does not run clean: {departureText(out)}")
 end 'uncleanRun'
 
 test 'a write of each kind through a let field is reported where the checker takes a let field for a var'
-	let spec = LendsSpec.read()
-	let compiler = LendsCompiler.start()
+	let spec = driver.LendsSpec.read()
+	let compiler = driver.LendsCompiler.start()
 	var faults = ""
-	for refused in sampledCases() 'cases'
+	for refused in driver.sampledCases() 'cases'
 		faults = "{faults}{reportFaults(compiler, spec: spec, refused: refused, count: 1)}"
 	end 'cases'
 	compiler.process.ended()
@@ -65,10 +65,10 @@ end 'a write of each kind through a let field is reported where the checker take
 let shedSource = "typealias Amount = int(0 to 1000000)\n\ntype Counting implements SheddingPolicy with Sampler.Message\n\tvar seen as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\tstatic function admit(arrival Arrival, message Sampler.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Sampler.Message)\n\t\tself.seen = try self.seen + 1 otherwise 0\n\tend 'shed'\nend 'Counting'\n\nservice Sampler has stopPolicy Drain\n\tlet sampler as Counting\n\n\tstatic function create(consumes sampler Counting) returns Self\n\t\treturn Self\{sampler: sampler\}\n\tend 'create'\n\n\texport function hold()\n\t\tsleep(10)\n\tend 'hold'\n\n\texport function sample(n Amount) has backlogPolicy self.sampler\n\t\tprint(\"\{n\}\\n\")\n\tend 'sample'\nend 'Sampler'\n\nfunction main() returns ExitCode\n\tlet s = spawn Sampler.create(Counting.create())\n\ttry s.hold() otherwise ignore\n\tfor i in 1 to 10 'send'\n\t\ttry s.sample(i) otherwise ignore\n\tend 'send'\n\ts.stop()\n\treturn 0\nend 'main'\n"
 
 test 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
-	let compiler = LendsCompiler.start()
+	let compiler = driver.LendsCompiler.start()
 	let out = interpretedLends(compiler, name: "policy", source: shedSource, missesLetFields: true)
 	compiler.process.ended()
-	try unreported("policy", write: LetWrite.of("Sampler", field: "sampler", line: 20), out: out) otherwise (fault) 'fault'
+	try unreported("policy", write: driver.LetWrite.of("Sampler", field: "sampler", line: 20), out: out) otherwise (fault) 'fault'
 		panic("let fields:\n{fault.message()}")
 	end 'fault'
 	return
@@ -77,10 +77,10 @@ end 'the shed of a policy that a let field holds is reported where the checker t
 // legalFaults is what keeps each legal case from running clean, the checker taking a let field for a var where
 // missesLetFields says.
 function legalFaults(missesLetFields bool) returns String
-	let spec = LendsSpec.read()
-	let compiler = LendsCompiler.start()
+	let spec = driver.LendsSpec.read()
+	let compiler = driver.LendsCompiler.start()
 	var faults = ""
-	for name in legalLendsCaseNames() 'cases'
+	for name in driver.legalLendsCaseNames() 'cases'
 		if try uncleanRun(name, out: interpretedLends(compiler, name: name, source: spec.sourceOf(name), missesLetFields: missesLetFields)) 'passed'
 			continue 'cases'
 		end 'passed' else (fault) 'fault'

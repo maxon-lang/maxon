@@ -70,6 +70,12 @@ release's version as its heading when the release is cut.
   whose only operations that can fail stand after a call of such a function covers nothing (`E3944`).
   Fix: delete the statements after the call, which never run, and the `try` block around them.
 
+#### Commands
+
+- `maxon fix` refuses a spec file, and a directory of them: the compiler's development program fixes them, and `maxon`
+  names the command that does. 0.8.0 rewrote the blocks of the file.
+  Fix: build the compiler from its checkout and run `maxon-dev fix <path>`.
+
 ## 0.8.0 — 2026-12-31
 
 Maxon programs can now call C libraries, make and extract archives, and profile themselves. Green threads start small, so

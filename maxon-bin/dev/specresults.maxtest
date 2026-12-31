@@ -2,7 +2,7 @@ let onlyKeptKey = "a.md: test"
 
 // replayedOutcome is the outcome that a kept run whose one result, of the test onlyKeptKey, is kept replays for the first test of
 // the run. It throws where it replays none.
-function replayedOutcome(kept TestResult, key String, reruns bool) returns TestOutcome throws Miss
+function replayedOutcome(kept TestResult, key String, reruns bool) returns TestOutcome throws driver.Miss
 	var keys = ast.StringList.create(0)
 	keys.push(onlyKeptKey)
 	var results = ResultList.create(0)
@@ -41,11 +41,11 @@ function runFilteredSpec(specs String, flag1 String, flag2 String) returns ExitC
 end 'runFilteredSpec'
 
 test 'filtered --save-results writes only the selected tests, replay under the same selection succeeds and another exits 3, and --only-scoped-elsewhere is refused'
-	var made = TestDirectory.make("spec-results", of: "filtered")
+	var made = driver.TestDirectory.make("spec-results", of: "filtered")
 	let specs = made.madeBelow("specs")
-	writeTestFile(FilePath.joinedSpelling(specs, name: "alpha.md"), text: "# alpha\n\n## Tests\n\n<!-- test: one -->\n<!-- skip: waits on maxon-lang/maxon#1, one -->\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n\n<!-- test: two -->\n<!-- skip: waits on maxon-lang/maxon#1, two -->\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n")
+	driver.writeTestFile(FilePath.joinedSpelling(specs, name: "alpha.md"), text: "# alpha\n\n## Tests\n\n<!-- test: one -->\n<!-- skip: waits on maxon-lang/maxon#1, one -->\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n\n<!-- test: two -->\n<!-- skip: waits on maxon-lang/maxon#1, two -->\n```maxon\nfunction main()\nend 'main'\n```\n```exitcode\n0\n```\n")
 	let saved = FilePath.joinedSpelling(made.path, name: "saved.tsv")
-	if runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{commandline.saveResultsFlag}{saved}") != 0 'saveFailed'
+	if runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{saveResultsFlag}{saved}") != 0 'saveFailed'
 		panic("specresults: filtered --save-results failed")
 	end 'saveFailed'
 	let text = try project.readTextFile(saved) otherwise panic("specresults: filtered --save-results wrote no file")
@@ -58,12 +58,12 @@ test 'filtered --save-results writes only the selected tests, replay under the s
 	if only.spec != "alpha.md" or only.test != "one" or only.outcome != specresults.Outcome.skipped 'rowMismatch'
 		panic("specresults: unexpected saved row {specresults.keyOf(only.spec, test: only.test)}")
 	end 'rowMismatch'
-	let replayedSame = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{commandline.replayResultsFlag}{saved}")
+	let replayedSame = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{replayResultsFlag}{saved}")
 	if replayedSame != 0 then panic("specresults: replay under the same selection exited {replayedSame}, expected 0")
-	let replayedOther = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/two", flag2: "{commandline.replayResultsFlag}{saved}")
+	let replayedOther = runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/two", flag2: "{replayResultsFlag}{saved}")
 	if replayedOther != replayRefusedExitCode then panic("specresults: replay under another selection exited {replayedOther}, expected {replayRefusedExitCode}")
-	let refused = runFilteredSpec(specs, flag1: commandline.onlyScopedElsewhereFlag, flag2: "{commandline.saveResultsFlag}{saved}")
-	let specRefused = commandline.refusedExitCodeOf(commandline.specTestCommandName)
+	let refused = runFilteredSpec(specs, flag1: onlyScopedElsewhereFlag, flag2: "{saveResultsFlag}{saved}")
+	let specRefused = commandline.refusedExitCode
 	if refused != specRefused then panic("specresults: --only-scoped-elsewhere with --save-results exited {refused}, expected {specRefused}")
 	made.ended()
 end 'filtered --save-results writes only the selected tests, replay under the same selection succeeds and another exits 3, and --only-scoped-elsewhere is refused'
@@ -81,20 +81,20 @@ function expectSpecRefused(path String, home ast.Home, pathNeedle String, reason
 		refused(reason) then requireSpecRefusal(reason, pathNeedle: pathNeedle, reasonNeedle: reasonNeedle)
 	end 'loaded'
 	let exit = testCommandIn([commandline.specTestCommandName, path.clone()], home: home.clone(), mode: TestMode.specs)
-	if exit != diagnosticsExitCode then panic("specresults: spec-test on {path} exited {exit}, expected {diagnosticsExitCode}")
+	if exit != driver.diagnosticsExitCode then panic("specresults: spec-test on {path} exited {exit}, expected {driver.diagnosticsExitCode}")
 end 'expectSpecRefused'
 
 test 'spec-test and fix refuse an empty test marker and a spec file name holding the key separator'
-	var made = TestDirectory.make("spec-results", of: "malformed")
+	var made = driver.TestDirectory.make("spec-results", of: "malformed")
 	let emptySpec = FilePath.joinedSpelling(made.path, name: "empty.md")
 	let emptyText = "# empty\n\n## Tests\n\n<!-- test: -->\n```maxon\nfunction main()\nend 'main'\n```\n"
-	writeTestFile(emptySpec, text: emptyText)
+	driver.writeTestFile(emptySpec, text: emptyText)
 	let home = project.findHome()
 	expectSpecRefused(emptySpec, home: home, pathNeedle: "{emptySpec}:5:", reasonNeedle: "test marker has no name")
 	var fixPaths = ast.StringList.create(0)
 	fixPaths.push(emptySpec.clone())
 	let fixExit = runFixes(fixPaths, checkOnly: true, options: made.process.options(home.clone()), choices: false)
-	if fixExit != diagnosticsExitCode then panic("specresults: fix on empty marker exited {fixExit}, expected {diagnosticsExitCode}")
+	if fixExit != driver.diagnosticsExitCode then panic("specresults: fix on empty marker exited {fixExit}, expected {driver.diagnosticsExitCode}")
 	match fixSpecText("empty.md", text: emptyText, exe: "", given: made.process.options(home.clone()), choices: false) 'fixText'
 		fixed(_) panic("specresults: fixSpecText accepted empty test marker")
 		refused(reason) then requireSpecRefusal(reason, pathNeedle: "empty.md:5:", reasonNeedle: "test marker has no name")
@@ -105,7 +105,7 @@ test 'spec-test and fix refuse an empty test marker and a spec file name holding
 end 'spec-test and fix refuse an empty test marker and a spec file name holding the key separator'
 
 test 'fix refuses the text of a case that stages itself in the library or runtime, which lies below no specs of a home'
-	var made = TestDirectory.make("spec-results", of: "staged")
+	var made = driver.TestDirectory.make("spec-results", of: "staged")
 	let head = "# staged\n\n## Tests\n\n<!-- test: staged.case -->\n"
 	let tail = "```exitcode\n0\n```\n"
 	let main = "// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -120,7 +120,7 @@ test 'fix refuses the text of a case that stages itself in the library or runtim
 end 'fix refuses the text of a case that stages itself in the library or runtime, which lies below no specs of a home'
 
 // requireFixRefusesStaging is that fixSpecText refuses text at line, naming written as what stages the case.
-function requireFixRefusesStaging(text String, line Count, written String, given Options)
+function requireFixRefusesStaging(text String, line Count, written String, given driver.Options)
 	match fixSpecText("staged.md", text: text, exe: "", given: given, choices: false) 'fixText'
 		fixed(_) panic("specresults: fixSpecText accepted {written}")
 		refused(reason) then requireSpecRefusal(reason, pathNeedle: "staged.md:{line}:", reasonNeedle: "{written}: only a spec below the specs of the compiler's checkout may stage a case in the library or runtime")
@@ -132,10 +132,10 @@ test 'leftOutReason keeps summary priority: passed before, then expects no compi
 	bothErrorAndElsewhere.onlyErrors = true
 	bothErrorAndElsewhere.onlyScopedElsewhere = true
 	let runA = unwrittenRun(bothErrorAndElsewhere, before: PassedRows.create(0), host: "arm64-macos")
-	let noErrorJob = SpecJob.make(0, key: "a.md: plain", test: SpecTest.make("plain"), listed: true, byHand: false, replayed: JobReplay.notReplayed)
+	let noErrorJob = SpecJob.make(0, key: "a.md: plain", test: driver.SpecTest.make("plain"), listed: true, byHand: false, replayed: JobReplay.notReplayed)
 	if runA.leftOutReason(noErrorJob) != expectsNoErrorReason then panic("specresults: --only-errors --only-scoped-elsewhere gave \"{runA.leftOutReason(noErrorJob)}\", want \"{expectsNoErrorReason}\"")
-	var errorTest = SpecTest.make("err")
-	errorTest.fences.push(SpecFence.make(compilerErrorFence, line: 0, open: 0, start: 0, finish: 0, after: 0))
+	var errorTest = driver.SpecTest.make("err")
+	errorTest.fences.push(driver.SpecFence.make(driver.compilerErrorFence, line: 0, open: 0, start: 0, finish: 0, after: 0))
 	let errorJob = SpecJob.make(0, key: "a.md: err", test: errorTest, listed: true, byHand: false, replayed: JobReplay.notReplayed)
 	if runA.leftOutReason(errorJob) != notScopedElsewhereReason then panic("specresults: error test not scoped elsewhere gave \"{runA.leftOutReason(errorJob)}\", want \"{notScopedElsewhereReason}\"")
 	var bothSkipAndError = SpecOptions.new()

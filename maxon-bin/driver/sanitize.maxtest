@@ -1,102 +1,3 @@
-// A program a plant goes into keeps room past its collection's count that holds what its elements held, so a plain build
-// that reads or writes at the count prints what the program prints unplanted.
-let elementReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(16)\n\tcounts.truncate(8)\n\tif 1 < counts.count() then print(\"\{counts.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
-
-let plantedFunction = "main"
-
-// plantedViolation is the kind of violation that plant is.
-function plantedViolation(plant AccessPlant) returns Count
-	return match plant 'plant'
-		elementRead or
-		byteRead or
-		byteWrite or
-		wordRead or
-		wordWrite or
-		elementRemove or
-		emptyPop gives ir.provenAccessViolation
-		emptySlot gives ir.emptySlotReadViolation
-	end 'plant'
-end 'plantedViolation'
-
-// runtimeSanitizing is the host's runtime prepared for made's process, with --sanitize where sanitizes says.
-function runtimeSanitizing(made TestDirectory, sanitizes bool) returns SharedRuntime
-	var switches = ast.RuntimeSwitches.none()
-	switches.sanitizes = sanitizes
-	return runtimePreparedWith(made, switches: switches, cache: TestCache.cold)
-end 'runtimeSanitizing'
-
-// plantedBuild compiles source as the program name in made on shared, with plant in its main and debug info where debugInfo
-// says, keeping its IR as lowered for the interpreter.
-function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, debugInfo bool) returns CompiledProgram
-	var options = testOptions(shared.blankOptions())
-	options.keepsLowered = true
-	options.debugInfo = debugInfo
-	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
-end 'plantedBuild'
-
-function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, consumes options Options) returns CompiledProgram
-	var planted = options
-	planted.plant = plant.clone()
-	var errs = diag.ErrorList.create(0)
-	let compiled = compileOn(shared, source: ProgramSource.held("{name}{sourceExtension}", text: source.clone()), output: stagedExecutable(made.path, name: name, target: hostTarget()), options: planted, errs: errs)
-	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
-	return compiled
-end 'plantedBuildWith'
-
-// builtRun is the run of the program name that made holds.
-function builtRun(made TestDirectory, name String) returns ProgramOutput
-	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), arguments: StringArray.create(0), what: "sanitize: {name}")
-end 'builtRun'
-
-// cleanRun is what the program name in made prints, which must end with exit 0 and write no report of --sanitize.
-function cleanRun(made TestDirectory, name String) returns String
-	let out = builtRun(made, name: name)
-	if target.shellExitCodeOf(out.status) != 0 or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
-	return out.stdout.clone()
-end 'cleanRun'
-
-// reportText is what the program name in made writes to standard error, which must end with exit sanitizerExitCode.
-function reportText(made TestDirectory, name String) returns String
-	let out = builtRun(made, name: name)
-	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
-	return out.stderr.clone()
-end 'reportText'
-
-// sanitizerReport is the first line of the report that the program name in made ends with.
-function sanitizerReport(made TestDirectory, name String) returns String
-	return (try reportText(made, name: name).split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
-end 'sanitizerReport'
-
-// expectSanitizedRunsAsPlain compiles source as the programs label-plain and label-checked, on plain and on sanitized, and
-// holds the sanitized build to printing what the plain one prints, with no report of --sanitize.
-function expectSanitizedRunsAsPlain(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String)
-	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: TestPlant.clean, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: TestPlant.clean, debugInfo: false)
-	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: cleanRun(made, name: "{label}-plain"), label: "what a sanitized build of {label} prints")
-end 'expectSanitizedRunsAsPlain'
-
-// itemSource keeps a record with a String in a slot, which boxes it, and changes its field last, after it has used it.
-let itemSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\tprint(\"n is held in a record of its own, with \{item.n\}\\n\")\n\titem.n = 7\n\treturn 0\nend 'main'\n"
-
-// frozenSource freezes a record and copies the frozen value, whose count the drops of both give back, and reads the record
-// before the copy, so that no plant has the program read a freed box.
-let frozenSource = "type Item\n\tvar n as Count\n\n\tstatic function make(n Count) returns Item\n\t\treturn Item\{n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tlet kept = freeze(Item.make(5))\n\tlet first = kept.n\n\tlet more = kept.clone()\n\tprint(\"\{first\}\\n\")\n\treturn 0\nend 'main'\n"
-
-// unionSource keeps a union with a String in a box and reads it before its drop.
-let unionSource = "union Held\n\tempty\n\ttext(value String, n Count)\nend 'Held'\n\nfunction held() returns Held\n\treturn Held.text(\"text held in a box of its own \{1\}\", n: 5)\nend 'held'\n\nfunction countOf(h Held) returns Count\n\treturn match h 'h'\n\t\tempty gives 0\n\t\ttext(_, n) gives n\n\tend 'h'\nend 'countOf'\n\nfunction main() returns ExitCode\n\tlet h = held()\n\tprint(\"\{countOf(h)\}\\n\")\n\treturn 0\nend 'main'\n"
-
-function heapPlantSource(plant HeapPlant) returns String
-	return match plant 'plant'
-		doubleDrop or
-		storeAfterDrop or
-		droppedDrop gives itemSource
-		copyAfterDrop or
-		releaseTwice or
-		retypedDrop gives frozenSource
-		unionDoubleDrop gives unionSource
-	end 'plant'
-end 'heapPlantSource'
-
 // liveFillSource clones and drops a String, a byte array, an array and a record whose first byte or word is the fill of a
 // freed box, so that their routines ask the read door, which returns, and go on with what they hold.
 let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar mark as Count\n\tvar text as String\n\n\tstatic function make(mark Count, consumes text String) returns Marked\n\t\treturn Marked\{mark: mark, text: text\}\n\tend 'make'\nend 'Marked'\n\nfunction main() returns ExitCode\n\tlet text = \"????????????????????????????????????????\{1\}\"\n\tlet more = text.clone()\n\tvar bytes = text.toByteArray()\n\tbytes.push(63)\n\tlet kept = bytes.clone()\n\tvar counts = Counts.create(4)\n\tcounts.truncate(0)\n\tcounts.push(0x3F3F3F3F3F3F3F3F)\n\tcounts.push(7)\n\tlet copies = counts.clone()\n\tvar item = Marked.make(5, text: text.clone())\n\titem.mark = 0x3F3F3F3F3F3F3F3F\n\tlet other = item.clone()\n\tprint(\"\{more\}\\n\{kept.count()\} \{try kept.get(0) otherwise 0\}\\n\{try copies.get(0) otherwise 0\} \{try copies.get(1) otherwise 0\}\\n\{other.mark\} \{other.text\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -132,10 +33,6 @@ test 'a sanitized build of a program that listens is built and runs clean'
 	made.ended()
 end 'a sanitized build of a program that listens is built and runs clean'
 
-function exitedWith(code ExitInt, stderr String) returns ProgramOutput
-	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
-end 'exitedWith'
-
 function reportOfRun(code ExitInt, stderr String) returns String throws Miss
 	return try sanitizerReportOf(exitedWith(code, stderr: stderr))
 end 'reportOfRun'
@@ -168,7 +65,7 @@ test 'a report of --sanitize names the file, line and column of its access where
 	let unlocated = sanitizerReport(made, name: "unlocated")
 	made.ended()
 	let access = ir.accessName(ir.AccessKind.elementRead)
-	table.assertEqStr(located, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction} (located{sourceExtension}:{locatedSite}): {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build with debug info")
+	table.assertEqStr(located, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction} (located{project.sourceExtension}:{locatedSite}): {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build with debug info")
 	table.assertEqStr(unlocated, expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {access} at index 8, count 8{ir.provenAccessViolationTail}", label: "the report of a build without debug info")
 end 'a report of --sanitize names the file, line and column of its access where the build has debug info, and its function alone where it has none'
 
@@ -203,8 +100,8 @@ function stagedProgram(shared SharedRuntime, made TestDirectory, name String, ca
 	let root = FilePath.joinedSpelling(made.path, name: name)
 	let lib = FilePath.joinedSpelling(root, name: calleeModule)
 	try Directory.createAll(try FilePath.from(lib) otherwise panic("sanitize: {lib} is not a path")) otherwise panic("sanitize: cannot make {lib}")
-	writeSource(FilePath.joinedSpelling(root, name: "main{sourceExtension}"), text: caller)
-	writeSource(FilePath.joinedSpelling(lib, name: "{calleeModule}{sourceExtension}"), text: callee)
+	writeSource(FilePath.joinedSpelling(root, name: "main{project.sourceExtension}"), text: caller)
+	writeSource(FilePath.joinedSpelling(lib, name: "{calleeModule}{project.sourceExtension}"), text: callee)
 	var options = testOptions(shared.blankOptions())
 	options.keepsIrText = true
 	options.emitIr = true

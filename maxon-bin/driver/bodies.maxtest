@@ -1,33 +1,3 @@
-// treeAt is the path of a file or a tree of the checkout, which a test runs at no fixed place of.
-function treeAt(path String) returns String
-	let library = foundTier(checkoutHome().library)
-	let root = try (try FilePath.from(library) otherwise panic("the library has no path")).parent() otherwise panic("the library has no directory")
-	return FilePath.joinedSpelling(root.path, name: path)
-end 'treeAt'
-
-function testBuildOptions(given Options) returns Options
-	var options = testOptions(given)
-	if given.cacheDir != "" then takeCache(options, dir: given.cacheDir, compiler: given.compiler)
-	return options
-end 'testBuildOptions'
-
-// compiledRuntime is the runtime compiled with options, for the compiles of a test to share.
-function compiledRuntime(options Options) returns SharedRuntime
-	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(options, errs: errs)
-	if errs.count() > 0 then panic("the runtime does not compile: {joinErrors(errs)}")
-	return shared
-end 'compiledRuntime'
-
-// settledStore waits until store has written every record put through it, since a compile reads only the records written when
-// it began (StoreIndex.load): a test that compiles again after a compile waits here between them.
-function settledStore(store HeldStore)
-	match store 'store'
-		retained(writer) then awaitAppends(writer)
-		unopened then panic("test: a compile with no writer of the build cache (Options.store) waits for its records")
-	end 'store'
-end 'settledStore'
-
 // settledBuild builds the project at path to output with options, and waits until the records it put are written (settledStore).
 function settledBuild(path String, output String, options Options) returns PathBuild
 	let built = buildPath(path, output: output, options: options, hold: BuildControl.free).unstopped()
@@ -52,15 +22,6 @@ function checkedCleanly(mutates p ast.Project, makesProgram bool, mutates errs d
 	end 'failed'
 	return checked
 end 'checkedCleanly'
-
-// loweredOneFile is lowerAndLocate of the program that is the one file text, named path, loaded into p, or nothing where it
-// does not load.
-function loweredOneFile(mutates p ast.Project, path String, text String, options Options, mutates errs diag.ErrorList) returns Generated
-	p.sourceOrder = options.sourceOrder
-	project.loadSourceInto(p, path: path, text: text, errs: errs)
-	if errs.count() > 0 then return Generated.nothing()
-	return lowerAndLocate(p, options: options, errs: errs)
-end 'loweredOneFile'
 
 // loweredInTest is the errors of the lowering of the program of text, called path, against the checkout's runtime and library
 // as the corpus compiles it, in a process of its own.
@@ -361,51 +322,10 @@ end 'a write through a lender with an error adds no error of its own'
 // call through an interface names no function, whose entry gives the runtime for its module.
 test 'a build that compiles the runtime refuses the default of a requirement that a call through its interface leaves out'
 	var made = TestDirectory.make("requirement-default", of: "program")
-	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: "interface Shape\n\tfunction at(a Count = 7) returns Count\nend 'Shape'\n\nfunction over(s Shape) returns Count\n\treturn s.at()\nend 'over'\n\ntype Box implements Shape\n\tvar n as Count\n\n\tstatic function make() returns Box\n\t\treturn Box\{n: 1\}\n\tend 'make'\n\n\tfunction at(a Count = 1) returns Count\n\t\treturn a\n\tend 'at'\nend 'Box'\n\nfunction main() returns ExitCode\n\tprint(\"\{over(Box.make())\}\\n\")\n\treturn 0\nend 'main'\n")
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{project.sourceExtension}"), text: "interface Shape\n\tfunction at(a Count = 7) returns Count\nend 'Shape'\n\nfunction over(s Shape) returns Count\n\treturn s.at()\nend 'over'\n\ntype Box implements Shape\n\tvar n as Count\n\n\tstatic function make() returns Box\n\t\treturn Box\{n: 1\}\n\tend 'make'\n\n\tfunction at(a Count = 1) returns Count\n\t\treturn a\n\tend 'at'\nend 'Box'\n\nfunction main() returns ExitCode\n\tprint(\"\{over(Box.make())\}\\n\")\n\treturn 0\nend 'main'\n")
 	var options = made.process.options(project.findHome())
 	options.answersErrors = true
 	let built = buildPath(made.path, output: stagedExecutable(made.path, name: "program", target: hostTarget()), options: options, hold: BuildControl.free).unstopped()
 	made.ended()
 	if built.errors.count() != 1 or built.errors.get(0).code != diag.errUnsupportedFeature then panic("the build reports {joinErrors(built.errors)}, not the refusal of the requirement's default alone")
 end 'a build that compiles the runtime refuses the default of a requirement that a call through its interface leaves out'
-
-let loopbackHost = "127.0.0.1"
-
-// How long a program waits for the test it connects to.
-let connectMs = 10000
-
-// runtimeSupport is the text of the corpus's support files of the runtime that names names, for a test of the runtime that lies
-// outside the corpus, where a directive names none.
-function runtimeSupport(names StringArray) returns String
-	let support = FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: project.supportDirName), name: "runtime")
-	var texts = StringArray.create(0)
-	for name in names 'names'
-		texts.push(readText(FilePath.joinedSpelling(support, name: "{name}{sourceExtension}")))
-	end 'names'
-	return texts.joined(separator: "\n")
-end 'runtimeSupport'
-
-// requireEach holds text, which what names, to hold each of wanted.
-function requireEach(text String, wanted StringArray, what String)
-	for needle in wanted 'wanted'
-		if not text.contains(needle) then panic("{what} holds no `{needle}`: {text}")
-	end 'wanted'
-end 'requireEach'
-
-// lineOf is the next line that a reader gives, trimmed.
-function lineOf(mutates reader ChildOutputReader, what String) returns String
-	return match consumes (try reader.readLine() otherwise panic("runners: the {what} cannot be read")) 'line'
-		line(text) gives text.trim().clone()
-		ended gives panic("runners: the {what} ended without a line")
-	end 'line'
-end 'lineOf'
-
-// compiledRuntimeTest is the test of the runtime at file compiled alone with options, to the executable at output.
-function compiledRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
-	return CompileStart.alone(options, compilesRuntime: true, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: output, errs: errs)
-end 'compiledRuntimeTest'
-
-// resolved is the address symbol resolves to, which the test needs the link to keep.
-function resolved(linked backend.Linked, symbol String) returns Count
-	return try linked.resolve(symbol) otherwise panic("model image: {symbol} resolves to nothing the link keeps")
-end 'resolved'

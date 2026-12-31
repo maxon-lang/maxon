@@ -267,8 +267,8 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	var scannedTexts as Array with project.SourceFileList
 	// activeStations are the handles of all Stations spawned so far, for stopAsked.
 	var activeStations as Array with Station.handle
-	// wake is the current Signal the coordinator awaits, replaced each time stations are spawned.
-	var wake as Signal.handle
+	// wake is the current Wakeup the coordinator awaits, replaced each time stations are spawned.
+	var wake as Wakeup.handle
 	// pendingRequests and paused hold a pending Station spawn request from Stage.reach.
 	var pendingRequests as Array with StationRequest
 	var paused as ReachPause
@@ -291,7 +291,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	// statics is what the program stage read of the static libraries that the program names, whose parts the link takes.
 	var statics as StaticLibraries
 
-	static function create(consumes p ast.Project, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Signal.handle, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Wakeup.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -340,7 +340,7 @@ service ProjectStation implements StoreReader has stopPolicy Drain
 	end 'poll'
 
 	// resumeStations installs the newly spawned Station handles and resumes dispatching Stage.reach's dependents.
-	export function resumeStations(mutates self, consumes spawned Array with SpawnedStation, consumes nextWake Signal.handle)
+	export function resumeStations(mutates self, consumes spawned Array with SpawnedStation, consumes nextWake Wakeup.handle)
 		wake = nextWake
 		var pausedStep as PausedReach
 		match consumes exchange(paused, value: ReachPause.running) 'p'
@@ -786,23 +786,23 @@ type Context
 	end 'seatAt'
 end 'Context'
 
-// Signal is a service that runs nothing: whoever holds its handle asks it to stop to tell the one that waits on its owner that
+// Wakeup is a service that runs nothing: whoever holds its handle asks it to stop to tell the one that waits on its owner that
 // what it waits for has come, as the project does once the compile has ended (ProjectStation.answer), and a board of tests when
 // it has work for a lane that rests (Resting). It stands for a deferred reply, since the compiler's own source names no library
 // module, whose ReplyStopped that reply would name.
-service Signal has stopPolicy Drain
+export service Wakeup has stopPolicy Drain
 	var unused as bool
 
-	static function create() returns Self
+	export static function create() returns Self
 		return Self{unused: false}
 	end 'create'
-end 'Signal'
+end 'Wakeup'
 
-// awaitSignal waits until a holder of a handle of signal has asked it to stop, and ends it. A stop() alone would ask that itself.
-function awaitSignal(consumes signal Signal.owner)
-	await signal.stopped()
-	signal.stop()
-end 'awaitSignal'
+// awaitWakeup waits until a holder of a handle of wakeup has asked it to stop, and ends it. A stop() alone would ask that itself.
+export function awaitWakeup(consumes wakeup Wakeup.owner)
+	await wakeup.stopped()
+	wakeup.stop()
+end 'awaitWakeup'
 
 // VerdictEnd is what a compile ended with of the verdict that its caller asked for (EndTaker.verdict).
 union VerdictEnd
@@ -958,7 +958,7 @@ type PreparedCompile
 		var timings = Timings.off()
 		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
-		var signal = spawn Signal.create()
+		var signal = spawn Wakeup.create()
 		let project = spawn ProjectStation.create(p, errs: errs, makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
 			by(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
@@ -1031,10 +1031,10 @@ function noReachPause(_ ProjectStation.handle, _ Count)
 end 'noReachPause'
 
 // runCoordinator awaits signals from project, spawning Stations whenever Stage.reach requests them, until the compile ends.
-function runCoordinator(consumes first Signal.owner, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns CompileEnd
+function runCoordinator(consumes first Wakeup.owner, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns CompileEnd
 	var signal = first
 	while true 'run'
-		awaitSignal(signal)
+		awaitWakeup(signal)
 		let step = await (try project.poll() otherwise panic("driver: the project's service ended before the compile"))
 		match consumes step 'step'
 			done(given) then return given
@@ -1043,13 +1043,13 @@ function runCoordinator(consumes first Signal.owner, project ProjectStation.hand
 	end 'run'
 end 'runCoordinator'
 
-function pauseAndSpawnStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns Signal.owner
+function pauseAndSpawnStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns Wakeup.owner
 	onReachPause(project, requests.count())
 	return spawnRequestedStations(requests, project: project, owners: owners)
 end 'pauseAndSpawnStations'
 
 // spawnRequestedStations spawns Stations for newly reached library modules, delivers them to project, and returns the next Signal.
-function spawnRequestedStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner) returns Signal.owner
+function spawnRequestedStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner) returns Wakeup.owner
 	var held = requests
 	var spawned as Array with SpawnedStation
 	spawned = Array.create(0)
@@ -1058,7 +1058,7 @@ function spawnRequestedStations(consumes requests Array with StationRequest, pro
 		spawned.push(SpawnedStation.make(req.slot, handle: st.handle))
 		owners.push(st)
 	end 'spawn'
-	let next = spawn Signal.create()
+	let next = spawn Wakeup.create()
 	try project.resumeStations(spawned, nextWake: next.handle) otherwise panic("driver: the project's service ended before the compile")
 	return next
 end 'spawnRequestedStations'

@@ -4,16 +4,16 @@
 
 // ModelVerdictKind is how a run on the machine model compares with the program's directives: it is what they say, it ends in
 // a gap that they do not excuse, which the model has to gain a meaning for, or it ends or writes otherwise.
-export enum ModelVerdictKind
+enum ModelVerdictKind
 	passed
 	gapped
 	failed
 end 'ModelVerdictKind'
 
 // ModelVerdict is a run's kind with what is wrong, which a passed run has none of.
-export type ModelVerdict
-	export var kind as ModelVerdictKind
-	export var detail as String
+type ModelVerdict
+	var kind as ModelVerdictKind
+	var detail as String
 
 	static function passed() returns ModelVerdict
 		return ModelVerdict{kind: ModelVerdictKind.passed, detail: ""}
@@ -36,7 +36,7 @@ end 'ModelVerdict'
 
 // GapExcuse is whether a run that ends in a gap of the model may be excused: by the program's model-gap directive, as the corpus
 // holds a test, or never, as a lane of fuzz holds a harness, whose run must not meet a gap at all.
-export enum GapExcuse
+enum GapExcuse
 	byDirective
 	never
 end 'GapExcuse'
@@ -46,7 +46,7 @@ end 'GapExcuse'
 // the end of the run that is that gap and no other, which a program that runs to its end does not give (the directive is stale), or, for one
 // that says model-end, the finding that it names and no other.
 // Where excuse is never, any end in a gap is gapped, whatever the directives say.
-export function judgedModelRun(outcome model.ModelOutcome, expect Expectation, file String, excuse GapExcuse) returns ModelVerdict
+function judgedModelRun(outcome model.ModelOutcome, expect driver.Expectation, file String, excuse GapExcuse) returns ModelVerdict
 	if excuse == GapExcuse.never and outcome.ending.isGap() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
 	match expect.modelEnd 'end'
 		said(stated) then return modelFoundVerdict(outcome, wanted: stated, expect: expect)
@@ -62,18 +62,18 @@ end 'judgedModelRun'
 
 // modelStatusOf is how the process of a run on the machine model ended as a native run's status gives it: its exit, or the
 // signal whose default action ended it.
-function modelStatusOf(ending model.ModelEnd) returns TerminationStatus throws Miss
+function modelStatusOf(ending model.ModelEnd) returns TerminationStatus throws driver.Miss
 	return match ending 'ending'
 		exited(code) gives TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code"))
 		signal(signal, _) gives target.signalledBy(signal)
 		gap or
-		found throws Miss.notFound
+		found throws driver.Miss.notFound
 	end 'ending'
 end 'modelStatusOf'
 
 extension model.ModelEnd
 	// isOfProcess is whether the process of the run ended.
-	export function isOfProcess() returns bool
+	function isOfProcess() returns bool
 		return match self 'ending'
 			exited or
 			signal gives true
@@ -85,8 +85,8 @@ end 'ModelEnd'
 
 // modelEndVerdict is whether the run on the machine model, which ended with status, wrote and ended as the program's directives
 // say.
-function modelEndVerdict(outcome model.ModelOutcome, consumes status TerminationStatus, expect Expectation, file String) returns ModelVerdict
-	let verdict = checkProgramOutput(ProgramOutput.make(status, stdout: String.from(outcome.out), stderr: besideChecks(String.from(outcome.err))), exe: file, expect: expect)
+function modelEndVerdict(outcome model.ModelOutcome, consumes status TerminationStatus, expect driver.Expectation, file String) returns ModelVerdict
+	let verdict = checkProgramOutput(driver.ProgramOutput.make(status, stdout: String.from(outcome.out), stderr: besideChecks(String.from(outcome.err))), exe: file, expect: expect)
 	return match verdict.outcome 'outcome'
 		testPassed gives ModelVerdict.passed()
 		testFailed gives ModelVerdict.failed("on the machine model: {verdict.detail}")
@@ -98,23 +98,23 @@ end 'modelEndVerdict'
 
 // modelGapVerdict is whether the run on the machine model ended in the kind of gap that the program's directive names, having
 // written a prefix of what the program's standard output says.
-function modelGapVerdict(outcome model.ModelOutcome, wanted casewords.GapKind, expect Expectation) returns ModelVerdict
+function modelGapVerdict(outcome model.ModelOutcome, wanted casewords.GapKind, expect driver.Expectation) returns ModelVerdict
 	if not (try (outcome.ending.gapKind() == wanted) otherwise false) 'other'
-		return otherEndVerdict(outcome, said: "{modelGapPrefix} {wanted.name}")
+		return otherEndVerdict(outcome, said: "{driver.modelGapPrefix} {wanted.name}")
 	end 'other'
 	return modelPrefixVerdict(outcome, expect: expect, before: "the gap of {wanted.name}")
 end 'modelGapVerdict'
 
 // modelFoundVerdict is whether the run on the machine model ended in the finding that the program's model-end directive names, having
 // written a prefix of what the program's standard output says.
-function modelFoundVerdict(outcome model.ModelOutcome, wanted ModelEndSaid, expect Expectation) returns ModelVerdict
+function modelFoundVerdict(outcome model.ModelOutcome, wanted driver.ModelEndSaid, expect driver.Expectation) returns ModelVerdict
 	let met = match outcome.ending 'ending'
 		found(failure) gives wanted.isMetBy(failure)
 		exited or
 		signal or
 		gap gives false
 	end 'ending'
-	if not met then return otherEndVerdict(outcome, said: "{modelEndPrefix} {wanted.text()}")
+	if not met then return otherEndVerdict(outcome, said: "{driver.modelEndPrefix} {wanted.text()}")
 	return modelPrefixVerdict(outcome, expect: expect, before: "the finding of {wanted.text()}")
 end 'modelFoundVerdict'
 
@@ -125,8 +125,8 @@ function otherEndVerdict(outcome model.ModelOutcome, said String) returns ModelV
 end 'otherEndVerdict'
 
 // modelPrefixVerdict is whether a run that ended before its program did wrote a prefix of what the program's standard output says.
-function modelPrefixVerdict(outcome model.ModelOutcome, expect Expectation, before String) returns ModelVerdict
-	let written = withoutCarriageReturns(String.from(outcome.out), loneToo: false)
+function modelPrefixVerdict(outcome model.ModelOutcome, expect driver.Expectation, before String) returns ModelVerdict
+	let written = driver.withoutCarriageReturns(String.from(outcome.out), loneToo: false)
 	if expect.stdout.startsWith(written) then return ModelVerdict.passed()
 	return ModelVerdict.failed("the run on the machine model wrote what the program does not before {before}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
 end 'modelPrefixVerdict'
@@ -134,12 +134,12 @@ end 'modelPrefixVerdict'
 // modelEndAdvice is what to do about a run on the machine model that the process did not end, where the program's directives expect it to.
 function modelEndAdvice(ending model.ModelEnd) returns String
 	if let met = try ending.gapKind() 'met'
-		if met.isDirective() then return "a program that the model cannot run says why with `{modelGapPrefix} {met.name}`"
+		if met.isDirective() then return "a program that the model cannot run says why with `{driver.modelGapPrefix} {met.name}`"
 	end 'met'
 	return "no directive excuses it"
 end 'modelEndAdvice'
 
-extension ModelEndSaid
+extension driver.ModelEndSaid
 	// isMetBy is whether a finding is the one that the directive names. Another function's race is a fault that the forgery would hide.
 	function isMetBy(failure interp.OracleFailure) returns bool
 		return match self 'said'

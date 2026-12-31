@@ -3,34 +3,34 @@
 // violation or a timeout ends the run. A program that schedules behaviours runs under the schedule that --seed picks.
 
 // parseSeed is the number a seed flag gives, as Go's strconv.ParseInt reads it in base 10: an optional sign and digits.
-export function parseSeed(text String) returns Count throws Miss
+function parseSeed(text String) returns Count throws driver.Miss
 	var at = 0 as Count
 	var negative = false
 	if text.byteLength() > 0 and (text.byteAt(0) == 45 or text.byteAt(0) == 43) 'sign'
 		negative = text.byteAt(0) == 45
 		at = 1
 	end 'sign'
-	if at >= text.byteLength() then throw Miss.notFound
+	if at >= text.byteLength() then throw driver.Miss.notFound
 	var magnitude = 0 as Count
 	while at < text.byteLength() 'digits'
 		let c = text.byteAt(at)
-		if c < 48 or c > 57 then throw Miss.notFound
+		if c < 48 or c > 57 then throw driver.Miss.notFound
 		let digit = (c - 48) as Count
-		magnitude = try magnitude * 10 + digit otherwise throw Miss.notFound
+		magnitude = try magnitude * 10 + digit otherwise throw driver.Miss.notFound
 		at = at + 1
 	end 'digits'
 	if negative 'negated'
 		// The schedule is named by the bits of the seed, which is the two's complement of a negative one.
-		if magnitude > 9223372036854775808 then throw Miss.notFound
+		if magnitude > 9223372036854775808 then throw driver.Miss.notFound
 		if magnitude == 0 then return 0 as Count
 		return (18446744073709551615 - magnitude) + 1
 	end 'negated'
-	if magnitude > 9223372036854775807 then throw Miss.notFound
+	if magnitude > 9223372036854775807 then throw driver.Miss.notFound
 	return magnitude
 end 'parseSeed'
 
 // interpCommand is the interp command; args holds the command first, then its path and its flags in any order.
-function interpCommand(args StringArray, honoursHashEnvironment bool, given Options) returns ExitCode
+function interpCommand(args StringArray, honoursHashEnvironment bool, given driver.Options) returns ExitCode
 	var seedBits = 0 as Count
 	var seeded = false
 	var races = false
@@ -40,20 +40,20 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 	var path = ""
 	var named = false
 	for i in 1 upto args.count() 'args'
-		if args.get(i).startsWith(commandline.seedFlagPrefix) 'seed'
-			seedBits = try parseSeed(try args.get(i).cutPrefix(commandline.seedFlagPrefix) otherwise panic("interp: a seed flag begins with its prefix")) otherwise 'invalid'
+		if args.get(i).startsWith(seedFlagPrefix) 'seed'
+			seedBits = try parseSeed(try args.get(i).cutPrefix(seedFlagPrefix) otherwise panic("interp: a seed flag begins with its prefix")) otherwise 'invalid'
 				printError("--seed takes a number\n")
-				return commandline.refusedExitCodeOf(commandline.interpCommandName)
+				return commandline.refusedExitCode
 			end 'invalid'
 			seeded = true
-		end 'seed' else if args.get(i).startsWith(commandline.modelFlagPrefix) 'model'
-			let target = try args.get(i).cutPrefix(commandline.modelFlagPrefix) otherwise panic("interp: a model flag begins with its prefix")
-			let image = try CorpusImage.namedModel(target) otherwise return commandline.refusedExitCodeOf(commandline.interpCommandName)
+		end 'seed' else if args.get(i).startsWith(modelFlagPrefix) 'model'
+			let target = try args.get(i).cutPrefix(modelFlagPrefix) otherwise panic("interp: a model flag begins with its prefix")
+			let image = try driver.CorpusImage.namedModel(target) otherwise return commandline.refusedExitCode
 			modelTarget = image.modelTarget()
 			onModel = true
-		end 'model' else if args.get(i) == commandline.listRacesFlag 'listsRaces'
+		end 'model' else if args.get(i) == listRacesFlag 'listsRaces'
 			listsRaces = true
-		end 'listsRaces' else if args.get(i) == commandline.raceFlag 'race'
+		end 'listsRaces' else if args.get(i) == raceFlag 'race'
 			races = true
 		end 'race' else if not named 'path'
 			path = args.get(i).clone()
@@ -61,20 +61,20 @@ function interpCommand(args StringArray, honoursHashEnvironment bool, given Opti
 		end 'path'
 	end 'args'
 	if not named 'unnamed'
-		printError(commandline.usageBlock(commandline.interpCommandName))
-		return commandline.refusedExitCodeOf(commandline.interpCommandName)
+		printError(DevCommands.make().rows(false).usageBlock(interpCommandName, program: given.programName))
+		return commandline.refusedExitCode
 	end 'unnamed'
 	if onModel then return interpOnModel(path, target: modelTarget, seedBits: seedBits, searched: seeded, races: raceModeOf(listsRaces), given: given)
-	if listsRaces then return printedRefusal("{commandline.interpCommandName}: {commandline.listRacesFlag} needs a machine model. Give {commandline.modelFlagPrefix}{commandline.modelTargetName} or {commandline.modelFlagPrefix}{commandline.windowsModelTarget}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
-	match consumes programPathOf(path, home: given.home) 'path'
-		inTier(held) then return printedRefusal(tierRefusal(commandline.interpCommandName, path: path, held: held), code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+	if listsRaces then return driver.printedRefusal("{interpCommandName}: {listRacesFlag} needs a machine model. Give {modelFlagPrefix}{commandline.modelTargetName} or {modelFlagPrefix}{commandline.windowsModelTarget}", code: commandline.refusedExitCode)
+	match consumes driver.programPathOf(path, home: given.home) 'path'
+		inTier(held) then return driver.printedRefusal(driver.tierRefusal(interpCommandName, path: path, held: held), code: commandline.refusedExitCode)
 		program or
 		unnameable or
 		tests then break
 	end 'path'
-	return match consumes placedPathOf(path, options: given) 'placed'
+	return match consumes driver.placedPathOf(path, options: given) 'placed'
 		found(place) gives interpAt(place, seedBits: seedBits, races: races, honoursHashEnvironment: honoursHashEnvironment, given: given)
-		refused(refusal) gives printRefusal(refusal)
+		refused(refusal) gives driver.printRefusal(refusal)
 	end 'placed'
 end 'interpCommand'
 
@@ -86,21 +86,21 @@ end 'interpCommand'
 // default action, a gap, an oracle's finding, a livelock among them) says how on standard error, with the runtime/ it compiled
 // where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says. A run whose races says to list them prints the list
 // last, and one with a race in it exits as an oracle's finding.
-function interpOnModel(path String, target String, seedBits Count, searched bool, races model.RaceMode, given Options) returns ExitCode
+function interpOnModel(path String, target String, seedBits Count, searched bool, races model.RaceMode, given driver.Options) returns ExitCode
 	var places = project.Places.new()
 	if not project.tierOf(given.home, path: path, places: places).isRuntimeTest() 'tier'
-		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{target} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+		return driver.printedRefusal("{interpCommandName}: '{path}' is not a test of the runtime, which is what {modelFlagPrefix}{target} runs", code: commandline.refusedExitCode)
 	end 'tier'
 	var errs = diag.ErrorList.create(0)
 	var test as ModelTest
 	match consumes ModelTest.load(path, given: given, errs: errs, target: target) 'loaded'
 		loaded(read) then test = read
-		broken then return report(errs)
-		refused(reason) then return printedRefusal("{commandline.interpCommandName}: {reason}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+		broken then return driver.report(errs)
+		refused(reason) then return driver.printedRefusal("{interpCommandName}: {reason}", code: commandline.refusedExitCode)
 	end 'loaded'
-	let plan = try test.planned(HashPins.forRun(given.programName), runSeed: seedBits, searched: searched) otherwise (fault) 'unsearchable'
+	let plan = try test.planned(driver.HashPins.forRun(given.programName), runSeed: seedBits, searched: searched) otherwise (fault) 'unsearchable'
 		return match fault 'fault'
-			unsearchable(reason) gives printedRefusal("{commandline.interpCommandName}: {reason}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+			unsearchable(reason) gives driver.printedRefusal("{interpCommandName}: {reason}", code: commandline.refusedExitCode)
 		end 'fault'
 	end 'unsearchable'
 	let runtimeNote = runtimeNoteSuffix(given.home)
@@ -110,7 +110,7 @@ function interpOnModel(path String, target String, seedBits Count, searched bool
 	var listed = RaceList.new()
 	listed.add(outcome.races, run: seedBits, harness: path, replay: "")
 	printError(listed.runText())
-	return commandline.interpViolationExitCode
+	return interpViolationExitCode
 end 'interpOnModel'
 
 // modelExitCode is the exit of a run on the model: the program's own where it exited; the 128 and the signal's number of a
@@ -120,8 +120,8 @@ function modelExitCode(ending model.ModelEnd) returns ExitCode
 	return match ending 'ending'
 		exited(code) gives ast.exitCodeOf(code)
 		signal(signal, _) gives target.shellExitCodeOfSignal(signal)
-		gap gives commandline.interpUnmodelledExitCode
-		found gives commandline.interpViolationExitCode
+		gap gives interpUnmodelledExitCode
+		found gives interpViolationExitCode
 	end 'ending'
 end 'modelExitCode'
 
@@ -135,61 +135,61 @@ function reportedModelEnd(outcome model.ModelOutcome, runtimeNote String) return
 end 'reportedModelEnd'
 
 // interpAt runs the program at place under the interpreter, with its root's settings, as its build compiles it.
-function interpAt(place ProgramPlace, seedBits Count, races bool, honoursHashEnvironment bool, given Options) returns ExitCode
+function interpAt(place driver.ProgramPlace, seedBits Count, races bool, honoursHashEnvironment bool, given driver.Options) returns ExitCode
 	var errs = diag.ErrorList.create(0)
 	let settled = place.settled(given)
-	var p = projectFor(settled)
+	var p = driver.projectFor(settled)
 	var hash = interp.HashPinning.drawn
-	if honoursHashEnvironment then hash = HashPins.forRun().forInterpCommand()
-	var lowered as Generated
-	lowered = try lowerOfProject(p, rootPath: place.path, testsRoot: place.testsRoot, options: settled, errs: errs) otherwise return report(errs)
-	locateAuthoredErrors(p, errs: errs)
+	if honoursHashEnvironment then hash = driver.HashPins.forRun().forInterpCommand()
+	var lowered as driver.Generated
+	lowered = try driver.lowerOfProject(p, rootPath: place.path, testsRoot: place.testsRoot, options: settled, errs: errs) otherwise return driver.report(errs)
+	driver.locateAuthoredErrors(p, errs: errs)
 	return interpLowered(p, generated: lowered, seed: interp.seedOf(seedBits), races: races, hash: hash, errs: errs)
 end 'interpAt'
 
 // interpLowered runs the project, checked and lowered as a build does but with no runtime and no backend. What only the
 // interpreter runs is no refusal here.
-function interpLowered(p ast.Project, generated Generated, seed ir.Word, races bool, hash interp.HashPinning, mutates errs diag.ErrorList) returns ExitCode
-	if errs.count() > 0 then return report(errs)
+function interpLowered(p ast.Project, generated driver.Generated, seed ir.Word, races bool, hash interp.HashPinning, mutates errs diag.ErrorList) returns ExitCode
+	if errs.count() > 0 then return driver.report(errs)
 	let out = interp.run(p, modules: generated.modules, entry: try generated.entry.target() otherwise ast.noFunc, stepLimit: interp.defaultStepLimit, seed: seed, wantFrees: false, races: races, stdin: "", hash: hash)
 	print(out.stdout)
 	printError(out.stderr)
 	for i in 0 upto out.violations.count() 'violations'
 		printError("{out.violations.get(i).text}\n")
 	end 'violations'
-	if out.violations.count() > 0 then return commandline.interpViolationExitCode
+	if out.violations.count() > 0 then return interpViolationExitCode
 	if out.timedOut 'timedOut'
 		printError("timed out\n")
-		return commandline.interpTimeoutExitCode
+		return interpTimeoutExitCode
 	end 'timedOut'
-	if out.unmodelled.isMet() then return commandline.interpUnmodelledExitCode
+	if out.unmodelled.isMet() then return interpUnmodelledExitCode
 	return interpretedExitCode(out)
 end 'interpLowered'
 
-extension CorpusImage
-	export static function namedModel(target String) returns CorpusImage throws RefusalSaid
-		if target == commandline.modelTargetName then return CorpusImage.linux
-		if target == commandline.windowsModelTarget then return CorpusImage.windows
+extension driver.CorpusImage
+	static function namedModel(target String) returns driver.CorpusImage throws driver.RefusalSaid
+		if target == commandline.modelTargetName then return driver.CorpusImage.linux
+		if target == commandline.windowsModelTarget then return driver.CorpusImage.windows
 		printError("--model takes {commandline.modelTargetName} or {commandline.windowsModelTarget}\n")
-		throw RefusalSaid.said
+		throw driver.RefusalSaid.said
 	end 'namedModel'
 end 'CorpusImage'
 
-extension HashPins
+extension driver.HashPins
 	// ofModelRun is the pins of a run on the machine model of the seed runSeed where none is named: a hash seed derived from
 	// runSeed, which two seeds never share as the generator is one to one, and the aes tier, which the model's processor has whatever the
 	// host's has.
-	static function ofModelRun(runSeed Count, program String = commandline.programName) returns HashPins
+	static function ofModelRun(runSeed Count, program String = commandline.programName) returns driver.HashPins
 		var draws = interp.Rng.stream(interp.seedOf(runSeed), of: interp.DrawStream.modelHashSeed)
 		var bytes = ByteArray.create(0)
 		bytes.appendWord64(draws.uint64() as Word64)
-		return HashPins.pinned(Hex.encode(bytes), namedTier: "", hostTier: ir.hashTierAesName, seedNamed: false, program: program)
+		return driver.HashPins.pinned(Hex.encode(bytes), namedTier: "", hostTier: ir.hashTierAesName, seedNamed: false, program: program)
 	end 'ofModelRun'
 
 	// modelled is the pins of the run on the machine model of the seed runSeed as `interp` and the scheduler lane make it: what
 	// was named is kept, which a replay line and the lane's shards rely on, and the rest is ofModelRun's.
-	export function modelled(runSeed Count) returns HashPins
-		var pinned = HashPins.ofModelRun(runSeed, program: program)
+	function modelled(runSeed Count) returns driver.HashPins
+		var pinned = driver.HashPins.ofModelRun(runSeed, program: program)
 		if seedNamed 'seed'
 			pinned.seed = seed.clone()
 			pinned.seedNamed = true
@@ -202,7 +202,7 @@ extension HashPins
 	end 'modelled'
 
 	// forInterpreter is what the interpreter takes of the pins of a program that a runner has it run (onSoftwareHost).
-	export function forInterpreter() returns interp.HashPinning
+	function forInterpreter() returns interp.HashPinning
 		return onSoftwareHost().asPinning()
 	end 'forInterpreter'
 

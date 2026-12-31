@@ -3,31 +3,31 @@
 // directives expect, as its native run is held, or to ending in exactly the gap its model-gap directive names or the finding its model-end
 // directive does.
 
-function refuseModelDirectives(mutates expect Expectation, file String)
-	if expect.modelsWindows then refuseModelDirective(expect, prefix: modelTargetPrefix, file: file)
-	if expect.modelGap.isSaid() then refuseModelDirective(expect, prefix: modelGapPrefix, file: file)
-	if expect.modelEnd.isSaid() then refuseModelDirective(expect, prefix: modelEndPrefix, file: file)
-	if expect.isHarness() then refuseModelDirective(expect, prefix: modelHarnessPrefix, file: file)
+function refuseModelDirectives(mutates expect driver.Expectation, file String)
+	if expect.modelsWindows then refuseModelDirective(expect, prefix: driver.modelTargetPrefix, file: file)
+	if expect.modelGap.isSaid() then refuseModelDirective(expect, prefix: driver.modelGapPrefix, file: file)
+	if expect.modelEnd.isSaid() then refuseModelDirective(expect, prefix: driver.modelEndPrefix, file: file)
+	if expect.isHarness() then refuseModelDirective(expect, prefix: driver.modelHarnessPrefix, file: file)
 end 'refuseModelDirectives'
 
-function refuseModelDirective(mutates expect Expectation, prefix String, file String)
+function refuseModelDirective(mutates expect driver.Expectation, prefix String, file String)
 	expect.refusals.push("{file}: {prefix} is a directive of the tests of the runtime, which the machine model runs")
 end 'refuseModelDirective'
 
 // All hosts build the same images. A cross run would repeat the host's model jobs.
-function modelImages(expect Expectation, options CorpusOptions) returns CorpusImages
-	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return CorpusImages.create(0)
-	if options.target.name() != hostTarget().name() then return CorpusImages.create(0)
-	if expect.refusals.count() > 0 then return CorpusImages.create(0)
-	return modelImagesRunning(expect)
+function modelImages(expect driver.Expectation, options CorpusOptions) returns driver.CorpusImages
+	if not expect.runtimeTier or options.skipsModel or options.compilesOnly or options.behavioursOnly then return driver.CorpusImages.create(0)
+	if options.target.name() != driver.hostTarget().name() then return driver.CorpusImages.create(0)
+	if expect.refusals.count() > 0 then return driver.CorpusImages.create(0)
+	return driver.modelImagesRunning(expect)
 end 'modelImages'
 
 // modelJobOf is the job at index of the run that runs a test of the runtime on the machine model, once however often --repeat runs
 // the program.
-function modelJobOf(file String, name String, expect Expectation, index Count, image CorpusImage = CorpusImage.linux) returns CorpusJob
+function modelJobOf(file String, name String, expect driver.Expectation, index Count, image driver.CorpusImage = driver.CorpusImage.linux) returns CorpusJob
 	var modelled = expect.clone()
 	modelled.image = image
-	let suffix = modelJobSuffix.clone() if image == CorpusImage.linux else " [model {image.modelTarget()}]"
+	let suffix = modelJobSuffix.clone() if image == driver.CorpusImage.linux else " [model {image.modelTarget()}]"
 	return CorpusJob.make(file.clone(), name: "{name}{suffix}", expect: modelled, leftOut: false, byHand: false, copying: Copies.single(index))
 end 'modelJobOf'
 
@@ -37,8 +37,8 @@ let corpusModelSeed = 0 as Count
 // corpusModelPins are the hash pins of every run that the corpus makes on the machine model, which its failures name. Neither the
 // pins of the corpus's run nor the environment's reach them: the gate draws a seed for every command of the compiler, and a
 // run on the model is to be the same on every host and every day.
-function corpusModelPins(program String = commandline.programName) returns HashPins
-	return HashPins.ofModelRun(corpusModelSeed, program: program)
+function corpusModelPins(program String = commandline.programName) returns driver.HashPins
+	return driver.HashPins.ofModelRun(corpusModelSeed, program: program)
 end 'corpusModelPins'
 
 // stageModelRun compiles the test of the runtime of job and runs it on the machine model as the plan of ModelPlan
@@ -49,8 +49,8 @@ function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOption
 	var errs = diag.ErrorList.create(0)
 	let given = try corpusCompile(job, build: CorpusBuild.judged, given: runtimes.shared.blankOptions(), corpus: options) otherwise panic("test: {job.name} is compiled where the run makes no image of it")
 	let reader = ModelReader.compares if options.comparesAlone else ModelReader.runs
-	let program = try compileForModel(job.file, options: given, reader: reader, errs: errs, build: RuntimeShare.shared(runtimes.shared.clone())) otherwise return Staged.done(modelFailure(joinErrors(errs)))
-	if errs.count() > 0 then return Staged.done(modelFailure(joinErrors(errs)))
+	let program = try compileForModel(job.file, options: given, reader: reader, errs: errs, build: driver.RuntimeShare.shared(runtimes.shared.clone())) otherwise return Staged.done(modelFailure(driver.joinErrors(errs)))
+	if errs.count() > 0 then return Staged.done(modelFailure(driver.joinErrors(errs)))
 	let checks = aloneChecksOf(options, onBuild: program.onBuild)
 	if checks.compares() 'compared'
 		try modelChange(program.digests, file: job.file, options: given) otherwise (difference) 'changed'
@@ -68,7 +68,7 @@ function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOption
 end 'stageModelRun'
 
 // modelChange throws how the test at file compiled with options, whose image has digests, differs from the one compiled alone.
-function modelChange(digests ModelComparison, file String, options Options) throws BuildDifference
+function modelChange(digests ModelComparison, file String, options driver.Options) throws BuildDifference
 	var errs = diag.ErrorList.create(0)
 	var independent = ModelComparison.unmeasured
 	if let alone = try compileForModel(file, options: options, reader: ModelReader.compares, errs: errs) 'compiled'
@@ -92,7 +92,7 @@ function measuredDigests(comparison ModelComparison) returns borrowed ModelDiges
 end 'measuredDigests'
 
 // modelGiven are the options that the compiles for the machine model of a run are made from, its programs' and their runtime's.
-function modelGiven(options CorpusOptions) returns Options
+function modelGiven(options CorpusOptions) returns driver.Options
 	var given = options.base.clone()
 	given.verifyIr = options.verifiesIr
 	return given
@@ -106,7 +106,7 @@ end 'modelFailure'
 
 // modelRunResult is how the corpus reports the verdict of the judge (judgedModelRun) on the run of a test of the runtime on the
 // machine model: a pass, or the failure of its job.
-function modelRunResult(outcome model.ModelOutcome, expect Expectation, file String) returns TestResult
+function modelRunResult(outcome model.ModelOutcome, expect driver.Expectation, file String) returns TestResult
 	let verdict = judgedModelRun(outcome, expect: expect, file: file, excuse: GapExcuse.byDirective)
 	if verdict.kind == ModelVerdictKind.passed then return TestResult.of(TestOutcome.testPassed)
 	return modelFailure(verdict.detail)

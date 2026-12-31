@@ -9,7 +9,7 @@ end 'TestMode'
 // The programs of this directory of the corpus are only compiled: one that expects no error must compile clean, and none is run.
 let checkOnlyDir = "check"
 
-// The programs of this directory are held to claims about the optimized IR of their functions (maxon-bin/driver/irexpect.maxon): each
+// The programs of this directory are held to claims about the optimized IR of their functions (maxon-bin/dev/irexpect.maxon): each
 // must compile clean and carry expect-ir directives, and none is run. The IR is the host's, so a run for another target leaves them out.
 let irTierDir = "ir"
 
@@ -64,10 +64,10 @@ enum AloneCheck
 		return match self 'check'
 			compared or
 			unshared gives ""
-			fixCase gives counted(count, one: "fix case", many: "fix cases")
-			commandCase gives counted(count, one: "command case", many: "command cases")
-			repeated gives counted(count, one: "repeated run", many: "repeated runs")
-			keptExecutable gives counted(count, one: "kept executable", many: "kept executables")
+			fixCase gives driver.counted(count, one: "fix case", many: "fix cases")
+			commandCase gives driver.counted(count, one: "command case", many: "command cases")
+			repeated gives driver.counted(count, one: "repeated run", many: "repeated runs")
+			keptExecutable gives driver.counted(count, one: "kept executable", many: "kept executables")
 		end 'check'
 	end 'uncompiled'
 end 'AloneCheck'
@@ -100,7 +100,7 @@ type AloneChecks
 
 	function append(mutates self, other AloneChecks)
 		for check in AloneCheck.allCases 'checks'
-			try counts.set(check.ordinal, value: offsetBy(self.countOf(check), by: other.countOf(check))) otherwise panic("test: a check past the checks")
+			try counts.set(check.ordinal, value: driver.offsetBy(self.countOf(check), by: other.countOf(check))) otherwise panic("test: a check past the checks")
 		end 'checks'
 	end 'append'
 
@@ -121,7 +121,7 @@ type AloneChecks
 			let count = self.countOf(check)
 			let said = check.uncompiled(count)
 			if count == 0 or said == "" then continue 'kinds'
-			total = offsetBy(total, by: count)
+			total = driver.offsetBy(total, by: count)
 			kinds.push(said)
 		end 'kinds'
 		return "" if total == 0 else ", {total} not compiled by the run ({kinds.joined(separator: ", ")})"
@@ -133,10 +133,10 @@ end 'AloneChecks'
 type AloneTally
 	var asked as bool
 	var checks as AloneChecks
-	var plan as SharingPlan
+	var plan as driver.SharingPlan
 
 	static function make(asked bool) returns AloneTally
-		return AloneTally{asked: asked, checks: AloneChecks.none(), plan: SharingPlan.none()}
+		return AloneTally{asked: asked, checks: AloneChecks.none(), plan: driver.SharingPlan.none()}
 	end 'make'
 
 	// said is the lines of the tally, each with its newline.
@@ -149,7 +149,7 @@ type AloneTally
 		let compared = checks.countOf(AloneCheck.compared)
 		let unshared = checks.countOf(AloneCheck.unshared)
 		let why = " (no build of the run serves what they ask)" if unshared > 0 and plan.unmade.isEmpty() else ""
-		lines = "{lines}{counted(compared, one: "shared build", many: "shared builds")} compared with the build alone, {unshared} compiled alone only{why}{checks.uncompiled()}\n"
+		lines = "{lines}{driver.counted(compared, one: "shared build", many: "shared builds")} compared with the build alone, {unshared} compiled alone only{why}{checks.uncompiled()}\n"
 		try self.fault() otherwise (fault) 'refused'
 			return "{lines}{fault.message()}\n"
 		end 'refused'
@@ -164,11 +164,11 @@ type AloneTally
 
 	// fault throws why a run that compares proves nothing of what it was asked and fails, whatever its cases came to: a build that it planned
 	// does not compile, or it compared none of the builds that its cases were to share.
-	function fault() throws RunFault
+	function fault() throws driver.RunFault
 		if not asked then return
-		if not plan.unmade.isEmpty() then throw RunFault.failed("{comparesNothing}: a build that its cases share does not compile")
+		if not plan.unmade.isEmpty() then throw driver.RunFault.failed("{comparesNothing}: a build that its cases share does not compile")
 		if plan.cases == 0 or checks.compares() or checks.countOf(AloneCheck.unshared) == 0 then return
-		throw RunFault.failed("{comparesNothing}: {counted(plan.cases, one: "build", many: "builds")} of its cases were to share one, and none was compared")
+		throw driver.RunFault.failed("{comparesNothing}: {driver.counted(plan.cases, one: "build", many: "builds")} of its cases were to share one, and none was compared")
 	end 'fault'
 end 'AloneTally'
 
@@ -307,7 +307,7 @@ type TestResult
 
 	// said is all there is to say of the result: what failed or why, and then the test's report.
 	function said() returns String
-		return joinedBy(detail, separator: newlineText, second: report)
+		return driver.joinedBy(detail, separator: driver.newlineText, second: report)
 	end 'said'
 end 'TestResult'
 
@@ -325,12 +325,12 @@ end 'FailedRun'
 // refusedWalk reports the directories a walk of the corpus refused.
 function refusedWalk(consumes refusals diag.ErrorList) returns ExitCode
 	var errs = refusals
-	return report(errs)
+	return driver.report(errs)
 end 'refusedWalk'
 
 // isCorpusProgram is whether the file is one that the corpus runs as a program of its own: a source file or a case of fix.
 function isCorpusProgram(file String) returns bool
-	return project.endsWithMaxon(file) or file.endsWith(fixCaseExtension)
+	return project.endsWithMaxon(file) or file.endsWith(driver.fixCaseExtension)
 end 'isCorpusProgram'
 
 // behaviourRuns is how many times the corpus runs the executable of a program that schedules behaviours, within its job, unless
@@ -342,7 +342,7 @@ let behaviourRuns = 2 as Count
 // CorpusOptions are how a run of the corpus goes. A run with behavioursOnly runs only the programs that schedule
 // behaviours, and only natively: it is the run under another worker count, which the environment of the runner sets for
 // every executable it starts, after a full run has held the programs to the interpreter, which the count does not reach.
-export type CorpusOptions
+type CorpusOptions
 	var verbose as bool
 	var updatePositions as bool
 	var behavioursOnly as bool
@@ -362,9 +362,9 @@ export type CorpusOptions
 	// choice is what the command found to run the target's executables with, which takeRunner makes runner of; a run that only
 	// compiles or lists asks for none.
 	var choice as RunnerChoice
-	var runner as TargetRunner
+	var runner as driver.TargetRunner
 	// verifiesIr compiles every program with --verify-ir.
-	export var verifiesIr as bool
+	var verifiesIr as bool
 	// runtimeSwitches are the runtime switches of every program, and of the runtime they are compiled on (--fast-preemption).
 	var runtimeSwitches as ast.RuntimeSwitches
 	// compilesOnly makes every program one that is only compiled.
@@ -389,7 +389,7 @@ export type CorpusOptions
 	// (MAXON_MOVE_COUNT_FILE), in the scratch of the run that supervises the workers; "" for a run that moves none.
 	var moveCountFile as String
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
-	var pins as HashPins
+	var pins as driver.HashPins
 	// workingDirectory is where the spec tests' programs run (madeRunDirectory), one for the run. A program of the corpus runs in
 	// a directory of its own for each run of it (RunDirectory), and reads none of the two.
 	var workingDirectory as String
@@ -397,28 +397,28 @@ export type CorpusOptions
 	var sanitizedDirectory as String
 	// deadlineMs is the deadline of every case's executable that the run was given (commandline.deadlineMsFlag), which runDeadlineMs
 	// takes in place of the one the executable's link calls for.
-	var deadlineMs as StatedDeadline
+	var deadlineMs as driver.StatedDeadline
 	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
-	var honours as RunHonours
+	var honours as driver.RunHonours
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime and library are, which
 	// every program of the run is compiled with (ast.Home), and the process's registry (Options.blank).
-	export var base as Options
+	var base as driver.Options
 	// caseCompiler is the shipped compiler that the run starts, for a command case (runBuildCase) or, in a run of --no-shared-library,
 	// for a spec case that expects compile errors (shippedErrors).
 	var caseCompiler as RunCompiler
 	// scheduled is the directory of commandline.scheduledDirFlag, and whether the run keeps executables there or runs those it holds.
 	var scheduled as ScheduledDir
 	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (workers.maxon).
-	var worker as WorkerName
+	var worker as driver.WorkerName
 	// shard is the part of the cases of its paths that the run takes (commandline.shardFlag).
 	var shard as SuiteShard
 	// progressFile is where a run of the spec tests writes how far it is.
-	var progressFile as ProgressFile
+	var progressFile as driver.ProgressFile
 
-	export static function new(consumes base Options) returns CorpusOptions
-		let pins = HashPins.forRun(base.programName)
-		return CorpusOptions{base: base, progressFile: ProgressFile.quiet, caseCompiler: RunCompiler.beside, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), inheritedWorkers: runWorkers(), stackMoves: 0, moveCountFile: "", pins: pins, workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: StatedDeadline.unstated, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: WorkerName.omitted, shard: SuiteShard.whole()}
+	static function new(consumes base driver.Options) returns CorpusOptions
+		let pins = driver.HashPins.forRun(base.programName)
+		return CorpusOptions{base: base, progressFile: driver.ProgressFile.quiet, caseCompiler: RunCompiler.beside, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: driver.hostTarget(), choice: RunnerChoice.runs(driver.TargetRunner.native), runner: driver.TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), inheritedWorkers: driver.runWorkers(), stackMoves: 0, moveCountFile: "", pins: pins, workingDirectory: driver.inheritedDirectory, sanitizedDirectory: driver.inheritedDirectory, deadlineMs: driver.StatedDeadline.unstated, honours: driver.RunHonours.nothing(), scheduled: ScheduledDir.none, worker: driver.WorkerName.omitted, shard: SuiteShard.whole()}
 	end 'new'
 
 	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable of one program alone. With
@@ -441,7 +441,7 @@ export type CorpusOptions
 
 	// takeRunner makes the runner of the run's choice (madeRunner), in the run's own directory dir, on the runtime that the run's
 	// compiles share. A run takes it before the first thing it starts, its probes of the host among them.
-	function takeRunner(mutates self, shared SharedRuntime, dir String)
+	function takeRunner(mutates self, shared driver.SharedRuntime, dir String)
 		runner = madeRunner(choice.clone(), shared: shared, dir: dir)
 	end 'takeRunner'
 end 'CorpusOptions'
@@ -454,13 +454,13 @@ end 'CorpusOptions'
 // share its one compile and run its executable side by side. --executables lets at most N test executables run at once. The last three flags are for the spec
 // files: one leaves out the tests that the list of the tests that pass has, one fails the run when one of them does not
 // pass, and one writes the list, which `--only-scoped-elsewhere` narrows to a run of the tests that another host's pass leaves for the run's target to record: those of the rows that a scope leaves the run's target out of, and those with no row that the machine's own target skips by a marker and the run's target runs (a target that the host runs through a runner, `--target=x64-linux` on Windows, then records itself in the scope of each that passes). The last two keep the result of each selected test in a file, and take the tests that passed from such a
-// file instead of running them, while every other test runs (maxon-bin/driver/specresults.maxon): both may name the same file. --sanitize compiles each program that passes again with the
+// file instead of running them, while every other test runs (maxon-bin/dev/specresults.maxon): both may name the same file. --sanitize compiles each program that passes again with the
 // sanitizer's checks and runs it again, and fails it only for a report of the sanitizer or a timeout: the plain run's output and
 // exit code are the ones judged.
-function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode throws ast.OutputRefusal
+function testCommand(rest StringArray, given driver.Options, mode TestMode) returns ExitCode throws ast.OutputRefusal
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
 	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
-	let refused = commandline.refusedExitCodeOf(command)
+	let refused = commandline.refusedExitCode
 	var options = SpecOptions.new()
 	var corpus = CorpusOptions.new(given.blank())
 	corpus.worker = given.worker.clone()
@@ -471,113 +471,113 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var scheduledDir = ""
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
-		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
-			executables = positiveFlagValue(try rest.get(i).cutPrefix(commandline.executablesFlag) otherwise panic("driver: the flag begins with its prefix"))
+		if rest.get(i).startsWith(executablesFlag) 'executables'
+			executables = driver.positiveFlagValue(try rest.get(i).cutPrefix(executablesFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if executables < 1 'malformed'
-				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
+				printError("test: {executablesFlag} takes a number of executables from 1\n")
 				return refused
 			end 'malformed'
-		end 'executables' else if rest.get(i).startsWith(commandline.scheduledDirFlag) 'scheduledDir'
-			let dir = try rest.get(i).cutPrefix(commandline.scheduledDirFlag) otherwise panic("driver: the flag begins with its prefix")
+		end 'executables' else if rest.get(i).startsWith(scheduledDirFlag) 'scheduledDir'
+			let dir = try rest.get(i).cutPrefix(scheduledDirFlag) otherwise panic("driver: the flag begins with its prefix")
 			if dir == "" 'unnamed'
-				printError("test: {commandline.scheduledDirFlag} takes a directory\n")
+				printError("test: {scheduledDirFlag} takes a directory\n")
 				return refused
 			end 'unnamed'
 			scheduledDir = dir.clone()
 			corpusFlags = true
-		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
-			let words = (try rest.get(i).cutPrefix(commandline.workerCountsFlag) otherwise panic("driver: the flag begins with its prefix")).split(commaText)
+		end 'scheduledDir' else if rest.get(i).startsWith(workerCountsFlag) 'workerCounts'
+			let words = (try rest.get(i).cutPrefix(workerCountsFlag) otherwise panic("driver: the flag begins with its prefix")).split(driver.commaText)
 			for w in 0 upto words.count() 'counts'
-				let count = try requestedProcessors(words.get(w), directive: commandline.workerCountsFlag) otherwise (fault) 'malformed'
+				let count = try driver.requestedProcessors(words.get(w), directive: workerCountsFlag) otherwise (fault) 'malformed'
 					printError("test: {fault.message()}\n")
 					return refused
 				end 'malformed'
 				corpus.workerCounts.push(count)
 			end 'counts'
 			corpusFlags = true
-		end 'workerCounts' else if rest.get(i).startsWith(commandline.moveStacksFlag) 'moveStacks'
-			corpus.stackMoves = positiveFlagValue(try rest.get(i).cutPrefix(commandline.moveStacksFlag) otherwise panic("driver: the flag begins with its prefix"))
+		end 'workerCounts' else if rest.get(i).startsWith(moveStacksFlag) 'moveStacks'
+			corpus.stackMoves = driver.positiveFlagValue(try rest.get(i).cutPrefix(moveStacksFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if corpus.stackMoves < 1 'malformed'
-				printError("test: {commandline.moveStacksFlag} takes a number of entry checks from 1\n")
+				printError("test: {moveStacksFlag} takes a number of entry checks from 1\n")
 				return refused
 			end 'malformed'
-		end 'moveStacks' else if rest.get(i) == commandline.verboseFlag 'verbose'
+		end 'moveStacks' else if rest.get(i) == verboseFlag 'verbose'
 			options.verbose = true
-		end 'verbose' else if rest.get(i) == commandline.updatePositionsFlag 'positions'
+		end 'verbose' else if rest.get(i) == updatePositionsFlag 'positions'
 			corpus.updatePositions = true
-		end 'positions' else if rest.get(i) == commandline.behavioursFlag 'behaviours'
+		end 'positions' else if rest.get(i) == behavioursFlag 'behaviours'
 			corpus.behavioursOnly = true
 			corpusFlags = true
-		end 'behaviours' else if rest.get(i) == commandline.noModelFlag 'noModel'
+		end 'behaviours' else if rest.get(i) == noModelFlag 'noModel'
 			corpus.skipsModel = true
 			corpusFlags = true
 		end 'noModel' else if rest.get(i) == commandline.manualFlag 'manual'
 			corpus.includesManual = true
-		end 'manual' else if rest.get(i).startsWith(commandline.slowestFlag) 'slowest'
-			corpus.slowest = positiveFlagValue(try rest.get(i).cutPrefix(commandline.slowestFlag) otherwise panic("driver: the flag begins with its prefix"))
+		end 'manual' else if rest.get(i).startsWith(slowestFlag) 'slowest'
+			corpus.slowest = driver.positiveFlagValue(try rest.get(i).cutPrefix(slowestFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if corpus.slowest < 1 'malformed'
-				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
+				printError("test: {slowestFlag} takes a number of tests from 1\n")
 				return refused
 			end 'malformed'
 		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
 			corpus.compilesOnly = true
-		end 'compileOnly' else if rest.get(i).startsWith(commandline.compilerFlag) 'compiler'
-			let path = try rest.get(i).cutPrefix(commandline.compilerFlag) otherwise panic("driver: the flag begins with its prefix")
+		end 'compileOnly' else if rest.get(i).startsWith(compilerFlag) 'compiler'
+			let path = try rest.get(i).cutPrefix(compilerFlag) otherwise panic("driver: the flag begins with its prefix")
 			corpus.caseCompiler = RunCompiler.stated(project.absolutePath(path))
-		end 'compiler' else if rest.get(i) == commandline.compareDebugInfoFlag 'compareDebugInfo'
+		end 'compiler' else if rest.get(i) == compareDebugInfoFlag 'compareDebugInfo'
 			corpus.comparesDebugInfo = true
 			corpusFlags = true
-		end 'compareDebugInfo' else if rest.get(i) == commandline.compareAloneFlag 'compareAlone'
+		end 'compareDebugInfo' else if rest.get(i) == compareAloneFlag 'compareAlone'
 			corpus.comparesAlone = true
-		end 'compareAlone' else if rest.get(i).startsWith(commandline.deadlineMsFlag) 'deadline'
-			let deadlineMs = positiveFlagValue(try rest.get(i).cutPrefix(commandline.deadlineMsFlag) otherwise panic("driver: the flag begins with its prefix"))
+		end 'compareAlone' else if rest.get(i).startsWith(deadlineMsFlag) 'deadline'
+			let deadlineMs = driver.positiveFlagValue(try rest.get(i).cutPrefix(deadlineMsFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if deadlineMs < 1 'malformed'
-				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
+				printError("test: {deadlineMsFlag} takes a number of milliseconds from 1\n")
 				return refused
 			end 'malformed'
-			corpus.deadlineMs = StatedDeadline.within(deadlineMs)
+			corpus.deadlineMs = driver.StatedDeadline.within(deadlineMs)
 		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
-		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
-			let runs = positiveFlagValue(try rest.get(i).cutPrefix(commandline.repeatFlag) otherwise panic("driver: the flag begins with its prefix"))
+		end 'network' else if rest.get(i).startsWith(repeatFlag) 'repeat'
+			let runs = driver.positiveFlagValue(try rest.get(i).cutPrefix(repeatFlag) otherwise panic("driver: the flag begins with its prefix"))
 			if runs < 1 'malformed'
-				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
+				printError("test: {repeatFlag} takes a number of runs from 1\n")
 				return refused
 			end 'malformed'
 			corpus.repeats = 1
 			corpus.copies = runs
 			corpusFlags = true
-		end 'repeat' else if rest.get(i) == commandline.recordPassedFlag 'record'
+		end 'repeat' else if rest.get(i) == recordPassedFlag 'record'
 			options.record = true
 		end 'record' else if rest.get(i).startsWith(commandline.onlyFlag) 'only'
 			options.only.push((try rest.get(i).cutPrefix(commandline.onlyFlag) otherwise panic("driver: the flag begins with its prefix")).clone())
-		end 'only' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
+		end 'only' else if rest.get(i) == onlyScopedElsewhereFlag 'scopedElsewhere'
 			options.onlyScopedElsewhere = true
-		end 'scopedElsewhere' else if rest.get(i) == commandline.noSharedLibraryFlag 'unshared'
+		end 'scopedElsewhere' else if rest.get(i) == noSharedLibraryFlag 'unshared'
 			corpus.unshared = true
-		end 'unshared' else if rest.get(i) == commandline.onlyErrorsFlag 'onlyErrors'
+		end 'unshared' else if rest.get(i) == onlyErrorsFlag 'onlyErrors'
 			options.onlyErrors = true
-		end 'onlyErrors' else if rest.get(i) == commandline.updateErrorsFlag 'updateErrors'
+		end 'onlyErrors' else if rest.get(i) == updateErrorsFlag 'updateErrors'
 			options.updatesErrors = true
-		end 'updateErrors' else if rest.get(i) == commandline.skipPassedFlag 'skip'
+		end 'updateErrors' else if rest.get(i) == skipPassedFlag 'skip'
 			options.skipPassed = true
-		end 'skip' else if rest.get(i) == commandline.requirePassedFlag 'require'
+		end 'skip' else if rest.get(i) == requirePassedFlag 'require'
 			options.requirePassed = true
 		end 'require' else if rest.get(i) == commandline.testListFlag 'list'
 			options.lists = true
 		end 'list' else if rest.get(i) == commandline.jsonFlag 'json'
 			options.json = true
-		end 'json' else if rest.get(i).startsWith(commandline.saveResultsFlag) 'save'
-			options.savePath = (try rest.get(i).cutPrefix(commandline.saveResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
+		end 'json' else if rest.get(i).startsWith(saveResultsFlag) 'save'
+			options.savePath = (try rest.get(i).cutPrefix(saveResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
 			resultsPathless = resultsPathless or options.savePath == ""
-		end 'save' else if rest.get(i).startsWith(commandline.replayResultsFlag) 'replay'
-			options.replayPath = (try rest.get(i).cutPrefix(commandline.replayResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
+		end 'save' else if rest.get(i).startsWith(replayResultsFlag) 'replay'
+			options.replayPath = (try rest.get(i).cutPrefix(replayResultsFlag) otherwise panic("driver: the flag begins with its prefix")).clone()
 			resultsPathless = resultsPathless or options.replayPath == ""
 		end 'replay' else if rest.get(i).startsWith(commandline.filterFlag) 'filter'
 			let pattern = try rest.get(i).cutPrefix(commandline.filterFlag) otherwise panic("driver: the flag begins with its prefix")
 			options.filters.push(pattern.clone())
-		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
-			options.shard = try parseShard(try rest.get(i).cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix")) otherwise return refusedShard(try rest.get(i).cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix"), command: command)
+		end 'filter' else if rest.get(i).startsWith(shardFlag) 'shard'
+			options.shard = try parseShard(try rest.get(i).cutPrefix(shardFlag) otherwise panic("driver: the flag begins with its prefix")) otherwise return refusedShard(try rest.get(i).cutPrefix(shardFlag) otherwise panic("driver: the flag begins with its prefix"), command: command)
 		end 'shard' else 'positional'
 			paths.push(rest.get(i).clone())
 		end 'positional'
@@ -587,7 +587,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return refused
 	end 'nearest'
 	for path in paths 'paths'
-		if mode == TestMode.specs and path.endsWith(specExtension) 'specName'
+		if mode == TestMode.specs and path.endsWith(driver.specExtension) 'specName'
 			try validateSpecName(path, display: ast.lastComponent(path)) otherwise (fault) 'refused'
 				return refusedSpec(fault.message())
 			end 'refused'
@@ -596,18 +596,18 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			printError("{command}: no such file or directory: {path}\n")
 			return refused
 		end 'missing'
-		if mode == TestMode.specs and not isSpecPath(path) 'notSpecs'
+		if mode == TestMode.specs and not driver.isSpecPath(path) 'notSpecs'
 			printError("{command}: {path} is neither a spec file (.md) nor a directory of them\n")
 			return refused
 		end 'notSpecs'
-		if mode == TestMode.corpus and isSpecPath(path) 'specs'
+		if mode == TestMode.corpus and driver.isSpecPath(path) 'specs'
 			printError("{command}: {path} holds spec tests, which {commandline.specTestCommandName} runs\n")
 			return refused
 		end 'specs'
 	end 'paths'
 	let resultsFlagged = options.keepsResults() or resultsPathless
 	if mode == TestMode.corpus and (options.needsList() or options.hasSpecFlag() or options.namesTests() or resultsFlagged) 'listFlags'
-		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.onlyErrorsFlag}, {commandline.updateErrorsFlag}, {commandline.onlyFlag} and {commandline.filterFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
+		printError("{command}: {recordPassedFlag}, {skipPassedFlag}, {requirePassedFlag}, {saveResultsFlag}, {replayResultsFlag}, {onlyErrorsFlag}, {updateErrorsFlag}, {commandline.onlyFlag} and {commandline.filterFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
 		return refused
 	end 'listFlags'
 	if options.lists 'listing'
@@ -618,10 +618,10 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return refused
 	end 'jsonWithoutList'
 	if resultsFlagged and (options.leavesTestsOut() or resultsPathless) 'results'
-		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take a path and cannot run with {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag} or {commandline.onlyScopedElsewhereFlag}\n")
+		printError("test: {saveResultsFlag} and {replayResultsFlag} take a path and cannot run with {skipPassedFlag}, {onlyErrorsFlag} or {onlyScopedElsewhereFlag}\n")
 		return refused
 	end 'results'
-	let width = RunWidth.alone() if given.oneTaskAtATime else RunWidth.of(runWorkers(), executables: executables)
+	let width = RunWidth.alone() if given.oneTaskAtATime else RunWidth.of(driver.runWorkers(), executables: executables)
 	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's
 	// where WSL runs a program. A compile-only run and a listing start none, so they ask for none (the ask probes WSL) and may name a
 	// target that nothing here runs.
@@ -645,11 +645,11 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return refused
 	end 'compileOnlySanitize'
 	if corpus.comparesDebugInfo and (given.target.isWasm() or not corpus.compilesOnly or given.debugInfo) 'uncompared'
-		printError("{command}: {commandline.compareDebugInfoFlag} compares builds that are not run, of a target that has debug info, one of them without it: give {commandline.compileOnlyFlag}, a target other than wasm32-wasi and no {commandline.debugInfoFlag}\n")
+		printError("{command}: {compareDebugInfoFlag} compares builds that are not run, of a target that has debug info, one of them without it: give {commandline.compileOnlyFlag}, a target other than wasm32-wasi and no {commandline.debugInfoFlag}\n")
 		return refused
 	end 'uncompared'
 	if corpus.comparesAlone and corpus.unshared 'unsharedCompared'
-		printError("{command}: {commandline.compareAloneFlag} compares the builds on the shared library, and {commandline.noSharedLibraryFlag} makes none: give one\n")
+		printError("{command}: {compareAloneFlag} compares the builds on the shared library, and {noSharedLibraryFlag} makes none: give one\n")
 		return refused
 	end 'unsharedCompared'
 	corpus.target = given.target.clone()
@@ -661,7 +661,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	if corpus.stackMoves > 0 then corpus.runtimeSwitches.keepsEntryChecks = true
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
-			printError("test: {commandline.behavioursFlag}, {commandline.noModelFlag}, {commandline.repeatFlag}N, {commandline.scheduledDirFlag}<dir> and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
+			printError("test: {behavioursFlag}, {noModelFlag}, {repeatFlag}N, {scheduledDirFlag}<dir> and {workerCountsFlag} are for the corpus, not the spec files\n")
 			return refused
 		end 'corpusFlags'
 		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'
@@ -676,7 +676,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.shard = options.shard.clone()
 	if not scheduledDir.isEmpty() 'scheduled'
 		if corpus.compilesOnly 'compileOnlyScheduled'
-			printError("{command}: {commandline.scheduledDirFlag} holds the executables of programs that run, and {commandline.compileOnlyFlag} runs none: give one\n")
+			printError("{command}: {scheduledDirFlag} holds the executables of programs that run, and {commandline.compileOnlyFlag} runs none: give one\n")
 			return refused
 		end 'compileOnlyScheduled'
 		corpus.scheduled = ScheduledDir.runs(scheduledDir.clone(), kept: KeptCases.new()) if corpus.behavioursOnly else ScheduledDir.keeps(scheduledDir.clone())
@@ -702,14 +702,14 @@ function runMode(mode TestMode, paths ast.StringList, specs SpecOptions, corpus 
 	return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: specs, compiling: corpus, width: width)
 end 'runMode'
 
-function refusalOfRole(dir String, role DirectoryRole) throws RunFault
+function refusalOfRole(dir String, role driver.DirectoryRole) throws driver.RunFault
 	match role 'role'
 		programs or
 		projects or
 		benchmarks or
 		leftOut then return
-		support then throw RunFault.failed("{dir} is of the support files, which the programs of the corpus are compiled with and are no programs of it")
-		ownProject then throw RunFault.failed("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
+		support then throw driver.RunFault.failed("{dir} is of the support files, which the programs of the corpus are compiled with and are no programs of it")
+		ownProject then throw driver.RunFault.failed("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
 	end 'role'
 end 'refusalOfRole'
 
@@ -733,13 +733,13 @@ type CorpusEntry
 	var named as bool
 
 	static function make(consumes file String, consumes root String, named bool) returns CorpusEntry
-		let name = file.sliceBytes(offsetBy(root.byteLength(), by: 1), endPos: file.byteLength()).clone()
+		let name = file.sliceBytes(driver.offsetBy(root.byteLength(), by: 1), endPos: file.byteLength()).clone()
 		return CorpusEntry{file: file, name: name, root: root, named: named}
 	end 'make'
 
 	// leftForHand is whether a run leaves the program out as one that is run by hand (runsManualDirective): it is unless the run
 	// was given its own path or includes those programs. Every run of the corpus and its listing ask it.
-	function leftForHand(expect Expectation, includesManual bool) returns bool
+	function leftForHand(expect driver.Expectation, includesManual bool) returns bool
 		return expect.manual and not (self.named or includesManual)
 	end 'leftForHand'
 end 'CorpusEntry'
@@ -759,7 +759,7 @@ typealias FileLists = Array with ast.StringList
 typealias CorpusRoots = table.StringMap with String
 
 // DirectoryRolesByPlace are roles of directories, by corpus root and directory.
-typealias DirectoryRolesByPlace = table.StringMap with DirectoryRole
+typealias DirectoryRolesByPlace = table.StringMap with driver.DirectoryRole
 
 // CorpusCollection is what a run of the corpus takes: the files it took, each once, with the root of each and whether the run was
 // given its path, the programs and projects of the corpus at each root its paths reached, collected once a root, and the roles of
@@ -778,10 +778,10 @@ type CorpusCollection
 	end 'new'
 
 	// roleOf is directoryRole of dir in the corpus at root, which lists dir and the directories above it below root.
-	function roleOf(mutates self, dir String, root String) returns DirectoryRole
-		let place = "{root}{newlineText}{dir}"
+	function roleOf(mutates self, dir String, root String) returns driver.DirectoryRole
+		let place = "{root}{driver.newlineText}{dir}"
 		if roles.has(place) then return try roles.get(place) otherwise panic("CorpusCollection: {dir} has a role and none is held")
-		let role = directoryRole(dir, root: root)
+		let role = driver.directoryRole(dir, root: root)
 		roles.insert(place, value: role)
 		return role
 	end 'roleOf'
@@ -791,7 +791,7 @@ type CorpusCollection
 		for i in 0 upto roots.count() 'known'
 			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir, places: places)
 		end 'known'
-		var collected = corpusProgramsOf(root, root: root, includesBenchmarks: false, errs: errs)
+		var collected = driver.corpusProgramsOf(root, root: root, includesBenchmarks: false, errs: errs)
 		collected.sort()
 		let kept = filesWithin(collected, dir: dir, places: places)
 		roots.push(root.clone())
@@ -836,7 +836,7 @@ function corpusEntriesOf(paths ast.StringList, shard SuiteShard) returns CorpusE
 		end 'other'
 		var root as String
 		if isDirectory 'directory'
-			root = corpusRootOfDirectory(given)
+			root = driver.corpusRootOfDirectory(given)
 		end 'directory' else 'program'
 			root = try project.corpusRootAtOrAbove(project.parentDir(given)) otherwise return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
 		end 'program'
@@ -876,7 +876,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	for entry in taken 'tests'
 		let file = entry.file.clone()
 		var walkErrs = diag.ErrorList.create(0)
-		var expect = readExpectation(file, errs: walkErrs)
+		var expect = driver.readExpectation(file, errs: walkErrs)
 		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
 		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
 		let tier = project.tierOf(options.base.home, path: file, places: places)
@@ -897,7 +897,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		var copies = 1 as Count
 		if not (leftOut or byHand) then copies = options.copies
 		let first = jobs.count()
-		for copy in 1 upto offsetBy(copies, by: 1) 'copies'
+		for copy in 1 upto driver.offsetBy(copies, by: 1) 'copies'
 			let copyName = "{entry.name}#{copy}" if copies > 1 else entry.name.clone()
 			jobs.push(Job.corpus(CorpusJob.make(file.clone(), name: copyName, expect: expect.clone(), leftOut: leftOut, byHand: byHand, copying: Copies.of(copy, copies: copies, first: first))))
 		end 'copies'
@@ -911,12 +911,12 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 end 'runTests'
 
 // corpusScratch is a new scratch directory of a run of the corpus: its own, or that of one of its workers.
-function corpusScratch(options CorpusOptions) returns Scratch throws ast.OutputRefusal
-	return try Scratch.make(options.base.scratches, store: options.base.store, kind: "test", suffix: executableExtension(options.target))
+function corpusScratch(options CorpusOptions) returns driver.Scratch throws ast.OutputRefusal
+	return try driver.Scratch.make(options.base.scratches, store: options.base.store, kind: "test", suffix: driver.executableExtension(options.target))
 end 'corpusScratch'
 
 // readiedDirectory makes the directory that a run is to keep executables in, and throws why it cannot.
-function readiedDirectory(scheduled ScheduledDir) throws RunFault
+function readiedDirectory(scheduled ScheduledDir) throws driver.RunFault
 	match scheduled 'scheduled'
 		keeps(dir) then try emptyScheduledDirectory(dir)
 		none or
@@ -935,7 +935,7 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 	var settings = toolchild.ChildSettings.create(0)
 	var counted = options.clone()
 	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
-	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
+	let code = driver.supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
 	try writeScheduledRecord(options) otherwise (unrecorded) 'refused'
 		return refusedCorpus(unrecorded.message())
 	end 'refused'
@@ -949,8 +949,8 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 		named(file) gives file.clone()
 		omitted panic("corpus: a run that no command line made has no worker to run its programs")
 	end 'worker'
-	var told = WorkerSelection.new()
-	match consumes workerSelection(selection, names: jobNames(jobs), changed: corpusChanged) 'selection'
+	var told = driver.WorkerSelection.new()
+	match consumes driver.workerSelection(selection, names: jobNames(jobs), changed: corpusChanged) 'selection'
 		read(value) then told = value
 		refused(reason) then return refusedCorpus(reason)
 	end 'selection'
@@ -960,7 +960,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	var corpus = options.clone()
 	var errs = diag.ErrorList.create(0)
 	let shared = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.judged, errs: errs)
-	if errs.count() > 0 then return report(errs)
+	if errs.count() > 0 then return driver.report(errs)
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
 	corpus.inheritedWorkers = inheritedProcessors(corpus, jobs: selected, shared: shared, dir: runScratch.directory)
@@ -976,13 +976,13 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 			return refusedCorpus(unready.message())
 		end 'uncopied'
 	end 'starts'
-	var sanitized = SharedRuntime.none(options.base.scratches)
+	var sanitized = driver.SharedRuntime.none(options.base.scratches)
 	if options.sanitizes or holdsFreeLog(selected) then sanitized = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.sanitized, errs: errs)
-	var runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
+	var runtimes = RunRuntimes.make(shared, host: driver.SharedRuntime.none(options.base.scratches), traced: driver.SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: driver.SharedRuntime.none(options.base.scratches))
 	if options.comparesDebugInfo then runtimes.described = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.described, errs: errs)
 	if errs.count() > 0 'unprepared'
 		_ = runScratch.finish()
-		return report(errs)
+		return driver.report(errs)
 	end 'unprepared'
 	reportSharing(runtimes.plan())
 	let reports = corpusReports(selected)
@@ -991,7 +991,7 @@ end 'runSelected'
 
 // takeScheduled readies a worker that runs the executables of a directory, or throws why it cannot. wholeRun is whether the worker
 // has the jobs of the whole run, which the directory is held to; a directory to keep executables in needs nothing of a worker.
-function takeScheduled(mutates options CorpusOptions, jobs Jobs, wholeRun bool) throws RunFault
+function takeScheduled(mutates options CorpusOptions, jobs Jobs, wholeRun bool) throws driver.RunFault
 	match consumes options.scheduled.clone() 'scheduled'
 		none or
 		keeps then return
@@ -1000,7 +1000,7 @@ function takeScheduled(mutates options CorpusOptions, jobs Jobs, wholeRun bool) 
 end 'takeScheduled'
 
 // takeKeptCases gives the run the programs that dir holds, or throws why it cannot run them.
-function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String, wholeRun bool) throws RunFault
+function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String, wholeRun bool) throws driver.RunFault
 	var kept = KeptCases.new()
 	try readKeptCases(dir, options: options, kept: kept)
 	if wholeRun then try keptDifference(jobs, kept: kept, options: options)
@@ -1009,7 +1009,7 @@ end 'takeKeptCases'
 
 function refusedCorpus(reason String) returns ExitCode
 	printError("{commandline.corpusCommandName}: {reason}\n")
-	return commandline.refusedExitCodeOf(commandline.corpusCommandName)
+	return commandline.refusedExitCode
 end 'refusedCorpus'
 
 // tierPrefix is the start of the path of every program of the tier's directory of the corpus at root.
@@ -1018,42 +1018,42 @@ function tierPrefix(root String, tier String) returns String
 end 'tierPrefix'
 
 // runtimeSwitched is the runtime of switchedRuntimeOptions, which shares no library.
-export function runtimeSwitched(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns SharedRuntime
-	return SharedRuntime.prepare(switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: tier, traces: traces, sanitizes: sanitizes), errs: errs)
+function runtimeSwitched(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns driver.SharedRuntime
+	return driver.SharedRuntime.prepare(switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: tier, traces: traces, sanitizes: sanitizes), errs: errs)
 end 'runtimeSwitched'
 
 // switchedRuntimeOptions are the options of a runtime of the run's target (cachedRuntimeOptions) on the run's switches, with
 // the trace of --async-trace where traces says and the sanitizer's checks where sanitizes does: the run's shared runtime and its
 // twins (RunRuntimes).
-function switchedRuntimeOptions(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool) returns Options
+function switchedRuntimeOptions(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool) returns driver.Options
 	var switches = corpus.runtimeSwitches.clone()
 	switches.tracesAsync = switches.tracesAsync or traces
 	switches.sanitizes = sanitizes
-	return cachedRuntimeOptions(corpus.target, cacheDir: cacheDir, sharesLibrary: false, verifies: corpus.verifiesIr, tier: tier, switches: switches, given: corpus.base)
+	return driver.cachedRuntimeOptions(corpus.target, cacheDir: cacheDir, sharesLibrary: false, verifies: corpus.verifiesIr, tier: tier, switches: switches, given: corpus.base)
 end 'switchedRuntimeOptions'
 
 // runsProgram is whether a run of the corpus goes on past the compile of the program of expect: it expects no compile error, and is
 // more than compiled.
-function runsProgram(expect Expectation) returns bool
+function runsProgram(expect driver.Expectation) returns bool
 	return expect.errors.isEmpty() and not (expect.checkOnly or expect.irTier)
 end 'runsProgram'
 
 // interpretsProgram is whether the run corpus runs the program of expect under the interpreter, whose files resolve a path by the host's
 // rules, so a program whose target's system is of the other family runs natively alone.
-function interpretsProgram(expect Expectation, corpus CorpusOptions) returns bool
+function interpretsProgram(expect driver.Expectation, corpus CorpusOptions) returns bool
 	return runsProgram(expect) and not (expect.runtimeTier or corpus.behavioursOnly) and interp.hostHoldsPathRules(corpus.target.system)
 end 'interpretsProgram'
 
 // sanitizesProgram is whether the run corpus runs a sanitized build of the program of expect too.
-function sanitizesProgram(expect Expectation, corpus CorpusOptions) returns bool
+function sanitizesProgram(expect driver.Expectation, corpus CorpusOptions) returns bool
 	return runsProgram(expect) and (corpus.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or corpus.behavioursOnly)
 end 'sanitizesProgram'
 
 // programOptions are the options of the compile of the program of expect in the run corpus, on a runtime whose options given is: what it
 // lowered is kept where the interpreter runs it, and its IR's text where its claims read it. A sanitized build is run alone, and verifies
 // nothing.
-function programOptions(given Options, expect Expectation, corpus CorpusOptions) returns Options
-	var options = testOptions(given)
+function programOptions(given driver.Options, expect driver.Expectation, corpus CorpusOptions) returns driver.Options
+	var options = driver.testOptions(given)
 	options.stagesInLibrary = expect.libraryTier
 	options.stagedModule = expect.stagedModule.clone()
 	if options.runtimeSwitches.sanitizes then return options
@@ -1071,7 +1071,7 @@ enum CorpusBuild
 	sanitized
 
 	// makes is whether the run corpus makes this build of the program of expect.
-	function makes(expect Expectation, corpus CorpusOptions) returns bool
+	function makes(expect driver.Expectation, corpus CorpusOptions) returns bool
 		return match self 'build'
 			judged gives true
 			described gives expect.errors.isEmpty() and not expect.runtimeTier
@@ -1083,12 +1083,12 @@ end 'CorpusBuild'
 // corpusRuntime is the runtime that the run corpus compiles build of the programs of jobs on, with the builds of the library that enough
 // of them share. The judged one is what the tests of the runtime compile on too, and the programs for the machine model on one of its
 // others where its key is not theirs.
-function corpusRuntime(corpus CorpusOptions, jobs Jobs, build CorpusBuild, mutates errs diag.ErrorList) returns SharedRuntime
+function corpusRuntime(corpus CorpusOptions, jobs Jobs, build CorpusBuild, mutates errs diag.ErrorList) returns driver.SharedRuntime
 	let options = corpusRuntimeOptions(corpus, build: build)
-	return SharedRuntime.prepareFor(options, cases: corpusCases(options, jobs: jobs, build: build, corpus: corpus), compares: corpus.comparesAlone, errs: errs)
+	return driver.SharedRuntime.prepareFor(options, cases: corpusCases(options, jobs: jobs, build: build, corpus: corpus), compares: corpus.comparesAlone, errs: errs)
 end 'corpusRuntime'
 
-function corpusRuntimeOptions(corpus CorpusOptions, build CorpusBuild) returns Options
+function corpusRuntimeOptions(corpus CorpusOptions, build CorpusBuild) returns driver.Options
 	var options = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: build == CorpusBuild.sanitized)
 	if build == CorpusBuild.described then options.debugInfo = true
 	return options
@@ -1096,12 +1096,12 @@ end 'corpusRuntimeOptions'
 
 // corpusCases are the options of the compiles that the run corpus makes of build of the programs of jobs on a runtime prepared with
 // options, and none where it compiles each program on the library that its own reach scans.
-function corpusCases(options Options, jobs Jobs, build CorpusBuild, corpus CorpusOptions) returns CaseOptions
-	var cases = CaseOptions.create(0)
+function corpusCases(options driver.Options, jobs Jobs, build CorpusBuild, corpus CorpusOptions) returns driver.CaseOptions
+	var cases = driver.CaseOptions.create(0)
 	if corpus.unshared then return cases
 	// What the host lacks is not probed before the runtime is there to probe with.
 	var held = corpus.clone()
-	held.honours = RunHonours.make(corpus.honours.includesNetwork, present: HostCapability.allCases)
+	held.honours = driver.RunHonours.make(corpus.honours.includesNetwork, present: driver.HostCapability.allCases)
 	for job in jobs 'jobs'
 		let program = match job 'job'
 			corpus(value) gives value.clone()
@@ -1117,49 +1117,49 @@ end 'corpusCases'
 // corpusCompile is the options of the compile that the run corpus makes of build of the program of job on a runtime whose options given
 // is. It throws where it makes none for the job. What plans the run's builds, the compile itself and the one it is compared with all take them from here.
 // A program that --repeat runs again is compiled for its first copy alone.
-function corpusCompile(job CorpusJob, build CorpusBuild, given Options, corpus CorpusOptions) returns Options throws Miss
-	if job.leftOut or job.byHand or job.copying.copy != 1 then throw Miss.notFound
+function corpusCompile(job CorpusJob, build CorpusBuild, given driver.Options, corpus CorpusOptions) returns driver.Options throws driver.Miss
+	if job.leftOut or job.byHand or job.copying.copy != 1 then throw driver.Miss.notFound
 	match consumes stagingOf(job, options: corpus) 'staging'
-		refused(_) then throw Miss.notFound
-		unsupported(_) then throw Miss.notFound
-		skippedForRunOrHost(_) then throw Miss.notFound
+		refused(_) then throw driver.Miss.notFound
+		unsupported(_) then throw driver.Miss.notFound
+		skippedForRunOrHost(_) then throw driver.Miss.notFound
 		fixCase or
-		command then throw Miss.notFound
+		command then throw driver.Miss.notFound
 		modelled then break
 		compiles then return try compiledProgramOptions(job.expect, build: build, given: given, corpus: corpus)
 	end 'staging'
-	if build != CorpusBuild.judged then throw Miss.notFound
+	if build != CorpusBuild.judged then throw driver.Miss.notFound
 	return modelOptions(modelGiven(corpus), expect: job.expect, target: job.expect.image.modelTarget())
 end 'corpusCompile'
 
 // compiledProgramOptions is corpusCompile of a program that is compiled for the run's target, a test of the runtime too, which has the
 // judged build alone, and none of any where the run runs the executables that another kept.
-function compiledProgramOptions(expect Expectation, build CorpusBuild, given Options, corpus CorpusOptions) returns Options throws Miss
-	if corpus.scheduled.runsKept() or not build.makes(expect, corpus: corpus) then throw Miss.notFound
+function compiledProgramOptions(expect driver.Expectation, build CorpusBuild, given driver.Options, corpus CorpusOptions) returns driver.Options throws driver.Miss
+	if corpus.scheduled.runsKept() or not build.makes(expect, corpus: corpus) then throw driver.Miss.notFound
 	return runtimeTestOptions(given, expect: expect, corpus: corpus) if expect.runtimeTier else programOptions(given, expect: expect, corpus: corpus)
 end 'compiledProgramOptions'
 
 // CaseCompile is a compile of a case of a test runner: its program and the options it is compiled with, on shared.
 type CaseCompile
-	var shared as SharedRuntime
-	var source as ProgramSource
-	var options as Options
+	var shared as driver.SharedRuntime
+	var source as driver.ProgramSource
+	var options as driver.Options
 
-	static function make(shared SharedRuntime, consumes source ProgramSource, consumes options Options) returns CaseCompile
+	static function make(shared driver.SharedRuntime, consumes source driver.ProgramSource, consumes options driver.Options) returns CaseCompile
 		return CaseCompile{shared: shared.clone(), source: source, options: options}
 	end 'make'
 
 	// ofCorpus is the compile that the run corpus makes of build of the program of job on shared, where it makes one.
-	static function ofCorpus(shared SharedRuntime, job CorpusJob, build CorpusBuild, corpus CorpusOptions) returns CaseCompile throws Miss
-		let source = ProgramSource.runtimeTest(job.file.clone()) if job.expect.runtimeTier else ProgramSource.stored(job.file.clone())
+	static function ofCorpus(shared driver.SharedRuntime, job CorpusJob, build CorpusBuild, corpus CorpusOptions) returns CaseCompile throws driver.Miss
+		let source = driver.ProgramSource.runtimeTest(job.file.clone()) if job.expect.runtimeTier else driver.ProgramSource.stored(job.file.clone())
 		let options = try corpusCompile(job, build: build, given: shared.blankOptions(), corpus: corpus)
 		return CaseCompile.make(shared, source: source, options: options)
 	end 'ofCorpus'
 
 	// at makes the executable at output, with its errors, sorted, in errs, so that a test that expects an error the generate stage
 	// raises gets it.
-	function at(output String, mutates errs diag.ErrorList, alone bool = false) returns CompiledProgram
-		let compiled = compileOn(shared, source: source, output: output, options: options, errs: errs, alone: alone)
+	function at(output String, mutates errs diag.ErrorList, alone bool = false) returns driver.CompiledProgram
+		let compiled = driver.compileOn(shared, source: source, output: output, options: options, errs: errs, alone: alone)
 		diag.sortErrors(errs)
 		return compiled
 	end 'at'
@@ -1173,7 +1173,7 @@ type CaseCompile
 	end 'changeBeside'
 
 	// compared is the check of built, which this compile made at exe with errs, in the run corpus, and its comparison with the build alone.
-	function compared(corpus CorpusOptions, exe String, built CompiledProgram, errs diag.ErrorList) returns AloneComparison
+	function compared(corpus CorpusOptions, exe String, built driver.CompiledProgram, errs diag.ErrorList) returns AloneComparison
 		let checks = aloneChecksOf(corpus, onBuild: built.onBuild)
 		if not checks.compares() then return AloneComparison.make(checks, change: AloneChange.unchanged)
 		try self.changeBeside(exe, kind: BuildKind.alone, said: BuildText.of(built, errs: errs)) otherwise (difference) 'changed'
@@ -1190,8 +1190,8 @@ end 'positionText'
 // mayScheduleBehaviours is whether a program is one a run of the behaviours alone compiles to see whether it runs the
 // scheduler: one that is run, and has a word that every program that runs the scheduler has, or is a test of the
 // runtime, which may run it without one.
-function mayScheduleBehaviours(expect Expectation, file String) returns bool
-	if expect.errors.count() > 0 or expect.checkOnly or expect.irTier or file.endsWith(fixCaseExtension) then return false
+function mayScheduleBehaviours(expect driver.Expectation, file String) returns bool
+	if expect.errors.count() > 0 or expect.checkOnly or expect.irTier or file.endsWith(driver.fixCaseExtension) then return false
 	return expect.runtimeTier or expect.mentionsConcurrency
 end 'mayScheduleBehaviours'
 
@@ -1208,8 +1208,8 @@ end 'Staging'
 
 // stagingOf is what the run does with the program of job, one that it does not leave out.
 function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
-	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: newlineText))
-	if job.expect.image != CorpusImage.native 'model'
+	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: driver.newlineText))
+	if job.expect.image != driver.CorpusImage.native 'model'
 		if modelProcessors(job.expect.processors).isEmpty() then return Staging.skippedForRunOrHost(job.expect.processors.modelReason())
 		return Staging.modelled
 	end 'model'
@@ -1217,18 +1217,18 @@ function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
 	try options.honours.hostSkipOf(job.expect.hosts) otherwise (lacked) 'refused'
 		return Staging.skippedForRunOrHost(lacked.message())
 	end 'refused'
-	if not corpusRunsOn(job.expect, target: options.target) then return Staging.unsupported("unsupported on {options.target.name()}")
+	if not driver.corpusRunsOn(job.expect, target: options.target) then return Staging.unsupported("unsupported on {options.target.name()}")
 	if options.target.isWasm() and not options.compilesOnly and not job.expect.processors.accepts(1) then return Staging.skippedForRunOrHost("{job.expect.processors.reason()}, WebAssembly has one thread")
 	if job.expect.reachesNetwork 'reaches'
 		try options.honours.networkSkip() otherwise (offline) 'refused'
 			return Staging.skippedForRunOrHost(offline.message())
 		end 'refused'
 	end 'reaches'
-	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
-		return Staging.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")
+	if job.expect.irTier and options.target.name() != driver.hostTarget().name() 'foreign'
+		return Staging.unsupported("the IR expectations are held to the host's IR: {driver.hostTarget().name()}, not {options.target.name()}")
 	end 'foreign'
-	if job.file.endsWith(fixCaseExtension) then return Staging.fixCase
-	if job.expect.buildCase and options.target.name() != hostTarget().name() then return Staging.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}")
+	if job.file.endsWith(driver.fixCaseExtension) then return Staging.fixCase
+	if job.expect.buildCase and options.target.name() != driver.hostTarget().name() then return Staging.unsupported("a build case runs the host's build: {driver.hostTarget().name()}, not {options.target.name()}")
 	if job.expect.buildCase then return Staging.command
 	return Staging.compiles
 end 'stagingOf'
@@ -1280,17 +1280,17 @@ end 'stageCompile'
 
 // BuildKind is what a second build of a program is made with that the first is not: debug info, or a library of its own in place of
 // the run's shared one, or, the other way round, what the first has and it has not.
-export enum BuildKind
+enum BuildKind
 	withDebugInfo
 	withoutDebugInfo
 	alone
 end 'BuildKind'
 
 // BuildDifference is what two builds of one program differ in.
-export union BuildDifference implements Error
+union BuildDifference implements Error
 	differs(what String)
 
-	export function message() returns String
+	function message() returns String
 		return match self 'difference'
 			differs(what) gives what.clone()
 		end 'difference'
@@ -1299,15 +1299,15 @@ end 'BuildDifference'
 
 // LoweredModule is what the interpreter runs of one module of a build: the module's path, whether it is one of the standard
 // library's rather than the program's, and the text of each of its functions, which its first line names by link name.
-export type LoweredModule
-	export var path as String
+type LoweredModule
+	var path as String
 	var library as bool
-	export var functions as ast.StringList
+	var functions as ast.StringList
 	// defines are the link names of the functions, and calls those that they call, take the code of or put in a table.
-	export var defines as ast.StringList
-	export var calls as ast.StringList
+	var defines as ast.StringList
+	var calls as ast.StringList
 
-	export static function make(consumes path String, library bool, consumes functions ast.StringList) returns LoweredModule
+	static function make(consumes path String, library bool, consumes functions ast.StringList) returns LoweredModule
 		return LoweredModule{path: path, library: library, functions: functions, defines: ast.StringList.create(0), calls: ast.StringList.create(0)}
 	end 'make'
 
@@ -1322,7 +1322,7 @@ export type LoweredModule
 	end 'differenceOfFunctions'
 end 'LoweredModule'
 
-export typealias LoweredModules = Array with LoweredModule
+typealias LoweredModules = Array with LoweredModule
 
 // addNamed adds to names the link names of the functions that f, or a body written in it, names: those of its instructions
 // (interp.namedCallee) and the methods of the tables that it builds.
@@ -1342,30 +1342,30 @@ function addNamed(f ir.IrFunction, p ast.Project, mutates names ast.StringList)
 end 'addNamed'
 
 function functionLineOf(functionText String) returns String
-	return (try functionText.split(newlineText).get(0) otherwise panic("test: a function of no text")).clone()
+	return (try functionText.split(driver.newlineText).get(0) otherwise panic("test: a function of no text")).clone()
 end 'functionLineOf'
 
 // BuildText is what a build of a program says beside the files it makes: its diagnostics, in the order that a command prints them, the
 // text of its IR where it kept that (Options.keepsIrText), and the functions that the interpreter runs, by module.
-export type BuildText
-	export var diagnostics as String
+type BuildText
+	var diagnostics as String
 	var irText as String
-	export var interpreted as LoweredModules
+	var interpreted as LoweredModules
 	// entry is the link name of the function that the interpreter starts at, "" where none was lowered.
-	export var entry as String
+	var entry as String
 
 	// ofErrors is what a build that found errs, and kept nothing, says.
-	export static function ofErrors(errs diag.ErrorList) returns BuildText
+	static function ofErrors(errs diag.ErrorList) returns BuildText
 		var sorted = errs.clone()
 		diag.sortErrors(sorted)
 		var lines = ast.StringList.create(0)
 		for error in sorted 'errors'
 			lines.push(error.format())
 		end 'errors'
-		return BuildText{diagnostics: lines.joined(separator: newlineText), irText: "", interpreted: LoweredModules.create(0), entry: ""}
+		return BuildText{diagnostics: lines.joined(separator: driver.newlineText), irText: "", interpreted: LoweredModules.create(0), entry: ""}
 	end 'ofErrors'
 
-	export static function of(compiled CompiledProgram, errs diag.ErrorList) returns BuildText
+	static function of(compiled driver.CompiledProgram, errs diag.ErrorList) returns BuildText
 		var said = BuildText.ofErrors(errs)
 		said.irText = compiled.generated.irText.clone()
 		if let entry = try compiled.generated.entry.target() 'starts'
@@ -1415,8 +1415,8 @@ export type BuildText
 	end 'holdsModule'
 
 	// moduleAt is the module of the path that this build lowers.
-	function moduleAt(path String) returns LoweredModule throws Miss
-		let at = try interpreted.findFirstWhere(function(module LoweredModule) gives module.path == path) otherwise throw Miss.notFound
+	function moduleAt(path String) returns LoweredModule throws driver.Miss
+		let at = try interpreted.findFirstWhere(function(module LoweredModule) gives module.path == path) otherwise throw driver.Miss.notFound
 		return (try interpreted.get(at) otherwise panic("test: a module past a build's last")).clone()
 	end 'moduleAt'
 
@@ -1426,14 +1426,14 @@ export type BuildText
 	// same module, with the same text. A function that whole alone lowers is one of a module of the library that this one lowers
 	// nothing of since the program does not reach it: no module of the program, and no module that this one lowers, may differ
 	// by a function, and no function that this one lowers may name one of those.
-	export function differenceFromWhole(whole BuildText) throws BuildDifference
+	function differenceFromWhole(whole BuildText) throws BuildDifference
 		try self.differenceOfDiagnostics(whole)
 		if entry != whole.entry then throw BuildDifference.differs("the interpreter starts at '{entry}' on the shared check and at '{whole.entry}' on the check alone")
 		for module in interpreted 'shared'
 			let again = try whole.moduleAt(module.path) otherwise LoweredModule.make(module.path.clone(), library: module.library, functions: ast.StringList.create(0))
 			try module.differenceOfFunctions(again)
 		end 'shared'
-		var unreached = NameSet.new()
+		var unreached = driver.NameSet.new()
 		for module in whole.interpreted 'alone'
 			if self.holdsModule(module.path) then continue 'alone'
 			if not module.library then throw BuildDifference.differs("{module.path}, a module of the program, is lowered in the check alone only")
@@ -1446,8 +1446,8 @@ export type BuildText
 
 	// differenceOfCalls throws the first function of unreached that a function this build lowers names and this build does not
 	// lower. An instance that several modules need is lowered by each, so one of unreached may be lowered here too.
-	function differenceOfCalls(unreached NameSet) throws BuildDifference
-		var here = NameSet.new()
+	function differenceOfCalls(unreached driver.NameSet) throws BuildDifference
+		var here = driver.NameSet.new()
 		for module in interpreted 'lowering'
 			for name in module.defines 'definedHere'
 				here.insert(name.clone(), value: true)
@@ -1463,21 +1463,21 @@ end 'BuildText'
 
 // OtherBuild is where a second build of a program is made, to be held to the first byte for byte (change): exe, which has the first
 // one's name, in a directory of its own beside it, since an executable may hold its name.
-export type OtherBuild
+type OtherBuild
 	var kind as BuildKind
-	export var directory as RunDirectory
-	export var exe as String
+	var directory as driver.RunDirectory
+	var exe as String
 
-	export static function beside(kind BuildKind, exe String, scratches scratch.Registry.handle) returns OtherBuild
+	static function beside(kind BuildKind, exe String, scratches scratch.Registry.handle) returns OtherBuild
 		let name = ast.lastComponent(exe)
-		let directory = RunDirectory.below(project.parentDir(exe), name: "{name}-{kind.name}", scratches: scratches)
+		let directory = driver.RunDirectory.below(project.parentDir(exe), name: "{name}-{kind.name}", scratches: scratches)
 		let second = FilePath.joinedSpelling(directory.path, name: name)
 		return OtherBuild{kind: kind, directory: directory, exe: second}
 	end 'beside'
 
 	// change throws how this build, which says again, differs from the first, which says said and whose executable, where it made one,
 	// is at first. It removes the build's directory.
-	export function change(first String, said BuildText, again BuildText) throws BuildDifference
+	function change(first String, said BuildText, again BuildText) throws BuildDifference
 		try self.held(first, said: said, again: again) otherwise (difference) 'changed'
 			_ = directory.ended()
 			throw difference
@@ -1513,7 +1513,7 @@ export type OtherBuild
 end 'OtherBuild'
 
 // sharedDifference is what a run that compares says of a program whose build on a shared build and whose build alone differ in what.
-export function sharedDifference(what String) returns String
+function sharedDifference(what String) returns String
 	return "the shared build differs from the build alone: {what}"
 end 'sharedDifference'
 
@@ -1524,11 +1524,11 @@ function sidecarBytesAt(exe String) returns ByteArray
 	return executableBytes(sidecar)
 end 'sidecarBytesAt'
 
-export function executableBytes(path String) returns ByteArray
+function executableBytes(path String) returns ByteArray
 	return try File.readBinary(FilePath.init(path)) otherwise panic("test: {path}, which was just built, cannot be read")
 end 'executableBytes'
 
-function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, options CorpusOptions) returns Staged
+function stageCommandCase(shared driver.SharedRuntime, job CorpusJob, index Count, options CorpusOptions) returns Staged
 	let result = runBuildCase(shared.scratches, compiler: options.caseCompiler.startedPath(), dir: job.file, expect: job.expect, index: index, pins: options.pins)
 	return Staged.done(result.failingAs(FailedRun.buildCase).uncompiledAs(AloneCheck.commandCase))
 end 'stageCommandCase'
@@ -1538,15 +1538,15 @@ end 'stageCommandCase'
 function stageKept(dir String, kept KeptCases, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
 	let slot = try kept.find(job.file) otherwise panic("test: {job.file} is staged from a directory whose check held it to have a case")
 	if not kept.valueAt(slot).scheduled then return Staged.done(TestResult.of(TestOutcome.testLeftOut))
-	let held = FilePath.joinedSpelling(dir, name: "{kept.valueAt(slot).stem}{executableExtension(options.target)}")
-	try copyFileTo(held, destination: exe, mode: FilePermission.executable) otherwise (uncopied) 'refused'
+	let held = FilePath.joinedSpelling(dir, name: "{kept.valueAt(slot).stem}{driver.executableExtension(options.target)}")
+	try driver.copyFileTo(held, destination: exe, mode: FilePermission.executable) otherwise (uncopied) 'refused'
 		return Staged.done(TestResult.failed(uncopied.message()))
 	end 'refused'
-	return pendingRun(job.expect, compiled: CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, options: options)
+	return pendingRun(job.expect, compiled: driver.CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, options: options)
 end 'stageKept'
 
 // pendingRun is the run of the executable at exe of a program that compiled.
-function pendingRun(expect Expectation, consumes compiled CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, options CorpusOptions) returns Staged
+function pendingRun(expect driver.Expectation, consumes compiled driver.CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, options CorpusOptions) returns Staged
 	var expected = expect.clone()
 	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: startsHostProcess)
 	// A program whose stacks move takes several times as long as one whose stacks do not.
@@ -1556,12 +1556,12 @@ end 'pendingRun'
 
 // holdsIrClaims is whether the compile of a test of the runtime or a project for target is held to the expect-ir directives it
 // carries before it runs: those are of the host's IR, which a compile for another target does not make.
-function holdsIrClaims(expect Expectation, target ast.Target) returns bool
-	return claimsBesideRun(expect) and expect.irClaims.count() > 0 and target.name() == hostTarget().name()
+function holdsIrClaims(expect driver.Expectation, target ast.Target) returns bool
+	return claimsBesideRun(expect) and expect.irClaims.count() > 0 and target.name() == driver.hostTarget().name()
 end 'holdsIrClaims'
 
 // claimsBesideRun is whether the case is one that is run whose expect-ir directives also hold.
-function claimsBesideRun(expect Expectation) returns bool
+function claimsBesideRun(expect driver.Expectation) returns bool
 	return expect.runtimeTier or expect.isProject
 end 'claimsBesideRun'
 
@@ -1569,14 +1569,14 @@ end 'claimsBesideRun'
 // executable that is to say it. A program is run natively and then under the interpreter too, which holds a program
 // that says `// native-only` to what the marker names (runInterpreted). A program that schedules behaviours runs natively several
 // times, each under another schedule.
-function checkTest(expect Expectation, file String, consumes compiled CompiledProgram, errs diag.ErrorList, index Count, serial Count, exe String, options CorpusOptions) returns Staged
+function checkTest(expect driver.Expectation, file String, consumes compiled driver.CompiledProgram, errs diag.ErrorList, index Count, serial Count, exe String, options CorpusOptions) returns Staged
 	let built = errs.count() == 0
 	if expect.irTier 'ir'
-		if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
+		if errs.count() > 0 then return doneBuilt(TestResult.failed(driver.joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
 		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'ir'
 	if expect.irClaims.count() > 0 and not claimsBesideRun(expect) 'misplaced'
-		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{project.runtimeDirName} and the projects of tests/{modulesDir}"), exe: exe, built: built, debugInfo: options.base.debugInfo)
+		return doneBuilt(TestResult.failed("{driver.expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{project.runtimeDirName} and the projects of tests/{driver.modulesDir}"), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'misplaced'
 	if built and holdsIrClaims(expect, target: options.target) 'claims'
 		let verdict = checkIrClaims(expect, irText: compiled.generated.irText)
@@ -1585,7 +1585,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	if expect.errors.count() > 0 'expected'
 		return doneBuilt(checkExpectedErrors(expect, file: file, errs: errs, updatePositions: options.updatePositions), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'expected'
-	if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
+	if errs.count() > 0 then return doneBuilt(TestResult.failed(driver.joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	if expect.checkOnly then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	// The link says whether the program runs the scheduler, whatever it reached it by: a when, an async call, a sleep, or a
 	// test of the runtime's own.
@@ -1606,28 +1606,28 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 end 'checkTest'
 
 // A WSL child has its own affinity, quota and environment. Probe it only when a minimum depends on the inherited count.
-function inheritedProcessors(options CorpusOptions, jobs Jobs, shared SharedRuntime, dir String) returns Count
+function inheritedProcessors(options CorpusOptions, jobs Jobs, shared driver.SharedRuntime, dir String) returns Count
 	match options.runner 'runner'
-		native then return runWorkers()
+		native then return driver.runWorkers()
 		wasmtime then return 1
 		wsl then break
 	end 'runner'
-	if options.compilesOnly or not options.workerCounts.isEmpty() then return runWorkers()
+	if options.compilesOnly or not options.workerCounts.isEmpty() then return driver.runWorkers()
 	for job in jobs 'jobs'
 		if isLeftOut(job) then continue 'jobs'
 		let needed = match job 'job'
 			spec panic("corpus: a spec test among the programs")
-			corpus(value) gives value.expect.image == CorpusImage.native and value.expect.processors.isMinimum()
+			corpus(value) gives value.expect.image == driver.CorpusImage.native and value.expect.processors.isMinimum()
 		end 'job'
 		if not needed then continue 'jobs'
 		let what = "the processor count probe through WSL"
 		let source = "function main() returns ExitCode\n\tprint(\"\{Scheduler.processorCount()\}\\n\")\n\treturn 0\nend 'main'\n"
-		let run = runSource(shared, dir: dir, name: "processor-count", source: source, target: options.target, runner: options.runner, deadlineMs: testRunDeadlineMs, what: what, pins: options.pins, serial: 0, runEnd: HeldRunEnd.unheld)
-		let out = outputOfRan(run, what: what)
-		if target.shellExitCodeOf(out.status) != 0 then panic("test: {what} {endOfRun(run)}")
-		return try requestedProcessors(trimSpace(out.stdout), directive: what) otherwise panic("test: {what} {endOfRun(run)}")
+		let run = runSource(shared, dir: dir, name: "processor-count", source: source, target: options.target, runner: options.runner, deadlineMs: driver.testRunDeadlineMs, what: what, pins: options.pins, serial: 0, runEnd: driver.HeldRunEnd.unheld)
+		let out = driver.outputOfRan(run, what: what)
+		if target.shellExitCodeOf(out.status) != 0 then panic("test: {what} {driver.endOfRun(run)}")
+		return try driver.requestedProcessors(driver.trimSpace(out.stdout), directive: what) otherwise panic("test: {what} {driver.endOfRun(run)}")
 	end 'jobs'
-	return runWorkers()
+	return driver.runWorkers()
 end 'inheritedProcessors'
 
 type ProcessorRuns
@@ -1639,7 +1639,7 @@ type ProcessorRuns
 	end 'make'
 end 'ProcessorRuns'
 
-extension ProcessorNeed
+extension driver.ProcessorNeed
 	function isMinimum() returns bool
 		return match self 'need'
 			unstated or
@@ -1678,12 +1678,12 @@ end 'ProcessorNeed'
 // it was and under what worker count, since a program that schedules behaviours runs under another schedule each time. A
 // pass says how long the runs took and how many they were. The first run that fails ends the runs. Each run is in a working
 // directory of its own below runScratch's (RunDirectory), which a run that leaves anything in fails for.
-function runNativeRuns(exe String, expect Expectation, runs Count, counts project.CountList, options CorpusOptions, serial Count, runScratch Scratch) returns TestResult
+function runNativeRuns(exe String, expect driver.Expectation, runs Count, counts project.CountList, options CorpusOptions, serial Count, runScratch driver.Scratch) returns TestResult
 	let started = Clock.nowNanos() as Count
 	for at in 0 upto counts.count() 'counts'
 		let workers = counts.get(at)
 		for number in 0 upto runs 'runs'
-			let directory = RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
+			let directory = driver.RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
 			let result = heldToItsDirectory(runNative(exe, expect: expect, options: options, workers: workers, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: number + 1, runs: runs, workers: workers)
 		end 'runs'
@@ -1698,7 +1698,7 @@ end 'runNativeRuns'
 // result: the result itself for the one run of a program under no count, and else what names the run and the count.
 function failedRun(consumes result TestResult, number Count, runs Count, workers Count) returns TestResult
 	if runs == 1 and workers == 0 then return result
-	let count = "{ir.maxProcsVariable}={workers}" if workers > 0 else workerCountText()
+	let count = "{ir.maxProcsVariable}={workers}" if workers > 0 else driver.workerCountText()
 	return TestResult.failed("run {number} of {runs}, {count}: {result.detail}")
 end 'failedRun'
 
@@ -1711,7 +1711,7 @@ end 'elapsedSince'
 // the memory model. A program may run under several schedules (schedulesHeldTo), and each must give the same
 // output. A program whose marker (`// native-only`) names its target's system is held to the marker instead: the first schedule
 // that does not pass decides, and the test passes only when the marker names how it did not.
-function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
+function runInterpreted(compiled driver.CompiledProgram, expect driver.Expectation, pins driver.HashPins) returns TestResult
 	let system = interp.targetOf(compiled.p).system
 	var held = 1 as Count
 	var schedule = 0 as Count
@@ -1728,7 +1728,7 @@ end 'runInterpreted'
 // interpretedSchedule is the interpreter's run of the program under the schedule of seed number schedule, which departs from passing
 // at the first of: a failure of an oracle, a violation of the memory model, the step limit, a halt at what the interpreter does not model, a deadlock chain
 // the program does not expect, another exit code than it expects, other standard output than it expects.
-function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins HashPins, schedule Count) returns ScheduleRun
+function interpretedSchedule(compiled driver.CompiledProgram, expect driver.Expectation, pins driver.HashPins, schedule Count) returns ScheduleRun
 	let out = interp.runChecked(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise ast.noFunc, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 	var atSeed = ""
 	if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
@@ -1739,19 +1739,19 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 	if out.violations.count() > 0 'violated'
 		// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
 		if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
-			return ScheduleRun.departed(Departure.violated("the interpreter found a violation of the memory model{atSeed}:\n{interp.violationReportsText(out.violations, separator: newlineText)}"))
+			return ScheduleRun.departed(Departure.violated("the interpreter found a violation of the memory model{atSeed}:\n{interp.violationReportsText(out.violations, separator: driver.newlineText)}"))
 		end 'other'
 		code = backend.leakExitCode
 	end 'violated'
 	if out.timedOut then return ScheduleRun.departed(Departure.timedOut(interpretedTimeout(atSeed)))
 	match out.unmodelled 'unmodelled'
-		met(reason) then return ScheduleRun.departed(Departure.halted(reason, detail: "the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}"))
+		met(reason) then return ScheduleRun.departed(Departure.halted(reason, detail: "the interpreter does not model what the program uses{atSeed}: {driver.trimSpace(out.stderr)}"))
 		unmet then break
 	end 'unmodelled'
 	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
 	if chain.outcome != TestOutcome.testPassed then return ScheduleRun.departed(Departure.differed(chain.detail.clone()))
 	if code != expect.exit 'exit'
-		return ScheduleRun.departed(Departure.differed("the interpreter exited {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
+		return ScheduleRun.departed(Departure.differed("the interpreter exited {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{atSeed}{driver.streamsNote(out.stdout, stderr: out.stderr)}"))
 	end 'exit'
 	if out.stdout != expect.stdout 'stdout'
 		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
@@ -1790,10 +1790,10 @@ let hostProcessDeadlineMs = 30000 as Count
 // one whose link reaches an entry that starts a process of the host (Generated.startsHostProcess, from the starts rows of the
 // runtime's entries), and testRunDeadlineMs for any other. The spec runner and the corpus runner, and the run of each one's
 // sanitized build, all take it from here.
-function runDeadlineMs(stated StatedDeadline, startsHostProcess bool) returns Count
+function runDeadlineMs(stated driver.StatedDeadline, startsHostProcess bool) returns Count
 	return match stated 'stated'
 		within(ms) gives ms
-		unstated gives hostProcessDeadlineMs if startsHostProcess else testRunDeadlineMs
+		unstated gives hostProcessDeadlineMs if startsHostProcess else driver.testRunDeadlineMs
 	end 'stated'
 end 'runDeadlineMs'
 
@@ -1802,7 +1802,7 @@ let movedCaseDeadlineMs = 60000 as Count
 
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
 // it the code that target.shellExitCodeOf gives a child that one ended.
-export function interpretedExitCode(out interp.Outcome) returns ExitCode
+function interpretedExitCode(out interp.Outcome) returns ExitCode
 	return match out.signalled 'signalled'
 		signalled(signal) gives target.shellExitCodeOfSignal(signal)
 		unsignalled gives interp.exitStatus(out.exitCode)
@@ -1812,15 +1812,15 @@ end 'interpretedExitCode'
 // runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs, as the program the run numbers
 // serial. A program that does not compile is a fault of the runner's, which panics naming it as what.
-function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd HeldRunEnd) returns ExecutableRun
+function runSource(shared driver.SharedRuntime, dir String, name String, source String, target ast.Target, runner driver.TargetRunner, deadlineMs Count, what String, pins driver.HashPins, serial Count, runEnd driver.HeldRunEnd) returns driver.ExecutableRun
 	return try runSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: pins, serial: serial, runEnd: runEnd) otherwise panic("test: {what} is refused by the target")
 end 'runSource'
 
 // runSourceUnlessRefused is runSource for a program that the target may refuse: one whose compile ends in errors that are all
 // E3104, a call of an entry the target has no implementation of, runs nothing and throws.
-function runSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd HeldRunEnd) returns ExecutableRun throws RefusedByTarget
+function runSourceUnlessRefused(shared driver.SharedRuntime, dir String, name String, source String, target ast.Target, runner driver.TargetRunner, deadlineMs Count, what String, pins driver.HashPins, serial Count, runEnd driver.HeldRunEnd) returns driver.ExecutableRun throws RefusedByTarget
 	let exe = try compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what)
-	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
+	return driver.runExecutable(exe, runner: runner, directory: driver.inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: driver.StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
 end 'runSourceUnlessRefused'
 
 // RefusedByTarget is that the target refuses a program (refusedByTarget), so that there is no executable of it.
@@ -1838,31 +1838,31 @@ function refusedByTarget(errs diag.ErrorList) returns bool
 end 'refusedByTarget'
 
 // compileSourceUnlessRefused is compileSource for a program that the target may refuse (refusedByTarget), which throws.
-function compileSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String throws RefusedByTarget
+function compileSourceUnlessRefused(shared driver.SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String throws RefusedByTarget
 	var errs = diag.ErrorList.create(0)
 	let exe = compiledSource(shared, dir: dir, name: name, source: source, target: target, errs: errs)
 	if refusedByTarget(errs) then throw RefusedByTarget.refused
-	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("test: {what} does not compile: {driver.joinErrors(errs)}")
 	return exe
 end 'compileSourceUnlessRefused'
 
 // compiledSource is compileSource that leaves the errors of the compile in errs.
-function compiledSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, mutates errs diag.ErrorList) returns String
-	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
+function compiledSource(shared driver.SharedRuntime, dir String, name String, source String, target ast.Target, mutates errs diag.ErrorList) returns String
+	let path = FilePath.joinedSpelling(dir, name: "{name}{project.sourceExtension}")
 	try ast.writeOutputText(path, content: source) otherwise (refusal) 'unwritten'
 		panic("test: {refusal.message()}")
 	end 'unwritten'
-	let exe = stagedExecutable(dir, name: name, target: target)
-	_ = compileOn(shared, source: ProgramSource.stored(path), output: exe, options: sharedBuildOptions(shared), errs: errs)
+	let exe = driver.stagedExecutable(dir, name: name, target: target)
+	_ = driver.compileOn(shared, source: driver.ProgramSource.stored(path), output: exe, options: driver.sharedBuildOptions(shared), errs: errs)
 	diag.sortErrors(errs)
 	return exe
 end 'compiledSource'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.
-function runNative(exe String, expect Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
+function runNative(exe String, expect driver.Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
 	var environment = options.programAssignments(expect.moveGap.isSaid(), workers: workers)
-	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: HeldRunEnd.unheld) 'run'
+	match consumes driver.runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: driver.StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: driver.HeldRunEnd.unheld) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
 		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
@@ -1874,10 +1874,10 @@ end 'runNative'
 
 // heldToItsDirectory is result, failed when the program left entries in its working directory, which ended removes: the failure
 // names them (left <label>/<name>), after the failure of the run itself where it has one. run is the run it is of.
-function heldToItsDirectory(consumes result TestResult, directory RunDirectory, run FailedRun) returns TestResult
+function heldToItsDirectory(consumes result TestResult, directory driver.RunDirectory, run FailedRun) returns TestResult
 	let left = directory.ended()
 	if left.count() == 0 then return result
-	let report = scratchLeftoverReport("the program left entries in its working directory, which is removed", leftovers: left)
+	let report = driver.scratchLeftoverReport("the program left entries in its working directory, which is removed", leftovers: left)
 	if result.outcome == TestOutcome.testFailed 'failed'
 		var failed = result
 		failed.detail = "{failed.detail}\n{report}"
@@ -1944,14 +1944,14 @@ type SanitizedHold
 		return SanitizedHold{leaks: false, frees: ast.StringList.create(0)}
 	end 'none'
 
-	static function of(expect Expectation) returns SanitizedHold
+	static function of(expect driver.Expectation) returns SanitizedHold
 		return SanitizedHold{leaks: expect.exit == backend.leakExitCode, frees: expect.frees.clone()}
 	end 'of'
 end 'SanitizedHold'
 
 // sanitizedRun is the result of the run of a sanitized build, which fails only for a report of the sanitizer, or a free log
 // that is not the one held, or a run that did not end or start: what else it gives is the plain build's run's to judge.
-function sanitizedRun(consumes run ExecutableRun, hold SanitizedHold) returns TestResult
+function sanitizedRun(consumes run driver.ExecutableRun, hold SanitizedHold) returns TestResult
 	match consumes run 'run'
 		ran(out) then return sanitizedOutput(out, hold: hold)
 		leftRunning(out, _) then return sanitizedOutput(out, hold: hold)
@@ -1962,9 +1962,9 @@ function sanitizedRun(consumes run ExecutableRun, hold SanitizedHold) returns Te
 	end 'run'
 end 'sanitizedRun'
 
-function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResult
-	if let report = try sanitizerReportOf(out) 'reported'
-		if hold.leaks and report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}") then return freeLogResult(out, hold: hold)
+function sanitizedOutput(out driver.ProgramOutput, hold SanitizedHold) returns TestResult
+	if let report = try driver.sanitizerReportOf(out) 'reported'
+		if hold.leaks and report.startsWith("{driver.sanitizerReportStart}{ir.violationName(ir.leakViolation)}{driver.sanitizerSiteStart}") then return freeLogResult(out, hold: hold)
 		return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} reports {report}")
 	end 'reported'
 	// A sanitized build reports every leak before the end check could exit with the leak's code, so a run that ends with that
@@ -1974,43 +1974,43 @@ function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResu
 end 'sanitizedOutput'
 
 // freeLogResult holds the free log that out wrote to hold.frees, in order.
-function freeLogResult(out ProgramOutput, hold SanitizedHold) returns TestResult
+function freeLogResult(out driver.ProgramOutput, hold SanitizedHold) returns TestResult
 	if hold.frees.count() == 0 then return TestResult.of(TestOutcome.testPassed)
 	var logged = ast.StringList.create(0)
-	for line in out.stderr.split(newlineText) 'lines'
+	for line in out.stderr.split(driver.newlineText) 'lines'
 		if line.startsWith(sanitizerFreePrefix) then logged.push(line.sliceBytes(sanitizerFreePrefix.byteLength(), endPos: line.byteLength()).clone())
 	end 'lines'
 	if logged.equals(hold.frees) then return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} freed in another order\n--- expected\n{hold.frees.joined(separator: newlineText)}\n--- actual\n{logged.joined(separator: newlineText)}")
+	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} freed in another order\n--- expected\n{hold.frees.joined(separator: driver.newlineText)}\n--- actual\n{logged.joined(separator: driver.newlineText)}")
 end 'freeLogResult'
 
 // sanitizedUnbuilt is the failure of a program whose plain build compiled and whose sanitized build did not, with errs.
 function sanitizedUnbuilt(errs diag.ErrorList) returns TestResult
-	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} does not compile: {joinErrors(errs)}")
+	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} does not compile: {driver.joinErrors(errs)}")
 end 'sanitizedUnbuilt'
 
 // sanitizedProgramRun makes compile, a program's on the runtime prepared with the sanitizer, to exe, holds that build
 // to the one alone where the run compares them, and runs it once as runNative runs the plain build, under the run's own worker count, in a working directory of its own below runScratch's.
-function sanitizedProgramRun(compile CaseCompile, expect Expectation, exe String, options CorpusOptions, serial Count, runScratch Scratch, workers Count = 0) returns TestResult
+function sanitizedProgramRun(compile CaseCompile, expect driver.Expectation, exe String, options CorpusOptions, serial Count, runScratch driver.Scratch, workers Count = 0) returns TestResult
 	var errs = diag.ErrorList.create(0)
 	let built = compile.at(exe, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
 	try alone.same() otherwise (difference) 'changed'
-		try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
+		try driver.discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 		// The corpus's own command makes the comparison again, and not the program's sanitized run alone.
 		return TestResult.failed("the build with {commandline.sanitizeFlag}: {difference.message()}").checkedAs(alone.checks)
 	end 'changed'
 	var environment = options.programAssignments(expect.moveGap.isSaid(), workers: workers)
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
-	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
-	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: HeldRunEnd.unheld)
-	try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
+	let directory = driver.RunDirectory.make(runScratch, name: "{serial}-sanitized")
+	let run = driver.runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: driver.StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: driver.HeldRunEnd.unheld)
+	try driver.discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized).checkedAs(alone.checks)
 end 'sanitizedProgramRun'
 
-function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult
-	return withLeftRunning(checkProgramOutput(out, exe: exe, expect: expect), left: checkLeftRunning(running, expect: expect, subject: programReportSubject))
+function checkProgramRun(out driver.ProgramOutput, running ast.StringList, exe String, expect driver.Expectation) returns TestResult
+	return withLeftRunning(checkProgramOutput(out, exe: exe, expect: expect), left: checkLeftRunning(running, expect: expect, subject: driver.programReportSubject))
 end 'checkProgramRun'
 
 // withLeftRunning is what a run comes to whose end is judged by verdict and what it left running by left. A program that dies leaves
@@ -2023,17 +2023,17 @@ end 'withLeftRunning'
 
 // checkLeftRunning is whether a run left running, and so ended and named, as many processes as its case says it leaves
 // (expectLeftRunningPrefix), of a program's native run or a command case's.
-function checkLeftRunning(running ast.StringList, expect Expectation, subject String) returns TestResult
+function checkLeftRunning(running ast.StringList, expect driver.Expectation, subject String) returns TestResult
 	if running.count() == expect.leftRunning then return TestResult.of(TestOutcome.testPassed)
 	if running.count() == 0 then return TestResult.failed("the {subject} left no process running, and its case says it leaves {expect.leftRunning}")
 	let said = "" if expect.leftRunning == 0 else " (its case says it leaves {expect.leftRunning})"
-	return TestResult.failed("{leftRunningReport(subject, entries: running)}{said}")
+	return TestResult.failed("{driver.leftRunningReport(subject, entries: running)}{said}")
 end 'checkLeftRunning'
 
 // checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
 // the text of each expect-stderr line to its standard error, which the interpreter's run is not held to, and the chain of its
 // expect-deadlock lines, which it is.
-function checkProgramOutput(out ProgramOutput, exe String, expect Expectation) returns TestResult
+function checkProgramOutput(out driver.ProgramOutput, exe String, expect driver.Expectation) returns TestResult
 	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunNative)
 	if chain.outcome != TestOutcome.testPassed then return chain
 	let verdict = checkNativeOutput(out, exe: exe, expect: expect)
@@ -2041,10 +2041,10 @@ function checkProgramOutput(out ProgramOutput, exe String, expect Expectation) r
 	return checkStderrHolds(out, expect: expect)
 end 'checkProgramOutput'
 
-function checkNativeOutput(out ProgramOutput, exe String, expect Expectation) returns TestResult
+function checkNativeOutput(out driver.ProgramOutput, exe String, expect driver.Expectation) returns TestResult
 	let verdict = checkNativeExit(out, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
-	let actual = withoutCarriageReturns(out.stdout, loneToo: false)
+	let actual = driver.withoutCarriageReturns(out.stdout, loneToo: false)
 	if actual != expect.stdout 'stdout'
 		return TestResult.failed("stdout differs\n--- expected\n{expect.stdout}--- actual\n{actual}")
 	end 'stdout'
@@ -2052,38 +2052,38 @@ function checkNativeOutput(out ProgramOutput, exe String, expect Expectation) re
 end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
-function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResult
+function checkNativeExit(out driver.ProgramOutput, expect driver.Expectation) returns TestResult
 	let code = target.shellExitCodeOf(out.status)
 	if code != expect.exit 'exit'
-		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{streamsNote(out.stdout, stderr: out.stderr)}")
+		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{driver.streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'
 
 // fixesSpec runs `fix --choices` over text, of the spec file display, and throws why it does not make wanted, said after differs.
 // With showOut it prints what the run said.
-function fixesSpec(display String, text String, wanted String, exe String, given Options, showOut bool, differs String) throws RunFault
+function fixesSpec(display String, text String, wanted String, exe String, given driver.Options, showOut bool, differs String) throws driver.RunFault
 	var made as String
 	match consumes fixSpecText(display, text: text, exe: exe, given: given, choices: true) 'ran'
 		fixed(res) then made = appliedSpecFix(text, res: res, showOut: showOut)
-		refused(message) throws RunFault.failed(message)
+		refused(message) throws driver.RunFault.failed(message)
 	end 'ran'
-	if made != wanted then throw RunFault.failed("{differs}: {firstDifference(wanted, actual: made)}")
+	if made != wanted then throw driver.RunFault.failed("{differs}: {firstDifference(wanted, actual: made)}")
 end 'fixesSpec'
 
-function appliedSpecFix(text String, res FixResult, showOut bool) returns String
+function appliedSpecFix(text String, res driver.FixResult, showOut bool) returns String
 	if showOut then print(res.out)
 	return syntax.applyEdits(text, edits: res.edits)
 end 'appliedSpecFix'
 
 // fixCaseResult is what the fix case at file comes to when run for target: its fix is held to the file beside it with the
 // fixed extension, and a case without that file fails, naming it.
-function fixCaseResult(file String, exe String, target ast.Target, given Options) returns TestResult
-	let stem = try file.cutSuffix(fixCaseExtension) otherwise panic("driver: the fix case {file} does not end with {fixCaseExtension}")
-	let expected = "{stem}{fixedExtension}"
-	if not fileIsThere(expected) then return TestResult.failed("there is no {expected}, the text the fix of the case must make")
+function fixCaseResult(file String, exe String, target ast.Target, given driver.Options) returns TestResult
+	let stem = try file.cutSuffix(driver.fixCaseExtension) otherwise panic("driver: the fix case {file} does not end with {driver.fixCaseExtension}")
+	let expected = "{stem}{driver.fixedExtension}"
+	if not driver.fileIsThere(expected) then return TestResult.failed("there is no {expected}, the text the fix of the case must make")
 	if file.endsWith(specFixCaseExtension) 'spec'
-		if target.name() != hostTarget().name() then return TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {target.name()}")
+		if target.name() != driver.hostTarget().name() then return TestResult.unsupported("a spec file's fix case runs the host's fix: {driver.hostTarget().name()}, not {target.name()}")
 		let spec = try runSpecFixTest(file, expected: expected, exe: exe, given: given) otherwise (refusal) 'unreadSpec'
 			return TestResult.failed(refusal.message())
 		end 'unreadSpec'
@@ -2097,20 +2097,20 @@ end 'fixCaseResult'
 
 // runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
 // second run over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
-function runSpecFixTest(file String, expected String, exe String, given Options) returns TestResult throws CommandRefusal
-	let text = withoutCarriageReturns(try readGivenText(file), loneToo: false)
-	let wanted = withoutCarriageReturns(try readGivenText(expected), loneToo: false)
-	let fixedStem = try expected.cutSuffix(fixedExtension) otherwise panic("driver: the expected text {expected} does not end with {fixedExtension}")
+function runSpecFixTest(file String, expected String, exe String, given driver.Options) returns TestResult throws driver.CommandRefusal
+	let text = driver.withoutCarriageReturns(try driver.readGivenText(file), loneToo: false)
+	let wanted = driver.withoutCarriageReturns(try driver.readGivenText(expected), loneToo: false)
+	let fixedStem = try expected.cutSuffix(driver.fixedExtension) otherwise panic("driver: the expected text {expected} does not end with {driver.fixedExtension}")
 	let display = ast.lastComponent(fixedStem).clone()
 	try fixesSpec(display, text: text, wanted: wanted, exe: exe, given: given, showOut: true, differs: "fixed, it is not {expected}") otherwise (failure) 'once'
 		return TestResult.failed(failure.message())
 	end 'once'
 	// The second run is over what the first made, which is wanted, and must leave it as it is.
 	try fixesSpec(display, text: wanted, wanted: wanted, exe: exe, given: given, showOut: false, differs: "fixed again, it changes") otherwise (failure) 'twice'
-		try discarded(exe) otherwise ignore
+		try driver.discarded(exe) otherwise ignore
 		return TestResult.failed(failure.message())
 	end 'twice'
-	try discarded(exe) otherwise ignore
+	try driver.discarded(exe) otherwise ignore
 	return TestResult.of(TestOutcome.testPassed)
 end 'runSpecFixTest'
 
@@ -2118,44 +2118,44 @@ end 'runSpecFixTest'
 // line is an expect-error directive a program with that error first, and is the text of the file at expected. A file of
 // `// --- file:` sections is a project, which both files hold as a spec test's block does. The fixes are those of `fix`, and
 // of `fix --choices` for the program of a spec test, as a run over spec files makes them.
-function runFixTest(file String, expected String, given Options) returns TestResult throws CommandRefusal
-	let text = withoutCarriageReturns(try readGivenText(file), loneToo: false)
-	let wanted = withoutCarriageReturns(try readGivenText(expected), loneToo: false)
-	let sections = splitSections(text)
+function runFixTest(file String, expected String, given driver.Options) returns TestResult throws driver.CommandRefusal
+	let text = driver.withoutCarriageReturns(try driver.readGivenText(file), loneToo: false)
+	let wanted = driver.withoutCarriageReturns(try driver.readGivenText(expected), loneToo: false)
+	let sections = driver.splitSections(text)
 	if sections.count() > 0 'project'
-		var root = projectRoot.clone()
+		var root = driver.projectRoot.clone()
 		if text.startsWith(libraryCaseLine) 'library'
 			match consumes given.home.library.clone() 'found'
 				located(dir) then root = dir
 				absent then return TestResult.failed("a fix case of the library needs the library's directory beside the compiler")
 			end 'found'
 		end 'library'
-		var prog = FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), given: given)
+		var prog = driver.FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), given: given)
 		let ofSpec = text.startsWith(specCasePrefix)
-		let left = try ExpectedCode.code(try caseCode(text, prefix: specCasePrefix)) otherwise ExpectedCode.clean
+		let left = try driver.ExpectedCode.code(try caseCode(text, prefix: specCasePrefix)) otherwise driver.ExpectedCode.clean
 		prog.qualifies = ofSpec and spansDirectories(prog.files)
-		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: left, only: FixSelection.all, choices: ofSpec)
+		let built = driver.fixProgram(prog, libraries: driver.noFixLibraries(), lanes: driver.CheckLanes.ownLane, expected: left, only: driver.FixSelection.all, choices: ofSpec)
 		print(built.said)
 		return fixedResult(built, expected: expected, left: left, wanted: table.withoutFinalNewlines(wanted), actual: table.withoutFinalNewlines(fixedBlock(text, sections: sections, outcome: built, declaration: CaseDeclaration.undeclared)))
 	end 'project'
-	let outcome = fixSource(file, text: text, given: given, lanes: CheckLanes.ownLane, choices: false)
+	let outcome = driver.fixSource(file, text: text, given: given, lanes: driver.CheckLanes.ownLane, choices: false)
 	print(outcome.said)
-	let left = try ExpectedCode.code(try caseCode(text, prefix: expectErrorPrefix)) otherwise ExpectedCode.clean
+	let left = try driver.ExpectedCode.code(try caseCode(text, prefix: driver.expectErrorPrefix)) otherwise driver.ExpectedCode.clean
 	return fixedResult(outcome, expected: expected, left: left, wanted: wanted, actual: outcome.fileAt(0).text)
 end 'runFixTest'
 
 // caseCode is the code that the first line of a fix case names after prefix.
-function caseCode(text String, prefix String) returns String throws Miss
-	if not text.startsWith(prefix) then throw Miss.notFound
-	for line in text.split(newlineText) 'first'
-		return trimSpace(try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")).clone()
+function caseCode(text String, prefix String) returns String throws driver.Miss
+	if not text.startsWith(prefix) then throw driver.Miss.notFound
+	for line in text.split(driver.newlineText) 'first'
+		return driver.trimSpace(try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")).clone()
 	end 'first'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'caseCode'
 
 // fixedResult is whether the fixed program leaves what left says, in at most fixCaseRounds rounds, and its text is the wanted text
 // of the file named expected.
-function fixedResult(outcome FixOutcome, expected String, left ExpectedCode, wanted String, actual String) returns TestResult
+function fixedResult(outcome driver.FixOutcome, expected String, left driver.ExpectedCode, wanted String, actual String) returns TestResult
 	if not outcome.leaves(left) 'left'
 		return TestResult.failed("fixed, it leaves {outcome.leftReport()} first, not {left.report()}")
 	end 'left'

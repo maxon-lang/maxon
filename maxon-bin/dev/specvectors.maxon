@@ -6,17 +6,17 @@
 let awaitingExtension = ".jsonl"
 
 // programRunsOf is how many times the runner runs the executable of a test: once for each part of its `vectors:` line.
-function programRunsOf(test SpecTest) returns Count
-	return try vectorsOf(test).partValues().count() otherwise 1
+function programRunsOf(test driver.SpecTest) returns Count
+	return try driver.vectorsOf(test).partValues().count() otherwise 1
 end 'programRunsOf'
 
 // neverNamedFault is what a case whose program never names a constant of the runner's fails with, in place of the compiler's
 // refusal of an unused constant, which the case's writer did not declare, and throws for another error.
-function neverNamedFault(error diag.CompileError) returns String throws Miss
-	if error.code != diag.errUnusedUnexportedDeclaration then throw Miss.notFound
-	if error.message.contains("'{specTextName}'") then return "the program never names {specTextName}, so it checks no saved spec: give {specTextName} to SavedSpec.of and check it"
-	if error.message.contains("'{awaitingTextName}'") then return "the program never names {awaitingTextName}, so the vectors that await publication do not run: give {awaitingTextName} to the spec's awaitingText"
-	throw Miss.notFound
+function neverNamedFault(error diag.CompileError) returns String throws driver.Miss
+	if error.code != diag.errUnusedUnexportedDeclaration then throw driver.Miss.notFound
+	if error.message.contains("'{driver.specTextName}'") then return "the program never names {driver.specTextName}, so it checks no saved spec: give {driver.specTextName} to SavedSpec.of and check it"
+	if error.message.contains("'{driver.awaitingTextName}'") then return "the program never names {driver.awaitingTextName}, so the vectors that await publication do not run: give {driver.awaitingTextName} to the spec's awaitingText"
+	throw driver.Miss.notFound
 end 'neverNamedFault'
 
 // SavedSpecFault is why the saved spec of a `vectors:` line cannot be given to a case, and what mends that.
@@ -26,7 +26,7 @@ end 'SavedSpecFault'
 
 // savedSpecText is the text of the saved spec that line names, of the project that a spec file in directory reads its saved
 // specs from (`__SpecCopy.root`).
-function savedSpecText(directory String, line VectorsLine) returns String throws SavedSpecFault
+function savedSpecText(directory String, line driver.VectorsLine) returns String throws SavedSpecFault
 	let root = __SpecCopy.root(try FilePath.from(directory) otherwise panic("spec: the directory {directory} is not a path"))
 	let copy = try __SpecCopy.held(root, spec: line.name()) otherwise (problem) 'unread'
 		throw SavedSpecFault.refused(problem.reason())
@@ -36,12 +36,12 @@ end 'savedSpecText'
 
 // awaitingFile is the file that holds the vectors of line's spec that await publication, `awaiting/<name>.jsonl` beside a spec
 // file in directory. The line and the file go together: neither is passed over.
-function awaitingFile(directory String, line VectorsLine) returns String
-	let folder = FilePath.joinedSpelling(directory, name: awaitingWord)
+function awaitingFile(directory String, line driver.VectorsLine) returns String
+	let folder = FilePath.joinedSpelling(directory, name: driver.awaitingWord)
 	return FilePath.joinedSpelling(folder, name: "{line.nameInOwner()}{awaitingExtension}")
 end 'awaitingFile'
 
-extension VectorsLine
+extension driver.VectorsLine
 	// nameInOwner is the name of the spec after its owner's.
 	function nameInOwner() returns String
 		let words = saved.split("/")
@@ -54,25 +54,25 @@ function awaitingPath(spelled String) returns FilePath
 end 'awaitingPath'
 
 // awaitingText is the text of the awaiting file of a line that takes it.
-function awaitingText(directory String, line VectorsLine) returns String throws SavedSpecFault
+function awaitingText(directory String, line driver.VectorsLine) returns String throws SavedSpecFault
 	let spelled = awaitingFile(directory, line: line)
 	let path = awaitingPath(spelled)
-	if not File.exists(path) then throw SavedSpecFault.refused("there is no file {spelled} of vectors that await publication: take the word {awaitingWord} off the line")
+	if not File.exists(path) then throw SavedSpecFault.refused("there is no file {spelled} of vectors that await publication: take the word {driver.awaitingWord} off the line")
 	return try File.readText(path) otherwise (refusal) 'unread'
 		throw SavedSpecFault.refused("{spelled} cannot be read ({refusal.name})")
 	end 'unread'
 end 'awaitingText'
 
 // refuseUntakenVectors refuses the awaiting file of a line that does not take it.
-function refuseUntakenVectors(directory String, line VectorsLine) throws SavedSpecFault
+function refuseUntakenVectors(directory String, line driver.VectorsLine) throws SavedSpecFault
 	let spelled = awaitingFile(directory, line: line)
-	if File.exists(awaitingPath(spelled)) then throw SavedSpecFault.refused("{spelled} holds vectors that await publication and this line does not take them: end it with the word {awaitingWord}")
+	if File.exists(awaitingPath(spelled)) then throw SavedSpecFault.refused("{spelled} holds vectors that await publication and this line does not take them: end it with the word {driver.awaitingWord}")
 end 'refuseUntakenVectors'
 
 // specDeclaration is the declaration of the constants of a case with the line, of a spec file in directory.
-function specDeclaration(directory String, line VectorsLine) returns String throws SavedSpecFault
-	let saved = specTextDeclaration(try savedSpecText(directory, line: line))
-	if line.awaits then return "{saved}{awaitingDeclaration(try awaitingText(directory, line: line))}"
+function specDeclaration(directory String, line driver.VectorsLine) returns String throws SavedSpecFault
+	let saved = driver.specTextDeclaration(try savedSpecText(directory, line: line))
+	if line.awaits then return "{saved}{driver.awaitingDeclaration(try awaitingText(directory, line: line))}"
 	try refuseUntakenVectors(directory, line: line)
 	return saved
 end 'specDeclaration'

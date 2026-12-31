@@ -49,22 +49,22 @@ let wasmProbeComponent = "0061736d0d00010007280142020140010b7374617475732d636f64
 let wasmProbeUse = "wasm-runs"
 
 // wasmProbeRunner is the runner of the WebAssembly target, which this test needs the vendored wasmtime for.
-function wasmProbeRunner() returns TargetRunner
-	let found = runnerFor(targetOrPanic("wasm32-wasi"))
-	return try found.runner() otherwise panic("wasmrun: {noRunnerText(targetOrPanic("wasm32-wasi"), choice: found)}")
+function wasmProbeRunner() returns driver.TargetRunner
+	let found = runnerFor(driver.targetOrPanic("wasm32-wasi"))
+	return try found.runner() otherwise panic("wasmrun: {noRunnerText(driver.targetOrPanic("wasm32-wasi"), choice: found)}")
 end 'wasmProbeRunner'
 
 // wasmRunOf runs the component at exe through wasmtime with the assignments and arguments, and the pins of a run of a test.
-function wasmRunOf(exe String, assignments StringArray, arguments StringArray) returns ProgramOutput
-	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("0000000000000005", namedTier: "software", hostTier: "software"), serial: 0, runEnd: HeldRunEnd.unheld)
-	return outputOfRan(run, what: exe)
+function wasmRunOf(exe String, assignments StringArray, arguments StringArray) returns driver.ProgramOutput
+	let run = driver.runExecutable(exe, runner: wasmProbeRunner(), directory: driver.inheritedDirectory, environment: assignments, arguments: arguments, input: driver.StandardInput.text(""), deadlineMs: 60000, pins: driver.HashPins.pinned("0000000000000005", namedTier: "software", hostTier: "software"), serial: 0, runEnd: driver.HeldRunEnd.unheld)
+	return driver.outputOfRan(run, what: exe)
 end 'wasmRunOf'
 
 // wasmProbeRun writes the probe component in a directory of its own and runs it.
-function wasmProbeRun(assignments StringArray, arguments StringArray) returns ProgramOutput
-	var made = TestDirectory.make(wasmProbeUse, of: "probe")
+function wasmProbeRun(assignments StringArray, arguments StringArray) returns driver.ProgramOutput
+	var made = driver.TestDirectory.make(wasmProbeUse, of: "probe")
 	let exe = FilePath.joinedSpelling(made.path, name: "probe.wasm")
-	writeTestFile(exe, text: String.from(try Hex.decode(wasmProbeComponent) otherwise panic("wasmrun: the probe is no hexadecimal")))
+	driver.writeTestFile(exe, text: String.from(try Hex.decode(wasmProbeComponent) otherwise panic("wasmrun: the probe is no hexadecimal")))
 	let out = wasmRunOf(exe, assignments: assignments, arguments: arguments)
 	made.ended()
 	return out
@@ -80,8 +80,8 @@ end 'wasmHashPrinted'
 // The program is built without --hash-env, so it reads no pin of the run's: its seed is the host's entropy, drawn by the start.
 // The hashing program prints the fold of nothing, which the seed alone decides.
 test 'two runs of a component built for wasm32-wasi without --hash-env hash under two seeds'
-	var made = TestDirectory.make(wasmProbeUse, of: "seed")
-	let exe = wasmProgramBuilt(made, name: "seed", source: wasmHashingProgram)
+	var made = driver.TestDirectory.make(wasmProbeUse, of: "seed")
+	let exe = driver.wasmProgramBuilt(made, name: "seed", source: driver.wasmHashingProgram)
 	let first = wasmHashPrinted(exe)
 	let second = wasmHashPrinted(exe)
 	made.ended()
@@ -101,12 +101,12 @@ test 'a trap of a component that wasmtime runs is reported with its module named
 	arguments.push("one")
 	let out = wasmProbeRun(StringArray.create(0), arguments: arguments)
 	if target.shellExitCodeOf(out.status) == 0 then panic("wasmrun: the trap of the probe ended with 0")
-	if not out.stderr.contains("failed to run main module `{wasmModuleStandIn}`") then panic("wasmrun: the report of the trap is {out.stderr}")
+	if not out.stderr.contains("failed to run main module `{driver.wasmModuleStandIn}`") then panic("wasmrun: the report of the trap is {out.stderr}")
 	if out.stderr.contains(wasmProbeUse) then panic("wasmrun: the report of the trap names the directory of the run: {out.stderr}")
 end 'a trap of a component that wasmtime runs is reported with its module named by a stand-in, not by the path of the run'
 
 test 'a component in the narrow layout prints what the program prints in today s layout'
-	var made = TestDirectory.make(wasmProbeUse, of: "narrow")
+	var made = driver.TestDirectory.make(wasmProbeUse, of: "narrow")
 	for name in narrowComponents() 'programs'
 		let out = wasmRunOf(narrowComponent(made, name: name), assignments: StringArray.create(0), arguments: StringArray.create(0))
 		if target.shellExitCodeOf(out.status) != 0 then panic("wasmrun: the narrow component of {name} exited {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")

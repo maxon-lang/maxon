@@ -99,7 +99,7 @@ type HarnessTally
 
 	// add counts the run of seed, which took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle
 	// came to stopped, whose holds came to held and which told of the checks made, and in which a stack moved moved times, forced of them to one of the same size, a gap apart from a failure.
-	function add(mutates self, kind driver.ModelVerdictKind, seed Count, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, made ast.StringList, moved Count, forced Count)
+	function add(mutates self, kind ModelVerdictKind, seed Count, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, made ast.StringList, moved Count, forced Count)
 		probes.add(probed)
 		stops.add(stopped)
 		holds.add(held)
@@ -107,7 +107,7 @@ type HarnessTally
 		moves = target.sum(moves, b: moved)
 		forcedMoves = target.sum(forcedMoves, b: forced)
 		runs = table.successor(runs)
-		if seed < driver.baselineSeeds then baselineRan = table.successor(baselineRan)
+		if seed < baselineSeeds then baselineRan = table.successor(baselineRan)
 		totalSteps = try totalSteps + steps otherwise panic("fuzz: more steps than a word counts")
 		if steps > largestSteps then largestSteps = steps
 		totalNanos = try totalNanos + nanos otherwise panic("fuzz: more nanoseconds than a word counts")
@@ -120,7 +120,7 @@ type HarnessTally
 
 	// measure holds the length of a run that passed against those of the others.
 	function measure(mutates self, seed Count, steps Count)
-		if seed < driver.baselineSeeds 'baseline'
+		if seed < baselineSeeds 'baseline'
 			baselinePassed = table.successor(baselinePassed)
 			if steps > baselineSteps then baselineSteps = steps
 		end 'baseline'
@@ -142,9 +142,9 @@ type HarnessTally
 			unmeasured gives "{source} says no `steps`"
 		end 'line'
 		let grown = "seed {longest.seed} took {longest.steps} steps, past half of the {directive.stepLimit()} that a run may take ({stated})"
-		let lastOfBaseline = driver.baselineSeeds - 1
-		let selection = " {commandline.modelFlagPrefix}{image.modelTarget()}" if image != driver.CorpusImage.linux else ""
-		if baselineRan < driver.baselineSeeds then throw driver.RunFault.failed("{grown}; write in {source} the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `{program} {fuzzCommandName} {fuzzSchedulerFlag}{selection} {fuzzHarnessFlag}{name} {fuzzSeedFlag}0 {fuzzCountFlag}{driver.baselineSeeds}` prints")
+		let lastOfBaseline = baselineSeeds - 1
+		let selection = " {modelFlagPrefix}{image.modelTarget()}" if image != driver.CorpusImage.linux else ""
+		if baselineRan < baselineSeeds then throw driver.RunFault.failed("{grown}; write in {source} the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `{program} {fuzzCommandName} {fuzzSchedulerFlag}{selection} {fuzzHarnessFlag}{name} {fuzzSeedFlag}0 {fuzzCountFlag}{baselineSeeds}` prints")
 		if baselinePassed < baselineRan then throw driver.RunFault.failed("{grown}; {baselineRan - baselinePassed} of the seeds 0 to {lastOfBaseline} did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
 		var written = directive.clone()
 		written.largestSteps = driver.HarnessBaseline.steps(baselineSteps)
@@ -167,7 +167,7 @@ type HarnessTally
 		if directive.stackMoves.isMoving() and forcedMoves == 0 then throw driver.RunFault.failed("the harness says `{driver.harnessMovesWord}`, and no run of it forced a move of a stack")
 		for told in checks.runs.inKeyOrder() 'told'
 			let check = checks.runs.keyAt(told)
-			if check != driver.owedCheck and not directive.checks.contains(check) then throw driver.RunFault.failed("a run says `{driver.judgedPrefix}{check}`, and the harness does not say `{driver.harnessJudgesWord} {check}`")
+			if check != owedCheck and not directive.checks.contains(check) then throw driver.RunFault.failed("a run says `{judgedPrefix}{check}`, and the harness does not say `{driver.harnessJudgesWord} {check}`")
 		end 'told'
 		if runs < judgesFromRuns then return
 		for check in directive.checks 'checks'
@@ -191,7 +191,7 @@ let gapLineWord = "gap"
 // schedulerFailureLine is the one line that a seed of a harness that did not pass prints: how its run ended, the search the seed
 // drew (its strategy, processors and the knobs on) and runtimeNote, which names the runtime/ it compiled where that is not HEAD's.
 // The replay command must come last so copying it does not also run the runtime note as a shell command.
-function schedulerFailureLine(seed Count, harness String, kind driver.ModelVerdictKind, ended String, schedule String, replay String, runtimeNote String) returns String
+function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind, ended String, schedule String, replay String, runtimeNote String) returns String
 	let word = match kind 'kind'
 		gapped gives gapLineWord
 		failed gives "failure"
@@ -204,7 +204,7 @@ end 'schedulerFailureLine'
 // SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, how it ended, what its oracles and
 // its holds judged, the checks that it made, how many times a stack moved in it and how many of those were forced, and the races it met.
 type SeedRun
-	var kind as driver.ModelVerdictKind
+	var kind as ModelVerdictKind
 	var steps as Count
 	var nanos as Count
 	var ended as String
@@ -216,22 +216,22 @@ type SeedRun
 	var forcedMoves as Count
 	var races as model.RaceReports
 
-	static function make(kind driver.ModelVerdictKind, nanos Count, consumes ended String, outcome model.ModelOutcome) returns SeedRun
-		var checks = driver.madeChecks(String.from(outcome.err))
-		if outcome.probes.judged != 0 then checks.push(driver.owedCheck.clone())
+	static function make(kind ModelVerdictKind, nanos Count, consumes ended String, outcome model.ModelOutcome) returns SeedRun
+		var checks = madeChecks(String.from(outcome.err))
+		if outcome.probes.judged != 0 then checks.push(owedCheck.clone())
 		return SeedRun{kind: kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone(), holds: outcome.holds.clone(), checks: checks, moves: outcome.moves, forcedMoves: outcome.forcedMoves, races: outcome.races.clone()}
 	end 'make'
 
 	// ofLostProcess is the run of a seed that ended the process it was made in, as ended says, so that nothing of it was judged.
 	static function ofLostProcess(consumes ended String) returns SeedRun
 		var run = SeedRun.waiting()
-		run.kind = driver.ModelVerdictKind.failed
+		run.kind = ModelVerdictKind.failed
 		run.ended = ended
 		return run
 	end 'ofLostProcess'
 
 	static function waiting() returns SeedRun
-		return SeedRun{kind: driver.ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: ast.StringList.create(0), moves: 0, forcedMoves: 0, races: model.RaceReports.create(0)}
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: ast.StringList.create(0), moves: 0, forcedMoves: 0, races: model.RaceReports.create(0)}
 	end 'waiting'
 end 'SeedRun'
 
@@ -246,18 +246,18 @@ end 'unrunnable'
 
 // BuiltHarness is a harness built for the machine model once, with what every run of it shares.
 type BuiltHarness
-	var test as driver.ModelTest
+	var test as ModelTest
 	var image as driver.CorpusImage
-	var plan as driver.ModelPlan
+	var plan as ModelPlan
 	var races as model.RaceMode
 
 	// of is the harness at file built for the machine model and its calibration run. It throws where the harness cannot be run
 	// at all, which it says.
 	static function of(file String, options FuzzOptions) returns BuiltHarness throws driver.RefusalSaid
 		var errs = diag.ErrorList.create(0)
-		var test as driver.ModelTest
+		var test as ModelTest
 		let image = options.schedulerImage()
-		match consumes driver.ModelTest.load(file, given: nativeBase(options), errs: errs, target: image.modelTarget()) 'loaded'
+		match consumes ModelTest.load(file, given: nativeBase(options), errs: errs, target: image.modelTarget()) 'loaded'
 			loaded(read) then test = read
 			broken then return try unrunnable(file, why: driver.joinErrors(errs), walkDirectory: options.record)
 			refused(reason) then return try unrunnable(file, why: reason, walkDirectory: options.record)
@@ -268,22 +268,22 @@ type BuiltHarness
 				unsearchable(reason) gives try unrunnable(file, why: reason, walkDirectory: options.record)
 			end 'fault'
 		end 'unsearchable'
-		return BuiltHarness{test: test, image: image, plan: plan, races: driver.raceModeOf(options.listsRaces)}
+		return BuiltHarness{test: test, image: image, plan: plan, races: raceModeOf(options.listsRaces)}
 	end 'of'
 
 	function run(seed Count) returns SeedRun
 		let started = Clock.nowNanos() as Count
 		let outcome = plan.run(test.program, seed: seed, races: races)
 		let nanos = try (Clock.nowNanos() as Count) - started otherwise panic("fuzz: the clock went backwards")
-		let verdict = driver.judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: driver.GapExcuse.never)
+		let verdict = judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: GapExcuse.never)
 		var ended = outcome.ending.text()
-		if verdict.kind == driver.ModelVerdictKind.failed and outcome.ending.isOfProcess() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
+		if verdict.kind == ModelVerdictKind.failed and outcome.ending.isOfProcess() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
 		return SeedRun.make(verdict.kind, nanos: nanos, ended: ended, outcome: outcome)
 	end 'run'
 
 	// replay is the command that runs a seed of the harness again.
 	function replay(seed Count) returns String
-		return driver.modelReplayCommand(test.file, pins: plan.pins, schedule: driver.ModelSchedule.searched(seed), races: races, target: image.modelTarget())
+		return modelReplayCommand(test.file, pins: plan.pins, schedule: ModelSchedule.searched(seed), races: races, target: image.modelTarget())
 	end 'replay'
 end 'BuiltHarness'
 
@@ -333,7 +333,7 @@ type SchedulerHarness
 			unsearched(_) then return true
 		end 'build'
 		// The build makes the calibration run of the seed's plan too, so the seed's command replays an end of either.
-		let replay = driver.modelReplayCommand(file, pins: options.pins.modelled(options.first), schedule: driver.ModelSchedule.searched(seed), races: driver.raceModeOf(options.listsRaces), target: options.schedulerImage().modelTarget())
+		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), schedule: ModelSchedule.searched(seed), races: raceModeOf(options.listsRaces), target: options.schedulerImage().modelTarget())
 		if let why = try record.unsearched(seed) 'lost'
 			build = HarnessBuild.unsearched("the harness was not searched: {why}\nreplay: {replay}")
 			return true
@@ -359,7 +359,7 @@ type SchedulerHarness
 		record.begins(seed, notice: notice)
 		let run = self.run(seed)
 		// One call writes the whole notice, since other processors write theirs.
-		if run.kind != driver.ModelVerdictKind.passed then printError(notice)
+		if run.kind != ModelVerdictKind.passed then printError(notice)
 		record.ends(seed, run: run)
 		return run
 	end 'recordedRun'
@@ -392,7 +392,7 @@ type SchedulerHarness
 	end 'notice'
 
 	// lists puts the races that the run of a seed met in listed.
-	function lists(seed Count, run SeedRun, mutates listed driver.RaceList)
+	function lists(seed Count, run SeedRun, mutates listed RaceList)
 		match build 'build'
 			built(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed))
 			unbuilt then panic("fuzz: {name} listed the races of a seed before it was built")
@@ -469,7 +469,7 @@ function foundHarnesses(tests String, image driver.CorpusImage = driver.CorpusIm
 		if not expect.isHarness() or not image.runs(expect) then continue 'files'
 		let below = try project.placeBelow(file, dir: runtimeDir) otherwise panic("fuzz: the walk of {runtimeDir} gave {file}, which is not below it")
 		let slashed = FilePath.toSlash(below)
-		let name = try slashed.cutSuffix(driver.sourceExtension) otherwise panic("fuzz: the harness {slashed} is no source file")
+		let name = try slashed.cutSuffix(project.sourceExtension) otherwise panic("fuzz: the harness {slashed} is no source file")
 		harnesses.push(SchedulerHarness.make(name.clone(), file: file.clone(), directive: expect.harnessFor(image == driver.CorpusImage.windows)))
 	end 'files'
 	if not refusals.isEmpty() then return FoundHarnesses.refused(refusals.joined(separator: driver.newlineText))
@@ -491,7 +491,7 @@ let seedsPerBatch = 2048 as Count
 // holds from a worker before this one is neither run nor printed again, and is counted. No seed of a harness that is not searched is run
 // or counted. The races that the runs met go to listed. It is
 // false where a harness cannot be built, which it has said.
-function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, record LaneRecord, runtimeNote String, mutates listed driver.RaceList) returns bool
+function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, record LaneRecord, runtimeNote String, mutates listed RaceList) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	let unreported = try record.reported() otherwise options.first
 	var first = options.first
@@ -522,7 +522,7 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
 			if harness.build.isUnsearched() then continue 'runs'
 			if options.listsRaces then harness.lists(seed, run: run, listed: listed)
-			if run.kind != driver.ModelVerdictKind.passed and seed >= unreported then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
+			if run.kind != ModelVerdictKind.passed and seed >= unreported then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
 		end 'runs'
 		// A listed race fails the run, and the list is printed after the last seed: one that is ended before has its first here.
 		if not listedBefore and not listed.races.isEmpty() 'first'
@@ -598,7 +598,7 @@ function askedHarnesses(consumes harnesses SchedulerHarnesses, options FuzzOptio
 		alone.directive.share = driver.HarnessShare.equalPart
 		return [alone] as SchedulerHarnesses
 	end 'harnesses'
-	refusedLane("fuzz: no harness is named `{name}`: name one by its place below {project.testsDirName}/{project.runtimeDirName} without {driver.sourceExtension}", walkDirectory: options.record)
+	refusedLane("fuzz: no harness is named `{name}`: name one by its place below {project.testsDirName}/{project.runtimeDirName} without {project.sourceExtension}", walkDirectory: options.record)
 	throw driver.RefusalSaid.said
 end 'askedHarnesses'
 
@@ -633,8 +633,8 @@ end 'ranAlone'
 // when any run is a failure or a gap, or lists a race, or a harness is not searched or fails as a whole, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	var harnesses = try laneHarnesses(options) otherwise return fuzzFailedExitCode
-	let runtimeNote = driver.runtimeNoteSuffix(options.base.home)
-	var listed = driver.RaceList.new()
+	let runtimeNote = runtimeNoteSuffix(options.base.home)
+	var listed = RaceList.new()
 	if not searchedSeeds(harnesses, options: options, record: record, runtimeNote: runtimeNote, listed: listed) then return fuzzFailedExitCode
 	print(listed.laneText())
 	var failed = not listed.races.isEmpty()

@@ -4,40 +4,40 @@
 // SharedCorpus is a test's directory, the library of sharedBytesLibrary in it, and the options of a run of the corpus whose programs
 // compile on it: one that compares, which shares the library for one program.
 type SharedCorpus
-	var made as TestDirectory
+	var made as driver.TestDirectory
 	var library as String
 	var options as CorpusOptions
 
 	static function make(of String) returns SharedCorpus
-		var made = TestDirectory.make("shared-corpus", of: of)
+		var made = driver.TestDirectory.make("shared-corpus", of: of)
 		let library = sharedBytesLibrary(made)
-		var options = CorpusOptions.new(made.process.options(homeOfLibrary(library), cache: TestCache.run))
+		var options = CorpusOptions.new(made.process.options(driver.homeOfLibrary(library), cache: driver.TestCache.run))
 		options.comparesAlone = true
 		return SharedCorpus{made: made, library: library, options: options}
 	end 'make'
 
 	// jobOf is the job of a program of the run whose source is source, with what expect says of it.
-	function jobOf(name String, source String, expect Expectation) returns CorpusJob
-		return CorpusJob.make(writtenHere(made, name: "{name}.maxon", text: source), name: name.clone(), expect: expect.clone(), leftOut: false, byHand: false, copying: Copies.single(0))
+	function jobOf(name String, source String, expect driver.Expectation) returns CorpusJob
+		return CorpusJob.make(driver.writtenHere(made, name: "{name}.maxon", text: source), name: name.clone(), expect: expect.clone(), leftOut: false, byHand: false, copying: Copies.single(0))
 	end 'jobOf'
 
 	// planned is what the run that runtimeFor prepares its runtime for makes, which is found without a compile.
-	function planned(jobs Jobs) returns SharedBuilds
+	function planned(jobs Jobs) returns driver.SharedBuilds
 		let build = corpusRuntimeOptions(options, build: CorpusBuild.judged)
-		return SharedBuilds.planned(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: options), compares: options.comparesAlone)
+		return driver.SharedBuilds.planned(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: options), compares: options.comparesAlone)
 	end 'planned'
 
-	function runtimeFor(jobs Jobs) returns SharedRuntime
+	function runtimeFor(jobs Jobs) returns driver.SharedRuntime
 		return judgedRuntime(options, jobs: jobs)
 	end 'runtimeFor'
 
 	// staged is what the run makes of the program of job on shared.
-	function staged(shared SharedRuntime, job CorpusJob) returns Staged
-		return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: job.name, target: hostTarget()), options: options)
+	function staged(shared driver.SharedRuntime, job CorpusJob) returns Staged
+		return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: driver.stagedExecutable(made.path, name: job.name, target: driver.hostTarget()), options: options)
 	end 'staged'
 
 	// pendingOf is the run that a program that compiled waits for.
-	function pendingOf(shared SharedRuntime, job CorpusJob) returns CorpusPending
+	function pendingOf(shared driver.SharedRuntime, job CorpusJob) returns CorpusPending
 		return match consumes self.staged(shared, job: job) 'staged'
 			done(result) panic("sharedcorpus: {job.name} ended as it was staged: {result.detail}")
 			needsRun(pending) gives match consumes pending 'pending'
@@ -48,7 +48,7 @@ type SharedCorpus
 	end 'pendingOf'
 
 	// resultOf is the result of a program that ends as it is staged.
-	function resultOf(shared SharedRuntime, job CorpusJob) returns TestResult
+	function resultOf(shared driver.SharedRuntime, job CorpusJob) returns TestResult
 		return match consumes self.staged(shared, job: job) 'staged'
 			done(result) gives result
 			needsRun(_) panic("sharedcorpus: {job.name} is staged for a run")
@@ -61,30 +61,30 @@ let loopedExit = 4 as ExitCode
 
 let loopedExitSource = "function main() returns ExitCode\n\treturn try looped(9) as ExitCode otherwise 1\nend 'main'\n"
 
-function loopedExpectation() returns Expectation
-	var expect = Expectation.new()
+function loopedExpectation() returns driver.Expectation
+	var expect = driver.Expectation.new()
 	expect.exit = loopedExit
 	return expect
 end 'loopedExpectation'
 
 // productNamed is the product of the module name of the library that shared holds, and withProduct shared where that module has product.
-function productNamed(shared SharedRuntime, name String) returns Product
+function productNamed(shared driver.SharedRuntime, name String) returns driver.Product
 	let build = sharedBuild(shared)
 	return thaw(build.ready.productAt(moduleNamed(build, name: name)))
 end 'productNamed'
 
-function withProduct(shared SharedRuntime, name String, consumes product Product) returns SharedRuntime
+function withProduct(shared driver.SharedRuntime, name String, consumes product driver.Product) returns driver.SharedRuntime
 	var planted = shared.clone()
 	var build = sharedBuild(planted)
 	var ready = thaw(build.ready)
 	try ready.products.set(moduleNamed(build, name: name), value: freeze(product)) otherwise panic("sharedcorpus: a module past the products")
 	build.ready = freeze(ready)
-	planted.library = PreparedLibrary.ready(build)
+	planted.library = driver.PreparedLibrary.ready(build)
 	return planted
 end 'withProduct'
 
 // withoutFunctions is shared where the module looping of its library kept none of its functions as lowered, or, else, none of its code.
-function withoutFunctions(shared SharedRuntime, asLowered bool) returns SharedRuntime
+function withoutFunctions(shared driver.SharedRuntime, asLowered bool) returns driver.SharedRuntime
 	var product = productNamed(shared, name: "looping")
 	if asLowered 'lowered'
 		product.lowered = freeze(ir.IrFunctionList.create(0))
@@ -95,7 +95,7 @@ function withoutFunctions(shared SharedRuntime, asLowered bool) returns SharedRu
 end 'withoutFunctions'
 
 // heldShared is the runtime of a run of job alone, which passes as it is staged there, compared with its build alone.
-function heldShared(corpus SharedCorpus, job CorpusJob) returns SharedRuntime
+function heldShared(corpus SharedCorpus, job CorpusJob) returns driver.SharedRuntime
 	let shared = corpus.runtimeFor([Job.corpus(job.clone())])
 	let result = corpus.resultOf(shared, job: job)
 	if result.outcome != TestOutcome.testPassed or result.aloneChecks.countOf(AloneCheck.compared) != 1 then panic("sharedcorpus: {result.detail}")
@@ -104,7 +104,7 @@ end 'heldShared'
 
 // requireDiffers holds job to fail as it is staged on shared, for what its build there and the one alone differ in, and ends the
 // test's directory.
-function requireDiffers(consumes corpus SharedCorpus, shared SharedRuntime, job CorpusJob, what String)
+function requireDiffers(consumes corpus SharedCorpus, shared driver.SharedRuntime, job CorpusJob, what String)
 	let result = corpus.resultOf(shared, job: job)
 	let differs = "the shared build differs from the build alone: {what}"
 	if result.outcome != TestOutcome.testFailed or result.aloneChecks.countOf(AloneCheck.compared) != 1 or not result.detail.contains(differs) then panic("sharedcorpus: the comparison says `{result.detail}`, without `{differs}`")
@@ -119,7 +119,7 @@ test 'a program that a compile error stops, and whose reach leaves out a module 
 	if table.startedWith(unreachedRefusedOption) 'child'
 		var corpus = SharedCorpus.make("unreached")
 		// The parse finds the error and goes on past it, so the module is broken when the order asks what the program reaches.
-		let job = corpus.jobOf("refused", source: "function kept()\n\treturn\nend 'kept'\n\nfunction kept()\n\treturn\nend 'kept'\n\nfunction main() returns ExitCode\n\tif looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n", expect: Expectation.new())
+		let job = corpus.jobOf("refused", source: "function kept()\n\treturn\nend 'kept'\n\nfunction kept()\n\treturn\nend 'kept'\n\nfunction main() returns ExitCode\n\tif looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n", expect: driver.Expectation.new())
 		let shared = corpus.runtimeFor([Job.corpus(job.clone())])
 		var product = productNamed(shared, name: "looping")
 		product.named = project.CountList.create(0)
@@ -135,7 +135,7 @@ test 'a run of enough programs compiles the library once, for its first and its 
 	corpus.options.comparesAlone = false
 	let job = corpus.jobOf("looped", source: loopedExitSource, expect: loopedExpectation())
 	var jobs = Jobs.create(0)
-	for _ in 0 upto fewerThanEnough() 'few'
+	for _ in 0 upto driver.fewerThanEnough() 'few'
 		jobs.push(Job.corpus(job.clone()))
 	end 'few'
 	if corpus.planned(jobs).options.sharesLibrary then panic("sharedcorpus: a run of too few programs shares the library")
@@ -144,7 +144,7 @@ test 'a run of enough programs compiles the library once, for its first and its 
 	corpus.options.unshared = true
 	if corpus.planned(jobs).options.sharesLibrary then panic("sharedcorpus: a run given --no-shared-library shares the library")
 	var unshared = shared.clone()
-	unshared.library = PreparedLibrary.unprepared
+	unshared.library = driver.PreparedLibrary.unprepared
 	_ = corpus.pendingOf(unshared, job: job)
 	// With the library's source gone, whatever still compiles was compiled before.
 	project.removeTestTree(try FilePath.from(corpus.library) otherwise panic("sharedcorpus: the library has no path"))
@@ -167,7 +167,7 @@ end 'the interpreter runs the functions of the shared library, and a run that co
 
 test 'a claim about the IR of a function of the shared library is held to it, and a run that compares holds the text to that of the build alone'
 	var corpus = SharedCorpus.make("claims")
-	var expect = Expectation.new()
+	var expect = driver.Expectation.new()
 	expect.irTier = true
 	expect.irClaims = ["looped calls tally[String]", "looped has 2 str"]
 	let job = corpus.jobOf("looped", source: loopedExitSource, expect: expect)
@@ -178,13 +178,13 @@ end 'a claim about the IR of a function of the shared library is held to it, and
 test 'a sanitized build is made on a shared library of its own, and a run that compares holds it to the build alone'
 	var corpus = SharedCorpus.make("sanitized")
 	corpus.options.sanitizes = true
-	let job = corpus.jobOf("looped", source: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n", expect: Expectation.new())
+	let job = corpus.jobOf("looped", source: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n", expect: driver.Expectation.new())
 	var errs = diag.ErrorList.create(0)
 	let twin = corpusRuntime(corpus.options, jobs: [Job.corpus(job.clone())], build: CorpusBuild.sanitized, errs: errs)
-	requireClean(errs, what: "the sanitized runtime of the run")
+	driver.requireClean(errs, what: "the sanitized runtime of the run")
 	if not twin.library.isReady() then panic("sharedcorpus: the sanitized runtime of the run shares no library")
-	let runScratch = try Scratch.make(corpus.made.process.scratches(), store: HeldStore.unopened, kind: "maxon-shared-corpus", suffix: "") otherwise panic("sharedcorpus: the scratch of a run cannot be made")
-	let exe = stagedExecutable(corpus.made.path, name: "looped", target: hostTarget())
+	let runScratch = try driver.Scratch.make(corpus.made.process.scratches(), store: driver.HeldStore.unopened, kind: "maxon-shared-corpus", suffix: "") otherwise panic("sharedcorpus: the scratch of a run cannot be made")
+	let exe = driver.stagedExecutable(corpus.made.path, name: "looped", target: driver.hostTarget())
 	let held = sanitizedProgramRun(try CaseCompile.ofCorpus(twin, job: job, build: CorpusBuild.sanitized, corpus: corpus.options) otherwise panic("sharedcorpus: a run that sanitizes makes no sanitized build of {job.name}"), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
 	let differs = sanitizedProgramRun(try CaseCompile.ofCorpus(laidOutOtherwise(twin), job: job, build: CorpusBuild.sanitized, corpus: corpus.options) otherwise panic("sharedcorpus: a run that sanitizes makes no sanitized build of {job.name}"), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
 	_ = runScratch.finish()
@@ -197,21 +197,21 @@ end 'a sanitized build is made on a shared library of its own, and a run that co
 
 test 'a run that compares holds the diagnostics of a program that is refused to those of the build alone'
 	var corpus = SharedCorpus.make("refused")
-	var expect = Expectation.new()
+	var expect = driver.Expectation.new()
 	expect.errors = ["E3005"]
 	let job = corpus.jobOf("refused", source: "function main() returns ExitCode\n\tif clamped(\"text\", limit: 3) != 1 then return 1\n\treturn 0\nend 'main'\n", expect: expect)
 	let shared = heldShared(corpus, job: job)
 	// The build alone reads the library as it is now, and the shared one is of the library as it was.
-	_ = writtenBelow(FilePath.joinedSpelling(corpus.library, name: "measuring"), name: "Measuring.maxon", text: measuringSource.replace("clamped", with: "bounded"))
+	_ = driver.writtenBelow(FilePath.joinedSpelling(corpus.library, name: "measuring"), name: "Measuring.maxon", text: measuringSource.replace("clamped", with: "bounded"))
 	requireDiffers(corpus, shared: shared, job: job, what: "the diagnostics\n--- shared\n")
 end 'a run that compares holds the diagnostics of a program that is refused to those of the build alone'
 
 test 'a program staged in a module of the library compiles in it, on the build made with its files of tests where it has some'
 	var corpus = SharedCorpus.make("staged")
-	stageLibraryTest(corpus.library, module: "looping", name: "Looping.maxtest", text: "function helped(n Count) returns Count\n\treturn n mod 7\nend 'helped'\n\ntest 'the helper is right'\n\tif helped(9) != 2 then panic(\"not two\")\nend 'the helper is right'\n")
+	driver.stageLibraryTest(corpus.library, module: "looping", name: "Looping.maxtest", text: "function helped(n Count) returns Count\n\treturn n mod 7\nend 'helped'\n\ntest 'the helper is right'\n\tif helped(9) != 2 then panic(\"not two\")\nend 'the helper is right'\n")
 	var jobs = Jobs.create(0)
 	for (module, source) in [("measuring", "if internal(9) != 5 then return 1"), ("looping", "if helped(9) != 2 then return 1")] 'modules'
-		var expect = Expectation.new()
+		var expect = driver.Expectation.new()
 		expect.libraryTier = true
 		expect.stagedModule = "stdlib.{module}"
 		jobs.push(Job.corpus(corpus.jobOf("staged-in-{module}", source: "function main() returns ExitCode\n\t{source}\n\treturn 0\nend 'main'\n", expect: expect)))
@@ -224,66 +224,66 @@ test 'a program staged in a module of the library compiles in it, on the build m
 end 'a program staged in a module of the library compiles in it, on the build made with its files of tests where it has some'
 
 // digestedCorpus are the options of a run in process whose compiles hold a digest of their compiler.
-function digestedCorpus(process TestProcess) returns CorpusOptions
-	var corpus = CorpusOptions.new(process.options(project.findHome(), cache: TestCache.cold))
+function digestedCorpus(process driver.TestProcess) returns CorpusOptions
+	var corpus = CorpusOptions.new(process.options(project.findHome(), cache: driver.TestCache.cold))
 	corpus.base.compiler = table.Digest.make(2, lo: 2)
 	return corpus
 end 'digestedCorpus'
 
 test 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	var corpus = digestedCorpus(process)
 	let build = modelBuildOptions(modelGiven(corpus))
-	let key = SharedKey.of(BuiltPart.runtime, options: build)
-	let image = modelOptions(modelGiven(corpus), expect: Expectation.new())
-	let moving = modelOptions(modelGiven(corpus), expect: expectationOfLine("// model-harness: processors 1, moves 1"))
+	let key = driver.SharedKey.of(driver.BuiltPart.runtime, options: build)
+	let image = modelOptions(modelGiven(corpus), expect: driver.Expectation.new())
+	let moving = modelOptions(modelGiven(corpus), expect: driver.expectationOfLine("// model-harness: processors 1, moves 1"))
 	if not moving.runtimeSwitches.keepsEntryChecks or not key.serves(moving) then panic("a test that moves its stacks links on no runtime made for images")
-	if SharedBuilds.planned(build, cases: casesOf(image, count: runtimeBuildFromCases - 1)).options.keepsCode then panic("a run makes a runtime for fewer images than it takes")
-	if not SharedBuilds.planned(build, cases: casesOf(image, count: runtimeBuildFromCases)).options.keepsCode then panic("a run of enough images makes no runtime for them")
-	if not SharedBuilds.planned(build, cases: [moving.clone()], compares: true).options.keepsCode then panic("a run that compares makes no runtime for its one image")
+	if driver.SharedBuilds.planned(build, cases: driver.casesOf(image, count: driver.runtimeBuildFromCases - 1)).options.keepsCode then panic("a run makes a runtime for fewer images than it takes")
+	if not driver.SharedBuilds.planned(build, cases: driver.casesOf(image, count: driver.runtimeBuildFromCases)).options.keepsCode then panic("a run of enough images makes no runtime for them")
+	if not driver.SharedBuilds.planned(build, cases: [moving.clone()], compares: true).options.keepsCode then panic("a run that compares makes no runtime for its one image")
 	var served = ast.StringList.create(0)
-	for field in KeyField.allCases 'fields'
-		var differing = differingIn(field, base: image)
-		if field == KeyField.target then differing.target = ast.Target.windowsX64()
-		if key.serves(differing) or SharedBuilds.planned(build, cases: casesOf(differing, count: runtimeBuildFromCases)).options.keepsCode then served.push(field.name.clone())
+	for field in driver.KeyField.allCases 'fields'
+		var differing = driver.differingIn(field, base: image)
+		if field == driver.KeyField.target then differing.target = ast.Target.windowsX64()
+		if key.serves(differing) or driver.SharedBuilds.planned(build, cases: driver.casesOf(differing, count: driver.runtimeBuildFromCases)).options.keepsCode then served.push(field.name.clone())
 	end 'fields'
 	// The runtime's compile is given no tier.
-	if not served.equals([KeyField.tier.name.clone()]) then panic("a test that differs in one of these fields links on the runtime made for the others, and in no other: {served.joined(separator: " ")}")
+	if not served.equals([driver.KeyField.tier.name.clone()]) then panic("a test that differs in one of these fields links on the runtime made for the others, and in no other: {served.joined(separator: " ")}")
 	var uncoded = build.clone()
 	uncoded.keepsCode = false
-	if SharedKey.of(BuiltPart.runtime, options: uncoded).serves(image) then panic("an image links on a runtime that kept no code")
+	if driver.SharedKey.of(driver.BuiltPart.runtime, options: uncoded).serves(image) then panic("an image links on a runtime that kept no code")
 	// The run's own runtime is the images' too where it has their target and debug info.
 	corpus.target = ast.Target.linuxX64()
 	corpus.base.debugInfo = true
-	let cases = casesOf(image, count: runtimeBuildFromCases)
+	let cases = driver.casesOf(image, count: driver.runtimeBuildFromCases)
 	let described = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	if not SharedBuilds.planned(described, cases: cases).options.keepsCode then panic("a run for x64 Linux with debug info makes a runtime of its own and one for its images")
-	if SharedBuilds.planned(described, cases: casesOf(image, count: sharedBuildFromCases)).options.sharesLibrary then panic("images, which share no library, count towards the build of one")
+	if not driver.SharedBuilds.planned(described, cases: cases).options.keepsCode then panic("a run for x64 Linux with debug info makes a runtime of its own and one for its images")
+	if driver.SharedBuilds.planned(described, cases: driver.casesOf(image, count: driver.sharedBuildFromCases)).options.sharesLibrary then panic("images, which share no library, count towards the build of one")
 	corpus.base.debugInfo = false
 	let plain = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	if SharedBuilds.planned(plain, cases: cases).options.keepsCode then panic("a run with no debug info keeps the code of a runtime that no image links on")
+	if driver.SharedBuilds.planned(plain, cases: cases).options.keepsCode then panic("a run with no debug info keeps the code of a runtime that no image links on")
 	process.ended()
 end 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
 
 test 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	let corpus = digestedCorpus(process)
 	let build = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
-	let tested = runtimeTestOptions(build, expect: Expectation.new(), corpus: corpus)
-	let typed = SharedBuilds.planned(build, cases: [tested.clone()]).options.clone()
+	let tested = runtimeTestOptions(build, expect: driver.Expectation.new(), corpus: corpus)
+	let typed = driver.SharedBuilds.planned(build, cases: [tested.clone()]).options.clone()
 	if not typed.keepsTyping or typed.keepsCode then panic("a run with a test of the runtime prepares a runtime with typing {typed.keepsTyping} and code {typed.keepsCode}")
-	if SharedBuilds.planned(build, cases: casesOf(tested, count: sharedBuildFromCases)).options.sharesLibrary then panic("tests of the runtime alone have the run compile the library")
-	if SharedKey.of(BuiltPart.runtime, options: build).serves(tested) then panic("a test of the runtime compiles on a runtime that kept no typing")
-	var claims = Expectation.new()
+	if driver.SharedBuilds.planned(build, cases: driver.casesOf(tested, count: driver.sharedBuildFromCases)).options.sharesLibrary then panic("tests of the runtime alone have the run compile the library")
+	if driver.SharedKey.of(driver.BuiltPart.runtime, options: build).serves(tested) then panic("a test of the runtime compiles on a runtime that kept no typing")
+	var claims = driver.Expectation.new()
 	claims.runtimeTier = true
 	claims.irClaims.push("main has no call")
 	let claiming = runtimeTestOptions(build, expect: claims, corpus: corpus)
-	if not claiming.keepsIrText or not SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsCode then panic("a run with a test of the runtime that claims its IR keeps no code of its runtime")
-	if SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsIrText then panic("a run with a test of the runtime that claims its IR keeps the code of its library")
-	if SharedBuilds.planned(build, cases: casesOf(build, count: sharedBuildFromCases)).options.keepsTyping then panic("a run with no test of the runtime keeps its typing")
-	for field in KeyField.allCases 'fields'
-		if field == KeyField.tier then continue 'fields'
-		if SharedKey.of(BuiltPart.runtime, options: typed).serves(differingIn(field, base: tested)) or SharedBuilds.planned(build, cases: [differingIn(field, base: tested)]).options.keepsTyping then panic("a test of the runtime that differs in {field.name} compiles on the run's runtime")
+	if not claiming.keepsIrText or not driver.SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsCode then panic("a run with a test of the runtime that claims its IR keeps no code of its runtime")
+	if driver.SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsIrText then panic("a run with a test of the runtime that claims its IR keeps the code of its library")
+	if driver.SharedBuilds.planned(build, cases: driver.casesOf(build, count: driver.sharedBuildFromCases)).options.keepsTyping then panic("a run with no test of the runtime keeps its typing")
+	for field in driver.KeyField.allCases 'fields'
+		if field == driver.KeyField.tier then continue 'fields'
+		if driver.SharedKey.of(driver.BuiltPart.runtime, options: typed).serves(driver.differingIn(field, base: tested)) or driver.SharedBuilds.planned(build, cases: [driver.differingIn(field, base: tested)]).options.keepsTyping then panic("a test of the runtime that differs in {field.name} compiles on the run's runtime")
 	end 'fields'
 	process.ended()
 end 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'

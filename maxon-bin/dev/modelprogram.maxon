@@ -10,7 +10,7 @@ type ModelDigests
 	var image as table.Digest
 	var code as table.Digest
 
-	static function of(p ast.Project, image ModelImage) returns ModelDigests
+	static function of(p ast.Project, image driver.ModelImage) returns ModelDigests
 		var bytes = table.Hasher.new()
 		for segment in image.linked.segments() 'segments'
 			bytes.addCount(segment.address)
@@ -23,7 +23,7 @@ type ModelDigests
 			let functions = try image.lowered.get(m) otherwise panic("driver: module {m} of an image has no list of its code")
 			code.addCount(functions.count())
 			for f in functions 'functions'
-				addWholeCode(code, p: p, ms: ms, f: f)
+				driver.addWholeCode(code, p: p, ms: ms, f: f)
 			end 'functions'
 		end 'modules'
 		return ModelDigests{image: bytes.digest(), code: code.digest()}
@@ -48,14 +48,14 @@ end 'ModelComparison'
 // ModelProgram is a program compiled for the machine model: its image, the index that its runs share, what a reader that holds its
 // threads goes by, for a program that is compiled to be held, whether it was compiled on a build that others share, and what a run that
 // compares builds compares of it, for one. It keeps no project, whose trees and tables a lane would else hold for each of its harnesses.
-export type ModelProgram
-	var image as ModelImage
+type ModelProgram
+	var image as driver.ModelImage
 	var index as frozen with model.ProgramIndex
 	var held as SidecarRead
 	var onBuild as bool
 	var digests as ModelComparison
 
-	static function make(p ast.Project, consumes image ModelImage, onBuild bool, reader ModelReader) returns ModelProgram
+	static function make(p ast.Project, consumes image driver.ModelImage, onBuild bool, reader ModelReader) returns ModelProgram
 		let index = freeze(model.ProgramIndex.of(p, lowered: image.lowered, linked: image.linked))
 		var held = SidecarRead.unread
 		if reader == ModelReader.holds then held = SidecarRead.held(freeze(heldSidecar(p, linked: image.linked)))
@@ -91,31 +91,31 @@ end 'ModelReader'
 // test of the runtime for the target it runs, throwing Miss where it does not compile, with its errors, sorted, in errs. It is
 // compiled on build, what the compiles of a run share, where that serves it, and with the runtime otherwise, as a
 // replay is.
-function compileForModel(file String, options Options, reader ModelReader, mutates errs diag.ErrorList, build RuntimeShare = RuntimeShare.independent) returns ModelProgram throws Miss
-	var start = CompileStart.make(options, build: build, errs: errs)
-	let image = try start.image(ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'failed'
+function compileForModel(file String, options driver.Options, reader ModelReader, mutates errs diag.ErrorList, build driver.RuntimeShare = driver.RuntimeShare.independent) returns ModelProgram throws driver.Miss
+	var start = driver.CompileStart.make(options, build: build, errs: errs)
+	let image = try start.image(driver.ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'failed'
 		diag.sortErrors(errs)
-		throw Miss.notFound
+		throw driver.Miss.notFound
 	end 'failed'
 	diag.sortErrors(errs)
 	return ModelProgram.make(start.p, image: image, onBuild: start.onBuild, reader: reader)
 end 'compileForModel'
 
 // modelOptions are the options of the compile for the machine model of a test of the runtime whose directives are expect.
-function modelOptions(given Options, expect Expectation, target String = commandline.modelTargetName) returns Options
+function modelOptions(given driver.Options, expect driver.Expectation, target String = commandline.modelTargetName) returns driver.Options
 	var options = modelBuildOptions(given, target: target)
 	// Under `moves` every function keeps its entry check, so that a stack moves at any.
 	let asks = expect.harnessAsks()
 	options.runtimeSwitches.keepsEntryChecks = asks.stackMoves.isMoving()
-	options.searchedFrom = try SearchStart.named(try asks.searchedFrom.name()) otherwise SearchStart.automatic
+	options.searchedFrom = try driver.SearchStart.named(try asks.searchedFrom.name()) otherwise driver.SearchStart.automatic
 	return options
 end 'modelOptions'
 
 // modelBuildOptions are the options of the runtime that the programs of a run for the machine model are compiled on, and of each program
 // but for what its harness asks (modelOptions).
-function modelBuildOptions(given Options, target String = commandline.modelTargetName) returns Options
-	var options = testOptions(given)
-	options.target = targetOrPanic(target)
+function modelBuildOptions(given driver.Options, target String = commandline.modelTargetName) returns driver.Options
+	var options = driver.testOptions(given)
+	options.target = driver.targetOrPanic(target)
 	// A report of a race names the places of its accesses by the spans that only a build with debug info keeps.
 	options.debugInfo = true
 	options.verifyIr = given.verifyIr
@@ -127,17 +127,17 @@ function modelBuildOptions(given Options, target String = commandline.modelTarge
 	return options
 end 'modelBuildOptions'
 
-extension CompileStart
+extension driver.CompileStart
 	// lowered is the program of source checked and lowered for the interpreter, as a build lowers it and with no backend: the
 	// functions it runs are those of its generated modules, and what it cannot run is among errs.
-	export function lowered(consumes self, source ProgramSource, mutates errs diag.ErrorList) returns CompiledProgram
+	function lowered(consumes self, source driver.ProgramSource, mutates errs diag.ErrorList) returns driver.CompiledProgram
 		var start = self
-		var generated as Generated
+		var generated as driver.Generated
 		if let memory = try start.add(source, errs: errs) 'added'
-			generated = compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: Goal.lowered, output: "", options: start.options, errs: errs)
+			generated = driver.compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: driver.Goal.lowered, output: "", options: start.options, errs: errs)
 		end 'added' else 'missing'
-			generated = Generated.nothing()
+			generated = driver.Generated.nothing()
 		end 'missing'
-		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
+		return driver.CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
 	end 'lowered'
 end 'CompileStart'

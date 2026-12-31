@@ -890,12 +890,12 @@ test 'the scheduler lane is chosen by its flag, takes its default seeds and is o
 	let read = try readFuzzOptions(["fuzz", fuzzSchedulerFlag], given: process.options(driver.checkoutHome())) otherwise panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
 	process.ended()
 	if read.count != defaultSchedulerSeeds then panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
-	if readRefused(["fuzz", fuzzSchedulerFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --scheduler --list-races is refused")
-	if not readRefused(["fuzz", fuzzOwnershipFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --ownership --list-races is read as a run")
+	if readRefused(["fuzz", fuzzSchedulerFlag, listRacesFlag], sanitizes: false) then panic("fuzz: --scheduler --list-races is refused")
+	if not readRefused(["fuzz", fuzzOwnershipFlag, listRacesFlag], sanitizes: false) then panic("fuzz: --ownership --list-races is read as a run")
 end 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
 
 test 'the scheduler worker inherits the chosen model image'
-	let selection = "{commandline.modelFlagPrefix}{commandline.windowsModelTarget}"
+	let selection = "{modelFlagPrefix}{commandline.windowsModelTarget}"
 	if not readRefused(["fuzz", selection.clone()], sanitizes: false) then panic("fuzz: --model without --scheduler is read as a run")
 	if not readRefused(["fuzz", fuzzSchedulerFlag, "--model=arm64-linux"], sanitizes: false) then panic("fuzz: an unknown model is taken")
 	var process = driver.TestProcess.start()
@@ -941,34 +941,34 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	let path = "tests/runtime/green-timers.maxon"
 	let search = model.Schedule.searched(100, processors: casewords.ProcessorChoices.every(), start: model.SearchStart.wholeRun).text(interp.seedOf(7))
 	let pins = driver.HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierAesName, hostTier: ir.hashTierAesName)
-	let replay = driver.modelReplayCommand(path, pins: pins, schedule: driver.ModelSchedule.searched(7 as Count), races: model.RaceMode.ends)
-	let line = schedulerFailureLine(7, harness: "green-timers", kind: driver.ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
+	let replay = modelReplayCommand(path, pins: pins, schedule: ModelSchedule.searched(7 as Count), races: model.RaceMode.ends)
+	let line = schedulerFailureLine(7, harness: "green-timers", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
 	let wanted = "seed 7: green-timers: failure: the hang oracle\nfailed\n{search}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=7 {path}"
 	if line != wanted then panic("fuzz: the line of a failing seed is {line}")
 	if not search.contains("processors") or not search.contains("knobs on") then panic("fuzz: the search of a seed does not name its processors and knobs: {search}")
-	let gap = schedulerFailureLine(8, harness: "green-events", kind: driver.ModelVerdictKind.gapped, ended: "a gap of unmodelled", schedule: search, replay: replay, runtimeNote: "")
+	let gap = schedulerFailureLine(8, harness: "green-events", kind: ModelVerdictKind.gapped, ended: "a gap of unmodelled", schedule: search, replay: replay, runtimeNote: "")
 	if not gap.startsWith("seed 8: green-events: gap: ") then panic("fuzz: the line of a gap is {gap}")
 	let ending = model.ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than 100 steps, the last in runtime::retake, block 5"))
 	let note = "; runtime/ differs from HEAD (runtime digest 0123456789abcdef)"
-	let livelock = schedulerFailureLine(3, harness: "green-timers", kind: driver.ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: driver.modelReplayCommand(path, pins: pins, schedule: driver.ModelSchedule.searched(3 as Count), races: model.RaceMode.ends), runtimeNote: note)
+	let livelock = schedulerFailureLine(3, harness: "green-timers", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, schedule: ModelSchedule.searched(3 as Count), races: model.RaceMode.ends), runtimeNote: note)
 	let livelockWanted = "seed 3: green-timers: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}{note}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=3 {path}"
 	if livelock != livelockWanted then panic("fuzz: the line of a livelock is {livelock}")
 end 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'
 
 // tallyRun adds a run that no probe judged to a tally.
-function tallyRun(mutates tally HarnessTally, kind driver.ModelVerdictKind, steps Count, nanos Count, stopped model.StopTally = model.StopTally.none(), held model.HoldTally = model.HoldTally.none(), made ast.StringList = ast.StringList.create(0), moved Count = 0, forced Count = 0, seed Count = 0)
+function tallyRun(mutates tally HarnessTally, kind ModelVerdictKind, steps Count, nanos Count, stopped model.StopTally = model.StopTally.none(), held model.HoldTally = model.HoldTally.none(), made ast.StringList = ast.StringList.create(0), moved Count = 0, forced Count = 0, seed Count = 0)
 	tally.add(kind, seed: seed, steps: steps, nanos: nanos, probed: model.ProbeTally.none(), stopped: stopped, held: held, made: made, moved: moved, forced: forced)
 end 'tallyRun'
 
 test 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps, the mean milliseconds of a run and the moves of all of them'
 	var tally = HarnessTally.new()
 	if tally.failed() then panic("fuzz: a harness with no runs failed")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000)
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	if tally.failed() then panic("fuzz: a harness whose runs passed failed")
-	tallyRun(tally, kind: driver.ModelVerdictKind.gapped, steps: 100, nanos: 2000000, moved: 3)
+	tallyRun(tally, kind: ModelVerdictKind.gapped, steps: 100, nanos: 2000000, moved: 3)
 	if tally.gaps != 1 or tally.failures != 0 or not tally.failed() then panic("fuzz: a gap is counted as a failure or does not fail the harness")
-	tallyRun(tally, kind: driver.ModelVerdictKind.failed, steps: 100, nanos: 2000000, moved: 2, forced: 1)
+	tallyRun(tally, kind: ModelVerdictKind.failed, steps: 100, nanos: 2000000, moved: 2, forced: 1)
 	if tally.gaps != 1 or tally.failures != 1 then panic("fuzz: a failure is counted as a gap")
 	let summary = tally.summary("scheduler", directive: harnessRead("processors 1, steps 100"))
 	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run; probes: 0 judged, 0 of them past work left to the monitor, 0 skipped; stops: 0 judged, 0 taken, 0 excused; moves: 5, 1 of them forced" then panic("fuzz: the summary of a harness is {summary}")
@@ -977,18 +977,18 @@ test 'the tally of a harness counts a gap apart from a failure, fails for either
 	held.looks = 3
 	held.judged = 9
 	var looked = HarnessTally.new()
-	tallyRun(looked, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
+	tallyRun(looked, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
 	let excused = "excused never in newGreen before it returns, never in a green thread's stack before its first switch, never in a finished green thread before its thread lets go of it"
 	let looks = looked.summary("held", directive: harnessRead("processors 1, steps 100, holds 5"))
 	if not looks.endsWith("moves: 0, 0 of them forced; holds: 5 drawn, 2 never made, 9 threads judged; {excused}") then panic("fuzz: the summary of a harness whose runs are held is {looks}")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 250, nanos: 1500000)
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 7, nanos: 1500000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 250, nanos: 1500000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 7, nanos: 1500000)
 	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
 end 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps, the mean milliseconds of a run and the moves of all of them'
 
 // passedRun adds to tally the run of seed, which passed in steps steps.
 function passedRun(mutates tally HarnessTally, seed Count, steps Count)
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: steps, nanos: 1, seed: seed)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: steps, nanos: 1, seed: seed)
 end 'passedRun'
 
 // tallyOfSeeds is a tally of runs of the seeds from first up to past, each of which passed in steps steps.
@@ -1049,13 +1049,13 @@ end 'a harness that ran every seed of its baseline is told the figure to write, 
 
 test 'a run that did not pass, a livelock among them, says nothing of the line of its harness'
 	var tally = tallyOfSeeds(1, past: 4, steps: 150)
-	tallyRun(tally, kind: driver.ModelVerdictKind.failed, steps: 400, nanos: 1, seed: 4)
-	tallyRun(tally, kind: driver.ModelVerdictKind.gapped, steps: 390, nanos: 1, seed: 5)
+	tallyRun(tally, kind: ModelVerdictKind.failed, steps: 400, nanos: 1, seed: 4)
+	tallyRun(tally, kind: ModelVerdictKind.gapped, steps: 390, nanos: 1, seed: 5)
 	requireNotOutgrown(tally, value: hundredSteps)
 	passedRun(tally, seed: 6, steps: 250)
 	requireOutgrown(tally, value: hundredSteps, start: "seed 6 took 250 steps", tail: "prints")
 	var baseline = tallyOfSeeds(0, past: 199, steps: 250)
-	tallyRun(baseline, kind: driver.ModelVerdictKind.failed, steps: 401, nanos: 1, seed: 199)
+	tallyRun(baseline, kind: ModelVerdictKind.failed, steps: 401, nanos: 1, seed: 199)
 	requireOutgrown(baseline, value: hundredSteps, start: "seed 0 took 250 steps", tail: "; 1 of the seeds 0 to 199 did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
 end 'a run that did not pass, a livelock among them, says nothing of the line of its harness'
 
@@ -1179,7 +1179,7 @@ end 'requireJudged'
 test 'a harness fails where a word of its directive asks for what none of its runs had, and only for its own words'
 	var tally = HarnessTally.new()
 	requireJudged(tally, value: "processors 1, moves 1, holds 1, stops")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	requireJudged(tally, value: "processors 1, steps 100, share 5")
 	requireUnjudged(tally, value: "processors 1, stops", part: "the stop oracle")
 	requireUnjudged(tally, value: "processors 1, holds 1", part: "the oracle of what holds a run")
@@ -1187,7 +1187,7 @@ test 'a harness fails where a word of its directive asks for what none of its ru
 	// A return that is held to a stop and neither made nor left has had nothing judged of it.
 	var stopHeld = model.StopTally.none()
 	stopHeld.judged = 1
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: stopHeld)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: stopHeld)
 	requireUnjudged(tally, value: "processors 1, stops", part: "the stop oracle")
 	for excused in [false, true] 'ways'
 		var made = model.StopTally.none()
@@ -1195,35 +1195,35 @@ test 'a harness fails where a word of its directive asks for what none of its ru
 		made.taken = 0 if excused else 1
 		made.excused = 1 if excused else 0
 		var settled = HarnessTally.new()
-		tallyRun(settled, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: made)
+		tallyRun(settled, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: made)
 		requireJudged(settled, value: "processors 1, stops")
 		requireUnjudged(settled, value: "processors 1, holds 1", part: "the oracle of what holds a run")
 	end 'ways'
 	var held = model.HoldTally.none()
 	held.judges()
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
 	requireJudged(tally, value: "processors 1, holds 1")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 3)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 3)
 	requireUnjudged(tally, value: "processors 1, moves 1", part: "forced a move")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 1, forced: 1)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 1, forced: 1)
 	requireJudged(tally, value: "processors 1, moves 1")
 end 'a harness fails where a word of its directive asks for what none of its runs had, and only for its own words'
 
 test 'a harness fails where none of many runs made a check that it lists, and where a run tells of one that it does not list'
 	var tally = HarnessTally.new()
-	let told = driver.madeChecks("judged still\nother\njudged still\njudged  \n")
+	let told = madeChecks("judged still\nother\njudged still\njudged  \n")
 	if told.joined(separator: "|") != "still|" then panic("fuzz: the checks that a run tells of are read as {told.joined(separator: "|")}")
-	let beside = driver.besideChecks("judged still\nfatal error: torn\njudged park\n")
+	let beside = besideChecks("judged still\nfatal error: torn\njudged park\n")
 	if beside != "fatal error: torn\n" then panic("fuzz: what a run wrote but for its checks is `{beside}`")
 	for _ in 1 upto judgesFromRuns 'runs'
-		tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: driver.madeChecks("judged still\n"))
+		tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged still\n"))
 	end 'runs'
 	requireJudged(tally, value: "processors 1, judges still park")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	requireUnjudged(tally, value: "processors 1, judges still park", part: "its check `park`")
 	requireJudged(tally, value: "processors 1, judges still")
 	requireUnjudged(tally, value: "processors 1, judges park", part: "does not say `judges still`")
-	tallyRun(tally, kind: driver.ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: driver.madeChecks("judged park"))
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged park"))
 	requireJudged(tally, value: "processors 1, judges still park")
 	let summary = tally.summary("a", directive: harnessRead("processors 1, judges still park"))
 	if not summary.endsWith("moves: 0, 0 of them forced; runs that judged: still in {judgesFromRuns - 1}, park in 1") then panic("fuzz: the summary of a harness with checks is {summary}")
@@ -2202,5 +2202,5 @@ test 'a generated program is interpreted under the software tier in a run named 
 	let compiled = driver.loweredInItsOwn("fuzz-named-aes", of: "map-order", source: driver.mapOrderSource)
 	let pins = driver.HashPins.pinned(driver.firstPinnedSeed, namedTier: ir.hashTierAesName, hostTier: ir.hashTierAesName)
 	let ran = interpretGenerated(compiled.p, generated: compiled.generated, stepLimit: generatedStepLimit, seed: 0, stdin: "", pins: pins)
-	if driver.interpretedExitCode(ran) != 0 then panic("fuzz: the interpreter's run of a run named aes exits {driver.interpretedExitCode(ran)}: {ran.stderr}")
+	if interpretedExitCode(ran) != 0 then panic("fuzz: the interpreter's run of a run named aes exits {interpretedExitCode(ran)}: {ran.stderr}")
 end 'a generated program is interpreted under the software tier in a run named aes'

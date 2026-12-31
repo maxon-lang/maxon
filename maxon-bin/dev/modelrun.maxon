@@ -6,7 +6,7 @@
 // without one it would find nothing and go on as on a system that lacks the program.
 let modelSearchPath = "PATH=/usr/bin:/bin"
 
-function modelProcessors(need ProcessorNeed) returns casewords.ProcessorChoices
+function modelProcessors(need driver.ProcessorNeed) returns casewords.ProcessorChoices
 	var choices = casewords.ProcessorChoices.every()
 	choices.counts = choices.counts.clone().filter(function(count casewords.ProcessorCount) gives need.accepts(count as Count))
 	return choices
@@ -31,12 +31,12 @@ end 'PlanGroup'
 // which a search draws its change points from, so a run is a function of the program, the seed and the plan. The corpus's plan takes
 // nothing of its host (ofCorpus); that of `interp --model` and the scheduler lane takes of it only the hash pins that are named
 // (ModelTest.planned).
-export type ModelPlan
+type ModelPlan
 	var args as ast.StringList
 	var env as ast.StringList
-	export var pins as HashPins
+	var pins as driver.HashPins
 	var stdin as String
-	export var schedule as model.Schedule
+	var schedule as model.Schedule
 	var steps as Count
 	// A run in turn is unheld whatever its harness asks.
 	var holds as PlanHolds
@@ -49,10 +49,10 @@ export type ModelPlan
 	// searched, the search that a seed draws over the switch points of its calibration run, with a harness's processors, from
 	// the entry that its `searched from` names. A search is refused where the program has no function of that name or its
 	// calibration run never enters it.
-	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns ModelPlan throws ModelPlanFault
+	static function of(program ModelProgram, file String, expect driver.Expectation, pins driver.HashPins, searched bool) returns ModelPlan throws ModelPlanFault
 		let args = [ast.lastComponent(file).clone()] as ast.StringList
 		var env = [modelSearchPath.clone()] as ast.StringList
-		for assignment in programAssignments(pins, token: "", assignments: StringArray.create(0), runner: TargetRunner.native, arms: false) 'pins'
+		for assignment in driver.programAssignments(pins, token: "", assignments: StringArray.create(0), runner: driver.TargetRunner.native, arms: false) 'pins'
 			env.push(assignment.clone())
 		end 'pins'
 		let choices = modelProcessors(expect.processors)
@@ -88,7 +88,7 @@ export type ModelPlan
 	// ofCorpus is the plan of the corpus's job: in turn, under the pins of the corpus's model runs (corpusModelPins), which the
 	// run's own pins and the environment's do not reach. A program that says it costs too much gets costlyModelSteps here alone, so that
 	// `interp --model` runs it whole.
-	static function ofCorpus(program ModelProgram, file String, expect Expectation) returns ModelPlan
+	static function ofCorpus(program ModelProgram, file String, expect driver.Expectation) returns ModelPlan
 		var plan = try ModelPlan.of(program, file: file, expect: expect, pins: corpusModelPins(), searched: false) otherwise panic("model plan: a run in turn has no search to refuse")
 		match expect.modelEnd 'end'
 			said(stated) then plan.steps = stated.steps(plan.steps)
@@ -99,7 +99,7 @@ export type ModelPlan
 
 	// run is the run of program under the search of seed, or in turn where the plan is round robin, which does with a race of the raw memory
 	// what races says.
-	export function run(program ModelProgram, seed Count, races model.RaceMode) returns model.ModelOutcome
+	function run(program ModelProgram, seed Count, races model.RaceMode) returns model.ModelOutcome
 		let holding = match holds 'holds'
 			held(planned) gives planned.holding()
 			unheld gives model.Holding.nothing
@@ -114,7 +114,7 @@ export type ModelPlan
 end 'ModelPlan'
 
 // ModelPlanFault is why no search of a test of the runtime can be planned.
-export union ModelPlanFault implements Error
+union ModelPlanFault implements Error
 	unsearchable(reason String)
 end 'ModelPlanFault'
 
@@ -126,11 +126,11 @@ type ModelCalibration
 
 	// of is the calibration run of program, the test of the runtime at file, under the inputs of its plan, which notes the first
 	// entry of the function that from names.
-	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from HarnessSearch, processors casewords.ProcessorCount) returns ModelCalibration throws ModelPlanFault
+	static function of(program ModelProgram, file String, args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, from driver.HarnessSearch, processors casewords.ProcessorCount) returns ModelCalibration throws ModelPlanFault
 		var mark = model.Marking.unmarked
 		if let name = try from.name() 'marked'
 			let functions = program.index.functionsWritten(name)
-			if functions.isEmpty() then throw ModelPlanFault.unsearchable("{file}: its harness says `{harnessSearchedFromWords} {name}`, and the program has no function written `{name}`: name a function of the test as the source writes it, `f` or `Type.f`")
+			if functions.isEmpty() then throw ModelPlanFault.unsearchable("{file}: its harness says `{driver.harnessSearchedFromWords} {name}`, and the program has no function written `{name}`: name a function of the test as the source writes it, `f` or `Type.f`")
 			mark = model.Marking.marked(model.SearchMark.make(name.clone(), functions: functions))
 		end 'marked'
 		let run = program.calibrated(args, env: env, input: input, steps: steps, mark: mark.clone(), processors: processors)
@@ -150,76 +150,76 @@ type ModelCalibration
 	function entryOf(mark model.SearchMark) returns model.SearchStart throws ModelPlanFault
 		return match run.markedAt 'entered'
 			reachedAt(before) gives model.SearchStart.atEntry(mark.clone(), before: before)
-			unreached throws ModelPlanFault.unsearchable("{file}: its harness says `{harnessSearchedFromWords} {mark.name}`, and the calibration run never enters `{mark.name}` (it ended: {run.ending.text()}): name a function that the test calls")
+			unreached throws ModelPlanFault.unsearchable("{file}: its harness says `{driver.harnessSearchedFromWords} {mark.name}`, and the calibration run never enters `{mark.name}` (it ended: {run.ending.text()}): name a function that the test calls")
 		end 'entered'
 	end 'entryOf'
 end 'ModelCalibration'
 
 // ModelTest is a test of the runtime that `interp --model` and the scheduler lane run: its file, compiled for the machine model,
 // and the directives it carries.
-export type ModelTest
-	export var file as String
-	export var program as ModelProgram
-	export var expect as Expectation
+type ModelTest
+	var file as String
+	var program as ModelProgram
+	var expect as driver.Expectation
 
 	// load is the test at file compiled for the model with its directives read.
-	export static function load(file String, given Options, mutates errs diag.ErrorList, target String = commandline.modelTargetName) returns ModelTestRead
-		let expect = readExpectation(file, errs: errs)
+	static function load(file String, given driver.Options, mutates errs diag.ErrorList, target String = commandline.modelTargetName) returns ModelTestRead
+		let expect = driver.readExpectation(file, errs: errs)
 		if errs.count() > 0 then return ModelTestRead.broken
-		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: newlineText))
+		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: driver.newlineText))
 		let options = modelOptions(given, expect: expect, target: target)
-		if not corpusRunsOn(expect, target: options.target) then return ModelTestRead.refused("{file}: {unsupportedTargetsPrefix} lists {target}. Choose a model target the test supports")
+		if not driver.corpusRunsOn(expect, target: options.target) then return ModelTestRead.refused("{file}: {driver.unsupportedTargetsPrefix} lists {target}. Choose a model target the test supports")
 		let held = expect.harnessAsks().holds.isHeld()
 		let reader = ModelReader.holds if held and heldHere() else ModelReader.runs
 		let compiled = try compileForModel(file, options: options, reader: reader, errs: errs) otherwise return ModelTestRead.broken
 		if errs.count() > 0 then return ModelTestRead.broken
-		if held and not heldHere() then return ModelTestRead.refused("{file}: its harness says `{harnessHoldsWord}`, which asks the debugger of what it says, and a compiler on Wasi has none: run it with a compiler for another system")
+		if held and not heldHere() then return ModelTestRead.refused("{file}: its harness says `{driver.harnessHoldsWord}`, which asks the debugger of what it says, and a compiler on Wasi has none: run it with a compiler for another system")
 		return ModelTestRead.loaded(ModelTest{file: file.clone(), program: compiled, expect: expect})
 	end 'load'
 
 	// planned is the plan of the runs of the test under the pins of the command's run (ModelPlan.of), of which it takes what was
 	// named and derives the rest from runSeed (HashPins.modelled).
-	export function planned(pins HashPins, runSeed Count, searched bool) returns ModelPlan throws ModelPlanFault
+	function planned(pins driver.HashPins, runSeed Count, searched bool) returns ModelPlan throws ModelPlanFault
 		return try ModelPlan.of(program, file: file, expect: expect, pins: pins.modelled(runSeed), searched: searched)
 	end 'planned'
 end 'ModelTest'
 
 // ModelTestRead is how loading a test for the machine model went: the test, errors of its compile, which the list given to the
 // load holds, or the refusal of its directives.
-export union ModelTestRead
+union ModelTestRead
 	loaded(test ModelTest)
 	broken
 	refused(reason String)
 end 'ModelTestRead'
 
 // baselineSeeds is how many seeds, from 0, the runs of a harness's baseline have.
-export let baselineSeeds = 200 as Count
+let baselineSeeds = 200 as Count
 
 // judgedPrefix begins the line of its standard error by which a run of a harness says that it made one of the checks that its
 // directive lists, whatever came of it: the rest of the line is the check.
-export let judgedPrefix = "judged "
+let judgedPrefix = "judged "
 
 // madeChecks are the checks that a run which wrote err told of, each once.
-export function madeChecks(err String) returns ast.StringList
+function madeChecks(err String) returns ast.StringList
 	var made = ast.StringList.create(0)
 	for line in err.split("\n") 'lines'
 		if not line.startsWith(judgedPrefix) then continue 'lines'
-		let check = trimSpace(try line.cutPrefix(judgedPrefix) otherwise panic("driver: the directive line begins with its prefix"))
+		let check = driver.trimSpace(try line.cutPrefix(judgedPrefix) otherwise panic("driver: the directive line begins with its prefix"))
 		if not made.contains(check) then made.push(check.clone())
 	end 'lines'
 	return made
 end 'madeChecks'
 
 // besideChecks is what a run which wrote err wrote but for the checks it told of, so that a report begins with what went wrong.
-export function besideChecks(err String) returns String
+function besideChecks(err String) returns String
 	return err.split("\n").filter(function(line String) gives not line.startsWith(judgedPrefix)).joined(separator: "\n")
 end 'besideChecks'
 
 // owedCheck is the check that a run of itself makes: what the runtime owes where every thread is blocked, which the model asks.
-export let owedCheck = "owed"
+let owedCheck = "owed"
 
 // ModelSchedule is how a command runs a test of the runtime on the machine model: in turn, or under the search of a seed.
-export union ModelSchedule
+union ModelSchedule
 	inTurn
 	searched(seed Count)
 end 'ModelSchedule'
@@ -227,9 +227,9 @@ end 'ModelSchedule'
 // modelCommand is the command words that run a test of the runtime on the machine model under schedule. `interp` reads a seed as
 // the run of a plan that searched.
 function modelCommand(schedule ModelSchedule, target String) returns StringArray
-	var words = [commandline.hashEnvironmentFlag, commandline.interpCommandName, "{commandline.modelFlagPrefix}{target}"]
+	var words = [commandline.hashEnvironmentFlag, interpCommandName, "{modelFlagPrefix}{target}"]
 	match schedule 'schedule'
-		searched(seed) then words.push("{commandline.seedFlagPrefix}{seed}")
+		searched(seed) then words.push("{seedFlagPrefix}{seed}")
 		inTurn then break
 	end 'schedule'
 	return words
@@ -239,35 +239,35 @@ end 'modelCommand'
 // schedule, and going past its races where races does. It names a tier only where one was named: a run that
 // names none has the aes tier (HashPins.modelled), which a --hash-tier= would also ask of the compiler on the replay's host, and
 // a compiler on a host with no AES rounds refuses it.
-export function modelReplayCommand(file String, pins HashPins, schedule ModelSchedule, races model.RaceMode, target String = commandline.modelTargetName) returns String
+function modelReplayCommand(file String, pins driver.HashPins, schedule ModelSchedule, races model.RaceMode, target String = commandline.modelTargetName) returns String
 	var words = modelCommand(schedule, target: target)
-	if races == model.RaceMode.lists then words.push(commandline.listRacesFlag.clone())
+	if races == model.RaceMode.lists then words.push(listRacesFlag.clone())
 	words.push(file.clone())
 	return pins.rerunAutoTier(words)
 end 'modelReplayCommand'
 
-extension ModelHarness
+extension driver.ModelHarness
 	// stepLimit is the steps a run of the test may take before it ends as a livelock.
-	export function stepLimit() returns Count
+	function stepLimit() returns Count
 		return match largestSteps 'baseline'
-			steps(most) gives try most * livelockMultiple otherwise panic("model harness: the step limit of a harness passes a word")
+			steps(most) gives try most * driver.livelockMultiple otherwise panic("model harness: the step limit of a harness passes a word")
 			unmeasured gives model.stepBound
 		end 'baseline'
 	end 'stepLimit'
 
 	// halfLimit is the most steps a run of the test takes while its limit is at least twice what the run took.
-	export function halfLimit() returns Count
+	function halfLimit() returns Count
 		return self.stepLimit() / 2
 	end 'halfLimit'
 end 'ModelHarness'
 
-extension Expectation
-	export function harnessFor(windows bool) returns ModelHarness
+extension driver.Expectation
+	function harnessFor(windows bool) returns driver.ModelHarness
 		var harness = match modelHarness 'harness'
 			harness(asks) gives asks.clone()
 			noHarness gives panic("model harness: a test with no harness line is asked what its harness says")
 		end 'harness'
-		if windows and modelsWindows and CorpusImage.linux.runs(self) 'dual'
+		if windows and modelsWindows and driver.CorpusImage.linux.runs(self) 'dual'
 			harness.largestSteps = windowsSteps.clone()
 			harness.stepsOnTarget = true
 		end 'dual'

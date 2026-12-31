@@ -112,7 +112,7 @@ end 'fuzzFlagValue'
 
 // fuzzNumber is the number a flag's value writes, or a usage error.
 function fuzzNumber(text String, flag String) returns Count throws driver.RefusalSaid
-	if let number = try driver.parseSeed(text) 'number'
+	if let number = try parseSeed(text) 'number'
 		return number
 	end 'number'
 	printError("{flag} takes a number\n")
@@ -685,13 +685,13 @@ type FuzzOptions
 		if native then try lane.nativeRefusal()
 		if awaitedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzAwaitedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have an awaited form")
 		if branchedEvery != 1 and lane != FuzzLane.ownership then throw driver.RunFault.failed("{fuzzBranchedFlag}<n> applies to {fuzzOwnershipFlag} alone, whose programs have branched forms")
-		if image.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{commandline.modelFlagPrefix}<arch>-<os> applies to {fuzzSchedulerFlag} alone")
+		if image.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{modelFlagPrefix}<arch>-<os> applies to {fuzzSchedulerFlag} alone")
 		if harness.isNamed() and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{fuzzHarnessFlag}<name> applies to {fuzzSchedulerFlag} alone, whose programs have names")
-		if listsRaces and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{commandline.listRacesFlag} applies to {fuzzSchedulerFlag} alone, whose runs are the machine model's")
+		if listsRaces and lane != FuzzLane.scheduler then throw driver.RunFault.failed("{listRacesFlag} applies to {fuzzSchedulerFlag} alone, whose runs are the machine model's")
 		if sanitizes and lane == FuzzLane.scheduler then throw driver.RunFault.failed("{commandline.sanitizeFlag} does not apply to {fuzzSchedulerFlag}, whose runs are the machine model's, which build no executable: run it without {commandline.sanitizeFlag}")
 		if sanitizes and not native and not lane.runsNatively() then throw driver.RunFault.failed("{commandline.sanitizeFlag} builds the executables of {fuzzNativeFlag}: give it too")
-		if stackMoves > 0 and lane != FuzzLane.concurrent and lane != FuzzLane.stacks then throw driver.RunFault.failed("{commandline.moveStacksFlag}<n> applies to {fuzzConcurrentFlag} and {fuzzStacksFlag} alone, whose programs grow their stacks")
-		if stackMoves > 0 and lane == FuzzLane.concurrent and not native then throw driver.RunFault.failed("{commandline.moveStacksFlag}<n> moves the stacks of the executables of {fuzzNativeFlag}: give it too")
+		if stackMoves > 0 and lane != FuzzLane.concurrent and lane != FuzzLane.stacks then throw driver.RunFault.failed("{moveStacksFlag}<n> applies to {fuzzConcurrentFlag} and {fuzzStacksFlag} alone, whose programs grow their stacks")
+		if stackMoves > 0 and lane == FuzzLane.concurrent and not native then throw driver.RunFault.failed("{moveStacksFlag}<n> moves the stacks of the executables of {fuzzNativeFlag}: give it too")
 		if dump and lane == FuzzLane.services then throw driver.RunFault.failed("{fuzzDumpFlag} does not apply to {fuzzServicesFlag}, whose send graphs are not written by a seed")
 		if dump and lane == FuzzLane.scheduler then throw driver.RunFault.failed("{fuzzDumpFlag} does not apply to {fuzzSchedulerFlag}, whose programs are the tests of the runtime, not written by a seed")
 	end 'refusal'
@@ -752,19 +752,19 @@ function readFuzzOptions(args StringArray, given driver.Options) returns FuzzOpt
 			options.branchedEvery = try divisorFlag(branched, flag: "--branched") otherwise throw FlagRefusal.said
 		end 'branched' else if let limit = try fuzzFlagValue(args.get(i), prefix: dev.fuzzwalk.seedLimitFlag) 'limit'
 			options.seedLimit = SeedLimit.named(try seedLimitValue(limit) otherwise throw FlagRefusal.said)
-		end 'limit' else if let moves = try fuzzFlagValue(args.get(i), prefix: commandline.moveStacksFlag) 'moves'
+		end 'limit' else if let moves = try fuzzFlagValue(args.get(i), prefix: moveStacksFlag) 'moves'
 			options.stackMoves = try fuzzNumber(moves, flag: "--move-stacks") otherwise throw FlagRefusal.said
 		end 'moves' else if let keep = try fuzzFlagValue(args.get(i), prefix: fuzzKeepFlag) 'keep'
 			options.keep = keep.clone()
 		end 'keep' else if let harness = try fuzzFlagValue(args.get(i), prefix: fuzzHarnessFlag) 'harness'
 			options.harness = HarnessChoice.only(harness.clone())
-		end 'harness' else if let image = try fuzzFlagValue(args.get(i), prefix: commandline.modelFlagPrefix) 'image'
+		end 'harness' else if let image = try fuzzFlagValue(args.get(i), prefix: modelFlagPrefix) 'image'
 			options.image = ModelChoice.named(try driver.CorpusImage.namedModel(image) otherwise throw FlagRefusal.said)
 		end 'image' else if args.get(i) == fuzzDumpFlag 'dump'
 			options.dump = true
 		end 'dump' else if args.get(i) == fuzzNativeFlag 'native'
 			options.native = true
-		end 'native' else if args.get(i) == commandline.listRacesFlag 'listsRaces'
+		end 'native' else if args.get(i) == listRacesFlag 'listsRaces'
 			options.listsRaces = true
 		end 'listsRaces' else if args.get(i) == fuzzEveryTargetFlag 'everyTarget'
 			options.everyTarget = true
@@ -1022,7 +1022,7 @@ function runLoaded(compiled driver.CompiledProgram, schedules Count, runs bool, 
 	outcome.oracleFailures = out.oracleFailures.clone()
 	outcome.deadlocked = out.deadlocked
 	outcome.timedOut = out.timedOut
-	outcome.exitCode = driver.interpretedExitCode(out)
+	outcome.exitCode = interpretedExitCode(out)
 	outcome.stdout = out.stdout.clone()
 	outcome.behaviours = out.behaviours
 end 'runLoaded'
@@ -1553,9 +1553,9 @@ end 'nativeRuntime'
 
 // generatedRuntime is a runtime that executables of generated programs link with, prepared with the options base.
 function generatedRuntime(consumes base driver.Options, sanitizes bool, mutates errs diag.ErrorList) returns driver.SharedRuntime
-	var corpus = driver.CorpusOptions.new(base)
+	var corpus = CorpusOptions.new(base)
 	corpus.verifiesIr = corpus.base.verifyIr
-	return driver.runtimeSwitched(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: sanitizes, errs: errs)
+	return runtimeSwitched(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: sanitizes, errs: errs)
 end 'generatedRuntime'
 
 // modulesRuntime is nativeRuntime for the builds that only the modules lane makes: of executables that count their coverage, with covers,
@@ -1933,11 +1933,11 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 		ofLane then break
 	end 'limit'
 	if options.native then args.push(fuzzNativeFlag)
-	if options.stackMoves > 0 then args.push("{commandline.moveStacksFlag}{options.stackMoves}")
+	if options.stackMoves > 0 then args.push("{moveStacksFlag}{options.stackMoves}")
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
-	if options.listsRaces then args.push(commandline.listRacesFlag)
+	if options.listsRaces then args.push(listRacesFlag)
 	if options.everyTarget then args.push(fuzzEveryTargetFlag)
-	if options.image.isNamed() then args.push("{commandline.modelFlagPrefix}{options.schedulerImage().modelTarget()}")
+	if options.image.isNamed() then args.push("{modelFlagPrefix}{options.schedulerImage().modelTarget()}")
 	if let harness = try options.harness.name() 'harness'
 		args.push("{fuzzHarnessFlag}{harness}")
 	end 'harness'

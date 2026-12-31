@@ -7,38 +7,38 @@ let writingSource = "//> ran\n\nfunction main() returns ExitCode\n\twrite(standa
 // modelledJob is the job of a run that runs the test of the runtime at file on the machine model.
 function modelledJob(file String) returns CorpusJob
 	var errs = diag.ErrorList.create(0)
-	var expect = readExpectation(file, errs: errs)
+	var expect = driver.readExpectation(file, errs: errs)
 	expect.runtimeTier = true
-	requireClean(errs, what: file)
+	driver.requireClean(errs, what: file)
 	return modelJobOf(file, name: file, expect: expect, index: 0)
 end 'modelledJob'
 
 // comparingOptions are the options of a run that compares each shared build with the build alone.
-function comparingOptions(made TestDirectory) returns CorpusOptions
-	var options = CorpusOptions.new(made.process.options(project.findHome(), cache: TestCache.cold))
+function comparingOptions(made driver.TestDirectory) returns CorpusOptions
+	var options = CorpusOptions.new(made.process.options(project.findHome(), cache: driver.TestCache.cold))
 	options.comparesAlone = true
 	return options
 end 'comparingOptions'
 
 // modelRuntimes are the runtimes of a run of job, with the one that it makes for the machine model.
-function modelRuntimes(made TestDirectory, job CorpusJob, options CorpusOptions) returns RunRuntimes
+function modelRuntimes(made driver.TestDirectory, job CorpusJob, options CorpusOptions) returns RunRuntimes
 	return sharingRuntimes(made, shared: judgedRuntime(options, jobs: [Job.corpus(job.clone())]))
 end 'modelRuntimes'
 
 // modelRuntime is the runtime that runtimes hold for the machine model beside the run's own, which has no debug info.
-function modelRuntime(runtimes RunRuntimes) returns SharedRuntime
+function modelRuntime(runtimes RunRuntimes) returns driver.SharedRuntime
 	return (try runtimes.shared.others.first() otherwise panic("modelbuild: the run makes no runtime for the machine model")).clone()
 end 'modelRuntime'
 
 // withOtherCode is shared, a runtime made for the machine model, whose kept code holds its first two functions each in the other's place.
-function withOtherCode(shared SharedRuntime) returns SharedRuntime
+function withOtherCode(shared driver.SharedRuntime) returns driver.SharedRuntime
 	var planted = shared.clone()
 	var ready = thaw(planted.ready)
-	var product = thaw(ready.productAt(ast.modIndex(runtimeModule)))
+	var product = thaw(ready.productAt(ast.modIndex(driver.runtimeModule)))
 	var code = thaw(product.code)
 	code.swap(0, j: 1)
 	product.code = freeze(code)
-	ready.products = KnownProducts from [freeze(product)]
+	ready.products = driver.KnownProducts from [freeze(product)]
 	planted.ready = freeze(ready)
 	return planted
 end 'withOtherCode'
@@ -59,9 +59,9 @@ function requireComparedAlike(runtimes RunRuntimes, job CorpusJob, options Corpu
 end 'requireComparedAlike'
 
 test 'a test of the runtime on the runtime that a run makes for the machine model is the one compiled alone, and code kept otherwise shows'
-	var made = TestDirectory.make("model-build", of: "alike")
+	var made = driver.TestDirectory.make("model-build", of: "alike")
 	let options = comparingOptions(made)
-	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
+	let job = modelledJob(driver.writtenHere(made, name: "writing.maxon", text: writingSource))
 	let runtimes = modelRuntimes(made, job: job, options: options)
 	requireComparedAlike(runtimes, job: job, options: options)
 	let shared = modelRuntime(runtimes)
@@ -69,8 +69,8 @@ test 'a test of the runtime on the runtime that a run makes for the machine mode
 	digests = Array.create(0)
 	for build in [shared.clone(), withOtherCode(shared)] 'builds'
 		var errs = diag.ErrorList.create(0)
-		let program = try compileForModel(job.file, options: modelOptions(modelGiven(options), expect: job.expect), reader: ModelReader.compares, errs: errs, build: RuntimeShare.shared(build.clone())) otherwise panic("modelbuild: no model program: {joinErrors(errs)}")
-		requireClean(errs, what: "the program on the runtime made for the machine model")
+		let program = try compileForModel(job.file, options: modelOptions(modelGiven(options), expect: job.expect), reader: ModelReader.compares, errs: errs, build: driver.RuntimeShare.shared(build.clone())) otherwise panic("modelbuild: no model program: {driver.joinErrors(errs)}")
+		driver.requireClean(errs, what: "the program on the runtime made for the machine model")
 		digests.push(measuredDigests(program.digests).clone())
 	end 'builds'
 	made.ended()
@@ -92,22 +92,22 @@ let libraryCallingTest = "a-test-of-the-runtime-calls-what-the-library-adds-to-a
 let movingTest = "model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole.maxon"
 
 test 'a test of the runtime that runs threads, reaches the library or keeps its entry checks is the one compiled alone'
-	var made = TestDirectory.make("model-build", of: "wide")
+	var made = driver.TestDirectory.make("model-build", of: "wide")
 	for verifies in [false, true] 'runs'
 		var options = comparingOptions(made)
 		options.verifiesIr = verifies
-		let runtimes = modelRuntimes(made, job: modelledJob(runtimeTestFile(threadedTest)), options: options)
+		let runtimes = modelRuntimes(made, job: modelledJob(driver.runtimeTestFile(threadedTest)), options: options)
 		for name in [threadedTest, libraryCallingTest, movingTest] 'tests'
-			requireComparedAlike(runtimes, job: modelledJob(runtimeTestFile(name)), options: options)
+			requireComparedAlike(runtimes, job: modelledJob(driver.runtimeTestFile(name)), options: options)
 		end 'tests'
 	end 'runs'
 	made.ended()
 end 'a test of the runtime that runs threads, reaches the library or keeps its entry checks is the one compiled alone'
 
 test 'a run that compares fails a test of the runtime whose code for the machine model differs from the one compiled alone'
-	var made = TestDirectory.make("model-build", of: "failing")
+	var made = driver.TestDirectory.make("model-build", of: "failing")
 	let options = comparingOptions(made)
-	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
+	let job = modelledJob(driver.writtenHere(made, name: "writing.maxon", text: writingSource))
 	var runtimes = modelRuntimes(made, job: job, options: options)
 	runtimes.shared.others = [withOtherCode(modelRuntime(runtimes))]
 	let failed = modelledResult(runtimes, job: job, options: options)

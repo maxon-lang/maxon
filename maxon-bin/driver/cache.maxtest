@@ -460,11 +460,6 @@ test 'the runtime is keyed apart by what cache.tsv scopes to the runtime and ali
 	process.ended()
 end 'the runtime is keyed apart by what cache.tsv scopes to the runtime and alike across what it scopes to the program'
 
-function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches, cache TestCache = TestCache.run) returns SharedRuntime
-	let given = made.process.options(project.findHome(), cache: cache)
-	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: switches, given: given)
-end 'runtimePreparedWith'
-
 let erringModule = 3 as diag.ModuleID
 
 // erredIn are the errors that a task of a module found: one sited in module.
@@ -864,11 +859,6 @@ type LayeredProgram
 	end 'stagedCopy'
 end 'LayeredProgram'
 
-// compilesIn is how many compiles a build ran, as the rows of its metrics file say: one done again is a compile more.
-function compilesIn(metrics FilePath) returns Count
-	return metricsRest(metrics, prefix: "{metricsCompileRow}{metricsColumnSeparator}").count()
-end 'compilesIn'
-
 let layeredMain = "main"
 
 function layeredText(name String, calls String) returns String
@@ -882,68 +872,6 @@ function uncachedOptions(made TestDirectory) returns Options
 	options.verifiesReads = true
 	return options
 end 'uncachedOptions'
-
-// cachedOptions are the options of a build of a test's program on the build cache called name below its directory.
-function cachedOptions(made TestDirectory, name String) returns Options
-	var options = made.process.options(stagedHome(made), cache: TestCache.dedicated(made.madeBelow(name)))
-	options.answersErrors = true
-	return options
-end 'cachedOptions'
-
-let cacheFixtureExitCode = 1 as ExitCode
-
-// cacheFixtureWipes is what the check of a runtime's wipes reads of it beside its entries (checkRuntimeWipes).
-function cacheFixtureWipes() returns String
-	return "let {sizeRefusalName} = \"no crypto\"\n\n"
-end 'cacheFixtureWipes'
-
-// cacheFixtureBody is the body of an entry of the runtime that a build of linkOnlyOptions links: it ends the process, but for an
-// entry that must end with the wipe of its stack.
-function cacheFixtureBody(p ast.Project, entry ir.RtFunction) returns String
-	if ir.rtKeyMaterial(entry.entry) != ir.RtKeyMaterial.wipes then return "\t__Raw.exitProcess({cacheFixtureExitCode})\n"
-	var given = ""
-	if entry.result == p.builtins.boolTy 'verdict'
-		given = "\treturn false\n"
-	end 'verdict' else if entry.result != p.builtins.voidTy 'other'
-		panic("the cache test runtime has no result for {entry.name}, which wipes its stack")
-	end 'other'
-	return "\t{wipeCall.replace("`", with: "")}\n{given}"
-end 'cacheFixtureBody'
-
-// cacheFixtureTaken are the functions that the compiler takes by name beyond the entries (lackedTakenNames), on every system.
-// The stop of the growths compares its box with the shared one, by which the check of the growths finds it.
-function cacheFixtureTaken() returns String
-	var symbols = ast.StringList.create(0)
-	for named in ir.NamedFunction.allCases 'named'
-		symbols.push(named.rawValue.clone())
-	end 'named'
-	for tool in ir.ToolFunction.allCases 'tools'
-		symbols.push(tool.rawValue.clone())
-	end 'tools'
-	var source = "function {growthStopName}(box Count)\n\tif box == __Raw.emptyArrayAddress() then __Raw.exitProcess({cacheFixtureExitCode})\nend '{growthStopName}'\n\n".toByteArray()
-	for symbol in symbols 'symbols'
-		let name = try symbol.cutPrefix(ast.runtimeLinkPrefix()) otherwise panic("{symbol} is no link name of the runtime")
-		source.appendString("function {name}()\n\t__Raw.exitProcess({cacheFixtureExitCode})\nend '{name}'\n\n")
-	end 'symbols'
-	return String.from(source)
-end 'cacheFixtureTaken'
-
-// Builds that only inspect their artifacts can exercise the runtime ABI and cache without linking the checkout's runtime.
-function linkOnlyOptions(made TestDirectory, name String) returns Options
-	var options = cachedOptions(made, name: name)
-	let runtime = made.root.join(project.runtimeDirName)
-	table.madeDirectory(runtime)
-	let p = ast.Project.new("", home: ast.Home.none(), target: options.target.clone())
-	var source = cacheFixtureWipes().toByteArray()
-	for entry in ir.rtFunctions(p.builtins) 'entries'
-		let signature = runtimeSignature(p, want: entry)
-		source.appendString("{signature}\n{cacheFixtureBody(p, entry: entry)}end '{entry.name}'\n\n")
-	end 'entries'
-	source.appendString(cacheFixtureTaken())
-	try File.writeText(runtime.join("cache.maxon"), content: String.from(source)) otherwise panic("the cache test runtime cannot be written")
-	options.home.runtime = ast.HomePath.located(runtime.path.clone())
-	return options
-end 'linkOnlyOptions'
 
 test 'a warm cache reports an unused core declaration removed from the library'
 	var made = TestDirectory.make("cache-core", of: "layered")
@@ -1333,10 +1261,6 @@ type StoredRecords
 	end 'unlike'
 end 'StoredRecords'
 
-function fileBytes(path String) returns ByteArray
-	return try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")
-end 'fileBytes'
-
 function writeFileBytes(path String, bytes ByteArray)
 	try File.writeBinary(FilePath.init(path), content: bytes) otherwise panic("{path} cannot be written")
 end 'writeFileBytes'
@@ -1506,14 +1430,6 @@ test 'a build over broken entries of modules that it restores is done again, wha
 		if not wrote then panic("the build over entries with another {change.name} wrote another executable than the cold build")
 	end 'changes'
 end 'a build over broken entries of modules that it restores is done again, whatever of them is broken'
-
-// otherTarget is a target the compiler has that is not the host's.
-function otherTarget() returns ast.Target
-	for target in ast.knownTargets() 'targets'
-		if target.name() != hostTarget().name() then return target.clone()
-	end 'targets'
-	panic("the compiler has no target but the host's")
-end 'otherTarget'
 
 test 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
 	var made = TestDirectory.make("cache-targets", of: "layered")

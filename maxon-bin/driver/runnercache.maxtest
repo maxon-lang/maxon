@@ -1,39 +1,5 @@
 // The runner of a project file and the build cache, for a command that keeps none (CacheUse.ofRunner).
 
-let runnerCacheProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
-
-let runnerCacheProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-// placedWithCache places source, a path of a project, in the project as command does, with its cache at cache and each
-// compile's measurements in metrics, and waits for what the compiles put there.
-function placedWithCache(made TestDirectory, source String, command String, cache String, metrics FilePath)
-	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
-	var options = made.process.options(checkoutHome(), cache: TestCache.cold)
-	options.buildsFor(command, asked: DebugInfoAsk.unsaid, roster: commandline.Roster.compiler())
-	takeCache(options, dir: cache, compiler: compilerIdentity())
-	options.metrics = metrics.path.clone()
-	match consumes placedPathOf(source, options: options) 'placed'
-		found(_) then settledStore(options.store)
-		refused(_) then panic("the project file of {source} refused {command}")
-	end 'placed'
-end 'placedWithCache'
-
 test 'a command that keeps no build cache takes the runner of a project file from it and writes nothing there'
-	var made = TestDirectory.make("runner-cache", of: "project")
-	writeTestFile(FilePath.joinedSpelling(made.path, name: "app.maxproj"), text: runnerCacheProject)
-	let source = FilePath.joinedSpelling(made.madeBelow("src"), name: "main.maxon")
-	writeTestFile(source, text: runnerCacheProgram)
-	let cache = made.madeBelow("cache")
-	let metrics = try FilePath.from(FilePath.joinedSpelling(made.path, name: "metrics.tsv")) otherwise panic("the metrics have no path")
-	placedWithCache(made, source: source, command: commandline.buildCommandName, cache: cache, metrics: metrics)
-	if loweredIn(metrics) == 0 then panic("the runner that build compiled lowered no module")
-	let built = directorySnapshot(cache)
-	for command in [commandline.lintCommandName, commandline.safeffiCommandName, commandline.interpCommandName, commandline.rewriteCommandName] 'commands'
-		placedWithCache(made, source: source, command: command, cache: cache, metrics: metrics)
-		if compilesIn(metrics) == 0 then panic("{command} ran no runner")
-		let lowered = loweredIn(metrics)
-		if lowered != 0 then panic("the runner of {command} lowered {lowered} modules")
-		if directorySnapshot(cache) != built then panic("{command} wrote to the build cache")
-	end 'commands'
-	made.ended()
+	requireRunnerFromCache([commandline.lintCommandName, commandline.safeffiCommandName, commandline.rewriteCommandName], roster: commandline.Roster.compiler())
 end 'a command that keeps no build cache takes the runner of a project file from it and writes nothing there'

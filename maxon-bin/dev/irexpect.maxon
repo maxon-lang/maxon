@@ -67,28 +67,28 @@ union IrClaimParse
 end 'IrClaimParse'
 
 // firstClaimWord is where the earliest of the words of a claim stands in it.
-function firstClaimWord(text String) returns Count throws Miss
+function firstClaimWord(text String) returns Count throws driver.Miss
 	for at in 0 upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: hasWord) or matchesAt(text, at: at, needle: callsWord) or matchesAt(text, at: at, needle: doesNotCallWord) 'found'
+		if driver.matchesAt(text, at: at, needle: hasWord) or driver.matchesAt(text, at: at, needle: callsWord) or driver.matchesAt(text, at: at, needle: doesNotCallWord) 'found'
 			return at
 		end 'found'
 	end 'scan'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'firstClaimWord'
 
 // parseIrClaim reads what an expect-ir directive says after its marker.
 function parseIrClaim(text String) returns IrClaimParse
-	let body = trimSpace(text)
+	let body = driver.trimSpace(text)
 	let at = try firstClaimWord(body) otherwise 'noWord'
 		return IrClaimParse.malformed("write `<function> has no <op>`, `has some <op>`, `has <N> <op>`, `calls <symbol>` or `does not call <symbol>`")
 	end 'noWord'
-	let subject = trimSpace(body.sliceBytes(0, endPos: at))
-	if matchesAt(body, at: at, needle: doesNotCallWord) 'doesNotCall'
+	let subject = driver.trimSpace(body.sliceBytes(0, endPos: at))
+	if driver.matchesAt(body, at: at, needle: doesNotCallWord) 'doesNotCall'
 		return symbolClaim(subject, kind: IrClaimKind.doesNotCall, name: afterWord(body, at: at, word: doesNotCallWord))
-	end 'doesNotCall' else if matchesAt(body, at: at, needle: callsWord) 'calls'
+	end 'doesNotCall' else if driver.matchesAt(body, at: at, needle: callsWord) 'calls'
 		return symbolClaim(subject, kind: IrClaimKind.calls, name: afterWord(body, at: at, word: callsWord))
 	end 'calls'
-	return countClaim(subject, rest: trimSpace(afterWord(body, at: at, word: hasWord)))
+	return countClaim(subject, rest: driver.trimSpace(afterWord(body, at: at, word: hasWord)))
 end 'parseIrClaim'
 
 // afterWord is the text after the word of a claim that stands at at.
@@ -98,7 +98,7 @@ function afterWord(text String, at Count, word String) returns borrowed String
 end 'afterWord'
 
 function symbolClaim(subject String, kind IrClaimKind, name String) returns IrClaimParse
-	let symbol = trimSpace(name)
+	let symbol = driver.trimSpace(name)
 	if symbol.byteLength() == 0 'empty'
 		return IrClaimParse.malformed("name the symbol that {subject} does or does not call")
 	end 'empty'
@@ -113,7 +113,7 @@ function countClaim(subject String, rest String) returns IrClaimParse
 	if rest.startsWith(hasSomeWord) 'some'
 		return opClaim(subject, kind: IrClaimKind.present, times: 0, op: try rest.cutPrefix(hasSomeWord) otherwise panic("test: a claim of presence begins with its word"))
 	end 'some'
-	let split = try findText(rest, needle: " ") otherwise 'noOp'
+	let split = try driver.findText(rest, needle: " ") otherwise 'noOp'
 		return IrClaimParse.malformed("write `has no <op>`, `has some <op>` or `has <N> <op>` after {subject}")
 	end 'noOp'
 	let n = try Count.fromString(rest.sliceBytes(0, endPos: split)) otherwise return IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
@@ -121,7 +121,7 @@ function countClaim(subject String, rest String) returns IrClaimParse
 end 'countClaim'
 
 function opClaim(subject String, kind IrClaimKind, times Count, op String) returns IrClaimParse
-	let name = trimSpace(op)
+	let name = driver.trimSpace(op)
 	if name == frameBoxesWord 'frameBoxes'
 		if kind == IrClaimKind.present then return IrClaimParse.malformed("write `has no {frameBoxesWord}` or `has <N> {frameBoxesWord}` after {subject}")
 		return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: IrClaimKind.frameBoxes, times: times, name: name.clone()))
@@ -135,11 +135,11 @@ end 'opClaim'
 // checkIrClaims is whether the IR text holds what every expect-ir directive of the program says. A directive that names a
 // function that the text does not have, an operation the text never prints, or a symbol that is neither a function of the
 // program nor a runtime entry fails, and so does a program with no directive.
-function checkIrClaims(expect Expectation, irText String) returns TestResult
+function checkIrClaims(expect driver.Expectation, irText String) returns TestResult
 	if expect.irClaims.count() == 0 'none'
-		return TestResult.failed("a program of tests/ir says nothing: add `{expectIrPrefix} <function> has no <op>` or another claim")
+		return TestResult.failed("a program of tests/ir says nothing: add `{driver.expectIrPrefix} <function> has no <op>` or another claim")
 	end 'none'
-	let functions = irFunctionTexts(irText)
+	let functions = driver.irFunctionTexts(irText)
 	for text in expect.irClaims 'claims'
 		let result = checkIrClaimText(text, functions: functions)
 		if result.outcome != TestOutcome.testPassed then return result
@@ -147,15 +147,15 @@ function checkIrClaims(expect Expectation, irText String) returns TestResult
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkIrClaims'
 
-function checkIrClaimText(text String, functions IrFunctionTexts) returns TestResult
+function checkIrClaimText(text String, functions driver.IrFunctionTexts) returns TestResult
 	return match consumes parseIrClaim(text) 'parse'
 		parsed(claim) gives checkIrClaim(claim, text: text, functions: functions)
-		malformed(reason) gives TestResult.failed("{expectIrPrefix} {text}: {reason}")
+		malformed(reason) gives TestResult.failed("{driver.expectIrPrefix} {text}: {reason}")
 	end 'parse'
 end 'checkIrClaimText'
 
 // checkIrClaim is whether one claim holds of the function it names.
-function checkIrClaim(claim IrClaim, text String, functions IrFunctionTexts) returns TestResult
+function checkIrClaim(claim IrClaim, text String, functions driver.IrFunctionTexts) returns TestResult
 	var named = 0 as Count
 	var verdict = TestResult.of(TestOutcome.testPassed)
 	for f in functions 'functions'
@@ -164,41 +164,41 @@ function checkIrClaim(claim IrClaim, text String, functions IrFunctionTexts) ret
 			verdict = checkIrClaimOf(claim, f: f, text: text, functions: functions)
 		end 'named'
 	end 'functions'
-	if named == 0 then return TestResult.failed("{expectIrPrefix} {text}: the IR has no function {claim.subject}")
+	if named == 0 then return TestResult.failed("{driver.expectIrPrefix} {text}: the IR has no function {claim.subject}")
 	if named > 1 'ambiguous'
-		return TestResult.failed("{expectIrPrefix} {text}: the IR has {named} functions called {claim.subject}")
+		return TestResult.failed("{driver.expectIrPrefix} {text}: the IR has {named} functions called {claim.subject}")
 	end 'ambiguous'
 	return verdict
 end 'checkIrClaim'
 
 // checkIrClaimOf is whether a claim holds of f, the function it names.
-function checkIrClaimOf(claim IrClaim, f IrFunctionText, text String, functions IrFunctionTexts) returns TestResult
+function checkIrClaimOf(claim IrClaim, f driver.IrFunctionText, text String, functions driver.IrFunctionTexts) returns TestResult
 	if claim.kind == IrClaimKind.frameBoxes 'frameBoxes'
-		if f.frameBoxes != claim.times then return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} has {f.frameBoxes} {frameBoxesWord}")
+		if f.frameBoxes != claim.times then return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has {f.frameBoxes} {frameBoxesWord}")
 		return TestResult.of(TestOutcome.testPassed)
 	end 'frameBoxes'
 	if claim.kind == IrClaimKind.absent or claim.kind == IrClaimKind.present or claim.kind == IrClaimKind.counted 'ops'
 		if not ir.printedOpNames().contains(claim.name) 'unknownOp'
-			return TestResult.failed("{expectIrPrefix} {text}: {claim.name} is no operation of the IR")
+			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.name} is no operation of the IR")
 		end 'unknownOp'
-		let found = countOps(f.lines, op: claim.name)
+		let found = driver.countOps(f.lines, op: claim.name)
 		if claim.kind == IrClaimKind.present and found == 0 'missing'
-			return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} has no {claim.name}")
+			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has no {claim.name}")
 		end 'missing'
 		if claim.kind != IrClaimKind.present and found != claim.times 'count'
-			return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} has {found} {claim.name}")
+			return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} has {found} {claim.name}")
 		end 'count'
 		return TestResult.of(TestOutcome.testPassed)
 	end 'ops'
-	if not functions.containsWhere(function(f IrFunctionText) gives f.name == claim.name) and not ir.rtTexts().contains(claim.name) 'unknownSymbol'
-		return TestResult.failed("{expectIrPrefix} {text}: {claim.name} is neither a function of the program nor a runtime entry")
+	if not functions.containsWhere(function(f driver.IrFunctionText) gives f.name == claim.name) and not ir.rtTexts().contains(claim.name) 'unknownSymbol'
+		return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.name} is neither a function of the program nor a runtime entry")
 	end 'unknownSymbol'
-	let calls = countCalls(f.lines, symbol: claim.name) > 0
+	let calls = driver.countCalls(f.lines, symbol: claim.name) > 0
 	if claim.kind == IrClaimKind.calls and not calls 'missing'
-		return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} does not call {claim.name}")
+		return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} does not call {claim.name}")
 	end 'missing'
 	if claim.kind == IrClaimKind.doesNotCall and calls 'present'
-		return TestResult.failed("{expectIrPrefix} {text}: {claim.subject} calls {claim.name}")
+		return TestResult.failed("{driver.expectIrPrefix} {text}: {claim.subject} calls {claim.name}")
 	end 'present'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkIrClaimOf'
@@ -218,28 +218,28 @@ function irCountCommand(rest StringArray) returns ExitCode
 		end 'path'
 		pastName = true
 	end 'file'
-	let text = try readGivenText(path) otherwise (refusal) 'unread'
-		printError("{commandline.ircountCommandName}: {refusal.message()}\n")
-		return commandline.refusedExitCodeOf(commandline.ircountCommandName)
+	let text = try driver.readGivenText(path) otherwise (refusal) 'unread'
+		printError("{ircountCommandName}: {refusal.message()}\n")
+		return commandline.refusedExitCode
 	end 'unread'
-	let lines = text.split(newlineText)
+	let lines = text.split(driver.newlineText)
 	pastName = false
 	var pastFile = false
 	for arg in rest 'arguments'
 		if pastFile 'counted'
-			if arg.startsWith(commandline.irCountOpArgument) 'op'
-				let op = try arg.cutPrefix(commandline.irCountOpArgument) otherwise panic("driver: the flag begins with its prefix")
+			if arg.startsWith(irCountOpArgument) 'op'
+				let op = try arg.cutPrefix(irCountOpArgument) otherwise panic("driver: the flag begins with its prefix")
 				if not ir.printedOpNames().contains(op) 'unknown'
 					printError("ircount: {op} is no operation of the IR\n")
-					return commandline.refusedExitCodeOf(commandline.ircountCommandName)
+					return commandline.refusedExitCode
 				end 'unknown'
-				print("{arg} {countOps(lines, op: op)}\n")
-			end 'op' else if arg.startsWith(commandline.irCountCallArgument) 'call'
-				let symbol = try arg.cutPrefix(commandline.irCountCallArgument) otherwise panic("driver: the flag begins with its prefix")
-				print("{arg} {countCalls(lines, symbol: symbol)}\n")
+				print("{arg} {driver.countOps(lines, op: op)}\n")
+			end 'op' else if arg.startsWith(irCountCallArgument) 'call'
+				let symbol = try arg.cutPrefix(irCountCallArgument) otherwise panic("driver: the flag begins with its prefix")
+				print("{arg} {driver.countCalls(lines, symbol: symbol)}\n")
 			end 'call' else 'other'
-				printError("ircount: {arg} is neither {commandline.irCountOpArgument}NAME nor {commandline.irCountCallArgument}SYMBOL\n")
-				return commandline.refusedExitCodeOf(commandline.ircountCommandName)
+				printError("ircount: {arg} is neither {irCountOpArgument}NAME nor {irCountCallArgument}SYMBOL\n")
+				return commandline.refusedExitCode
 			end 'other'
 		end 'counted'
 		pastFile = pastName

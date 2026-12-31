@@ -10,18 +10,18 @@ let presentWord = "present"
 let sharingWord = "sharing"
 
 // reportSharing says plan to the run.
-function reportSharing(plan SharingPlan)
-	var fields = FieldWriter.new()
+function reportSharing(plan driver.SharingPlan)
+	var fields = driver.FieldWriter.new()
 	fields.count(plan.cases)
 	fields.texts(plan.unmade)
-	sendReport(WorkerMessage.told(sharingWord.clone(), fields: fields.fields.clone()))
+	driver.sendReport(driver.WorkerMessage.told(sharingWord.clone(), fields: fields.fields.clone()))
 end 'reportSharing'
 
 // What a worker of a run that moves stacks is told of the file that its executables count their moves in.
 let moveCountFileSetting = "moves"
 
 // tellMoveCountFile adds to settings the file of the moves, in the scratch of the run that supervises the workers, and gives it.
-function tellMoveCountFile(run Scratch, mutates settings toolchild.ChildSettings) returns String
+function tellMoveCountFile(run driver.Scratch, mutates settings toolchild.ChildSettings) returns String
 	let file = FilePath.joinedSpelling(run.directory, name: moveCountFileName)
 	settings.push(toolchild.ChildSetting.make(moveCountFileSetting.clone(), value: file.clone()))
 	return file
@@ -30,13 +30,13 @@ end 'tellMoveCountFile'
 let moveCountFileName = "moves"
 
 // toldMoveCountFile is the file of the moves that the run told its worker of, or "" where it moves no stack.
-function toldMoveCountFile(told WorkerSelection) returns String
+function toldMoveCountFile(told driver.WorkerSelection) returns String
 	return try told.setting(moveCountFileSetting) otherwise ""
 end 'toldMoveCountFile'
 
 // TestRun is such a run, as its supervisor takes it: its cases as the first worker lists them, of each of which the run knows
 // what it prints, and the ledger that takes their results into the run's tally.
-type TestRun implements SupervisedRun
+type TestRun implements driver.SupervisedRun
 	var jobs as Jobs
 	// unlisted is the run's tally until the first worker has listed the cases, when the ledger takes it.
 	var unlisted as Tally
@@ -47,28 +47,32 @@ type TestRun implements SupervisedRun
 	// that a case gives its file, which a death of the compiler on a spec test names them by. mintable are those files as the
 	// worker read them, which it lists only for a run that writes blocks into them.
 	var rerun as StringArray
-	var pins as HashPins
+	var pins as driver.HashPins
 	var paths as ast.StringList
 	var mintable as project.SourceFileList
 	// progress is what the run's writer of its progress is told of the cases and of each result. A run of the corpus reports none.
-	var progress as TestProgressHandle
+	var progress as driver.TestProgressHandle
 
 	static function corpus(options CorpusOptions, consumes settings toolchild.ChildSettings) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
-		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag, commandline.shardFlag])
-		tally.runsForeignTarget = options.target.name() != hostTarget().name()
+		tally.compilerRerun = driver.rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [scheduledDirFlag, shardFlag])
+		tally.runsForeignTarget = options.target.name() != driver.hostTarget().name()
 		tally.moveCountFile = options.moveCountFile.clone()
 		tally.alone = AloneTally.make(options.comparesAlone)
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: TestProgressHandle.unreported}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: driver.TestProgressHandle.unreported}
 	end 'corpus'
 
-	static function specs(consumes tally SpecRun, consumes settings toolchild.ChildSettings, consumes rerun StringArray, pins HashPins, consumes progress TestProgressHandle) returns TestRun
+	static function specs(consumes tally SpecRun, consumes settings toolchild.ChildSettings, consumes rerun StringArray, pins driver.HashPins, consumes progress driver.TestProgressHandle) returns TestRun
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: progress}
 	end 'specs'
 
 	function command() returns String
 		return commandWord.clone()
 	end 'command'
+
+	function refusedCode() returns ExitCode
+		return commandline.refusedExitCode
+	end 'refusedCode'
 
 	// settings tell a worker after the first one, too, the text that the first read of the spec files the run writes blocks into,
 	// which is the text that it writes them into.
@@ -83,15 +87,15 @@ type TestRun implements SupervisedRun
 	end 'runsTogether'
 
 	function countedCases(count Count) returns String
-		return counted(count, one: "case", many: "cases")
+		return driver.counted(count, one: "case", many: "cases")
 	end 'countedCases'
 
-	function took(mutates self, word String, mutates fields FieldReader) returns bool
+	function took(mutates self, word String, mutates fields driver.FieldReader) returns bool
 		try self.takeReport(word, fields: fields) otherwise return false
 		return true
 	end 'took'
 
-	function takeReport(mutates self, word String, mutates fields FieldReader) throws FieldFault
+	function takeReport(mutates self, word String, mutates fields driver.FieldReader) throws driver.FieldFault
 		if word == corpusCaseWord 'corpus'
 			jobs.push(try parsedCorpusCase(fields, serial: jobs.count()))
 			return
@@ -111,31 +115,31 @@ type TestRun implements SupervisedRun
 		end 'source'
 		if word == sharingWord 'sharing'
 			let cases = try fields.count()
-			ledger.noteSharing(SharingPlan.make(cases, unmade: try fields.texts()))
+			ledger.noteSharing(driver.SharingPlan.make(cases, unmade: try fields.texts()))
 			return
 		end 'sharing'
-		if word != presentWord then throw FieldFault.unread
+		if word != presentWord then throw driver.FieldFault.unread
 		let name = try fields.word()
-		let capability = try hostCapabilityNamed(name) otherwise throw FieldFault.unread
+		let capability = try driver.hostCapabilityNamed(name) otherwise throw driver.FieldFault.unread
 		ledger.notePresent(capability)
 	end 'takeReport'
 
 	function listed(mutates self, cases Count)
 		if cases != jobs.count() then panic("{commandWord}: a worker lists {jobs.count()} cases and says they are {cases}")
 		ledger = listedLedger(exchange(unlisted, value: Tally.none), cases: cases, mintable: mintable)
-		testsBegan(progress, selected: cases as toolchild.TestCount)
+		driver.testsBegan(progress, selected: cases as toolchild.TestCount)
 	end 'listed'
 
 	function startCase(serial Count)
 		print(startLine(try jobs.get(serial) otherwise panic("jobs: index out of range")))
 	end 'startCase'
 
-	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
+	function tookResult(mutates self, serial Count, mutates fields driver.FieldReader) returns bool
 		var result = try parsedResult(fields) otherwise return false
 		if result.namesRerun then result.detail = "{result.detail}\n{self.specRerunLineOf(serial)}"
 		ledger.store(serial, result: result)
 		ledger.takeReady(jobs)
-		testsSettled(progress, tests: 1)
+		driver.testsSettled(progress, tests: 1)
 		return true
 	end 'tookResult'
 
@@ -162,13 +166,13 @@ type TestRun implements SupervisedRun
 
 	// takeDeath fails the case with the death. A case of the corpus is given the command that runs it again where its failure is
 	// listed (CorpusTally.take); a spec test is given it here.
-	function takeDeath(mutates self, serial Count, death WorkerDeath)
+	function takeDeath(mutates self, serial Count, death driver.WorkerDeath)
 		let note = match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
 			corpus(_) gives ""
 			spec(value) gives pins.rerunNote(self.specWords(value))
 		end 'job'
 		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described(note)))
-		testsSettled(progress, tests: 1)
+		driver.testsSettled(progress, tests: 1)
 	end 'takeDeath'
 
 	function noteDeath(mutates self, consumes note String)
@@ -202,11 +206,11 @@ function listedLedger(consumes tally Tally, cases Count, mintable project.Source
 	end 'tally'
 end 'listedLedger'
 
-function reportPresent(honours RunHonours)
+function reportPresent(honours driver.RunHonours)
 	for capability in honours.present 'present'
-		var fields = FieldWriter.new()
+		var fields = driver.FieldWriter.new()
 		fields.text("{capability.rawValue}")
-		sendReport(WorkerMessage.told(presentWord.clone(), fields: fields.fields.clone()))
+		driver.sendReport(driver.WorkerMessage.told(presentWord.clone(), fields: fields.fields.clone()))
 	end 'present'
 end 'reportPresent'
 
@@ -222,14 +226,14 @@ end 'jobNames'
 function reportCorpusCases(jobs Jobs)
 	var lines = StringArray.create(0)
 	for serial in 0 upto jobs.count() 'cases'
-		lines.push(workerLine(WorkerMessage.told(corpusCaseWord.clone(), fields: corpusCaseFields(corpusJobAt(jobs, index: serial)))))
+		lines.push(driver.workerLine(driver.WorkerMessage.told(corpusCaseWord.clone(), fields: corpusCaseFields(corpusJobAt(jobs, index: serial)))))
 	end 'cases'
-	reportListed(lines, cases: jobs.count())
+	driver.reportListed(lines, cases: jobs.count())
 end 'reportCorpusCases'
 
 // corpusCaseFields are the fields that hold what the run keeps of a case of the corpus, which parsedCorpusCase takes back.
 function corpusCaseFields(job CorpusJob) returns StringArray
-	var fields = FieldWriter.new()
+	var fields = driver.FieldWriter.new()
 	fields.text(job.name)
 	fields.text(job.file)
 	var hosts = ast.StringList.create(0)
@@ -243,25 +247,25 @@ function corpusCaseFields(job CorpusJob) returns StringArray
 end 'corpusCaseFields'
 
 // parsedCorpusCase is the case of the corpus that the fields of its line hold, which is the serial-th that the worker lists.
-function parsedCorpusCase(mutates fields FieldReader, serial Count) returns Job throws FieldFault
+function parsedCorpusCase(mutates fields driver.FieldReader, serial Count) returns Job throws driver.FieldFault
 	let name = try fields.text()
 	let file = try fields.text()
-	var hosts = HostCapabilities.create(0)
+	var hosts = driver.HostCapabilities.create(0)
 	for word in try fields.texts() 'hosts'
-		let capability = try hostCapabilityNamed(word) otherwise throw FieldFault.unread
+		let capability = try driver.hostCapabilityNamed(word) otherwise throw driver.FieldFault.unread
 		hosts.push(capability)
 	end 'hosts'
-	var expect = Expectation.new()
+	var expect = driver.Expectation.new()
 	expect.hosts = hosts
 	expect.reachesNetwork = try fields.flag()
 	let image = try fields.word()
-	expect.image = try CorpusImage.fromName(image) otherwise throw FieldFault.unread
+	expect.image = try driver.CorpusImage.fromName(image) otherwise throw driver.FieldFault.unread
 	return Job.corpus(CorpusJob.make(file, name: name, expect: expect, leftOut: false, byHand: false, copying: Copies.single(serial)))
 end 'parsedCorpusCase'
 
 // resultFields are the fields that hold a result, which parsedResult takes back.
 function resultFields(result TestResult) returns StringArray
-	var fields = FieldWriter.new()
+	var fields = driver.FieldWriter.new()
 	fields.text("{result.outcome}")
 	fields.text("{result.failedRun}")
 	fields.count(result.runNanos)
@@ -283,12 +287,12 @@ function resultFields(result TestResult) returns StringArray
 	return fields.fields.clone()
 end 'resultFields'
 
-function parsedResult(mutates fields FieldReader) returns TestResult throws FieldFault
+function parsedResult(mutates fields driver.FieldReader) returns TestResult throws driver.FieldFault
 	let outcomeName = try fields.word()
-	let outcome = try TestOutcome.fromName(outcomeName) otherwise throw FieldFault.unread
+	let outcome = try TestOutcome.fromName(outcomeName) otherwise throw driver.FieldFault.unread
 	let failedRunName = try fields.word()
 	var result = TestResult.of(outcome)
-	result.failedRun = try FailedRun.fromName(failedRunName) otherwise throw FieldFault.unread
+	result.failedRun = try FailedRun.fromName(failedRunName) otherwise throw driver.FieldFault.unread
 	result.runNanos = try fields.count()
 	result.runs = try fields.count()
 	result.interpretedNanos = try fields.count()
@@ -304,7 +308,7 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	end 'checks'
 	result.aloneChecks = AloneChecks.make(checks)
 	let errorsByName = try fields.word()
-	result.errorsBy = try ErrorsCompiledBy.fromName(errorsByName) otherwise throw FieldFault.unread
+	result.errorsBy = try ErrorsCompiledBy.fromName(errorsByName) otherwise throw driver.FieldFault.unread
 	result.detail = try fields.text()
 	result.report = try fields.text()
 	result.mint = try fields.edits()
@@ -322,13 +326,13 @@ function selectedJobs(jobs Jobs, serials project.CountList) returns Jobs
 		let program = corpusJobAt(jobs, index: serials.get(at)).copying.first
 		var past = at
 		while past < serials.count() and corpusJobAt(jobs, index: serials.get(past)).copying.first == program 'copies'
-			past = offsetBy(past, by: 1)
+			past = driver.offsetBy(past, by: 1)
 		end 'copies'
 		let first = selected.count()
 		let copies = try past - at otherwise panic("corpus: a program of no copies")
 		for copy in 0 upto copies 'each'
-			let job = corpusJobAt(jobs, index: try serials.get(offsetBy(at, by: copy)) otherwise panic("corpus: a copy past the selection"))
-			selected.push(Job.corpus(job.renumbered(Copies.of(offsetBy(copy, by: 1), copies: copies, first: first))))
+			let job = corpusJobAt(jobs, index: try serials.get(driver.offsetBy(at, by: copy)) otherwise panic("corpus: a copy past the selection"))
+			selected.push(Job.corpus(job.renumbered(Copies.of(driver.offsetBy(copy, by: 1), copies: copies, first: first))))
 		end 'each'
 		at = past
 	end 'programs'
@@ -336,7 +340,7 @@ function selectedJobs(jobs Jobs, serials project.CountList) returns Jobs
 end 'selectedJobs'
 
 // corpusReports are the reports of a worker of the corpus that runs jobs.
-function corpusReports(jobs Jobs) returns CaseReports
+function corpusReports(jobs Jobs) returns driver.CaseReports
 	var names = ast.StringList.create(0)
 	var serials = project.CountList.create(0)
 	for i in 0 upto jobs.count() 'jobs'
@@ -344,7 +348,7 @@ function corpusReports(jobs Jobs) returns CaseReports
 		names.push(job.name.clone())
 		serials.push(job.serial)
 	end 'jobs'
-	return CaseReports.ofWorker(names, serials: serials)
+	return driver.CaseReports.ofWorker(names, serials: serials)
 end 'corpusReports'
 
 // corpusJobAt is a copy of the job at index of a run of the corpus.

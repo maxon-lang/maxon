@@ -4,20 +4,20 @@
 test 'a processor directive needs one positive count and agrees with every count of its model harness'
 	for value in ["", "0", "0 or more", "-1", "2 3", "2 or", "2 or more extra", "99999999999999999999999999"] 'values'
 		let line = "// processors: {value}"
-		requireRefusal(expectationOfLine(line), fragments: ["p.maxon", "processors:"], what: line)
+		driver.requireRefusal(driver.expectationOfLine(line), fragments: ["p.maxon", "processors:"], what: line)
 	end 'values'
 	let exact = "// processors: 2"
 	let minimum = "// processors: 2 or more"
-	requireRefusal(twoLines(exact, second: minimum), fragments: ["p.maxon", "processors:"], what: "two processor directives")
+	driver.requireRefusal(driver.twoLines(exact, second: minimum), fragments: ["p.maxon", "processors:"], what: "two processor directives")
 	for (need, choices) in [(exact.clone(), "2 3"), (minimum.clone(), "1 2")] 'incompatible'
 		let harness = "// model-harness: processors {choices}"
 		for text in ["{need}\n{harness}\n", "{harness}\n{need}\n"] 'orders'
-			let conflict = directivesOf(["p.maxon"], texts: [text.clone()], isProject: false)
-			requireRefusal(conflict, fragments: ["p.maxon", "processors:", "model-harness:"], what: text)
+			let conflict = driver.directivesOf(["p.maxon"], texts: [text.clone()], isProject: false)
+			driver.requireRefusal(conflict, fragments: ["p.maxon", "processors:", "model-harness:"], what: text)
 		end 'orders'
 	end 'incompatible'
 	for (need, choices) in [(exact.clone(), "2"), (minimum.clone(), "2 3 4")] 'compatible'
-		let valid = directivesOf(["p.maxon"], texts: ["{need}\n// model-harness: processors {choices}\n"], isProject: false)
+		let valid = driver.directivesOf(["p.maxon"], texts: ["{need}\n// model-harness: processors {choices}\n"], isProject: false)
 		if not valid.refusals.isEmpty() then panic("{need} with {choices}: {valid.refusals.joined(separator: ", ")}")
 	end 'compatible'
 end 'a processor directive needs one positive count and agrees with every count of its model harness'
@@ -39,8 +39,8 @@ test 'a processor minimum excludes a short inherited count and leaves a sufficie
 	if enough.counts.count() != 1 or not enough.skipped.isEmpty() then panic("the minimum inherited count did not run")
 end 'a processor minimum excludes a short inherited count and leaves a sufficient one alone'
 
-function expectOmittedRun(expect Expectation, result TestResult, requirement String, reason String)
-	var tally = CorpusTally.make(1, slowest: 0, copies: 1, pins: HashPins.forRun())
+function expectOmittedRun(expect driver.Expectation, result TestResult, requirement String, reason String)
+	var tally = CorpusTally.make(1, slowest: 0, copies: 1, pins: driver.HashPins.forRun())
 	tally.take(corpusJob(expect.clone()), result: sent(result))
 	if tally.unsupported != 0 or not tally.forRunOrHost.isEmpty() or tally.skippedWorkers.count() != 1 then panic("the tally confused an omitted count with a skipped program")
 	let named = tally.skippedWorkers.get(0)
@@ -58,8 +58,8 @@ test 'a case with one worker count left out still runs at four and the tally nam
 end 'a case with one worker count left out still runs at four and the tally names the omitted run'
 
 test 'the interpreter names the runs that need more than its one processor and checks the others'
-	let pins = HashPins.forRun()
-	let compiled = loweredInItsOwn("processor-count", of: "wrong-exit", source: "function main() returns ExitCode\n\treturn 1\nend 'main'\n")
+	let pins = driver.HashPins.forRun()
+	let compiled = driver.loweredInItsOwn("processor-count", of: "wrong-exit", source: "function main() returns ExitCode\n\treturn 1\nend 'main'\n")
 	var native = TestResult.of(TestOutcome.testPassed)
 	native.runs = 2
 	for count in ["2", "2 or more"] 'short'
@@ -75,83 +75,83 @@ test 'the interpreter names the runs that need more than its one processor and c
 end 'the interpreter names the runs that need more than its one processor and checks the others'
 
 // writtenRuntimeTests are the jobs of two tests of the runtime, which return other codes.
-function writtenRuntimeTests(made TestDirectory) returns Jobs
+function writtenRuntimeTests(made driver.TestDirectory) returns Jobs
 	var jobs = Jobs.create(0)
 	for i in 0 upto 2 'tests'
-		var expect = Expectation.new()
+		var expect = driver.Expectation.new()
 		expect.runtimeTier = true
-		let file = writtenHere(made, name: "test-{i}.maxon", text: "function main() returns ExitCode\n\treturn {i}\nend 'main'\n")
+		let file = driver.writtenHere(made, name: "test-{i}.maxon", text: "function main() returns ExitCode\n\treturn {i}\nend 'main'\n")
 		jobs.push(Job.corpus(CorpusJob.make(file, name: "test-{i}", expect: expect, leftOut: false, byHand: false, copying: Copies.single(i))))
 	end 'tests'
 	return jobs
 end 'writtenRuntimeTests'
 
-function plainRuntimeOptions(corpus CorpusOptions) returns Options
+function plainRuntimeOptions(corpus CorpusOptions) returns driver.Options
 	return switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
 end 'plainRuntimeOptions'
 
 // runRuntime is the runtime that a run of jobs prepares, whose compile's measurements go to metrics.
-function runRuntime(corpus CorpusOptions, jobs Jobs, metrics FilePath) returns SharedRuntime
+function runRuntime(corpus CorpusOptions, jobs Jobs, metrics FilePath) returns driver.SharedRuntime
 	try File.writeText(metrics, content: "") otherwise panic("runtimecorpus: the metrics cannot be emptied")
 	var build = plainRuntimeOptions(corpus)
 	build.metrics = metrics.path.clone()
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepareFor(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: corpus), compares: false, errs: errs)
-	requireClean(errs, what: "the runtime of the run")
+	let shared = driver.SharedRuntime.prepareFor(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: corpus), compares: false, errs: errs)
+	driver.requireClean(errs, what: "the runtime of the run")
 	return shared
 end 'runRuntime'
 
 // loweredByRuntimeTest is how many modules the compile of the test of the runtime at file lowered, as a test of the run corpus is compiled
 // from given and on build where that serves it: its own, and the runtime's where it compiled that too.
-function loweredByRuntimeTest(made TestDirectory, file String, corpus CorpusOptions, given Options, build RuntimeShare = RuntimeShare.independent) returns Count
+function loweredByRuntimeTest(made driver.TestDirectory, file String, corpus CorpusOptions, given driver.Options, build driver.RuntimeShare = driver.RuntimeShare.independent) returns Count
 	let metrics = made.root.join("test-metrics.tsv")
 	try File.writeText(metrics, content: "") otherwise panic("runtimecorpus: the metrics cannot be emptied")
-	var options = runtimeTestOptions(given, expect: Expectation.new(), corpus: corpus)
+	var options = runtimeTestOptions(given, expect: driver.Expectation.new(), corpus: corpus)
 	options.metrics = metrics.path.clone()
 	var errs = diag.ErrorList.create(0)
-	_ = CompileStart.make(options, build: build, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: stagedExecutable(made.path, name: "counted", target: corpus.target), errs: errs)
-	requireClean(errs, what: file)
-	return loweredIn(metrics)
+	_ = driver.CompileStart.make(options, build: build, errs: errs).compiled(driver.ProgramSource.runtimeTest(file.clone()), output: driver.stagedExecutable(made.path, name: "counted", target: corpus.target), errs: errs)
+	driver.requireClean(errs, what: file)
+	return driver.loweredIn(metrics)
 end 'loweredByRuntimeTest'
 
 test 'a run of the corpus compiles the runtime once for its tests of the runtime, and a test that its runtime does not serve compiles it again'
-	var made = TestDirectory.make("corpus-runtime", of: "once")
-	let corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "once")
+	let corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	let jobs = writtenRuntimeTests(made)
 	let metrics = made.root.join("run-metrics.tsv")
 	let shared = runRuntime(corpus, jobs: jobs, metrics: metrics)
 	var faults = ast.StringList.create(0)
-	let ofRun = loweredIn(metrics)
+	let ofRun = driver.loweredIn(metrics)
 	if ofRun != 1 then faults.push("the run lowered {ofRun} modules for its runtime")
 	for at in 0 upto jobs.count() 'tests'
-		let lowered = loweredByRuntimeTest(made, file: corpusJobAt(jobs, index: at).file, corpus: corpus, given: shared.blankOptions(), build: RuntimeShare.shared(shared.clone()))
+		let lowered = loweredByRuntimeTest(made, file: corpusJobAt(jobs, index: at).file, corpus: corpus, given: shared.blankOptions(), build: driver.RuntimeShare.shared(shared.clone()))
 		if lowered != 1 then faults.push("test {at} lowered {lowered} modules, not itself alone")
 	end 'tests'
 	let first = corpusJobAt(jobs, index: 0).file.clone()
 	var verifying = corpus.clone()
 	verifying.verifiesIr = true
 	var foreign = corpus.clone()
-	foreign.target = otherTarget()
+	foreign.target = driver.otherTarget()
 	var described = shared.blankOptions()
 	described.debugInfo = true
 	for (name, options, given) in [("--verify-ir", verifying, shared.blankOptions()), ("another target", foreign, shared.blankOptions()), ("--debug-info", corpus.clone(), described)] 'unserved'
-		if loweredByRuntimeTest(made, file: first, corpus: options, given: given, build: RuntimeShare.shared(shared.clone())) != 2 then faults.push("a test compiled with {name} compiles on a runtime compiled without it")
+		if loweredByRuntimeTest(made, file: first, corpus: options, given: given, build: driver.RuntimeShare.shared(shared.clone())) != 2 then faults.push("a test compiled with {name} compiles on a runtime compiled without it")
 	end 'unserved'
 	var unshared = corpus.clone()
 	unshared.unshared = true
 	let bare = runRuntime(unshared, jobs: jobs, metrics: metrics)
-	if loweredByRuntimeTest(made, file: first, corpus: unshared, given: bare.blankOptions(), build: RuntimeShare.shared(bare.clone())) != 2 then faults.push("a test compiles on the runtime of a run that is to share none")
+	if loweredByRuntimeTest(made, file: first, corpus: unshared, given: bare.blankOptions(), build: driver.RuntimeShare.shared(bare.clone())) != 2 then faults.push("a test compiles on the runtime of a run that is to share none")
 	made.ended()
 	if not faults.isEmpty() then panic("runtimecorpus: {faults.joined(separator: "\n")}")
 end 'a run of the corpus compiles the runtime once for its tests of the runtime, and a test that its runtime does not serve compiles it again'
 
 // comparedRuntimeTest is what a run that compares makes of the test of job on shared.
-function comparedRuntimeTest(made TestDirectory, shared SharedRuntime, job CorpusJob, corpus CorpusOptions) returns Staged
-	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "compared", target: corpus.target), options: corpus)
+function comparedRuntimeTest(made driver.TestDirectory, shared driver.SharedRuntime, job CorpusJob, corpus CorpusOptions) returns Staged
+	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: driver.stagedExecutable(made.path, name: "compared", target: corpus.target), options: corpus)
 end 'comparedRuntimeTest'
 
 // requireComparedRuntimeTest holds the test of job on shared to the one compiled alone, which the run compares it with.
-function requireComparedRuntimeTest(made TestDirectory, shared SharedRuntime, job CorpusJob, corpus CorpusOptions)
+function requireComparedRuntimeTest(made driver.TestDirectory, shared driver.SharedRuntime, job CorpusJob, corpus CorpusOptions)
 	let checks = match consumes comparedRuntimeTest(made, shared: shared, job: job, corpus: corpus) 'alike'
 		done(result) gives panic("runtimecorpus: a test that is the same both ways ends as it is staged: {result.detail}")
 		needsRun(pending) gives pendingChecks(pending)
@@ -160,8 +160,8 @@ function requireComparedRuntimeTest(made TestDirectory, shared SharedRuntime, jo
 end 'requireComparedRuntimeTest'
 
 test 'a run that compares holds a test of the runtime on its runtime to the one compiled alone, its sidecar too'
-	var made = TestDirectory.make("corpus-runtime", of: "compared")
-	var corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "compared")
+	var corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	corpus.comparesAlone = true
 	corpus.base.debugInfo = true
 	let jobs = writtenRuntimeTests(made)
@@ -190,16 +190,16 @@ test 'a run that compares holds a test of the runtime on its runtime to the one 
 end 'a run that compares holds a test of the runtime on its runtime to the one compiled alone, its sidecar too'
 
 test 'a test of the runtime links the same image of the same code for the machine model on the runtime that a run makes for it as alone'
-	var made = TestDirectory.make("corpus-runtime", of: "image")
-	var corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "image")
+	var corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	let job = corpusJobAt(writtenRuntimeTests(made), index: 1)
 	let given = modelGiven(corpus)
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(modelBuildOptions(given), errs: errs)
+	let shared = driver.SharedRuntime.prepare(modelBuildOptions(given), errs: errs)
 	let options = modelOptions(given, expect: job.expect)
-	let onBuild = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs, build: RuntimeShare.shared(shared)) otherwise panic("runtimecorpus: {job.file} does not compile on the run's runtime: {joinErrors(errs)}")
-	let alone = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs) otherwise panic("runtimecorpus: {job.file} does not compile alone: {joinErrors(errs)}")
-	requireClean(errs, what: job.file)
+	let onBuild = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs, build: driver.RuntimeShare.shared(shared)) otherwise panic("runtimecorpus: {job.file} does not compile on the run's runtime: {driver.joinErrors(errs)}")
+	let alone = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs) otherwise panic("runtimecorpus: {job.file} does not compile alone: {driver.joinErrors(errs)}")
+	driver.requireClean(errs, what: job.file)
 	made.ended()
 	if not onBuild.onBuild or alone.onBuild then panic("runtimecorpus: a test compiles on the runtime made for it: {onBuild.onBuild}, and with none: {alone.onBuild}")
 	try measuredDigests(onBuild.digests).difference(measuredDigests(alone.digests)) otherwise (difference) 'differs'
@@ -210,26 +210,26 @@ test 'a test of the runtime links the same image of the same code for the machin
 end 'a test of the runtime links the same image of the same code for the machine model on the runtime that a run makes for it as alone'
 
 test 'a program is the same on a runtime that keeps its typing for the tests of the runtime and on one that does not'
-	var made = TestDirectory.make("corpus-runtime", of: "typed")
-	var corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "typed")
+	var corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	corpus.base.debugInfo = true
 	requireTypingUnseen(made, build: plainRuntimeOptions(corpus))
 	made.ended()
 end 'a program is the same on a runtime that keeps its typing for the tests of the runtime and on one that does not'
 
 test 'a program with debug info has the sidecar of a build made with it on a run whose runtime has none, whether the run makes a runtime for it or not'
-	var made = TestDirectory.make("corpus-runtime", of: "described")
-	let corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "described")
+	let corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	let build = plainRuntimeOptions(corpus)
 	var described = build.clone()
 	described.debugInfo = true
-	let exe = stagedExecutable(made.path, name: "described", target: build.target)
+	let exe = driver.stagedExecutable(made.path, name: "described", target: build.target)
 	var sidecars = ByteArrays.create(0)
 	for (prepared, compares) in [(described.clone(), false), (build.clone(), false), (build.clone(), true)] 'runs'
 		var errs = diag.ErrorList.create(0)
-		let shared = SharedRuntime.prepareFor(prepared, cases: [described.clone()], compares: compares, errs: errs)
+		let shared = driver.SharedRuntime.prepareFor(prepared, cases: [described.clone()], compares: compares, errs: errs)
 		if shared.others.isEmpty() == compares then panic("runtimecorpus: a run that compares: {compares}, makes {shared.others.count()} runtimes for its one program with debug info")
-		requireClean(errs, what: "the runtime of the run")
+		driver.requireClean(errs, what: "the runtime of the run")
 		let (_, sidecar) = SharedProgram.of("function main() returns ExitCode\n\treturn 0\nend 'main'\n").builtTo(exe, shared: shared, onLibrary: false)
 		sidecars.push(sidecar)
 	end 'runs'
@@ -241,37 +241,37 @@ test 'a program with debug info has the sidecar of a build made with it on a run
 end 'a program with debug info has the sidecar of a build made with it on a run whose runtime has none, whether the run makes a runtime for it or not'
 
 test 'a run says that a library or a runtime that it planned does not compile, and with its first error, and goes on'
-	var made = TestDirectory.make("corpus-runtime", of: "unmade")
-	var options = linkOnlyOptions(made, name: "unused").blank()
-	let library = madeLibrary(made.path)
-	_ = writtenBelow(madeIn(library, name: "broken"), name: "Broken.maxon", text: "public function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
+	var made = driver.TestDirectory.make("corpus-runtime", of: "unmade")
+	var options = driver.linkOnlyOptions(made, name: "unused").blank()
+	let library = driver.madeLibrary(made.path)
+	_ = driver.writtenBelow(driver.madeIn(library, name: "broken"), name: "Broken.maxon", text: "public function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
 	options.home.library = ast.HomePath.located(library)
 	let build = plainRuntimeOptions(CorpusOptions.new(options))
 	var elsewhere = build.clone()
-	let sound = readText(FilePath.joinedSpelling(foundTier(build.home.runtime), name: "cache.maxon"))
-	let elsewhereRuntime = madeIn(made.path, name: "broken-runtime")
-	_ = writtenBelow(elsewhereRuntime, name: "cache.maxon", text: "{sound}function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
+	let sound = driver.readText(FilePath.joinedSpelling(driver.foundTier(build.home.runtime), name: "cache.maxon"))
+	let elsewhereRuntime = driver.madeIn(made.path, name: "broken-runtime")
+	_ = driver.writtenBelow(elsewhereRuntime, name: "cache.maxon", text: "{sound}function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
 	elsewhere.home.runtime = ast.HomePath.located(elsewhereRuntime)
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepareFor(build, cases: [build.clone(), elsewhere], compares: true, errs: errs)
-	requireClean(errs, what: "the runtime of the run")
+	let shared = driver.SharedRuntime.prepareFor(build, cases: [build.clone(), elsewhere], compares: true, errs: errs)
+	driver.requireClean(errs, what: "the runtime of the run")
 	made.ended()
 	if shared.library.isReady() or not shared.others.isEmpty() then panic("runtimecorpus: a run holds a build that does not compile")
 	let said = shared.plan.unmade.joined(separator: "\n")
-	if shared.plan.unmade.count() != 2 or not said.startsWith("the shared library does not compile, so each case that would share it compiles alone: ") or not said.contains("Broken.maxon:2:") or not said.contains("\nthe shared runtime for {hostTarget().name()} does not compile, so ") then panic("runtimecorpus: a run says of the builds that do not compile:\n{said}")
+	if shared.plan.unmade.count() != 2 or not said.startsWith("the shared library does not compile, so each case that would share it compiles alone: ") or not said.contains("Broken.maxon:2:") or not said.contains("\nthe shared runtime for {driver.hostTarget().name()} does not compile, so ") then panic("runtimecorpus: a run says of the builds that do not compile:\n{said}")
 end 'a run says that a library or a runtime that it planned does not compile, and with its first error, and goes on'
 
 test 'a program that is to be refused and compiles fails in a run that compares it with a build with debug info, which it has none of'
-	var made = TestDirectory.make("corpus-runtime", of: "unrefused")
-	var corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	var made = driver.TestDirectory.make("corpus-runtime", of: "unrefused")
+	var corpus = CorpusOptions.new(driver.linkOnlyOptions(made, name: "unused").blank())
 	corpus.comparesDebugInfo = true
 	corpus.compilesOnly = true
-	var expect = Expectation.new()
+	var expect = driver.Expectation.new()
 	expect.errors = ["E3005"]
 	expect.checkOnly = true
-	let job = CorpusJob.make(writtenHere(made, name: "compiles.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"), name: "compiles", expect: expect, leftOut: false, byHand: false, copying: Copies.single(0))
+	let job = CorpusJob.make(driver.writtenHere(made, name: "compiles.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"), name: "compiles", expect: expect, leftOut: false, byHand: false, copying: Copies.single(0))
 	let shared = judgedRuntime(corpus, jobs: [Job.corpus(job.clone())])
-	let staged = stageProgram(sharingRuntimes(made, shared: shared), job: job, index: 0, exe: stagedExecutable(made.path, name: "compiles", target: corpus.target), options: corpus)
+	let staged = stageProgram(sharingRuntimes(made, shared: shared), job: job, index: 0, exe: driver.stagedExecutable(made.path, name: "compiles", target: corpus.target), options: corpus)
 	made.ended()
 	let result = match consumes staged 'staged'
 		done(ended) gives ended
@@ -281,12 +281,12 @@ test 'a program that is to be refused and compiles fails in a run that compares 
 end 'a program that is to be refused and compiles fails in a run that compares it with a build with debug info, which it has none of'
 
 test 'cases of one module of the library that ask for two runtimes each compile on the build of the library made for theirs'
-	var made = TestDirectory.make("corpus-runtime", of: "staged-twice")
-	var options = linkOnlyOptions(made, name: "unused").blank()
-	let library = madeLibrary(made.path)
-	let tested = madeIn(library, name: "tested")
-	_ = writtenBelow(tested, name: "Tested.maxon", text: "public function two() returns Count\n\treturn 2\nend 'two'\n")
-	stageLibraryTest(library, module: "tested", name: "Tested.maxtest", text: "test 'two is two'\n\tif two() != 2 then panic(\"not two\")\nend 'two is two'\n")
+	var made = driver.TestDirectory.make("corpus-runtime", of: "staged-twice")
+	var options = driver.linkOnlyOptions(made, name: "unused").blank()
+	let library = driver.madeLibrary(made.path)
+	let tested = driver.madeIn(library, name: "tested")
+	_ = driver.writtenBelow(tested, name: "Tested.maxon", text: "public function two() returns Count\n\treturn 2\nend 'two'\n")
+	driver.stageLibraryTest(library, module: "tested", name: "Tested.maxtest", text: "test 'two is two'\n\tif two() != 2 then panic(\"not two\")\nend 'two is two'\n")
 	options.home.library = ast.HomePath.located(library)
 	let build = plainRuntimeOptions(CorpusOptions.new(options))
 	var plain = build.clone()
@@ -295,8 +295,8 @@ test 'cases of one module of the library that ask for two runtimes each compile 
 	var described = plain.clone()
 	described.debugInfo = true
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepareFor(build, cases: [plain.clone(), described.clone()], compares: true, errs: errs)
-	requireClean(errs, what: "the runtime of the run")
+	let shared = driver.SharedRuntime.prepareFor(build, cases: [plain.clone(), described.clone()], compares: true, errs: errs)
+	driver.requireClean(errs, what: "the runtime of the run")
 	made.ended()
 	if not shared.plan.unmade.isEmpty() then panic("runtimecorpus: {shared.plan.unmade.joined(separator: "\n")}")
 	for (name, program) in [("without", plain.clone()), ("with", described.clone())] 'programs'
@@ -307,16 +307,16 @@ end 'cases of one module of the library that ask for two runtimes each compile o
 
 // requireTypingUnseen holds a program to the same executable and the same sidecar on a runtime prepared with build whether that keeps its
 // typing or not.
-function requireTypingUnseen(made TestDirectory, build Options)
+function requireTypingUnseen(made driver.TestDirectory, build driver.Options)
 	var executables = ByteArrays.create(0)
 	var sidecars = ByteArrays.create(0)
-	let exe = stagedExecutable(made.path, name: "typed", target: build.target)
+	let exe = driver.stagedExecutable(made.path, name: "typed", target: build.target)
 	for keepsTyping in [false, true] 'runtimes'
 		var asked = build.clone()
 		asked.keepsTyping = keepsTyping
 		var errs = diag.ErrorList.create(0)
-		let shared = SharedRuntime.prepare(asked, errs: errs)
-		requireClean(errs, what: "the runtime")
+		let shared = driver.SharedRuntime.prepare(asked, errs: errs)
+		driver.requireClean(errs, what: "the runtime")
 		let (executable, sidecar) = SharedProgram.of("function main() returns ExitCode\n\tvar names = [\"b\", \"a\"]\n\tnames.push(\"c\")\n\treturn 0 if names.count() == 3 else 1\nend 'main'\n").builtTo(exe, shared: shared, onLibrary: build.sharesLibrary)
 		executables.push(executable)
 		sidecars.push(sidecar)
@@ -326,8 +326,8 @@ function requireTypingUnseen(made TestDirectory, build Options)
 end 'requireTypingUnseen'
 
 test 'the enums of the runtime ask nothing of the library where a test of the runtime reaches its core'
-	var made = TestDirectory.make("runtime-library", of: "keys")
-	let corpus = CorpusOptions.new(made.process.options(checkoutHome(), cache: TestCache.cold).blank())
+	var made = driver.TestDirectory.make("runtime-library", of: "keys")
+	let corpus = CorpusOptions.new(made.process.options(driver.checkoutHome(), cache: driver.TestCache.cold).blank())
 	// The local has a name that the core declares, so that the compile parses the core, which nothing then depends on.
 	let file = made.root.join("core-word.maxon")
 	try File.writeText(file, content: "function main() returns ExitCode\n\tlet Ordering = 1 as Count\n\tif Ordering == 0 then return 1\n\treturn 0\nend 'main'\n") otherwise panic("the test of the runtime cannot be written")

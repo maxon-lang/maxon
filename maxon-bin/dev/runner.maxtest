@@ -11,13 +11,13 @@ let spinSource = "function main() returns ExitCode\n\tvar spinning = true\n\twhi
 // interpretedWith is the result of the interpreter's run of the source, held to the lines as the directives of a program that
 // prints stdout.
 function interpretedWith(source String, name String, lines StringArray, stdout String) returns TestResult
-	var made = TestDirectory.make("native-only", of: name)
+	var made = driver.TestDirectory.make("native-only", of: name)
 	let file = FilePath.joinedSpelling(made.path, name: "{name}.maxon")
-	let compiled = loweredForInterpreter(made, file: file, source: source, what: "nativeonly")
-	var expect = expectationOf(lines)
+	let compiled = driver.loweredForInterpreter(made, file: file, source: source, what: "nativeonly")
+	var expect = driver.expectationOf(lines)
 	if expect.refusals.count() > 0 then panic("nativeonly: the lines are refused: {expect.refusals.joined(separator: "; ")}")
 	expect.stdout = stdout.clone()
-	let result = runInterpreted(compiled, expect: expect, pins: interpreterPins())
+	let result = runInterpreted(compiled, expect: expect, pins: driver.interpreterPins())
 	made.ended()
 	return result
 end 'interpretedWith'
@@ -47,70 +47,82 @@ end 'a program that halts for the reason its marker names holds, on every system
 
 test 'a program that halts for another reason than its marker names fails, naming the line to write'
 	let wrong = interpretedWith(processesSource, name: "halts-wrong", lines: directiveLines("// native-only: depth"), stdout: "listed\n")
-	requireFails(wrong, fragments: fragmentsOf("the program says `// native-only: depth`, but the interpreter's run halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a marker of another reason")
+	requireFails(wrong, fragments: driver.fragmentsOf("the program says `// native-only: depth`, but the interpreter's run halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a marker of another reason")
 	let onSystem = interpretedWith(processesSource, name: "halts-wrong-on", lines: directiveLines("// native-only: depth on {hostSystemWord()}"), stdout: "listed\n")
-	requireFails(onSystem, fragments: fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses on {hostSystemWord()}`"), what: "a marker of another reason on the host's system")
+	requireFails(onSystem, fragments: driver.fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses on {hostSystemWord()}`"), what: "a marker of another reason on the host's system")
 	let runner = interpretedWith(processesSource, name: "halts-runner", lines: directiveLines("// native-only: platform"), stdout: "listed\n")
-	requireFails(runner, fragments: fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a runner word of a program that halts")
+	requireFails(runner, fragments: driver.fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a runner word of a program that halts")
 end 'a program that halts for another reason than its marker names fails, naming the line to write'
 
 test 'a program that halts with no marker, or with one for another system, fails as it does without the directive'
 	let plain = interpretedWith(processesSource, name: "halts-plain", lines: StringArray.create(0), stdout: "listed\n")
-	requireFails(plain, fragments: fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "an unmarked program that halts")
+	requireFails(plain, fragments: driver.fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "an unmarked program that halts")
 	let other = interpretedWith(processesSource, name: "halts-other-system", lines: directiveLines("// native-only: hostProcesses on {otherSystemWord()}"), stdout: "listed\n")
-	requireFails(other, fragments: fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "a program marked for another system")
+	requireFails(other, fragments: driver.fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "a program marked for another system")
 	if other.detail.contains("the program says") then panic("nativeonly: a marker for another system is held to the run: {other.detail}")
 end 'a program that halts with no marker, or with one for another system, fails as it does without the directive'
 
 test 'a marked program that passes every schedule fails, naming the marker to remove'
 	let result = interpretedWith(helloSource, name: "passes", lines: directiveLines("// native-only: hostProcesses"), stdout: "hello\n")
-	requireFails(result, fragments: fragmentsOf("passes under every schedule it was given", second: "remove `// native-only: hostProcesses`"), what: "a marker on a program that passes")
+	requireFails(result, fragments: driver.fragmentsOf("passes under every schedule it was given", second: "remove `// native-only: hostProcesses`"), what: "a marker on a program that passes")
 	let runner = interpretedWith(helloSource, name: "passes-runner", lines: directiveLines("// native-only: platform on {hostSystemWord()}"), stdout: "hello\n")
-	requireFails(runner, fragments: fragmentsOf("remove `// native-only: platform on {hostSystemWord()}`", second: "names nothing"), what: "a runner word on a program that passes")
+	requireFails(runner, fragments: driver.fragmentsOf("remove `// native-only: platform on {hostSystemWord()}`", second: "names nothing"), what: "a runner word on a program that passes")
 	requireHolds(interpretedWith(helloSource, name: "passes-plain", lines: StringArray.create(0), stdout: "hello\n"), what: "an unmarked program that passes")
 	requireHolds(interpretedWith(helloSource, name: "passes-other-system", lines: directiveLines("// native-only: hostProcesses on {otherSystemWord()}"), stdout: "hello\n"), what: "a program marked for another system, which passes")
 end 'a marked program that passes every schedule fails, naming the marker to remove'
 
 test 'a program whose interpreted output differs holds a runner word of output, and fails any other'
-	for word in RunnerWord.allCases 'words'
+	for word in driver.RunnerWord.allCases 'words'
 		if not word.showsAsDifferentOutput() then continue 'words'
 		requireHolds(interpretedWith(helloSource, name: "differs-{word.rawValue}", lines: directiveLines("// native-only: {word.rawValue}"), stdout: "another\n"), what: "the word {word.rawValue} on a run that differs")
 	end 'words'
 	let timeout = interpretedWith(helloSource, name: "differs-steps", lines: directiveLines("// native-only: steps"), stdout: "another\n")
-	requireFails(timeout, fragments: fragmentsOf("the interpreter's stdout differs", second: "which only these words of the runner's name: platform"), what: "steps on a run that differs")
+	requireFails(timeout, fragments: driver.fragmentsOf("the interpreter's stdout differs", second: "which only these words of the runner's name: platform"), what: "steps on a run that differs")
 	let halt = interpretedWith(helloSource, name: "differs-halt", lines: directiveLines("// native-only: hostProcesses"), stdout: "another\n")
-	requireFails(halt, fragments: fragmentsOf("the interpreter's stdout differs", second: "the program says `// native-only: hostProcesses`"), what: "a halt reason on a run that differs")
+	requireFails(halt, fragments: driver.fragmentsOf("the interpreter's stdout differs", second: "the program says `// native-only: hostProcesses`"), what: "a halt reason on a run that differs")
 	let unmarked = interpretedWith(helloSource, name: "differs-plain", lines: StringArray.create(0), stdout: "another\n")
-	requireFails(unmarked, fragments: fragmentsOf("the interpreter's stdout differs", second: "--- actual"), what: "an unmarked run that differs")
+	requireFails(unmarked, fragments: driver.fragmentsOf("the interpreter's stdout differs", second: "--- actual"), what: "an unmarked run that differs")
 	if unmarked.detail.contains("the program says") then panic("nativeonly: an unmarked run names a marker: {unmarked.detail}")
 end 'a program whose interpreted output differs holds a runner word of output, and fails any other'
 
 test 'a program that runs past the step limit holds steps, and fails any other word'
 	requireHolds(interpretedWith(spinSource, name: "spins", lines: directiveLines("// native-only: steps"), stdout: ""), what: "steps on a run that times out")
 	let platform = interpretedWith(spinSource, name: "spins-platform", lines: directiveLines("// native-only: platform"), stdout: "")
-	requireFails(platform, fragments: fragmentsOf("timed out (interpreted)", second: "write `// native-only: steps`"), what: "platform on a run that times out")
+	requireFails(platform, fragments: driver.fragmentsOf("timed out (interpreted)", second: "write `// native-only: steps`"), what: "platform on a run that times out")
 	let plain = interpretedWith(spinSource, name: "spins-plain", lines: StringArray.create(0), stdout: "")
-	requireFails(plain, fragments: fragmentsOf("timed out (interpreted)", second: "step limit"), what: "an unmarked run that times out")
+	requireFails(plain, fragments: driver.fragmentsOf("timed out (interpreted)", second: "step limit"), what: "an unmarked run that times out")
 end 'a program that runs past the step limit holds steps, and fails any other word'
 
 test 'a violation of the memory model is held by no word'
-	let marked = expectationOfLine("// native-only: steps")
+	let marked = driver.expectationOfLine("// native-only: steps")
 	let violated = Departure.violated("the interpreter found a violation of the memory model")
-	for word in RunnerWord.allCases 'runner'
-		if MarkerWord.runner(word).holdsAfter(violated) then panic("nativeonly: the runner's word {word.rawValue} holds a violation")
+	for word in driver.RunnerWord.allCases 'runner'
+		if driver.MarkerWord.runner(word).holdsAfter(violated) then panic("nativeonly: the runner's word {word.rawValue} holds a violation")
 	end 'runner'
 	for why in casewords.HaltReason.allCases 'reasons'
-		if MarkerWord.halts(why).holdsAfter(violated) then panic("nativeonly: the reason {why.rawValue} holds a violation")
+		if driver.MarkerWord.halts(why).holdsAfter(violated) then panic("nativeonly: the reason {why.rawValue} holds a violation")
 	end 'reasons'
 	let result = departureResult(violated, markers: marked.markers, system: ast.TargetSystem.linux, home: ast.Home.none())
-	requireFails(result, fragments: fragmentsOf("a violation of the memory model", second: "fix the program or the interpreter"), what: "a violation of a marked program")
+	requireFails(result, fragments: driver.fragmentsOf("a violation of the memory model", second: "fix the program or the interpreter"), what: "a violation of a marked program")
 end 'a violation of the memory model is held by no word'
 
 test 'a native-only line in a test of the runtime is refused'
-	var marked = expectationOfLine("// native-only: debugger")
+	var marked = driver.expectationOfLine("// native-only: debugger")
 	refuseRuntimeMarkers(marked, file: "tests/runtime/p.maxon")
-	requireRefusal(marked, fragments: fragmentsOf("tests/runtime/p.maxon: malformed // native-only", second: "always runs natively"), what: "a marker in the runtime tier")
-	var plain = expectationOfLine("//> a line")
+	driver.requireRefusal(marked, fragments: driver.fragmentsOf("tests/runtime/p.maxon: malformed // native-only", second: "always runs natively"), what: "a marker in the runtime tier")
+	var plain = driver.expectationOfLine("//> a line")
 	refuseRuntimeMarkers(plain, file: "tests/runtime/q.maxon")
 	if plain.refusals.count() != 0 then panic("nativeonly: a test of the runtime with no marker is refused")
 end 'a native-only line in a test of the runtime is refused'
+
+// otherSystemWord is a system's word that is not the host's.
+function otherSystemWord() returns String
+	for system in ast.TargetSystem.allCases 'systems'
+		if system != ast.Target.host().system then return system.name
+	end 'systems'
+	panic("nativeonly: the host is the only system")
+end 'otherSystemWord'
+
+function hostSystemWord() returns String
+	return ast.Target.host().system.name
+end 'hostSystemWord'

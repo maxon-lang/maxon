@@ -2,8 +2,12 @@ function fuzzRoster() returns commandline.Roster
 	return commandline.Roster.with(commandline.programName, rows: DevCommands.make().rows(false))
 end 'fuzzRoster'
 
+function devHelpRoster() returns commandline.Roster
+	return commandline.Roster.with(commandline.programName, rows: DevCommands.make().rows(true), data: driver.helpData())
+end 'devHelpRoster'
+
 test 'help fuzz lists every lane flag in its description'
-	let roster = commandline.Roster.with(commandline.programName, rows: DevCommands.make().rows(true), data: driver.helpData())
+	let roster = devHelpRoster()
 	let text = roster.helpSection(fuzzCommandName).split("\n").joined(separator: " ")
 	for lane in FuzzLane.allCases 'lanes'
 		let word = try lane.flag() otherwise continue 'lanes'
@@ -19,8 +23,8 @@ end 'fuzz is a runner: its programs are attachable, honour the hash pins and are
 
 test 'fuzz takes an option of its own, one that the compiler takes too and one that every command takes'
 	let roster = fuzzRoster()
-	if roster.takersOf("{fuzzSeedFlag}3") != [fuzzCommandName, commandline.interpCommandName] then panic("fuzz: {fuzzSeedFlag} is taken by {roster.takersOf("{fuzzSeedFlag}3").joined(separator: " ")}")
-	for flag in [commandline.sanitizeFlag, "{commandline.modelFlagPrefix}x", commandline.listRacesFlag, commandline.exitOnStdinEofFlag] 'shared'
+	if roster.takersOf("{fuzzSeedFlag}3") != [fuzzCommandName, interpCommandName] then panic("fuzz: {fuzzSeedFlag} is taken by {roster.takersOf("{fuzzSeedFlag}3").joined(separator: " ")}")
+	for flag in [commandline.sanitizeFlag, "{modelFlagPrefix}x", listRacesFlag, commandline.exitOnStdinEofFlag] 'shared'
 		if not roster.takersOf(flag).contains(fuzzCommandName) then panic("fuzz: it takes no {flag}")
 	end 'shared'
 	let disagreements = DevCommands.make().rows(false).valueDisagreements()
@@ -33,12 +37,44 @@ test 'a rerun line of a run on the machine model names the program that runs'
 end 'a rerun line of a run on the machine model names the program that runs'
 
 test 'help waitscan lists the file kinds its walk reads'
-	let roster = commandline.Roster.with(commandline.programName, rows: DevCommands.make().rows(true), data: driver.helpData())
-	var lines = StringArray.create(0)
-	for line in roster.helpSection(waitscanCommandName).split("\n") 'lines'
-		lines.push(line.trim().clone())
-	end 'lines'
-	let text = lines.joined(separator: " ")
+	let roster = devHelpRoster()
+	let text = driver.helpLinesJoined(waitscanCommandName, roster: roster)
 	let names = driver.fileKinds(driver.SourceKinds.run)
 	if names == "" or not text.contains(names) then panic("help waitscan omits {names}: {text}")
 end 'help waitscan lists the file kinds its walk reads'
+
+function requireDevTakers(arg String, want Array with String)
+	let takers = fuzzRoster().takersOf(arg)
+	if takers != want then panic("devcommands: {arg} is taken by '{takers.joined(separator: " ")}'")
+end 'requireDevTakers'
+
+test 'corpus, spec-test, interp and ircount take the options and the signals that their rows say'
+	requireDevTakers("{commandline.onlyFlag}a", want: ["safeffi", commandline.specTestCommandName])
+	requireDevTakers(commandline.compileOnlyFlag, want: [commandline.corpusCommandName, commandline.specTestCommandName, commandline.testCommandName])
+	requireDevTakers(commandline.debugInfoFlag, want: [commandline.corpusCommandName])
+	let roster = fuzzRoster()
+	for word in [commandline.corpusCommandName, interpCommandName, ircountCommandName, commandline.specTestCommandName] 'commands'
+		if not roster.takersOf(commandline.exitOnStdinEofFlag).contains(word) then panic("devcommands: {word} takes no {commandline.exitOnStdinEofFlag}")
+	end 'commands'
+	if not roster.takersOf(commandline.jsonFlag).contains(commandline.specTestCommandName) then panic("devcommands: {commandline.specTestCommandName} takes no {commandline.jsonFlag}")
+	if roster.signalTakingOf(commandline.specTestCommandName) != commandline.SignalTaking.atEveryStart then panic("devcommands: {commandline.specTestCommandName} does not take its signals at every start")
+end 'corpus, spec-test, interp and ircount take the options and the signals that their rows say'
+
+test 'the programs that corpus and spec-test build are attachable and honour the hash pins, with debug info only where corpus is asked for it'
+	for command in [commandline.corpusCommandName, commandline.specTestCommandName] 'runners'
+		let options = driver.optionsFor(command, roster: fuzzRoster())
+		if not options.attachable or not options.honoursHashEnvironment then panic("{command}: attachable {options.attachable}, hash environment {options.honoursHashEnvironment}")
+		if options.debugInfo then panic("{command}: its programs are built with debug info")
+	end 'runners'
+	if not driver.optionsFor(commandline.corpusCommandName, asked: driver.DebugInfoAsk.wanted, roster: fuzzRoster()).debugInfo then panic("{commandline.corpusCommandName}: {commandline.debugInfoFlag} gives its programs no debug info")
+	if driver.optionsFor(commandline.corpusCommandName, asked: driver.DebugInfoAsk.wanted, roster: fuzzRoster(), target: driver.wasmTarget()).debugInfo then panic("{commandline.corpusCommandName}: a build for wasm32-wasi asked for debug info writes it")
+end 'the programs that corpus and spec-test build are attachable and honour the hash pins, with debug info only where corpus is asked for it'
+
+test 'interp takes the runner of a project file from the build cache and writes nothing there'
+	driver.requireRunnerFromCache([interpCommandName], roster: fuzzRoster())
+end 'interp takes the runner of a project file from the build cache and writes nothing there'
+
+test 'help ircount shows both forms of a count'
+	let text = driver.helpLinesJoined(ircountCommandName, roster: devHelpRoster())
+	if not text.contains("({irCountOpArgument}NAME|{irCountCallArgument}SYMBOL)") then panic("help ircount omits a form: {text}")
+end 'help ircount shows both forms of a count'

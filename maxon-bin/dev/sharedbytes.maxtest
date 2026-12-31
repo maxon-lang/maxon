@@ -14,28 +14,28 @@ let strayedSource = "public function strayed(n Count) returns Count\n\treturn me
 // program here reaches the module.
 let apartSource = "extension String\n\tpublic static function create(n Count) returns Count\n\t\treturn n\n\tend 'create'\nend 'String'\n"
 
-function sharedBytesLibrary(made TestDirectory) returns String
-	let library = madeLibrary(made.path)
-	_ = writtenBelow(madeIn(library, name: "measuring"), name: "Measuring.maxon", text: measuringSource)
-	_ = writtenBelow(madeIn(library, name: "looping"), name: "Looping.maxon", text: loopedSource)
-	_ = writtenBelow(madeIn(library, name: "aside"), name: "Aside.maxon", text: strayedSource)
-	_ = writtenBelow(madeIn(library, name: "apart"), name: "Apart.maxon", text: apartSource)
+function sharedBytesLibrary(made driver.TestDirectory) returns String
+	let library = driver.madeLibrary(made.path)
+	_ = driver.writtenBelow(driver.madeIn(library, name: "measuring"), name: "Measuring.maxon", text: measuringSource)
+	_ = driver.writtenBelow(driver.madeIn(library, name: "looping"), name: "Looping.maxon", text: loopedSource)
+	_ = driver.writtenBelow(driver.madeIn(library, name: "aside"), name: "Aside.maxon", text: strayedSource)
+	_ = driver.writtenBelow(driver.madeIn(library, name: "apart"), name: "Apart.maxon", text: apartSource)
 	return library
 end 'sharedBytesLibrary'
 
 // sharedBytesRuntime is a runtime with debug info that shares the library; its own code is in the build cache of the tests from the
 // first of them on, since its compile is most of what one of them costs.
-function sharedBytesRuntime(made TestDirectory) returns SharedRuntime
-	var given = made.process.options(homeOfLibrary(sharedBytesLibrary(made)), cache: TestCache.run)
+function sharedBytesRuntime(made driver.TestDirectory) returns driver.SharedRuntime
+	var given = made.process.options(driver.homeOfLibrary(sharedBytesLibrary(made)), cache: driver.TestCache.run)
 	given.debugInfo = true
-	let options = cachedRuntimeOptions(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
-	let shared = compiledRuntime(options)
+	let options = driver.cachedRuntimeOptions(driver.hostTarget(), cacheDir: given.cacheDir, sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
+	let shared = driver.compiledRuntime(options)
 	if not shared.library.isReady() then panic("sharedbytes: the library does not compile")
 	return shared
 end 'sharedBytesRuntime'
 
 // sharedBuild is the plain build of the library that shared holds.
-function sharedBuild(shared SharedRuntime) returns LibraryBuild
+function sharedBuild(shared driver.SharedRuntime) returns driver.LibraryBuild
 	return match consumes shared.library.clone() 'library'
 		ready(build) gives build
 		unprepared panic("sharedbytes: the runtime shares no library")
@@ -66,8 +66,8 @@ type SharedProgram
 	end 'of'
 
 	// builtTo is the bytes of the executable at exe and of its sidecar, compiled on shared's library or alone.
-	function builtTo(exe String, shared SharedRuntime, onLibrary bool) returns (ByteArray, ByteArray)
-		var options = testOptions(shared.blankOptions())
+	function builtTo(exe String, shared driver.SharedRuntime, onLibrary bool) returns (ByteArray, ByteArray)
+		var options = driver.testOptions(shared.blankOptions())
 		options.debugInfo = true
 		options.stagesInLibrary = stagedIn.isInLibrary()
 		match stagedIn 'staged'
@@ -75,11 +75,11 @@ type SharedProgram
 			itsOwn then break
 		end 'staged'
 		var errs = diag.ErrorList.create(0)
-		let program = ProgramSource.held("program.maxon", text: source.clone()) if files.isEmpty() else ProgramSource.filed("program", files: files.clone())
-		let compiled = compileOn(shared, source: program, output: exe, options: options, errs: errs, alone: not onLibrary)
-		requireClean(errs, what: "sharedbytes")
+		let program = driver.ProgramSource.held("program.maxon", text: source.clone()) if files.isEmpty() else driver.ProgramSource.filed("program", files: files.clone())
+		let compiled = driver.compileOn(shared, source: program, output: exe, options: options, errs: errs, alone: not onLibrary)
+		driver.requireClean(errs, what: "sharedbytes")
 		if compiled.onBuild != onLibrary then panic("sharedbytes: a program compiled alone: {not onLibrary}, says that it is on the shared library: {compiled.onBuild}")
-		return (fileBytes(exe), fileBytes(mxdbg.sidecarPathOf(exe)))
+		return (driver.fileBytes(exe), driver.fileBytes(mxdbg.sidecarPathOf(exe)))
 	end 'builtTo'
 end 'SharedProgram'
 
@@ -87,9 +87,9 @@ typealias SharedPrograms = Array with SharedProgram
 
 // requireSharedAlike holds each of programs to the same executable and the same sidecar on a shared library and alone.
 function requireSharedAlike(of String, programs SharedPrograms)
-	var made = TestDirectory.make("shared-bytes", of: of)
+	var made = driver.TestDirectory.make("shared-bytes", of: of)
 	let shared = sharedBytesRuntime(made)
-	let exe = stagedExecutable(made.path, name: of, target: hostTarget())
+	let exe = driver.stagedExecutable(made.path, name: of, target: driver.hostTarget())
 	for (at, program) in programs.enumerated() 'programs'
 		let (alone, aloneInfo) = program.builtTo(exe, shared: shared, onLibrary: false)
 		let (onLibrary, onLibraryInfo) = program.builtTo(exe, shared: shared, onLibrary: true)
@@ -106,7 +106,7 @@ end 'requireSharedAlike'
 let loopedProgramSource = "function main() returns ExitCode\n\tif looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n"
 
 // moduleNamed is the index of the library's module name in build.
-function moduleNamed(build LibraryBuild, name String) returns Count
+function moduleNamed(build driver.LibraryBuild, name String) returns Count
 	return ast.modIndex(try ast.libraryModuleNamed(build.p, name: name) otherwise panic("the library has no unique module named {name}"))
 end 'moduleNamed'
 
@@ -115,7 +115,7 @@ let unreachedOption = "names-a-module-out-of-reach"
 
 test 'a program that names a module of the shared library that its reach leaves out faults and names the module'
 	if table.startedWith(unreachedOption) 'child'
-		var made = TestDirectory.make("shared-bytes", of: "unreached")
+		var made = driver.TestDirectory.make("shared-bytes", of: "unreached")
 		var shared = sharedBytesRuntime(made)
 		var build = sharedBuild(shared)
 		var ready = thaw(build.ready)
@@ -124,8 +124,8 @@ test 'a program that names a module of the shared library that its reach leaves 
 		product.named = project.CountList.create(0)
 		try ready.products.set(looping, value: freeze(product)) otherwise panic("sharedbytes: a module past the products")
 		build.ready = freeze(ready)
-		shared.library = PreparedLibrary.ready(build)
-		_ = SharedProgram.of(loopedProgramSource).builtTo(stagedExecutable(made.path, name: "unreached", target: hostTarget()), shared: shared, onLibrary: true)
+		shared.library = driver.PreparedLibrary.ready(build)
+		_ = SharedProgram.of(loopedProgramSource).builtTo(driver.stagedExecutable(made.path, name: "unreached", target: driver.hostTarget()), shared: shared, onLibrary: true)
 		made.ended()
 		return
 	end 'child'
@@ -157,7 +157,7 @@ test 'a program of several files is the same on a shared library and alone'
 end 'a program of several files is the same on a shared library and alone'
 
 // laidOutOtherwise is shared where the units of two modules of its library stand in each other's place.
-function laidOutOtherwise(shared SharedRuntime) returns SharedRuntime
+function laidOutOtherwise(shared driver.SharedRuntime) returns driver.SharedRuntime
 	var planted = shared.clone()
 	var build = sharedBuild(planted)
 	var ready = thaw(build.ready)
@@ -165,21 +165,21 @@ function laidOutOtherwise(shared SharedRuntime) returns SharedRuntime
 	units.swap(moduleNamed(build, name: "looping"), j: moduleNamed(build, name: "aside"))
 	ready.units = backend.freezeUnits(units)
 	build.ready = freeze(ready)
-	planted.library = PreparedLibrary.ready(build)
+	planted.library = driver.PreparedLibrary.ready(build)
 	return planted
 end 'laidOutOtherwise'
 
 // judgedRuntime is the runtime that the run options compiles the programs of jobs on.
-function judgedRuntime(options CorpusOptions, jobs Jobs) returns SharedRuntime
+function judgedRuntime(options CorpusOptions, jobs Jobs) returns driver.SharedRuntime
 	var errs = diag.ErrorList.create(0)
 	let shared = corpusRuntime(options, jobs: jobs, build: CorpusBuild.judged, errs: errs)
-	requireClean(errs, what: "the runtime of the run")
+	driver.requireClean(errs, what: "the runtime of the run")
 	return shared
 end 'judgedRuntime'
 
 // comparedCase stages the program of job on shared as a run given --compare-alone does.
-function comparedCase(made TestDirectory, shared SharedRuntime, job CorpusJob, options CorpusOptions) returns Staged
-	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "looped", target: hostTarget()), options: options)
+function comparedCase(made driver.TestDirectory, shared driver.SharedRuntime, job CorpusJob, options CorpusOptions) returns Staged
+	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: driver.stagedExecutable(made.path, name: "looped", target: driver.hostTarget()), options: options)
 end 'comparedCase'
 
 function pendingChecks(pending PendingRun) returns AloneChecks
@@ -195,11 +195,11 @@ function requireComparedOnce(checks AloneChecks, what String)
 end 'requireComparedOnce'
 
 test 'a run that compares fails its one case where the shared build is laid out otherwise than the build alone'
-	var made = TestDirectory.make("shared-bytes", of: "compared")
-	var options = CorpusOptions.new(made.process.options(homeOfLibrary(sharedBytesLibrary(made)), cache: TestCache.run))
+	var made = driver.TestDirectory.make("shared-bytes", of: "compared")
+	var options = CorpusOptions.new(made.process.options(driver.homeOfLibrary(sharedBytesLibrary(made)), cache: driver.TestCache.run))
 	options.comparesAlone = true
-	let file = writtenHere(made, name: "looped.maxon", text: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n")
-	let job = CorpusJob.make(file, name: "looped", expect: Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0))
+	let file = driver.writtenHere(made, name: "looped.maxon", text: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n")
+	let job = CorpusJob.make(file, name: "looped", expect: driver.Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0))
 	let shared = judgedRuntime(options, jobs: [Job.corpus(job.clone())])
 	let checks = match consumes comparedCase(made, shared: shared, job: job, options: options) 'plain'
 		done(result) gives panic("sharedbytes: a case that is the same both ways ends as it is staged: {result.detail}")
@@ -230,12 +230,12 @@ test 'a run that compares says what became of each case, and fails where it plan
 	tally.checks.note(AloneCheck.unshared)
 	let none = "0 shared builds compared with the build alone, 1 compiled alone only (no build of the run serves what they ask), 5 not compiled by the run (1 fix case, 2 command cases, 1 repeated run, 1 kept executable)\n"
 	table.assertEqStr(tally.said(), expected: none, label: "the lines of a run whose one program could share nothing")
-	tally.plan = SharingPlan.make(3, unmade: ast.StringList.create(0))
+	tally.plan = driver.SharingPlan.make(3, unmade: ast.StringList.create(0))
 	table.assertEqStr(tally.said(), expected: "{none}the comparison with the build alone fails: 3 builds of its cases were to share one, and none was compared\n", label: "the lines of a run that planned a build and compared none")
 	tally.checks.note(AloneCheck.compared)
 	try tally.fault() otherwise panic("a run that compared a build fails: {tally.said()}")
 	table.assertEqStr(tally.said(), expected: "{comparedSummaryLine}\n", label: "the lines of a run that compared a build")
-	tally.plan = SharingPlan.make(0, unmade: ["the shared library does not compile"])
+	tally.plan = driver.SharingPlan.make(0, unmade: ["the shared library does not compile"])
 	if try tally.fault() 'passes'
 		panic("a run that compares passes where a build it planned does not compile: {tally.said()}")
 	end 'passes'

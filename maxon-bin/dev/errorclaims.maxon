@@ -9,10 +9,10 @@ type ErrorDirective
 
 	static function parse(expected String) returns ErrorDirective
 		// The message itself may contain either separator.
-		let stop = try findText(expected, needle: messageSplit) otherwise expected.byteLength()
+		let stop = try driver.findText(expected, needle: messageSplit) otherwise expected.byteLength()
 		let head = expected.sliceBytes(0, endPos: stop)
-		let part = expected.sliceBytes(offsetBy(stop, by: messageSplit.byteLength()), endPos: expected.byteLength()).clone() if stop < expected.byteLength() else ""
-		let found = try findText(head, needle: errorLocationSplit) otherwise return ErrorDirective{text: expected.clone(), code: head.clone(), position: "", pinsPosition: false, part: part}
+		let part = expected.sliceBytes(driver.offsetBy(stop, by: messageSplit.byteLength()), endPos: expected.byteLength()).clone() if stop < expected.byteLength() else ""
+		let found = try driver.findText(head, needle: errorLocationSplit) otherwise return ErrorDirective{text: expected.clone(), code: head.clone(), position: "", pinsPosition: false, part: part}
 		let atStart = try found + errorLocationSplit.byteLength() otherwise panic("test: {expected} is too long")
 		return ErrorDirective{text: expected.clone(), code: head.sliceBytes(0, endPos: found).clone(), position: head.sliceBytes(atStart, endPos: stop).clone(), pinsPosition: true, part: part}
 	end 'parse'
@@ -34,7 +34,7 @@ typealias Claimed = Array with bool
 
 // claimError is the first error of errs that directive claims and taken does not hold, which taken then holds. An error
 // satisfies one directive.
-function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken Claimed, moving bool = false) returns Count throws Miss
+function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken Claimed, moving bool = false) returns Count throws driver.Miss
 	for i in 0 upto errs.count() 'each'
 		let held = try taken.get(i) otherwise panic("test: an error with no mark")
 		if not held and directive.claims(errs.get(i), moving: moving) 'claimed'
@@ -42,7 +42,7 @@ function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken
 			return i
 		end 'claimed'
 	end 'each'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'claimError'
 
 // claimDirectives lets each directive that pins a position (or, when pinning is false, does not) and has no error yet claim one,
@@ -130,7 +130,7 @@ function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates 
 end 'claimMessages'
 
 // Each directive claims exactly one error, so equal counts suffice once every directive has a match.
-function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
+function checkExpectedErrors(expect driver.Expectation, file String, errs diag.ErrorList, updatePositions bool) returns TestResult
 	var directives = ErrorDirectives.create(0)
 	var satisfied = Claimed.create(0)
 	var messages = false
@@ -153,10 +153,10 @@ function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorLis
 		if updatePositions then movePositions(directives, file: file, moves: moves, errs: errs, taken: taken, satisfied: satisfied)
 	end 'simple'
 	var refusals = diag.ErrorList.create(0)
-	try writeSources(moves.writes(), errs: refusals) otherwise (refusal) 'refused'
+	try driver.writeSources(moves.writes(), errs: refusals) otherwise (refusal) 'refused'
 		return TestResult.failed(refusal.message())
 	end 'refused'
-	if refusals.count() > 0 then return TestResult.failed(joinErrors(refusals))
+	if refusals.count() > 0 then return TestResult.failed(driver.joinErrors(refusals))
 	for i in 0 upto directives.count() 'directives'
 		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
 		if not done then return TestResult.failed(unsatisfiedDirective(directives.get(i), errs: errs))
@@ -167,8 +167,8 @@ function checkExpectedErrors(expect Expectation, file String, errs diag.ErrorLis
 		let held = try taken.get(i) otherwise panic("test: an error with no mark")
 		if held then continue 'unclaimed'
 		let e = errs.get(i)
-		if detail.count() > 0 then detail.appendString(newlineText)
-		detail.appendString("unclaimed {e.format()}; to pin it write {expectErrorPrefix} {e.code}{errorLocationSplit}{positionText(e)}")
+		if detail.count() > 0 then detail.appendString(driver.newlineText)
+		detail.appendString("unclaimed {e.format()}; to pin it write {driver.expectErrorPrefix} {e.code}{errorLocationSplit}{positionText(e)}")
 	end 'unclaimed'
 	return TestResult.failed(String.from(detail))
 end 'checkExpectedErrors'
@@ -178,13 +178,13 @@ end 'checkExpectedErrors'
 function unsatisfiedDirective(directive ErrorDirective, errs diag.ErrorList) returns String
 	if errs.count() == 0 then return "expected {directive.text}, but it compiled"
 	for e in errs 'each'
-		if directive.claims(e) then return "expected {directive.text}, but the error that matches it is claimed by another directive, and an error satisfies one directive; got: {joinErrors(errs)}"
+		if directive.claims(e) then return "expected {directive.text}, but the error that matches it is claimed by another directive, and an error satisfies one directive; got: {driver.joinErrors(errs)}"
 	end 'each'
 	if directive.part != "" 'message'
 		for e in errs 'candidate'
 			if directive.code != e.code or (directive.pinsPosition and directive.position != positionText(e)) then continue 'candidate'
-			return "expected {directive.text}, got: {joinErrors(errs)}; to pin this message write {expectErrorPrefix} {directive.code}{errorLocationSplit}{positionText(e)}{messageSplit}{e.message}"
+			return "expected {directive.text}, got: {driver.joinErrors(errs)}; to pin this message write {driver.expectErrorPrefix} {directive.code}{errorLocationSplit}{positionText(e)}{messageSplit}{e.message}"
 		end 'candidate'
 	end 'message'
-	return "expected {directive.text}, got: {joinErrors(errs)}"
+	return "expected {directive.text}, got: {driver.joinErrors(errs)}"
 end 'unsatisfiedDirective'

@@ -7,20 +7,20 @@
 // made, since its launcher is compiled for the run (madeRunner). A compiler that the seed built is unready too: it can start no
 // program through WSL (runnerOnWsl).
 union RunnerChoice
-	runs(runner TargetRunner)
+	runs(runner driver.TargetRunner)
 	throughWsl(target ast.Target)
 	absent
 	wslUnready(problem String)
 	toolMissing(problem String)
 
 	// runner is the runner of a choice that needs nothing made, which one through WSL is not.
-	function runner() returns TargetRunner throws Miss
+	function runner() returns driver.TargetRunner throws driver.Miss
 		return match self 'choice'
 			runs(runner) gives runner.clone()
 			throughWsl or
 			absent or
 			wslUnready or
-			toolMissing throws Miss.notFound
+			toolMissing throws driver.Miss.notFound
 		end 'choice'
 	end 'runner'
 
@@ -65,10 +65,10 @@ end 'wslLauncherSource'
 // nothing made), while a path that only ever runs the host's own names TargetRunner.native itself. Through WSL it first compiles
 // the launcher there, on the run's own runtime and library, so a run makes its runner once, before the first thing it starts, and
 // the launcher goes with dir. Any other runner costs nothing.
-function madeRunner(consumes choice RunnerChoice, shared SharedRuntime, dir String) returns TargetRunner
+function madeRunner(consumes choice RunnerChoice, shared driver.SharedRuntime, dir String) returns driver.TargetRunner
 	return match consumes choice 'choice'
 		runs(runner) gives runner
-		throughWsl(target) gives TargetRunner.wsl(compileSource(shared, dir: dir, name: wslLauncherName, source: wslLauncherSource(), target: target, what: "WSL's launcher"))
+		throughWsl(target) gives driver.TargetRunner.wsl(compileSource(shared, dir: dir, name: wslLauncherName, source: wslLauncherSource(), target: target, what: "WSL's launcher"))
 		absent or
 		wslUnready or
 		toolMissing gives panic("madeRunner: a choice with no runner starts no executable")
@@ -80,7 +80,7 @@ let searchPathVariable = target.pathVariable
 
 // compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
 // the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
-function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
+function compileSource(shared driver.SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
 	return try compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) otherwise panic("test: {what} is refused by the target")
 end 'compileSource'
 
@@ -89,10 +89,10 @@ end 'compileSource'
 // asked once per run, and only by a run that starts executables. A WebAssembly target's executables run on every host, through
 // the checkout's wasmtime or one on PATH.
 function runnerFor(target ast.Target) returns RunnerChoice
-	let host = hostTarget()
-	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(TargetRunner.native)
+	let host = driver.hostTarget()
+	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(driver.TargetRunner.native)
 	if target.system == ast.TargetSystem.wasi 'wasm'
-		let search = searchPathOf(searchPathVariable)
+		let search = driver.searchPathOf(searchPathVariable)
 		return wasmtimeRunner(project.findHome(), vendored: try VendoredTool.at(try project.vendoredTool(wasmtimeName)) otherwise VendoredTool.absent, search: search)
 	end 'wasm'
 	return match host.system 'host'
@@ -129,7 +129,7 @@ end 'runnerOnWsl'
 
 // noRunnerText is the refusal of a run that would start the target's executables where the choice found no runner.
 function noRunnerText(target ast.Target, choice RunnerChoice) returns String
-	let refused = "no runner on {hostTarget().name()} starts the executables of {target.name()}"
+	let refused = "no runner on {driver.hostTarget().name()} starts the executables of {target.name()}"
 	return match choice 'choice'
 		runs or
 		throughWsl gives panic("noRunnerText: the host has a runner for {target.name()}")
@@ -141,10 +141,10 @@ end 'noRunnerText'
 
 // programPath is how a program of runner spells a path of this host: through WSL by the mount of its drive in the distribution. A component
 // that wasmtime runs is given no directory of the host's, and so finds none.
-function programPath(hostPath String, runner TargetRunner) returns String throws Miss
+function programPath(hostPath String, runner driver.TargetRunner) returns String throws driver.Miss
 	return match runner 'runner'
 		native gives hostPath.clone()
-		wasmtime throws Miss.notFound
+		wasmtime throws driver.Miss.notFound
 		wsl gives try Wsl.path(hostPath) otherwise panic("test: {hostPath} has no drive, which WSL would find it on")
 	end 'runner'
 end 'programPath'
@@ -158,9 +158,9 @@ let firstWasmtimeWithExitCode = "27.0.0"
 let wasmtimeVersionFlag = "--version"
 
 // A run can change working directory before starting a component. Resolve the tool against the compiler's PATH once.
-function wasmtimeOnPath(search String) returns String throws Miss
-	let name = "{wasmtimeName}{ast.executableSuffix(hostTarget().system)}"
-	let separator = windowsSearchPathSeparator if hostIsWindows() else linuxSearchPathSeparator
+function wasmtimeOnPath(search String) returns String throws driver.Miss
+	let name = "{wasmtimeName}{ast.executableSuffix(driver.hostTarget().system)}"
+	let separator = driver.windowsSearchPathSeparator if driver.hostIsWindows() else driver.linuxSearchPathSeparator
 	for entry in search.split(separator) 'entries'
 		if entry.isEmpty() then continue 'entries'
 		let directory = try FilePath.from(entry) otherwise continue 'entries'
@@ -173,16 +173,16 @@ function wasmtimeOnPath(search String) returns String throws Miss
 		end 'permissions'
 		if executable then return tool.path.clone()
 	end 'entries'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'wasmtimeOnPath'
 
-function wasmtimeRefusal(report String) throws RunFault
-	let required = "{wasmtimeSettingFlag} {wasmtimeExitCodeSetting} requires wasmtime {firstWasmtimeWithExitCode} or later"
+function wasmtimeRefusal(report String) throws driver.RunFault
+	let required = "{driver.wasmtimeSettingFlag} {driver.wasmtimeExitCodeSetting} requires wasmtime {firstWasmtimeWithExitCode} or later"
 	let words = report.trim().split(" ")
-	if words.count() < 2 or words.get(0) != wasmtimeName then throw RunFault.failed("unrecognized wasmtime version '{report}': {required}")
+	if words.count() < 2 or words.get(0) != wasmtimeName then throw driver.RunFault.failed("unrecognized wasmtime version '{report}': {required}")
 	let version = words.get(1)
-	let found = try ReleaseRank.ofRelease(version) otherwise throw RunFault.failed("unrecognized wasmtime version '{version}': {required}")
-	if trustedRank(firstWasmtimeWithExitCode).isAfter(found) then throw RunFault.failed("found wasmtime {version} on PATH: {required}")
+	let found = try driver.ReleaseRank.ofRelease(version) otherwise throw driver.RunFault.failed("unrecognized wasmtime version '{version}': {required}")
+	if driver.trustedRank(firstWasmtimeWithExitCode).isAfter(found) then throw driver.RunFault.failed("found wasmtime {version} on PATH: {required}")
 end 'wasmtimeRefusal'
 
 // VendoredTool is where the checkout's own copy of a tool is.
@@ -194,7 +194,7 @@ end 'VendoredTool'
 function wasmtimeRunner(home ast.Home, vendored VendoredTool, search String) returns RunnerChoice
 	if home.inCheckout() 'checkout'
 		match vendored 'vendored'
-			at(path) then return RunnerChoice.runs(TargetRunner.wasmtime(path.clone()))
+			at(path) then return RunnerChoice.runs(driver.TargetRunner.wasmtime(path.clone()))
 			absent then break
 		end 'vendored'
 	end 'checkout'
@@ -209,11 +209,11 @@ function wasmtimeRunner(home ast.Home, vendored VendoredTool, search String) ret
 		try wasmtimeRefusal(version.stdout) otherwise (refusal) 'refused'
 			return RunnerChoice.toolMissing(refusal.message())
 		end 'refused'
-		return RunnerChoice.runs(TargetRunner.wasmtime(path))
+		return RunnerChoice.runs(driver.TargetRunner.wasmtime(path))
 	end 'path'
 	let advice = "wasmtime was not found: install wasmtime and put it on PATH"
 	if home.inCheckout() 'checkoutAdvice'
-		let fetch = ".\\tools\\gate.ps1 program tools/release then .\\bin\\release.exe fetch-vendor wasmtime" if hostIsWindows() else "./tools/gate.sh program tools/release then bin/release fetch-vendor wasmtime"
+		let fetch = ".\\tools\\gate.ps1 program tools/release then .\\bin\\release.exe fetch-vendor wasmtime" if driver.hostIsWindows() else "./tools/gate.sh program tools/release then bin/release fetch-vendor wasmtime"
 		return RunnerChoice.toolMissing("{advice}, or run {fetch} in the checkout")
 	end 'checkoutAdvice'
 	return RunnerChoice.toolMissing(advice)

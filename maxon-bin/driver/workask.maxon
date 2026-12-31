@@ -83,26 +83,26 @@ function isAskedAlone(command String) returns bool
 end 'isAskedAlone'
 
 // unreadSelection is the end of a child whose file cannot be read. A worker of a run goes on, and says why of its cases.
-function unreadSelection(command String, reason String, alone bool) returns ExitCode throws GoesOn
+function unreadSelection(command String, reason String, refused ExitCode, alone bool) returns ExitCode throws GoesOn
 	if not alone then throw GoesOn.goesOn
-	return refusedWorker(command, reason: reason)
+	return refusedWorker(command, reason: reason, code: refused)
 end 'unreadSelection'
 
 // takeRunAsk takes up the ask of the file that the command line of command gave a child, and writes that it has, ahead of
 // anything it compiles. It gives the code of a command that ends there, whose file is none or plants at no stage, and throws
-// where the command goes on.
-function takeRunAsk(command String, mutates options Options) returns ExitCode throws GoesOn
+// where the command goes on. refused is the code that the command refuses with.
+function takeRunAsk(command String, refused ExitCode, mutates options Options) returns ExitCode throws GoesOn
 	let path = options.worker.path()
 	let alone = isAskedAlone(command)
 	var settings = toolchild.ChildSettings.create(0)
 	match consumes readSelection(path) 'selection'
 		read(value) then settings = value.settings.clone()
-		refused(reason) then return try unreadSelection(command, reason: reason, alone: alone)
+		refused(reason) then return try unreadSelection(command, reason: reason, refused: refused, alone: alone)
 	end 'selection'
-	let ask = try toolchild.WorkAsk.of(settings) otherwise return refusedAsk(command, reason: "{path} holds an ask that is none", options: options)
+	let ask = try toolchild.WorkAsk.of(settings) otherwise return refusedAsk(command, reason: "{path} holds an ask that is none", refused: refused, options: options)
 	let pass = ask.pass
 	try takeAsk(options, ask: ask.clone()) otherwise (refusal) 'refused'
-		return refusedAsk(command, reason: refusal.message(), options: options)
+		return refusedAsk(command, reason: refusal.message(), refused: refused, options: options)
 	end 'refused'
 	if pass != toolchild.WorkPass.none then table.Mark.asked.write()
 	if alone 'alone'
@@ -115,7 +115,7 @@ function takeRunAsk(command String, mutates options Options) returns ExitCode th
 end 'takeRunAsk'
 
 // refusedAsk is the code of a child that refuses its ask, which says why, and which a worker of a run says as its verdict.
-function refusedAsk(command String, reason String, options Options) returns ExitCode
-	let code = refusedWorker(command, reason: reason)
+function refusedAsk(command String, reason String, refused ExitCode, options Options) returns ExitCode
+	let code = refusedWorker(command, reason: reason, code: refused)
 	return code if isAskedAlone(command) else judged(code, options: options)
 end 'refusedAsk'

@@ -1,5 +1,5 @@
 // The reports of --sanitize held to the interpreter's: what a sanitized build reports of a planted access, of a heap, of a
-// read of a freed box, of a leak and of a shift, `maxon interp` reports of the same program.
+// read of a freed box, of a leak and of a shift, `maxon-dev interp` reports of the same program.
 
 // The programs a plant goes into. Each keeps room past its collection's count that holds what its elements held, so a
 // plain build that reads or writes at the count prints what the program prints unplanted.
@@ -26,7 +26,7 @@ let sizePanic = ir.arraySizeOverflows
 // wildCallDeath is what a plain build ends with after a call through a freed box. Windows makes a panic only of a fault in the
 // program's own code (emitInProgramCode), which such a call has left.
 function wildCallDeath() returns String
-	return match hostTarget().system 'system'
+	return match driver.hostTarget().system 'system'
 		windows gives "fatal error: exception 0xc0000005"
 		linux or
 		macos gives "panic: nil pointer or invalid memory access"
@@ -42,9 +42,9 @@ let emptySlotSource = "typealias Names = Array with String\n\nfunction main() re
 let interpretedViolationStart = "memory-model violation: "
 
 // plantedSource is the program that plant goes into.
-function plantedSource(plant AccessPlant) returns String
+function plantedSource(plant driver.AccessPlant) returns String
 	return match plant 'plant'
-		elementRead gives elementReadSource
+		elementRead gives driver.elementReadSource
 		byteRead gives byteReadSource
 		byteWrite gives byteWriteSource
 		wordRead gives wordReadSource
@@ -56,7 +56,7 @@ function plantedSource(plant AccessPlant) returns String
 end 'plantedSource'
 
 // plantedAccess is the access that a sanitized build reports of plant: a word read is a read of the bytes it reads.
-function plantedAccess(plant AccessPlant) returns ir.AccessKind
+function plantedAccess(plant driver.AccessPlant) returns ir.AccessKind
 	return match plant 'plant'
 		elementRead gives ir.AccessKind.elementRead
 		byteRead or
@@ -71,23 +71,23 @@ end 'plantedAccess'
 
 // uncountedBuild compiles source as plantedBuild does, with the options `maxon execute` builds it with, which count no
 // allocations.
-function uncountedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant) returns CompiledProgram
+function uncountedBuild(shared driver.SharedRuntime, made driver.TestDirectory, name String, source String, plant driver.TestPlant) returns driver.CompiledProgram
 	var options = shared.blankOptions()
-	options.buildsToRun(RunImage.executed)
-	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
+	options.buildsToRun(driver.RunImage.executed)
+	return driver.plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
 end 'uncountedBuild'
 
 // plainPlanted holds the plain build of plant, the program name in made, to what it does: it runs past the plant and prints
 // printed, what it prints unplanted, but where the entry the plant proves tests its index or its size itself, a plain build s
 // only test.
-function plainPlanted(made TestDirectory, name String, plant AccessPlant, printed String)
+function plainPlanted(made driver.TestDirectory, name String, plant driver.AccessPlant, printed String)
 	match plant 'plant'
 		elementRead or
 		byteRead or
 		byteWrite or
 		wordRead or
 		wordWrite or
-		emptySlot then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		emptySlot then table.assertEqStr(driver.cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
 		elementRemove then entryStopped(made, name: name, panicking: indexPanic)
 		emptyPop then entryStopped(made, name: name, panicking: sizePanic)
 	end 'plant'
@@ -95,17 +95,17 @@ end 'plainPlanted'
 
 // entryStopped holds the program name in made to panicking, the panic of a test of the runtime s own, with no report of
 // --sanitize.
-function entryStopped(made TestDirectory, name String, panicking String)
-	let out = builtRun(made, name: name)
-	if target.shellExitCodeOf(out.status) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
+function entryStopped(made driver.TestDirectory, name String, panicking String)
+	let out = driver.builtRun(made, name: name)
+	if target.shellExitCodeOf(out.status) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(driver.sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
 end 'entryStopped'
 
-function interpretedRun(compiled CompiledProgram) returns interp.Outcome
-	return interp.run(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise panic("sanitize: a program with no entry is interpreted"), stepLimit: interp.defaultStepLimit, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: interpreterPins().forInterpreter())
+function interpretedRun(compiled driver.CompiledProgram) returns interp.Outcome
+	return interp.run(compiled.p, modules: compiled.generated.modules, entry: try compiled.generated.entry.target() otherwise panic("sanitize: a program with no entry is interpreted"), stepLimit: interp.defaultStepLimit, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: driver.interpreterPins().forInterpreter())
 end 'interpretedRun'
 
 // interpretedViolationOf is the first violation the interpreter finds in the IR of compiled as lowered, which must find one.
-function interpretedViolationOf(compiled CompiledProgram, name String) returns String
+function interpretedViolationOf(compiled driver.CompiledProgram, name String) returns String
 	let out = interpretedRun(compiled)
 	if out.violations.count() == 0 then panic("sanitize: the interpreter finds no violation in {name}: {out.stderr}")
 	return out.violations.get(0).text.clone()
@@ -113,32 +113,32 @@ end 'interpretedViolationOf'
 
 // interpretedViolation is the first violation the interpreter finds in the IR of compiled as lowered, which must be an access
 // left unchecked.
-function interpretedViolation(compiled CompiledProgram, name String) returns String
+function interpretedViolation(compiled driver.CompiledProgram, name String) returns String
 	let out = interpretedRun(compiled)
-	if not out.uncheckedAccess or out.violations.count() == 0 then panic("sanitize: the interpreter finds no access left unchecked in {name}: {interp.violationReportsText(out.violations, separator: newlineText)}{out.stderr}")
+	if not out.uncheckedAccess or out.violations.count() == 0 then panic("sanitize: the interpreter finds no access left unchecked in {name}: {interp.violationReportsText(out.violations, separator: driver.newlineText)}{out.stderr}")
 	return out.violations.get(0).text.clone()
 end 'interpretedViolation'
 
 test 'a plant is run past, or stopped by the test of its entry, in a plain build and reported as one kind by a sanitized build and by the interpreter, and its program is clean under --sanitize without it'
-	var made = TestDirectory.make("sanitize", of: "plants")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	for plant in AccessPlant.allCases 'plants'
-		let kind = ir.violationName(plantedViolation(plant))
-		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: plantedSource(plant), plant: Plant.accessPlant(plant))
+	var made = driver.TestDirectory.make("sanitize", of: "plants")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	for plant in driver.AccessPlant.allCases 'plants'
+		let kind = ir.violationName(driver.plantedViolation(plant))
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: plantedSource(plant), plant: driver.Plant.accessPlant(plant))
 		plainPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
-		let report = sanitizerReport(made, name: "{plant.name}-caught")
-		let expected = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {ir.accessName(plantedAccess(plant))}"
+		let report = driver.sanitizerReport(made, name: "{plant.name}-caught")
+		let expected = "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {ir.accessName(plantedAccess(plant))}"
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
 		let violation = interpretedViolation(planted, name: "{plant.name}-planted")
-		let found = "{interpretedViolationStart}{kind} in function {plantedFunction}"
+		let found = "{interpretedViolationStart}{kind} in function {driver.plantedFunction}"
 		if not violation.startsWith(found) then panic("sanitize: the interpreter reports `{violation}` of {plant.name}, not one that starts `{found}`")
 	end 'plants'
 	made.ended()
 end 'a plant is run past, or stopped by the test of its entry, in a plain build and reported as one kind by a sanitized build and by the interpreter, and its program is clean under --sanitize without it'
 
 // heapViolation is the kind of violation that a sanitized build reports of plant.
-function heapViolation(plant HeapPlant) returns Count
+function heapViolation(plant driver.HeapPlant) returns Count
 	return match plant 'plant'
 		doubleDrop or
 		releaseTwice or
@@ -161,7 +161,7 @@ type HeapSaid
 	end 'of'
 end 'HeapSaid'
 
-function heapSaid(plant HeapPlant) returns HeapSaid
+function heapSaid(plant driver.HeapPlant) returns HeapSaid
 	return match plant 'plant'
 		doubleDrop or
 		unionDoubleDrop gives HeapSaid.of("rt.free", detail: " was already freed")
@@ -174,7 +174,7 @@ function heapSaid(plant HeapPlant) returns HeapSaid
 end 'heapSaid'
 
 // heapFreedBefore is whether the box of plant was freed before the report of it, so that the report says where.
-function heapFreedBefore(plant HeapPlant) returns bool
+function heapFreedBefore(plant driver.HeapPlant) returns bool
 	return match plant 'plant'
 		doubleDrop or
 		copyAfterDrop or
@@ -188,7 +188,7 @@ end 'heapFreedBefore'
 
 // heapSections are the sections that the report of plant has: where its box was freed, where it has been, and where it was
 // allocated.
-function heapSections(plant HeapPlant) returns StringArray
+function heapSections(plant driver.HeapPlant) returns StringArray
 	var sections = StringArray.create(0)
 	if heapFreedBefore(plant) then sections.push("freed at: 0x")
 	sections.push("allocated at: 0x")
@@ -199,7 +199,7 @@ end 'heapSections'
 // finds, not by the type that the IR drops it as, so a frozen value dropped as the record of its content is released as a
 // frozen value, with nothing wrong. Native code frees the box the type names, which the sanitized build reports; the
 // interpreter reports it with owner words.
-function interpretedFinds(plant HeapPlant) returns bool
+function interpretedFinds(plant driver.HeapPlant) returns bool
 	return match plant 'plant'
 		doubleDrop or
 		copyAfterDrop or
@@ -213,14 +213,14 @@ end 'interpretedFinds'
 
 // interpretedHeap holds the interpreter's run of planted, the program of plant, to the violation it finds of plant: the kind
 // of the sanitized build's report, first, in the entry, or no violation where it finds none.
-function interpretedHeap(planted CompiledProgram, plant HeapPlant)
+function interpretedHeap(planted driver.CompiledProgram, plant driver.HeapPlant)
 	let out = interpretedRun(planted)
-	let reported = interp.violationReportsText(out.violations, separator: newlineText)
+	let reported = interp.violationReportsText(out.violations, separator: driver.newlineText)
 	if not interpretedFinds(plant) 'none'
 		if out.violations.count() > 0 then panic("sanitize: the interpreter reports `{reported}` of {plant.name}, which it takes to be nothing")
 		return
 	end 'none'
-	let found = "{interpretedViolationStart}{ir.violationName(heapViolation(plant))} in function {plantedFunction}"
+	let found = "{interpretedViolationStart}{ir.violationName(heapViolation(plant))} in function {driver.plantedFunction}"
 	if out.violations.count() == 0 or not out.violations.get(0).text.startsWith(found) then panic("sanitize: the interpreter reports `{reported}` of {plant.name}, not a violation that starts `{found}`")
 end 'interpretedHeap'
 
@@ -229,10 +229,10 @@ end 'interpretedHeap'
 // (backend.leakExitCode): a box never freed (droppedDrop, and retypedDrop, which frees the frozen box and not its content)
 // leaves it above 0, and a box freed twice (doubleDrop, unionDoubleDrop, and copyAfterDrop, whose copy makes a freed box's
 // count 1, so that the drop of the copy frees it again) below it, as a plain build counts each free.
-function plainHeapPlanted(made TestDirectory, name String, plant HeapPlant, printed String)
+function plainHeapPlanted(made driver.TestDirectory, name String, plant driver.HeapPlant, printed String)
 	match plant 'plant'
 		storeAfterDrop or
-		releaseTwice then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		releaseTwice then table.assertEqStr(driver.cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
 		doubleDrop or
 		copyAfterDrop or
 		retypedDrop or
@@ -242,28 +242,28 @@ function plainHeapPlanted(made TestDirectory, name String, plant HeapPlant, prin
 end 'plainHeapPlanted'
 
 // leakStopped holds the program name in made to ending with the leak exit and no report of --sanitize.
-function leakStopped(made TestDirectory, name String)
-	let out = builtRun(made, name: name)
-	if target.shellExitCodeOf(out.status) != backend.leakExitCode or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
+function leakStopped(made driver.TestDirectory, name String)
+	let out = driver.builtRun(made, name: name)
+	if target.shellExitCodeOf(out.status) != backend.leakExitCode or out.stderr.contains(driver.sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
 end 'leakStopped'
 
 test 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
-	var made = TestDirectory.make("sanitize", of: "heapplants")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	for plant in HeapPlant.allCases 'plants'
+	var made = driver.TestDirectory.make("sanitize", of: "heapplants")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	for plant in driver.HeapPlant.allCases 'plants'
 		let kind = ir.violationName(heapViolation(plant))
-		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: heapPlantSource(plant), plant: Plant.heapPlant(plant))
-		let report = reportText(made, name: "{plant.name}-caught")
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: driver.heapPlantSource(plant), plant: driver.Plant.heapPlant(plant))
+		let report = driver.reportText(made, name: "{plant.name}-caught")
 		let said = heapSaid(plant)
-		let expected = "{sanitizerReportStart}{kind}{sanitizerSiteStart}{said.site}: "
+		let expected = "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{said.site}: "
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
 		if not report.contains(said.detail) then panic("sanitize: the report of {plant.name} has no `{said.detail}`: {report}")
 		for section in heapSections(plant) 'sections'
 			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
 		end 'sections'
-		_ = uncountedBuild(sanitized, made: made, name: "{plant.name}-uncounted", source: heapPlantSource(plant), plant: TestPlant.planted(Plant.heapPlant(plant)))
-		table.assertEqStr(sanitizerReport(made, name: "{plant.name}-uncounted"), expected: sanitizerReport(made, name: "{plant.name}-caught"), label: "the report of {plant.name} by a sanitized build that counts no allocations")
+		_ = uncountedBuild(sanitized, made: made, name: "{plant.name}-uncounted", source: driver.heapPlantSource(plant), plant: driver.TestPlant.planted(driver.Plant.heapPlant(plant)))
+		table.assertEqStr(driver.sanitizerReport(made, name: "{plant.name}-uncounted"), expected: driver.sanitizerReport(made, name: "{plant.name}-caught"), label: "the report of {plant.name} by a sanitized build that counts no allocations")
 		interpretedHeap(planted, plant: plant)
 		plainHeapPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
 	end 'plants'
@@ -307,7 +307,7 @@ let bytesDropSource = "function main() returns ExitCode\n\tvar bytes = ByteArray
 
 let bufferDropSource = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tfor _ in 0 upto 64 'fill'\n\t\tnames.push(\"kept\")\n\tend 'fill'\n\tprint(\"\{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
-function freedReadProgram(plant FreedReadPlant) returns String
+function freedReadProgram(plant driver.FreedReadPlant) returns String
 	return match plant 'plant'
 		textByte gives textReadSource
 		element gives elementReadFreedSource
@@ -354,12 +354,12 @@ type FreedReadSaid
 	end 'freedBox'
 end 'FreedReadSaid'
 
-function freedReadSaid(plant FreedReadPlant) returns FreedReadSaid
+function freedReadSaid(plant driver.FreedReadPlant) returns FreedReadSaid
 	return match plant 'plant'
 		textByte or
 		element or
-		field gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed ", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
-		lentElement gives FreedReadSaid.of(plantedFunction, detail: ": a read of the room that ", sections: ["allocated at: 0x"], interpreted: InterpreterFinding.violation(ir.staleBorrowViolation))
+		field gives FreedReadSaid.freedBox(driver.plantedFunction, detail: ": a read of a freed ", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		lentElement gives FreedReadSaid.of(driver.plantedFunction, detail: ": a read of the room that ", sections: ["allocated at: 0x"], interpreted: InterpreterFinding.violation(ir.staleBorrowViolation))
 		textCopy gives FreedReadSaid.freedBox("copy String", detail: ": a read of a freed string", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 		elementsCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 		recordCopy gives FreedReadSaid.freedBox("copy export::Item", detail: ": a read of a freed Item", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
@@ -371,14 +371,14 @@ function freedReadSaid(plant FreedReadPlant) returns FreedReadSaid
 		bytesDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Byte=int(0 to 255)", detail: ": a read of a freed byte array", interpreted: InterpreterFinding.violation(ir.doubleFreeViolation))
 		bufferDrop gives FreedReadSaid.freedBox("drop stdlib::Array with String", detail: ": a read of a freed array buffer", interpreted: InterpreterFinding.silent)
 		byteStore or
-		wordStore gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed byte array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		wordStore gives FreedReadSaid.freedBox(driver.plantedFunction, detail: ": a read of a freed byte array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 	end 'plant'
 end 'freedReadSaid'
 
 // plainFreedReadPlanted holds the plain build of plant, the program name in made, to what it does: it prints printed, what
 // it prints unplanted, and ends with exit 0, but where the plant frees a box twice, which its count of allocations finds at
 // its end (backend.leakExitCode) and a build that counts none does not, and where the copy calls through the freed box.
-function plainFreedReadPlanted(made TestDirectory, name String, plain SharedRuntime, plant FreedReadPlant, printed String)
+function plainFreedReadPlanted(made driver.TestDirectory, name String, plain driver.SharedRuntime, plant driver.FreedReadPlant, printed String)
 	match plant 'plant'
 		textByte or
 		element or
@@ -389,7 +389,7 @@ function plainFreedReadPlanted(made TestDirectory, name String, plain SharedRunt
 		recordCopy or
 		unionCopy or
 		byteStore or
-		wordStore then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		wordStore then table.assertEqStr(driver.cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
 		interfaceCopy then entryStopped(made, name: name, panicking: wildCallDeath())
 		recordDrop or
 		bufferCopy or
@@ -400,29 +400,29 @@ function plainFreedReadPlanted(made TestDirectory, name String, plain SharedRunt
 end 'plainFreedReadPlanted'
 
 // plainTwiceFreed is plainFreedReadPlanted of a plant that frees a box twice.
-function plainTwiceFreed(made TestDirectory, name String, plain SharedRuntime, plant FreedReadPlant, printed String)
+function plainTwiceFreed(made driver.TestDirectory, name String, plain driver.SharedRuntime, plant driver.FreedReadPlant, printed String)
 	leakStopped(made, name: name)
-	_ = uncountedBuild(plain, made: made, name: "{name}-uncounted", source: freedReadProgram(plant), plant: TestPlant.planted(Plant.freedReadPlant(plant)))
-	table.assertEqStr(cleanRun(made, name: "{name}-uncounted"), expected: printed, label: "what a plain build of {plant.name} that counts no allocations prints planted")
+	_ = uncountedBuild(plain, made: made, name: "{name}-uncounted", source: freedReadProgram(plant), plant: driver.TestPlant.planted(driver.Plant.freedReadPlant(plant)))
+	table.assertEqStr(driver.cleanRun(made, name: "{name}-uncounted"), expected: printed, label: "what a plain build of {plant.name} that counts no allocations prints planted")
 end 'plainTwiceFreed'
 
 // interpretedFreedRead holds the interpreter's run of planted, the program of plant, to a first violation of the kind.
-function interpretedFreedRead(planted CompiledProgram, plant FreedReadPlant, kind Count)
+function interpretedFreedRead(planted driver.CompiledProgram, plant driver.FreedReadPlant, kind Count)
 	let violation = interpretedViolationOf(planted, name: "{plant.name}-planted")
-	let found = "{interpretedViolationStart}{ir.violationName(kind)} in function {plantedFunction}"
+	let found = "{interpretedViolationStart}{ir.violationName(kind)} in function {driver.plantedFunction}"
 	if not violation.startsWith(found) then panic("sanitize: the interpreter reports `{violation}` of {plant.name}, not one that starts `{found}`")
 end 'interpretedFreedRead'
 
 test 'a read of a freed box is silent in a plain build and reported as a use after free by a sanitized build, and by the interpreter except as a stale borrow where the box was not freed'
-	var made = TestDirectory.make("sanitize", of: "freedreads")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	for plant in FreedReadPlant.allCases 'plants'
-		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: freedReadProgram(plant), plant: Plant.freedReadPlant(plant))
+	var made = driver.TestDirectory.make("sanitize", of: "freedreads")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	for plant in driver.FreedReadPlant.allCases 'plants'
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: freedReadProgram(plant), plant: driver.Plant.freedReadPlant(plant))
 		plainFreedReadPlanted(made, name: "{plant.name}-planted", plain: plain, plant: plant, printed: printed)
 		let said = freedReadSaid(plant)
-		let report = reportText(made, name: "{plant.name}-caught")
-		let expected = "{sanitizerReportStart}{ir.violationName(ir.useAfterFreeViolation)}{sanitizerSiteStart}{said.site}{said.detail}"
+		let report = driver.reportText(made, name: "{plant.name}-caught")
+		let expected = "{driver.sanitizerReportStart}{ir.violationName(ir.useAfterFreeViolation)}{driver.sanitizerSiteStart}{said.site}{said.detail}"
 		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
 		for section in said.sections 'sections'
 			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
@@ -450,39 +450,39 @@ end 'LeakVerdict'
 
 // nativeVerdict is what the run of the program name in made says: exit 0, the leak exit of a build that counts its allocations, or
 // a sanitized build's report of a leak. It must print printed, and any other end is no verdict on leaks.
-function nativeVerdict(made TestDirectory, name String, printed String) returns LeakVerdict
-	let out = builtRun(made, name: name)
+function nativeVerdict(made driver.TestDirectory, name String, printed String) returns LeakVerdict
+	let out = driver.builtRun(made, name: name)
 	if target.shellExitCodeOf(out.status) == 0 'exited'
 		table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
 		return LeakVerdict.clean
 	end 'exited'
-	if target.shellExitCodeOf(out.status) == backend.leakExitCode and not out.stderr.contains(sanitizerReportStart) then return LeakVerdict.leaked
-	let report = try sanitizerReportOf(out) otherwise panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
-	if report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}{leakAtEndSite}") then return LeakVerdict.leaked
+	if target.shellExitCodeOf(out.status) == backend.leakExitCode and not out.stderr.contains(driver.sanitizerReportStart) then return LeakVerdict.leaked
+	let report = try driver.sanitizerReportOf(out) otherwise panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
+	if report.startsWith("{driver.sanitizerReportStart}{ir.violationName(ir.leakViolation)}{driver.sanitizerSiteStart}{leakAtEndSite}") then return LeakVerdict.leaked
 	panic("sanitize: {name} reports `{report}`, which is no leak")
 end 'nativeVerdict'
 
 // interpretedVerdict is what the interpreter's run of compiled says: no violation, or leaks alone.
-function interpretedVerdict(compiled CompiledProgram, printed String) returns LeakVerdict
+function interpretedVerdict(compiled driver.CompiledProgram, printed String) returns LeakVerdict
 	let out = interpretedRun(compiled)
 	if out.violations.count() == 0 'none'
 		table.assertEqStr(out.stdout, expected: printed, label: "what the interpreter prints")
 		return LeakVerdict.clean
 	end 'none'
 	if out.leaksAlone then return LeakVerdict.leaked
-	panic("sanitize: the interpreter reports what is no leak: {interp.violationReportsText(out.violations, separator: newlineText)}{out.stderr}")
+	panic("sanitize: the interpreter reports what is no leak: {interp.violationReportsText(out.violations, separator: driver.newlineText)}{out.stderr}")
 end 'interpretedVerdict'
 
 test 'the leak exit, a sanitized build whether it counts its allocations or not, and the interpreter give one verdict on a value kept on a pass that leaves its statement early'
-	var made = TestDirectory.make("sanitize", of: "kept")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	let source = readText(keptOnEarlyExitPath)
-	_ = uncountedBuild(plain, made: made, name: "kept-plain", source: source, plant: TestPlant.clean)
-	let counted = plantedBuild(plain, made: made, name: "kept-counted", source: source, plant: TestPlant.clean, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "kept-sanitized-counted", source: source, plant: TestPlant.clean, debugInfo: false)
-	_ = uncountedBuild(sanitized, made: made, name: "kept-sanitized", source: source, plant: TestPlant.clean)
-	let printed = cleanRun(made, name: "kept-plain")
+	var made = driver.TestDirectory.make("sanitize", of: "kept")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	let source = driver.readText(keptOnEarlyExitPath)
+	_ = uncountedBuild(plain, made: made, name: "kept-plain", source: source, plant: driver.TestPlant.clean)
+	let counted = driver.plantedBuild(plain, made: made, name: "kept-counted", source: source, plant: driver.TestPlant.clean, debugInfo: false)
+	_ = driver.plantedBuild(sanitized, made: made, name: "kept-sanitized-counted", source: source, plant: driver.TestPlant.clean, debugInfo: false)
+	_ = uncountedBuild(sanitized, made: made, name: "kept-sanitized", source: source, plant: driver.TestPlant.clean)
+	let printed = driver.cleanRun(made, name: "kept-plain")
 	let leakExit = nativeVerdict(made, name: "kept-counted", printed: printed)
 	table.assertEqStr(nativeVerdict(made, name: "kept-sanitized-counted", printed: printed).name, expected: leakExit.name, label: "the counted sanitized build's verdict beside the leak exit's")
 	table.assertEqStr(nativeVerdict(made, name: "kept-sanitized", printed: printed).name, expected: leakExit.name, label: "the uncounted sanitized build's verdict beside the leak exit's")
@@ -498,32 +498,32 @@ let shiftSource = "typealias Bits = bits(64)\n\ntypealias Far = int(0 to 200)\n\
 let hoistedShiftSource = "typealias Bits = bits(64)\n\ntypealias Far = int(0 to 200)\n\ntypealias Fars = Array with Far\n\nfunction main() returns ExitCode\n\tlet counts = [3, 64] as Fars\n\tfor n in counts 'every'\n\t\tvar out = 0 as Bits\n\t\tfor i in 0 upto counts.count() 'rounds'\n\t\t\tif n < 64 then out = out xor ((5 as Bits) shl n) xor i as Bits\n\t\tend 'rounds'\n\t\tprint(\"\{out\}\\n\")\n\tend 'every'\n\treturn 0\nend 'main'\n"
 
 test 'a shift wrongly proven below 64 is reported by a sanitized build as the interpreter reports it, and a proven shift that the optimizer computes above its test is not'
-	var made = TestDirectory.make("sanitize", of: "shifts")
-	let plain = runtimeSanitizing(made, sanitizes: false)
-	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: "shift", source: shiftSource, plant: Plant.shiftPlant)
+	var made = driver.TestDirectory.make("sanitize", of: "shifts")
+	let plain = driver.runtimeSanitizing(made, sanitizes: false)
+	let sanitized = driver.runtimeSanitizing(made, sanitizes: true)
+	let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: "shift", source: shiftSource, plant: driver.Plant.shiftPlant)
 	table.assertEqStr(printed, expected: "0\n", label: "what a plain build of a shift by 64 prints")
 	// The processor reads the low bits of a count, so a plain build runs past the plant with a wrong word.
-	table.assertEqStr(cleanRun(made, name: "shift-planted"), expected: "5\n", label: "what a plain build of a shift wrongly proven prints")
+	table.assertEqStr(driver.cleanRun(made, name: "shift-planted"), expected: "5\n", label: "what a plain build of a shift wrongly proven prints")
 	let kind = ir.violationName(ir.provenShiftViolation)
 	let detail = "{ir.provenShiftSubject}64{ir.provenShiftViolationTail}"
-	table.assertEqStr(sanitizerReport(made, name: "shift-caught"), expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {detail}", label: "what a sanitized build reports of a shift wrongly proven")
+	table.assertEqStr(driver.sanitizerReport(made, name: "shift-caught"), expected: "{driver.sanitizerReportStart}{kind}{driver.sanitizerSiteStart}{driver.plantedFunction}: {detail}", label: "what a sanitized build reports of a shift wrongly proven")
 	let violation = interpretedViolationOf(planted, name: "shift-planted")
-	let found = "{interpretedViolationStart}{kind} in function {plantedFunction}"
+	let found = "{interpretedViolationStart}{kind} in function {driver.plantedFunction}"
 	if not violation.startsWith(found) or not violation.contains(detail) then panic("sanitize: the interpreter reports `{violation}` of a shift wrongly proven")
-	expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "hoisted", source: hoistedShiftSource)
+	driver.expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "hoisted", source: hoistedShiftSource)
 	made.ended()
 end 'a shift wrongly proven below 64 is reported by a sanitized build as the interpreter reports it, and a proven shift that the optimizer computes above its test is not'
 
 // plantedPrograms compiles source as the programs label-plain and label-checked, with no plant, on plain and on sanitized, and
 // as label-planted (plain) and label-caught (sanitized) with plant, and holds the sanitized build of the unplanted program to
 // printing what the plain one prints. It gives the planted program that the interpreter runs and what the unplanted one prints.
-function plantedPrograms(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String, plant Plant) returns (CompiledProgram, String)
-	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: TestPlant.clean, debugInfo: false)
-	let planted = plantedBuild(plain, made: made, name: "{label}-planted", source: source, plant: TestPlant.planted(plant.clone()), debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: TestPlant.clean, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-caught", source: source, plant: TestPlant.planted(plant.clone()), debugInfo: false)
-	let printed = cleanRun(made, name: "{label}-plain")
-	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: printed, label: "what a sanitized build of {label} prints unplanted")
+function plantedPrograms(made driver.TestDirectory, plain driver.SharedRuntime, sanitized driver.SharedRuntime, label String, source String, plant driver.Plant) returns (driver.CompiledProgram, String)
+	_ = driver.plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: driver.TestPlant.clean, debugInfo: false)
+	let planted = driver.plantedBuild(plain, made: made, name: "{label}-planted", source: source, plant: driver.TestPlant.planted(plant.clone()), debugInfo: false)
+	_ = driver.plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: driver.TestPlant.clean, debugInfo: false)
+	_ = driver.plantedBuild(sanitized, made: made, name: "{label}-caught", source: source, plant: driver.TestPlant.planted(plant.clone()), debugInfo: false)
+	let printed = driver.cleanRun(made, name: "{label}-plain")
+	table.assertEqStr(driver.cleanRun(made, name: "{label}-checked"), expected: printed, label: "what a sanitized build of {label} prints unplanted")
 	return (planted, printed)
 end 'plantedPrograms'

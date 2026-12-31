@@ -36,19 +36,10 @@ function heapBuild(made TestDirectory, sanitizes bool) returns (CompiledProgram,
 	options.emitMap = true
 	let exe = stagedExecutable(made.path, name: "{heapName}-{sanitizes}", target: hostTarget())
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileOn(shared, source: ProgramSource.held("{heapName}{sourceExtension}", text: heapSource()), output: exe, options: options, errs: errs)
+	let compiled = compileOn(shared, source: ProgramSource.held("{heapName}{project.sourceExtension}", text: heapSource()), output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("sanitize heap: the program does not compile: {joinErrors(errs)}")
 	return (compiled, exe)
 end 'heapBuild'
-
-// linksDoor is whether the map of the executable exe, which --emit-map writes beside it, names the runtime's function that
-// the entry door is.
-function linksDoor(exe String, door ir.Rt) returns bool
-	for line in readText("{exe}{ast.mapExtension}").lines() 'symbols'
-		if line.endsWith(" {ir.rtSymbol(door)}") then return true
-	end 'symbols'
-	return false
-end 'linksDoor'
 
 test '--emit-ir of a program that allocates a record shows the record on its alloc'
 	var made = TestDirectory.make("sanitize-heap", of: "emit-ir")
@@ -131,7 +122,7 @@ end 'sanitizerHooks'
 
 function plainFormOf(runtime String, hook String) returns PlainForm
 	let signature = "{functionStart}{hook}("
-	for file in filesEndingIn(runtime, suffix: sourceExtension) 'files'
+	for file in filesEndingIn(runtime, suffix: project.sourceExtension) 'files'
 		var found = false
 		for line in readText(file).lines() 'lines'
 			if line.startsWith(signature) 'signature'
@@ -146,18 +137,6 @@ function plainFormOf(runtime String, hook String) returns PlainForm
 	end 'files'
 	panic("sanitize heap: no file of {runtime} declares the hook {hook}")
 end 'plainFormOf'
-
-// filesEndingIn are the paths of the files of dir whose names end in suffix, in the order of their names.
-function filesEndingIn(dir String, suffix String) returns ast.StringList
-	var files = ast.StringList.create(0)
-	let listed = try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("cannot read {dir}")
-	for entry in listed 'entries'
-		let name = ast.lastComponent(entry.path).clone()
-		if name.endsWith(suffix) then files.push(FilePath.joinedSpelling(dir, name: name))
-	end 'entries'
-	files.sort()
-	return files
-end 'filesEndingIn'
 
 // bareLine is a line of a runtime file other than the sanitizer's in the bare runtime.
 function bareLine(line String, hooks Hooks) returns String
@@ -203,7 +182,7 @@ function bareRuntime(made TestDirectory, home ast.Home) returns String
 		panic("sanitize: {refusal.message()}")
 	end 'uncopied'
 	let hooks = sanitizerHooks(bare)
-	for file in filesEndingIn(bare, suffix: sourceExtension) 'files'
+	for file in filesEndingIn(bare, suffix: project.sourceExtension) 'files'
 		let text = readText(file)
 		var written = ""
 		if ast.lastComponent(file) == sanitizerFileName 'sanitizer'
@@ -224,7 +203,7 @@ function plainBuildOn(made TestDirectory, home ast.Home, machine ast.Target, sid
 	let shared = prepareSharedRuntime(machine.clone(), given: made.process.options(home.clone(), cache: TestCache.cold))
 	let exe = stagedExecutable(made.path, name: heapName, target: machine.clone())
 	var errs = diag.ErrorList.create(0)
-	_ = compileOn(shared, source: ProgramSource.held("{heapName}{sourceExtension}", text: heapSource()), output: exe, options: testOptions(shared.blankOptions()), errs: errs)
+	_ = compileOn(shared, source: ProgramSource.held("{heapName}{project.sourceExtension}", text: heapSource()), output: exe, options: testOptions(shared.blankOptions()), errs: errs)
 	if errs.count() > 0 then panic("sanitize heap: the program does not compile for {machine.name()} on the {side} runtime: {joinErrors(errs)}")
 	return try File.readBinary(try FilePath.from(exe) otherwise panic("sanitize heap: {exe} is not a path")) otherwise panic("sanitize heap: cannot read {exe}")
 end 'plainBuildOn'

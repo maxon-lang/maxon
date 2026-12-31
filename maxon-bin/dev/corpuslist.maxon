@@ -11,7 +11,7 @@ union ReachListing
 end 'ReachListing'
 
 // corpusListCommand is `corpus --list`, which runs nothing: it prints each case it lists, one a line, in the order of the corpus.
-function corpusListCommand(rest StringArray, given Options) returns ExitCode
+function corpusListCommand(rest StringArray, given driver.Options) returns ExitCode
 	var modules = ast.StringList.create(0)
 	var paths = ast.StringList.create(0)
 	var includesNetwork = false
@@ -21,15 +21,15 @@ function corpusListCommand(rest StringArray, given Options) returns ExitCode
 		if arg == commandline.testListFlag then continue 'arguments'
 		if arg == commandline.networkFlag 'network'
 			includesNetwork = true
-		end 'network' else if arg.startsWith(commandline.reachingFlag) 'reaching'
-			for name in (try arg.cutPrefix(commandline.reachingFlag) otherwise panic("driver: the flag begins with its prefix")).split(commaText) 'names'
+		end 'network' else if arg.startsWith(reachingFlag) 'reaching'
+			for name in (try arg.cutPrefix(reachingFlag) otherwise panic("driver: the flag begins with its prefix")).split(driver.commaText) 'names'
 				if name != "" and not modules.contains(name) then modules.push(name.clone())
 			end 'names'
-		end 'reaching' else if arg.startsWith(commandline.shardFlag) 'shard'
-			shard = try parseShard(try arg.cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix")) otherwise return refusedShard(try arg.cutPrefix(commandline.shardFlag) otherwise panic("driver: the flag begins with its prefix"), command: commandline.corpusCommandName)
+		end 'reaching' else if arg.startsWith(shardFlag) 'shard'
+			shard = try parseShard(try arg.cutPrefix(shardFlag) otherwise panic("driver: the flag begins with its prefix")) otherwise return refusedShard(try arg.cutPrefix(shardFlag) otherwise panic("driver: the flag begins with its prefix"), command: commandline.corpusCommandName)
 		end 'shard' else if arg.startsWith(optionPrefix) 'other'
-			printError("{commandline.corpusCommandName}: {commandline.testListFlag} takes {commandline.reachingFlag}<module>,..., {commandline.shardFlag}<k>/<n>, {commandline.networkFlag} and the paths of the corpus, not {arg}\n")
-			return commandline.refusedExitCodeOf(commandline.corpusCommandName)
+			printError("{commandline.corpusCommandName}: {commandline.testListFlag} takes {reachingFlag}<module>,..., {shardFlag}<k>/<n>, {commandline.networkFlag} and the paths of the corpus, not {arg}\n")
+			return commandline.refusedExitCode
 		end 'other' else 'path'
 			paths.push(arg.clone())
 		end 'path'
@@ -51,7 +51,7 @@ function printCases(cases ast.StringList)
 	var out = ByteArray.create(0)
 	for path in cases 'cases'
 		out.appendString(path)
-		out.push(newlineByte)
+		out.push(driver.newlineByte)
 	end 'cases'
 	print(String.from(out))
 end 'printCases'
@@ -82,7 +82,7 @@ function takenCases(paths ast.StringList, shard SuiteShard, includesNetwork bool
 	var kept = CorpusEntries.create(0)
 	for entry in taken 'cases'
 		var walkErrs = diag.ErrorList.create(0)
-		let expect = readExpectation(entry.file, errs: walkErrs)
+		let expect = driver.readExpectation(entry.file, errs: walkErrs)
 		if walkErrs.count() > 0 then return TakenCases.refused(refusedWalkText(walkErrs))
 		if entry.leftForHand(expect, includesManual: false) then continue 'cases'
 		if expect.reachesNetwork and not includesNetwork then continue 'cases'
@@ -97,8 +97,8 @@ function takenCases(paths ast.StringList, shard SuiteShard, includesNetwork bool
 end 'takenCases'
 
 // runsFor is whether the run takes the case for its target or, a test of the runtime, on the machine model.
-function runsFor(entry CorpusEntry, expect Expectation, options CorpusOptions) returns bool
-	if corpusRunsOn(expect, target: options.target) then return true
+function runsFor(entry CorpusEntry, expect driver.Expectation, options CorpusOptions) returns bool
+	if driver.corpusRunsOn(expect, target: options.target) then return true
 	var placed = expect.clone()
 	var places = project.Places.new()
 	placed.runtimeTier = project.tierOf(options.base.home, path: entry.file, places: places).isRuntimeTest()
@@ -123,21 +123,21 @@ end 'casesRunning'
 // named by its directory below the library's root (`net/http`). The library is parsed and resolved once, and each case is added to
 // a copy of it and resolved, and compiled no further. A case that does not parse reaches nothing, and neither does a program of the
 // runtime's tier, which is compiled without the library.
-function casesReaching(paths ast.StringList, modules ast.StringList, shard SuiteShard, includesNetwork bool, options Options) returns ReachListing
+function casesReaching(paths ast.StringList, modules ast.StringList, shard SuiteShard, includesNetwork bool, options driver.Options) returns ReachListing
 	var dir as String
 	match options.home.library 'library'
 		located(found) then dir = found.clone()
-		absent then return ReachListing.refused("{commandline.testListFlag}: no standard library beside the compiler, whose modules {commandline.reachingFlag} names")
+		absent then return ReachListing.refused("{commandline.testListFlag}: no standard library beside the compiler, whose modules {reachingFlag} names")
 	end 'library'
 	var errs = diag.ErrorList.create(0)
-	var base = projectFor(options)
+	var base = driver.projectFor(options)
 	_ = project.loadProjectInto(base, rootPath: dir, testsRoot: project.TestsRoot.undecided, errs: errs)
 	resolve.resolveFrom(base, first: 0, errs: errs)
-	if errs.count() > 0 then return ReachListing.refused("{commandline.testListFlag}: the library does not resolve: {joinErrors(errs)}")
+	if errs.count() > 0 then return ReachListing.refused("{commandline.testListFlag}: the library does not resolve: {driver.joinErrors(errs)}")
 	var targets = ast.SlotList.create(0)
 	for name in modules 'modules'
-		if name == ast.libraryCoreModule or name == ast.libraryHelpersModule then return ReachListing.refused("{commandline.reachingFlag}{name}: every module of the library depends on its base, {ast.libraryCoreModule} and {ast.libraryHelpersModule}, so a change of it is held by the library's tier of the corpus (tests/library), not by the cases that reach it")
-		let m = try libraryModuleNamed(base, name: name) otherwise return ReachListing.refused("{commandline.reachingFlag}{name}: no module of the standard library has the directory {name} below {dir}; a module is named by its directory below the library's root, as net/http")
+		if name == ast.libraryCoreModule or name == ast.libraryHelpersModule then return ReachListing.refused("{reachingFlag}{name}: every module of the library depends on its base, {ast.libraryCoreModule} and {ast.libraryHelpersModule}, so a change of it is held by the library's tier of the corpus (tests/library), not by the cases that reach it")
+		let m = try libraryModuleNamed(base, name: name) otherwise return ReachListing.refused("{reachingFlag}{name}: no module of the standard library has the directory {name} below {dir}; a module is named by its directory below the library's root, as net/http")
 		targets.push(m)
 	end 'modules'
 	var taken as CorpusEntries
@@ -159,25 +159,25 @@ function casesReaching(paths ast.StringList, modules ast.StringList, shard Suite
 end 'casesReaching'
 
 // libraryModuleNamed is the place of the library module whose directory below the library's root is name, with slashes.
-function libraryModuleNamed(p ast.Project, name String) returns Count throws Miss
+function libraryModuleNamed(p ast.Project, name String) returns Count throws driver.Miss
 	for m in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(m)
 		if module.tier.isLibrary and not module.isQualifierRoot() and ast.libraryPathOf(module).replace(".", with: "/") == name then return m
 	end 'modules'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'libraryModuleNamed'
 
 // caseReaches is whether the case, added to the resolved library at libraryDir and resolved, names one of the targets, directly or
 // through the modules it names. A program of the library's tier is staged in the library, in the module its tier line names, as the
 // corpus compiles it (stageInLibrary): on a copy of base, or, where that module has files of tests, which base was resolved
 // without, on a library of its own, discovered as base was, so that its modules are in base's places.
-function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList, libraryDir String, options Options) returns bool throws CommandRefusal
+function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList, libraryDir String, options driver.Options) returns bool throws driver.CommandRefusal
 	var module = ""
 	var places = project.Places.new()
-	if project.tierOf(options.home, path: entry.file, places: places).isStagedInLibrary() then module = project.libraryStagingOf(try readGivenText(entry.file)).module.clone()
-	let ownsLibrary = holdsStagedTests(base, module: module)
-	var p = projectFor(options)
-	if not ownsLibrary then p = copyOfProject(base)
+	if project.tierOf(options.home, path: entry.file, places: places).isStagedInLibrary() then module = project.libraryStagingOf(try driver.readGivenText(entry.file)).module.clone()
+	let ownsLibrary = driver.holdsStagedTests(base, module: module)
+	var p = driver.projectFor(options)
+	if not ownsLibrary then p = driver.copyOfProject(base)
 	let resolvedFrom = p.moduleCount()
 	var errs = diag.ErrorList.create(0)
 	var walk = project.Walk.new()
@@ -189,7 +189,7 @@ function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList, 
 	project.parseModules(p, first: resolvedFrom, memory: memory, errs: errs)
 	if errs.count() > 0 then return false
 	resolve.resolveFrom(p, first: resolvedFrom, errs: errs)
-	var reached = Placed.filled(p.moduleCount(), value: false)
+	var reached = driver.Placed.filled(p.moduleCount(), value: false)
 	var pending = ast.SlotList.create(0)
 	for m in first upto p.moduleCount() 'program'
 		pending.push(m)
@@ -210,5 +210,5 @@ end 'casePath'
 // refusedWalkText is the diagnostics of the directories a walk of the corpus refused.
 function refusedWalkText(consumes refusals diag.ErrorList) returns String
 	var errs = refusals
-	return diagnosticsText(errs, sections: SourceSections.create(0))
+	return driver.diagnosticsText(errs, sections: driver.SourceSections.create(0))
 end 'refusedWalkText'

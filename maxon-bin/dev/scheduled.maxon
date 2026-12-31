@@ -53,7 +53,7 @@ let verificationLead = "verifies-"
 function scheduledRecordLines(options CorpusOptions) returns ast.StringList
 	var lines = ast.StringList.create(0)
 	lines.push("target {options.target.name()}")
-	lines.push("compiler {compilerIdentity().hex()}")
+	lines.push("compiler {driver.compilerIdentity().hex()}")
 	lines.push("switches {options.runtimeSwitches.text()}")
 	lines.push(verificationLine("ir", verifies: options.verifiesIr))
 	lines.push(verificationLine("spans", verifies: options.verifiesIr and options.base.debugInfo))
@@ -72,16 +72,16 @@ end 'heldToRecord'
 
 // programDigest is the digest of the files of a program, those its directives are read from, and of the support files of home
 // that each names, which are compiled with it.
-function programDigest(files ast.StringList, home ast.Home) returns String throws CommandRefusal
+function programDigest(files ast.StringList, home ast.Home) returns String throws driver.CommandRefusal
 	var hasher = table.Hasher.new()
 	var walk = project.Walk.new()
 	// A name of no support file fails the compile of the program, which then has no case to hold a digest.
 	var unnamed = diag.ErrorList.create(0)
 	for file in files 'files'
-		let text = try readGivenText(file)
+		let text = try driver.readGivenText(file)
 		hasher.addText(text)
 		for support in project.supportFilesOf(home, path: file, text: text, memory: project.SourceFiles.disk(), walk: walk, errs: unnamed) 'support'
-			hasher.addText(try readGivenText(support))
+			hasher.addText(try driver.readGivenText(support))
 		end 'support'
 	end 'files'
 	return hasher.digest().hex()
@@ -89,15 +89,15 @@ end 'programDigest'
 
 // emptyScheduledDirectory makes dir the empty directory that a run keeps its executables in, or throws why it cannot: a directory
 // that holds anything is not one it may write its record over.
-function emptyScheduledDirectory(dir String) throws RunFault
-	let at = try FilePath.from(dir) otherwise throw RunFault.failed("{dir} is not a path")
+function emptyScheduledDirectory(dir String) throws driver.RunFault
+	let at = try FilePath.from(dir) otherwise throw driver.RunFault.failed("{dir} is not a path")
 	if not project.isOnDisk(dir) 'absent'
-		try Directory.createAll(at) otherwise throw RunFault.failed("the directory {dir} cannot be made")
+		try Directory.createAll(at) otherwise throw driver.RunFault.failed("the directory {dir} cannot be made")
 		return
 	end 'absent'
-	let listed = try Directory.list(at) otherwise throw RunFault.failed("{dir} is no directory that can be listed")
+	let listed = try Directory.list(at) otherwise throw driver.RunFault.failed("{dir} is no directory that can be listed")
 	for _ in listed 'entries'
-		throw RunFault.failed("the directory {dir} is not empty, and a run keeps its executables in an empty one")
+		throw driver.RunFault.failed("the directory {dir} is not empty, and a run keeps its executables in an empty one")
 	end 'entries'
 end 'emptyScheduledDirectory'
 
@@ -109,7 +109,7 @@ end 'keptPath'
 // keepCase writes into the directory of a run that keeps executables what a run of the behaviours is to find of the program
 // expect of file, test index of the whole run, whose executable is at exe, where that run would compile it; or throws why it cannot. The
 // executable is kept only where the link gave the program the scheduler.
-function keepCase(options CorpusOptions, index Count, expect Expectation, file String, scheduled bool, startsHostProcess bool, exe String) throws RunFault
+function keepCase(options CorpusOptions, index Count, expect driver.Expectation, file String, scheduled bool, startsHostProcess bool, exe String) throws driver.RunFault
 	match options.scheduled 'scheduled'
 		keeps(dir) then try writeKeptCase(dir, index: index, expect: expect, file: file, scheduled: scheduled, startsHostProcess: startsHostProcess, exe: exe, options: options)
 		none or
@@ -117,23 +117,23 @@ function keepCase(options CorpusOptions, index Count, expect Expectation, file S
 	end 'scheduled'
 end 'keepCase'
 
-function writeKeptCase(dir String, index Count, expect Expectation, file String, scheduled bool, startsHostProcess bool, exe String, options CorpusOptions) throws RunFault
+function writeKeptCase(dir String, index Count, expect driver.Expectation, file String, scheduled bool, startsHostProcess bool, exe String, options CorpusOptions) throws driver.RunFault
 	if not mayScheduleBehaviours(expect, file: file) then return
 	if scheduled 'runnable'
-		let held = keptPath(dir, name: "{index}{executableExtension(options.target)}")
-		try copyFileTo(exe, destination: held.path, mode: FilePermission.executable) otherwise (uncopied) 'failed'
-			throw RunFault.failed(uncopied.message())
+		let held = keptPath(dir, name: "{index}{driver.executableExtension(options.target)}")
+		try driver.copyFileTo(exe, destination: held.path, mode: FilePermission.executable) otherwise (uncopied) 'failed'
+			throw driver.RunFault.failed(uncopied.message())
 		end 'failed'
 	end 'runnable'
 	let link = keptScheduled if scheduled else keptUnscheduled
 	let digest = try programDigest(expect.files, home: options.base.home) otherwise (refusal) 'unread'
-		throw RunFault.failed(refusal.message())
+		throw driver.RunFault.failed(refusal.message())
 	end 'unread'
-	try File.writeText(keptPath(dir, name: "{index}{scheduledCaseSuffix}"), content: "{file}\n{link}\n{startsHostProcess}\n{digest}\n") otherwise throw RunFault.failed("cannot write the case of {file} into {dir}")
+	try File.writeText(keptPath(dir, name: "{index}{scheduledCaseSuffix}"), content: "{file}\n{link}\n{startsHostProcess}\n{digest}\n") otherwise throw driver.RunFault.failed("cannot write the case of {file} into {dir}")
 end 'writeKeptCase'
 
 // writeScheduledRecord writes the record of the executables that a run kept, or throws why it cannot.
-function writeScheduledRecord(options CorpusOptions) throws RunFault
+function writeScheduledRecord(options CorpusOptions) throws driver.RunFault
 	match options.scheduled 'scheduled'
 		keeps(dir) then try writeRecord(dir, options: options)
 		none or
@@ -141,38 +141,38 @@ function writeScheduledRecord(options CorpusOptions) throws RunFault
 	end 'scheduled'
 end 'writeScheduledRecord'
 
-function writeRecord(dir String, options CorpusOptions) throws RunFault
-	let text = "{scheduledRecordLines(options).joined(separator: newlineText)}\n"
-	try File.writeText(keptPath(dir, name: scheduledRecordName), content: text) otherwise throw RunFault.failed("cannot write the record of {dir}")
+function writeRecord(dir String, options CorpusOptions) throws driver.RunFault
+	let text = "{scheduledRecordLines(options).joined(separator: driver.newlineText)}\n"
+	try File.writeText(keptPath(dir, name: scheduledRecordName), content: text) otherwise throw driver.RunFault.failed("cannot write the record of {dir}")
 end 'writeRecord'
 
 // recordRefusal throws why the run of options cannot run what the record of dir says was compiled.
-function recordRefusal(dir String, options CorpusOptions) throws RunFault
-	let held = try File.readText(keptPath(dir, name: scheduledRecordName)) otherwise throw RunFault.failed("{dir} holds no record: give the directory of a run of the corpus that ran to its end, without {commandline.behavioursFlag}")
-	let lines = held.split(newlineText)
+function recordRefusal(dir String, options CorpusOptions) throws driver.RunFault
+	let held = try File.readText(keptPath(dir, name: scheduledRecordName)) otherwise throw driver.RunFault.failed("{dir} holds no record: give the directory of a run of the corpus that ran to its end, without {behavioursFlag}")
+	let lines = held.split(driver.newlineText)
 	let wanted = scheduledRecordLines(options)
 	for i in 0 upto wanted.count() 'lines'
-		let line = try lines.get(i) otherwise throw RunFault.failed("the record of {dir} is cut short")
-		if line != wanted.get(i) and heldToRecord(wanted.get(i)) then throw RunFault.failed("the executables of {dir} were compiled with `{line}`, and this run has `{wanted.get(i)}`")
+		let line = try lines.get(i) otherwise throw driver.RunFault.failed("the record of {dir} is cut short")
+		if line != wanted.get(i) and heldToRecord(wanted.get(i)) then throw driver.RunFault.failed("the executables of {dir} were compiled with `{line}`, and this run has `{wanted.get(i)}`")
 	end 'lines'
 end 'recordRefusal'
 
 // readKeptCases adds to kept what dir holds, for a run of options, or throws why that run cannot run it.
-function readKeptCases(dir String, options CorpusOptions, mutates kept KeptCases) throws RunFault
+function readKeptCases(dir String, options CorpusOptions, mutates kept KeptCases) throws driver.RunFault
 	try recordRefusal(dir, options: options)
 	let at = try FilePath.from(dir) otherwise panic("test: {dir} is not a path")
-	let listed = try Directory.list(at) otherwise throw RunFault.failed("{dir} cannot be listed")
+	let listed = try Directory.list(at) otherwise throw driver.RunFault.failed("{dir} cannot be listed")
 	for entry in listed 'entries'
 		let name = entry.filename()
 		if not name.endsWith(scheduledCaseSuffix) then continue 'entries'
 		let malformed = "{entry.path} is no case of a run of the corpus"
-		let text = try File.readText(entry) otherwise throw RunFault.failed(malformed)
-		let lines = text.split(newlineText)
-		let file = try lines.get(0) otherwise throw RunFault.failed(malformed)
-		let link = try lines.get(1) otherwise throw RunFault.failed(malformed)
-		let starts = try lines.get(2) otherwise throw RunFault.failed(malformed)
-		let digest = try lines.get(3) otherwise throw RunFault.failed(malformed)
-		if (link != keptScheduled and link != keptUnscheduled) or (starts != "true" and starts != "false") then throw RunFault.failed(malformed)
+		let text = try File.readText(entry) otherwise throw driver.RunFault.failed(malformed)
+		let lines = text.split(driver.newlineText)
+		let file = try lines.get(0) otherwise throw driver.RunFault.failed(malformed)
+		let link = try lines.get(1) otherwise throw driver.RunFault.failed(malformed)
+		let starts = try lines.get(2) otherwise throw driver.RunFault.failed(malformed)
+		let digest = try lines.get(3) otherwise throw driver.RunFault.failed(malformed)
+		if (link != keptScheduled and link != keptUnscheduled) or (starts != "true" and starts != "false") then throw driver.RunFault.failed(malformed)
 		let stem = try name.cutSuffix(scheduledCaseSuffix) otherwise panic("driver: the kept case {name} does not end with {scheduledCaseSuffix}")
 		kept.insert(file.clone(), value: KeptCase.make(stem.clone(), scheduled: link == keptScheduled, startsHostProcess: starts == "true", digest: digest.clone()))
 	end 'entries'
@@ -181,7 +181,7 @@ end 'readKeptCases'
 // keptDifference throws how what the run of jobs compiles differs from what its directory holds. It returns where a run of the
 // behaviours from the directory runs exactly what one that compiles would: every program it would compile is held, unchanged, and
 // every executable the directory holds is one it runs.
-function keptDifference(jobs Jobs, kept KeptCases, options CorpusOptions) throws RunFault
+function keptDifference(jobs Jobs, kept KeptCases, options CorpusOptions) throws driver.RunFault
 	var differences = ast.StringList.create(0)
 	var claimed = TestSet.new()
 	for job in jobs 'jobs'
@@ -196,7 +196,7 @@ function keptDifference(jobs Jobs, kept KeptCases, options CorpusOptions) throws
 		if kept.valueAt(slot).scheduled and not claimed.has(file) then differences.push("{file}: the directory holds its executable, and this run does not run it")
 	end 'held'
 	if differences.count() == 0 then return
-	throw RunFault.failed(differences.joined(separator: newlineText))
+	throw driver.RunFault.failed(differences.joined(separator: driver.newlineText))
 end 'keptDifference'
 
 function checkKeptJob(job CorpusJob, kept KeptCases, options CorpusOptions, mutates claimed TestSet, mutates differences ast.StringList)

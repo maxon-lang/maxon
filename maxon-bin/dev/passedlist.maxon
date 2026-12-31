@@ -66,39 +66,39 @@ union PassedRowsRead
 end 'PassedRowsRead'
 
 // hostRank is where the name stands among the recording hosts, and throws for a name that is none.
-function hostRank(name String) returns Count throws Miss
+function hostRank(name String) returns Count throws driver.Miss
 	let hosts = recordingHosts()
 	var at = 0 as Count
 	for host in hosts 'hosts'
 		if host == name then return at
-		at = offsetBy(at, by: 1)
+		at = driver.offsetBy(at, by: 1)
 	end 'hosts'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'hostRank'
 
 // scopeFault throws why the text after a row's marker is no scope, which is one or more recording hosts, each once,
 // in the order of recordingHosts.
-function scopeFault(scope String) throws RunFault
+function scopeFault(scope String) throws driver.RunFault
 	let order = recordingHosts().joined(separator: scopeSeparator)
-	if scope == "" then throw RunFault.failed("the scope names no target (a scope is some of {order})")
+	if scope == "" then throw driver.RunFault.failed("the scope names no target (a scope is some of {order})")
 	var next = 0 as Count
 	let named = scope.split(scopeSeparator)
 	for name in named 'names'
 		let position = try hostRank(name) otherwise 'unknown'
-			throw RunFault.failed("\"{name}\" is no target that records (a scope is some of {order})")
+			throw driver.RunFault.failed("\"{name}\" is no target that records (a scope is some of {order})")
 		end 'unknown'
 		if position < next 'order'
-			throw RunFault.failed("\"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
+			throw driver.RunFault.failed("\"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
 		end 'order'
-		next = offsetBy(position, by: 1)
+		next = driver.offsetBy(position, by: 1)
 	end 'names'
 end 'scopeFault'
 
 // parsePassedRow reads a row of the list, or says why it is not one.
 function parsePassedRow(line String) returns PassedRowRead
-	let at = try findText(line, needle: scopeMarker) otherwise return keyedRow(line, scope: "")
+	let at = try driver.findText(line, needle: scopeMarker) otherwise return keyedRow(line, scope: "")
 	if at == 0 then return PassedRowRead.malformed("{line}: the row has no test before its scope")
-	let scope = line.sliceBytes(offsetBy(at, by: scopeMarker.byteLength()), endPos: line.byteLength())
+	let scope = line.sliceBytes(driver.offsetBy(at, by: scopeMarker.byteLength()), endPos: line.byteLength())
 	try scopeFault(scope) otherwise (fault) 'refused'
 		return PassedRowRead.malformed("{line}: {fault.message()}")
 	end 'refused'
@@ -119,7 +119,7 @@ function hostsNamedBy(first String, second String) returns ast.StringList
 	var names = ast.StringList.create(0)
 	let hosts = recordingHosts()
 	for name in hosts 'order'
-		if listsTarget(first, target: name) or listsTarget(second, target: name) then names.push(name.clone())
+		if driver.listsTarget(first, target: name) or driver.listsTarget(second, target: name) then names.push(name.clone())
 	end 'order'
 	return names
 end 'hostsNamedBy'
@@ -159,9 +159,9 @@ end 'withOneRowToATest'
 function passedRowsOf(text String) returns PassedRowsRead
 	var rows = PassedRows.create(0)
 	var number = 0 as Count
-	let lines = withoutCarriageReturns(text, loneToo: false).split(newlineText)
+	let lines = driver.withoutCarriageReturns(text, loneToo: false).split(driver.newlineText)
 	for line in lines 'lines'
-		number = offsetBy(number, by: 1)
+		number = driver.offsetBy(number, by: 1)
 		if line != "" 'named'
 			match consumes parsePassedRow(line) 'row'
 				row(value) then rows.push(value)
@@ -175,12 +175,12 @@ end 'passedRowsOf'
 // holdsRow is whether the target is held to a row of this scope: every target is to an unscoped row, and only those it names to a
 // scoped one.
 function holdsRow(scope String, target String) returns bool
-	return scope == "" or listsTarget(scope, target: target)
+	return scope == "" or driver.listsTarget(scope, target: target)
 end 'holdsRow'
 
 // recordingRuns are the recording hosts that the test runs on, in the order of recordingHosts: those that its own markers
 // (unsupported-targets, a facility the target's system lacks) leave in (runTargets).
-function recordingRuns(test SpecTest) returns ast.StringList
+function recordingRuns(test driver.SpecTest) returns ast.StringList
 	let runs = runTargets(test)
 	let hosts = recordingHosts()
 	var names = ast.StringList.create(0)

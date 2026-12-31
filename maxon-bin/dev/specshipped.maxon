@@ -11,15 +11,15 @@ end 'ErrorsCompiledBy'
 // errorsCompiledBy is who compiles the test of source for target in the run corpus, and unsaid for a test that expects no compile
 // error there or a run that shares the library. The runner compiles a case that is no program a `build` of a directory compiles:
 // one staged in a library or runtime tier, and one with a file that a walk of its directory leaves out.
-function errorsCompiledBy(test SpecTest, source String, target ast.Target, corpus CorpusOptions) returns ErrorsCompiledBy
-	if not corpus.unshared or not hasFence(test, base: compilerErrorFence, target: target) then return ErrorsCompiledBy.unsaid
-	if stagedInLibrary(test) or stagedSections(source).count() > 0 or not walkReads(splitSections(source)) then return ErrorsCompiledBy.thisProcess
+function errorsCompiledBy(test driver.SpecTest, source String, target ast.Target, corpus CorpusOptions) returns ErrorsCompiledBy
+	if not corpus.unshared or not driver.hasFence(test, base: driver.compilerErrorFence, target: target) then return ErrorsCompiledBy.unsaid
+	if driver.stagedInLibrary(test) or driver.stagedSections(source).count() > 0 or not walkReads(driver.splitSections(source)) then return ErrorsCompiledBy.thisProcess
 	return ErrorsCompiledBy.shippedCompiler
 end 'errorsCompiledBy'
 
 // walkReads is whether a walk of the directory of a multi-file case reads every one of its files, all of which the runner
 // gives its compile.
-function walkReads(sections SourceSections) returns bool
+function walkReads(sections driver.SourceSections) returns bool
 	for section in sections 'files'
 		let names = section.name.split("/")
 		for i in 0 upto names.count() 'names'
@@ -33,7 +33,7 @@ end 'walkReads'
 
 // takeShippedCompiler makes the run's copy of the shipped compiler where a test of jobs is compiled by it, for the run's target
 // or, in a compile-only run that compiles again for the host, for the host's.
-function takeShippedCompiler(mutates corpus CorpusOptions, jobs Jobs, files SpecFiles) throws RunFault
+function takeShippedCompiler(mutates corpus CorpusOptions, jobs Jobs, files SpecFiles) throws driver.RunFault
 	for job in jobs 'jobs'
 		let comes = match job 'job'
 			spec(value) gives compiledByShipped(value, files: files, corpus: corpus)
@@ -50,7 +50,7 @@ function compiledByShipped(job SpecJob, files SpecFiles, corpus CorpusOptions) r
 	if job.isLeftOut() or not job.test.hasSource then return false
 	let file = try files.get(job.file) otherwise panic("files: index out of range")
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish).clone()
-	for target in [corpus.target.clone(), hostTarget()] 'targets'
+	for target in [corpus.target.clone(), driver.hostTarget()] 'targets'
 		if errorsCompiledBy(job.test, source: source, target: target, corpus: corpus) == ErrorsCompiledBy.shippedCompiler then return true
 	end 'targets'
 	return false
@@ -70,10 +70,10 @@ let shippedProcessors = 1 as Count
 // exe for the length of the compile, with the options the runner compiles it with and the run's build cache at cacheDir, which
 // the compilers of the run share. It throws what the compiler said where it did not refuse the program with diagnostics and
 // the exit code of those.
-function shippedErrors(scratches scratch.Registry.handle, cacheDir String, test SpecTest, text String, program CaseProgram, exe String, serial Count, options Options, corpus CorpusOptions) returns diag.ErrorList throws RunFault
+function shippedErrors(scratches scratch.Registry.handle, cacheDir String, test driver.SpecTest, text String, program CaseProgram, exe String, serial Count, options driver.Options, corpus CorpusOptions) returns diag.ErrorList throws driver.RunFault
 	let at = try FilePath.from("{exe}{shippedCaseSuffix}") otherwise panic("spec: {exe} is no path")
 	let directory = try scratch.freshRegistered(scratches, directory: at) otherwise (unmade) 'unmade'
-		throw RunFault.failed("the case cannot be written for the shipped compiler: {unmade.message()}")
+		throw driver.RunFault.failed("the case cannot be written for the shipped compiler: {unmade.message()}")
 	end 'unmade'
 	let fragment = FilePath.joinedSpelling(directory, name: shippedFragmentName)
 	let single = program.sections.count() == 0
@@ -83,30 +83,30 @@ function shippedErrors(scratches scratch.Registry.handle, cacheDir String, test 
 		files.push(project.SourceFile.make(fragment.clone(), text: fragmentText(test, source: program.source, declaration: program.declaration)))
 	end 'fragment'
 	for file in files 'files'
-		if not writeStagedFile(file.path, text: file.text) then throw RunFault.failed("the case cannot be written for the shipped compiler: {file.path}")
+		if not driver.writeStagedFile(file.path, text: file.text) then throw driver.RunFault.failed("the case cannot be written for the shipped compiler: {file.path}")
 	end 'files'
 	var environment = ["{ir.maxProcsVariable}={shippedProcessors}"]
 	if cacheDir != "" then environment.push("{commandline.cacheRootVariable}={cacheDir}")
 	let input = fragment.clone() if single else directory.clone()
 	let words = try shippedArguments(test, text: text, program: program, input: input, output: FilePath.joinedSpelling(directory, name: shippedOutputName), options: options)
 	let run = compilerRun(corpus.caseCompiler.startedPath(), directory: directory, arguments: words, pins: corpus.pins, serial: serial, environment: environment)
-	removeMadeTree(scratches, directory: FilePath.init(directory))
+	driver.removeMadeTree(scratches, directory: FilePath.init(directory))
 	let said = try shippedRefusal(run)
-	let mapped = replaceText(said, needle: fragment, replacement: fragmentToken) if single else replaceText(replaceText(said, needle: "{directory}{FilePath.separator()}", replacement: projectPrefix()), needle: directory, replacement: projectRoot)
-	return try diag.errorsSaid(mapped) otherwise throw RunFault.failed("the shipped compiler wrote what is no diagnostic: {oneLine(said, limit: detailLimit)}")
+	let mapped = driver.replaceText(said, needle: fragment, replacement: driver.fragmentToken) if single else driver.replaceText(driver.replaceText(said, needle: "{directory}{FilePath.separator()}", replacement: driver.projectPrefix()), needle: directory, replacement: driver.projectRoot)
+	return try diag.errorsSaid(mapped) otherwise throw driver.RunFault.failed("the shipped compiler wrote what is no diagnostic: {oneLine(said, limit: detailLimit)}")
 end 'shippedErrors'
 
 // shippedArguments are the words of the command of the shipped compiler that compiles input as options compile the test. A test
 // that expects a finding of the lint tier is one that only `lint` makes, and one with a file of tests only `check --tests` or
 // `lint --tests` read.
-function shippedArguments(test SpecTest, text String, program CaseProgram, input String, output String, options Options) returns StringArray throws RunFault
+function shippedArguments(test driver.SpecTest, text String, program CaseProgram, input String, output String, options driver.Options) returns StringArray throws driver.RunFault
 	let lints = expectsLintFinding(test, text: text, target: options.target)
 	var holdsTests = false
 	for i in 0 upto program.sections.count() 'sections'
 		if ast.endsWithMaxtest(program.sections.get(i).name) then holdsTests = true
 	end 'sections'
 	if (lints or holdsTests) and options.bootstrap 'unsayable'
-		throw RunFault.failed("no command of the shipped compiler compiles a `{bootstrapDirective}` case that expects a finding of the lint tier or holds a file of tests")
+		throw driver.RunFault.failed("no command of the shipped compiler compiles a `{driver.bootstrapDirective}` case that expects a finding of the lint tier or holds a file of tests")
 	end 'unsayable'
 	if lints 'lint'
 		var words = [commandline.lintCommandName.clone(), input.clone()]
@@ -136,7 +136,7 @@ function shippedArguments(test SpecTest, text String, program CaseProgram, input
 end 'shippedArguments'
 
 // expectsLintFinding is whether the test's maxoncstderr block for target lists a code of the lint tier.
-function expectsLintFinding(test SpecTest, text String, target ast.Target) returns bool
+function expectsLintFinding(test driver.SpecTest, text String, target ast.Target) returns bool
 	let codes = expectedCodes(test, text: text, target: target)
 	for i in 0 upto codes.count() 'codes'
 		if diag.codeTier(codes.get(i).clone()) == diag.CodeTier.lint then return true
@@ -147,23 +147,23 @@ end 'expectsLintFinding'
 // shippedRefusal is the diagnostics that a run of the shipped compiler wrote, and throws what it said where it did anything but refuse
 // the program with them: a program that ran to another exit code, such as that of a panic, wrote on standard output or
 // was ended, gives no diagnostic to read.
-function shippedRefusal(consumes run ExecutableRun) returns String throws RunFault
+function shippedRefusal(consumes run driver.ExecutableRun) returns String throws driver.RunFault
 	return match consumes run 'run'
 		ran(out) gives try refusedBy(out)
-		leftRunning(out, running) throws RunFault.failed("the shipped compiler exited {target.shellExitCodeOf(out.status)} and left processes running: {running.joined(separator: ", ")}: {oneLine(out.stderr, limit: detailLimit)}")
-		cannotStart(reason) throws RunFault.failed("the shipped compiler cannot be started: {reason}")
-		timedOut(report) throws RunFault.failed("the shipped compiler did not end: {report}")
-		lost(report) throws RunFault.failed("the shipped compiler was lost: {report}")
-		cut(report) throws RunFault.failed("the shipped compiler's output was cut: {report}")
+		leftRunning(out, running) throws driver.RunFault.failed("the shipped compiler exited {target.shellExitCodeOf(out.status)} and left processes running: {running.joined(separator: ", ")}: {oneLine(out.stderr, limit: detailLimit)}")
+		cannotStart(reason) throws driver.RunFault.failed("the shipped compiler cannot be started: {reason}")
+		timedOut(report) throws driver.RunFault.failed("the shipped compiler did not end: {report}")
+		lost(report) throws driver.RunFault.failed("the shipped compiler was lost: {report}")
+		cut(report) throws driver.RunFault.failed("the shipped compiler's output was cut: {report}")
 	end 'run'
 end 'shippedRefusal'
 
-function refusedBy(consumes out ProgramOutput) returns String throws RunFault
+function refusedBy(consumes out driver.ProgramOutput) returns String throws driver.RunFault
 	let code = target.shellExitCodeOf(out.status)
-	if code != diagnosticsExitCode 'exit'
-		throw RunFault.failed("the shipped compiler exited with {code}, where an error is expected: {oneLine("{out.stdout}{out.stderr}", limit: detailLimit)}")
+	if code != driver.diagnosticsExitCode 'exit'
+		throw driver.RunFault.failed("the shipped compiler exited with {code}, where an error is expected: {oneLine("{out.stdout}{out.stderr}", limit: detailLimit)}")
 	end 'exit'
-	if not out.stdout.isEmpty() then throw RunFault.failed("the shipped compiler wrote on standard output where an error is expected: {oneLine(out.stdout, limit: detailLimit)}")
-	if out.stderr.isEmpty() then throw RunFault.failed("the shipped compiler refused the program and said nothing")
+	if not out.stdout.isEmpty() then throw driver.RunFault.failed("the shipped compiler wrote on standard output where an error is expected: {oneLine(out.stdout, limit: detailLimit)}")
+	if out.stderr.isEmpty() then throw driver.RunFault.failed("the shipped compiler refused the program and said nothing")
 	return out.stderr.clone()
 end 'refusedBy'

@@ -22,7 +22,7 @@ end 'TestCache'
 // TestProcess is the scratch.Registry, the writer of the build cache and the watch of the signals that a test's compiles run in, as a
 // process's run in those its entry point creates; the test ends it.
 export type TestProcess
-	var registry as scratch.Registry.owner
+	export var registry as scratch.Registry.owner
 	var store as SegmentStore.owner
 	var signals as toolchild.CommandSignals.owner
 
@@ -53,7 +53,7 @@ export type TestProcess
 	end 'writer'
 
 	// scratches is the registry that holds what the test makes (emptyTemporaryDirectory), until removeMadeTree removes it.
-	function scratches() returns scratch.Registry.handle
+	export function scratches() returns scratch.Registry.handle
 		return registry.handle.clone()
 	end 'scratches'
 
@@ -71,7 +71,7 @@ end 'TestProcess'
 // ended removes it. The test works at path: the directory, or the directory of tests in it.
 export type TestDirectory
 	export var process as TestProcess
-	let root as FilePath
+	export let root as FilePath
 	export var path as String
 
 	export static function make(use String, of String) returns TestDirectory
@@ -81,7 +81,7 @@ export type TestDirectory
 		return TestDirectory{process: process, root: root, path: path}
 	end 'make'
 
-	static function ofTests(use String, of String) returns TestDirectory
+	export static function ofTests(use String, of String) returns TestDirectory
 		var made = TestDirectory.make(use, of: of)
 		made.path = made.madeBelow(project.testsDirName)
 		return made
@@ -112,7 +112,7 @@ export function writeTestFile(path String, text String)
 end 'writeTestFile'
 
 // endOfRun says how a run ended, for a test that wanted another end.
-function endOfRun(run ExecutableRun) returns String
+export function endOfRun(run ExecutableRun) returns String
 	return match run 'run'
 		ran(out) gives "ran, exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}"
 		leftRunning(out, running) gives endedLeavingReport(programReportSubject, out: out, entries: running)
@@ -241,7 +241,7 @@ export function checkAllocations(work TestDirectory, name String, source String)
 end 'checkAllocations'
 
 // expectationOf is what a program of the corpus whose lines are these says, each line a directive.
-function expectationOf(lines StringArray) returns Expectation
+export function expectationOf(lines StringArray) returns Expectation
 	var expect = Expectation.new()
 	var stdout = ByteArray.create(0)
 	var stdin = ByteArray.create(0)
@@ -302,9 +302,10 @@ export function interpreterPins() returns HashPins
 end 'interpreterPins'
 
 // optionsFor are the options the driver compiles the programs of command with.
-export function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.unsaid, roster commandline.Roster = commandline.Roster.compiler()) returns Options
+export function optionsFor(command String, asked DebugInfoAsk = DebugInfoAsk.unsaid, roster commandline.Roster = commandline.Roster.compiler(), consumes target ast.Target = ast.Target.host()) returns Options
 	var process = TestProcess.start()
 	var options = process.options(ast.Home.none())
+	options.target = target
 	options.buildsFor(command, asked: asked, roster: roster)
 	process.ended()
 	return options
@@ -314,7 +315,7 @@ export let mapOrderSource = "typealias Counts = Map with String, Count\n\nfuncti
 
 // loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
 // program that does not compile is a panic of the test that what names.
-function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
+export function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
 	try File.writeText(FilePath.init(file), content: source) otherwise panic("{what}: {file} cannot be written")
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
@@ -332,3 +333,1240 @@ export function loweredInItsOwn(use String, of String, source String) returns Co
 	made.ended()
 	return compiled
 end 'loweredInItsOwn'
+
+// treeAt is the path of a file or a tree of the checkout, which a test runs at no fixed place of.
+export function treeAt(path String) returns String
+	let library = foundTier(checkoutHome().library)
+	let root = try (try FilePath.from(library) otherwise panic("the library has no path")).parent() otherwise panic("the library has no directory")
+	return FilePath.joinedSpelling(root.path, name: path)
+end 'treeAt'
+
+function testBuildOptions(given Options) returns Options
+	var options = testOptions(given)
+	if given.cacheDir != "" then takeCache(options, dir: given.cacheDir, compiler: given.compiler)
+	return options
+end 'testBuildOptions'
+
+// compiledRuntime is the runtime compiled with options, for the compiles of a test to share.
+export function compiledRuntime(options Options) returns SharedRuntime
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepare(options, errs: errs)
+	if errs.count() > 0 then panic("the runtime does not compile: {joinErrors(errs)}")
+	return shared
+end 'compiledRuntime'
+
+// settledStore waits until store has written every record put through it, since a compile reads only the records written when
+// it began (StoreIndex.load): a test that compiles again after a compile waits here between them.
+function settledStore(store HeldStore)
+	match store 'store'
+		retained(writer) then awaitAppends(writer)
+		unopened then panic("test: a compile with no writer of the build cache (Options.store) waits for its records")
+	end 'store'
+end 'settledStore'
+
+// loweredOneFile is lowerAndLocate of the program that is the one file text, named path, loaded into p, or nothing where it
+// does not load.
+function loweredOneFile(mutates p ast.Project, path String, text String, options Options, mutates errs diag.ErrorList) returns Generated
+	p.sourceOrder = options.sourceOrder
+	project.loadSourceInto(p, path: path, text: text, errs: errs)
+	if errs.count() > 0 then return Generated.nothing()
+	return lowerAndLocate(p, options: options, errs: errs)
+end 'loweredOneFile'
+
+export let loopbackHost = "127.0.0.1"
+
+// How long a program waits for the test it connects to.
+export let connectMs = 10000
+
+// runtimeSupport is the text of the corpus's support files of the runtime that names names, for a test of the runtime that lies
+// outside the corpus, where a directive names none.
+export function runtimeSupport(names StringArray) returns String
+	let support = FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: project.supportDirName), name: "runtime")
+	var texts = StringArray.create(0)
+	for name in names 'names'
+		texts.push(readText(FilePath.joinedSpelling(support, name: "{name}{project.sourceExtension}")))
+	end 'names'
+	return texts.joined(separator: "\n")
+end 'runtimeSupport'
+
+// requireEach holds text, which what names, to hold each of wanted.
+export function requireEach(text String, wanted StringArray, what String)
+	for needle in wanted 'wanted'
+		if not text.contains(needle) then panic("{what} holds no `{needle}`: {text}")
+	end 'wanted'
+end 'requireEach'
+
+// lineOf is the next line that a reader gives, trimmed.
+export function lineOf(mutates reader ChildOutputReader, what String) returns String
+	return match consumes (try reader.readLine() otherwise panic("runners: the {what} cannot be read")) 'line'
+		line(text) gives text.trim().clone()
+		ended gives panic("runners: the {what} ended without a line")
+	end 'line'
+end 'lineOf'
+
+// compiledRuntimeTest is the test of the runtime at file compiled alone with options, to the executable at output.
+function compiledRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	return CompileStart.alone(options, compilesRuntime: true, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: output, errs: errs)
+end 'compiledRuntimeTest'
+
+// resolved is the address symbol resolves to, which the test needs the link to keep.
+export function resolved(linked backend.Linked, symbol String) returns Count
+	return try linked.resolve(symbol) otherwise panic("model image: {symbol} resolves to nothing the link keeps")
+end 'resolved'
+
+export function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches, cache TestCache = TestCache.run) returns SharedRuntime
+	let given = made.process.options(project.findHome(), cache: cache)
+	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: switches, given: given)
+end 'runtimePreparedWith'
+
+// compilesIn is how many compiles a build ran, as the rows of its metrics file say: one done again is a compile more.
+function compilesIn(metrics FilePath) returns Count
+	return metricsRest(metrics, prefix: "{metricsCompileRow}{metricsColumnSeparator}").count()
+end 'compilesIn'
+
+// cachedOptions are the options of a build of a test's program on the build cache called name below its directory.
+function cachedOptions(made TestDirectory, name String) returns Options
+	var options = made.process.options(stagedHome(made), cache: TestCache.dedicated(made.madeBelow(name)))
+	options.answersErrors = true
+	return options
+end 'cachedOptions'
+
+let cacheFixtureExitCode = 1 as ExitCode
+
+// cacheFixtureWipes is what the check of a runtime's wipes reads of it beside its entries (checkRuntimeWipes).
+function cacheFixtureWipes() returns String
+	return "let {sizeRefusalName} = \"no crypto\"\n\n"
+end 'cacheFixtureWipes'
+
+// cacheFixtureBody is the body of an entry of the runtime that a build of linkOnlyOptions links: it ends the process, but for an
+// entry that must end with the wipe of its stack.
+function cacheFixtureBody(p ast.Project, entry ir.RtFunction) returns String
+	if ir.rtKeyMaterial(entry.entry) != ir.RtKeyMaterial.wipes then return "\t__Raw.exitProcess({cacheFixtureExitCode})\n"
+	var given = ""
+	if entry.result == p.builtins.boolTy 'verdict'
+		given = "\treturn false\n"
+	end 'verdict' else if entry.result != p.builtins.voidTy 'other'
+		panic("the cache test runtime has no result for {entry.name}, which wipes its stack")
+	end 'other'
+	return "\t{wipeCall.replace("`", with: "")}\n{given}"
+end 'cacheFixtureBody'
+
+// cacheFixtureTaken are the functions that the compiler takes by name beyond the entries (lackedTakenNames), on every system.
+// The stop of the growths compares its box with the shared one, by which the check of the growths finds it.
+function cacheFixtureTaken() returns String
+	var symbols = ast.StringList.create(0)
+	for named in ir.NamedFunction.allCases 'named'
+		symbols.push(named.rawValue.clone())
+	end 'named'
+	for tool in ir.ToolFunction.allCases 'tools'
+		symbols.push(tool.rawValue.clone())
+	end 'tools'
+	var source = "function {growthStopName}(box Count)\n\tif box == __Raw.emptyArrayAddress() then __Raw.exitProcess({cacheFixtureExitCode})\nend '{growthStopName}'\n\n".toByteArray()
+	for symbol in symbols 'symbols'
+		let name = try symbol.cutPrefix(ast.runtimeLinkPrefix()) otherwise panic("{symbol} is no link name of the runtime")
+		source.appendString("function {name}()\n\t__Raw.exitProcess({cacheFixtureExitCode})\nend '{name}'\n\n")
+	end 'symbols'
+	return String.from(source)
+end 'cacheFixtureTaken'
+
+// Builds that only inspect their artifacts can exercise the runtime ABI and cache without linking the checkout's runtime.
+export function linkOnlyOptions(made TestDirectory, name String) returns Options
+	var options = cachedOptions(made, name: name)
+	let runtime = made.root.join(project.runtimeDirName)
+	table.madeDirectory(runtime)
+	let p = ast.Project.new("", home: ast.Home.none(), target: options.target.clone())
+	var source = cacheFixtureWipes().toByteArray()
+	for entry in ir.rtFunctions(p.builtins) 'entries'
+		let signature = runtimeSignature(p, want: entry)
+		source.appendString("{signature}\n{cacheFixtureBody(p, entry: entry)}end '{entry.name}'\n\n")
+	end 'entries'
+	source.appendString(cacheFixtureTaken())
+	try File.writeText(runtime.join("cache.maxon"), content: String.from(source)) otherwise panic("the cache test runtime cannot be written")
+	options.home.runtime = ast.HomePath.located(runtime.path.clone())
+	return options
+end 'linkOnlyOptions'
+
+export function fileBytes(path String) returns ByteArray
+	return try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")
+end 'fileBytes'
+
+// otherTarget is a target the compiler has that is not the host's.
+export function otherTarget() returns ast.Target
+	for target in ast.knownTargets() 'targets'
+		if target.name() != hostTarget().name() then return target.clone()
+	end 'targets'
+	panic("the compiler has no target but the host's")
+end 'otherTarget'
+
+export function readTests(text String) returns SpecTests
+	return match consumes parseSpec(text, grantsStaging: true) 'parsed'
+		ok(tests) gives tests
+		malformed(line, reason) panic("the spec is refused at line {line}: {reason}")
+	end 'parsed'
+end 'readTests'
+
+// compileRuntimeTestAt builds the test of the runtime at file, which must compile, as the executable name in made, with the map of its
+// code symbols beside it where mapsSymbols says, linked with parts where it is given them, and gives the executable's path.
+export function compileRuntimeTestAt(file String, made TestDirectory, name String, target ast.Target, countAllocations bool, mapsSymbols bool = false, consumes parts LinkParts = LinkParts.automatic) returns String
+	let exe = stagedExecutable(made.path, name: name, target: target)
+	let given = made.process.options(project.findHome())
+	// No key of the build cache holds parts, so a compile with them takes none.
+	var options = testOptions(given) if parts.isGiven() else testBuildOptions(given)
+	options.target = target.clone()
+	options.verifyIr = true
+	options.countAllocations = countAllocations
+	options.emitMap = mapsSymbols
+	options.foreignParts = parts
+	var errs = diag.ErrorList.create(0)
+	_ = compiledRuntimeTest(file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("errorpathdrops: {name} failed to compile: {joinErrors(errs)}")
+	return exe
+end 'compileRuntimeTestAt'
+
+// Checks is which of a program's targets a test checks it for: those that fix checks it for, every one, or the first alone.
+export enum Checks
+	cheap
+	every
+	first
+end 'Checks'
+
+// checkedAs is the check of prog for the targets that checks names, on the cores that lanes names.
+function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Checks, lanes CheckLanes) returns FixCheck
+	var held = prog
+	if checks == Checks.first 'first'
+		var alone = ast.TargetList.create(0)
+		alone.push((try held.targets.get(0) otherwise panic("a program with no target")).clone())
+		held.targets = alone
+	end 'first'
+	return match checks 'checks'
+		cheap gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.whereVerdictsDiffer)
+		every gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
+		first gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
+	end 'checks'
+end 'checkedAs'
+
+// checkedSource is the check of the program of text, called path, for the codes of tier, on libraries where they hold the
+// library of a target. inLibrary stages the program in the library tier.
+export function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, lanes CheckLanes, given Options, libraries FixLibraries, inLibrary bool = false) returns FixCheck
+	var prog = FixProgram.ofText(path, text: text, given: given)
+	prog.checkedTier = tier
+	prog.inLibrary = inLibrary
+	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
+end 'checkedSource'
+
+// madeIn is the directory called name in dir, which it makes.
+export function madeIn(dir String, name String) returns String
+	let below = FilePath.joinedSpelling(dir, name: name)
+	makeTestDirectory(below)
+	return below
+end 'madeIn'
+
+// madeLibrary makes below dir a library whose one module is a core that declares one function, and gives its directory.
+export function madeLibrary(dir String) returns String
+	let library = madeIn(dir, name: "stdlib")
+	_ = writtenBelow(madeIn(library, name: "core"), name: "Core.maxon", text: fixtureCore(stagedFunction))
+	return library
+end 'madeLibrary'
+
+// homeOfLibrary is the checkout's home with the library at directory.
+export function homeOfLibrary(directory String) returns ast.Home
+	var home = checkoutHome()
+	home.library = ast.HomePath.located(directory.clone())
+	return home
+end 'homeOfLibrary'
+
+// requireLanesAgree holds the check on every core and the check on the caller's own lane to one verdict: the same errors, in
+// the same order and places, the same reads, and the same number of targets checked.
+export function requireLanesAgree(name String, everyCore FixCheck, ownLane FixCheck)
+	if everyCore.errs.count() != ownLane.errs.count() then panic("{name}: the check on every core found {joinErrors(everyCore.errs, separator: newlineText, closesLast: true)}\nand the check on its own lane {joinErrors(ownLane.errs, separator: newlineText, closesLast: true)}")
+	for i in 0 upto everyCore.errs.count() 'errors'
+		let e = everyCore.errs.get(i)
+		let o = ownLane.errs.get(i)
+		if e.code != o.code or e.file != o.file or e.line != o.line or e.col != o.col or e.message != o.message then panic("{name}: error {i} is {e.format()} on every core and {o.format()} on its own lane")
+	end 'errors'
+	if everyCore.reads.text() != ownLane.reads.text() then panic("{name}: the check on every core read {everyCore.reads.text()} and the check on its own lane {ownLane.reads.text()}")
+	if everyCore.targets.count() != ownLane.targets.count() then panic("{name}: the check on every core checked {everyCore.targets.count()} targets and the check on its own lane {ownLane.targets.count()}")
+end 'requireLanesAgree'
+
+// foreignCheckOptions are the options of a check for the target that calls C, with the rule of lent parts left out where
+// refusesLentParts says.
+export function foreignCheckOptions(mutates process TestProcess, refusesLentParts bool) returns Options
+	var options = process.options(checkoutHome())
+	options.target = targetOrPanic("x64-windows")
+	options.refusesForeignLentParts = refusesLentParts
+	return options
+end 'foreignCheckOptions'
+
+// remadeText is what each check after the first compiled again: whole, or the paths of the modules, a line each.
+export function remadeText(found FixCheck) returns String
+	var lines = ast.StringList.create(0)
+	for (at, done) in found.targets.enumerated() 'targets'
+		if at == 0 then continue 'targets'
+		var names = ast.StringList.create(0)
+		for path in done.remade 'paths'
+			names.push("main" if path == "" else path.clone())
+		end 'paths'
+		lines.push("{done.target.name()}: {"whole" if done.whole else names.joined(separator: ", ")}")
+	end 'targets'
+	return lines.joined(separator: "\n")
+end 'remadeText'
+
+// effectBytes and referenceBytes are the facts of one module as the build cache writes them, which hold no handle.
+function effectBytes(facts opt.ModuleEffects) returns ByteArray
+	var w = table.CacheWriter.new()
+	var held = ast.HeldPlaces.untyped(facts.module)
+	opt.storeModuleEffects(w, held: held, v: facts)
+	return w.finish()
+end 'effectBytes'
+
+function referenceBytes(facts check.ModuleReferences) returns ByteArray
+	var w = table.CacheWriter.new()
+	var held = ast.HeldPlaces.untyped(facts.module)
+	check.storeModuleReferences(w, held: held, v: facts)
+	return w.finish()
+end 'referenceBytes'
+
+// inactiveText is the references of one module's untaken branches, a line each, and how many files of tests are read beside
+// them.
+function inactiveText(uses check.UnbuiltUses) returns String
+	var lines = ast.StringList.create(0)
+	for r in uses.branches 'refs'
+		lines.push("{r.hasFrom} {r.from} {r.module} {r.name} {r.surface.name}")
+	end 'refs'
+	lines.push("{uses.tests.count()} files of tests")
+	return lines.joined(separator: "\n")
+end 'inactiveText'
+
+// factFaults are the modules whose facts the audits judged otherwise in kept than in whole, two checks of one target.
+function factFaults(kept TargetCheck, whole TargetCheck) returns ast.StringList
+	var faults = ast.StringList.create(0)
+	if kept.facts.effects.count() != whole.facts.effects.count() or kept.facts.references.count() != whole.facts.references.count() 'counts'
+		faults.push("{kept.target.name()}: {kept.facts.effects.count()} modules with effects and {kept.facts.references.count()} with references, and a whole compile {whole.facts.effects.count()} and {whole.facts.references.count()}")
+		return faults
+	end 'counts'
+	for (at, facts) in whole.facts.effects.enumerated() 'effects'
+		let own = try kept.facts.effects.get(at) otherwise panic("effects: index out of range")
+		if own.module != facts.module or effectBytes(own) != effectBytes(facts) then faults.push("{kept.target.name()}: the effects of module {facts.module} differ from a whole compile's")
+	end 'effects'
+	for (at, facts) in whole.facts.references.enumerated() 'references'
+		let own = try kept.facts.references.get(at) otherwise panic("references: index out of range")
+		if own.module != facts.module or referenceBytes(own) != referenceBytes(facts) then faults.push("{kept.target.name()}: the references of {facts.path} differ from a whole compile's")
+	end 'references'
+	if kept.facts.inactive.count() != whole.facts.inactive.count() 'inactiveCounts'
+		faults.push("{kept.target.name()}: {kept.facts.inactive.count()} modules with references of untaken branches, and a whole compile {whole.facts.inactive.count()}")
+		return faults
+	end 'inactiveCounts'
+	for (at, refs) in whole.facts.inactive.enumerated() 'inactive'
+		let own = try kept.facts.inactive.get(at) otherwise panic("inactive: index out of range")
+		if inactiveText(own) != inactiveText(refs) then faults.push("{kept.target.name()}: the references of the untaken branches of module {at} differ from a whole compile's")
+	end 'inactive'
+	return faults
+end 'factFaults'
+
+// readsWithin is whether each kind of read in reads is one that whole made of every target that answered it otherwise.
+function readsWithin(reads ast.TargetReads, whole ast.TargetReads) returns bool
+	for kind in ast.TargetRead.allCases 'kinds'
+		if not reads.answeringOtherwise(kind).common(whole.answeringOtherwise(kind).inverse()).isEmpty() then return false
+	end 'kinds'
+	return true
+end 'readsWithin'
+
+// targetFaults is how the check of each target of cheap differs from that of the same target in every, which compiled each target whole.
+// A check that refused a call its target cannot run ended there (endsAtRefusal): it holds what the modules it reached found, so it is
+// held to a whole compile's refusal, and its errors and reads to be among those of the whole compile.
+export function targetFaults(cheap FixCheck, every FixCheck) returns ast.StringList
+	var faults = ast.StringList.create(0)
+	for done in cheap.targets 'targets'
+		for whole in every.targets 'same'
+			if whole.target.name() != done.target.name() then continue 'same'
+			if refusesForTarget(done.errs) 'refused'
+				if not refusesForTarget(whole.errs) then faults.push("{done.target.name()}: refused a call it cannot run, and a whole compile\n{joinErrors(whole.errs, separator: newlineText, closesLast: true)}")
+				let held = spokenBy(whole.errs, key: errorKey)
+				for e in done.errs 'errors'
+					if not held.has(errorKey(e)) then faults.push("{done.target.name()}: refused with {e.code} at {e.file}:{e.line}:{e.col}, {e.message}, which a whole compile does not find\n{joinErrors(whole.errs, separator: newlineText, closesLast: true)}")
+				end 'errors'
+				if not readsWithin(done.reads, whole: whole.reads) then faults.push("{done.target.name()}: read {done.reads.text()}, which is not within what a whole compile read, {whole.reads.text()}")
+				continue 'same'
+			end 'refused'
+			if joinErrors(done.errs, separator: newlineText, closesLast: true) != joinErrors(whole.errs, separator: newlineText, closesLast: true) then faults.push("{done.target.name()}: found\n{joinErrors(done.errs, separator: newlineText, closesLast: true)}\nand a whole compile\n{joinErrors(whole.errs, separator: newlineText, closesLast: true)}")
+			if done.reads.text() != whole.reads.text() then faults.push("{done.target.name()}: read {done.reads.text()}, and a whole compile {whole.reads.text()}")
+			faults.append(factFaults(done, whole: whole))
+		end 'same'
+	end 'targets'
+	if joinErrors(cheap.errs, separator: newlineText, closesLast: true) != joinErrors(every.errs, separator: newlineText, closesLast: true) then faults.push("in all: found\n{joinErrors(cheap.errs, separator: newlineText, closesLast: true)}\nand whole compiles\n{joinErrors(every.errs, separator: newlineText, closesLast: true)}")
+	return faults
+end 'targetFaults'
+
+let letLendsSpecName = "let-fields-through-lends.md"
+
+// LetWrite is what a report of a write names: the let field and its type, and the line of the source that declares it.
+export type LetWrite
+	var owner as String
+	var field as String
+	var line as Count
+
+	export static function of(owner String, field String, line Count) returns LetWrite
+		return LetWrite{owner: owner.clone(), field: field.clone(), line: line}
+	end 'of'
+
+	export function named(path String) returns String
+		return "in the let field '{field}' of '{owner}', declared at {path}:{line},"
+	end 'named'
+end 'LetWrite'
+
+export typealias LetWrites = Array with LetWrite
+
+// LendsCase is a case of the spec file by its name, and what each program it makes (writePrograms) is reported for, in order.
+export type LendsCase
+	export var name as String
+	export var writes as LetWrites
+
+	static function of(name String) returns LendsCase
+		return LendsCase{name: name.clone(), writes: LetWrites.create(0)}
+	end 'of'
+end 'LendsCase'
+
+export typealias LendsCases = Array with LendsCase
+
+// refusedLendsCases are the cases of the rows of letfields.tsv.
+export function refusedLendsCases() returns LendsCases
+	var cases = LendsCases.create(0)
+	for line in readText(FilePath.joinedSpelling(foundTier(checkoutHome().compiler), name: "driver/letfields.tsv")).lines() 'rows'
+		if line == "" or line.startsWith("#") then continue 'rows'
+		let cells = line.split("\t")
+		if cells.count() != 5 then panic("let fields: a row of {cells.count()} columns: {line}")
+		let name = cells.get(0)
+		let write = LetWrite.of(cells.get(1), field: cells.get(2), line: countCell(cells.get(3)))
+		if cases.count() == 0 or cases.last().name != name then cases.push(LendsCase.of(name))
+		var writes = cases.pop()
+		for _ in 0 upto countCell(cells.get(4)) 'programs'
+			writes.writes.push(write.clone())
+		end 'programs'
+		cases.push(writes)
+	end 'rows'
+	return cases
+end 'refusedLendsCases'
+
+function countCell(cell String) returns Count
+	return try Count.fromString(cell) otherwise panic("let fields: '{cell}' is no count")
+end 'countCell'
+
+// sampledCaseNames are the refused cases whose first programs hold between them a write of each kind: of a field, through an
+// address, by a runtime entry, by the advance of a for's cursor, through a witness call and by a closure.
+let sampledCaseNames = ["error.a-mutates-self-method-lends-no-let-field", "error.a-mutates-self-method-lends-no-let-union", "error.a-mutates-self-method-lends-no-let-array", "error.a-for-over-a-collection-moves-no-let-cursor", "error.a-requirement-that-lends-to-change-is-met-by-no-let-field", "error.a-closure-changes-no-let-field-of-a-lent-place"]
+
+export function legalLendsCaseNames() returns ast.StringList
+	return ["run.a-let-receiver-method-lends-a-let-field-to-be-read", "run.a-let-receiver-method-lends-a-var-field-to-be-changed", "run.a-type-builds-its-let-fields", "run.a-destructor-changes-what-left-a-let-field", "run.a-generic-take-gives-a-value-to-change", "run.a-record-of-let-fields-is-replaced-whole"]
+end 'legalLendsCaseNames'
+
+// LendsSpec is the spec file as the runner reads it, which holds the cases of the two lists and no other.
+export type LendsSpec
+	var text as String
+	var tests as SpecTests
+
+	export static function read() returns LendsSpec
+		let path = FilePath.joinedSpelling(foundTier(checkoutHome().specs), name: letLendsSpecName)
+		let text = readText(path)
+		let tests = match consumes parseSpec(text, grantsStaging: false) 'parsed'
+			ok(found) gives found
+			malformed(line, reason) panic("let fields: {path}:{line}: {reason}")
+		end 'parsed'
+		let named = refusedLendsCases().count() + legalLendsCaseNames().count()
+		if tests.count() != named then panic("let fields: {path} holds {tests.count()} cases and {named} are listed here")
+		return LendsSpec{text: text, tests: tests}
+	end 'read'
+
+	// sourceOf is the block of source of the case called name.
+	export function sourceOf(name String) returns String
+		for test in tests 'tests'
+			if test.name != name then continue 'tests'
+			if not test.hasSource then panic("let fields: {name} has no maxon block")
+			return text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone()
+		end 'tests'
+		panic("let fields: {letLendsSpecName} holds no case called {name}")
+	end 'sourceOf'
+
+	// programsOf are the programs of a refused case, one for each write it lists.
+	export function programsOf(refused LendsCase) returns ast.StringList
+		let programs = writePrograms(self.sourceOf(refused.name))
+		if programs.count() != refused.writes.count() then panic("let fields: {refused.name} makes {programs.count()} programs, not {refused.writes.count()}")
+		return programs
+	end 'programsOf'
+end 'LendsSpec'
+
+let mainOpening = "function main() returns ExitCode"
+
+let mainClosing = "end 'main'"
+
+// How the statements of the cases' mains start that write nothing: each other statement is a write.
+let writelessStarts = ["var ", "let ", "print(", "return "]
+
+// writesNothing is whether the statement of main that the line starts is no write.
+function writesNothing(line String) returns bool
+	let statement = line.trim()
+	for start in writelessStarts 'starts'
+		if statement.startsWith(start) then return true
+	end 'starts'
+	return false
+end 'writesNothing'
+
+// writePrograms are the programs that source makes: source itself where its main writes at most once, and otherwise one for
+// each write, each without the other writes. A statement of main starts on a line one tab deep that closes no block, and
+// holds the lines up to the next.
+function writePrograms(source String) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	// writeOf is the number of the write that each line belongs to, from 1, or 0 for a line of none.
+	var writeOf = project.CountList.create(0)
+	var writes = 0 as Count
+	var inMain = false
+	var writing = false
+	for line in source.lines() 'lines'
+		if line == mainClosing then inMain = false
+		let starts = line.startsWith("\t") and not line.startsWith("\t\t") and not line.startsWith("\tend ")
+		if not inMain or starts 'statement'
+			writing = inMain and not writesNothing(line)
+			if writing then writes = table.successor(writes)
+		end 'statement'
+		lines.push(line.clone())
+		writeOf.push(writes if writing else 0 as Count)
+		if line == mainOpening then inMain = true
+	end 'lines'
+	var programs = ast.StringList.create(0)
+	if writes <= 1 'whole'
+		programs.push(source.clone())
+		return programs
+	end 'whole'
+	for kept in 1 to writes 'writes'
+		var program = ""
+		for i in 0 upto lines.count() 'lines'
+			let write = try writeOf.get(i) otherwise panic("let fields: a line with no write number")
+			if write == 0 or write == kept then program = "{program}{lines.get(i)}\n"
+		end 'lines'
+		programs.push(program)
+	end 'writes'
+	return programs
+end 'writePrograms'
+
+// LendsCompiler checks and lowers the programs of the cases as `maxon-dev interp` does, with no runtime and no back end.
+export type LendsCompiler
+	export var process as TestProcess
+
+	export static function start() returns LendsCompiler
+		return LendsCompiler{process: TestProcess.start()}
+	end 'start'
+
+	// lowered is source, the program name, lowered for the interpreter, its let fields taken for vars where missesLetFields
+	// says; what refuses it is in errs.
+	export function lowered(name String, source String, missesLetFields bool, mutates errs diag.ErrorList) returns CompiledProgram
+		var options = process.options(checkoutHome())
+		options.missesLetFields = missesLetFields
+		var p = projectFor(options)
+		let generated = loweredOneFile(p, path: "{name}{project.sourceExtension}", text: source, options: options, errs: errs)
+		return CompiledProgram.make(p, generated: generated)
+	end 'lowered'
+
+	// refusalFault is why the case is not refused as it stands, or empty where it is.
+	export function refusalFault(spec LendsSpec, refused LendsCase) returns String
+		var errs = diag.ErrorList.create(0)
+		_ = self.lowered(refused.name, source: spec.sourceOf(refused.name), missesLetFields: false, errs: errs)
+		if errs.count() > 0 then return ""
+		return "\n{refused.name} is not refused"
+	end 'refusalFault'
+end 'LendsCompiler'
+
+// sampledCases are the refused cases that sampledCaseNames names.
+export function sampledCases() returns LendsCases
+	var sampled = LendsCases.create(0)
+	for refused in refusedLendsCases() 'cases'
+		if sampledCaseNames.contains(refused.name) then sampled.push(refused.clone())
+	end 'cases'
+	if sampled.count() != sampledCaseNames.count() then panic("let fields: {sampled.count()} of the {sampledCaseNames.count()} sampled cases are listed as refused")
+	return sampled
+end 'sampledCases'
+
+// directorySnapshot lists dir and every entry below it with its byte count, content digest and the time it was last written,
+// sorted, so comparing snapshots proves nothing below dir was created, deleted, or modified. A directory's time moves where an
+// entry of it is made or removed, so a file made and taken away again shows too.
+function directorySnapshot(dir String) returns String
+	let at = try FilePath.from(dir) otherwise panic("invalid cache directory {dir}")
+	let listed = try Directory.list(at) otherwise panic("cannot list cache directory {dir}")
+	var lines = ast.StringList.create(0)
+	lines.push("dir:{dir}:{modifiedAt(at)}")
+	for entry in listed 'entries'
+		if project.isDirectoryPath(entry.path) 'subdir'
+			lines.push(directorySnapshot(entry.path))
+		end 'subdir' else 'file'
+			let bytes = try File.readBinary(FilePath.init(entry.path)) otherwise panic("cannot read {entry.path}")
+			lines.push("file:{entry.path}:{bytes.count()}:{table.digestOfBytes(bytes).hex()}:{modifiedAt(entry)}")
+		end 'file'
+	end 'entries'
+	lines.sort()
+	return lines.joined(separator: "\n")
+end 'directorySnapshot'
+
+// modifiedAt is the time that the entry at path was last written.
+function modifiedAt(path FilePath) returns String
+	let info = try File.info(path) otherwise panic("cannot read {path.path}")
+	return "{info.modifiedTime}"
+end 'modifiedAt'
+
+let stagedFunction = "public function one() returns Count\n\treturn 1\nend 'one'\n"
+
+export function stageLibraryTest(library String, module String, name String, text String)
+	let testing = ast.LibraryModule.testing
+	var declarations = StringArray.create(0)
+	for row in testing.rows() 'rows'
+		let failure = row.written()
+		if row != ast.LibraryDecl.testFailure then panic("no testing fixture for {failure}")
+		declarations.push("public enum {failure} implements Error\n\tassertion\nend '{failure}'\n")
+	end 'rows'
+	_ = writtenBelow(madeIn(library, name: testing.written()), name: "Testing.maxon", text: declarations.joined(separator: "\n"))
+	_ = writtenBelow(madeIn(library, name: module), name: name, text: text)
+end 'stageLibraryTest'
+
+function stagedServices() returns String
+	var rows = StringArray.create(0)
+	rows.push("public enum Admission\n\tqueue\n\trefuse\n\tdiscard\n\treplacePending\nend 'Admission'\n")
+	rows.push("public type Arrival\n\tpublic let count as Count\n\tpublic let turnSize as Count\nend 'Arrival'\n")
+	rows.push("public type PendingView uses Message\n\tlet view as Count\n\tlet messages as Array with Message\n\tpublic let count as Count\n\tpublic let turnSize as Count\n\tlet openedAt as Count\nend 'PendingView'\n")
+	rows.push("public interface BacklogPolicy uses Message requires service\n\tstatic function admit(arrival Arrival, message Message) returns Admission\nend 'BacklogPolicy'\n")
+	rows.push("public interface CoalescingPolicy uses Message extends BacklogPolicy with Message\nend 'CoalescingPolicy'\n")
+	rows.push("public interface SheddingPolicy uses Message extends BacklogPolicy with Message requires service\n\tfunction shed(mutates self, pending PendingView with Message)\nend 'SheddingPolicy'\n")
+	rows.push("public type Keep uses Message implements BacklogPolicy with Message\n\tpublic static function admit(arrival Arrival, message Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\nend 'Keep'\n")
+	rows.push("public type DropNewest uses Message implements BacklogPolicy with Message\n\tpublic static function admit(arrival Arrival, message Message) returns Admission\n\t\treturn Admission.discard\n\tend 'admit'\nend 'DropNewest'\n")
+	rows.push("public enum StopDecision\n\trun\n\tdrop\nend 'StopDecision'\n")
+	rows.push("public interface StopPolicy uses Message requires service\n\tfunction atStop(mutates self, message Message) returns StopDecision\nend 'StopPolicy'\n")
+	rows.push("public type Drain uses Message implements StopPolicy with Message\n\tpublic function atStop(mutates self, message Message) returns StopDecision\n\t\treturn StopDecision.run\n\tend 'atStop'\nend 'Drain'\n")
+	rows.push("public type Discard uses Message implements StopPolicy with Message\n\tpublic function atStop(mutates self, message Message) returns StopDecision\n\t\treturn StopDecision.drop\n\tend 'atStop'\nend 'Discard'\n")
+	rows.push("public interface Ends\n\tfunction finish(consumes self)\nend 'Ends'\n")
+	rows.push("public enum ReplyStopped implements Error\n\tserviceStopped\nend 'ReplyStopped'\n")
+	rows.push("public type PostedMessage\n\tlet record as Count\n\n\tpublic function cancel(destructs self)\n\tend 'cancel'\nend 'PostedMessage'\n")
+	return rows.joined(separator: "\n")
+end 'stagedServices'
+
+// TracedRun is the run of a program that ended with exit 2: its standard error, the traces in it, what the link says of its
+// code, and its standard error as `debug --symbolize` names it.
+export type TracedRun
+	export var stderr as String
+	export var traces as CallTraces
+	export var named as String
+	// stoppedFrame is the frame, by the sidecar, of the function that holds the first call of the failing thread, 0 where that is outside the code.
+	var stoppedFrame as Count
+
+	static function make(consumes stderr String, consumes traces CallTraces, consumes named String, stoppedFrame Count) returns TracedRun
+		return TracedRun{stderr: stderr, traces: traces, named: named, stoppedFrame: stoppedFrame}
+	end 'make'
+
+	// trace is the one trace of the run.
+	export function trace(what String) returns CallTrace
+		if traces.count() != 1 then panic("panic trace: {what} writes {traces.count()} traces, not one: {stderr}")
+		return traces.get(0).clone()
+	end 'trace'
+
+	// failing is what the first thread of the one trace lists: the failing one.
+	export function failing(what String) returns TraceItems
+		let failed = self.trace(what)
+		return (try failed.threads.get(0) otherwise panic("panic trace: {what} lists no thread: {stderr}")).clone()
+	end 'failing'
+end 'TracedRun'
+
+// describedRun runs the executable built as name in made with its sidecar, names its traces by it, and holds the run to exit 2
+// and to traces that are its own program's.
+export function describedRun(made TestDirectory, name String, code LinkedCode) returns TracedRun
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "panic trace: {name}")
+	if target.shellExitCodeOf(out.status) != backend.fatalExitCode then panic("panic trace: {name} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let traces = match consumes splitTraces(out.stderr) 'split'
+		parted(found, _) gives found
+		malformed(reason) gives panic("panic trace: {name}: {reason}: {out.stderr}")
+	end 'split'
+	for trace in traces 'traces'
+		try traceFault(trace, stream: out.stderr, code: code, childrenWrite: false) otherwise (fault) 'refused'
+			panic("panic trace: {name}: {fault.message()}: {out.stderr}")
+		end 'refused'
+	end 'traces'
+	return match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) gives tracedRun(reader, exe: exe, stderr: out.stderr, traces: traces)
+		refused(reason) gives panic("panic trace: the sidecar of {name} is refused: {reason}")
+	end 'loaded'
+end 'describedRun'
+
+function tracedRun(reader mxdbg.MxdbgReader, exe String, stderr String, consumes traces CallTraces) returns TracedRun
+	let frame = stoppedFrameOf(reader, traces: traces, stderr: stderr, what: exe)
+	return TracedRun.make(stderr.clone(), traces: traces, named: namedText(reader, exe: exe, text: stderr), stoppedFrame: frame)
+end 'tracedRun'
+
+function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr String, what String) returns Count
+	let first = try traces.get(0).threads.get(0).get(0) otherwise panic("panic trace: {what} lists no call: {stderr}")
+	var at as Count
+	match first 'first'
+		call(offset, _) then at = offset
+		outside then return 0
+		missing or
+		leftOut then panic("panic trace: {what} starts with no call: {stderr}")
+	end 'first'
+	let f = try reader.functionAt(at) otherwise panic("panic trace: no function of the sidecar holds 0x{at:x} of {what}: {stderr}")
+	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
+end 'stoppedFrameOf'
+
+export function namedText(reader mxdbg.MxdbgReader, exe String, text String) returns String
+	return match consumes namedQuote(reader, sidecar: sidecarNameOf(exe), text: text) 'quote'
+		named(report) gives report
+		refused(reason) gives panic("panic trace: the text is refused, {reason}: {text}")
+	end 'quote'
+end 'namedText'
+
+// runtimeTraced is the run of source as a test of the runtime.
+export function runtimeTraced(name String, source String) returns TracedRun
+	var made = TestDirectory.make("panictrace", of: name)
+	let compiled = switchedProbe(made, name: name, source: source, switches: ast.RuntimeSwitches.none(), what: "panic trace", describes: true)
+	let run = describedRun(made, name: name, code: compiled.generated.code)
+	made.ended()
+	return run
+end 'runtimeTraced'
+
+// requireInOrder holds text to each of parts, one after the other.
+export function requireInOrder(text String, parts StringArray, what String)
+	var rest = text.clone()
+	for part in parts 'parts'
+		let found = try findText(rest, needle: part) otherwise panic("panic trace: {what} has no `{part}` in its place among {parts.joined(separator: ", ")}: {text}")
+		rest = rest.sliceBytes(found, endPos: rest.byteLength()).clone()
+	end 'parts'
+end 'requireInOrder'
+
+// requireInOrderWithout is requireInOrder of a text that holds no left.
+export function requireInOrderWithout(text String, parts StringArray, left String, what String)
+	requireInOrder(text, parts: parts, what: what)
+	if text.contains(left) then panic("panic trace: {what} has `{left}`: {text}")
+end 'requireInOrderWithout'
+
+// recursiveCall is the body of a function of a depth that calls itself down to 0, so that no call of it is inlined whole, and does
+// last there.
+export function recursiveCall(name String, last String) returns String
+	return "function {name}(n Depth) returns Depth\n\tif n > 0 then return try {name}(n - 1) + 1 otherwise 0\n\t{last}\nend '{name}'\n\n"
+end 'recursiveCall'
+
+export let depthType = "typealias Depth = int(0 to i64.max)\n\n"
+
+// mainEnding is main of a program without the scheduler, whose one act is call.
+export function mainEnding(call String) returns String
+	return "function main() returns ExitCode\n\treturn 0 if {call} == 0 else 1\nend 'main'\n"
+end 'mainEnding'
+
+// awaitsParkedMain is a function of a test of the runtime that returns once main has parked, for a list that is to say main waits: one
+// made sooner may find main running, or stopped by the freeze and so runnable. greenWaiting is stored once main's registers, which the
+// list walks from, are saved (leaveGreen).
+export let awaitsParkedMain = "function awaitParkedMain()\n\tlet main = __Raw.loadAcquire(schedulerOfThread(), offset: schedMainGreenOffset)\n\twhile greenStatus(main) != greenWaiting 'parks'\n\t\tfreezeWait()\n\tend 'parks'\nend 'awaitParkedMain'\n"
+
+// failsOnThreadSource is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
+// program by a fatal error once main has parked.
+export function failsOnThreadSource() returns String
+	return "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsOnceMainParks\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsOnceMainParks(context Count)\n\tawaitParkedMain()\n\truntimeFatal(\"raised on a thread\")\nend 'failsOnceMainParks'\n\n{awaitsParkedMain}"
+end 'failsOnThreadSource'
+
+export function isLikely(item TraceItem) returns bool
+	return match item 'item'
+		call(_, likely) gives likely
+		outside or
+		missing or
+		leftOut gives false
+	end 'item'
+end 'isLikely'
+
+// missingCaller is what a list says where a caller may be left out.
+export let missingCaller = "a caller may be missing"
+
+// switchedProbe compiles source as a test of the runtime named name in made for target, on a runtime given switches, keeping the text
+// of its IR; a probe that does not compile is a panic of the test that what names. describes asks for its sidecar.
+export function switchedProbe(made TestDirectory, name String, source String, consumes switches ast.RuntimeSwitches, what String, target ast.Target = hostTarget(), describes bool = false) returns CompiledProgram
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{project.sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("{what}: {file} is not a path"), content: source) otherwise panic("{what}: cannot write {file}")
+	var options = testOptions(made.process.options(project.findHome(), cache: TestCache.cold))
+	// A heap profile names the build it profiles by its build id, which only a build that describes its code has.
+	options.debugInfo = describes or switches.profilesHeap
+	options.runtimeSwitches = switches
+	options.keepsIrText = true
+	options.target = target.clone()
+	var errs = diag.ErrorList.create(0)
+	let compiled = compiledRuntimeTest(file, output: stagedExecutable(made.path, name: name, target: target), options: options, errs: errs)
+	if errs.count() > 0 then panic("{what}: the probe does not compile: {joinErrors(errs)}")
+	return compiled
+end 'switchedProbe'
+
+// ranProgram is the run of the executable exe with environment, arguments and no input, which must end by itself and leave
+// nothing running; what names it in the panic of a run that does not.
+function ranProgram(exe String, environment StringArray, arguments StringArray, what String) returns ProgramOutput
+	return outputOfRan(runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld), what: what)
+end 'ranProgram'
+
+// refusingProjectFile declares a target, so placing a file of tests below it runs the project file, which fails to compile.
+let refusingProjectFile = "export function app() returns ExitCode\n\tBuild.build(undefinedName)\n\treturn 0\nend 'app'\n"
+
+let spawningTests = "type Worker\n\tvar n as Count\n\n\tstatic function start() returns Worker\n\t\treturn Worker\{n: 0\}\n\tend 'start'\nend 'Worker'\n\ntest 'spawns'\n\tlet w = spawn Worker.start()\nend 'spawns'\n"
+
+let spawningProgram = "type Worker\n\tvar n as Count\n\n\tstatic function start() returns Worker\n\t\treturn Worker\{n: 0\}\n\tend 'start'\nend 'Worker'\n\nfunction main() returns ExitCode\n\tlet w = spawn Worker.start()\n\treturn 0\nend 'main'\n"
+
+// refusedMain is the main of the refused project's source, which an interp of a file of tests of that project runs when the
+// project file is not run: its code is not the refusal's.
+let refusedMain = "function main() returns ExitCode\n\treturn 7\nend 'main'\n"
+
+export let refusedRewriteUse = "rewrite-refused"
+
+// writtenBelow writes text as the file name of dir, and gives its path.
+export function writtenBelow(dir String, name String, text String) returns String
+	let path = FilePath.joinedSpelling(dir, name: name)
+	writeTestFile(path, text: text)
+	return path
+end 'writtenBelow'
+
+function readWritten(path String) returns String
+	return try File.readText(try FilePath.from(path) otherwise panic("{path} is not a path")) otherwise panic("{path} cannot be read")
+end 'readWritten'
+
+// RefusedRewrite is a directory of two programs that spawn: a file of tests below a project file that fails to compile, beside
+// that project's own main, and a program of its own in a directory beside that project, which nothing refuses.
+export type RefusedRewrite
+	export var refused as String
+	var tests as String
+	var sibling as String
+	var siblingDir as String
+
+	export static function make(made TestDirectory) returns RefusedRewrite
+		let refused = made.madeBelow("refused")
+		_ = writtenBelow(refused, name: "app.maxproj", text: refusingProjectFile)
+		_ = writtenBelow(refused, name: "main.maxon", text: refusedMain)
+		let tests = writtenBelow(refused, name: "worker.maxtest", text: spawningTests)
+		let siblingDir = made.madeBelow("sibling")
+		let sibling = writtenBelow(siblingDir, name: "worker.maxon", text: spawningProgram)
+		return RefusedRewrite{refused: refused, tests: tests, sibling: sibling, siblingDir: siblingDir}
+	end 'make'
+
+	function roots() returns ast.StringList
+		var paths = ast.StringList.create(0)
+		paths.push(tests.clone())
+		paths.push(siblingDir.clone())
+		return paths
+	end 'roots'
+
+	// requireRewritten is that the rewrite left the refused file of tests as it was and rewrote the sibling program.
+	function requireRewritten(what String)
+		if readWritten(tests) != spawningTests then panic("rewrite {what} wrote the file of tests that its project file refuses")
+		if readWritten(sibling) == spawningProgram then panic("rewrite {what} left the program beside the refused project as it was")
+	end 'requireRewritten'
+end 'RefusedRewrite'
+
+// A program a plant goes into keeps room past its collection's count that holds what its elements held, so a plain build
+// that reads or writes at the count prints what the program prints unplanted.
+export let elementReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(16)\n\tcounts.truncate(8)\n\tif 1 < counts.count() then print(\"\{counts.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+export let plantedFunction = "main"
+
+// plantedViolation is the kind of violation that plant is.
+export function plantedViolation(plant AccessPlant) returns Count
+	return match plant 'plant'
+		elementRead or
+		byteRead or
+		byteWrite or
+		wordRead or
+		wordWrite or
+		elementRemove or
+		emptyPop gives ir.provenAccessViolation
+		emptySlot gives ir.emptySlotReadViolation
+	end 'plant'
+end 'plantedViolation'
+
+// runtimeSanitizing is the host's runtime prepared for made's process, with --sanitize where sanitizes says.
+export function runtimeSanitizing(made TestDirectory, sanitizes bool) returns SharedRuntime
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = sanitizes
+	return runtimePreparedWith(made, switches: switches, cache: TestCache.cold)
+end 'runtimeSanitizing'
+
+// plantedBuild compiles source as the program name in made on shared, with plant in its main and debug info where debugInfo
+// says, keeping its IR as lowered for the interpreter.
+export function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, debugInfo bool) returns CompiledProgram
+	var options = testOptions(shared.blankOptions())
+	options.keepsLowered = true
+	options.debugInfo = debugInfo
+	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
+end 'plantedBuild'
+
+export function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, consumes options Options) returns CompiledProgram
+	var planted = options
+	planted.plant = plant.clone()
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileOn(shared, source: ProgramSource.held("{name}{project.sourceExtension}", text: source.clone()), output: stagedExecutable(made.path, name: name, target: hostTarget()), options: planted, errs: errs)
+	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
+	return compiled
+end 'plantedBuildWith'
+
+// builtRun is the run of the program name that made holds.
+export function builtRun(made TestDirectory, name String) returns ProgramOutput
+	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), arguments: StringArray.create(0), what: "sanitize: {name}")
+end 'builtRun'
+
+// cleanRun is what the program name in made prints, which must end with exit 0 and write no report of --sanitize.
+export function cleanRun(made TestDirectory, name String) returns String
+	let out = builtRun(made, name: name)
+	if target.shellExitCodeOf(out.status) != 0 or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
+end 'cleanRun'
+
+// reportText is what the program name in made writes to standard error, which must end with exit sanitizerExitCode.
+export function reportText(made TestDirectory, name String) returns String
+	let out = builtRun(made, name: name)
+	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
+	return out.stderr.clone()
+end 'reportText'
+
+// sanitizerReport is the first line of the report that the program name in made ends with.
+export function sanitizerReport(made TestDirectory, name String) returns String
+	return (try reportText(made, name: name).split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
+end 'sanitizerReport'
+
+// expectSanitizedRunsAsPlain compiles source as the programs label-plain and label-checked, on plain and on sanitized, and
+// holds the sanitized build to printing what the plain one prints, with no report of --sanitize.
+export function expectSanitizedRunsAsPlain(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String)
+	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: TestPlant.clean, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: TestPlant.clean, debugInfo: false)
+	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: cleanRun(made, name: "{label}-plain"), label: "what a sanitized build of {label} prints")
+end 'expectSanitizedRunsAsPlain'
+
+// itemSource keeps a record with a String in a slot, which boxes it, and changes its field last, after it has used it.
+let itemSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\tprint(\"n is held in a record of its own, with \{item.n\}\\n\")\n\titem.n = 7\n\treturn 0\nend 'main'\n"
+
+// frozenSource freezes a record and copies the frozen value, whose count the drops of both give back, and reads the record
+// before the copy, so that no plant has the program read a freed box.
+let frozenSource = "type Item\n\tvar n as Count\n\n\tstatic function make(n Count) returns Item\n\t\treturn Item\{n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tlet kept = freeze(Item.make(5))\n\tlet first = kept.n\n\tlet more = kept.clone()\n\tprint(\"\{first\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// unionSource keeps a union with a String in a box and reads it before its drop.
+let unionSource = "union Held\n\tempty\n\ttext(value String, n Count)\nend 'Held'\n\nfunction held() returns Held\n\treturn Held.text(\"text held in a box of its own \{1\}\", n: 5)\nend 'held'\n\nfunction countOf(h Held) returns Count\n\treturn match h 'h'\n\t\tempty gives 0\n\t\ttext(_, n) gives n\n\tend 'h'\nend 'countOf'\n\nfunction main() returns ExitCode\n\tlet h = held()\n\tprint(\"\{countOf(h)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+export function heapPlantSource(plant HeapPlant) returns String
+	return match plant 'plant'
+		doubleDrop or
+		storeAfterDrop or
+		droppedDrop gives itemSource
+		copyAfterDrop or
+		releaseTwice or
+		retypedDrop gives frozenSource
+		unionDoubleDrop gives unionSource
+	end 'plant'
+end 'heapPlantSource'
+
+export function exitedWith(code ExitInt, stderr String) returns ProgramOutput
+	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
+end 'exitedWith'
+
+// linksDoor is whether the map of the executable exe, which --emit-map writes beside it, names the runtime's function that
+// the entry door is.
+export function linksDoor(exe String, door ir.Rt) returns bool
+	for line in readText("{exe}{ast.mapExtension}").lines() 'symbols'
+		if line.endsWith(" {ir.rtSymbol(door)}") then return true
+	end 'symbols'
+	return false
+end 'linksDoor'
+
+// filesEndingIn are the paths of the files of dir whose names end in suffix, in the order of their names.
+export function filesEndingIn(dir String, suffix String) returns ast.StringList
+	var files = ast.StringList.create(0)
+	let listed = try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("cannot read {dir}")
+	for entry in listed 'entries'
+		let name = ast.lastComponent(entry.path).clone()
+		if name.endsWith(suffix) then files.push(FilePath.joinedSpelling(dir, name: name))
+	end 'entries'
+	files.sort()
+	return files
+end 'filesEndingIn'
+
+export enum KeyField
+	compiler
+	target
+	countAllocations
+	countsBoundsTests
+	coverage
+	runtimeSwitches
+	debugStream
+	bootstrap
+	verifyIr
+	keepsSpans
+	tier
+	sourceOrder
+	runtime
+end 'KeyField'
+
+// differingIn are the options of a program that differ from base in field alone.
+export function differingIn(field KeyField, base Options) returns Options
+	var options = base.clone()
+	match field 'field'
+		compiler then options.compiler = table.Digest.make(1, lo: 1)
+		target then options.target = ast.Target.linuxX64() if options.target.system == ast.TargetSystem.windows else ast.Target.windowsX64()
+		countAllocations then options.countAllocations = not options.countAllocations
+		countsBoundsTests then options.countsBoundsTests = not options.countsBoundsTests
+		coverage then options.coverage = not options.coverage
+		runtimeSwitches then options.runtimeSwitches.preemptsFast = true
+		debugStream then options.debugStream = not options.debugStream
+		bootstrap then options.bootstrap = not options.bootstrap
+		verifyIr then options.verifyIr = true
+		keepsSpans then options.debugInfo = not options.debugInfo
+		tier then options.checkedTier = diag.CodeTier.lint
+		sourceOrder then options.sourceOrder = ast.SourceOrder.reversed
+		runtime then options.home.runtime = ast.HomePath.located("another-runtime")
+	end 'field'
+	return options
+end 'differingIn'
+
+export function casesOf(program Options, count Count) returns CaseOptions
+	var cases = CaseOptions.create(0)
+	for _ in 0 upto count 'cases'
+		cases.push(program.clone())
+	end 'cases'
+	return cases
+end 'casesOf'
+
+export function fewerThanEnough() returns Count
+	return sharedBuildFromCases - 1
+end 'fewerThanEnough'
+
+// programsOf are the files the corpus walk collects at and under dir, a directory of programs of the corpus at root, which
+// it lists with no refusal.
+export function programsOf(dir String, root String, includesBenchmarks bool) returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	let files = corpusProgramsOf(dir, root: root, includesBenchmarks: includesBenchmarks, errs: errs)
+	if errs.count() > 0 then panic("the corpus walk of {dir} refused: {errs.get(0).format()}")
+	return files
+end 'programsOf'
+
+// writtenHere writes text as the file name of made, and gives its path.
+export function writtenHere(made TestDirectory, name String, text String) returns String
+	let path = FilePath.joinedSpelling(made.path, name: name)
+	writeTestFile(path, text: text)
+	return path
+end 'writtenHere'
+
+// savedDuringRun saves the file at path anew, as an editor does while a command runs, and gives what it holds then.
+export function savedDuringRun(path String) returns String
+	let saved = "// saved during the run\n{readText(path)}"
+	writeTestFile(path, text: saved)
+	return saved
+end 'savedDuringRun'
+
+export function requireHeld(path String, want String, what String)
+	let got = readText(path)
+	if got != want then panic("{what}: {path} holds\n{got}")
+end 'requireHeld'
+
+// requireRefusedAt fails unless errs is one error, E1913 at the file at path.
+export function requireRefusedAt(errs diag.ErrorList, path String, what String)
+	if errs.count() != 1 then panic("{what}: {errs.count()} errors, not one: {joinErrors(errs)}")
+	let e = errs.get(0)
+	if e.code != diag.errSourceChanged or project.absolutePath(e.file) != project.absolutePath(path) then panic("{what}: {e.format()}")
+end 'requireRefusedAt'
+
+// namedTwice are two spellings of the file at name in made.
+export function namedTwice(made TestDirectory, name String) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	paths.push(FilePath.joinedSpelling(made.path, name: name))
+	paths.push(FilePath.joinedSpelling(FilePath.joinedSpelling(made.path, name: "."), name: name))
+	return paths
+end 'namedTwice'
+
+// stagedSpecText is a spec file of one case, named name, staged in the library's module core.
+function stagedSpecText(name String) returns String
+	return "---\nfeature: staged\n---\n# Staged\n\n## Tests\n\n<!-- test: {name} -->\n<!-- {project.tierDirective}: stdlib/core -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0 if one() == 1 else 1\nend 'main'\n```\n```exitcode\n0\n```\n"
+end 'stagedSpecText'
+
+// stagedHome is the checkout's home with a library of its own, whose module core declares one, and a directory of specs that holds
+// first.md, a case staged in core that calls it, both made in made. It has no tests, whose programs of a module core would be staged too.
+function stagedHome(made TestDirectory) returns ast.Home
+	let library = made.root.join("stdlib")
+	let specs = made.root.join("specs")
+	table.madeDirectory(library.join("core"))
+	table.madeDirectory(library.join("services"))
+	table.madeDirectory(specs)
+	try File.writeText(library.join("core").join("Core.maxon"), content: fixtureCore(stagedFunction)) otherwise panic("the library cannot be written")
+	try File.writeText(library.join("services").join("Stops.maxon"), content: stagedServices()) otherwise panic("the library's stop policies cannot be written")
+	try File.writeText(specs.join("first.md"), content: stagedSpecText("first")) otherwise panic("the first spec file cannot be written")
+	var home = checkoutHome()
+	home.library = ast.HomePath.located(library.path.clone())
+	home.specs = ast.HomePath.located(specs.path.clone())
+	home.tests = ast.HomePath.absent
+	return home
+end 'stagedHome'
+
+// refusalOf is the words of the E3104 that the check for wasm32-wasi gives of what lowers to the entry with the symbol: what it
+// calls, as the refusal says it, and the entry.
+export function refusalOf(callee String, symbol String) returns String
+	return "{callee} lowers to the runtime entry '{symbol}', which has no wasm32-wasi implementation"
+end 'refusalOf'
+
+// prepareSharedRuntime is prepareCachedRuntime for the programs of a build with given's cache, which share no library. It
+// panics when the runtime does not compile, since no test could then say anything about the program it compiles.
+export function prepareSharedRuntime(target ast.Target, given Options) returns SharedRuntime
+	return prepareCachedRuntime(target, cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
+end 'prepareSharedRuntime'
+
+// prepareCachedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
+// once, for programs compiled with the build cache at cacheDir, or with none when it is empty: the compiler's digest, which
+// every key holds, is read once for the run. With sharesLibrary the standard library is compiled once too, for the programs
+// whose options ask for it.
+// With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
+// compiled for the programs checked to tier, whose lint reads its effect facts.
+export function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
+	return preparedRuntime(cachedRuntimeOptions(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: verifies, tier: tier, switches: switches, given: given))
+end 'prepareCachedRuntime'
+
+// preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), for a test of the compiler: it panics when the
+// runtime does not compile. A command takes the errors instead, which a runtime file changed under it makes.
+function preparedRuntime(options Options) returns SharedRuntime
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepare(options, errs: errs)
+	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
+	return shared
+end 'preparedRuntime'
+
+// requireClean fails unless errs is empty.
+export function requireClean(errs diag.ErrorList, what String)
+	for e in errs 'errors'
+		panic("{what}: {e.format()}")
+	end 'errors'
+end 'requireClean'
+
+// launchToken is the token of every launch that the tests make.
+let launchToken = "7-2"
+
+// beganRecordOf is the record that begins the test of the index, as a program launched with token writes it.
+function beganRecordOf(index Count, token String = launchToken) returns String
+	return "{ir.testProtocolWrapper}{protocolBeganTag}{ir.testProtocolSeparator}{token}{ir.testProtocolSeparator}{index}{ir.testProtocolWrapper}\n"
+end 'beganRecordOf'
+
+// endedRecordOf is the record that ends the test of the index.
+function endedRecordOf(index Count, outcome String = protocolPass, token String = launchToken, nanos Count = 0) returns String
+	let apart = ir.testProtocolSeparator
+	return "{ir.testProtocolWrapper}{protocolEndedTag}{apart}{token}{apart}{index}{apart}{outcome}{apart}{nanos}{apart}0{ir.testProtocolWrapper}\n"
+end 'endedRecordOf'
+
+// testRecords are what a test of the index that ends with the outcome writes, output among it.
+export function testRecords(index Count, output String, outcome String = protocolPass, token String = launchToken, nanos Count = 0) returns String
+	return "{beganRecordOf(index, token: token)}{output}{endedRecordOf(index, outcome: outcome, token: token, nanos: nanos)}"
+end 'testRecords'
+
+function endedLaunch(stderr String, status TerminationStatus) returns Launch
+	return Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+end 'endedLaunch'
+
+// specRecord is the line of the record of the tag and the fields, as a program launched with token writes it.
+export function specRecord(tag String, fields StringArray, token String = launchToken) returns String
+	var record = "{ir.testProtocolWrapper}{tag}{ir.testProtocolSeparator}{token}"
+	for field in fields 'fields'
+		record = "{record}{ir.testProtocolSeparator}{field}"
+	end 'fields'
+	return "{record}{ir.testProtocolWrapper}\n"
+end 'specRecord'
+
+// observedOf is the first test that a walk of stderr reads.
+export function observedOf(stderr String) returns Observed
+	let walk = walkStream(endedLaunch(stderr, status: TerminationStatus.exited(0)))
+	return (try walk.observed.get(0) otherwise panic("testrun: no test was observed in {stderr}")).clone()
+end 'observedOf'
+
+function itemText(item TraceItem) returns String
+	return match item 'item'
+		call(offset, likely) gives "0x{offset:x}{"?" if likely else ""}"
+		outside gives "outside"
+		missing gives missingItem
+		leftOut(calls) gives "...{calls} left out..."
+	end 'item'
+end 'itemText'
+
+// tracesText is each trace as its build and, in brackets, the list of each thread line, followed in braces by the lines of its
+// block of names where it has one.
+export function tracesText(traces CallTraces) returns String
+	var shown = StringArray.create(0)
+	for trace in traces 'traces'
+		var line = trace.build.clone()
+		for i in 0 upto trace.threads.count() 'threads'
+			var items = StringArray.create(0)
+			for item in trace.threads.get(i) 'items'
+				items.push(itemText(item))
+			end 'items'
+			line = "{line} [{items.joined(separator: " ")}]"
+			let names = try trace.names.get(i) otherwise StringArray.create(0)
+			if names.count() > 0 then line = "{line}\{{names.joined(separator: " | ")}\}"
+		end 'threads'
+		shown.push(line.clone())
+	end 'traces'
+	return shown.joined(separator: "; ")
+end 'tracesText'
+
+// wasmHashingProgram reads the process's hash seed, and wasmHashlessProgram reads nothing of the hash state.
+export let wasmHashingProgram = "function main() returns ExitCode\n\tprint(\"\{Hasher.create().finalize()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// wasmProgramBuilt is the component of the program source, built in made for wasm32-wasi as a user builds it, without
+// --hash-env.
+export function wasmProgramBuilt(made TestDirectory, name String, source String) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{project.sourceExtension}")
+	writeTestFile(file, text: source)
+	let exe = stagedExecutable(made.path, name: name, target: targetOrPanic("wasm32-wasi"))
+	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	options.target = targetOrPanic("wasm32-wasi")
+	var errs = diag.ErrorList.create(0)
+	compileProject(file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("wasm runtime: {name} does not compile: {joinErrors(errs)}")
+	return exe
+end 'wasmProgramBuilt'
+
+// wasmTarget is the target named wasm32-wasi, which the compiler has.
+export function wasmTarget() returns ast.Target
+	return try ast.targetNamed("wasm32-wasi") otherwise panic("wasm32-wasi is no target of the compiler")
+end 'wasmTarget'
+
+// helpLinesJoined is what help of roster prints of command, its lines trimmed and joined.
+export function helpLinesJoined(command String, roster commandline.Roster = commandline.Roster.compiler(helpData())) returns String
+	var lines = StringArray.create(0)
+	for line in roster.helpSection(command).split("\n") 'lines'
+		lines.push(line.trim().clone())
+	end 'lines'
+	return lines.joined(separator: " ")
+end 'helpLinesJoined'
+
+let runnerCacheProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let runnerCacheProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// placedWithCache places source, a path of a project, in the project as command does, with its cache at cache and each
+// compile's measurements in metrics, and waits for what the compiles put there.
+function placedWithCache(made TestDirectory, source String, command String, cache String, metrics FilePath, roster commandline.Roster)
+	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+	var options = made.process.options(checkoutHome(), cache: TestCache.cold)
+	options.buildsFor(command, asked: DebugInfoAsk.unsaid, roster: roster)
+	takeCache(options, dir: cache, compiler: compilerIdentity())
+	options.metrics = metrics.path.clone()
+	match consumes placedPathOf(source, options: options) 'placed'
+		found(_) then settledStore(options.store)
+		refused(_) then panic("the project file of {source} refused {command}")
+	end 'placed'
+end 'placedWithCache'
+
+// requireRunnerFromCache places a project as build does, which keeps the runner of its project file in the build cache,
+// and then as each of commands of roster, which keep no build cache, and holds each to taking the runner from there and to
+// writing nothing there.
+export function requireRunnerFromCache(commands StringArray, roster commandline.Roster)
+	var made = TestDirectory.make("runner-cache", of: "project")
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "app.maxproj"), text: runnerCacheProject)
+	let source = FilePath.joinedSpelling(made.madeBelow("src"), name: "main.maxon")
+	writeTestFile(source, text: runnerCacheProgram)
+	let cache = made.madeBelow("cache")
+	let metrics = try FilePath.from(FilePath.joinedSpelling(made.path, name: "metrics.tsv")) otherwise panic("the metrics have no path")
+	placedWithCache(made, source: source, command: commandline.buildCommandName, cache: cache, metrics: metrics, roster: roster)
+	if loweredIn(metrics) == 0 then panic("the runner that build compiled lowered no module")
+	let built = directorySnapshot(cache)
+	for command in commands 'commands'
+		placedWithCache(made, source: source, command: command, cache: cache, metrics: metrics, roster: roster)
+		if compilesIn(metrics) == 0 then panic("{command} ran no runner")
+		let lowered = loweredIn(metrics)
+		if lowered != 0 then panic("the runner of {command} lowered {lowered} modules")
+		if directorySnapshot(cache) != built then panic("{command} wrote to the build cache")
+	end 'commands'
+	made.ended()
+end 'requireRunnerFromCache'

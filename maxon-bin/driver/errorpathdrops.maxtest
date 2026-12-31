@@ -356,7 +356,7 @@ function measureWorkBytes(made TestDirectory, shared SharedRuntime, target ast.T
 	options.emitMap = true
 	options.verifyIr = true
 	var errs = diag.ErrorList.create(0)
-	_ = compileOn(shared, source: ProgramSource.held("{stem}{sourceExtension}", text: errorPathFixtureSource(shape, bindings: bindings)), output: exe, options: options, errs: errs)
+	_ = compileOn(shared, source: ProgramSource.held("{stem}{project.sourceExtension}", text: errorPathFixtureSource(shape, bindings: bindings)), output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("errorpathdrops: {stem} failed to compile: {joinErrors(errs)}")
 	return functionBytes(exe, name: "work", target: target)
 end 'measureWorkBytes'
@@ -426,28 +426,10 @@ function runCheckedErrorPath(exe String, name String) returns String
 end 'runCheckedErrorPath'
 
 function compileStagedRuntimeTest(made TestDirectory, name String, source String, target ast.Target, countAllocations bool) returns String
-	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{project.sourceExtension}")
 	writeSource(file, text: source)
 	return compileRuntimeTestAt(file, made: made, name: name, target: target, countAllocations: countAllocations)
 end 'compileStagedRuntimeTest'
-
-// compileRuntimeTestAt builds the test of the runtime at file, which must compile, as the executable name in made, with the map of its
-// code symbols beside it where mapsSymbols says, linked with parts where it is given them, and gives the executable's path.
-function compileRuntimeTestAt(file String, made TestDirectory, name String, target ast.Target, countAllocations bool, mapsSymbols bool = false, consumes parts LinkParts = LinkParts.automatic) returns String
-	let exe = stagedExecutable(made.path, name: name, target: target)
-	let given = made.process.options(project.findHome())
-	// No key of the build cache holds parts, so a compile with them takes none.
-	var options = testOptions(given) if parts.isGiven() else testBuildOptions(given)
-	options.target = target.clone()
-	options.verifyIr = true
-	options.countAllocations = countAllocations
-	options.emitMap = mapsSymbols
-	options.foreignParts = parts
-	var errs = diag.ErrorList.create(0)
-	_ = compiledRuntimeTest(file, output: exe, options: options, errs: errs)
-	if errs.count() > 0 then panic("errorpathdrops: {name} failed to compile: {joinErrors(errs)}")
-	return exe
-end 'compileRuntimeTestAt'
 
 test 'shared exit ladders preserve return, jump, drain, try, and keepValue semantics with zero leaks'
 	var made = TestDirectory.make("error-path-drops", of: "edge-cases")
@@ -458,7 +440,7 @@ test 'shared exit ladders preserve return, jump, drain, try, and keepValue seman
 	options.verifyIr = true
 	options.countAllocations = true
 	var errs = diag.ErrorList.create(0)
-	_ = compileOn(shared, source: ProgramSource.held("edge-cases{sourceExtension}", text: edgeCasesSource()), output: exe, options: options, errs: errs)
+	_ = compileOn(shared, source: ProgramSource.held("edge-cases{project.sourceExtension}", text: edgeCasesSource()), output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("errorpathdrops: edge-cases failed to compile: {joinErrors(errs)}")
 	let stdout = runCheckedErrorPath(exe, name: "edge-cases")
 	made.ended()
@@ -497,7 +479,7 @@ test 'discard-result lint sees function exits through shared return and throw la
 	options.checkedTier = diag.CodeTier.lint
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: options.home.clone(), target: ast.Target.windowsX64())
-	let memory = project.discoverSourceInto(p, path: "discard-lint{sourceExtension}", text: discardLintSource(), errs: errs)
+	let memory = project.discoverSourceInto(p, path: "discard-lint{project.sourceExtension}", text: discardLintSource(), errs: errs)
 	_ = stagesOfEvery(p, from: Stage.parse, memory: memory, goal: Goal.linted, makesProgram: false, own: options, errs: errs)
 	made.ended()
 	if errs.count() != 3 then panic("errorpathdrops: expected 3 E3064 diagnostics, got: {joinErrors(errs)}")

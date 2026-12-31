@@ -4,58 +4,58 @@
 
 // VectorsPartRun is one run of the program: how it ran, and what its records say of the specs it checked.
 type VectorsPartRun
-	var run as ExecutableRun
-	var specs as SpecLog
+	var run as driver.ExecutableRun
+	var specs as driver.SpecLog
 
-	static function make(consumes run ExecutableRun, consumes specs SpecLog) returns VectorsPartRun
+	static function make(consumes run driver.ExecutableRun, consumes specs driver.SpecLog) returns VectorsPartRun
 		return VectorsPartRun{run: run, specs: specs}
 	end 'make'
 end 'VectorsPartRun'
 
 // vectorsPartRun runs the program of a case with a `vectors:` line in directory, for the part of the value part.
-function vectorsPartRun(test SpecTest, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, part String, directory String) returns VectorsPartRun
+function vectorsPartRun(test driver.SpecTest, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, part String, directory String) returns VectorsPartRun
 	var assignments = environment.clone()
-	assignSpecVariables(assignments, vector: "", part: part)
-	let token = trackingToken(serial)
-	var arguments = programArgumentsOf(test)
+	driver.assignSpecVariables(assignments, vector: "", part: part)
+	let token = driver.trackingToken(serial)
+	var arguments = driver.programArgumentsOf(test)
 	arguments.push("{ir.testTokenArgument}{token}")
-	var specs = SpecLog.new()
-	let started = withoutSpecRecords(startedRun(exe, runner: options.runner, directory: directory, assignments: assignments, arguments: arguments, input: specInput(test), deadlineMs: deadlineMs, pins: options.pins, token: token, runEnd: HeldRunEnd.unheld), token: token, specs: specs)
-	return VectorsPartRun.make(executableRunOf(started, deadlineMs: deadlineMs, environment: assignments), specs: specs)
+	var specs = driver.SpecLog.new()
+	let started = withoutSpecRecords(driver.startedRun(exe, runner: options.runner, directory: directory, assignments: assignments, arguments: arguments, input: specInput(test), deadlineMs: deadlineMs, pins: options.pins, token: token, runEnd: driver.HeldRunEnd.unheld), token: token, specs: specs)
+	return VectorsPartRun.make(driver.executableRunOf(started, deadlineMs: deadlineMs, environment: assignments), specs: specs)
 end 'vectorsPartRun'
 
 // withoutSpecRecords is how a program ran with the records of specs that it wrote taken from its standard error into specs.
-function withoutSpecRecords(consumes started StartedRun, token String, mutates specs SpecLog) returns StartedRun
+function withoutSpecRecords(consumes started driver.StartedRun, token String, mutates specs driver.SpecLog) returns driver.StartedRun
 	return match consumes started 'started'
-		exited(status, stdout, stderr, left) gives StartedRun.exited(status, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs), left: left)
-		unstarted(reason) gives StartedRun.unstarted(reason)
-		outlived(survivors, stdout, stderr) gives StartedRun.outlived(survivors, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs))
-		lost(stdout, stderr) gives StartedRun.lost(stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs))
-		cut(reason, stdout, stderr, errorOutput) gives StartedRun.cut(reason, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs), errorOutput: errorOutput)
+		exited(status, stdout, stderr, left) gives driver.StartedRun.exited(status, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs), left: left)
+		unstarted(reason) gives driver.StartedRun.unstarted(reason)
+		outlived(survivors, stdout, stderr) gives driver.StartedRun.outlived(survivors, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs))
+		lost(stdout, stderr) gives driver.StartedRun.lost(stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs))
+		cut(reason, stdout, stderr, errorOutput) gives driver.StartedRun.cut(reason, stdout: stdout, stderr: takenSpecRecords(stderr, token: token, specs: specs), errorOutput: errorOutput)
 	end 'started'
 end 'withoutSpecRecords'
 
 // takenSpecRecords is stderr without the records of specs of the launch of token, each of which specs takes. A record ends the
 // line it is on, after what the program wrote there with no line break of its own, so that text is joined to the line after it.
-function takenSpecRecords(stderr String, token String, mutates specs SpecLog) returns String
+function takenSpecRecords(stderr String, token String, mutates specs driver.SpecLog) returns String
 	var kept = ByteArray.create(0)
-	let lines = stderr.split(newlineText)
+	let lines = stderr.split(driver.newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i)
-		if let found = try wrappedRecordOf(withoutReturn(line), token: token) 'found'
+		if let found = try driver.wrappedRecordOf(driver.withoutReturn(line), token: token) 'found'
 			if takesSpecRecord(specs, record: found.clone().record) 'record'
 				kept.appendString(found.clone().before)
 				continue 'lines'
 			end 'record'
 		end 'found'
 		kept.appendString(line)
-		if i < lines.count() - 1 then kept.push(newlineByte)
+		if i < lines.count() - 1 then kept.push(driver.newlineByte)
 	end 'lines'
 	return String.from(kept)
 end 'takenSpecRecords'
 
 // takesSpecRecord has specs take a record of a spec that has its place there, and is whether it did.
-function takesSpecRecord(mutates specs SpecLog, record ProtocolRecord) returns bool
+function takesSpecRecord(mutates specs driver.SpecLog, record driver.ProtocolRecord) returns bool
 	match record 'record'
 		ofSpec(saved) then return specs.takesInPlace(saved.clone())
 		began or
@@ -69,9 +69,9 @@ end 'takesSpecRecord'
 
 // checkVectorRuns runs the program of a case with a `vectors:` line once for each part: the case passes when every run does,
 // and reports what the checks counted, added up over the parts where each run made the one check of the line's spec.
-function checkVectorRuns(test SpecTest, text String, line VectorsLine, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
+function checkVectorRuns(test driver.SpecTest, text String, line driver.VectorsLine, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
 	var failures = ast.StringList.create(0)
-	var checks = SavedChecks.create(0)
+	var checks = driver.SavedChecks.create(0)
 	var complete = true
 	let name = line.name()
 	for part in line.partValues() 'parts'
@@ -84,13 +84,13 @@ function checkVectorRuns(test SpecTest, text String, line VectorsLine, exe Strin
 		if judged.outcome == TestOutcome.testFailed then failures.push(ofPart(part, what: judged.detail))
 	end 'parts'
 	var result = TestResult.of(TestOutcome.testPassed)
-	if failures.count() > 0 then result = TestResult.failed(failures.joined(separator: newlineText))
+	if failures.count() > 0 then result = TestResult.failed(failures.joined(separator: driver.newlineText))
 	result.report = countsReport(checks, complete: complete)
 	return result
 end 'checkVectorRuns'
 
 // madeOwnCheck is whether the one check of a run is of the spec name and of the part asked for.
-function madeOwnCheck(specs SpecLog, name String, part String) returns bool
+function madeOwnCheck(specs driver.SpecLog, name String, part String) returns bool
 	if specs.checks.count() != 1 then return false
 	let check = specs.checks.get(0)
 	return check.name == name and check.part.variableValue() == part
@@ -104,7 +104,7 @@ end 'ofPart'
 
 // judgedPartRun is the result of one run: what the case's blocks say of it, unless its records do not show the one check of
 // the spec name that held, of the part asked for, which is then what the failure says first.
-function judgedPartRun(test SpecTest, text String, consumes run ExecutableRun, specs SpecLog, name String, part String, build SpecBuild, options CorpusOptions) returns TestResult
+function judgedPartRun(test driver.SpecTest, text String, consumes run driver.ExecutableRun, specs driver.SpecLog, name String, part String, build SpecBuild, options CorpusOptions) returns TestResult
 	let output = checkedSpecRun(test, text: text, run: run.clone(), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
 	let faults = specFaults(specs, name: name, part: part, wentOn: endsAsStated(run, test: test, text: text, compiledFor: options.target))
 	if faults.count() == 0 then return output
@@ -121,7 +121,7 @@ function judgedPartRun(test SpecTest, text String, consumes run ExecutableRun, s
 end 'judgedPartRun'
 
 // endsAsStated is whether a program ended by itself with the exit code that the case states, or any where it states none.
-function endsAsStated(run ExecutableRun, test SpecTest, text String, compiledFor ast.Target) returns bool
+function endsAsStated(run driver.ExecutableRun, test driver.SpecTest, text String, compiledFor ast.Target) returns bool
 	return match run 'run'
 		ran(out) gives exitsAsStated(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor)
 		leftRunning or
@@ -134,35 +134,35 @@ end 'endsAsStated'
 
 // withEnd is detail with what a program that ended says beside its records: its exit code where that is not the block's, and its
 // standard error, whole where a check failed, whose message it holds.
-function withEnd(detail String, test SpecTest, text String, out ProgramOutput, specs SpecLog, compiledFor ast.Target) returns String
+function withEnd(detail String, test driver.SpecTest, text String, out driver.ProgramOutput, specs driver.SpecLog, compiledFor ast.Target) returns String
 	var said = detail.clone()
 	try exitFault(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor) otherwise (exit) 'refused'
 		said = "{said}; {exit.message()}"
 	end 'refused'
-	let stderr = withoutCarriageReturns(out.stderr, loneToo: false)
-	let checkFailed = specs.checks.containsWhere(function(check SavedCheck) gives check.outcome == SavedCheckOutcome.failed)
-	return joinedBy(said, separator: newlineText, second: trimSpace(stderr).clone() if checkFailed else shownStream(stderr))
+	let stderr = driver.withoutCarriageReturns(out.stderr, loneToo: false)
+	let checkFailed = specs.checks.containsWhere(function(check driver.SavedCheck) gives check.outcome == driver.SavedCheckOutcome.failed)
+	return driver.joinedBy(said, separator: driver.newlineText, second: driver.trimSpace(stderr).clone() if checkFailed else driver.shownStream(stderr))
 end 'withEnd'
 
 // specFaults are why the records of a run do not show one check of the spec name that held, of the part asked for. A run that
 // ended while a vector was under way made no check to say anything of, and the vector is the whole of it. wentOn is whether
 // the program ended as the case states, which after a failed check says that it swallowed the failure.
-function specFaults(specs SpecLog, name String, part String, wentOn bool) returns ast.StringList
+function specFaults(specs driver.SpecLog, name String, part String, wentOn bool) returns ast.StringList
 	var faults = ast.StringList.create(0)
 	if specs.underWay.isRunning() 'underWay'
 		faults.push(underWayLine(specs))
 		return faults
 	end 'underWay'
 	for refusal in specs.refusals 'refusals'
-		addOnce(faults, word: "{refusal.subject()} failed")
+		driver.addOnce(faults, word: "{refusal.subject()} failed")
 	end 'refusals'
-	var own = SavedChecks.create(0)
+	var own = driver.SavedChecks.create(0)
 	for check in specs.checks 'checks'
 		if check.name == name 'own'
 			own.push(check.clone())
 			continue 'checks'
 		end 'own'
-		addOnce(faults, word: "checked {check.name}, and the case's vectors are of {name}")
+		driver.addOnce(faults, word: "checked {check.name}, and the case's vectors are of {name}")
 	end 'checks'
 	for unchecked in specs.unchecked() 'unchecked'
 		faults.push("opened {unchecked} and never checked it")
@@ -172,9 +172,9 @@ function specFaults(specs SpecLog, name String, part String, wentOn bool) return
 	for check in own 'held'
 		let checked = check.part.variableValue()
 		if checked != part then faults.push("checked {partWords(checked)} of {name}, and the run asked for {partWords(part)}")
-		if check.outcome == SavedCheckOutcome.failed then addOnce(faults, word: wentOnPast("the check of {name}") if wentOn else "the check of {name} failed")
+		if check.outcome == driver.SavedCheckOutcome.failed then driver.addOnce(faults, word: driver.wentOnPast("the check of {name}") if wentOn else "the check of {name} failed")
 		// The program can set the variables of one vector and of a part itself.
-		if check.outcome == SavedCheckOutcome.held and check.accounted() != check.vectors then faults.push("the check of {name} ran {summed(check.passed, more: check.failed)} of its {check.vectors} vectors and left {check.leftOutCount()} out: each is to run or be left out")
+		if check.outcome == driver.SavedCheckOutcome.held and check.accounted() != check.vectors then faults.push("the check of {name} ran {driver.summed(check.passed, more: check.failed)} of its {check.vectors} vectors and left {check.leftOutCount()} out: each is to run or be left out")
 	end 'held'
 	return faults
 end 'specFaults'
@@ -186,11 +186,11 @@ end 'partWords'
 
 // countsReport is the counts of the checks of the runs, as `maxon test` writes them under a test: one summary of them all where
 // every run made the one check of the line's spec, and otherwise each check's own, which says its part.
-function countsReport(checks SavedChecks, complete bool) returns String
+function countsReport(checks driver.SavedChecks, complete bool) returns String
 	if checks.count() == 0 then return ""
 	var report = ""
 	if complete 'summed'
-		report = SavedCheck.combined(checks).lines("")
+		report = driver.SavedCheck.combined(checks).lines("")
 	end 'summed' else 'apart'
 		for check in checks 'checks'
 			report = "{report}{check.lines("")}"
@@ -200,7 +200,7 @@ function countsReport(checks SavedChecks, complete bool) returns String
 end 'countsReport'
 
 // underWayLine names the vector that a run ended in, or is empty where it ended in none.
-function underWayLine(specs SpecLog) returns String
+function underWayLine(specs driver.SpecLog) returns String
 	return match specs.underWay.clone() 'vector'
 		running(run) gives run.failureLine()
 		noVector gives ""
@@ -209,13 +209,13 @@ end 'underWayLine'
 
 // sanitizedVectorRuns is the runs of the sanitized build of a case with a `vectors:` line, one for each part, each of which
 // fails only as sanitizedRun says, naming the vector it ended in: what else its records say is the plain build's runs' to judge.
-function sanitizedVectorRuns(test SpecTest, line VectorsLine, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, hold SanitizedHold) returns TestResult
+function sanitizedVectorRuns(test driver.SpecTest, line driver.VectorsLine, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, hold SanitizedHold) returns TestResult
 	var failures = ast.StringList.create(0)
 	for part in line.partValues() 'parts'
 		var ran = vectorsPartRun(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, part: part, directory: options.sanitizedDirectory)
 		let judged = sanitizedRun(ran.run.clone(), hold: hold.clone())
-		if judged.outcome == TestOutcome.testFailed then failures.push(ofPart(part, what: joinedBy(underWayLine(ran.specs), separator: "; ", second: judged.detail)))
+		if judged.outcome == TestOutcome.testFailed then failures.push(ofPart(part, what: driver.joinedBy(underWayLine(ran.specs), separator: "; ", second: judged.detail)))
 	end 'parts'
 	if failures.count() == 0 then return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failedIn(FailedRun.sanitized, detail: failures.joined(separator: newlineText))
+	return TestResult.failedIn(FailedRun.sanitized, detail: failures.joined(separator: driver.newlineText))
 end 'sanitizedVectorRuns'

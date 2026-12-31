@@ -24,13 +24,13 @@ let cacheDirectorySetting = "cache"
 
 // tellRunCache adds to settings the build cache of the run's compiles, in the scratch of the run that supervises the workers,
 // so that they share it.
-function tellRunCache(run Scratch, mutates settings toolchild.ChildSettings)
+function tellRunCache(run driver.Scratch, mutates settings toolchild.ChildSettings)
 	let cache = run.buildCache()
 	if cache != "" then settings.push(toolchild.ChildSetting.make(cacheDirectorySetting.clone(), value: cache.clone()))
 end 'tellRunCache'
 
 // toldRunCache is the build cache that the run told its worker of, or "" where it has none.
-function toldRunCache(told WorkerSelection) returns String
+function toldRunCache(told driver.WorkerSelection) returns String
 	return try told.setting(cacheDirectorySetting) otherwise ""
 end 'toldRunCache'
 
@@ -51,7 +51,7 @@ end 'textsDigest'
 
 // readsOtherTexts is whether a worker whose spec files that the run writes blocks into are mintable read one of them as
 // another text than the run's first worker did, whose offsets its blocks would then be placed by.
-function readsOtherTexts(told WorkerSelection, mintable project.SourceFileList) returns bool
+function readsOtherTexts(told driver.WorkerSelection, mintable project.SourceFileList) returns bool
 	let first = try told.setting(mintedTextsSetting) otherwise return false
 	return first != textsDigest(mintable)
 end 'readsOtherTexts'
@@ -72,12 +72,12 @@ function superviseSpecs(consumes tally SpecRun, root String, compiling CorpusOpt
 	end 'made'
 	let runScratch = try specScratch(compiling)
 	tellRunCache(runScratch, settings: settings)
-	let dropped = [commandline.filterFlag, commandline.onlyFlag, commandline.shardFlag, commandline.recordPassedFlag, commandline.requirePassedFlag, commandline.skipPassedFlag, commandline.onlyScopedElsewhereFlag, commandline.saveResultsFlag, commandline.replayResultsFlag, commandline.updateErrorsFlag, commandline.executablesFlag]
-	let rerun = rerunWords(compiling.base.commandLine, command: commandline.specTestCommandName, dropped: dropped)
-	let progress = startedTestProgress(compiling.progressFile)
-	let run = TestRun.specs(held, settings: settings, rerun: rerun, pins: compiling.pins, progress: progressHandleOf(progress))
-	let code = supervised(run, runScratch: runScratch, pins: compiling.pins, commandLine: compiling.base.commandLine)
-	endTestProgress(progress)
+	let dropped = [commandline.filterFlag, commandline.onlyFlag, shardFlag, recordPassedFlag, requirePassedFlag, skipPassedFlag, onlyScopedElsewhereFlag, saveResultsFlag, replayResultsFlag, updateErrorsFlag, executablesFlag]
+	let rerun = driver.rerunWords(compiling.base.commandLine, command: commandline.specTestCommandName, dropped: dropped)
+	let progress = driver.startedTestProgress(compiling.progressFile)
+	let run = TestRun.specs(held, settings: settings, rerun: rerun, pins: compiling.pins, progress: driver.progressHandleOf(progress))
+	let code = driver.supervised(run, runScratch: runScratch, pins: compiling.pins, commandLine: compiling.base.commandLine)
+	driver.endTestProgress(progress)
 	return code
 end 'superviseSpecs'
 
@@ -96,8 +96,8 @@ end 'directorySettings'
 // the file at selection names, says what each of the run's is where it takes every one, and runs those it takes. paths are the
 // spec files by the number a job gives its file, and mintable those files that the run writes blocks into.
 function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, paths ast.StringList, mintable project.SourceFileList, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
-	var told = WorkerSelection.new()
-	match consumes workerSelection(selection, names: jobNames(jobs), changed: specTestsChanged) 'selection'
+	var told = driver.WorkerSelection.new()
+	match consumes driver.workerSelection(selection, names: jobNames(jobs), changed: specTestsChanged) 'selection'
 		read(value) then told = value
 		refused(reason) then return refusedSpec(reason)
 	end 'selection'
@@ -111,14 +111,14 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 	if let unmade = try told.setting(unmadeDirectorySetting) 'unmade'
 		if not noneToRun 'needed'
 			printError("{commandline.specTestCommandName}: {unmade}\n")
-			return diagnosticsExitCode
+			return driver.diagnosticsExitCode
 		end 'needed'
 	end 'unmade'
 	if told.takesEvery() then reportSpecCases(jobs, paths: paths, mintable: mintable)
 	if noneToRun 'leftOut'
 		for i in 0 upto taken.count() 'results'
 			let job = taken.get(i)
-			sendReport(WorkerMessage.ended(try told.serials.get(i) otherwise panic("spec-test: a case past the worker's"), fields: resultFields(leftOutResult(job))))
+			driver.sendReport(driver.WorkerMessage.ended(try told.serials.get(i) otherwise panic("spec-test: a case past the worker's"), fields: resultFields(leftOutResult(job))))
 		end 'results'
 		return 0
 	end 'leftOut'
@@ -132,7 +132,7 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 	let runtimes = specRuntimes(corpus, jobs: taken, all: jobs, files: files, cacheDir: toldRunCache(told), errs: errs)
 	if errs.count() > 0 'unprepared'
 		_ = runScratch.finish()
-		return report(errs)
+		return driver.report(errs)
 	end 'unprepared'
 	reportSharing(runtimes.plan())
 	corpus.takeRunner(runtimes.shared, dir: runScratch.directory)
@@ -142,7 +142,7 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 		_ = runScratch.finish()
 		return refusedSpecRun(unready.message())
 	end 'uncopied'
-	let reports = CaseReports.ofWorker(jobNames(taken), serials: told.serials.clone())
+	let reports = driver.CaseReports.ofWorker(jobNames(taken), serials: told.serials.clone())
 	return runJobs(runtimes, jobs: taken, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSpecWorker'
 
@@ -151,29 +151,29 @@ end 'runSpecWorker'
 function reportSpecCases(jobs Jobs, paths ast.StringList, mintable project.SourceFileList)
 	var lines = StringArray.create(0)
 	for path in paths 'files'
-		var fields = FieldWriter.new()
+		var fields = driver.FieldWriter.new()
 		fields.text(path)
-		lines.push(workerLine(WorkerMessage.told(specFileWord.clone(), fields: fields.fields.clone())))
+		lines.push(driver.workerLine(driver.WorkerMessage.told(specFileWord.clone(), fields: fields.fields.clone())))
 	end 'files'
 	for source in mintable 'sources'
-		var fields = FieldWriter.new()
+		var fields = driver.FieldWriter.new()
 		fields.text(source.path)
 		fields.text(source.text)
-		lines.push(workerLine(WorkerMessage.told(specSourceWord.clone(), fields: fields.fields.clone())))
+		lines.push(driver.workerLine(driver.WorkerMessage.told(specSourceWord.clone(), fields: fields.fields.clone())))
 	end 'sources'
 	for job in jobs 'cases'
 		match job 'job'
 			corpus(_) then panic("spec-test: a program of the corpus in a run of the spec files")
-			spec(value) then lines.push(workerLine(WorkerMessage.told(specCaseWord.clone(), fields: specCaseFields(value))))
+			spec(value) then lines.push(driver.workerLine(driver.WorkerMessage.told(specCaseWord.clone(), fields: specCaseFields(value))))
 		end 'job'
 	end 'cases'
-	reportListed(lines, cases: jobs.count())
+	driver.reportListed(lines, cases: jobs.count())
 end 'reportSpecCases'
 
 // specCaseFields are what the run's tally asks of the case: the file and key of its test, how the run takes it, and the parts of
 // the test that say what it needs and where it runs.
 function specCaseFields(job SpecJob) returns StringArray
-	var fields = FieldWriter.new()
+	var fields = driver.FieldWriter.new()
 	fields.count(job.file)
 	fields.text(job.key)
 	fields.flag(job.listed)
@@ -191,18 +191,18 @@ function specCaseFields(job SpecJob) returns StringArray
 end 'specCaseFields'
 
 // parsedSpecCase is the case that the fields of its line hold, whose test has what the run's tally asks of it and no text.
-function parsedSpecCase(mutates fields FieldReader) returns Job throws FieldFault
+function parsedSpecCase(mutates fields driver.FieldReader) returns Job throws driver.FieldFault
 	let file = try fields.count()
 	let key = try fields.text()
 	let listed = try fields.flag()
 	let byHand = try fields.flag()
-	var test = SpecTest.make(keyTest(key))
+	var test = driver.SpecTest.make(keyTest(key))
 	test.manual = try fields.flag()
 	test.skips = try fields.texts()
 	test.directives = try fields.texts()
 	test.facilities = try fields.texts()
 	for name in try fields.texts() 'fences'
-		test.fences.push(SpecFence.make(name.clone(), line: 0, open: 0, start: 0, finish: 0, after: 0))
+		test.fences.push(driver.SpecFence.make(name.clone(), line: 0, open: 0, start: 0, finish: 0, after: 0))
 	end 'fences'
 	return Job.spec(SpecJob.make(file, key: key, test: test, listed: listed, byHand: byHand, replayed: JobReplay.notReplayed))
 end 'parsedSpecCase'
@@ -210,7 +210,7 @@ end 'parsedSpecCase'
 // specRerunWords are the words of the run's command with the filter and path of the one spec test.
 function specRerunWords(job SpecJob, rerun StringArray, file String) returns StringArray
 	var words = rerun.clone()
-	words.push("{commandline.filterFlag}{specLabel(fileStem(keyFile(job.key)), test: keyTest(job.key))}")
+	words.push("{commandline.filterFlag}{specLabel(driver.fileStem(keyFile(job.key)), test: keyTest(job.key))}")
 	words.push(file.clone())
 	return words
 end 'specRerunWords'

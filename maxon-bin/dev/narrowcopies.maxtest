@@ -3,7 +3,7 @@
 
 // corpusText is the text of the program name of tests/run, and corpusPrints what its `//> ` lines say that it prints.
 function corpusText(name String) returns String
-	return readText(treeAt("tests/run/{name}{sourceExtension}"))
+	return driver.readText(driver.treeAt("tests/run/{name}{project.sourceExtension}"))
 end 'corpusText'
 
 function corpusPrints(text String) returns String
@@ -20,48 +20,48 @@ end 'corpusPrints'
 let mapPrograms = ["a-copy-of-a-map-is-written-and-the-map-is-not", "a-map-keeps-keys-and-values-of-every-width-beside-each-other", "the-smallest-keys-and-values-of-a-map-keep-their-neighbours"]
 
 // narrowRuntime is the runtime in the narrow layout, with the checks of --sanitize where sanitizes says so.
-function narrowRuntime(made TestDirectory, sanitizes bool) returns SharedRuntime
+function narrowRuntime(made driver.TestDirectory, sanitizes bool) returns driver.SharedRuntime
 	var switches = ast.RuntimeSwitches.none()
 	switches.sanitizes = sanitizes
 	switches.emittedLayout = ast.LayoutPurpose.numeric
-	return runtimePreparedWith(made, switches: switches, cache: TestCache.cold)
+	return driver.runtimePreparedWith(made, switches: switches, cache: driver.TestCache.cold)
 end 'narrowRuntime'
 
 // narrowBuild is the program text in the narrow layout, built as name in made on shared, with its IR as lowered.
-function narrowBuild(shared SharedRuntime, made TestDirectory, name String, text String) returns CompiledProgram
-	var options = testOptions(shared.blankOptions())
+function narrowBuild(shared driver.SharedRuntime, made driver.TestDirectory, name String, text String) returns driver.CompiledProgram
+	var options = driver.testOptions(shared.blankOptions())
 	options.verifyIr = true
 	options.keepsLowered = true
-	let compiled = plantedBuildWith(shared, made: made, name: name, source: text, plant: TestPlant.clean, options: options)
+	let compiled = driver.plantedBuildWith(shared, made: made, name: name, source: text, plant: driver.TestPlant.clean, options: options)
 	if compiled.p.layoutPurpose() != ast.LayoutPurpose.numeric then panic("narrowcopies: {name} is not compiled in the narrow layout")
 	return compiled
 end 'narrowBuild'
 
 // narrowBuilds holds what the program name of the corpus prints, built plainly and with --sanitize, to what the corpus says, and is the
 // plain build.
-function narrowBuilds(made TestDirectory, name String) returns CompiledProgram
+function narrowBuilds(made driver.TestDirectory, name String) returns driver.CompiledProgram
 	let text = corpusText(name)
 	let compiled = narrowBuild(narrowRuntime(made, sanitizes: false), made: made, name: "{name}-plain", text: text)
-	table.assertEqStr(cleanRun(made, name: "{name}-plain"), expected: corpusPrints(text), label: "what {name} prints in the narrow layout")
+	table.assertEqStr(driver.cleanRun(made, name: "{name}-plain"), expected: corpusPrints(text), label: "what {name} prints in the narrow layout")
 	_ = narrowBuild(narrowRuntime(made, sanitizes: true), made: made, name: "{name}-sanitized", text: text)
-	table.assertEqStr(cleanRun(made, name: "{name}-sanitized"), expected: corpusPrints(text), label: "what {name} prints in the narrow layout under --sanitize")
+	table.assertEqStr(driver.cleanRun(made, name: "{name}-sanitized"), expected: corpusPrints(text), label: "what {name} prints in the narrow layout under --sanitize")
 	return compiled
 end 'narrowBuilds'
 
 // interpretsClean holds the interpreter to run compiled, the program name of the corpus, to what the corpus says that it prints, with no leak.
-function interpretsClean(compiled CompiledProgram, name String)
+function interpretsClean(compiled driver.CompiledProgram, name String)
 	if interpretedVerdict(compiled, printed: corpusPrints(corpusText(name))) != LeakVerdict.clean then panic("narrowcopies: the interpreter finds a leak in {name}")
 end 'interpretsClean'
 
 // narrowRuns is narrowBuilds of a program that the interpreter runs too.
-function narrowRuns(made TestDirectory, name String) returns CompiledProgram
+function narrowRuns(made driver.TestDirectory, name String) returns driver.CompiledProgram
 	let compiled = narrowBuilds(made, name: name)
 	interpretsClean(compiled, name: name)
 	return compiled
 end 'narrowRuns'
 
 test 'values held in place in the narrow layout keep their parts and their neighbours, and what they hold is dropped once, in a build and in the interpreter'
-	var made = TestDirectory.make("narrow", of: "in-place")
+	var made = driver.TestDirectory.make("narrow", of: "in-place")
 	for name in ["records-of-mixed-widths-held-in-place-keep-their-parts-and-their-neighbours", "the-first-record-of-an-element-is-written-where-the-element-begins", "a-part-that-lies-across-the-pieces-of-a-move-of-its-record-moves-with-it"] 'programs'
 		_ = narrowRuns(made, name: name)
 	end 'programs'
@@ -69,13 +69,13 @@ test 'values held in place in the narrow layout keep their parts and their neigh
 end 'values held in place in the narrow layout keep their parts and their neighbours, and what they hold is dropped once, in a build and in the interpreter'
 
 test 'keys and boxed unions of the narrow layout go by the bytes of their parts, never by what lies beside them'
-	var made = TestDirectory.make("narrow", of: "keys")
+	var made = driver.TestDirectory.make("narrow", of: "keys")
 	_ = narrowRuns(made, name: "keys-of-mixed-widths-are-told-apart-by-their-parts-alone")
 	made.ended()
 end 'keys and boxed unions of the narrow layout go by the bytes of their parts, never by what lies beside them'
 
 test 'the keys and the values of a map in the narrow layout keep to their own bytes, in a build and in the interpreter'
-	var made = TestDirectory.make("narrow", of: "maps")
+	var made = driver.TestDirectory.make("narrow", of: "maps")
 	for name in mapPrograms 'programs'
 		_ = narrowRuns(made, name: name)
 	end 'programs'
@@ -83,13 +83,13 @@ test 'the keys and the values of a map in the narrow layout keep to their own by
 end 'the keys and the values of a map in the narrow layout keep to their own bytes, in a build and in the interpreter'
 
 test 'values that a constant, a message or a lazy parameter gives are in the narrow layout what they are in every other'
-	var made = TestDirectory.make("narrow", of: "told")
+	var made = driver.TestDirectory.make("narrow", of: "told")
 	let shared = narrowRuntime(made, sanitizes: false)
 	let names = ["a-clone-of-a-constant-array-is-written-and-the-constant-is-not", "a-clone-of-a-constant-record-is-written-part-by-part-and-the-constant-is-not", "a-constant-of-a-generic-union-holds-the-empty-case-of-a-member-over-its-parameter", "a-coroutine-makes-the-record-that-a-lazy-parameter-defaults-to", "a-message-made-in-the-code-of-its-generic-service-is-of-the-service-s-own-instance", "a-union-of-narrow-numbers-is-itself-in-every-owner-that-keeps-it", "a-union-of-numbers-that-a-coroutine-a-closure-or-a-message-owns-is-dropped-as-a-number", "a-union-that-holds-a-union-of-numbers-goes-to-each-owner-and-back"]
 	for name in names 'programs'
 		let text = corpusText(name)
 		let compiled = narrowBuild(shared, made: made, name: name, text: text)
-		table.assertEqStr(cleanRun(made, name: name), expected: corpusPrints(text), label: "what {name} prints in the narrow layout")
+		table.assertEqStr(driver.cleanRun(made, name: name), expected: corpusPrints(text), label: "what {name} prints in the narrow layout")
 		interpretsClean(compiled, name: name)
 	end 'programs'
 	made.ended()

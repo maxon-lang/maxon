@@ -1,8 +1,8 @@
 let ipv6Lacked = "needs a host with IPv6 (host: ipv6), which this host lacks"
 
 // honouring is a run that honours the capabilities present and no flag.
-function honouring(present HostCapabilities) returns RunHonours
-	return RunHonours.make(false, present: present.clone())
+function honouring(present driver.HostCapabilities) returns driver.RunHonours
+	return driver.RunHonours.make(false, present: present.clone())
 end 'honouring'
 
 let unskipped = "none"
@@ -12,33 +12,33 @@ function requireSkip(got String, want String, what String)
 end 'requireSkip'
 
 // caseSkip is why the runner does not run the test for the host's target, or unskipped.
-function caseSkip(test SpecTest, honours RunHonours) returns String
-	try skipReasonFor(test, text: "", target: hostTarget(), honours: honours) otherwise (skipped) 'skipped'
+function caseSkip(test driver.SpecTest, honours driver.RunHonours) returns String
+	try driver.skipReasonFor(test, text: "", target: driver.hostTarget(), honours: honours) otherwise (skipped) 'skipped'
 		return skipped.message()
 	end 'skipped'
 	return unskipped.clone()
 end 'caseSkip'
 
 // targetSkipText is why the test does not run for the target, or unskipped.
-function targetSkipText(test SpecTest, target ast.Target) returns String
-	try targetSkip(test, target: target) otherwise (skipped) 'skipped'
+function targetSkipText(test driver.SpecTest, target ast.Target) returns String
+	try driver.targetSkip(test, target: target) otherwise (skipped) 'skipped'
 		return skipped.message()
 	end 'skipped'
 	return unskipped.clone()
 end 'targetSkipText'
 
-function directed(directive String) returns SpecTest
-	var test = SpecTest.make("t")
+function directed(directive String) returns driver.SpecTest
+	var test = driver.SpecTest.make("t")
 	test.directives.push(directive.clone())
 	return test
 end 'directed'
 
 // unsupportedTake has the run take the test with this key as the runner stages it for x64-linux: unsupported for the reason
 // skipReasonFor gives.
-function unsupportedTake(mutates tally SpecRun, key String, test SpecTest)
-	let target = targetOrPanic("x64-linux")
+function unsupportedTake(mutates tally SpecRun, key String, test driver.SpecTest)
+	let target = driver.targetOrPanic("x64-linux")
 	var reason = unskipped.clone()
-	try skipReasonFor(test, text: "", target: target, honours: tally.honours) otherwise (skipped) 'skipped'
+	try driver.skipReasonFor(test, text: "", target: target, honours: tally.honours) otherwise (skipped) 'skipped'
 		reason = skipped.message()
 	end 'skipped'
 	tally.take(SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: TestResult.unsupported(reason))
@@ -46,8 +46,8 @@ end 'unsupportedTake'
 
 test 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
 	let test = directed("host: ipv6")
-	requireSkip(caseSkip(test, honours: honouring(HostCapabilities.create(0))), want: ipv6Lacked, what: "the skip on a host without IPv6")
-	requireSkip(caseSkip(test, honours: honouring([HostCapability.ipv6])), want: "none", what: "the skip on a host with IPv6")
+	requireSkip(caseSkip(test, honours: honouring(driver.HostCapabilities.create(0))), want: ipv6Lacked, what: "the skip on a host without IPv6")
+	requireSkip(caseSkip(test, honours: honouring([driver.HostCapability.ipv6])), want: "none", what: "the skip on a host with IPv6")
 end 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
 
 test 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
@@ -60,35 +60,35 @@ test 'a held row skipped for a capability the host lacks is kept, and one that n
 end 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
 
 // corpusExpectation is what a program of the corpus whose one line is line expects.
-function corpusExpectation(line String) returns Expectation
-	var expect = Expectation.new()
+function corpusExpectation(line String) returns driver.Expectation
+	var expect = driver.Expectation.new()
 	var stdout = ByteArray.create(0)
 	var stdin = ByteArray.create(0)
-	applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
+	driver.applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
 	return expect
 end 'corpusExpectation'
 
-function corpusJob(consumes expect Expectation) returns CorpusJob
+function corpusJob(consumes expect driver.Expectation) returns CorpusJob
 	return CorpusJob.make("p.maxon", name: "p", expect: expect, leftOut: false, byHand: false, copying: Copies.single(0))
 end 'corpusJob'
 
 // sent is the result as the supervisor reads what a worker sends of it.
 function sent(result TestResult) returns TestResult
-	var fields = FieldReader.make(resultFields(result))
+	var fields = driver.FieldReader.make(resultFields(result))
 	return try parsedResult(fields) otherwise panic("a result that a worker sends is not read back")
 end 'sent'
 
 // requireNamedApart holds a tally to name the program whose result is skipped for the run or host, and to count as its
 // target's the one whose result is not, each as a worker sends it, whatever either program needs and either reason says.
 function requireNamedApart(reason String)
-	var tally = CorpusTally.make(2, slowest: 0, copies: 1, pins: HashPins.forRun())
-	tally.take(corpusJob(Expectation.new()), result: sent(TestResult.skippedForRunOrHost(reason.clone())))
+	var tally = CorpusTally.make(2, slowest: 0, copies: 1, pins: driver.HashPins.forRun())
+	tally.take(corpusJob(driver.Expectation.new()), result: sent(TestResult.skippedForRunOrHost(reason.clone())))
 	tally.take(corpusJob(corpusExpectation("// host: ipv6")), result: sent(TestResult.unsupported(reason.clone())))
 	let named = tally.forRunOrHost.joined(separator: ", ")
 	if tally.unsupported != 1 or named != "p ({reason})" then panic("the tally counts {tally.unsupported} unsupported on the target and names {named} skipped")
 end 'requireNamedApart'
 
-function requireHostSkip(run RunHonours, hosts HostCapabilities, want String, what String)
+function requireHostSkip(run driver.RunHonours, hosts driver.HostCapabilities, want String, what String)
 	var text = unskipped.clone()
 	try run.hostSkipOf(hosts) otherwise (skip) 'skipped'
 		text = skip.message()
@@ -98,19 +98,19 @@ end 'requireHostSkip'
 
 test 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
 	let needs = corpusExpectation("// host: ipv6")
-	requireHostSkip(honouring(HostCapabilities.create(0)), hosts: needs.hosts, want: ipv6Lacked, what: "the program's skip on a host without IPv6")
-	requireHostSkip(honouring([HostCapability.ipv6]), hosts: needs.hosts, want: "none", what: "the program's skip on a host with IPv6")
-	if namesHostCapability("ipv7") then panic("a host line may name ipv7, which is no capability")
+	requireHostSkip(honouring(driver.HostCapabilities.create(0)), hosts: needs.hosts, want: ipv6Lacked, what: "the program's skip on a host without IPv6")
+	requireHostSkip(honouring([driver.HostCapability.ipv6]), hosts: needs.hosts, want: "none", what: "the program's skip on a host with IPv6")
+	if driver.namesHostCapability("ipv7") then panic("a host line may name ipv7, which is no capability")
 end 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
 
 test 'a skip for the run or the host is staged, sent by a worker and named apart from one for the target'
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	let options = CorpusOptions.new(process.options(project.findHome()))
 	let needs = stagedSkip(corpusExpectation("// host: ipv6"), options: options)
-	let elsewhere = stagedSkip(corpusExpectation("// unsupported-targets: {hostTarget().name()}"), options: options)
+	let elsewhere = stagedSkip(corpusExpectation("// unsupported-targets: {driver.hostTarget().name()}"), options: options)
 	process.ended()
 	table.assertEqStr(needs, expected: ipv6Lacked, label: "a program that needs what the run does not hold")
-	table.assertEqStr(elsewhere, expected: "target: unsupported on {hostTarget().name()}", label: "a program on a target it leaves out")
+	table.assertEqStr(elsewhere, expected: "target: unsupported on {driver.hostTarget().name()}", label: "a program on a target it leaves out")
 	requireNamedApart(ipv6Lacked)
 end 'a skip for the run or the host is staged, sent by a worker and named apart from one for the target'
 
@@ -118,16 +118,16 @@ let opensslLacked = "needs a host with OpenSSL 1.1.1 or later (host: openssl), w
 
 let wakeLacked = "needs a host with kernel waits that end within a quarter of a millisecond (host: submillisecond-wake), which this host lacks"
 
-function requireNeeded(capability HostCapability, lacked String)
+function requireNeeded(capability driver.HostCapability, lacked String)
 	let line = "host: {capability.rawValue}"
-	requireSkip(caseSkip(directed(line), honours: honouring(HostCapabilities.create(0))), want: lacked, what: "a spec test's skip for `{line}`")
-	requireHostSkip(honouring(HostCapabilities.create(0)), hosts: corpusExpectation("// {line}").hosts, want: lacked, what: "a program's skip for `{line}`")
+	requireSkip(caseSkip(directed(line), honours: honouring(driver.HostCapabilities.create(0))), want: lacked, what: "a spec test's skip for `{line}`")
+	requireHostSkip(honouring(driver.HostCapabilities.create(0)), hosts: corpusExpectation("// {line}").hosts, want: lacked, what: "a program's skip for `{line}`")
 	requireHostSkip(honouring([capability]), hosts: corpusExpectation("// {line}").hosts, want: "none", what: "a program's skip for `{line}` on a host that has it")
 end 'requireNeeded'
 
 test 'openssl and submillisecond-wake are capabilities of the host, each with the reason a case that lacks it is skipped'
-	requireNeeded(HostCapability.openssl, lacked: opensslLacked)
-	requireNeeded(HostCapability.submillisecondWake, lacked: wakeLacked)
+	requireNeeded(driver.HostCapability.openssl, lacked: opensslLacked)
+	requireNeeded(driver.HostCapability.submillisecondWake, lacked: wakeLacked)
 end 'openssl and submillisecond-wake are capabilities of the host, each with the reason a case that lacks it is skipped'
 
 // opensslServes is whether the openssl on PATH says it is an OpenSSL of the oldest version that has the capability or later,
@@ -161,21 +161,21 @@ function opensslServes() returns bool
 	if parts.count() < 3 then panic("openssl version says: {result.stdout}")
 	let patchWord = parts.get(2)
 	var digits = 0 as Count
-	while digits < patchWord.byteLength() and patchWord.byteAt(digits) >= zeroByte and patchWord.byteAt(digits) <= nineByte 'digits'
+	while digits < patchWord.byteLength() and patchWord.byteAt(digits) >= driver.zeroByte and patchWord.byteAt(digits) <= driver.nineByte 'digits'
 		digits = digits + 1
 	end 'digits'
 	let major = try Count.fromString(parts.get(0)) otherwise panic("openssl version says: {result.stdout}")
 	let minor = try Count.fromString(parts.get(1)) otherwise panic("openssl version says: {result.stdout}")
 	let patch = try Count.fromString(patchWord.sliceBytes(0, endPos: digits)) otherwise panic("openssl version says: {result.stdout}")
-	return major > opensslMajor or (major == opensslMajor and (minor > opensslMinor or (minor == opensslMinor and patch >= opensslPatch)))
+	return major > driver.opensslMajor or (major == driver.opensslMajor and (minor > driver.opensslMinor or (minor == driver.opensslMinor and patch >= driver.opensslPatch)))
 end 'opensslServes'
 
 // probedHere is whether the host has the capability, as its probe through the host's own runner finds it. A probe that fails
 // panics, so it is never read as absent.
-function probedHere(capability HostCapability) returns bool
-	var process = TestProcess.start()
-	let shared = prepareSharedRuntime(hostTarget(), given: process.options(project.findHome()))
-	let found = try probedCapabilities([capability], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun()) otherwise (refusal) 'refused'
+function probedHere(capability driver.HostCapability) returns bool
+	var process = driver.TestProcess.start()
+	let shared = driver.prepareSharedRuntime(driver.hostTarget(), given: process.options(project.findHome()))
+	let found = try probedCapabilities([capability], compilesOnly: false, shared: shared, runner: driver.TargetRunner.native, target: driver.hostTarget(), pins: driver.HashPins.forRun()) otherwise (refusal) 'refused'
 		panic("the probe of {capability.rawValue} could not be written: {refusal.message()}")
 	end 'refused'
 	process.ended()
@@ -191,22 +191,22 @@ test 'the openssl probe reads the three numbers of an OpenSSL line, whatever fol
 end 'the openssl probe reads the three numbers of an OpenSSL line, whatever follows them, and lacks the capability for another name'
 
 test 'the probe of openssl through the host runner agrees with what the openssl on PATH says of its version'
-	let probed = probedHere(HostCapability.openssl)
+	let probed = probedHere(driver.HostCapability.openssl)
 	let serves = opensslServes()
 	if probed != serves then panic("the probe found openssl: {probed}, and `openssl version` here says: {serves}")
 end 'the probe of openssl through the host runner agrees with what the openssl on PATH says of its version'
 
 test 'the probe of submillisecond-wake ends present or absent on this host, and present where it does not measure'
-	let probed = probedHere(HostCapability.submillisecondWake)
-	if hostTarget().system != ast.TargetSystem.linux and not probed then panic("a host whose wake is not measured lacks submillisecond-wake")
+	let probed = probedHere(driver.HostCapability.submillisecondWake)
+	if driver.hostTarget().system != ast.TargetSystem.linux and not probed then panic("a host whose wake is not measured lacks submillisecond-wake")
 end 'the probe of submillisecond-wake ends present or absent on this host, and present where it does not measure'
 
 test 'the probe of every capability compiles for both Linux targets, whose branch of it another host does not build'
-	var made = TestDirectory.make("spec", of: "linux-probes")
+	var made = driver.TestDirectory.make("spec", of: "linux-probes")
 	for name in ["arm64-linux", "x64-linux"] 'targets'
-		let target = targetOrPanic(name)
-		let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
-		for capability in HostCapability.allCases 'probes'
+		let target = driver.targetOrPanic(name)
+		let shared = driver.prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+		for capability in driver.HostCapability.allCases 'probes'
 			let probe = "{capability.rawValue}"
 			_ = compileSource(shared, dir: made.path, name: "{probe}-{name}", source: capability.probeSource(), target: target, what: "the probe of host: {probe} for {name}")
 		end 'probes'
@@ -218,7 +218,7 @@ let networkLeftOut = "reaches a real external host (network: live), which a run 
 
 // stagedSkip is why the corpus run of options does not run the program that expects what expect says, or unskipped: a
 // skip for its target says so ahead of its reason.
-function stagedSkip(expect Expectation, options CorpusOptions) returns String
+function stagedSkip(expect driver.Expectation, options CorpusOptions) returns String
 	return match consumes stagingOf(corpusJob(expect.clone()), options: options) 'staging'
 		unsupported(reason) gives "target: {reason}"
 		skippedForRunOrHost(reason) gives reason
@@ -231,9 +231,9 @@ function stagedSkip(expect Expectation, options CorpusOptions) returns String
 end 'stagedSkip'
 
 test 'a program of the corpus that says network: live is skipped as a spec test is, and runs with the flag'
-	requireSkip(caseSkip(directed("network: live"), honours: RunHonours.nothing()), want: networkLeftOut, what: "a spec test's skip without the flag")
+	requireSkip(caseSkip(directed("network: live"), honours: driver.RunHonours.nothing()), want: networkLeftOut, what: "a spec test's skip without the flag")
 	let live = corpusExpectation("// network: live")
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	var options = CorpusOptions.new(process.options(project.findHome()))
 	table.assertEqStr(stagedSkip(live, options: options), expected: networkLeftOut, label: "a program's skip without the flag")
 	options.honours.includesNetwork = true
@@ -244,10 +244,10 @@ test 'a program of the corpus that says network: live is skipped as a spec test 
 end 'a program of the corpus that says network: live is skipped as a spec test is, and runs with the flag'
 
 test 'a run that only compiles honours network: live without the flag, for a spec test and a program of the corpus'
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	var options = CorpusOptions.new(process.options(project.findHome()))
 	options.compilesOnly = true
-	let honours = try probedHonours(options, jobs: Jobs.create(0), shared: SharedRuntime.none(process.registry.handle)) otherwise (refusal) 'refused'
+	let honours = try probedHonours(options, jobs: Jobs.create(0), shared: driver.SharedRuntime.none(process.registry.handle)) otherwise (refusal) 'refused'
 		panic("a run that only compiles probes nothing, and is refused: {refusal.message()}")
 	end 'refused'
 	requireSkip(caseSkip(directed("network: live"), honours: honours), want: "none", what: "a spec test's skip in a run that only compiles")
@@ -271,68 +271,68 @@ function probeVerdictText(consumes verdict ProbeVerdict) returns String
 end 'probeVerdictText'
 
 test 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
-	var process = TestProcess.start()
-	let shared = prepareSharedRuntime(hostTarget(), given: process.options(project.findHome()))
-	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun())
+	var process = driver.TestProcess.start()
+	let shared = driver.prepareSharedRuntime(driver.hostTarget(), given: process.options(project.findHome()))
+	let found = probedCapabilities([driver.HostCapability.ipv6], compilesOnly: false, shared: shared, runner: driver.TargetRunner.native, target: driver.hostTarget(), pins: driver.HashPins.forRun())
 	process.ended()
 	let binds = bindsIpv6Loopback()
-	if found.contains(HostCapability.ipv6) != binds then panic("the probe found IPv6: {found.contains(HostCapability.ipv6)}, and a bind of ::1 here succeeds: {binds}")
+	if found.contains(driver.HostCapability.ipv6) != binds then panic("the probe found IPv6: {found.contains(driver.HostCapability.ipv6)}, and a bind of ::1 here succeeds: {binds}")
 end 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
 
 test 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the program that binds a socket'
-	var process = TestProcess.start()
-	let wasm = wasmTarget()
-	let shared = prepareSharedRuntime(wasm, given: process.options(project.findHome()))
-	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: wasm, pins: HashPins.forRun())
+	var process = driver.TestProcess.start()
+	let wasm = driver.wasmTarget()
+	let shared = driver.prepareSharedRuntime(wasm, given: process.options(project.findHome()))
+	let found = probedCapabilities([driver.HostCapability.ipv6], compilesOnly: false, shared: shared, runner: driver.TargetRunner.native, target: wasm, pins: driver.HashPins.forRun())
 	process.ended()
-	if found.contains(HostCapability.ipv6) then panic("the probe found IPv6 for wasm32-wasi")
+	if found.contains(driver.HostCapability.ipv6) then panic("the probe found IPv6 for wasm32-wasi")
 end 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the program that binds a socket'
 
 test 'a probe that ends other than present or absent fails the run, and is never read as absent'
 	requireSkip(probeVerdictText(exitVerdict(probePresentExit, what: "the probe", stderr: "")), want: "present", what: "the verdict of exit 0")
 	requireSkip(probeVerdictText(exitVerdict(probeAbsentExit, what: "the probe", stderr: "")), want: "absent", what: "the verdict of exit 1")
 	requireSkip(probeVerdictText(exitVerdict(probeFailedExit, what: "the probe", stderr: "boom")), want: "failed: the probe exited 2, which is neither 0 (present) nor 1 (absent); stderr: boom", what: "the verdict of exit 2")
-	let unstarted = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.wsl("/v/launcher"), ran: ExecutableRun.cannotStart("no wsl.exe")))
+	let unstarted = probeVerdictText(probeVerdictOf(driver.HostCapability.ipv6, runner: driver.TargetRunner.wsl("/v/launcher"), ran: driver.ExecutableRun.cannotStart("no wsl.exe")))
 	requireSkip(unstarted, want: "failed: the probe of host: ipv6 through WSL did not start: no wsl.exe", what: "the verdict of a probe that did not start")
-	let late = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.native, ran: ExecutableRun.timedOut("hung")))
+	let late = probeVerdictText(probeVerdictOf(driver.HostCapability.ipv6, runner: driver.TargetRunner.native, ran: driver.ExecutableRun.timedOut("hung")))
 	requireSkip(late, want: "failed: the probe of host: ipv6 through the host's own runner timed out: hung", what: "the verdict of a probe that timed out")
 end 'a probe that ends other than present or absent fails the run, and is never read as absent'
 
 test 'a run that only compiles compiles no probe and holds every capability present'
-	var process = TestProcess.start()
-	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: true, shared: SharedRuntime.none(process.registry.handle), runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun())
+	var process = driver.TestProcess.start()
+	let found = probedCapabilities([driver.HostCapability.ipv6], compilesOnly: true, shared: driver.SharedRuntime.none(process.registry.handle), runner: driver.TargetRunner.native, target: driver.hostTarget(), pins: driver.HashPins.forRun())
 	process.ended()
-	if found.count() != HostCapability.allCases.count() then panic("a run that only compiles holds {found.count()} capabilities present")
+	if found.count() != driver.HostCapability.allCases.count() then panic("a run that only compiles holds {found.count()} capabilities present")
 end 'a run that only compiles compiles no probe and holds every capability present'
 
 // fencedText is the text that a test's result blocks are cut from: the unqualified stdout, then the Windows one.
 let fencedText = "generic\nwindows\n"
 
-function requireFence(test SpecTest, base String, target String, want String)
-	let got = try fenceText(test, text: fencedText, base: base, target: targetOrPanic(target)) otherwise unskipped.clone()
+function requireFence(test driver.SpecTest, base String, target String, want String)
+	let got = try fenceText(test, text: fencedText, base: base, target: driver.targetOrPanic(target)) otherwise unskipped.clone()
 	if got != want then panic("the {base} block on {target} is \"{got}\", want \"{want}\"")
 end 'requireFence'
 
 test 'a result block for a target replaces the unqualified one on that target alone, and every other target runs against the unqualified one'
 	// The qualified block comes first, so a first-found rule would hand it to every target.
-	var test = SpecTest.make("t")
+	var test = driver.SpecTest.make("t")
 	for base in ["Stdout", "Exitcode", "Stderr", "Maxoncstderr", "Log-trace"] 'eachKind'
-		test.fences.push(SpecFence.make("{base}:x64-windows", line: 0, open: 8, start: 8, finish: 15, after: 19))
-		test.fences.push(SpecFence.make(base.toLower(), line: 0, open: 0, start: 0, finish: 7, after: 8))
+		test.fences.push(driver.SpecFence.make("{base}:x64-windows", line: 0, open: 8, start: 8, finish: 15, after: 19))
+		test.fences.push(driver.SpecFence.make(base.toLower(), line: 0, open: 0, start: 0, finish: 7, after: 8))
 	end 'eachKind'
 	for target in ast.knownTargets() 'eachTarget'
 		requireSkip(targetSkipText(test, target: target), want: "none", what: "the skip on {target.name()}")
 	end 'eachTarget'
-	for base in [stdoutFence, exitFence, stderrFence, compilerErrorFence, logTraceFence] 'eachBase'
+	for base in [driver.stdoutFence, driver.exitFence, driver.stderrFence, driver.compilerErrorFence, driver.logTraceFence] 'eachBase'
 		requireFence(test, base: base, target: "x64-windows", want: "windows")
 		requireFence(test, base: base, target: "x64-linux", want: "generic")
 		requireFence(test, base: base, target: "arm64-macos", want: "generic")
 	end 'eachBase'
-	var windowsOnly = SpecTest.make("w")
-	windowsOnly.fences.push(SpecFence.make("Stdout:x64-windows", line: 0, open: 8, start: 8, finish: 15, after: 19))
-	requireSkip(targetSkipText(windowsOnly, target: targetOrPanic("x64-linux")), want: "none", what: "the skip of a test with only a Windows block")
-	requireFence(windowsOnly, base: stdoutFence, target: "x64-linux", want: "none")
-	requireFence(windowsOnly, base: stdoutFence, target: "x64-windows", want: "windows")
+	var windowsOnly = driver.SpecTest.make("w")
+	windowsOnly.fences.push(driver.SpecFence.make("Stdout:x64-windows", line: 0, open: 8, start: 8, finish: 15, after: 19))
+	requireSkip(targetSkipText(windowsOnly, target: driver.targetOrPanic("x64-linux")), want: "none", what: "the skip of a test with only a Windows block")
+	requireFence(windowsOnly, base: driver.stdoutFence, target: "x64-linux", want: "none")
+	requireFence(windowsOnly, base: driver.stdoutFence, target: "x64-windows", want: "windows")
 end 'a result block for a target replaces the unqualified one on that target alone, and every other target runs against the unqualified one'
 
 test 'a record whose detail spans lines indents every line after the first'
@@ -344,9 +344,9 @@ test 'a record whose detail spans lines indents every line after the first'
 end 'a record whose detail spans lines indents every line after the first'
 
 // statedStderr is a spec test whose stderr block is the whole of text.
-function statedStderr(text String) returns SpecTest
-	var test = SpecTest.make("t")
-	test.fences.push(SpecFence.make(stderrFence, line: 0, open: 0, start: 0, finish: text.byteLength(), after: text.byteLength()))
+function statedStderr(text String) returns driver.SpecTest
+	var test = driver.SpecTest.make("t")
+	test.fences.push(driver.SpecFence.make(driver.stderrFence, line: 0, open: 0, start: 0, finish: text.byteLength(), after: text.byteLength()))
 	return test
 end 'statedStderr'
 
@@ -364,8 +364,8 @@ let writtenNames = "main thread:\n  in export::main at t.test:7:2\n"
 // heldStderr is what a program of the build 3f9c21aa04be7710, of 0x8000 bytes of code, that wrote written and ended with exit code
 // comes to against the stderr block stated: "passed", or why it failed.
 function heldStderr(stated String, written String, target String, startsHostProcess bool, code ExitCode) returns String
-	let build = SpecBuild.make(startsHostProcess, code: LinkedCode.make("3f9c21aa04be7710", bytes: 0x8000))
-	let result = checkStderr(statedStderr(stated), text: stated, target: targetOrPanic(target), actual: written, code: code, build: build)
+	let build = SpecBuild.make(startsHostProcess, code: driver.LinkedCode.make("3f9c21aa04be7710", bytes: 0x8000))
+	let result = checkStderr(statedStderr(stated), text: stated, target: driver.targetOrPanic(target), actual: written, code: code, build: build)
 	return "passed" if result.outcome == TestOutcome.testPassed else result.detail.clone()
 end 'heldStderr'
 
@@ -396,20 +396,20 @@ test 'a native program that dies with no trace of its calls fails the case, and 
 end 'a native program that dies with no trace of its calls fails the case, and one for WebAssembly does not'
 
 // describedProgram compiles source, as a spec test's block, to the executable name in made with its sidecar, and is what the link says of it.
-function describedProgram(made TestDirectory, name String, source String) returns SpecBuild
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
-	var test = SpecTest.make(name.clone())
-	test.directives.push(debugInfoDirective.clone())
+function describedProgram(made driver.TestDirectory, name String, source String) returns SpecBuild
+	let shared = driver.prepareSharedRuntime(driver.hostTarget(), given: made.process.options(project.findHome()))
+	var test = driver.SpecTest.make(name.clone())
+	test.directives.push(driver.debugInfoDirective.clone())
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: test, verifies: false), errs: errs)
-	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
+	let build = compileSpecSource(shared, exe: driver.stagedExecutable(made.path, name: name, target: driver.hostTarget()), test: test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: test, verifies: false), errs: errs)
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {driver.joinErrors(errs)}")
 	return SpecBuild.of(build.generated)
 end 'describedProgram'
 
 test 'the build a compile of a spec test gives is the one its executable s sidecar describes'
-	var made = TestDirectory.make("spec", of: "traced-build")
+	var made = driver.TestDirectory.make("spec", of: "traced-build")
 	let build = describedProgram(made, name: "traced", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
-	match consumes loadSidecar(stagedExecutable(made.path, name: "traced", target: hostTarget())) 'loaded'
+	match consumes driver.loadSidecar(driver.stagedExecutable(made.path, name: "traced", target: driver.hostTarget())) 'loaded'
 		loaded(reader, code) then requireBuild(build, reader: reader, code: code)
 		refused(reason) then panic("spec: the sidecar is refused: {reason}")
 	end 'loaded'
@@ -417,7 +417,7 @@ test 'the build a compile of a spec test gives is the one its executable s sidec
 end 'the build a compile of a spec test gives is the one its executable s sidecar describes'
 
 function requireBuild(build SpecBuild, reader mxdbg.MxdbgReader, code ByteArray)
-	table.assertEqStr(build.code.buildId, expected: describedBuild(reader), label: "the build ID of the link")
+	table.assertEqStr(build.code.buildId, expected: driver.describedBuild(reader), label: "the build ID of the link")
 	table.assertEqStr("{build.code.bytes}", expected: "{code.count()}", label: "the size of the code")
 end 'requireBuild'
 
@@ -508,7 +508,7 @@ end 'hostBlock'
 // parsedCase is the one test of a spec file that holds a case of name with these directives, program and blocks.
 function parsedCase(name String, directives String, source String, blocks String) returns ParsedSpec
 	let text = "# s\n\n## Tests\n\n<!-- test: {name} -->\n{directives}```maxon\n{source}```\n{blocks}"
-	let tests = match consumes parseSpec(text, grantsStaging: false) 'parsed'
+	let tests = match consumes driver.parseSpec(text, grantsStaging: false) 'parsed'
 		ok(found) gives found
 		malformed(line, reason) gives panic("spec: line {line}: {reason}")
 	end 'parsed'
@@ -517,9 +517,9 @@ end 'parsedCase'
 
 type ParsedSpec
 	var text as String
-	var test as SpecTest
+	var test as driver.SpecTest
 
-	static function make(consumes text String, consumes test SpecTest) returns ParsedSpec
+	static function make(consumes text String, consumes test driver.SpecTest) returns ParsedSpec
 		return ParsedSpec{text: text, test: test}
 	end 'make'
 end 'ParsedSpec'
@@ -531,37 +531,37 @@ function existsAt(path String) returns bool
 end 'existsAt'
 
 // describes is whether the compile of a case on shared writes the sidecar beside its executable.
-function describes(made TestDirectory, shared SharedRuntime, name String, directives String, blocks String) returns bool
+function describes(made driver.TestDirectory, shared driver.SharedRuntime, name String, directives String, blocks String) returns bool
 	let parsed = parsedCase(name, directives: directives, source: returning, blocks: "```exitcode\n0\n```\n{blocks}")
-	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let exe = driver.stagedExecutable(made.path, name: name, target: driver.hostTarget())
 	var errs = diag.ErrorList.create(0)
 	let source = parsed.text.sliceBytes(parsed.test.sourceStart, endPos: parsed.test.sourceFinish)
 	_ = compileSpecSource(shared, exe: exe, test: parsed.test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: parsed.test, verifies: false), errs: errs)
-	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {driver.joinErrors(errs)}")
 	return existsAt(mxdbg.sidecarPathOf(exe))
 end 'describes'
 
-function requireDescribes(made TestDirectory, shared SharedRuntime, name String, directives String, blocks String, wanted bool)
+function requireDescribes(made driver.TestDirectory, shared driver.SharedRuntime, name String, directives String, blocks String, wanted bool)
 	let got = describes(made, shared: shared, name: name, directives: directives, blocks: blocks)
 	if got != wanted then panic("spec: the case {name} is built with a sidecar: {got}, want {wanted}")
 end 'requireDescribes'
 
 test 'a case is built with debug info where the stderr block of the run s target states calls, or it says DebugInfo'
-	var made = TestDirectory.make("spec", of: "described-cases")
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	var made = driver.TestDirectory.make("spec", of: "described-cases")
+	let shared = driver.prepareSharedRuntime(driver.hostTarget(), given: made.process.options(project.findHome()))
 	let calls = "```stderr\n{statedPanic}```\n"
 	let none = "```stderr\n{statedLine}```\n"
-	let other = "arm64-macos" if hostTarget().name() == "x64-linux" else "x64-linux"
+	let other = "arm64-macos" if driver.hostTarget().name() == "x64-linux" else "x64-linux"
 	requireDescribes(made, shared: shared, name: "no-block", directives: "", blocks: "", wanted: false)
 	requireDescribes(made, shared: shared, name: "no-calls", directives: "", blocks: none, wanted: false)
 	requireDescribes(made, shared: shared, name: "calls", directives: "", blocks: calls, wanted: true)
-	requireDescribes(made, shared: shared, name: "calls-of-the-host", directives: "", blocks: "{none}{hostBlock(hostTarget().name(), text: statedPanic)}", wanted: true)
+	requireDescribes(made, shared: shared, name: "calls-of-the-host", directives: "", blocks: "{none}{hostBlock(driver.hostTarget().name(), text: statedPanic)}", wanted: true)
 	requireDescribes(made, shared: shared, name: "calls-of-another-target", directives: "", blocks: "{none}{hostBlock(other, text: statedPanic)}", wanted: false)
-	requireDescribes(made, shared: shared, name: "no-calls-of-the-host", directives: "", blocks: "{calls}{hostBlock(hostTarget().name(), text: statedLine)}", wanted: false)
+	requireDescribes(made, shared: shared, name: "no-calls-of-the-host", directives: "", blocks: "{calls}{hostBlock(driver.hostTarget().name(), text: statedLine)}", wanted: false)
 	requireDescribes(made, shared: shared, name: "directed", directives: "<!-- DebugInfo -->\n", blocks: "", wanted: true)
 	var errs = diag.ErrorList.create(0)
 	let sanitized = runtimeSwitched(CorpusOptions.new(made.process.options(project.findHome())), cacheDir: shared.cacheDir, tier: diag.CodeTier.lint, traces: false, sanitizes: true, errs: errs)
-	if errs.count() > 0 then panic("the sanitized runtime does not compile: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("the sanitized runtime does not compile: {driver.joinErrors(errs)}")
 	requireDescribes(made, shared: sanitized, name: "sanitized-twin", directives: "", blocks: calls, wanted: false)
 	made.ended()
 end 'a case is built with debug info where the stderr block of the run s target states calls, or it says DebugInfo'
@@ -572,14 +572,14 @@ function lookingSource(marker String, ending String) returns String
 end 'lookingSource'
 
 // hostRuntimes are the runtimes of a run for the host that neither traces nor sanitizes.
-function hostRuntimes(made TestDirectory) returns RunRuntimes
-	return sharingRuntimes(made, shared: prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome())))
+function hostRuntimes(made driver.TestDirectory) returns RunRuntimes
+	return sharingRuntimes(made, shared: driver.prepareSharedRuntime(driver.hostTarget(), given: made.process.options(project.findHome())))
 end 'hostRuntimes'
 
 // sharingRuntimes are the runtimes of a run for the host whose programs compile on shared.
-function sharingRuntimes(made TestDirectory, consumes shared SharedRuntime) returns RunRuntimes
+function sharingRuntimes(made driver.TestDirectory, consumes shared driver.SharedRuntime) returns RunRuntimes
 	let scratches = made.process.registry.handle
-	return RunRuntimes.make(shared, host: SharedRuntime.none(scratches), traced: SharedRuntime.none(scratches), sanitized: SharedRuntime.none(scratches), sanitizedTraced: SharedRuntime.none(scratches))
+	return RunRuntimes.make(shared, host: driver.SharedRuntime.none(scratches), traced: driver.SharedRuntime.none(scratches), sanitized: driver.SharedRuntime.none(scratches), sanitizedTraced: driver.SharedRuntime.none(scratches))
 end 'sharingRuntimes'
 
 // stagedCase stages a parsed case as the runner does, to the executable at exe.
@@ -589,10 +589,10 @@ end 'stagedCase'
 
 // stagedRanCase stages the case as the runner does and runs what it staged, holding the sidecar to be beside the executable until
 // the run has ended and gone with it then: its result.
-function stagedRanCase(made TestDirectory, name String, directives String, ending String, blocks String) returns TestResult
+function stagedRanCase(made driver.TestDirectory, name String, directives String, ending String, blocks String) returns TestResult
 	let marker = FilePath.joinedSpelling(made.path, name: "{name}.beside")
 	let parsed = parsedCase(name, directives: directives, source: lookingSource(marker, ending: ending), blocks: blocks)
-	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let exe = driver.stagedExecutable(made.path, name: name, target: driver.hostTarget())
 	let runtimes = hostRuntimes(made)
 	let options = CorpusOptions.new(made.process.options(project.findHome()))
 	let pending = match consumes stagedCase(runtimes, parsed: parsed, exe: exe, options: options) 'staged'
@@ -601,7 +601,7 @@ function stagedRanCase(made TestDirectory, name String, directives String, endin
 	end 'staged'
 	if not existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: the staged case {name} has no sidecar beside its executable")
 	let result = match consumes pending 'pending'
-		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s", directory: "."), options: options, sanitizedExe: stagedExecutable(made.path, name: "{name}-sanitized", target: hostTarget()))
+		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s", directory: "."), options: options, sanitizedExe: driver.stagedExecutable(made.path, name: "{name}-sanitized", target: driver.hostTarget()))
 		corpus(_) gives panic("spec: the case {name} is staged as a program of the corpus")
 	end 'pending'
 	if not existsAt(marker) then panic("spec: the program of {name} found no sidecar beside it as it ran: {result.detail}")
@@ -610,12 +610,12 @@ function stagedRanCase(made TestDirectory, name String, directives String, endin
 end 'stagedRanCase'
 
 test 'the sidecar of a case is beside its executable while it runs and gone with it'
-	var made = TestDirectory.make("spec", of: "sidecar-while-running")
+	var made = driver.TestDirectory.make("spec", of: "sidecar-while-running")
 	let directed = stagedRanCase(made, name: "directed", directives: "<!-- DebugInfo -->\n", ending: "return 0", blocks: "```exitcode\n0\n```\n")
 	if directed.outcome != TestOutcome.testPassed then panic("spec: the case that says DebugInfo fails: {directed.detail}")
 	let panicked = stagedRanCase(made, name: "panicked", directives: "", ending: "panic(\"at the end\")", blocks: "```exitcode\n2\n```\n```stderr\npanic at panicked.test:7: at the end\nStack trace:\n  in export::main\n```\n")
 	// Its output and its exit code are as its blocks say, whatever it says of its calls.
-	if panicked.outcome != TestOutcome.testPassed and not panicked.detail.startsWith("wrong {stderrFence}: ") then panic("spec: the case with a block of calls fails otherwise than by its standard error: {panicked.detail}")
+	if panicked.outcome != TestOutcome.testPassed and not panicked.detail.startsWith("wrong {driver.stderrFence}: ") then panic("spec: the case with a block of calls fails otherwise than by its standard error: {panicked.detail}")
 	made.ended()
 end 'the sidecar of a case is beside its executable while it runs and gone with it'
 
@@ -624,9 +624,9 @@ function requirePassed(result TestResult)
 end 'requirePassed'
 
 test 'a run that only compiles leaves neither the executable of a case nor its sidecar'
-	var made = TestDirectory.make("spec", of: "compiled-only-cases")
+	var made = driver.TestDirectory.make("spec", of: "compiled-only-cases")
 	let parsed = parsedCase("compiled", directives: "", source: returning, blocks: "```stderr\n{statedPanic}```\n")
-	let exe = stagedExecutable(made.path, name: "compiled", target: hostTarget())
+	let exe = driver.stagedExecutable(made.path, name: "compiled", target: driver.hostTarget())
 	var options = CorpusOptions.new(made.process.options(project.findHome()))
 	options.compilesOnly = true
 	match consumes stagedCase(hostRuntimes(made), parsed: parsed, exe: exe, options: options) 'staged'
@@ -643,7 +643,7 @@ let mintedSpecText = "let a\n"
 function mintingRun(paths ast.StringList) returns SpecRun
 	var options = SpecOptions.new()
 	options.updatesErrors = true
-	var tally = SpecRun.make(options, before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: hostTarget().name(), honours: RunHonours.nothing())
+	var tally = SpecRun.make(options, before: PassedRows.create(0), listPath: "", includesManual: false, slowest: 0, host: driver.hostTarget().name(), honours: driver.RunHonours.nothing())
 	var file = 0 as Count
 	for path in paths 'files'
 		tally.mintable.push(project.SourceFile.make(path.clone(), text: mintedSpecText))
@@ -656,30 +656,30 @@ function mintingRun(paths ast.StringList) returns SpecRun
 end 'mintingRun'
 
 test 'a run that mints writes none of its spec files where one is saved after it was read'
-	var made = TestDirectory.make("spec-mint", of: "saved")
-	let first = writtenHere(made, name: "first.md", text: mintedSpecText)
-	let second = writtenHere(made, name: "second.md", text: mintedSpecText)
+	var made = driver.TestDirectory.make("spec-mint", of: "saved")
+	let first = driver.writtenHere(made, name: "first.md", text: mintedSpecText)
+	let second = driver.writtenHere(made, name: "second.md", text: mintedSpecText)
 	var paths = ast.StringList.create(0)
 	paths.push(first.clone())
 	paths.push(second.clone())
 	let tally = mintingRun(paths)
-	let saved = savedDuringRun(second)
+	let saved = driver.savedDuringRun(second)
 	var errs = diag.ErrorList.create(0)
 	try writeMints(tally, errs: errs) otherwise panic("the run writes no file")
-	requireRefusedAt(errs, path: second, what: "minting")
-	if (try finishSpecs(tally, deaths: CompilerDeaths.none()) otherwise panic("the run writes no file")) != diagnosticsExitCode then panic("a refused mint is no failure")
-	requireHeld(second, want: saved, what: "the saved spec file")
-	requireHeld(first, want: mintedSpecText, what: "the spec file minted with it")
+	driver.requireRefusedAt(errs, path: second, what: "minting")
+	if (try finishSpecs(tally, deaths: CompilerDeaths.none()) otherwise panic("the run writes no file")) != driver.diagnosticsExitCode then panic("a refused mint is no failure")
+	driver.requireHeld(second, want: saved, what: "the saved spec file")
+	driver.requireHeld(first, want: mintedSpecText, what: "the spec file minted with it")
 	made.ended()
 end 'a run that mints writes none of its spec files where one is saved after it was read'
 
 let halfWrittenRuntime = "function half(\n"
 
 // halfRuntimeOptions are the options of a run whose runtime is a directory of made with one file, saved half-written.
-function halfRuntimeOptions(made TestDirectory) returns Options
+function halfRuntimeOptions(made driver.TestDirectory) returns driver.Options
 	let runtime = made.madeBelow(project.runtimeDirName)
-	_ = writtenHere(made, name: "{project.runtimeDirName}/half.maxon", text: halfWrittenRuntime)
-	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	_ = driver.writtenHere(made, name: "{project.runtimeDirName}/half.maxon", text: halfWrittenRuntime)
+	var options = made.process.options(project.findHome(), cache: driver.TestCache.cold)
 	options.home.runtime = ast.HomePath.located(runtime)
 	return options
 end 'halfRuntimeOptions'
@@ -687,8 +687,8 @@ end 'halfRuntimeOptions'
 let unpreparedSpecText = "# Held\n\n## Tests\n\n<!-- test: holds -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
 
 test 'a runtime that does not compile ends a run of fix or of the spec tests with its errors and no panic'
-	var made = TestDirectory.make("unprepared-runtime", of: "half")
-	let spec = writtenHere(made, name: "held.md", text: unpreparedSpecText)
+	var made = driver.TestDirectory.make("unprepared-runtime", of: "half")
+	let spec = driver.writtenHere(made, name: "held.md", text: unpreparedSpecText)
 	let options = halfRuntimeOptions(made)
 	let refused = match consumes fixSpecText("held.md", text: unpreparedSpecText, exe: FilePath.joinedSpelling(made.path, name: "held"), given: options.clone(), choices: false) 'fix'
 		refused(reason) gives reason
@@ -697,8 +697,8 @@ test 'a runtime that does not compile ends a run of fix or of the spec tests wit
 	if not refused.contains("half.maxon") then panic("fix is refused for another reason: {refused}")
 	var paths = ast.StringList.create(0)
 	paths.push(spec.clone())
-	if (try runFixes(paths, checkOnly: true, options: options.clone(), choices: false) otherwise panic("fix writes nothing here")) != diagnosticsExitCode then panic("fix on a runtime that does not compile is no failure")
-	if (try runSpecs(spec, options: SpecOptions.new(), compiling: CorpusOptions.new(options), width: RunWidth.of(1, executables: 1)) otherwise panic("the run writes nothing here")) != diagnosticsExitCode then panic("the spec tests on a runtime that does not compile do not fail")
+	if (try runFixes(paths, checkOnly: true, options: options.clone(), choices: false) otherwise panic("fix writes nothing here")) != driver.diagnosticsExitCode then panic("fix on a runtime that does not compile is no failure")
+	if (try runSpecs(spec, options: SpecOptions.new(), compiling: CorpusOptions.new(options), width: RunWidth.of(1, executables: 1)) otherwise panic("the run writes nothing here")) != driver.diagnosticsExitCode then panic("the spec tests on a runtime that does not compile do not fail")
 	made.ended()
 end 'a runtime that does not compile ends a run of fix or of the spec tests with its errors and no panic'
 
@@ -710,13 +710,13 @@ function firstRead(text String) returns project.SourceFileList
 end 'firstRead'
 
 test 'a later worker of a run that writes blocks refuses a spec file that it reads as another text than the first'
-	var run = TestRun.specs(unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: hostTarget().name()), settings: toolchild.ChildSettings.create(0), rerun: StringArray.create(0), pins: HashPins.forRun(), progress: TestProgressHandle.unreported)
-	var fields = FieldWriter.new()
+	var run = TestRun.specs(unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: driver.hostTarget().name()), settings: toolchild.ChildSettings.create(0), rerun: StringArray.create(0), pins: driver.HashPins.forRun(), progress: driver.TestProgressHandle.unreported)
+	var fields = driver.FieldWriter.new()
 	fields.text("blocks.md")
 	fields.text("first\n")
-	var reader = FieldReader.make(fields.fields.clone())
+	var reader = driver.FieldReader.make(fields.fields.clone())
 	try run.takeReport(specSourceWord, fields: reader) otherwise panic("a listed spec file is not taken in")
-	var told = WorkerSelection.new()
+	var told = driver.WorkerSelection.new()
 	told.settings = run.settings()
 	if readsOtherTexts(told, mintable: firstRead("first\n")) then panic("the text the first worker read is another one")
 	if not readsOtherTexts(told, mintable: firstRead("second\n")) then panic("another text is the one the first worker read")
@@ -734,14 +734,14 @@ end 'hardText'
 
 // printedSpecText is what a program that prints SpecText writes, compiled as a case with a vectors line is, where SpecText
 // holds text.
-function printedSpecText(made TestDirectory, shared SharedRuntime, name String, source String, text String) returns String
-	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+function printedSpecText(made driver.TestDirectory, shared driver.SharedRuntime, name String, source String, text String) returns String
+	let exe = driver.stagedExecutable(made.path, name: name, target: driver.hostTarget())
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: exe, test: SpecTest.make(name.clone()), program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.declared(specTextDeclaration(text))), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make(name.clone()), verifies: false), errs: errs)
-	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
-	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: made.path, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: 10000, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld) 'run'
-		ran(out) gives withoutCarriageReturns(out.stdout, loneToo: false)
-		leftRunning(out, running) panic("spec: {endedLeavingReport("program {name}", out: out, entries: running)}")
+	_ = compileSpecSource(shared, exe: exe, test: driver.SpecTest.make(name.clone()), program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.declared(driver.specTextDeclaration(text))), options: specCaseOptions(shared.blankOptions(), test: driver.SpecTest.make(name.clone()), verifies: false), errs: errs)
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {driver.joinErrors(errs)}")
+	return match consumes driver.runExecutable(exe, runner: driver.TargetRunner.native, directory: made.path, environment: StringArray.create(0), arguments: StringArray.create(0), input: driver.StandardInput.text(""), deadlineMs: 10000, pins: driver.HashPins.forRun(), serial: 0, runEnd: driver.HeldRunEnd.unheld) 'run'
+		ran(out) gives driver.withoutCarriageReturns(out.stdout, loneToo: false)
+		leftRunning(out, running) panic("spec: {driver.endedLeavingReport("program {name}", out: out, entries: running)}")
 		cannotStart(reason) panic("spec: the program {name} did not start: {reason}")
 		timedOut(report) panic("spec: the program {name} did not end: {report}")
 		lost(report) panic("spec: the program {name} lost its exit code: {report}")
@@ -750,8 +750,8 @@ function printedSpecText(made TestDirectory, shared SharedRuntime, name String, 
 end 'printedSpecText'
 
 test 'SpecText holds the saved text byte for byte, in a one-file block and in a multi-file one'
-	var made = TestDirectory.make("spec", of: "spec-text")
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	var made = driver.TestDirectory.make("spec", of: "spec-text")
+	let shared = driver.prepareSharedRuntime(driver.hostTarget(), given: made.process.options(project.findHome()))
 	let text = hardText()
 	let printing = "function main() returns ExitCode\n\tprint(SpecText)\n\treturn 0\nend 'main'\n"
 	table.assertEqStr(printedSpecText(made, shared: shared, name: "one-file", source: printing, text: text), expected: text, label: "a one-file block")
@@ -763,36 +763,36 @@ test 'fix gives back a one-file block without the constant that the runner decla
 	let block = "function main() returns ExitCode\n\treturn 0\nend 'main'"
 	let test = parsedCase("fixed", directives: "<!-- vectors: own/enc -->\n", source: "{block}\n", blocks: "```exitcode\n0\n```\n").test.clone()
 	let added = "\nfunction coreAnchor()\nend 'coreAnchor'"
-	let declaration = try analysedSpecText(test) otherwise panic("spec: the case with a vectors line declares no constant")
+	let declaration = try driver.analysedSpecText(test) otherwise panic("spec: the case with a vectors line declares no constant")
 	for after in ["", "{added}\n"] 'afters'
 		var files = project.SourceFileList.create(0)
-		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentText(test, source: block, declaration: CaseDeclaration.declared(declaration.clone()))}{after}"))
-		let outcome = FixOutcome.undone(files, left: ExpectedCode.clean, said: "", rounds: 0)
+		files.push(project.SourceFile.make(driver.fragmentToken, text: "{fragmentText(test, source: block, declaration: CaseDeclaration.declared(declaration.clone()))}{after}"))
+		let outcome = driver.FixOutcome.undone(files, left: driver.ExpectedCode.clean, said: "", rounds: 0)
 		let wanted = block.clone() if after == "" else "{block}\n{added}"
-		table.assertEqStr(fixedBlock(block, sections: SourceSections.create(0), outcome: outcome, declaration: CaseDeclaration.declared(declaration.clone())), expected: wanted, label: "the block fixed with `{after}` after the constant")
+		table.assertEqStr(fixedBlock(block, sections: driver.SourceSections.create(0), outcome: outcome, declaration: CaseDeclaration.declared(declaration.clone())), expected: wanted, label: "the block fixed with `{after}` after the constant")
 	end 'afters'
 end 'fix gives back a one-file block without the constant that the runner declares after it, a declaration that a fix added below it kept'
 
 // A compile for a target needs no runner of it, so the verdict of a refused one is held without wasmtime.
 test 'a call the target lacks fails a case with a vectors line as it is staged, and skips any other'
-	var made = TestDirectory.make("spec", of: "refused-target")
+	var made = driver.TestDirectory.make("spec", of: "refused-target")
 	let saved = "```test-vectors\n```\n"
 	let folder = FilePath.joinedSpelling(made.path, name: ".canra/specs/own/enc")
 	try project.makeDirectories(folder) otherwise (unmade) 'unmade'
 		panic("spec: {unmade.reason()}")
 	end 'unmade'
-	writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: saved)
-	writeTestFile(FilePath.joinedSpelling(folder, name: "metadata.json"), text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(saved.toByteArray()))}\"\}\n")
-	let target = targetOrPanic("wasm32-wasi")
+	driver.writeTestFile(FilePath.joinedSpelling(folder, name: "enc.spec.md"), text: saved)
+	driver.writeTestFile(FilePath.joinedSpelling(folder, name: "metadata.json"), text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(saved.toByteArray()))}\"\}\n")
+	let target = driver.targetOrPanic("wasm32-wasi")
 	var options = CorpusOptions.new(made.process.options(project.findHome()))
 	options.target = target.clone()
-	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+	let shared = driver.prepareSharedRuntime(target, given: made.process.options(project.findHome()))
 	let scratches = made.process.registry.handle
-	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(scratches), traced: SharedRuntime.none(scratches), sanitized: SharedRuntime.none(scratches), sanitizedTraced: SharedRuntime.none(scratches))
+	let runtimes = RunRuntimes.make(shared, host: driver.SharedRuntime.none(scratches), traced: driver.SharedRuntime.none(scratches), sanitized: driver.SharedRuntime.none(scratches), sanitizedTraced: driver.SharedRuntime.none(scratches))
 	let reading = "function main() returns ExitCode\n\t_ = try File.readText(try FilePath.from(\"a\") otherwise return 1) otherwise return 0\n\treturn 0\nend 'main'\n"
 	for directives in ["<!-- vectors: own/enc -->\n", ""] 'cases'
 		let parsed = parsedCase("reads", directives: directives, source: reading, blocks: "```exitcode\n0\n```\n")
-		let exe = stagedExecutable(made.path, name: "reads", target: target)
+		let exe = driver.stagedExecutable(made.path, name: "reads", target: target)
 		let staged = stageSpecTest(runtimes, job: jobOf("s.md: s.reads", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s", directory: made.path.clone()), index: 0, exe: exe, options: options)
 		let result = match consumes staged 'staged'
 			done(verdict) gives verdict
@@ -806,7 +806,7 @@ end 'a call the target lacks fails a case with a vectors line as it is staged, a
 
 // savedOutcome is the text of the saved spec `own/enc` as a spec file in directory finds it, or why it is refused.
 function savedOutcome(directory String) returns String
-	let line = match consumes vectorsLineOf("own/enc") 'read'
+	let line = match consumes driver.vectorsLineOf("own/enc") 'read'
 		ok(found) gives found
 		refused(reason) panic("spec: {reason}")
 	end 'read'
@@ -818,7 +818,7 @@ function savedOutcome(directory String) returns String
 end 'savedOutcome'
 
 test 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused with what mends it'
-	var made = TestDirectory.make("spec", of: "saved-spec")
+	var made = driver.TestDirectory.make("spec", of: "saved-spec")
 	let held = FilePath.joinedSpelling(made.path, name: "project")
 	let below = FilePath.joinedSpelling(held, name: "specs/deeper")
 	let folder = FilePath.joinedSpelling(held, name: ".canra/specs/own/enc")
@@ -829,22 +829,22 @@ test 'a saved spec is read from the first directory upward that holds saved spec
 	end 'made'
 	let text = "a saved text\n"
 	let specFile = FilePath.joinedSpelling(folder, name: "enc.spec.md")
-	writeTestFile(specFile, text: text)
+	driver.writeTestFile(specFile, text: text)
 	let absent = "no saved spec own/enc: {folder} holds no metadata.json: run `maxon spec add own/enc`"
 	table.assertEqStr(savedOutcome(below), expected: absent, label: "a spec file with no metadata")
 	let metadata = FilePath.joinedSpelling(folder, name: "metadata.json")
-	writeTestFile(metadata, text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(text.toByteArray()))}\"\}")
+	driver.writeTestFile(metadata, text: "\{\"owner\": \"own\", \"name\": \"enc\", \"version\": \"1\", \"content_hash\": \"{Hex.encode(sha256(text.toByteArray()))}\"\}")
 	table.assertEqStr(savedOutcome(below), expected: text, label: "the spec of the project above")
-	writeTestFile(specFile, text: "another text\n")
+	driver.writeTestFile(specFile, text: "another text\n")
 	let edited = "{specFile} does not have the SHA-256 that metadata.json beside it states: the file was edited or half replaced (a change of its line endings counts). Restore it with `maxon spec add own/enc@1`"
 	table.assertEqStr(savedOutcome(below), expected: edited, label: "a changed file")
-	writeTestFile(metadata, text: "\{\}")
+	driver.writeTestFile(metadata, text: "\{\}")
 	let foreign = "{folder} holds the metadata that Canra's own tool writes, not a spec saved by `maxon spec`: remove the folder, then run `maxon spec add own/enc`"
 	table.assertEqStr(savedOutcome(below), expected: foreign, label: "metadata of Canra's own tool")
-	writeTestFile(metadata, text: "not json")
+	driver.writeTestFile(metadata, text: "not json")
 	let damaged = savedOutcome(below)
 	if not damaged.startsWith("the saved spec own/enc is damaged: {metadata}: ") then panic("spec: damaged metadata is refused with: {damaged}")
-	writeTestFile(FilePath.joinedSpelling(below, name: "held.maxproj"), text: "")
+	driver.writeTestFile(FilePath.joinedSpelling(below, name: "held.maxproj"), text: "")
 	table.assertEqStr(savedOutcome(below), expected: absent.replace(folder, with: FilePath.joinedSpelling(below, name: ".canra/specs/own/enc")), label: "a project file marks a nearer root")
 	made.ended()
 end 'a saved spec is read from the first directory upward that holds saved specs or a project file, and refused with what mends it'

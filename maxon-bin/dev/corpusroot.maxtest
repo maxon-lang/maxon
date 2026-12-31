@@ -1,14 +1,14 @@
 test 'a directory of the corpus is a part of the corpus'
 	let tests = FilePath.joinedSpelling("checkout", name: project.testsDirName)
-	let modules = FilePath.joinedSpelling(tests, name: modulesDir)
-	let bench = FilePath.joinedSpelling(tests, name: benchDir)
+	let modules = FilePath.joinedSpelling(tests, name: driver.modulesDir)
+	let bench = FilePath.joinedSpelling(tests, name: driver.benchDir)
 	let ofCase = FilePath.joinedSpelling(modules, name: "a-case")
-	if corpusRootOfDirectory(tests) != tests then panic("corpus: the tests directory is not its own root")
-	if corpusRootOfDirectory(modules) != tests then panic("corpus: tests/modules is not a part of the corpus")
-	if corpusRootOfDirectory(ofCase) != tests then panic("corpus: a case of tests/modules is not a part of the corpus")
-	if corpusRootOfDirectory(bench) != bench then panic("corpus: tests/bench, which the corpus leaves out, is not its own root")
+	if driver.corpusRootOfDirectory(tests) != tests then panic("corpus: the tests directory is not its own root")
+	if driver.corpusRootOfDirectory(modules) != tests then panic("corpus: tests/modules is not a part of the corpus")
+	if driver.corpusRootOfDirectory(ofCase) != tests then panic("corpus: a case of tests/modules is not a part of the corpus")
+	if driver.corpusRootOfDirectory(bench) != bench then panic("corpus: tests/bench, which the corpus leaves out, is not its own root")
 	let elsewhere = FilePath.joinedSpelling("checkout", name: "elsewhere")
-	if corpusRootOfDirectory(elsewhere) != elsewhere then panic("corpus: a directory under no tests directory is not its own root")
+	if driver.corpusRootOfDirectory(elsewhere) != elsewhere then panic("corpus: a directory under no tests directory is not its own root")
 	var files = ast.StringList.create(0)
 	files.push(FilePath.joinedSpelling(tests, name: "a.maxon"))
 	files.push(ofCase.clone())
@@ -31,7 +31,7 @@ function roleDirectory(tests String, below StringArray) returns String
 	var at = tests.clone()
 	for name in below 'below'
 		at = FilePath.joinedSpelling(at, name: name)
-		if not project.isDirectoryPath(at) then makeTestDirectory(at)
+		if not project.isDirectoryPath(at) then driver.makeTestDirectory(at)
 	end 'below'
 	return at
 end 'roleDirectory'
@@ -43,22 +43,21 @@ function roleDirectoryHolding(tests String, below StringArray, file String) retu
 	return at
 end 'roleDirectoryHolding'
 
-function expectRole(tests String, dirs StringArray, role DirectoryRole, what String)
+function expectRole(tests String, dirs StringArray, role driver.DirectoryRole, what String)
 	for dir in dirs 'each'
-		if directoryRole(dir, root: tests) != role then panic("role: {dir} is not {what}")
+		if driver.directoryRole(dir, root: tests) != role then panic("role: {dir} is not {what}")
 	end 'each'
 end 'expectRole'
 
 // expectUsageError fails unless the command line words, run as mode, is refused with its command's refused exit code; what says what they hold.
 function expectUsageError(words StringArray, mode TestMode, what String)
-	let command = try words.get(0) otherwise panic("{what}: no command word")
-	if testCommandIn(words.clone(), home: ast.Home.none(), mode: mode) != commandline.refusedExitCodeOf(command) then panic("{what} is not refused with its command's code")
+	if testCommandIn(words.clone(), home: ast.Home.none(), mode: mode) != commandline.refusedExitCode then panic("{what} is not refused with its command's code")
 end 'expectUsageError'
 
 // expectOneServiceProgram fails unless serviceProgramsOf(dir) is accepted and lists the one program only.
 function expectOneServiceProgram(dir String, only String, what String)
 	var found = ast.StringList.create(0)
-	if not serviceProgramsOf(dir, programs: found) then panic("service: {what} is refused")
+	if not driver.serviceProgramsOf(dir, programs: found) then panic("service: {what} is refused")
 	if found.count() != 1 or not found.contains(only) then panic("service: {what} is not walked as the one program {only}")
 end 'expectOneServiceProgram'
 
@@ -66,27 +65,27 @@ test 'a directory of the corpus has the role of the directory of the corpus root
 	var corpus = RoleCorpus.of("roles", caseFile: "app.maxproj")
 	let tests = corpus.made.path.clone()
 	let sub = roleDirectory(tests, below: ["run", "sub"])
-	let modules = roleDirectory(tests, below: [modulesDir])
-	let ofBench = roleDirectory(tests, below: [benchDir, "a-program"])
+	let modules = roleDirectory(tests, below: [driver.modulesDir])
+	let ofBench = roleDirectory(tests, below: [driver.benchDir, "a-program"])
 	let inHidden = roleDirectory(tests, below: [".maxon", "staged"])
 	let inOwn = roleDirectory(tests, below: ["lsp", ".maxon", "staged"])
 	let ownBelow = roleDirectoryHolding(tests, below: ["run", "own"], file: "own.maxproj")
-	let nestedModules = roleDirectory(tests, below: ["run", modulesDir])
+	let nestedModules = roleDirectory(tests, below: ["run", driver.modulesDir])
 	let ofSupport = roleDirectory(tests, below: [project.supportDirName, "runtime"])
 	let nestedSupport = roleDirectory(tests, below: ["run", project.supportDirName])
-	expectRole(tests, dirs: [tests.clone(), corpus.run.clone(), sub, nestedModules, nestedSupport], role: DirectoryRole.programs, what: "programs")
-	expectRole(tests, dirs: [modules, corpus.ofCase.clone()], role: DirectoryRole.projects, what: "projects")
-	expectRole(tests, dirs: [corpus.bench.clone(), ofBench], role: DirectoryRole.benchmarks, what: "benchmarks")
-	expectRole(tests, dirs: [corpus.support.clone(), ofSupport], role: DirectoryRole.support, what: "support files")
-	expectRole(tests, dirs: [corpus.hidden.clone(), inHidden], role: DirectoryRole.leftOut, what: "left out")
-	expectRole(tests, dirs: [corpus.own.clone(), inOwn, ownBelow], role: DirectoryRole.ownProject, what: "an own project")
+	expectRole(tests, dirs: [tests.clone(), corpus.run.clone(), sub, nestedModules, nestedSupport], role: driver.DirectoryRole.programs, what: "programs")
+	expectRole(tests, dirs: [modules, corpus.ofCase.clone()], role: driver.DirectoryRole.projects, what: "projects")
+	expectRole(tests, dirs: [corpus.bench.clone(), ofBench], role: driver.DirectoryRole.benchmarks, what: "benchmarks")
+	expectRole(tests, dirs: [corpus.support.clone(), ofSupport], role: driver.DirectoryRole.support, what: "support files")
+	expectRole(tests, dirs: [corpus.hidden.clone(), inHidden], role: driver.DirectoryRole.leftOut, what: "left out")
+	expectRole(tests, dirs: [corpus.own.clone(), inOwn, ownBelow], role: driver.DirectoryRole.ownProject, what: "an own project")
 	corpus.ended()
 end 'a directory of the corpus has the role of the directory of the corpus root that holds it'
 
 // RoleCorpus is a scratch corpus of one directory of each role, each holding a file: a program in run, a benchmark, a case of
 // tests/modules, a support file, a left-out directory and an own project.
 type RoleCorpus
-	var made as TestDirectory
+	var made as driver.TestDirectory
 	let run as String
 	let bench as String
 	let ofCase as String
@@ -96,10 +95,10 @@ type RoleCorpus
 
 	// of is the corpus made for the test called test, whose case of tests/modules holds the file caseFile.
 	static function of(test String, caseFile String) returns RoleCorpus
-		let made = TestDirectory.ofTests(roleUse, of: test)
+		let made = driver.TestDirectory.ofTests(roleUse, of: test)
 		let run = roleDirectoryHolding(made.path, below: ["run"], file: "a.maxon")
-		let bench = roleDirectoryHolding(made.path, below: [benchDir], file: "c.maxon")
-		let ofCase = roleDirectoryHolding(made.path, below: [modulesDir, "a-case"], file: caseFile)
+		let bench = roleDirectoryHolding(made.path, below: [driver.benchDir], file: "c.maxon")
+		let ofCase = roleDirectoryHolding(made.path, below: [driver.modulesDir, "a-case"], file: caseFile)
 		let support = roleDirectoryHolding(made.path, below: [project.supportDirName], file: "f.maxon")
 		let hidden = roleDirectoryHolding(made.path, below: [".maxon"], file: "d.maxon")
 		let own = roleDirectoryHolding(made.path, below: ["lsp"], file: "lsp.maxproj")
@@ -116,7 +115,7 @@ test 'the walk collects the programs and the projects of the corpus and no file 
 	var corpus = RoleCorpus.of("walk", caseFile: "main.maxon")
 	let tests = corpus.made.path.clone()
 	let sub = roleDirectoryHolding(tests, below: ["run", "sub"], file: "b.maxon")
-	var files = programsOf(tests, root: tests, includesBenchmarks: false)
+	var files = driver.programsOf(tests, root: tests, includesBenchmarks: false)
 	files.sort()
 	var expected = ast.StringList.create(0)
 	expected.push(corpus.ofCase.clone())
@@ -127,7 +126,7 @@ test 'the walk collects the programs and the projects of the corpus and no file 
 	for i in 0 upto expected.count() 'each'
 		if files.get(i) != expected.get(i) then panic("walk: {files.get(i)} is collected, not {expected.get(i)}")
 	end 'each'
-	var withBenchmarks = programsOf(tests, root: tests, includesBenchmarks: true)
+	var withBenchmarks = driver.programsOf(tests, root: tests, includesBenchmarks: true)
 	if withBenchmarks.count() != expected.count() + 1 then panic("walk: {withBenchmarks.count()} paths are collected with the benchmarks")
 	if not withBenchmarks.contains(FilePath.joinedSpelling(corpus.bench, name: "c.maxon")) then panic("walk: a benchmark is left out of a walk that includes them")
 	corpus.ended()
@@ -136,16 +135,16 @@ end 'the walk collects the programs and the projects of the corpus and no file o
 test 'a directory of an own project is refused by corpus, and one of programs or a left-out one named as its own root is not'
 	var corpus = RoleCorpus.of("refusal", caseFile: "main.maxon")
 	let tests = corpus.made.path.clone()
-	if try refusalOfRole(corpus.own, role: directoryRole(corpus.own, root: tests)) 'passed'
+	if try refusalOfRole(corpus.own, role: driver.directoryRole(corpus.own, root: tests)) 'passed'
 		panic("corpus: a directory of an own project is run")
 	end 'passed'
-	if try refusalOfRole(corpus.support, role: directoryRole(corpus.support, root: tests)) 'passed'
+	if try refusalOfRole(corpus.support, role: driver.directoryRole(corpus.support, root: tests)) 'passed'
 		panic("corpus: the directory of support files is run")
 	end 'passed'
-	if corpusRootOfDirectory(corpus.hidden) != corpus.hidden then panic("corpus: a left-out directory is not its own root")
-	try refusalOfRole(corpus.hidden, role: directoryRole(corpus.hidden, root: tests)) otherwise panic("corpus: a named left-out directory is refused")
-	try refusalOfRole(corpus.run, role: directoryRole(corpus.run, root: tests)) otherwise panic("corpus: a directory of programs is refused")
-	try refusalOfRole(corpus.bench, role: directoryRole(corpus.bench, root: tests)) otherwise panic("corpus: the benchmarks are refused")
+	if driver.corpusRootOfDirectory(corpus.hidden) != corpus.hidden then panic("corpus: a left-out directory is not its own root")
+	try refusalOfRole(corpus.hidden, role: driver.directoryRole(corpus.hidden, root: tests)) otherwise panic("corpus: a named left-out directory is refused")
+	try refusalOfRole(corpus.run, role: driver.directoryRole(corpus.run, root: tests)) otherwise panic("corpus: a directory of programs is refused")
+	try refusalOfRole(corpus.bench, role: driver.directoryRole(corpus.bench, root: tests)) otherwise panic("corpus: the benchmarks are refused")
 	expectUsageError([commandline.corpusCommandName, corpus.own.clone()], mode: TestMode.corpus, what: "corpus: a directory of an own project")
 	expectUsageError([commandline.corpusCommandName, corpus.run.clone(), FilePath.joinedSpelling(corpus.own, name: "e.maxon")], mode: TestMode.corpus, what: "corpus: a program of an own project after a directory of programs")
 	corpus.ended()
@@ -155,12 +154,12 @@ test 'the programs of a service rewrite are those of the role of each directory 
 	var corpus = RoleCorpus.of("service", caseFile: "app.maxproj")
 	writeEmptyTestFile(FilePath.joinedSpelling(corpus.run, name: "a.fix"))
 	var all = ast.StringList.create(0)
-	if not serviceProgramsOf(corpus.made.path, programs: all) then panic("service: the corpus is refused")
+	if not driver.serviceProgramsOf(corpus.made.path, programs: all) then panic("service: the corpus is refused")
 	if all.count() != 3 then panic("service: {all.count()} programs of the corpus, not its program, benchmark and project")
 	if not all.contains(FilePath.joinedSpelling(corpus.run, name: "a.maxon")) then panic("service: a program is left out")
 	if not all.contains(FilePath.joinedSpelling(corpus.bench, name: "c.maxon")) then panic("service: a benchmark is left out")
 	if not all.contains(corpus.ofCase) then panic("service: a project of tests/modules is left out")
-	expectOneServiceProgram(FilePath.joinedSpelling(corpus.made.path, name: modulesDir), only: corpus.ofCase, what: "tests/modules")
+	expectOneServiceProgram(FilePath.joinedSpelling(corpus.made.path, name: driver.modulesDir), only: corpus.ofCase, what: "tests/modules")
 	expectOneServiceProgram(corpus.ofCase, only: corpus.ofCase, what: "a case of tests/modules")
 	expectOneServiceProgram(corpus.own, only: corpus.own, what: "an own project")
 	expectOneServiceProgram(corpus.support, only: FilePath.joinedSpelling(corpus.support, name: "f.maxon"), what: "the directory of support files")
@@ -172,9 +171,9 @@ test 'a run reads the role of a directory once, however many of its paths are in
 	var corpus = RoleCorpus.of("read-once", caseFile: "main.maxon")
 	let tests = corpus.made.path.clone()
 	var collection = CorpusCollection.new()
-	if collection.roleOf(corpus.run, root: tests) != DirectoryRole.programs then panic("role: {corpus.run} is not programs")
+	if collection.roleOf(corpus.run, root: tests) != driver.DirectoryRole.programs then panic("role: {corpus.run} is not programs")
 	writeEmptyTestFile(FilePath.joinedSpelling(corpus.run, name: "run.maxproj"))
-	if collection.roleOf(corpus.run, root: tests) != DirectoryRole.programs then panic("role: {corpus.run} was read again")
+	if collection.roleOf(corpus.run, root: tests) != driver.DirectoryRole.programs then panic("role: {corpus.run} was read again")
 	corpus.ended()
 end 'a run reads the role of a directory once, however many of its paths are in it'
 
@@ -182,9 +181,9 @@ test 'a path of tests that names nothing is refused as a usage error'
 	let missing = FilePath.joinedSpelling("no-such-checkout", name: project.testsDirName)
 	expectUsageError([commandline.corpusCommandName, missing.clone()], mode: TestMode.corpus, what: "corpus: a missing directory")
 	expectUsageError([commandline.specTestCommandName, FilePath.joinedSpelling(missing, name: "a.md")], mode: TestMode.specs, what: "spec-test: a missing spec file")
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	let options = process.options(ast.Home.none())
-	let exit = projectTestCommand([commandline.testCommandName, FilePath.joinedSpelling(missing, name: "a.maxtest")], given: options, progressFile: options.progressFile.clone())
+	let exit = driver.projectTestCommand([commandline.testCommandName, FilePath.joinedSpelling(missing, name: "a.maxtest")], given: options, progressFile: options.progressFile.clone())
 	process.ended()
 	if exit != commandline.refusedExitCodeOf(commandline.testCommandName) then panic("test: a missing file of tests is not refused with its command's code")
 end 'a path of tests that names nothing is refused as a usage error'
@@ -226,7 +225,7 @@ end 'corpus runs the union of the paths it is given, each program once'
 test 'corpus refuses --filter=, which selects spec tests, and a --shard= that names no part'
 	var corpus = reachCorpus("selection", files: [FilePath.joinedSpelling("run", name: "a.maxon"), plainProgram])
 	let tests = corpus.path.clone()
-	for flag in ["{commandline.filterFlag}a", "{commandline.shardFlag}3/2"] 'flags'
+	for flag in ["{commandline.filterFlag}a", "{shardFlag}3/2"] 'flags'
 		expectUsageError([commandline.corpusCommandName, tests.clone(), flag.clone()], mode: TestMode.corpus, what: "corpus: {flag}")
 	end 'flags'
 	corpus.ended()
@@ -241,18 +240,18 @@ function onlyRun(specs String, words Array with String) returns ExitCode
 end 'onlyRun'
 
 test 'spec-test refuses an --only= name that its directory does not hold, unless the run records and so drops its rows'
-	var made = TestDirectory.make("spec-only", of: "missing")
+	var made = driver.TestDirectory.make("spec-only", of: "missing")
 	let specs = made.path.clone()
-	writeTestFile(FilePath.joinedSpelling(specs, name: "a.md"), text: "# a\n")
+	driver.writeTestFile(FilePath.joinedSpelling(specs, name: "a.md"), text: "# a\n")
 	let list = FilePath.joinedSpelling(specs, name: passedListName)
-	writeTestFile(list, text: "a.md: one\ngone.md: x @x64-linux\ngone.md: y\n")
-	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md"]) != commandline.refusedExitCodeOf(commandline.specTestCommandName) then panic("spec-test: a missing --only= file is not refused")
-	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", commandline.requirePassedFlag]) != commandline.refusedExitCodeOf(commandline.specTestCommandName) then panic("spec-test: a missing --only= file is not refused when the run requires the list")
+	driver.writeTestFile(list, text: "a.md: one\ngone.md: x @x64-linux\ngone.md: y\n")
+	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md"]) != commandline.refusedExitCode then panic("spec-test: a missing --only= file is not refused")
+	if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", requirePassedFlag]) != commandline.refusedExitCode then panic("spec-test: a missing --only= file is not refused when the run requires the list")
 	for path in ["sub/a.md", "sub\\a.md", "a", ".md"] 'notNames'
-		if onlyRun(specs, words: ["{commandline.onlyFlag}{path}", commandline.recordPassedFlag]) != commandline.refusedExitCodeOf(commandline.specTestCommandName) then panic("spec-test: --only={path} is not refused")
+		if onlyRun(specs, words: ["{commandline.onlyFlag}{path}", recordPassedFlag]) != commandline.refusedExitCode then panic("spec-test: --only={path} is not refused")
 	end 'notNames'
-	if recordsList(hostTarget().name()) 'records'
-		if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", commandline.recordPassedFlag]) != 0 then panic("spec-test: a record of a deleted --only= file fails")
+	if recordsList(driver.hostTarget().name()) 'records'
+		if onlyRun(specs, words: ["{commandline.onlyFlag}gone.md", recordPassedFlag]) != 0 then panic("spec-test: a record of a deleted --only= file fails")
 		let written = try project.readTextFile(list) otherwise ""
 		if written != "a.md: one\n" then panic("spec-test: a record of a deleted --only= file does not drop its rows alone")
 	end 'records'
@@ -260,13 +259,13 @@ test 'spec-test refuses an --only= name that its directory does not hold, unless
 end 'spec-test refuses an --only= name that its directory does not hold, unless the run records and so drops its rows'
 
 test 'a corpus walk refuses a directory it cannot list, naming it'
-	var made = TestDirectory.ofTests(roleUse, of: "unlistable")
+	var made = driver.TestDirectory.ofTests(roleUse, of: "unlistable")
 	let tests = made.path.clone()
 	let plain = FilePath.joinedSpelling(tests, name: "plain.txt")
 	writeEmptyTestFile(plain)
 	let below = FilePath.joinedSpelling(plain, name: "sub")
 	var errs = diag.ErrorList.create(0)
-	let files = corpusProgramsOf(below, root: tests, includesBenchmarks: false, errs: errs)
+	let files = driver.corpusProgramsOf(below, root: tests, includesBenchmarks: false, errs: errs)
 	if errs.count() != 1 or errs.get(0).code != "E1908" then panic("the corpus walk of {below} gave {errs.count()} errors, not one E1908")
 	if not errs.get(0).message.contains(below) then panic("E1908 does not name {below}: {errs.get(0).message}")
 	if files.count() != 0 then panic("the corpus walk of {below} collected {files.count()} files")
@@ -274,13 +273,13 @@ test 'a corpus walk refuses a directory it cannot list, naming it'
 end 'a corpus walk refuses a directory it cannot list, naming it'
 
 test 'a fix case with no file beside it of what it fixes to fails, naming that file'
-	var made = TestDirectory.ofTests("fix-unfixed", of: "lone")
+	var made = driver.TestDirectory.ofTests("fix-unfixed", of: "lone")
 	let fixes = made.madeBelow("fix")
 	for name in ["lone", "lone.md"] 'cases'
-		let file = FilePath.joinedSpelling(fixes, name: "{name}{fixCaseExtension}")
-		writeTestFile(file, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
-		let result = fixCaseResult(file, exe: stagedExecutable(fixes, name: name, target: hostTarget()), target: hostTarget(), given: made.process.options(ast.Home.none()))
-		let expected = FilePath.joinedSpelling(fixes, name: "{name}{fixedExtension}")
+		let file = FilePath.joinedSpelling(fixes, name: "{name}{driver.fixCaseExtension}")
+		driver.writeTestFile(file, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+		let result = fixCaseResult(file, exe: driver.stagedExecutable(fixes, name: name, target: driver.hostTarget()), target: driver.hostTarget(), given: made.process.options(ast.Home.none()))
+		let expected = FilePath.joinedSpelling(fixes, name: "{name}{driver.fixedExtension}")
 		if result.outcome != TestOutcome.testFailed or not result.detail.contains(expected) then panic("{file} without {expected} comes to {result.detail}")
 	end 'cases'
 	made.ended()
@@ -288,7 +287,7 @@ end 'a fix case with no file beside it of what it fixes to fails, naming that fi
 
 // testCommandIn is the exit code of the test command's words run as mode, at home, in a process of its own.
 function testCommandIn(words StringArray, consumes home ast.Home, mode TestMode) returns ExitCode
-	var process = TestProcess.start()
+	var process = driver.TestProcess.start()
 	let exit = try testCommand(words, given: process.options(home), mode: mode) otherwise (refusal) 'refused'
 		panic("test: {refusal.message()}")
 	end 'refused'

@@ -18,9 +18,9 @@ let debugsOption = "debugs-held-places="
 // heldPrograms are the names of the programs.
 function heldPrograms() returns ast.StringList
 	var names = ast.StringList.create(0)
-	for entry in try Directory.list(FilePath.init(treeAt("tests/check"))) otherwise panic("heldwidths: the programs cannot be listed") 'programs'
+	for entry in try Directory.list(FilePath.init(driver.treeAt("tests/check"))) otherwise panic("heldwidths: the programs cannot be listed") 'programs'
 		let name = entry.filename()
-		if name.startsWith(heldPrefix) and name.endsWith(sourceExtension) then names.push((try name.cutSuffix(sourceExtension) otherwise continue 'programs').clone())
+		if name.startsWith(heldPrefix) and name.endsWith(project.sourceExtension) then names.push((try name.cutSuffix(project.sourceExtension) otherwise continue 'programs').clone())
 	end 'programs'
 	names.sort()
 	if names.isEmpty() then panic("heldwidths: no program of the tree has the name of one")
@@ -28,7 +28,7 @@ function heldPrograms() returns ast.StringList
 end 'heldPrograms'
 
 function heldText(name String) returns String
-	return readText(treeAt("tests/check/{name}{sourceExtension}"))
+	return driver.readText(driver.treeAt("tests/check/{name}{project.sourceExtension}"))
 end 'heldText'
 
 // saidIn are what each line of the program's text says behind lead.
@@ -45,7 +45,7 @@ function heldCommands(name String) returns String
 	let text = heldText(name)
 	var commands = ast.StringList.create(0)
 	for (i, line) in text.lines().enumerated() 'lines'
-		if line.endsWith(stopMark) then commands.push("break {name}{sourceExtension}:{sumCounts(i as Count, b: 1)}")
+		if line.endsWith(stopMark) then commands.push("break {name}{project.sourceExtension}:{driver.sumCounts(i as Count, b: 1)}")
 	end 'lines'
 	commands.push("run")
 	for asked in saidIn(text, lead: askedLead) 'stops'
@@ -70,15 +70,15 @@ let loopsProgram = "debug-info-held-loops"
 let unionsProgram = "debug-info-held-unions"
 
 // firstHeld is the place in the debug list of f of the first value of two bytes that something has out of its place.
-function firstHeld(f ir.IrFunction) returns Count throws Miss
+function firstHeld(f ir.IrFunction) returns Count throws driver.Miss
 	for (i, entry) in f.debug.enumerated() 'entries'
 		if entry.kind == ir.DebugKind.debugHeld and entry.piece == 0 and ir.bytesHeldIn(entry.bits) == 2 then return i as Count
 	end 'entries'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'firstHeld'
 
 // expectHeldRefused holds the verifier to refusing, for said, the function f of compiled with changed in place of the entry i of its debug list.
-function expectHeldRefused(compiled CompiledProgram, f ir.IrFunction, i Count, changed ir.DebugEntry, said String)
+function expectHeldRefused(compiled driver.CompiledProgram, f ir.IrFunction, i Count, changed ir.DebugEntry, said String)
 	var broken = f.clone()
 	table.setItemAt(broken.debug, at: i, value: changed.clone())
 	let problems = layoutProblems(compiled, f: broken)
@@ -86,7 +86,7 @@ function expectHeldRefused(compiled CompiledProgram, f ir.IrFunction, i Count, c
 end 'expectHeldRefused'
 
 // expectPlaceRefused is expectHeldRefused of the held element i, said to lie piece bytes past its address as bits says.
-function expectPlaceRefused(compiled CompiledProgram, f ir.IrFunction, i Count, piece Count, bits ir.AccessCode, said String)
+function expectPlaceRefused(compiled driver.CompiledProgram, f ir.IrFunction, i Count, piece Count, bits ir.AccessCode, said String)
 	var changed = f.debugAt(i).clone()
 	changed.piece = piece
 	changed.bits = bits
@@ -95,7 +95,7 @@ end 'expectPlaceRefused'
 
 // expectHeldFaults holds the verifier to refusing a debug list that says of a value of two bytes that it takes others, or lies between two
 // places.
-function expectHeldFaults(compiled CompiledProgram)
+function expectHeldFaults(compiled driver.CompiledProgram)
 	for functions in compiled.generated.modules 'modules'
 		for f in functions 'functions'
 			let i = try firstHeld(f) otherwise continue 'functions'
@@ -110,7 +110,7 @@ function expectHeldFaults(compiled CompiledProgram)
 end 'expectHeldFaults'
 
 // expectIndexFaults holds the verifier to refusing an index that is not that of the held element right before it.
-function expectIndexFaults(compiled CompiledProgram)
+function expectIndexFaults(compiled driver.CompiledProgram)
 	for functions in compiled.generated.modules 'modules'
 		for f in functions 'functions'
 			for (i, entry) in f.debug.enumerated() 'entries'
@@ -127,7 +127,7 @@ end 'expectIndexFaults'
 
 // expectPayloadFaults holds the verifier to refusing a debug list that says of a payload that lies beside the case of its union that it is
 // elsewhere there, has another sign, or is the union, and of a word that shares its bits with another that a call has it.
-function expectPayloadFaults(compiled CompiledProgram)
+function expectPayloadFaults(compiled driver.CompiledProgram)
 	var isPlaced = false
 	var isGiven = false
 	var isShared = false
@@ -192,27 +192,27 @@ end 'textAfter'
 
 // heldBuilt is the program name, with its IR as lowered, as built in made with debug information, every value where the layout of the runtime
 // shared puts it.
-function heldBuilt(shared SharedRuntime, made TestDirectory, name String) returns CompiledProgram
-	var options = testOptions(shared.blankOptions())
+function heldBuilt(shared driver.SharedRuntime, made driver.TestDirectory, name String) returns driver.CompiledProgram
+	var options = driver.testOptions(shared.blankOptions())
 	options.debugInfo = true
 	options.keepsLowered = true
 	options.verifyIr = true
-	let compiled = plantedBuildWith(shared, made: made, name: name, source: heldText(name), plant: TestPlant.clean, options: options)
-	_ = cleanRun(made, name: name)
+	let compiled = driver.plantedBuildWith(shared, made: made, name: name, source: heldText(name), plant: driver.TestPlant.clean, options: options)
+	_ = driver.cleanRun(made, name: name)
 	return compiled
 end 'heldBuilt'
 
 // debuggedProgram is the program that this run of the test is asked to debug.
-function debuggedProgram() returns FilePath throws Miss
+function debuggedProgram() returns FilePath throws driver.Miss
 	for argument in CommandLine.args() 'arguments'
 		return FilePath.init(try argument.cutPrefix("--{debugsOption}") otherwise continue 'arguments')
 	end 'arguments'
-	throw Miss.notFound
+	throw driver.Miss.notFound
 end 'debuggedProgram'
 
 // debugged holds what a session of the program name, built in made, shows to what its text says.
-function debugged(made TestDirectory, name String, purpose ast.LayoutPurpose)
-	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+function debugged(made driver.TestDirectory, name String, purpose ast.LayoutPurpose)
+	let exe = driver.stagedExecutable(made.path, name: name, target: driver.hostTarget())
 	let ran = try table.secondRun("{debugsOption}{exe}") otherwise panic("heldwidths: a second run builds nothing")
 	let shown = valuesIn(ran.stdout)
 	let expected = saidIn(heldText(name), lead: shownLead)
@@ -224,25 +224,25 @@ function debugged(made TestDirectory, name String, purpose ast.LayoutPurpose)
 end 'debugged'
 
 test 'a value that a call or a loop has out of its place is shown with what lies beside it, in each layout'
-	let isServed = match consumes debugger.hostChoice(hostTarget()) 'host'
+	let isServed = match consumes debugger.hostChoice(driver.hostTarget()) 'host'
 		served(_) gives true
 		refused(_) gives false
 	end 'host'
 	if not isServed then return
 	if let exe = try debuggedProgram() 'child'
-		var session = TestDirectory.make("heldwidths", of: "session")
+		var session = driver.TestDirectory.make("heldwidths", of: "session")
 		let commands = "{commandline.commandsPrefix}{heldCommands(exe.stem())}"
-		let code = debugSession([commands, exe.path.clone()], from: 0, batch: true, ordered: false, scratches: session.process.scratches())
+		let code = driver.debugSession([commands, exe.path.clone()], from: 0, batch: true, ordered: false, scratches: session.process.scratches())
 		session.ended()
-		if code != debugSuccessExit then panic("heldwidths: the session ends with {code}")
+		if code != driver.debugSuccessExit then panic("heldwidths: the session ends with {code}")
 		return
 	end 'child'
 	if table.startedWith(table.secondRunOption) then return
 	for purpose in [ast.LayoutPurpose.current, ast.LayoutPurpose.numeric] 'layouts'
-		var made = TestDirectory.make("heldwidths", of: "{purpose}")
+		var made = driver.TestDirectory.make("heldwidths", of: "{purpose}")
 		var switches = ast.RuntimeSwitches.none()
 		switches.emittedLayout = purpose
-		let shared = runtimePreparedWith(made, switches: switches, cache: TestCache.cold)
+		let shared = driver.runtimePreparedWith(made, switches: switches, cache: driver.TestCache.cold)
 		for name in heldPrograms() 'programs'
 			let compiled = heldBuilt(shared, made: made, name: name)
 			if compiled.p.layoutPurpose() != purpose then panic("heldwidths: {name} is compiled in another layout")
