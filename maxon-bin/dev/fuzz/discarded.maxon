@@ -1,0 +1,423 @@
+// The program of statements that take none of a call's result, and of declarations that nothing uses, which stands beside a
+// seed's main program, draws from a stream of its own, and is written to be accepted by the checker and to end with 0. `lint
+// --fix` repairs it (E3064, E3065, E3219, E3092), and what it leaves has to do what the program did: what a call does is
+// printed, or written where main prints it at its end.
+
+let discardedSeedOffset = 1224736769 as Count
+
+// discardedSeedsIn is how many seeds take one such program.
+let discardedSeedsIn = 4 as Count
+
+// discardedReportsIn is how many of those have statements that `lint` reports and cannot repair. Such a report keeps `lint`
+// from judging what the program leaves unused, so most of them have none.
+let discardedReportsIn = 4 as Count
+
+let discardedCalleePercent = 50 as Count
+
+let discardedStatementsExtra = 1 as Count
+
+let discardedUnusedExtra = 2 as Count
+
+// discardedNumbers bounds the numbers passed to the callees, all below what panics (discardedPanicsAbove).
+let discardedNumbers = 100 as Count
+
+let discardedPanicsAbove = 90000 as Count
+
+// discardedMaskWords is how many words of parameters the effect facts hold in one mask: a callee past it takes a wider one.
+let discardedMaskWords = 64 as Count
+
+let discardedWideExtra = 6 as Count
+
+// DiscardedCallee is what the function of a statement does with what it is called with.
+enum DiscardedCallee
+	pure
+	throwing
+	writesStraight
+	writesRelayed
+	writesField
+	printing
+	releases
+	panicking
+	wide
+	method
+	builtin
+	callsValue
+	callsClosure
+	callsInterface
+end 'DiscardedCallee'
+
+// DiscardedForm is how a statement takes none of what its call gives.
+enum DiscardedForm
+	bare
+	explicit
+	bound
+	variable
+end 'DiscardedForm'
+
+type DiscardedStatement
+	var callee as DiscardedCallee
+	var form as DiscardedForm
+
+	static function make(callee DiscardedCallee, form DiscardedForm) returns DiscardedStatement
+		return DiscardedStatement{callee: callee, form: form}
+	end 'make'
+end 'DiscardedStatement'
+
+typealias DiscardedStatements = Array with DiscardedStatement
+
+typealias DiscardedCallees = Array with DiscardedCallee
+
+// DiscardedProgram is the program of a seed and the statements main makes of its callees.
+type DiscardedProgram
+	var program as GeneratedProgram
+	var statements as DiscardedStatements
+
+	static function make(consumes program GeneratedProgram, consumes statements DiscardedStatements) returns DiscardedProgram
+		return DiscardedProgram{program: program, statements: statements}
+	end 'make'
+end 'DiscardedProgram'
+
+// DiscardedCall is a call of a callee: what its statement stands after, the call itself, whether `lint` reports a statement of
+// it that takes none of its result in a form it cannot repair, and whether it may throw.
+type DiscardedCall
+	var before as StringList
+	var call as String
+	var unrepaired as bool
+	var throwing as bool
+
+	static function make(consumes call String) returns DiscardedCall
+		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: false, throwing: false}
+	end 'make'
+
+	static function reported(consumes call String) returns DiscardedCall
+		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: true, throwing: false}
+	end 'reported'
+
+	static function thrown(consumes call String) returns DiscardedCall
+		return DiscardedCall{before: StringList.create(0), call: call, unrepaired: false, throwing: true}
+	end 'thrown'
+end 'DiscardedCall'
+
+// DiscardedWriter writes the statements of main and counts what they leave for it to print at its end.
+type DiscardedWriter
+	var rng as Rand
+	var reports as bool
+	var lines as StringList
+	var logged as Count
+	var counted as Count
+	var written as Count
+	var statements as DiscardedStatements
+
+	static function make(consumes rng Rand, reports bool) returns DiscardedWriter
+		return DiscardedWriter{rng: rng, reports: reports, lines: StringList.create(0), logged: 0, counted: 0, written: 0, statements: DiscardedStatements.create(0)}
+	end 'make'
+
+	function number(mutates self) returns Count
+		return self.rng.pick(discardedNumbers)
+	end 'number'
+
+	// statement writes a statement of a call of callee, in a form that leaves nothing `lint` cannot repair unless the program
+	// reports.
+	function statement(mutates self, callee DiscardedCallee)
+		self.written = table.successor(self.written)
+		var made = self.call(callee)
+		var form = chosen(self.rng, from: DiscardedForm.allCases)
+		if made.unrepaired and not self.reports 'bound'
+			form = chosen(self.rng, from: [DiscardedForm.bound, DiscardedForm.variable])
+		end 'bound'
+		self.statements.push(DiscardedStatement.make(callee, form: form))
+		self.lines.append(made.before.clone())
+		if made.throwing 'tried'
+			self.tried(made.call, form: form)
+			return
+		end 'tried'
+		let line = self.formed(made.call, form: form)
+		self.lines.push(line)
+	end 'statement'
+
+	function formed(expression String, form DiscardedForm) returns String
+		return match form 'form'
+			bare gives expression.clone()
+			explicit gives "_ = {expression}"
+			bound gives "{kwLet} idle{written} = {expression}"
+			variable gives "{kwVar} spare{written} = {expression}"
+		end 'form'
+	end 'formed'
+
+	// tried writes a statement of a call that throws, which takes a value where one is wanted and may only report its failure
+	// where the statement is the call alone.
+	function tried(mutates self, expression String, form DiscardedForm)
+		let call = "{kwTry} {expression}"
+		if form != DiscardedForm.bare 'valued'
+			let fallback = self.number()
+			let line = self.formed("{call} {kwOtherwise} {fallback}", form: form)
+			self.lines.push(line)
+			return
+		end 'valued'
+		if self.rng.chance(discardedCalleePercent) 'ignored'
+			self.lines.push("{call} {kwOtherwise} {kwIgnore}")
+			return
+		end 'ignored'
+		let label = "caught{written}"
+		let report = printedText("caught {braced("e")}")
+		self.lines.append(block("{call} {kwOtherwise} (e) '{label}'", label: label, body: [report]))
+	end 'tried'
+
+	// call writes a call of callee.
+	function call(mutates self, callee DiscardedCallee) returns DiscardedCall
+		let value = self.number()
+		return match callee 'callee'
+			pure gives DiscardedCall.make("dropPure({value})")
+			throwing gives DiscardedCall.thrown("dropThrow({value})")
+			writesStraight gives self.wrote("dropAdd(log, n: {value})")
+			writesRelayed gives self.wrote("dropRelay(log, n: {value})")
+			writesField gives self.tallied("dropCount(tally)")
+			printing gives self.routed(value)
+			releases gives DiscardedCall.make("dropRelease({value})")
+			panicking gives DiscardedCall.reported("dropCheck({value})")
+			wide gives self.widened(value)
+			method gives self.methodCall()
+			builtin gives DiscardedCall.make("log.count()" if self.rng.chance(discardedCalleePercent) else "log.isEmpty()")
+			callsValue gives self.throughValue(value)
+			callsClosure gives self.throughClosure(value)
+			callsInterface gives self.throughInterface(value)
+		end 'callee'
+	end 'call'
+
+	function wrote(mutates self, consumes call String) returns DiscardedCall
+		self.logged = table.successor(self.logged)
+		return DiscardedCall.make(call)
+	end 'wrote'
+
+	function tallied(mutates self, consumes call String) returns DiscardedCall
+		self.counted = table.successor(self.counted)
+		return DiscardedCall.make(call)
+	end 'tallied'
+
+	// routed is a call of the printing callee by a route drawn (backRouted).
+	function routed(mutates self, value Count) returns DiscardedCall
+		let route = chosen(self.rng, from: BackRoute.allCases)
+		var before = StringList.create(0)
+		let call = backRouted(before, to: discardedPrinter("say{written}", instance: "by{written}"), route: route, names: ["n"], arguments: ["{value}"])
+		var made = DiscardedCall.make(call)
+		made.before = before
+		return made
+	end 'routed'
+
+	function widened(mutates self, value Count) returns DiscardedCall
+		var names = StringList.create(0)
+		var arguments = StringList.create(0)
+		for i in 0 upto discardedWideWords() 'words'
+			names.push("p{i}")
+			arguments.push("{value}" if i == 0 else "{self.number()}")
+		end 'words'
+		names.push("late")
+		arguments.push("log")
+		return self.wrote(backCalled("dropWide", names: names, arguments: arguments))
+	end 'widened'
+
+	function methodCall(mutates self) returns DiscardedCall
+		if self.rng.chance(discardedCalleePercent) then return DiscardedCall.make("tally.peek()")
+		return self.tallied("tally.bump()")
+	end 'methodCall'
+
+	// throughValue is a call of a function that calls the function value it is given, or of a function value that a local holds,
+	// its result passed to a pure function or not.
+	function throughValue(mutates self, value Count) returns DiscardedCall
+		let shape = self.rng.pick(4)
+		if shape == 0 then return DiscardedCall.make("dropApply(dropSay, n: {value})")
+		if shape == 1 then return DiscardedCall.make("dropUnread(dropSay, n: {value})")
+		let held = "through{written}"
+		var made = DiscardedCall.make("{held}({value})") if shape == 2 else DiscardedCall.reported("dropPure({held}({value}))")
+		made.before = ["{kwLet} {held} = dropSay"]
+		return made
+	end 'throughValue'
+
+	function throughClosure(mutates self, value Count) returns DiscardedCall
+		let called = "dropApplyKeep" if self.rng.chance(discardedCalleePercent) else "dropUnreadKeep"
+		return self.wrote("{called}({kwFunction}(v) gives dropAdd(log, n: v), n: {value})")
+	end 'throughClosure'
+
+	function throughInterface(mutates self, value Count) returns DiscardedCall
+		let called = "dropRing" if self.rng.chance(discardedCalleePercent) else "dropUnreadRing"
+		return DiscardedCall.make("{called}(DropBell.make(), n: {value})")
+	end 'throughInterface'
+
+	// ending is what main prints of what the statements wrote, each line under the one that says what it has to be.
+	function ending() returns StringList
+		var out = StringList.create(0)
+		out.append(heldToLine("log {logged}", shown: [printedText("log {braced("log.count()")}")]))
+		out.append(heldToLine("tally {counted}", shown: [printedText("tally {braced("tally.peek()")}")]))
+		return out
+	end 'ending'
+end 'DiscardedWriter'
+
+// discardedDrawn are the callees of a program: the three that a rule that deletes too much would delete, and pure ones, which
+// the fix does delete, in every program, and each other on a coin.
+function discardedDrawn(mutates rng Rand) returns DiscardedCallees
+	var drawn = [DiscardedCallee.pure, DiscardedCallee.throwing, chosen(rng, from: [DiscardedCallee.writesStraight, DiscardedCallee.writesRelayed, DiscardedCallee.writesField]), DiscardedCallee.releases] as DiscardedCallees
+	for callee in DiscardedCallee.allCases 'callees'
+		if rng.chance(discardedCalleePercent) then drawn.push(callee)
+	end 'callees'
+	return drawn
+end 'discardedDrawn'
+
+// discardedNeeds are the declarations that the callees drawn need, each once.
+function discardedNeeds(drawn DiscardedCallees) returns StringList
+	var out = StringList.create(0)
+	let adds = drawn.contains(DiscardedCallee.writesStraight) or drawn.contains(DiscardedCallee.writesRelayed) or drawn.contains(DiscardedCallee.callsClosure)
+	if adds then eitherDeclared(out, lines: block("{kwFunction} dropAdd({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropAdd", body: ["into.push(n)", "{kwReturn} n"]))
+	for callee in DiscardedCallee.allCases 'callees'
+		if drawn.contains(callee) then discardedDeclared(out, callee: callee)
+	end 'callees'
+	return out
+end 'discardedNeeds'
+
+// discardedDeclared adds what the callee declares to out, beside what every program declares (discardedShared).
+function discardedDeclared(mutates out StringList, callee DiscardedCallee)
+	match callee 'callee'
+		pure or
+		writesStraight or
+		method or
+		builtin then return
+		throwing then discardedThrows(out)
+		writesRelayed then eitherDeclared(out, lines: block("{kwFunction} dropRelay({kwMutates} into DropNums, n DropNum) {kwReturns} DropNum", label: "dropRelay", body: ["{kwReturn} dropAdd(into, n: n)"]))
+		writesField then eitherDeclared(out, lines: block("{kwFunction} dropCount({kwMutates} held DropTally) {kwReturns} DropNum", label: "dropCount", body: ["{kwReturn} held.bump()"]))
+		printing then discardedRoutes(out)
+		releases then discardedReleases(out)
+		panicking then eitherDeclared(out, lines: block("{kwFunction} dropCheck(n DropNum) {kwReturns} DropNum", label: "dropCheck", body: ["{kwIf} n > {discardedPanicsAbove} {kwThen} panic({quoted("past {braced("n")}")})", "{kwReturn} n"]))
+		wide then discardedWide(out)
+		callsValue then discardedValues(out)
+		callsClosure then discardedClosures(out)
+		callsInterface then discardedInterface(out)
+	end 'callee'
+end 'discardedDeclared'
+
+function discardedThrows(mutates out StringList)
+	eitherDeclared(out, lines: block("{kwEnum} DropFault {kwImplements} Error", label: "DropFault", body: ["odd"]))
+	let body = [printedText("tried {braced("n")}"), "{kwIf} n {kwMod} 2 == 1 'odd'", "\t{kwThrow} DropFault.odd", "{kwEnd} 'odd'", "{kwReturn} n"]
+	eitherDeclared(out, lines: block("{kwFunction} dropThrow(n DropNum) {kwReturns} DropNum {kwThrows} DropFault", label: "dropThrow", body: body))
+end 'discardedThrows'
+
+// discardedPrinter is what the routes of backRouted call the printing callee through, with the locals that a call by one declares.
+function discardedPrinter(consumes value String, consumes instance String) returns RouteTarget
+	return RouteTarget.make("dropSay", value: value, instance: instance, impl: "DropImpl", shape: "DropShape", method: "step", bound: "dropBound")
+end 'discardedPrinter'
+
+function discardedRoutes(mutates out StringList)
+	let target = discardedPrinter("say", instance: "by")
+	shapeDeclared(out, shape: target.shape, impl: target.impl, method: target.method, header: "(n DropNum) {kwReturns} DropNum", counter: "calls", number: "DropNum", body: ["{kwReturn} dropSay(n)"])
+	routeBound(out, to: target, params: "n DropNum", ending: " {kwReturns} DropNum", body: "{kwReturn} by.step(n)")
+end 'discardedRoutes'
+
+// discardedReleases declares a callee whose only drop is of a coroutine that has started, which the drop cancels: it ends what it
+// sleeps in and prints before the callee returns.
+function discardedReleases(mutates out StringList)
+	out.push("{kwTypealias} DropPromise = Promise {kwWith} DropNum")
+	out.push("{kwTypealias} DropPromises = Array {kwWith} DropPromise")
+	out.push("")
+	eitherDeclared(out, lines: block("{kwFunction} dropTalk(n DropNum) {kwReturns} DropNum", label: "dropTalk", body: [printedText("talk starts {braced("n")}"), "sleep(1)", printedText("talk ends {braced("n")}"), "{kwReturn} n"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropRelease(n DropNum) {kwReturns} DropNum", label: "dropRelease", body: ["{kwVar} held = DropPromises.create(0)", "held.push({kwAsync} dropTalk(n))", "Scheduler.yield()", "{kwReturn} n"]))
+end 'discardedReleases'
+
+// discardedWideWords is how many numbers the callee of many parameters takes before the array it writes.
+function discardedWideWords() returns Count
+	return discardedMaskWords + discardedWideExtra
+end 'discardedWideWords'
+
+// discardedWide declares a callee that writes through a parameter past those that one mask holds.
+function discardedWide(mutates out StringList)
+	var params = StringList.create(0)
+	for i in 0 upto discardedWideWords() 'words'
+		params.push("p{i} DropNum")
+	end 'words'
+	params.push("{kwMutates} late DropNums")
+	eitherDeclared(out, lines: block("{kwFunction} dropWide({params.joined(separator: ", ")}) {kwReturns} DropNum", label: "dropWide", body: ["late.push(p0)", "{kwReturn} p0"]))
+end 'discardedWide'
+
+function discardedValues(mutates out StringList)
+	eitherDeclared(out, lines: ["{kwTypealias} DropStep = {kwFunction}(DropNum) {kwReturns} DropNum"])
+	eitherDeclared(out, lines: block("{kwFunction} dropApply(f DropStep, n DropNum) {kwReturns} DropNum", label: "dropApply", body: ["{kwReturn} f(n)"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropUnread(f DropStep, n DropNum) {kwReturns} DropNum", label: "dropUnread", body: ["{kwLet} unread = dropPure(f(n))", "{kwReturn} n"]))
+end 'discardedValues'
+
+function discardedClosures(mutates out StringList)
+	eitherDeclared(out, lines: ["{kwTypealias} DropKeep = {kwFunction}(DropNum) {kwReturns} DropNum {kwMutates} {kwCaptures}"])
+	eitherDeclared(out, lines: block("{kwFunction} dropApplyKeep({kwMutates} f DropKeep, n DropNum) {kwReturns} DropNum", label: "dropApplyKeep", body: ["{kwReturn} f(n)"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropUnreadKeep({kwMutates} f DropKeep, n DropNum) {kwReturns} DropNum", label: "dropUnreadKeep", body: ["{kwLet} unread = dropPure(f(n))", "{kwReturn} n"]))
+end 'discardedClosures'
+
+function discardedInterface(mutates out StringList)
+	shapeDeclared(out, shape: "DropSounding", impl: "DropBell", method: "sound", header: "(n DropNum) {kwReturns} DropNum", counter: "rung", number: "DropNum", body: [printedText("ding {braced("n")}"), "{kwReturn} n"])
+	eitherDeclared(out, lines: block("{kwFunction} dropRing(s DropSounding, n DropNum) {kwReturns} DropNum", label: "dropRing", body: ["{kwReturn} s.sound(n)"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropUnreadRing(s DropSounding, n DropNum) {kwReturns} DropNum", label: "dropUnreadRing", body: ["{kwLet} unread = dropPure(s.sound(n))", "{kwReturn} n"]))
+end 'discardedInterface'
+
+// discardedUnused are declarations that nothing uses, and exports that only this directory uses. They stand before every
+// declaration and every use of what they call, so that the first name of a callee is in one that the fix deletes.
+function discardedUnused(mutates rng Rand) returns StringList
+	var out = StringList.create(0)
+	for i in 0 upto rng.atLeast(1, extra: discardedUnusedExtra) 'unused'
+		eitherDeclared(out, lines: block("{kwFunction} dropIdle{i}(n DropNum) {kwReturns} DropNum", label: "dropIdle{i}", body: ["{kwReturn} dropPure(n)"]))
+	end 'unused'
+	eitherDeclared(out, lines: block("{kwExport} {kwFunction} dropSpare(n DropNum) {kwReturns} DropNum", label: "dropSpare", body: ["{kwReturn} dropShown(n)"]))
+	eitherDeclared(out, lines: block("{kwEnum} DropSlack", label: "DropSlack", body: ["first", "second"]))
+	return out
+end 'discardedUnused'
+
+// discardedShared are the declarations that every program has.
+function discardedShared() returns StringList
+	var out = StringList.create(0)
+	eitherDeclared(out, lines: block("{kwType} DropTally", label: "DropTally", body: discardedTallyMembers()))
+	eitherDeclared(out, lines: block("{kwExport} {kwFunction} dropShown(n DropNum) {kwReturns} DropNum", label: "dropShown", body: ["{kwReturn} n"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropPure(n DropNum) {kwReturns} DropNum", label: "dropPure", body: ["{kwReturn} n {kwMod} 7"]))
+	eitherDeclared(out, lines: block("{kwFunction} dropSay(n DropNum) {kwReturns} DropNum", label: "dropSay", body: [printedText("said {braced("n")}"), "{kwReturn} n"]))
+	return out
+end 'discardedShared'
+
+function discardedTallyMembers() returns StringList
+	var members = ["{kwVar} count {kwAs} DropNum", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}count: 0{closeBrace}"]))
+	members.push("")
+	members.append(block("{kwFunction} bump({kwMutates} {kwSelf}) {kwReturns} DropNum", label: "bump", body: ["{kwSelf}.count = {kwTry} {kwSelf}.count + 1 {kwOtherwise} panic({quoted("a tally past its range")})", "{kwReturn} {kwSelf}.count"]))
+	members.push("")
+	members.append(block("{kwFunction} peek() {kwReturns} DropNum", label: "peek", body: ["{kwReturn} {kwSelf}.count"]))
+	return members
+end 'discardedTallyMembers'
+
+// drawDiscarded is the program of a seed and the statements of its main, on the seeds that take one.
+function drawDiscarded(seed Count) returns DiscardedProgram throws Miss
+	var rng = Rand.new((seed mod maxWord) + discardedSeedOffset)
+	if rng.pick(discardedSeedsIn) != 0 then throw Miss.notFound
+	let reports = rng.pick(discardedReportsIn) == 0
+	let drawn = discardedDrawn(rng)
+	var statements = DiscardedCallees.create(0)
+	for callee in drawn 'drawn'
+		for _ in 0 upto rng.atLeast(1, extra: discardedStatementsExtra) 'each'
+			statements.push(callee)
+		end 'each'
+	end 'drawn'
+	var out = ["{kwExport} {kwTypealias} DropNum = int(0 {kwTo} 100000)", "{kwTypealias} DropNums = Array {kwWith} DropNum", ""] as StringList
+	out.append(discardedUnused(rng))
+	out.append(discardedShared())
+	out.append(discardedNeeds(drawn))
+	var writer = DiscardedWriter.make(Rand.new(rng.pick(discardedNumbers * discardedNumbers)), reports: reports)
+	for at in rng.shuffled(statements.count()) 'order'
+		writer.statement(try statements.get(at) otherwise panic("fuzz: a statement past those drawn"))
+	end 'order'
+	let shown = writer.number()
+	var main = ["{"var" if writer.logged > 0 else "let"} log = DropNums.create(0)", "{"var" if writer.counted > 0 else "let"} tally = DropTally.make()"] as StringList
+	main.append(writer.lines.clone())
+	main.push("{kwLet} seen = dropShown({shown})")
+	main.append(heldToLine("seen {shown}", shown: [printedText("seen {braced("seen")}")]))
+	main.append(writer.ending())
+	main.push("{kwReturn} 0")
+	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: main))
+	return DiscardedProgram.make(GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n"), statements: writer.statements.clone())
+end 'drawDiscarded'
+
+// generateDiscarded is the program of a seed, on the seeds that take one.
+export function generateDiscarded(seed Count) returns GeneratedProgram throws Miss
+	let drawn = try drawDiscarded(seed)
+	return drawn.program.clone()
+end 'generateDiscarded'

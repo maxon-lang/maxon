@@ -4523,7 +4523,7 @@ For these two rules, `maxon lint --fix` deletes a statement only where doing so 
 may leave (`return`, `break`, `continue`, `throw`, a failure passed on or taken by a `try` block), reads a `lazy` parameter or
 has any effect stays.
 It does not keep a program from ending: a call of a function with no effect is deleted though a loop or a recursion in it may
-never return.
+never return, a recursion that would overflow the stack among them.
 
 ---
 

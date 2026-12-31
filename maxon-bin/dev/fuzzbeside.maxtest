@@ -38,3 +38,93 @@ test 'a program beside a seed that the checker refuses for a needless try fails 
 	removeKept(options.record)
 	process.ended()
 end 'a program beside a seed that the checker refuses for a needless try fails the seed as refused, in the ownership lane too'
+
+// discardedFixSeeds are seeds with a program of discarded results beside the main one, the last with a statement that `lint`
+// reports and cannot repair.
+let discardedFixSeeds = [1 as Count, 176 as Count]
+
+// refusedDiscardedSeed is a seed whose main program the checker refuses and whose program of discarded results stands beside it.
+let refusedDiscardedSeed = 6 as Count
+
+// printingProgram is a program that prints word and ends with 0.
+function printingProgram(word String) returns String
+	return "function main() returns ExitCode\n\tprint(\"{word}\\n\")\n\treturn 0\nend 'main'\n"
+end 'printingProgram'
+
+// statementLines is how many lines main has, in a text in which it is the last function.
+function statementLines(text String) returns Count
+	var lines = 0 as Count
+	var inside = false
+	for line in text.split("\n") 'lines'
+		if line.startsWith("function main(") then inside = true
+		if inside then lines = table.successor(lines)
+	end 'lines'
+	return lines
+end 'statementLines'
+
+test 'the fix of a program of discarded results deletes statements of it and leaves what it does'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("discarded-fix")
+	let libraries = driver.noFixLibraries()
+	for seed in discardedFixSeeds 'seeds'
+		let program = try BesideProgram.discarded.generated(seed) otherwise panic("fuzz: seed {seed} has no such program: choose one that does")
+		let judged = judgedBeside(options, program: program, beside: BesideProgram.discarded, libraries: libraries)
+		let outcome = judged.outcome.clone()
+		try besideRunFault(outcome, beside: BesideProgram.discarded) otherwise (fault) 'faulted'
+			panic("fuzz: seed {seed}: {fault.message()}")
+		end 'faulted'
+		try lintFixFault(options, program: judged.program, beside: BesideProgram.discarded, first: outcome, libraries: libraries) otherwise (fault) 'unfixed'
+			panic("fuzz: seed {seed}: {fault.message()}")
+		end 'unfixed'
+		let written = judged.program.onlyText()
+		let fixed = lintFixed(written, libraries: libraries, given: options.base).fileAt(0).text.clone()
+		if statementLines(fixed) >= statementLines(written) then panic("fuzz: the fix deletes no statement of the program of seed {seed}")
+	end 'seeds'
+	removeKept(options.record)
+	process.ended()
+end 'the fix of a program of discarded results deletes statements of it and leaves what it does'
+
+test 'what the fix leaves fails its seed where it prints something else, ends otherwise or is refused'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("discarded-faults")
+	let program = dev.fuzz.GeneratedProgram.oneFile(printingProgram("a"))
+	let first = runRecorded(options, program: program, stem: recordedStem, everySchedule: false, runs: true)
+	let faults = [(printingProgram("a"), ""), (printingProgram("b"), "ends otherwise than the program: line 1: expected `a`, got `b`"), (exitingProgram(1), "ends otherwise than the program: "), (needlessTryText.clone(), "the checker refuses what `lint --fix` leaves: ")]
+	for (fixed, told) in faults 'faults'
+		var said = ""
+		try fixedFault(options, fixed: dev.fuzz.GeneratedProgram.oneFile(fixed.clone()), beside: BesideProgram.discarded, first: first) otherwise (fault) 'refused'
+			said = fault.message().clone()
+		end 'refused'
+		if told.isEmpty() and not said.isEmpty() then panic("fuzz: a text that ends as the program did is told as: {said}")
+		if not told.isEmpty() and not said.contains(told) then panic("fuzz: a wrong fixed text is told as '{said}', not '{told}'")
+		let kept = try keptProgram(options.record, stem: "{recordedStem}{BesideProgram.discarded.rawValue}{fixedMark}") otherwise panic("fuzz: what the fix leaves is not recorded")
+		if kept.onlyText() != fixed then panic("fuzz: what the fix leaves is recorded as another text")
+	end 'faults'
+	removeKept(options.record)
+	process.ended()
+end 'what the fix leaves fails its seed where it prints something else, ends otherwise or is refused'
+
+test 'a seed whose main program the checker refuses still has its program of discarded results judged and fixed'
+	var process = driver.TestProcess.start()
+	var options = FuzzOptions.new(process.options(driver.checkoutHome()))
+	options.record = recordDirectory("discarded-refused")
+	let programs = seedPrograms(options, seed: refusedDiscardedSeed, library: checkoutLibrary(options))
+	let libraries = driver.prepareFixLibraries(driver.knownTargetFlags(), programs: 1, given: options.base)
+	let shared = driver.SharedRuntime.none(options.base.scratches)
+	var tally = FuzzTally.ofSeed(0)
+	try judgeGeneratedProgram(options, seed: refusedDiscardedSeed, program: programs.program.clone(), libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 0 or tally.rejectedCodes.isEmpty() then panic("fuzz: the main program of seed {refusedDiscardedSeed} is not refused, choose a seed whose is")
+	var discarded = FormPrograms.create(0)
+	for held in programs.others 'beside'
+		let beside = try held.judge.beside() otherwise continue 'beside'
+		if beside == BesideProgram.discarded then discarded.push(held.clone())
+	end 'beside'
+	if discarded.count() != 1 then panic("fuzz: seed {refusedDiscardedSeed} has no program of discarded results, choose a seed that has")
+	try judgeBesides(options, seed: refusedDiscardedSeed, others: discarded, libraries: libraries, shared: shared, tally: tally) otherwise panic("fuzz: an output of the judge cannot be written")
+	if tally.failures != 0 then panic("fuzz: the program of discarded results of seed {refusedDiscardedSeed} fails it")
+	_ = try keptProgram(options.record, stem: "{recordedStem}{BesideProgram.discarded.rawValue}{fixedMark}") otherwise panic("fuzz: the program of discarded results of seed {refusedDiscardedSeed} is not fixed")
+	removeKept(options.record)
+	process.ended()
+end 'a seed whose main program the checker refuses still has its program of discarded results judged and fixed'

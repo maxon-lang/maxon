@@ -860,7 +860,7 @@ function ranFuzzCommand(args StringArray, given driver.Options) returns ExitCode
 		let written = seedPrograms(options, seed: options.first, library: library)
 		match written.real 'form'
 			drawn(trial) then print(trial.listing())
-			generated then print(seedListing(written.formPrograms(), numbers: false))
+			generated then print(seedListing(withLintFixed(written.formPrograms(), given: options.base), numbers: false))
 		end 'form'
 		return 0
 	end 'dump'
@@ -1516,15 +1516,22 @@ function ranOutOfSteps(mutates tally FuzzTally, options FuzzOptions, seed Count)
 	keepPrograms(options.keep, stem: "timeout{seed}", programs: recordedPrograms(options.record))
 end 'ranOutOfSteps'
 
-// fixedProgram is the program after the compiler's own fix pass: it removes the handler of each access, and the try of each
-// piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
-// bare, so the program that is left is what the analysis accepts. With untriesOnly, it removes only, and adds no try.
-function fixedProgram(source String, libraries driver.FixLibraries, untriesOnly bool, given driver.Options) returns String
+// fixedOutcome is what the compiler's own fix pass makes of the one file source, checked to the tier and, with inLibrary, as
+// the library's own: it repairs the findings of the kinds only takes.
+function fixedOutcome(source String, libraries driver.FixLibraries, only driver.FixSelection, tier diag.CodeTier, inLibrary bool, given driver.Options) returns driver.FixOutcome
 	var prog = driver.FixProgram.ofText(generatedPath, text: source, given: given)
-	// A generated program is checked in the library tier (runGenerated), so its fixes are made there too.
-	prog.inLibrary = true
-	let outcome = driver.fixProgram(prog, libraries: libraries, lanes: driver.CheckLanes.ownLane, expected: driver.ExpectedCode.clean, only: driver.FixSelection.kind(diag.FixKind.untry) if untriesOnly else driver.FixSelection.all, choices: false)
-	return outcome.fileAt(0).text.clone()
+	prog.inLibrary = inLibrary
+	prog.checkedTier = tier
+	return driver.fixProgram(prog, libraries: libraries, lanes: driver.CheckLanes.ownLane, expected: driver.ExpectedCode.clean, only: only, choices: false)
+end 'fixedOutcome'
+
+// fixedProgram is a generated program after the fix pass: it removes the handler of each access, and the try of each
+// piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
+// bare, so the program that is left is what the analysis accepts. With untriesOnly, it removes only, and adds no try. A
+// generated program is checked in the library tier (runGenerated), so its fixes are made there too.
+function fixedProgram(source String, libraries driver.FixLibraries, untriesOnly bool, given driver.Options) returns String
+	let only = driver.FixSelection.kind(diag.FixKind.untry) if untriesOnly else driver.FixSelection.all
+	return fixedOutcome(source, libraries: libraries, only: only, tier: diag.CodeTier.build, inLibrary: true, given: given).fileAt(0).text.clone()
 end 'fixedProgram'
 
 // nativeBase is the options that every compile to native code of a run starts from. It verifies the IR (--verify-ir), since

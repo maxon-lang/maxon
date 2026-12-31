@@ -119,6 +119,11 @@ type BackSignature
 		return "backTwin{index}"
 	end 'twin'
 
+	// routeTarget is what the routes of a call of the function go through.
+	function routeTarget() returns RouteTarget
+		return RouteTarget.make(self.name(), value: "g", instance: "by", impl: "BackImpl{index}", shape: "BackShape{index}", method: "step", bound: "backBound{index}")
+	end 'routeTarget'
+
 	function hasResult() returns bool
 		return match result 'result'
 			nothing gives false
@@ -448,7 +453,6 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 	if signature.hasResult() then reference.push("c.got = got")
 	reference.push("{kwReturn} {kwFalse}")
 	eitherDeclared(out, lines: block("{kwFunction} backReference{index}({twinParams.joined(separator: ", ")}) {kwReturns} bool", label: "backReference{index}", body: reference))
-	eitherDeclared(out, lines: block("{kwInterface} BackShape{index}", label: "BackShape{index}", body: ["{kwFunction} step{header}"]))
 	// The method either holds the function's body itself or passes its parameters on.
 	var method = backFunctionBody(body, signature: signature, lines: lines, callee: signature.name(), twin: false)
 	var forwarded = StringList.create(0)
@@ -462,14 +466,11 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 	var onward = backTried(backCalled(signature.name(), names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
 	if signature.hasResult() then onward = "{kwReturn} {onward}"
 	if rng.chance(50) then method = [onward.clone()]
-	var members = ["{kwVar} calls {kwAs} BackNum", ""] as StringList
-	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} BackImpl{index}", label: "make", body: ["{kwReturn} BackImpl{index}{openBrace}calls: 0{closeBrace}"]))
-	members.push("")
-	members.append(block("{kwFunction} step{header}", label: "step", body: method))
-	eitherDeclared(out, lines: block("{kwType} BackImpl{index} {kwImplements} BackShape{index}", label: "BackImpl{index}", body: members))
+	let target = signature.routeTarget()
+	shapeDeclared(out, shape: target.shape, impl: target.impl, method: target.method, header: header, counter: "calls", number: "BackNum", body: method)
 	var through = backTried(backCalled("by.step", names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
 	if signature.hasResult() then through = "{kwReturn} {through}"
-	eitherDeclared(out, lines: block("{kwFunction} backBound{index}(by T, {signature.declaredParams()}) {kwUses} T{signature.ending()} {kwWhere} T {kwImplements} BackShape{index}", label: "backBound{index}", body: [through]))
+	routeBound(out, to: target, params: signature.declaredParams(), ending: signature.ending(), body: through)
 	return out
 end 'backFunctions'
 
@@ -587,7 +588,7 @@ function backWalk(mutates rng Rand, signature BackSignature, route BackRoute) re
 	twinArguments.push("deep {kwAs} BackDepth")
 	twinNames.push("depth")
 	body.push("{kwLet} failed = {backCalled("backReference{index}", names: twinNames, arguments: twinArguments)}")
-	var call = backRouted(body, signature: signature, route: route, names: names, arguments: arguments)
+	var call = backRouted(body, to: signature.routeTarget(), route: route, names: names, arguments: arguments)
 	call = backTried(call, throwing: signature.throwing)
 	var differs = StringList.create(0)
 	if signature.hasResult() 'gives'
@@ -639,23 +640,56 @@ function backWalk(mutates rng Rand, signature BackSignature, route BackRoute) re
 	return out
 end 'backWalk'
 
+// RouteTarget names what the routes of a call go through: the function called, the local that holds it as a value, the local that
+// holds an instance of the type that conforms to the interface, that type, the interface, its method and the function that
+// calls the method through a type parameter's bound, whose first parameter is named `by`.
+type RouteTarget
+	var called as String
+	var value as String
+	var instance as String
+	var impl as String
+	var shape as String
+	var method as String
+	var bound as String
+
+	static function make(consumes called String, consumes value String, consumes instance String, consumes impl String, consumes shape String, consumes method String, consumes bound String) returns RouteTarget
+		return RouteTarget{called: called, value: value, instance: instance, impl: impl, shape: shape, method: method, bound: bound}
+	end 'make'
+end 'RouteTarget'
+
+// shapeDeclared declares an interface of one method, whose header follows its name, and the type impl that conforms to it,
+// which holds a number and whose method holds body.
+function shapeDeclared(mutates out StringList, shape String, impl String, method String, header String, counter String, number String, body StringList)
+	eitherDeclared(out, lines: block("{kwInterface} {shape}", label: shape, body: ["{kwFunction} {method}{header}"]))
+	var members = ["{kwVar} {counter} {kwAs} {number}", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} {impl}", label: "make", body: ["{kwReturn} {impl}{openBrace}{counter}: 0{closeBrace}"]))
+	members.push("")
+	members.append(block("{kwFunction} {method}{header}", label: method, body: body.clone()))
+	eitherDeclared(out, lines: block("{kwType} {impl} {kwImplements} {shape}", label: impl, body: members))
+end 'shapeDeclared'
+
+// routeBound declares the target's function that calls the method through a type parameter's bound, as body does, with the
+// parameters that follow `by` and what ends its header.
+function routeBound(mutates out StringList, to RouteTarget, params String, ending String, body String)
+	eitherDeclared(out, lines: block("{kwFunction} {to.bound}(by T, {params}) {kwUses} T{ending} {kwWhere} T {kwImplements} {to.shape}", label: to.bound, body: [body.clone()]))
+end 'routeBound'
+
 // backRouted is the call of the route, after what the route needs, which it adds to body.
-function backRouted(mutates body StringList, signature BackSignature, route BackRoute, names StringList, arguments StringList) returns String
-	let index = signature.index
-	if route == BackRoute.direct then return backCalled(signature.name(), names: names, arguments: arguments)
+function backRouted(mutates body StringList, to RouteTarget, route BackRoute, names StringList, arguments StringList) returns String
+	if route == BackRoute.direct then return backCalled(to.called, names: names, arguments: arguments)
 	if route == BackRoute.value 'value'
-		body.push("{kwLet} g = {signature.name()}")
-		return "g({arguments.joined(separator: ", ")})"
+		body.push("{kwLet} {to.value} = {to.called}")
+		return "{to.value}({arguments.joined(separator: ", ")})"
 	end 'value'
 	if route == BackRoute.existential 'existential'
-		body.push("{kwLet} by = BackImpl{index}.make() {kwAs} BackShape{index}")
-		return backCalled("by.step", names: names, arguments: arguments)
+		body.push("{kwLet} {to.instance} = {to.impl}.make() {kwAs} {to.shape}")
+		return backCalled("{to.instance}.{to.method}", names: names, arguments: arguments)
 	end 'existential'
 	var boundNames = ["by"] as StringList
 	boundNames.append(names.clone())
-	var boundArguments = ["BackImpl{index}.make()"] as StringList
+	var boundArguments = ["{to.impl}.make()"] as StringList
 	boundArguments.append(arguments.clone())
-	return backCalled("backBound{index}", names: boundNames, arguments: boundArguments)
+	return backCalled(to.bound, names: boundNames, arguments: boundArguments)
 end 'backRouted'
 
 // backUnlabelledFirst joins labelled arguments, the first without its label.
