@@ -12,6 +12,60 @@ test 'a sample of the modules generator programs passes the checker in both form
 	requireSampleChecks(FuzzLane.modules, generator: "modules generator", seeds: seedsFrom(modulesSampleFirst, count: modulesSampleCount))
 end 'a sample of the modules generator programs passes the checker in both forms and after each edit'
 
+// filesHold is whether the file at path of program holds text.
+function filesHold(program dev.fuzz.GeneratedProgram, path String, text String) returns bool
+	return program.files.containsWhere(function(file dev.fuzz.GeneratedFile) gives file.path == path and file.text.contains(text))
+end 'filesHold'
+
+test 'the sample seeds of the modules lane drop a result of another module and turn the effect of its callee'
+	var turned = false
+	for seed in seedsFrom(modulesSampleFirst, count: modulesSampleCount) 'seeds'
+		let programs = modulesPrograms(dev.fuzz.generateModuleEdit(seed))
+		for side in ["left", "right"] as ast.StringList 'sides'
+			if not filesHold(programs.program, path: "relay/relay.maxon", text: "_ = {side}.editDropped(n)") then panic("fuzz: seed {seed}: relay drops no result of {side}")
+			if not filesHold(programs.program, path: "{side}/{side}.maxon", text: "function editDropped(") then panic("fuzz: seed {seed}: {side} does not declare what relay drops the result of")
+		end 'sides'
+		if turnsEffect(programs.edits) then turned = true
+	end 'seeds'
+	if not turned then panic("fuzz: no sample seed of the modules lane turns the effect of a callee")
+end 'the sample seeds of the modules lane drop a result of another module and turn the effect of its callee'
+
+// requireLinted panics unless whether the lane lints seed is linted, and whether its edits turn an effect is turns.
+function requireLinted(seed Count, linted bool, turns bool)
+	let programs = modulesPrograms(dev.fuzz.generateModuleEdit(seed))
+	let edits = programs.edits
+	if turnsEffect(edits) != turns then panic("fuzz: seed {seed} of the modules lane turns an effect: {turnsEffect(edits)}")
+	if lintsEdits(seed, edits: edits) != linted then panic("fuzz: the lane lints seed {seed}: {lintsEdits(seed, edits: edits)}")
+end 'requireLinted'
+
+test 'the modules lane lints one seed in four and every seed whose edits turn an effect'
+	requireLinted(7, linted: true, turns: false)
+	requireLinted(4, linted: false, turns: false)
+	requireLinted(34, linted: true, turns: true)
+end 'the modules lane lints one seed in four and every seed whose edits turn an effect'
+
+// unusedExport is a finding of an unused export, with a fix that deletes something where deletes.
+function unusedExport(deletes bool) returns String
+	var found = diag.CompileError.at(diag.errUnusedExportedSymbol, message: "unused", file: "left.maxon", line: 1 as Count, col: 1 as Count)
+	if deletes then found.fix.edits.push(diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 7 as diag.U32, text: ""))
+	return findingText(found)
+end 'unusedExport'
+
+// findingsDiffer is whether the warm findings and the clean ones fail a seed.
+function findingsDiffer(warm ast.StringList, clean ast.StringList) returns bool
+	try differingFindingsFault(warm, clean: clean, named: editedForm) otherwise return true
+	return false
+end 'findingsDiffer'
+
+test 'a difference between the findings of a warm lint and a clean one fails the seed, one in the fixes alone too'
+	let kept = unusedExport(false)
+	let deleted = unusedExport(true)
+	if findingsDiffer([kept.clone(), deleted.clone()] as ast.StringList, clean: [kept.clone(), deleted.clone()] as ast.StringList) then panic("fuzz: the same findings differ")
+	if not findingsDiffer([kept.clone()] as ast.StringList, clean: [deleted.clone()] as ast.StringList) then panic("fuzz: a finding with another fix passes")
+	if not findingsDiffer([kept.clone()] as ast.StringList, clean: [kept.clone(), deleted.clone()] as ast.StringList) then panic("fuzz: a finding that only the clean lint gives passes")
+	if not findingsDiffer([kept.clone(), deleted.clone()] as ast.StringList, clean: [kept.clone()] as ast.StringList) then panic("fuzz: a finding that only the warm lint gives passes")
+end 'a difference between the findings of a warm lint and a clean one fails the seed, one in the fixes alone too'
+
 // refusedSampleCount is how many seeds from the first draw each kind of refused edit.
 let refusedSampleCount = 12 as Count
 

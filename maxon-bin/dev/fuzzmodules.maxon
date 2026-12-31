@@ -8,8 +8,10 @@
 // (fuzzstore.maxon). The executables of one seed in four count their coverage. The edited programs are not interpreted: that the
 // executable of one runs otherwise than that of the program before it is what shows an old copy of a module; after an edit that prints
 // nothing else and changes nothing another module holds, that the edited module alone is lowered again is what shows that the other
-// modules keep their copies of its code. After an edit more, which the checker refuses, a warm build and one that has compiled the
-// runtime in the same process report one and the same error, of the code that the edit is written for.
+// modules keep their copies of its code. Of some seeds (lintsEdits) each edited program is linted too, warm, from the facts that
+// the build cache holds (opt.ModuleEffects, check.ModuleReferences), and clean, and the two give the same findings. After an edit
+// more, which the checker refuses, a warm build and one that has compiled the runtime in the same process report one and the same
+// error, of the code that the edit is written for.
 
 let splitForm = "split program"
 
@@ -31,7 +33,7 @@ end 'modulesPrograms'
 // modulesSummary is what a run of the modules lane came to, after the line every lane prints.
 function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
 	var text = "{tally.accepted} programs split into modules and as one module were accepted and gave one output and exit code, {tally.concurrent} of them scheduling behaviours, each under {options.schedules} schedules\n"
-	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of their edits, warm and with no cache, into executables and sidecars equal byte for byte, and after an edit more were refused alike warm and by a whole build\n"
+	if options.native then text = "{text}{tally.warmBuilds} of them were built again after each of their edits, warm and with no cache, into executables and sidecars equal byte for byte, those that are linted to the same findings warm and with no cache, and after an edit more were refused alike warm and by a whole build\n"
 	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {fuzzModulesFlag} {fuzzSeedFlag}N {fuzzCountFlag}1, and {fuzzDumpFlag} prints its programs\n"
 	return text
 end 'modulesSummary'
@@ -127,8 +129,10 @@ let cleanBuildName = "clean"
 
 let verifiedBuildName = "verified"
 
-// WarmDirectory is what the warm build of one seed has of its own: a directory of temporary files that holds its build cache,
-// the metrics of the warm build and the two executables, and the process's writer of the cache.
+let lintedBuildName = "linted"
+
+// WarmDirectory is what the warm builds and lints of one seed have of their own: a directory of temporary files that holds their
+// build cache, the metrics of a warm compile and the executables, and the process's writer of the cache.
 type WarmDirectory
 	var root as FilePath
 	var scratches as scratch.Registry.handle
@@ -366,8 +370,105 @@ function refusedEditFault(options FuzzOptions, refused RefusedProgram, directory
 	throw driver.RunFault.failed("the {named} is to be refused with {codes.joined(separator: " and ")} alone, and its builds report: {driver.joinErrors(warm)}")
 end 'refusedEditFault'
 
+// lintOptions are the options of a compile at the lint tier on linted, a runtime of that tier.
+function lintOptions(linted driver.SharedRuntime, lane FuzzLane) returns driver.Options
+	var options = nativeOptions(linted, lane: lane)
+	options.checkedTier = diag.CodeTier.lint
+	return options
+end 'lintOptions'
+
+// cachedLintOptions are lintOptions on directory's build cache, whose keys tell the lint tier from the builds'.
+function cachedLintOptions(linted driver.SharedRuntime, lane FuzzLane, directory WarmDirectory) returns driver.Options
+	var options = lintOptions(linted, lane: lane)
+	driver.takeCache(options, dir: directory.cache(), compiler: driver.compilerIdentity())
+	return options
+end 'cachedLintOptions'
+
+// fillLintFacts puts the facts of program in directory's cache. A compile that gives a finding writes nothing there, so the one that
+// fills goes only as far as the units (Options.generatesCode), which judges nothing.
+function fillLintFacts(options FuzzOptions, program dev.fuzz.GeneratedProgram, named String, directory WarmDirectory, linted driver.SharedRuntime) throws driver.RunFault
+	var filling = cachedLintOptions(linted, lane: options.lane, directory: directory)
+	filling.generatesCode = true
+	var errs = diag.ErrorList.create(0)
+	_ = buildGenerated(linted, program: program, output: "", options: filling, errs: errs)
+	if errs.count() > 0 then throw driver.RunFault.failed("the compile that puts the facts of the {named} in the build cache is refused: {driver.joinErrors(errs)}")
+	directory.settle()
+end 'fillLintFacts'
+
+// findingText is a finding as two lints of one program are compared by: its code, place and message, and the fix it carries with its
+// standing and each of its edits.
+function findingText(found diag.CompileError) returns String
+	let fixed = match found.fix.kind 'kind'
+		unnamed gives "no fix"
+		named(kind) gives kind.name
+	end 'kind'
+	var edits = ""
+	for edit in found.fix.edits 'edits'
+		edits = "{edits} {edit.file}:{edit.fileBegin}..{edit.fileUntil} '{edit.text}'"
+	end 'edits'
+	return "{found.format()} [{fixed}, {found.fix.standing.name}{edits}]"
+end 'findingText'
+
+// lintFindings are the findings of the compile of program with options, in the order of their places, codes and messages
+// (diag.sortErrors). One that gives none links its executable at output.
+function lintFindings(linted driver.SharedRuntime, program dev.fuzz.GeneratedProgram, output String, options driver.Options) returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	_ = buildGenerated(linted, program: program, output: output, options: options, errs: errs)
+	var findings = ast.StringList.create(0)
+	for found in errs 'findings'
+		findings.push(findingText(found))
+	end 'findings'
+	return findings
+end 'lintFindings'
+
+// differingFindingsFault throws the first finding in which the warm lint of named and the clean one differ.
+function differingFindingsFault(warm ast.StringList, clean ast.StringList, named String) throws driver.RunFault
+	for (at, one) in warm.enumerated() 'findings'
+		let other = try clean.get(at as Count) otherwise 'extra'
+			throw driver.RunFault.failed("the warm lint of the {named} gives a finding that the clean one does not: {one}")
+		end 'extra'
+		if one != other then throw driver.RunFault.failed("the warm and the clean lint of the {named} differ, first at finding {table.successor(at as Count)}.\nThe warm one: {one}\nThe clean one: {other}")
+	end 'findings'
+	if clean.count() > warm.count() then throw driver.RunFault.failed("the clean lint of the {named} gives a finding that the warm one does not: {clean.get(warm.count())}")
+end 'differingFindingsFault'
+
+// unloadedFactsFault throws why the warm lint of named, whose metrics say what it lowered, compares nothing: after the compile that
+// fills the cache it takes every module from there, and with it the module's facts.
+function unloadedFactsFault(metrics String, named String) throws driver.RunFault
+	for lowered in driver.loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path")) 'compiles'
+		if lowered > 0 then throw driver.RunFault.failed("the warm lint of the {named} lowered {lowered} modules, so it took no facts of those from the build cache")
+	end 'compiles'
+end 'unloadedFactsFault'
+
+// warmLintFault throws why the lint of program, whose facts it first puts in directory's cache, fails the seed.
+function warmLintFault(options FuzzOptions, program dev.fuzz.GeneratedProgram, named String, directory WarmDirectory, linted driver.SharedRuntime) throws driver.RunFault
+	try fillLintFacts(options, program: program, named: named, directory: directory, linted: linted)
+	var warmOptions = cachedLintOptions(linted, lane: options.lane, directory: directory)
+	warmOptions.metrics = directory.emptiedMetrics()
+	let warm = lintFindings(linted, program: program, output: directory.executable(lintedBuildName), options: warmOptions)
+	try unloadedFactsFault(directory.metrics(), named: named)
+	let clean = lintFindings(linted, program: program, output: directory.executable(lintedBuildName), options: lintOptions(linted, lane: options.lane))
+	try differingFindingsFault(warm, clean: clean, named: named)
+end 'warmLintFault'
+
+// judgeWarmLints adds why the lint of the split program after an edit fails the seed, at the first edit that does. The facts of
+// split, the program before them, go in the cache first, as each program's do before it is linted.
+function judgeWarmLints(options FuzzOptions, split dev.fuzz.GeneratedProgram, edits EditedPrograms, directory WarmDirectory, linted driver.SharedRuntime, mutates faults ast.StringList)
+	try fillLintFacts(options, program: split, named: splitForm, directory: directory, linted: linted) otherwise (unfilled) 'unfilled'
+		faults.push(unfilled.message())
+		return
+	end 'unfilled'
+	for (at, edited) in edits.enumerated() 'edits'
+		let named = "{editedForm} {table.successor(at as Count)} ({edited.kind.name})"
+		try warmLintFault(options, program: edited.program, named: named, directory: directory, linted: linted) otherwise (fault) 'failed'
+			faults.push(fault.message())
+			return
+		end 'failed'
+	end 'edits'
+end 'judgeWarmLints'
+
 // judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
-function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries driver.FixLibraries, shared driver.SharedRuntime, whole driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries driver.FixLibraries, shared driver.SharedRuntime, whole driver.SharedRuntime, linted driver.SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let forms = JudgedForms.of(options, programs: programs, libraries: libraries)
 	try forms.fault(options) otherwise (fault) 'failed'
 		fail(tally, options: options, seed: seed, message: fault.message())
@@ -387,6 +488,7 @@ function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, li
 		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
 		directory.settle()
 		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults, tally: tally)
+		if lintsEdits(seed, edits: programs.edits) then judgeWarmLints(options, split: programs.program, edits: programs.edits, directory: directory, linted: linted, faults: faults)
 		let refused = try programs.companions.refused() otherwise panic("fuzz: a seed of the modules lane has no refused edit")
 		try refusedEditFault(options, refused: refused, directory: directory, shared: shared, whole: whole) otherwise (refusal) 'refused'
 			faults.push(refusal.message())

@@ -1558,9 +1558,10 @@ function generatedRuntime(consumes base driver.Options, sanitizes bool, mutates 
 	return runtimeSwitched(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: sanitizes, errs: errs)
 end 'generatedRuntime'
 
-// modulesRuntime is nativeRuntime for the builds that only the modules lane makes: of executables that count their coverage, with covers,
-// and with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare).
-function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, mutates errs diag.ErrorList) returns driver.SharedRuntime
+// modulesRuntime is nativeRuntime for the compiles that only the modules lane makes: of executables that count their coverage, with
+// covers, with keepsTyping of what a build that compiles the runtime too is given (SharedRuntime.prepare), and at tier of those that
+// check its codes.
+function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, mutates errs diag.ErrorList, tier diag.CodeTier = diag.CodeTier.build) returns driver.SharedRuntime
 	if not options.native or options.lane != FuzzLane.modules then return driver.SharedRuntime.none(options.base.scratches)
 	let base = nativeBase(options)
 	var asked = driver.testOptions(base)
@@ -1568,6 +1569,7 @@ function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, muta
 	asked.verifyIr = base.verifyIr
 	asked.coverage = covers
 	asked.keepsTyping = keepsTyping
+	asked.checkedTier = tier
 	return driver.SharedRuntime.prepare(asked, errs: errs)
 end 'modulesRuntime'
 
@@ -1711,6 +1713,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 	var twins = DebugTwins.of(options, errs: errs)
 	let covered = modulesRuntime(options, covers: true, keepsTyping: false, errs: errs)
 	let whole = modulesRuntime(options, covers: false, keepsTyping: true, errs: errs)
+	let linted = modulesRuntime(options, covers: false, keepsTyping: false, errs: errs, tier: diag.CodeTier.lint)
 	if errs.count() > 0 then return driver.report(errs)
 	let libraries = workerLibraries(options)
 	let builds = mutantBuilds(options, errs: errs)
@@ -1744,7 +1747,7 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds, real: written.real)
 			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
-			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
+			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else shared.clone(), whole: whole, linted: linted, tally: one)
 			standard or
 			proofs or
 			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: shared, tally: one)
