@@ -319,9 +319,11 @@ entry	ExitBlocking	rt.exitBlocking	Source	internal	change	-	other	-	-	-	-	(): th
 entry	PreemptionPoint	rt.preemptionPoint	Source	internal	change	-	other	-	-	-	-	(): the check of a stop that the monitor asked for, made where a call that never blocks ends, as Go's function prologue checks g.preempt; the link puts a routine that does nothing in its place in a program without the scheduler
 entry	ExitClaim	rt.exitClaim	Source	internal	change	-	other	-	-	-	-	(context): what a thread that ends the process takes first, so that the monitor stops no thread again; the link puts a routine that does nothing in its place in a program without the scheduler
 entry	ServiceAcquire	rt.service.acquire	Source	internal	change	-	other	-	-	-	wasi	(behaviour record, requestGoesOn or 0): what a message's when calls with the record it made, which queues the behaviour on its service and makes it runnable once it holds it; requestGoesOn says that it ends the service's state
+entry	ServicePark	rt.service.park	Source	internal	change	-	other	-	-	-	wasi	(behaviour record, 1 where the record holds an enqueue time or 0) -> 0 or the SendError case plus 1: what a message's when calls with the record it made where rt.service.reserve gave the task its place parked: the runtime queues the record as it lets the task go, and gives 0; or the send is cancelled, and it frees the record and drops none of what it captured
 entry	BehaviourRelease	rt.behaviour.release	Source	internal	change	-	other	-	-	-	-	(behaviour record, finish) -> answer: what a behaviour's thunk calls after its body, which hands the service to the behaviour queued after it, with the hold on it (releasePassed) or without (releaseHolds), or keeps it while the behaviour is muted (releaseMuted), the thunk's finish to run once it is unmuted
 entry	ServicePostedTake	rt.service.postedTake	Source	internal	change	-	other	lent	-	-	wasi	(handle, bytes) -> record: the zeroed room of a posted message's record to the service, the record of the service's last delivery that has finished where it kept one of the size, and else a new box
 entry	ServiceRecord	rt.service.record	Source	call	change	-	other	lent	-	-	wasi	(handle) -> record: the service table's record of a handle, found by its index whatever its generation: what a when on a service names as its cown, and what a handle's copy and drop step the count of
+entry	ServiceWaitedOn	rt.service.waitedOn	Source	call	change	-	other	lent	-	-	wasi	() -> record: the record of the service whose rt.service.reserve told the running task to wait (sendParks), which the when of its message names, until rt.service.park is given that record
 entry	ServicePostedPark	rt.service.postedPark	Source	internal	change	-	other	-	-	-	wasi	(record, bytes): what the thunk of a posted message's behaviour calls in place of the free of its record, before it drops the record's hold on the service: the service keeps the record for its next post, or the record is freed where it keeps one already
 entry	BehaviourResumed	rt.behaviour.resumed	Source	internal	change	-	other	-	-	-	-	(behaviour record) -> answer: what the finish of a behaviour's thunk calls once the behaviour is unmuted, which hands the service it kept to the behaviour queued after it, with the hold on it (releasePassed) or without (releaseHolds)
 entry	PinUnheld	rt.pinUnheld	Source	internal	change	-	other	-	-	-	-	(): the fatal error of an unpin by a thread that holds no pin, which the single-thread form of rt.unpin jumps to
@@ -413,7 +415,7 @@ entry	BytesReadWord	rt.bytes.readWord	Source	call	read	-	pure	-	-	-	-	(ByteArray
 entry	BytesAppendWord	rt.bytes.appendWord	Source	call	change	0 bytes	first	-	-	-	-	(ByteArray, word, width, bigEndian): appends the word's low width bytes, the most significant first where bigEndian
 entry	BytesWriteWord	rt.bytes.writeWord	Source	call	write	-	first	-	-	collection=0 index=1 width=3 requires=room access=wordWrite	-	(ByteArray, at, word, width): writes the word's low width bytes over those from at on, the least significant first, which the caller checked are inside the array
 entry	ServiceNew	rt.service.new	Source	call	change	-	other	lent	0	-	wasi	(state, name) -> handle: a service, a cown that holds its state and its mailbox's gate, whose state the factory's behaviour stores when it is 0. name is a datum of one String, the service type's name as the wait names of its handlers spell it (ir.waitName)
-entry	ServiceReserve	rt.service.reserve	Source	call	change	-	other	-	-	-	wasi	(handle) -> the service's record, or the SendError case plus 1, below the least record (sendRecordFloor): takes a place in the service's mailbox for a message, unless the service is shut down, and slows the sender when the service is behind
+entry	ServiceReserve	rt.service.reserve	Source	call	change	-	other	-	-	-	wasi	(handle) -> the service's record, or the SendError case plus 1, or 4 where the sending task must wait (sendParks), below the least record (sendRecordFloor): takes a place in the service's mailbox for a message, unless the service is shut down; the place of a task that must wait is taken parked, and rt.service.park waits with its record
 entry	ServiceStart	rt.service.start	Source	call	change	-	other	-	-	-	wasi	(state address): what the behaviour of a message calls as it starts, which gives its place in the mailbox back and makes the service the one its green thread runs a message of
 entry	ServiceEndStart	rt.service.endStart	Source	call	change	-	other	-	-	-	wasi	(state address): rt.service.start of the behaviour that ends the service's state, which marks the end started, so that a posted message queued behind it is dropped
 entry	ServiceShutdown	rt.service.shutdown	Source	call	change	-	other	-	-	-	wasi	(handle) -> bool: closes the service's mailbox, so every later send fails with serviceStopped; the messages queued still run. True where this call closed it, with a place in the gate for the behaviour that ends the state, which the compiled code then queues
@@ -1152,10 +1154,12 @@ function	ExitBlocking	exitBlocking()
 function	PreemptionPoint	preemptionPoint()
 function	ExitClaim	takeExitClaim(context Count)
 function	ServiceAcquire	serviceAcquire(record Count, goesOn Count)
+function	ServicePark	servicePark(record Count, stamps Count) Count
 function	BehaviourRelease	behaviourRelease(record Count, finish Count) Count
 function	BehaviourResumed	behaviourResumed(record Count) Count
 function	ServicePostedTake	servicePostedTake(handle Count, bytes Count) Count
 function	ServiceRecord	serviceRecord(handle Count) Count
+function	ServiceWaitedOn	serviceWaitedOn() Count
 function	ServicePostedPark	servicePostedPark(record Count, bytes Count)
 function	PinUnheld	pinUnheld()
 function	MainRun	mainRun(code Count) Count

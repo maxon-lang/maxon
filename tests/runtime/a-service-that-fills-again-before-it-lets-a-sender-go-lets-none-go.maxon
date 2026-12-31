@@ -8,6 +8,7 @@
 // with: runtime/looks
 // with: runtime/slowedtasks
 // processors: 2 or more
+// model-harness: processors 2 3 4, steps 2000000
 //> a start: the sender waited for its mark
 //> a release: the sender waited for its mark
 
@@ -55,15 +56,10 @@ function filledAtRelease()
 	let released = newWord()
 	handPlace(svc, code: __Raw.codeAddress("tellsOfRelease"), word: released)
 	let tally = Tally.make(2)
-	// Its place keeps the release looking for senders: main holds its strand, so its message does not come.
-	let task = newWord()
-	let stuck = async sendsOne(svc, tally: tally.word(), task: task)
-	Scheduler.yield()
-	awaitSlowed(__Raw.loadAcquire(task, offset: 0))
+	// Its parked place keeps the release looking for senders.
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	hold.ends()
 	afterSlack.awaits()
-	// The task looks at the service too once it finds its strand held, which the hold is not to meet.
-	watchUntil(__Raw.codeAddress("waitsForStrand"), argument: __Raw.loadWord(task, offset: 0))
 	testHoldsChange(scheduler, clear: 0, add: testHoldCatchUp)
 	afterSlack.ends()
 	watchUntil(__Raw.codeAddress("releaseIsHeld"), argument: scheduler)
@@ -78,20 +74,15 @@ function filledAtRelease()
 	tally.awaits(1)
 	if tally.startOf(0) < mark then panic("the sender's message started before what was ahead of it")
 	_ = greenAwait(sender)
-	if not (await stuck) then panic("a send that was let go was not taken")
+	place.queues()
 	endsByLast(svc)
 	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
 	hold.forget()
 	afterSlack.forget()
 	again.forget()
 	tally.forget()
-	free(task)
 	free(released)
 end 'filledAtRelease'
-
-function waitsForStrand(g Count) returns Count
-	return set if parkedFor(g, reason: strandWaitReason) else unset
-end 'waitsForStrand'
 
 function releaseIsHeld(scheduler Count) returns Count
 	return set if testHeld(scheduler, bits: testEndHeld) else unset

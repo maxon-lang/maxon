@@ -1,0 +1,354 @@
+// Tasks send one service more than slows them, so that their sends wait, each way a send can: a String argument, a kept reply, an
+// interface handle, a policy that queues with and without a reply, one that sheds, and a token no send may drop, some cancelled as they wait.
+//> texts sent 600
+//> replies right 600
+//> policy sent 600
+//> policy replies right 600
+//> sink: handled 2400 disorder 0 bytes 30168
+//> interface sent 600
+//> other: handled 600 disorder 0 bytes 30168
+//> shedding sent 600
+//> aged: handled 600 wrong ages 0
+//> tokens: every one ended once true, counted true
+export typealias Amount = int(0 to 1000000000)
+
+typealias Sent = Promise with (Amount)
+
+typealias Sents = Array with Sent
+
+typealias Asked = Promise with (Amount)
+
+typealias Askeds = Array with Asked
+
+typealias Answered = Promise with (String)
+
+typealias Answereds = Array with Answered
+
+typealias Amounts = Array with Amount
+
+let tooOld = 60000000000 as DurationNanos
+
+let ways = 7
+
+interface Noter
+	function note(mutates self, who Amount, seq Amount, consumes text String)
+end 'Noter'
+
+type Always implements BacklogPolicy with Sink.Message
+	static function admit(arrival Arrival, message Sink.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Always'
+
+service Sink implements Noter has stopPolicy Drain
+	var last as Amounts
+	var handled as Amount
+	var bytes as Amount
+	var disorder as Amount
+
+	static function create(tasks Amount) returns Self
+		var last = Amounts.create(0)
+		for _ in 0 upto tasks * ways 'fill'
+			last.push(0)
+		end 'fill'
+		return Self{last: last, handled: 0, bytes: 0, disorder: 0}
+	end 'create'
+
+	function saw(mutates self, who Amount, seq Amount, way Amount)
+		let at = (who * ways + way) as Count
+		let before = try self.last.get(at) otherwise 0
+		if (before + 1) != seq then self.disorder = try self.disorder + 1 otherwise 0
+		try self.last.set(at, value: seq) otherwise panic("a sender past the last")
+		self.handled = try self.handled + 1 otherwise 0
+	end 'saw'
+
+	export function note(mutates self, who Amount, seq Amount, consumes text String)
+		self.saw(who, seq: seq, way: 0)
+		if not text.endsWith("{seq}") then self.disorder = try self.disorder + 1 otherwise 0
+		self.bytes = try self.bytes + (text.byteLength() as Amount) otherwise 0
+	end 'note'
+
+	export function ask(mutates self, who Amount, seq Amount) returns Amount
+		self.saw(who, seq: seq, way: 1)
+		return try seq * 2 otherwise 0
+	end 'ask'
+
+	export function tell(mutates self, who Amount, seq Amount, consumes text String) has backlogPolicy Always
+		self.saw(who, seq: seq, way: 2)
+		if not text.endsWith("{seq}") then self.disorder = try self.disorder + 1 otherwise 0
+	end 'tell'
+
+	export function answer(mutates self, who Amount, seq Amount, consumes text String) returns String has backlogPolicy Always
+		self.saw(who, seq: seq, way: 3)
+		return "{text} answered"
+	end 'answer'
+
+	export function report() returns String
+		return "handled {self.handled} disorder {self.disorder} bytes {self.bytes}"
+	end 'report'
+end 'Sink'
+
+type Watching implements SheddingPolicy with Aged.Message
+	var wrong as Amount
+
+	static function create() returns Self
+		return Self{wrong: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Aged.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Aged.Message)
+		for i in 0 upto pending.count 'ages'
+			let age = try pending.age(i) otherwise return
+			if age > tooOld then self.wrong = try self.wrong + 1 otherwise 0
+		end 'ages'
+	end 'shed'
+end 'Watching'
+
+service Aged has stopPolicy Drain
+	var policy as Watching
+	var handled as Amount
+
+	static function create(consumes policy Watching) returns Self
+		return Self{policy: policy, handled: 0}
+	end 'create'
+
+	export function work(mutates self, consumes text String) has backlogPolicy self.policy
+		if text.byteLength() > 0 then self.handled = try self.handled + 1 otherwise 0
+	end 'work'
+
+	export function report() returns String
+		return "handled {self.handled} wrong ages {self.policy.wrong}"
+	end 'report'
+end 'Aged'
+
+type Token
+	let id as Amount
+
+	static function make(id Amount) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self) returns Amount
+		return self.id
+	end 'end'
+end 'Token'
+
+service Vault has stopPolicy Drain
+	var held as Amount
+	var sum as Amount
+
+	static function create() returns Self
+		return Self{held: 0, sum: 0}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, consumes label String) returns Amount
+		if label.byteLength() == 0 then panic("a label came empty")
+		self.held = try self.held + 1 otherwise 0
+		self.sum = try self.sum + token.end() otherwise 0
+		if self.held mod 64 == 0 then sleep(1)
+		return self.held
+	end 'take'
+
+	export function total() returns Amount
+		return self.sum
+	end 'total'
+
+	export function count() returns Amount
+		return self.held
+	end 'count'
+end 'Vault'
+
+function textOf(seq Amount) returns String
+	return "a text that lies in a buffer of its own, number {seq}"
+end 'textOf'
+
+function notes(consumes sink Sink.handle, who Amount, sends Amount) returns Amount
+	for seq in 1 to sends 'each'
+		try sink.note(who, seq: seq, text: textOf(seq)) otherwise panic("refused")
+	end 'each'
+	return sends
+end 'notes'
+
+function throughInterface(consumes sink Noter.handle, who Amount, sends Amount) returns Amount
+	for seq in 1 to sends 'each'
+		try sink.note(who, seq: seq, text: textOf(seq)) otherwise panic("refused")
+	end 'each'
+	return sends
+end 'throughInterface'
+
+function asks(consumes sink Sink.handle, who Amount, sends Amount) returns Amount
+	var kept = Askeds.create(0)
+	for seq in 1 to sends 'each'
+		kept.push(try sink.ask(who, seq: seq) otherwise panic("refused"))
+	end 'each'
+	var right = 0 as Amount
+	var seq = 1 as Amount
+	for reply in kept.drain() 'replies'
+		let got = await reply
+		if got == (seq * 2) then right = try right + 1 otherwise 0
+		seq = try seq + 1 otherwise 0
+	end 'replies'
+	return right
+end 'asks'
+
+function tells(consumes sink Sink.handle, who Amount, sends Amount) returns Amount
+	for seq in 1 to sends 'each'
+		try sink.tell(who, seq: seq, text: textOf(seq)) otherwise panic("refused")
+	end 'each'
+	return sends
+end 'tells'
+
+function answers(consumes sink Sink.handle, who Amount, sends Amount) returns Amount
+	var kept = Answereds.create(0)
+	for seq in 1 to sends 'each'
+		kept.push(try sink.answer(who, seq: seq, text: textOf(seq)) otherwise panic("refused"))
+	end 'each'
+	var right = 0 as Amount
+	var seq = 1 as Amount
+	for reply in kept.drain() 'replies'
+		let got = await reply
+		if got == "{textOf(seq)} answered" then right = try right + 1 otherwise 0
+		seq = try seq + 1 otherwise 0
+	end 'replies'
+	return right
+end 'answers'
+
+function works(consumes aged Aged.handle, sends Amount) returns Amount
+	for seq in 1 to sends 'each'
+		try aged.work(textOf(seq)) otherwise panic("refused")
+	end 'each'
+	return sends
+end 'works'
+
+// Offered is what an offering task ended itself: the sum of its tokens and how many came back.
+type Offered
+	var sum as Amount
+	var back as Amount
+
+	static function none() returns Self
+		return Self{sum: 0, back: 0}
+	end 'none'
+
+	function add(mutates self, id Amount)
+		self.sum = try self.sum + id otherwise 0
+		self.back = try self.back + 1 otherwise 0
+	end 'add'
+end 'Offered'
+
+typealias Offering = Promise with Offered
+
+typealias Offerings = Array with Offering
+
+function offers(consumes vault Vault.handle, sends Amount) returns Offered
+	var got = Offered.none()
+	for id in 1 to sends 'each'
+		let reply = try vault.take(Token.make(id), label: textOf(id)) otherwise (e) 'back'
+			match consumes e 'why'
+				serviceStopped(token, _) then got.add(token.end())
+				cancelled(token, label) then endBack(got, token: token, label: label)
+			end 'why'
+			continue 'each'
+		end 'back'
+		_ = await reply
+	end 'each'
+	return got
+end 'offers'
+
+function endBack(mutates got Offered, consumes token Token, label String)
+	if label != textOf(token.id) then panic("another send's label came back")
+	got.add(token.end())
+end 'endBack'
+
+function floods(consumes vault Vault.handle, sends Amount) returns Offered
+	var got = Offered.none()
+	for id in 1 to sends 'each'
+		_ = try vault.take(Token.make(id), label: textOf(id)) otherwise (e) 'back'
+			match consumes e 'why'
+				serviceStopped(token, _) then got.add(token.end())
+				cancelled(token, label) then endBack(got, token: token, label: label)
+			end 'why'
+			continue 'each'
+		end 'back'
+	end 'each'
+	return got
+end 'floods'
+
+function finished(consumes sents Sents) returns Amount
+	var all = sents
+	var sum = 0 as Amount
+	for one in all.drain() 'each'
+		sum = try sum + await one otherwise 0
+	end 'each'
+	return sum
+end 'finished'
+
+function main() returns ExitCode
+	let tasks = 4 as Amount
+	let sends = 150 as Amount
+	let sink = spawn Sink.create(tasks)
+	var sent = Sents.create(0)
+	for who in 0 upto tasks 'plain'
+		sent.push(async notes(sink.handle, who: who, sends: sends))
+	end 'plain'
+	print("texts sent {finished(sent)}\n")
+	sent = Sents.create(0)
+	for who in 0 upto tasks 'asks'
+		sent.push(async asks(sink.handle, who: who, sends: sends))
+	end 'asks'
+	print("replies right {finished(sent)}\n")
+	sent = Sents.create(0)
+	for who in 0 upto tasks 'tells'
+		sent.push(async tells(sink.handle, who: who, sends: sends))
+	end 'tells'
+	print("policy sent {finished(sent)}\n")
+	sent = Sents.create(0)
+	for who in 0 upto tasks 'answers'
+		sent.push(async answers(sink.handle, who: who, sends: sends))
+	end 'answers'
+	print("policy replies right {finished(sent)}\n")
+	print("sink: {try await sink.report() otherwise ""}\n")
+	sink.stop()
+	let other = spawn Sink.create(tasks)
+	sent = Sents.create(0)
+	for who in 0 upto tasks 'interface'
+		sent.push(async throughInterface(other.handle as Noter.handle, who: who, sends: sends))
+	end 'interface'
+	print("interface sent {finished(sent)}\n")
+	print("other: {try await other.report() otherwise ""}\n")
+	other.stop()
+	let aged = spawn Aged.create(Watching.create())
+	sent = Sents.create(0)
+	for _ in 0 upto tasks 'aged'
+		sent.push(async works(aged.handle, sends: sends))
+	end 'aged'
+	print("shedding sent {finished(sent)}\n")
+	print("aged: {try await aged.report() otherwise ""}\n")
+	aged.stop()
+	let vault = spawn Vault.create()
+	var offering = Offerings.create(0)
+	for i in 0 upto tasks 'offers'
+		offering.push(async floods(vault.handle, sends: sends) if i mod 2 == 0 else async offers(vault.handle, sends: sends))
+	end 'offers'
+	sleep(3)
+	for i in 0 upto offering.count() 'cancels'
+		if i mod 4 < 2 then offering.get(i).requestCancel()
+	end 'cancels'
+	var ended = 0 as Amount
+	var back = 0 as Amount
+	for one in offering.drain() 'offered'
+		let got = await one
+		ended = try ended + got.sum otherwise 0
+		back = try back + got.back otherwise 0
+	end 'offered'
+	let taken = try await vault.total() otherwise 0
+	let count = try await vault.count() otherwise 0
+	let every = sends * (sends + 1) / 2 * tasks
+	print("tokens: every one ended once {(taken + ended) == every}, counted {(count + back) == (sends * tasks)}\n")
+	vault.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,7 +1,7 @@
 // A start that leaves half a turn lets go, in one batch, as many of the oldest tasks as fill the pace by their shares, and sets the share that
 // each has in force: no limit lets one go; a share of 17 two, and a third waits; a share of one all of two, each then with an equal part of the
-// room, so that they do not run the service dry; and a task let go before that has not run on yet has its part of it too. An empty queue lets
-// one go, whatever the share and the places on their way. A start that passes one task's mark with more than half a turn left lets go no task whose
+// room, so that they do not run the service dry; and a task that has reserved and not come to the lock has its part of it too. An empty queue
+// lets one go, whatever the share and the places on their way. A start that passes one task's mark with more than half a turn left lets go no task whose
 // own mark is ahead. What a service's speed gives is a function of the time and the starts since the last reading of the clock.
 // with: runtime/calls
 // with: runtime/cancelledloops
@@ -11,7 +11,7 @@
 //> a share of 17: 2 of 3 went, and the share in force is 17
 //> a share of 1: 2 of 2 went, and the share in force is 17
 //> a start that passed one mark of two let one go
-//> a task let go before has its part of the room
+//> a task that has only reserved has its part of the room
 //> an empty queue let one of two go, and that one's message the other
 //> the share of a speed is right at its edges, and is read anew after 32 starts, or 256 without a limit
 
@@ -26,7 +26,7 @@ function main() returns ExitCode
 	leavesHalf("a share of 17", share: 17, tasks: 3, go: 2, inForce: 17)
 	leavesHalf("a share of 1", share: 1, tasks: 2, go: 2, inForce: 17)
 	passesOneMark()
-	sharesWithLetGo()
+	sharesWithReserved()
 	emptiesQueue()
 	measures()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
@@ -104,13 +104,11 @@ function passesOneMark()
 	print("a start that passed one mark of two let one go\n")
 end 'passesOneMark'
 
-function sharesWithLetGo()
+function sharesWithReserved()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(3)
-	let task = newWord()
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: 0)
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	shareIs(svc, share: 1)
 	// The start of its first message passes its mark. It leaves four, whose room of five is for the two.
 	let sender = startsSends(svc, tally: tally, n: 2)
@@ -124,23 +122,20 @@ function sharesWithLetGo()
 	if force != 3 then panic("a task has a share of {force} of the room of five that it fills with another")
 	after.ends()
 	if greenAwait(sender) != 2 then panic("a send that nothing cancels is refused")
-	if not (await waiting) then panic("a send whose task was let go lost its place")
+	place.queues()
 	endsByLast(svc)
 	hold.forget()
 	after.forget()
 	tally.forget()
-	free(task)
-	print("a task let go before has its part of the room\n")
-end 'sharesWithLetGo'
+	print("a task that has only reserved has its part of the room\n")
+end 'sharesWithReserved'
 
 // Two places whose messages are not queued yet keep both tasks' marks ahead of all that starts before the queue empties.
 function emptiesQueue()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(5)
-	let task = newWord()
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: 0)
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	for _ in 0 upto 2 'places'
 		if servicePlace(handleOf(svc), refuseBehind: false) != sendAccepted then panic("a live service refused a place")
 	end 'places'
@@ -150,18 +145,16 @@ function emptiesQueue()
 	let second = startsSends(svc, tally: tally, n: 2)
 	if not waitsAtSend(second) then panic("a task sent past its share beside two that wait")
 	hold.ends()
-	// The coroutine's message, which would pass the marks, does not come while main keeps their strand.
 	awaitSent(first)
 	awaitSent(second)
 	if greenAwait(first) != 2 or greenAwait(second) != 2 then panic("a send that nothing cancels is refused")
-	if not (await waiting) then panic("a send whose task was let go lost its place")
+	place.queues()
 	for _ in 0 upto 2 'queued'
 		serviceAcquire(handRecord(svc, code: __Raw.codeAddress("doesNothing")), goesOn: unset)
 	end 'queued'
 	endsByLast(svc)
 	hold.forget()
 	tally.forget()
-	free(task)
 	print("an empty queue let one of two go, and that one's message the other\n")
 end 'emptiesQueue'
 

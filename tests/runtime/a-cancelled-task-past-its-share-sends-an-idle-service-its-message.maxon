@@ -11,25 +11,18 @@
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
 	let tally = Tally.make(3)
-	let task = alloc(wordBytes)
-	__Raw.storeWord(task, offset: 0, value: unset)
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: 0)
-	hold.ends()
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	shareIs(svc, share: 1)
-	// Main keeps the strand of the task that was let go, whose place stays parked, until both have sent.
+	// The reserved place stays parked until both have sent.
 	let plain = sends(svc, tally: tally, cancelled: unset)
 	tally.awaits(1)
 	let cancelled = sends(svc, tally: tally, cancelled: set)
 	told("a task", taken: greenAwait(plain))
 	told("a cancelled task", taken: greenAwait(cancelled))
-	_ = await waiting
+	place.queues()
 	endsByLast(svc)
-	hold.forget()
 	tally.forget()
-	free(task)
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'main'
@@ -41,7 +34,7 @@ end 'told'
 // sends has a green thread whose share is spent send one message to the service once it is idle, and gives it once it has.
 function sends(svc Count, tally Tally, cancelled Count) returns Count
 	watchUntil(__Raw.codeAddress("isIdle"), argument: svc)
-	if parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset)) != 1 then panic("the place of the task let go is not parked")
+	if parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset)) != 1 then panic("the reserved place is not parked")
 	let g = greenSpawn(__Raw.codeAddress("sendsPastShare"))
 	greenSetArgument(g, index: 0, value: svc)
 	greenSetArgument(g, index: 1, value: tally.word())

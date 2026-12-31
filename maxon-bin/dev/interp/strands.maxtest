@@ -336,21 +336,215 @@ test 'a service muted for good is a deadlock'
 	let secondFn = second.idle()
 	var b = Fn.main(p)
 	let rService = b.service(1)
-	// A handle is a number; a behaviour names the service's record, as a send's does.
-	let rRecord = b.record(rService)
 	let xService = b.service(1)
-	b.reserve(rService)
-	b.schedule(firstFn, record: rRecord, captures: ir.RegList.create(0))
-	b.reserve(rService)
-	b.schedule(secondFn, record: rRecord, captures: ir.regs2(xService, b: rService))
-	b.reserve(rService)
-	b.schedule(thirdFn, record: rRecord, captures: ir.RegList.create(0))
+	b.send(firstFn, handle: rService, captures: ir.RegList.create(0))
+	b.send(secondFn, handle: rService, captures: ir.regs2(xService, b: rService))
+	b.send(thirdFn, handle: rService, captures: ir.RegList.create(0))
 	// main waits for r's end, which never comes, as an owner's stop does: a main that returned would end the process instead.
 	waitForEnd(b, handle: rService)
-	let out = runOracles(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0)
+	let out = runBare(p, main: b.idle())
 	expectDeadlock("muted for good", out: out, chain: "main awaits the stop of S, which rSecond holds\nrSecond awaits a reply of xMessage, which its muted behaviour holds\n")
 	if not heldWaitSays(out, fragments: says("rSecond awaits a reply of xMessage", b: "", c: "", d: "")) then panic("muted for good: {oracleFailuresText(out.oracleFailures)}")
 end 'a service muted for good is a deadlock'
+
+// spinUntil builds on once the entry symbol, asked of handle, answers wanted. The thread runs on until then, and so keeps its strand.
+function spinUntil(mutates b Fn, symbol ir.Rt, handle ir.Reg, wanted ir.Word)
+	let look = b.b.newBlock()
+	let done = b.b.newBlock()
+	b.jump(look, passed: ir.noReg, resume: look)
+	let answer = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	let found = b.compare(ir.CmpOp.cmpEq, left: answer, right: wanted)
+	b.branch(found, ifTrue: done, ifFalse: look)
+end 'spinUntil'
+
+// occupy sends the service of handle a message that runs on until the service of gate is shut down, and returns once it has
+// started, so that, under seed 0, where a turn is one message, a send of a task beside another message waits.
+function occupy(mutates p ast.Project, mutates b Fn, handle ir.Reg, gate ir.Reg)
+	var holder = serviceMessage(p, name: "holder", captures: 1, sends: 0)
+	let until = holder.param(1, kind: ir.IrKind.kindScalar)
+	spinUntil(holder, symbol: ir.Rt.rtServiceIsStopRequested, handle: until, wanted: 1)
+	b.send(holder.idle(), handle: handle, captures: ir.regs1(gate))
+	spinUntil(b, symbol: ir.Rt.rtServiceQueued, handle: handle, wanted: 0)
+end 'occupy'
+
+// occupied is a new service that a message occupies, and the gate that lets it go.
+function occupied(mutates p ast.Project, mutates b Fn) returns (ir.Reg, ir.Reg)
+	let svc = b.service(1)
+	let gate = b.service(1)
+	occupy(p, b: b, handle: svc, gate: gate)
+	return (svc, gate)
+end 'occupied'
+
+// startWaiting starts sender as a coroutine that takes handle, and lets it run until it waits, main keeping the strand again.
+function startWaiting(mutates b Fn, sender ast.FuncID, handle ir.Reg) returns ir.Reg
+	let promise = startAsync(b, target: sender, args: ir.regs1(handle))
+	_ = b.runtime(ir.Rt.rtYield, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	return promise
+end 'startWaiting'
+
+// occupiedWaiting is an occupied service with its gate, and the promise of sender, a task that waits at it.
+function occupiedWaiting(mutates p ast.Project, mutates b Fn, sender ast.FuncID) returns (ir.Reg, ir.Reg, ir.Reg)
+	let (svc, gate) = occupied(p, b: b)
+	let promise = startWaiting(b, sender: sender, handle: svc)
+	return (svc, gate, promise)
+end 'occupiedWaiting'
+
+// sentOnce is a task, and the register of the handle it takes, that has sent that service a message that does nothing.
+function sentOnce(mutates p ast.Project) returns (Fn, ir.Reg)
+	var first = message(p, name: "first", convs: convs1(ast.Convention.convMutates))
+	var sender = Fn.new(p, name: "sender", convs: convs1(ast.Convention.convLet))
+	let to = sender.param(0, kind: ir.IrKind.kindScalar)
+	sender.send(first.idle(), handle: to, captures: ir.RegList.create(0))
+	return (sender, to)
+end 'sentOnce'
+
+function expectRan(label String, out Outcome, stdout String)
+	if out.oracleFailures.count() != 0 then panic("{label}: {oracleFailuresText(out.oracleFailures)}")
+	if out.violations.count() != 0 or out.exitCode != 0 'unclean'
+		panic("{label}: exit {out.exitCode}, {violationReportsText(out.violations, separator: "; ")}, {out.stdout}{out.stderr}")
+	end 'unclean'
+	table.assertEqStr(out.stdout, expected: stdout, label: label)
+end 'expectRan'
+
+// The second message shuts its service down, which main waits for while it keeps the strand: it runs before the task that sent it
+// does, and it holds the time it was queued at, not the word it was sent with.
+test 'a task let go has its message handled before it runs on'
+	var p = ir.irProject()
+	var second = serviceMessage(p, name: "second", captures: 2, sends: 0)
+	let own = second.param(1, kind: ir.IrKind.kindScalar)
+	let stamp = second.param(2, kind: ir.IrKind.kindScalar)
+	let stamped = second.compare(ir.CmpOp.cmpNe, left: stamp, right: -1)
+	second.write("handled;")
+	second.writeNumber(stamped)
+	second.write(";")
+	shutDownOnly(p, b: second, handle: own)
+	let secondFn = second.idle()
+	var (sender, to) = sentOnce(p)
+	let unstamped = sender.konst(-1)
+	sender.sendTimed(secondFn, handle: to, captures: ir.regs2(to, b: unstamped))
+	sender.write("on;")
+	let senderFn = sender.idle()
+	var b = Fn.main(p)
+	let (svc, gate, promise) = occupiedWaiting(p, b: b, sender: senderFn.decl)
+	shutDownOnly(p, b: b, handle: gate)
+	spinUntil(b, symbol: ir.Rt.rtServiceIsStopRequested, handle: svc, wanted: 1)
+	awaitPromise(b, promise: promise)
+	waitForEnd(b, handle: svc)
+	waitForEnd(b, handle: gate)
+	expectRan("let go", out: runOracles(p, main: b.idle(), others: others1(senderFn), seed: 0), stdout: "handled;1;on;")
+end 'a task let go has its message handled before it runs on'
+
+// sendOwning is a send of body with a new box, which its behaviour takes, whose sender keeps the reply, and which is to wait. A
+// cancelled one fails as a compiled send does: the reply's cell is given the word of the failure and taken, and the box, the
+// sender's still, is dropped.
+function sendOwning(mutates b Fn, consumes body ir.IrFunction, handle ir.Reg)
+	let at = b.b.body(body)
+	let box = b.alloc(2)
+	let status = b.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	let parked = b.b.newBlock()
+	let cancelled = b.b.newBlock()
+	let unwanted = b.b.newBlock()
+	let next = b.b.newBlock()
+	let waits = b.compare(ir.CmpOp.cmpEq, left: status, right: sendWaits)
+	b.branch(waits, ifTrue: parked, ifFalse: unwanted)
+	let record = b.waitedOn()
+	let cell = b.replyCell(record, at: at)
+	let outcome = b.parkAt(at, record: record, captures: ir.regs2(box, b: cell), timed: false)
+	b.branch(outcome, ifTrue: cancelled, ifFalse: unwanted)
+	let nothing = b.konst(0)
+	let give = b.b.callRuntime(ir.noReg, symbol: ir.Rt.rtReplyGive, args: regs3(cell, b: nothing, c: outcome), routine: ast.noFunc, proven: false)
+	b.emit(give)
+	_ = b.runtime(ir.Rt.rtAsyncTake, kind: ir.IrKind.kindScalar, args: ir.regs1(cell))
+	b.drop(box)
+	b.write("cancelled;")
+	b.jump(next, passed: ir.noReg, resume: unwanted)
+	b.write("not cancelled;")
+	b.jump(next, passed: ir.noReg, resume: next)
+end 'sendOwning'
+
+// The first of the two is cancelled as it waits, and the second before it comes to wait. Neither leaves a place: the service
+// holds its one queued message after the cancel, and ends.
+test 'a cancelled send of a waiting task gives its arguments back once and leaves no place'
+	var p = ir.irProject()
+	var never = serviceMessage(p, name: "never", captures: 1, sends: 0)
+	let kept = never.param(1, kind: ir.IrKind.kindManaged)
+	never.drop(kept)
+	never.write("ran;")
+	let neverFn = never.idle()
+	var (sender, to) = sentOnce(p)
+	for _ in 0 upto 2 'sends'
+		sendOwning(sender, body: neverFn.clone(), handle: to)
+	end 'sends'
+	let senderFn = sender.idle()
+	var b = Fn.main(p)
+	let (svc, gate, promise) = occupiedWaiting(p, b: b, sender: senderFn.decl)
+	_ = b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	let held = b.runtime(ir.Rt.rtServiceQueued, kind: ir.IrKind.kindScalar, args: ir.regs1(svc))
+	b.writeAnswer(held)
+	// The one queued message is still behind the message that runs, so the second send waits too.
+	awaitPromise(b, promise: promise)
+	shutDownOnly(p, b: b, handle: gate)
+	shutDown(p, b: b, handle: svc)
+	waitForEnd(b, handle: gate)
+	let out = runOracles(p, main: b.idle(), others: others1(senderFn), seed: 0, sweeping: Sweeping.eagerly)
+	expectRan("cancelled", out: out, stdout: "1 cancelled;cancelled;")
+end 'a cancelled send of a waiting task gives its arguments back once and leaves no place'
+
+// boxMessage is a message that owns a box, which it drops as it writes its name, or, of a service that discards, as it writes
+// that it was dropped.
+function boxMessage(mutates p ast.Project, name String, discards bool) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let state = b.param(0, kind: ir.IrKind.kindScalar)
+	let box = b.param(1, kind: ir.IrKind.kindManaged)
+	let stopped = b.runtime(ir.Rt.rtServiceStopStart if discards else ir.Rt.rtServiceStart, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	if discards 'mayDrop'
+		let dropped = b.b.newBlock()
+		let runs = b.b.newBlock()
+		b.branch(stopped, ifTrue: dropped, ifFalse: runs)
+		b.write("dropped;")
+		b.drop(box)
+		let zero = b.konst(0)
+		b.b.terminate(b.cur, t: ir.newRet(zero))
+		b.cur = runs
+	end 'mayDrop'
+	b.write("{name};")
+	b.drop(box)
+	return b.idle()
+end 'boxMessage'
+
+// Two tasks wait behind one message as their service is closed, and main waits for its end while they have not run on. A service
+// that drains handles the three, and one that discards drops them, each ahead of the end.
+test 'a close queues the messages of the tasks that wait ahead of the end'
+	for discards in [false, true] 'policies'
+		var p = ir.irProject()
+		var senders = ir.IrFunctionList.create(0)
+		for name in ["second", "third"] 'tasks'
+			var sender = Fn.new(p, name: "sends {name}", convs: convs1(ast.Convention.convLet))
+			let to = sender.param(0, kind: ir.IrKind.kindScalar)
+			let box = sender.alloc(2)
+			sender.send(boxMessage(p, name: name, discards: discards), handle: to, captures: ir.regs1(box))
+			senders.push(sender.idle())
+		end 'tasks'
+		var b = Fn.main(p)
+		let (svc, gate) = occupied(p, b: b)
+		let mine = b.alloc(2)
+		b.send(boxMessage(p, name: "first", discards: discards), handle: svc, captures: ir.regs1(mine))
+		var promises = ir.RegList.create(0)
+		for i in 0 upto senders.count() 'starts'
+			promises.push(startWaiting(b, sender: senders.get(i).decl, handle: svc))
+		end 'starts'
+		_ = b.runtime(ir.Rt.rtServiceStopNow if discards else ir.Rt.rtServiceShutdown, kind: ir.IrKind.kindScalar, args: ir.regs1(svc))
+		queueEnder(p, b: b, handle: svc, word: "end;")
+		shutDownOnly(p, b: b, handle: gate)
+		waitForEnd(b, handle: svc)
+		for promise in promises 'awaits'
+			awaitPromise(b, promise: promise)
+		end 'awaits'
+		waitForEnd(b, handle: gate)
+		let out = runOracles(p, main: b.idle(), others: senders, seed: 0)
+		expectRan("discards {discards}", out: out, stdout: "dropped;dropped;dropped;end;" if discards else "first;second;third;end;")
+	end 'policies'
+end 'a close queues the messages of the tasks that wait ahead of the end'
 
 // The close takes a listed service off each receiver, its mark with it, and a send of a closed one lists it nowhere.
 test 'a closed service is listed on no receiver'

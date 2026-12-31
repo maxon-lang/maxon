@@ -582,6 +582,8 @@ end 'emptyAspect'
 enum EventKind
 	// taken: the register at is taken.
 	taken
+	// offered: the register at is taken where the instruction gives 0 in the register to, and else keeps the value.
+	offered
 	// unjudged: a call that does not say what it does to the register at is given it, or an address that may be the slot at's
 	// is written through.
 	unjudged
@@ -903,6 +905,7 @@ type OwnershipVerifier
 				let use = ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls)
 				let isStoredAway = use == ir.OperandUse.takes and self.storesSomewhere(f, x: x)
 				if use == ir.OperandUse.takes and not isStoredAway then self.event(EventKind.taken, k: k, at: r, to: r)
+				if use == ir.OperandUse.offered then self.event(EventKind.offered, k: k, at: r, to: ir.regIndex(x.dst))
 				if use == ir.OperandUse.unstated or isStoredAway then self.event(EventKind.unjudged, k: k, at: r, to: r)
 			end 'value' else if addresses.isAddress(ir.regOf(r)) 'address'
 				self.scanAddress(f, k: k, address: ir.regOf(r), indirectError: indirectError, use: ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls))
@@ -1178,7 +1181,7 @@ type OwnershipVerifier
 	end 'follows'
 
 	// findWanted marks the registers that facts are kept of. A test teaches something that a later one can use where its
-	// register is tested twice, is an error or a value that is followed, or is a parameter, which its arguments decide: so
+	// register is tested twice, is an error, a value that is followed or what an offer gives, or is a parameter, which its arguments decide: so
 	// the registers that a wanted parameter is passed are wanted too.
 	function findWanted(mutates self, f ir.IrFunction)
 		table.resetCounts(tests, n: f.regs.count())
@@ -1192,6 +1195,9 @@ type OwnershipVerifier
 				unread then break
 			end 'err'
 		end 'errors'
+		for e in 0 upto eventKinds.count() 'offers'
+			if table.itemAt(eventKinds, at: e) == EventKind.offered then table.countUp(tests, at: table.itemAt(eventTo, at: e))
+		end 'offers'
 		for bl in 0 upto f.blocks.count() 'blocks'
 			if let tested = try testOf(f, defs: flow.defs, b: bl) 'tested'
 				table.countUp(tests, at: tested)
@@ -1445,6 +1451,7 @@ type OwnershipVerifier
 			changed or
 			filled gives NameEffect.ends
 			taken or
+			offered or
 			carried or
 			made gives panic("opt: an event of a register is given for a slot")
 		end 'kind'
@@ -1676,6 +1683,7 @@ type OwnershipVerifier
 		let k = table.itemAt(eventInstr, at: e)
 		return match table.itemAt(eventKinds, at: e) 'kind'
 			taken gives self.take(f, place: atInstr(f, k: k), findings: findings) if self.isNamed(at) else self.sharesUntouched(f, k: k, other: at, fault: Fault.sharedDropped, findings: findings)
+			offered gives not self.isNamed(at) or self.offer(f, e: e, findings: findings)
 			unjudged gives not (self.isNamed(at) or self.isHeld(f, node: at)) or self.unjudged(f, k: k, findings: findings)
 			carried gives self.renamed(at, to: to)
 			stored gives self.store(f, k: k, node: at, src: to, borrow: false, findings: findings)
@@ -1738,6 +1746,27 @@ type OwnershipVerifier
 		end 'status'
 		return true
 	end 'take'
+
+	// offer is the event e, which takes the value where its instruction gives 0. The state goes on as two: the walk takes the
+	// one whose value is gone from here to the end of the block, and is then that of the value kept.
+	function offer(mutates self, f ir.IrFunction, e Count, mutates findings FindingList) returns bool
+		let answer = leafOf(ir.regOf(table.itemAt(eventTo, at: e)), aspect: Aspect.word)
+		let known = facts.decide(answer, value: 0)
+		if known == Decided.fails then return true
+		let keptStatus = status
+		if not self.take(f, place: atInstr(f, k: table.itemAt(eventInstr, at: e)), findings: findings) then return false
+		if known == Decided.holds then return true
+		let keptNames = names.clone()
+		var keptFacts = FactSet.new()
+		keptFacts.copy(facts)
+		facts.learn(answer, value: 0, equal: true)
+		self.walk(f, b: here, event: table.successor(e), findings: findings)
+		status = keptStatus
+		names = keptNames
+		facts.copy(keptFacts)
+		facts.learn(answer, value: 0, equal: false)
+		return true
+	end 'offer'
 
 	// store puts the value of the register src in the slot node, which owns it, or borrows it.
 	function store(mutates self, f ir.IrFunction, k Count, node Count, src Count, borrow bool, mutates findings FindingList) returns bool
@@ -2087,7 +2116,8 @@ function mayReplace(use ir.OperandUse) returns bool
 		projects or
 		observes or
 		keeps or
-		takes gives false
+		takes or
+		offered gives false
 	end 'use'
 end 'mayReplace'
 
@@ -2148,6 +2178,7 @@ function fills(kind EventKind) returns bool
 		moved or
 		dropped gives true
 		taken or
+		offered or
 		unjudged or
 		carried or
 		loaded or
@@ -2161,6 +2192,7 @@ end 'fills'
 function takesValue(kind EventKind) returns bool
 	return match kind 'kind'
 		taken or
+		offered or
 		unjudged or
 		stored or
 		dropped gives true

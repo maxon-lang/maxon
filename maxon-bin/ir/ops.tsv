@@ -164,6 +164,10 @@ enum	ReceiverConv	Receiver	ReceiverConv is how a CallWitness gives the method th
 case	ReceiverConv	Lent	lent	-
 case	ReceiverConv	Moved	moved	-
 case	ReceiverConv	Place	place	-
+enum	WhenKind	When	WhenKind is what becomes of the record that a When makes. Queued: the When queues it, and gives nothing. Posted: the When\ngives it, for the runtime to queue later: a message the runtime posts (docs/SUBSET.md, "Stops"). Parked: the runtime queues\nit as it lets go the sending task, whose place in the mailbox rt.service.reserve gave parked, and the When gives 0; or the\nsend is cancelled, and it gives the word of that case of SendError, having queued nothing and dropped none of the captures.
+case	WhenKind	Queued	queued	-
+case	WhenKind	Posted	posted	-
+case	WhenKind	Parked	parked	-
 enum	RawWidth	Width	RawWidth is how many bits a LoadRaw, a StoreRaw or a WordAt moves.
 case	RawWidth	8	8	-
 case	RawWidth	16	16	-
@@ -239,6 +243,7 @@ flag	Packed	Packed is on an Own, an OwnSlot or an OwnAt of an array of bytes, wh
 flag	SignExtended	SignExtended is on an ElemLoad, and the ElemAt a native build splits it into, of an element of fewer bytes than a word whose sign the\nread extends to the word; one without it is extended with zeros.
 flag	Units	Units is on an ElemAddr, and the ElemAddrAt a native build splits it into, of a unit of a buffer of groups, at which a value of more or of\nfewer bytes than the unit may begin (ast.GroupLayout).
 flag	Fits	Fits is on a signed Bin '/' or 'mod' whose operands, where it runs, are never the pair whose quotient overflows its width:\ni64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never\nruns may still hold the pair.
+flag	Timed	Timed is on a parked When whose record holds an enqueue time (ir.addMark), which the runtime writes as it queues the record.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	goes	none	drops	const {Value}	Const gives a number.
@@ -631,10 +636,12 @@ operand	CallRuntime	Routine	routine	c	-	-	-	" routine "
 operand	CallRuntime	Proven	flag	flags	-	-	Proven	" proven"
 operand	CallRuntime	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
 operand	CallRuntime	Failure	failure	a	-	-	-	" fails "
-instr	When	optional	Reads Writes Calls Allocates	stays	none	drops leaves Service Captures	when {Body} service [{Service}] captures [{Captures}]	When schedules the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue\nlater: a message the runtime posts (docs/SUBSET.md, "Stops").
+instr	When	optional	Reads Writes Calls Allocates	stays	none	drops leaves Service Captures	when {Kind} {Body} service [{Service}] captures [{Captures}]{Timed}	When makes the record of the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures, which the record owns once it is queued or posted. Kind says what becomes of the record, and what the When gives.
+operand	When	Kind	enum	sub	-	WhenKind	-	-
 operand	When	Body	body	imm	-	-	-	-
 operand	When	Service	regs	a	b	-	-	-
 operand	When	Captures	moreRegs	c	-	-	-	-
+operand	When	Timed	flag	flags	-	-	Timed	" timed"
 instr	Async	value	Reads Writes Calls Allocates	stays	none	drops leaves Args	async {Callee}({Args}){Owns}	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose place\nOwns holds (ast.Typing.asyncOwned), which it drops once Callee returns; it borrows the others.\nAn owned argument of a view parameter is a box of the view's words, which owns the array they see.
 operand	Async	Callee	callee	c	-	-	-	-
 operand	Async	Args	regs	a	b	-	-	-

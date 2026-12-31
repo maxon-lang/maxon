@@ -4670,7 +4670,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   it, drains on until it has started what it held as its drain began, and is muted then, whatever has come since; it is behind as long as it
   drains, whatever is left. So it is not stopped while overloaded but cannot pass on a refill, and its own timers and sockets, whose messages
   nothing slows, do not keep it sending: they wait while it is muted, one message queued at most for each. Receivers that let the service go
-  before its drain has ended leave the end where it was. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
+  before its drain has ended leave the end where it was. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead, with its message made, and
+  whoever lets it go queues that message, as the receiver of a Go channel takes the value of the oldest sender that waits; so the messages of the
+  tasks let go are handled in the order they waited, whichever task runs on first; a coroutine or a loop's
   helper of a message parks nothing and lists its service, as the message's own code does; and a service's sends to
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
@@ -4679,8 +4681,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   finds room for many messages before it waits again: the oldest as 32 messages are left, as its mark is passed or as the queue empties, and
   the next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more, unless the receiver has fallen
   behind since and catches up. So a task goes once what was
-  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, or were let go and have
-  not run on from their sends, a task sends about 20 microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
+  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. While others wait, a task sends about 20 microseconds of the receiver's time, its share, and then waits its turn behind them, whether the
   receiver is behind or not: the tasks of a slow service send by turns, a message each where one takes 20 microseconds, and none waits while
   another fills the queue again and again. What a task sent beside others counts to its share whichever services it sent to, since one last let it go, so a
   task that sends several slow services by turns fills none of their queues while it has the processor. The share is in messages, at least one, by the receiver's speed, which the runtime reads the clock for
@@ -4700,9 +4701,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and the policies see it so. A service listed on another lets its own senders go only by its mute, which comes within what it held, or by its queue
   emptying, and a listed service's send to a receiver that it is listed on moves its mark there, and the service behind whoever was slowed since, so that
   each of those goes at its own mark while the service sends on. So the tasks that send to a service which its timers keep busy, before a slower one, have
-  their turns: each waits for the slower one as the service does. The places of slowed tasks that have not run on from their
-  sends, let go or not, are a second count in the gate. They make no service behind: a mute lets go every task slowed on a service at once,
-  and the first to run on would find it behind again by the places of the others, whose messages are not queued. So `underLoad()` and
+  their turns: each waits for the slower one as the service does. The places of slowed tasks whose messages are not queued yet are a second count in the gate. They make no service behind, so `underLoad()` and
   the policies leave them out as well: a service with a short queue has room for work, though tasks take turns at it. What such a place says is
   that a task waits, so that another has only its share. A mark leaves them out too: such a task may
   park after one that reserved later, and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound

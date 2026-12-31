@@ -6849,7 +6849,9 @@ what a later pass such as reference counting or an optimization changes.
   each such place of the function and `spareStates` more. Only sets of names that each may still take the value come to more; the
   value is then left unjudged, which a note on standard error tells of (a worker's of `fuzz` too, which its supervisor repeats) and which
   stops no compile: the interpreter's memory model and `--sanitize` hold it, on the paths a run takes. A parameter that the function owns (`IrFunction.ownedParams`, which lowering writes from the declaration, and for a
-  behaviour from what its message carries) is followed from the entry, whether or not anything loads it. What an instruction does to a value is
+  behaviour from what its message carries) is followed from the entry, whether or not anything loads it. A value that an instruction is
+  `offered` is followed both ways from there: as taken, where the instruction's result is 0, and as its owner's still, where it is not, until a
+  branch on that result tells which (`OwnershipVerifier.offer`). What an instruction does to a value is
   `ir.operandUse`, and what a call takes and gives is `ir.CallUses`: the callee's declaration, or the `owns` column of `runtime_entries.tsv`. A
   call that gives its caller a value or an error (`ir.CallUses.given` and `thrown`) has a register that can hold it. What a call leaves in a slot
   whose address it is lent is owned whether or not the call threw. A function of the runtime that takes the address of an error word as its last parameter,
@@ -6873,9 +6875,10 @@ what a later pass such as reference counting or an optimization changes.
   the operand, so the asker follows the result), `observes` (the word itself, as a number), `writes` (words already there, so
   nothing grows, moves or is freed), `changes` (may grow, move, replace or free what the operand reaches, not the operand's own
   box), `keeps` (a borrow of the operand outlives the instruction), `takes` (the value moves in and its new owner frees it),
+  `offered` (as `takes` where the instruction gives 0, and else left to its owner: what a `when parked` captures),
   `lent` (a call does not take it and may change it) and `unstated` (the instruction cannot say: an argument of an import, a
-  system call, code or a host call). `takes`, `lent` and `unstated` are out of sight to every asker, and only `takes` and
-  `unstated` count as a change of a constant. Of a slot, `writes` replaces its whole value without dropping the one it
+  system call, code or a host call). `takes`, `offered`, `lent` and `unstated` are out of sight to every asker, and only `writes`,
+  `changes`, `takes` and `offered` count as a change of a constant. Of a slot, `writes` replaces its whole value without dropping the one it
   held, and `takes` leaves it holding nothing. The arguments of a direct call or an `async` are answered by what the callee does
   to the parameter word they pass (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), those of
   a runtime entry by its row's `owns`, Arrays and result columns (`ir.rtTakes`, `ir.onlyReads`, `ir.writesInPlace`; an entry that only
@@ -7715,7 +7718,7 @@ nothing inside a frozen value either, since dropping it is the string's drop.
 **The engine under services.** A service's message runs as a **behaviour** of Verona's behaviour-oriented concurrency
 (Cheeseman et al., OOPSLA 2023) on the service's record, which holds the state (see "Services" in SUBSET.md): Verona's cown, of
 which a service is the only kind.
-Every send, reply, factory run, stop and posted message lowers to one instruction, `when body service [%record]
+Every send, reply, factory run, stop and posted message lowers to one instruction, `when queued body service [%record]
 captures [%a, %b]` (`maxon-bin/ir/services.maxon`), which a program does not write. Each capture is a value that moves in: a managed one
 was moved out of its owner by the instruction before, so it is in flight. **The body is a function of its own**, in
 `IrFunction.bodies` of the function around it and printed after it: its parameters are the address of the state, as a
@@ -7726,7 +7729,11 @@ are made (`ast.behaviourName`).
 The instruction allocates the behaviour's **record** (`backend.emitWhen`; layouts `behaviour*Offset` and `request*Offset`
 of `maxon-bin/backend/abi.tsv`): a link for the run queue, `run` (the address of the body's thunk) and a request slot
 `{service, next, owner}` that the runtime fills in, then the service's record and the captures, each in the bytes of its type, which move
-into the record. It hands the record to `rt.service.acquire` (`runtime/mailbox.maxon`): the slot is
+into the record. Its kind (`ir.WhenKind`) says what becomes of the record. `posted` gives it, for the runtime to queue later. `parked` is
+the send of a task that has to wait (`parkSend`): it hands the record to `rt.service.park` (`runtime/service.maxon`), with
+whether the record holds an enqueue time (`timed`), and gives 0 once the runtime has queued it, or the word of
+`SendError.cancelled` where the send was cancelled, whose captures the record then never owned. A send that has both a `queued` and a
+`parked` one lowers its body once, and both name it. `queued` hands the record to `rt.service.acquire` (`runtime/mailbox.maxon`): the slot is
 exchanged into the service's `tail`, and the behaviour is runnable at once when the service was idle, or else
 when the release of the behaviour ahead of it finds it linked. There is no lock word: a service's mailbox is the chain of
 request slots. The **thunk** (`run <body>`, `backend.emitBehaviourThunk`, written with each behaviour body) calls the body
@@ -11754,7 +11761,8 @@ a call. A leaf with no slots, no spill and no call that names neither `rbp` nor 
 those registers and its epilogue pops them. `encodeMachineFunction` writes an allocated function into a code unit, laid out
 by a `BlockLayout` (`branches.maxon`): a block that only jumps on is left out and every branch to it goes where its chain of
 jumps ends; the blocks that leave the path the code goes on along (exits) come after the others, and the cold blocks (those of
-IR blocks that end in a trap, a failing check's, and of those that call the read door of `--sanitize`: `isColdBlock`) after them, and with
+IR blocks that end in a trap, a failing check's, of those that call the read door of `--sanitize`, and of those where a send
+waits or that tell such a send from a refused one: `isColdBlock`; and each block that only those lead to) after them, and with
 them the seldom blocks, so the code that goes on runs straight on past a branch that is not taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
 not cold, the error return after a call), or that jumps only to such a block that no other branch goes to (a `throw` sets the
 error and jumps to the return), which one side of a two-way branch alone goes to, when the other side goes on (has a branch in
@@ -11826,7 +11834,7 @@ into an x64 Linux executable and not run.
   loop gets a preheader; then the instructions are written in the layout's order (`writeLayout`), so that an
   instruction's index orders it as the layout does, which the walks along a block and the use lists read. Dominators and
   natural loops come from `maxon-bin/ir/graph.maxon`, the graph algorithms that
-  `ir.Flow` uses too. A block is cold when it is marked so (a failing check, or a check of a read at its door) or a cold block dominates it;
+  `ir.Flow` uses too. A block is cold when it is marked so (a failing check, a check of a read at its door, or a send that waits) or a cold block dominates it;
   an ordinary `if` arm is not, however rarely it runs, since nothing says so. A cold block comes back when it goes on to code that is not
   cold, through cold blocks alone, as the block of a check of a read does and a failing check does not. A seldom block, the
   slow arm of a push, is no cold one: spilling treats it as any other, so E5001 refuses a loop with a push as it does one

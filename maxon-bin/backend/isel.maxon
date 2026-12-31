@@ -2280,8 +2280,8 @@ function emitBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.fillBox(fn, box: box, stores: ifaceStores(ir.boxTable(fn, x: ins).symbol), values: [ir.boxValue(ins)] as ir.RegList)
 end 'emitBox'
 
-// emitWhen makes a message's behaviour record as whenLowering says, and hands it to the runtime's acquire where the message
-// is not posted. The service is the record of the service table that its handle names, which the IR gave (rt.service.record).
+// emitWhen makes a message's behaviour record as whenLowering says, and hands it to the runtime, its acquire or its park, where
+// the message is not posted. The service is the record of the service table that its handle names, which the IR gave (rt.service.record).
 function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let lowering = whenLowering(fn, ins: ins, symbol: sel.fnSymbol)
 	// The room of a posted message's record is the service's to give: the record of its last delivery that has finished,
@@ -2299,9 +2299,16 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	match lowering.acquire 'acquire'
 		acquire(call) then sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
+		parks(call) then parkRecord(sel, fn: fn, call: call, record: record, outcome: vregOf(ins.dst))
 		posted then return
 	end 'acquire'
 end 'emitWhen'
+
+// parkRecord makes the call of the runtime's park with a message's record, and takes what it gives.
+function parkRecord(mutates sel Selector, fn ir.IrFunction, call LoweredCall, record MReg, outcome MReg)
+	sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
+	sel.copy(outcome, src: physOfNumber(internalResultOf(sel.arch)))
+end 'parkRecord'
 
 // emitUnexpandedLazy is the selection of a call's lazy argument, a lazy parameter's read or its release, which the
 // expansion of lazy calls at the end of the module's lower replaced: one that reaches the back end is a compiler bug.
@@ -2896,15 +2903,28 @@ function firstNamed(mutates seen table.StringMap with (Array with T), symbol Str
 end 'firstNamed'
 
 // isColdBlock is whether block b of f seldom runs, which lays it out after the others and keeps its spills in it: one
-// that ends in a trap, or the block of a check of --sanitize that calls the read door (opt.ReadChecks) and comes back.
+// that ends in a trap, the block of a check of --sanitize that calls the read door (opt.ReadChecks) and comes back, or the
+// block where a send waits with its message (parksIn) or that tells such a send from a refused one: a send that need not wait
+// keeps the registers and the layout it has without them.
 function isColdBlock(f ir.IrFunction, b Count) returns bool
-	if f.blockAt(b).term.kind == ir.TermKind.termTrap then return true
+	let term = f.blockAt(b).term.clone()
+	if term.kind == ir.TermKind.termTrap or parksIn(f, b: b) then return true
+	if term.kind == ir.TermKind.termBranch and (parksIn(f, b: ir.blockIndex(ir.branchIfTrue(term))) or parksIn(f, b: ir.blockIndex(ir.branchIfFalse(term)))) then return true
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 		let x = f.instrAt(k)
 		if x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == ir.Rt.rtSanitizeRead then return true
 	end 'instrs'
 	return false
 end 'isColdBlock'
+
+// parksIn is whether a send waits with its message in block b of f.
+function parksIn(f ir.IrFunction, b Count) returns bool
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opWhen and ir.whenKind(x) == ir.WhenKind.whenParked then return true
+	end 'instrs'
+	return false
+end 'parksIn'
 
 // nameTablesAndDatums asks the unit for the tables of the interface values that f makes, of which tables holds the ones it has
 // asked for and due the ones it still has to write (emitDueTables), and for the constants f reads, of which datums holds the ones it has.
@@ -2998,7 +3018,7 @@ function postedBodies(f ir.IrFunction) returns Array with bool
 	var posted = Array.create(0) as Array with bool
 	ir.resetFlags(posted, n: f.bodies.count())
 	for x in f.instrs 'instrs'
-		if x.op != ir.Opcode.opWhen or x.dst == ir.noReg then continue 'instrs'
+		if x.op != ir.Opcode.opWhen or ir.whenKind(x) != ir.WhenKind.whenPosted then continue 'instrs'
 		try posted.set(ir.whenBody(f, x: x), value: true) otherwise panic("backend: a when of a body past the function's")
 	end 'instrs'
 	return posted

@@ -253,20 +253,67 @@ type Fn
 		return self.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
 	end 'record'
 
+	function compare(mutates self, op ir.CmpOp, left ir.Reg, right ir.Word) returns ir.Reg
+		let to = self.konst(right)
+		let d = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newCmp(d, op: op, left: left, right: to, unsigned: true))
+		return d
+	end 'compare'
+
+	// branch ends the block that is being built on whether cond is set, and builds on in ifTrue.
+	function branch(mutates self, cond ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
+		b.terminate(cur, t: ir.newBranch(cond, ifTrue: ifTrue, ifFalse: ifFalse))
+		cur = ifTrue
+	end 'branch'
+
+	// jump ends the block that is being built at next, which it gives passed, unless that is no register, and builds on in resume.
+	function jump(mutates self, next ir.BlockID, passed ir.Reg, resume ir.BlockID)
+		if passed == ir.noReg 'alone'
+			b.terminate(cur, t: ir.newJump(next))
+		end 'alone' else 'passing'
+			let onward = b.jumpWith(next, args: ir.regs1(passed))
+			b.terminate(cur, t: onward)
+		end 'passing'
+		cur = resume
+	end 'jump'
+
 	// scheduleKeeping queues body as schedule does, and gives the cell of the reply to it, made as a send makes it: it holds the
 	// service's record and the address of the body (rt.reply.new). The cell is the behaviour's last capture where captured says
 	// so, and else no behaviour has it, which a message that never gives its reply stands for.
 	function scheduleKeeping(mutates self, consumes body ir.IrFunction, record ir.Reg, captures ir.RegList, captured bool) returns ir.Reg
 		let at = b.body(body)
-		let code = self.reg(ir.IrKind.kindScalar)
-		self.emit(ir.newBodyAddress(code, body: at))
-		let reply = self.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.regs2(record, b: code))
+		let reply = self.replyCell(record, at: at)
 		var all = captures.clone()
 		if captured then all.push(reply)
-		let queued = b.whenInstr(ir.noReg, behaviour: at, serviceRecord: record, captures: all)
-		self.emit(queued)
+		self.queueAt(at, record: record, captures: all)
 		return reply
 	end 'scheduleKeeping'
+
+	// replyCell makes the cell of the reply to a message of the body at, as a send makes it (rt.reply.new).
+	function replyCell(mutates self, record ir.Reg, at Count) returns ir.Reg
+		let code = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newBodyAddress(code, body: at))
+		return self.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.regs2(record, b: code))
+	end 'replyCell'
+
+	function queueAt(mutates self, at Count, record ir.Reg, captures ir.RegList)
+		let queued = b.whenInstr(ir.noReg, behaviour: at, serviceRecord: record, captures: captures)
+		self.emit(queued)
+	end 'queueAt'
+
+	// waitedOn is the record of the service whose reserve told the task to wait, which the parked `when` of its message names.
+	function waitedOn(mutates self) returns ir.Reg
+		return self.runtime(ir.Rt.rtServiceWaitedOn, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	end 'waitedOn'
+
+	// parkAt is the parked `when` of a message of the body at, whose answer is 0 once the message is queued, or the case of
+	// SendError plus 1 where the send was cancelled.
+	function parkAt(mutates self, at Count, record ir.Reg, captures ir.RegList, timed bool) returns ir.Reg
+		let outcome = self.reg(ir.IrKind.kindScalar)
+		let waits = b.parkedWhen(outcome, behaviour: at, serviceRecord: record, captures: captures, timed: timed)
+		self.emit(waits)
+		return outcome
+	end 'parkAt'
 
 	function sleep(mutates self, ms ir.Word)
 		let delay = self.konst(ms)
@@ -276,40 +323,76 @@ type Fn
 	// send queues body as a message of the service of handle, capturing captures, after taking its place in the service's
 	// gate, as a send does.
 	function send(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
+		_ = self.sendAs(body, handle: handle, captures: captures, kept: false, timed: false, refusable: false)
+	end 'send'
+
+	// sendAtOnce is send of a sender that need not wait, which stays in the block it is built in.
+	function sendAtOnce(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
 		self.reserve(handle)
 		let record = self.record(handle)
 		self.schedule(body, record: record, captures: captures)
-	end 'send'
+	end 'sendAtOnce'
 
-	// sendUnlessRefused is send of a sender whose reserve may refuse the place, as it refuses a cancelled task's slowed send: the
-	// message is queued only where the reserve gave the service's record, as a send's failure branch (ir.reserveFailed) decides.
+	// sendTimed is send of a message that holds the time it is queued at, which a parked send's is given then.
+	function sendTimed(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
+		_ = self.sendAs(body, handle: handle, captures: captures, kept: false, timed: true, refusable: false)
+	end 'sendTimed'
+
+	// sendUnlessRefused is send of a sender whose send may fail, as a cancelled task's slowed send does: the message is queued
+	// only where the reserve gave the service's record or the parked `when` queued it, as a send's failure branches decide.
 	function sendUnlessRefused(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList)
-		let status = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
-		let floor = self.konst(recordWord)
-		let refused = self.reg(ir.IrKind.kindScalar)
-		self.emit(ir.newCmp(refused, op: ir.CmpOp.cmpLt, left: status, right: floor, unsigned: true))
-		let taken = b.newBlock()
-		let next = b.newBlock()
-		b.terminate(cur, t: ir.newBranch(refused, ifTrue: next, ifFalse: taken))
-		cur = taken
-		let record = self.record(handle)
-		self.schedule(body, record: record, captures: captures)
-		b.terminate(cur, t: ir.newJump(next))
-		cur = next
+		_ = self.sendAs(body, handle: handle, captures: captures, kept: false, timed: false, refusable: true)
 	end 'sendUnlessRefused'
 
 	// sendKeeping sends body as send does, with the cell of its reply, which is its last capture, and gives the cell.
 	function sendKeeping(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList) returns ir.Reg
-		self.reserve(handle)
-		let record = self.record(handle)
-		return self.scheduleKeeping(body, record: record, captures: captures, captured: true)
+		return self.sendAs(body, handle: handle, captures: captures, kept: true, timed: false, refusable: false)
 	end 'sendKeeping'
+
+	// sendAs is a send as ir lowers one: the message is queued on the record the reserve gave, or, where the reserve told the task to
+	// wait, by the parked `when` on the service it waits on. It gives the cell of the reply where kept says the sender keeps it,
+	// and else no register. refusable has nothing queued where the reserve refused the place.
+	function sendAs(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList, kept bool, timed bool, refusable bool) returns ir.Reg
+		let at = b.body(body)
+		let status = self.runtime(ir.Rt.rtServiceReserve, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+		let parked = b.newBlock()
+		let straight = b.newBlock()
+		let next = b.newBlock()
+		var sent = ir.noReg
+		if kept then sent = b.blockParam(next, kind: ir.IrKind.kindManaged)
+		let waits = self.compare(ir.CmpOp.cmpEq, left: status, right: sendWaits)
+		self.branch(waits, ifTrue: parked, ifFalse: straight)
+		let waitedOn = self.waitedOn()
+		var held = captures.clone()
+		var cell = ir.noReg
+		if kept 'parkedReply'
+			cell = self.replyCell(waitedOn, at: at)
+			held.push(cell)
+		end 'parkedReply'
+		_ = self.parkAt(at, record: waitedOn, captures: held, timed: timed)
+		self.jump(next, passed: cell, resume: straight)
+		if refusable 'mayFail'
+			let taken = b.newBlock()
+			let refused = self.compare(ir.CmpOp.cmpLt, left: status, right: recordWord)
+			b.terminate(cur, t: ir.newBranch(refused, ifTrue: next, ifFalse: taken))
+			cur = taken
+		end 'mayFail'
+		let record = self.record(handle)
+		var queued = captures.clone()
+		var reply = ir.noReg
+		if kept 'straightReply'
+			reply = self.replyCell(record, at: at)
+			queued.push(reply)
+		end 'straightReply'
+		self.queueAt(at, record: record, captures: queued)
+		self.jump(next, passed: reply, resume: next)
+		return sent
+	end 'sendAs'
 
 	// schedule queues body as a behaviour on the service whose record is in record.
 	function schedule(mutates self, consumes body ir.IrFunction, record ir.Reg, captures ir.RegList)
 		let at = b.body(body)
-		let i = b.whenInstr(ir.noReg, behaviour: at, serviceRecord: record, captures: captures)
-		self.emit(i)
+		self.queueAt(at, record: record, captures: captures)
 	end 'schedule'
 
 	function ret(mutates self, v ir.Reg) returns ir.IrFunction

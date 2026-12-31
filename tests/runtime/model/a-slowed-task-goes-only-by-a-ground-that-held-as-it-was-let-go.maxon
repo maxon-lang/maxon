@@ -1,5 +1,5 @@
-// Coroutines of main's send one service whose share is one message for a task, so one of them waits at nearly every send beside a queue that
-// is empty again and again. A message that runs on another thread than the last did may run beside that thread's release, which has found
+// Coroutines of main's send one service whose share is one message for a task, and which each of its messages makes behind, so one of them
+// waits at nearly every send beside a queue that is empty again and again. A message that runs on another thread than the last did may run beside that thread's release, which has found
 // the service empty and has yet to come for the lock of the ring: it queues more than half a turn on its own service, and is held while a
 // task is slowed behind that. Each release is decided and made in one hold of the lock: a task that goes on from the ring though the service
 // has started nothing since it was slowed behind more than half a turn was let go with no ground, and one that a stale look at the ring
@@ -36,6 +36,8 @@ service Receiver has stopPolicy Drain
 	export function step(mutates self)
 		keepsShare(runningService())
 		self.stepped = __Raw.wrappingAdd(self.stepped, right: 1)
+		// Past its start, which would let the tasks go: whoever sends from here on waits, and the release finds the queue empty beside them.
+		setGateFlag(runningService(), flag: serviceBehind)
 		if self.ranOn != __Raw.threadContext() then holdsBehind(self.handle, n: filling)
 		self.ranOn = __Raw.threadContext()
 	end 'step'

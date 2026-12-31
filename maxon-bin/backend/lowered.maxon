@@ -26,6 +26,8 @@ end 'BoxTypeName'
 export union ServiceAcquisition
 	posted
 	acquire(call LoweredCall)
+	// parks: the call waits with the record until the runtime has queued it, or freed it, and gives what the message gives.
+	parks(call LoweredCall)
 end 'ServiceAcquisition'
 
 export union CoroutineSetup
@@ -377,7 +379,7 @@ end 'failureCall'
 
 // WhenLowering is how native code makes the record of a message's behaviour (`when`): the call that gives the record, its
 // bytes, the stores that fill it from values (the service's record, then each capture), and where the message is not posted
-// the call that hands the record to the runtime's acquire. A posted message's record is the runtime's to queue later.
+// the call that hands the record to the runtime, its acquire or its park. A posted message's record is the runtime's to queue later.
 export type WhenLowering
 	export var record as LoweredCall
 	export var bytes as Count
@@ -390,11 +392,12 @@ export type WhenLowering
 		return WhenLowering{record: record, bytes: bytes, serviceRecord: serviceRecord, values: values, stores: stores, acquire: acquire}
 	end 'make'
 
-	// posted is whether the record is the message's result for the runtime to queue later, and not handed to the acquire here.
+	// posted is whether the record is the message's result for the runtime to queue later, and not handed to the runtime here.
 	export function posted() returns bool
 		return match acquire 'acquisition'
 			posted gives true
 			acquire(_) gives false
+			parks(_) gives false
 		end 'acquisition'
 	end 'posted'
 end 'WhenLowering'
@@ -403,7 +406,7 @@ end 'WhenLowering'
 // service's own parked one (rt.service.postedTake with the service and the bytes) where the message is posted, and a new
 // box that the counters leave out (rt.allocUncountedUnzeroed) otherwise, and the record then holds the thunk of the behaviour's body,
 // the service, and the captures, where the body's box has them (ir.IrFunction.received). The acquire is told whether the body ends the service's state
-// (requestGoesOn).
+// (requestGoesOn), and the park whether the record holds the time it is queued at.
 export function whenLowering(fn ir.IrFunction, ins ir.Instr, symbol String) returns WhenLowering
 	let index = ir.whenBody(fn, x: ins)
 	if fn.bodyAt(index).paramCount != fn.bodyAt(index).received.count() or fn.bodyAt(index).serviceType == ast.noType 'shape'
@@ -415,17 +418,32 @@ export function whenLowering(fn ir.IrFunction, ins ir.Instr, symbol String) retu
 	stores.push(BoxStore.make(behaviourRunOffset, field: BoxField.codeAddress(thunkSymbol(bodySymbol(symbol, f: fn, index: index)))))
 	storeParts(fn.bodyAt(index).received.layout(), base: 0, stores: stores)
 	let bytes = fn.bodyAt(index).received.layout().bytes
-	if ins.dst == ir.noReg 'acquired'
-		var acquire = CallArgs.create(0)
-		acquire.push(CallArg.subject)
-		acquire.push(CallArg.word(requestGoesOn as FullRangeInt if fn.bodyAt(index).endsState else 0))
-		return WhenLowering.make(allocCall(ir.Rt.rtAllocUncountedUnzeroed, record: BoxTracking.untracked), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: ServiceAcquisition.acquire(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtServiceAcquire)), args: acquire)))
-	end 'acquired'
+	return match ir.whenKind(ins) 'kind'
+		whenQueued gives WhenLowering.make(ownRecord(), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: ServiceAcquisition.acquire(recordCall(ir.Rt.rtServiceAcquire, says: requestGoesOn as FullRangeInt if fn.bodyAt(index).endsState else 0)))
+		whenParked gives WhenLowering.make(ownRecord(), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: ServiceAcquisition.parks(recordCall(ir.Rt.rtServicePark, says: 1 if ir.whenTimed(ins) else 0)))
+		whenPosted gives WhenLowering.make(postedRecordCall(), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: ServiceAcquisition.posted)
+	end 'kind'
+end 'whenLowering'
+
+// ownRecord is the call that gives the record of a message that is not posted.
+function ownRecord() returns LoweredCall
+	return allocCall(ir.Rt.rtAllocUncountedUnzeroed, record: BoxTracking.untracked)
+end 'ownRecord'
+
+function postedRecordCall() returns LoweredCall
 	var take = CallArgs.create(0)
 	take.push(CallArg.subject)
 	take.push(CallArg.boxBytes)
-	return WhenLowering.make(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtServicePostedTake)), args: take), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: ServiceAcquisition.posted)
-end 'whenLowering'
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtServicePostedTake)), args: take)
+end 'postedRecordCall'
+
+// recordCall is the call of entry with the record of a message and the word says.
+function recordCall(entry ir.Rt, says FullRangeInt) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.subject)
+	args.push(CallArg.word(says))
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(entry)), args: args)
+end 'recordCall'
 
 // CoroutineImage is the box that holds the argument words of a coroutine that has more than its green thread holds: the call
 // that allocates it, its bytes, and where the green thread holds its address.

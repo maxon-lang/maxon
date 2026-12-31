@@ -445,6 +445,42 @@ function receiverConvOf(code Byte) returns ReceiverConv
 	end 'code'
 end 'receiverConvOf'
 
+// WhenKind is what becomes of the record that a When makes. Queued: the When queues it, and gives nothing. Posted: the When
+// gives it, for the runtime to queue later: a message the runtime posts (docs/SUBSET.md, "Stops"). Parked: the runtime queues
+// it as it lets go the sending task, whose place in the mailbox rt.service.reserve gave parked, and the When gives 0; or the
+// send is cancelled, and it gives the word of that case of SendError, having queued nothing and dropped none of the captures.
+export enum WhenKind
+	whenQueued
+	whenPosted
+	whenParked
+end 'WhenKind'
+
+// whenKindText is how the printer writes a WhenKind.
+function whenKindText(v WhenKind) returns String
+	if v == WhenKind.whenQueued then return "queued"
+	if v == WhenKind.whenPosted then return "posted"
+	if v == WhenKind.whenParked then return "parked"
+	panic("ir: a WhenKind with no text")
+end 'whenKindText'
+
+// whenKindCode is the number an instruction holds a WhenKind as, the one Go's WhenKind has.
+function whenKindCode(v WhenKind) returns Byte
+	if v == WhenKind.whenQueued then return 0 as Byte
+	if v == WhenKind.whenPosted then return 1 as Byte
+	if v == WhenKind.whenParked then return 2 as Byte
+	panic("ir: a WhenKind with no number")
+end 'whenKindCode'
+
+// whenKindOf is the WhenKind an instruction holds as a number.
+function whenKindOf(code Byte) returns WhenKind
+	return match code 'code'
+		0 gives WhenKind.whenQueued
+		1 gives WhenKind.whenPosted
+		2 gives WhenKind.whenParked
+		default panic("ir: a number that is no WhenKind")
+	end 'code'
+end 'whenKindOf'
+
 // RawWidth is how many bits a LoadRaw, a StoreRaw or a WordAt moves.
 export enum RawWidth
 	width8
@@ -887,6 +923,9 @@ let flagUnits = 32768 as FlagBits
 // i64.min / -1, and for a Proven one -2147483648 / -1. A signed '/' that is neither Checked nor Proven is Fits; code that never
 // runs may still hold the pair.
 export let flagFits = 65536 as FlagBits
+
+// flagTimed is on a parked When whose record holds an enqueue time (ir.addMark), which the runtime writes as it queues the record.
+let flagTimed = 131072 as FlagBits
 
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
@@ -2557,16 +2596,17 @@ export function newCallRuntime(dst Reg, symbol Rt, argsStart Reg, argsCount Reg,
 	return r
 end 'newCallRuntime'
 
-// When schedules the behaviour Body, a message, on the record of its service, the one register of
-// Service, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue
-// later: a message the runtime posts (docs/SUBSET.md, "Stops").
-function newWhen(dst Reg, body Count, serviceStart Reg, serviceCount Reg, capturesCount Index) returns Instr
+// When makes the record of the behaviour Body, a message, on the record of its service, the one register of
+// Service, capturing Captures, which the record owns once it is queued or posted. Kind says what becomes of the record, and what the When gives.
+function newWhen(dst Reg, kind WhenKind, body Count, serviceStart Reg, serviceCount Reg, capturesCount Index, timed bool) returns Instr
 	var r = Instr.make(Opcode.opWhen)
 	r.dst = dst
+	r.setSub(whenKindCode(kind))
 	r.imm = try body as Word otherwise panic("ir: when body is out of range")
 	r.a = serviceStart
 	r.b = serviceCount
 	r.c = capturesCount
+	if timed then r.flags = r.flags or flagTimed
 	return r
 end 'newWhen'
 
@@ -4399,6 +4439,11 @@ export function callRuntimeOwnedResult(x Instr) returns bool
 	return (x.flags and flagOwnedResult) != 0
 end 'callRuntimeOwnedResult'
 
+export function whenKind(x Instr) returns WhenKind
+	if x.op != Opcode.opWhen then wrongInstr("whenKind", found: x.op)
+	return whenKindOf(x.sub())
+end 'whenKind'
+
 export function whenBody(f IrFunction, x Instr) returns Count
 	if x.op != Opcode.opWhen then wrongInstr("whenBody", found: x.op)
 	return try x.imm as Count otherwise panic("ir: when body is out of range")
@@ -4426,6 +4471,11 @@ export function whenCapturesCount(x Instr) returns Count
 	if x.op != Opcode.opWhen then wrongInstr("whenCapturesCount", found: x.op)
 	return try x.c as Count otherwise panic("ir: when captures is out of range")
 end 'whenCapturesCount'
+
+export function whenTimed(x Instr) returns bool
+	if x.op != Opcode.opWhen then wrongInstr("whenTimed", found: x.op)
+	return (x.flags and flagTimed) != 0
+end 'whenTimed'
 
 export function asyncCallee(f IrFunction, x Instr) returns ast.FuncID
 	if x.op != Opcode.opAsync then wrongInstr("asyncCallee", found: x.op)
@@ -10458,7 +10508,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		return text
 	end 'opCallRuntime'
 	if x.op == Opcode.opWhen 'opWhen'
-		return "{resultText(x.dst)}when {f.bodyName(whenBody(f, x: x))} service [{f.regsText(whenServiceStart(x), count: whenServiceCount(x))}] captures [{f.regsText(whenCapturesStart(x), count: whenCapturesCount(x))}]"
+		var text = "{resultText(x.dst)}when {whenKindText(whenKind(x))} {f.bodyName(whenBody(f, x: x))} service [{f.regsText(whenServiceStart(x), count: whenServiceCount(x))}] captures [{f.regsText(whenCapturesStart(x), count: whenCapturesCount(x))}]"
+		if whenTimed(x) then text = "{text} timed"
+		return text
 	end 'opWhen'
 	if x.op == Opcode.opAsync 'opAsync'
 		var text = "{resultText(x.dst)}async {funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: x))}({f.regsText(asyncArgsStart(x), count: asyncArgsCount(x))})"

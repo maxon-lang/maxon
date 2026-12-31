@@ -7,6 +7,11 @@ function runOracles(p ast.Project, main ir.IrFunction, others ir.IrFunctionList,
 	return runChecked(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: wantFrees, races: true, stdin: "", hash: HashPinning.drawn, sweeping: sweeping)
 end 'runOracles'
 
+// runBare is runOracles of a main that needs no other function, under seed 0, where a turn is one message.
+function runBare(p ast.Project, main ir.IrFunction) returns Outcome
+	return runOracles(p, main: main, others: ir.IrFunctionList.create(0), seed: 0)
+end 'runBare'
+
 function expectOracle(label String, out Outcome, oracle Oracle, fragment String)
 	if out.oracleFailures.count() == 0 'none'
 		panic("{label}: no oracle failed; wanted {oracleName(oracle)}; exit {out.exitCode}, {out.violations.count()} violations, {out.stderr}")
@@ -62,15 +67,16 @@ test 'a message whose handler never starts fails exactly once'
 	expectOracle("never", out: out, oracle: Oracle.exactlyOnce, fragment: "was never handled")
 end 'a message whose handler never starts fails exactly once'
 
-// Under seed 0 a turn is one message: main's second place finds one queued and parks main, and no message is ever queued
-// to let it go.
+// Under seed 0 a turn is one message: main's send finds a place taken, whose message never comes, and parks main, and nothing
+// is ever queued to let it go.
 test 'a run that backpressure alone holds fails progress'
 	var p = ir.irProject()
+	let body = idleFunction(p, name: "never", convs: convs1(ast.Convention.convMutates))
 	var b = Fn.main(p)
 	let svc = b.service(1)
 	b.reserve(svc)
-	b.reserve(svc)
-	let out = runOracles(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0)
+	b.send(body, handle: svc, captures: ir.RegList.create(0))
+	let out = runBare(p, main: b.idle())
 	expectOracle("held", out: out, oracle: Oracle.progress, fragment: "every task parked at a send")
 end 'a run that backpressure alone holds fails progress'
 
@@ -250,7 +256,7 @@ test 'a closed relay leaves its consumer one message more'
 	if relay != turn + 2 then panic("the close of a relay moved its own bound")
 end 'a closed relay leaves its consumer one message more'
 
-// A place let go is parked until its task runs, which no program sees.
+// A task that decides whether it waits holds a parked place of its own, beside those of the tasks that wait.
 test 'a parked place slows nobody but a task past its share where a message is queued'
 	var s = Sending.start()
 	let svc = s.service()
@@ -258,22 +264,22 @@ test 'a parked place slows nobody but a task past its share where a message is q
 	let turn = s.vm.turnLimit
 	s.vm.h.sharedAt(at).parked = 1
 	s.vm.h.sharedAt(at).gate = turn
-	if slowsSenders(s.vm, at: at) then panic("a place of a task that has not run on slows a sender")
+	if slowsSenders(s.vm, at: at) then panic("a place of a task whose message is not queued slows a sender")
 	s.vm.h.sharedAt(at).gate = turn + 1
 	if not slowsSenders(s.vm, at: at) then panic("a turn's worth of places besides a parked one slows nobody")
 	// Nor does a task past its share wait at a service that holds no message, so the send of a cancelled one goes on there too.
 	s.vm.h.sharedAt(at).share = 2
 	s.vm.threadAt(s.vm.cur).sent = 2
-	s.vm.h.sharedAt(at).parked = 1
-	s.vm.h.sharedAt(at).gate = 1
+	s.vm.h.sharedAt(at).parked = 2
+	s.vm.h.sharedAt(at).gate = 2
 	if taskWaits(s.vm, at: at) then panic("a task waits at a service that holds no message")
 	s.vm.h.sharedAt(at).queue.push(1)
 	if not taskWaits(s.vm, at: at) then panic("a task past its share does not wait")
 	s.vm.threadAt(s.vm.cur).sent = 1
 	if taskWaits(s.vm, at: at) then panic("a task waits with room in its share")
 	s.vm.threadAt(s.vm.cur).sent = 2
-	s.vm.h.sharedAt(at).parked = 0
-	s.vm.h.sharedAt(at).gate = 0
+	s.vm.h.sharedAt(at).parked = 1
+	s.vm.h.sharedAt(at).gate = 1
 	if taskWaits(s.vm, at: at) then panic("a task waits beside nobody")
 end 'a parked place slows nobody but a task past its share where a message is queued'
 

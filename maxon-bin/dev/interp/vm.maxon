@@ -605,14 +605,18 @@ end 'Frames'
 // noTimer is a thread's wakeAt while it sleeps on no timer.
 let noTimer = -1 as ir.Word
 
-// SendHold is what a task's send that a receiver slowed holds while the task is parked at it, which its reserve, run again
-// once the task goes on, gives: nothing, its place, or the place it gave back as its coroutine was cancelled, which fails the
-// send with SendError.cancelled.
-enum SendHold
+// SendWait is where the wait of a task's send that a receiver slowed is (strands.maxon), from the parked `when` that joins the
+// receiver's list to the same `when`, run again once the task goes on.
+union SendWait
 	none
-	placed
-	withdrawn
-end 'SendHold'
+	// listed holds the behaviour the `when` made, which is queued as the task is let go, and given its enqueue time then where
+	// timed says that its message holds one.
+	listed(message Count, timed bool)
+	// queued: the task was let go, and its message is in its receiver's queue.
+	queued
+	// cancelled: the cancel of its coroutine gave its place back and discarded its message, so the send fails.
+	cancelled
+end 'SendWait'
 
 // Thread is one running line of execution: main, the body of a behaviour, or a coroutine.
 type Thread
@@ -646,10 +650,9 @@ type Thread
 	var pins as Count
 	// service is the service whose message the thread runs, which the message's start names, or 0.
 	var svc as Count
-	// sendTo is the service a send of the thread took a place in, until the thread schedules its message, or 0.
+	// sendTo is the service a send of the thread took a place in, until its message is queued or discarded, or 0.
 	var sendTo as Count
-	// sendHold is what the send a receiver slowed the thread at holds when its reserve runs again (strands.maxon).
-	var sendHold as SendHold
+	var sendWait as SendWait
 	// sent is how many messages the thread has sent beside others that wait since a service last let it go (sharesTurn).
 	var sent as Count
 	// wakeAt is when the thread's sleep ends on the interpreter's clock, or noTimer.
@@ -690,7 +693,7 @@ type Thread
 	var collecting as Count
 
 	static function new(name Count, behaviour Count) returns Thread
-		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, parkedOn: ParkKind.awaits, parkSubject: 0, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, sendHold: SendHold.none, sent: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: table.noArgs, movedWide: table.WideArgs.none, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, ranChunk: false, joining: 0, reportJob: 0, reportChunk: 0, hold: 0, collecting: 0, parkRow: ir.Rt.rtNone}
+		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, parkedOn: ParkKind.awaits, parkSubject: 0, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, sendWait: SendWait.none, sent: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: table.noArgs, movedWide: table.WideArgs.none, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, ranChunk: false, joining: 0, reportJob: 0, reportChunk: 0, hold: 0, collecting: 0, parkRow: ir.Rt.rtNone}
 	end 'new'
 
 	// poisoned is what the row of a thread that was given back holds in a run that takes no row again.

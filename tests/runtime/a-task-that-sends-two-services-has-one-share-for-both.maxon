@@ -14,8 +14,10 @@ function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
 	let first = newHandService()
 	let second = newHandService()
-	let holdFirst = heldBeside(first)
-	let holdSecond = heldBeside(second)
+	let holdFirst = heldBy(first)
+	let placeFirst = reservedBeside(first)
+	let holdSecond = heldBy(second)
+	let placeSecond = reservedBeside(second)
 	let g = greenSpawn(__Raw.codeAddress("sendsBoth"))
 	greenSetArgument(g, index: 0, value: first)
 	greenSetArgument(g, index: 1, value: second)
@@ -30,26 +32,22 @@ function main() returns ExitCode
 	print("the task waited after {greenArgument(g, index: 2)} messages to the first service\n")
 	holdFirst.ends()
 	_ = greenAwait(g)
-	endsBeside(first)
-	endsBeside(second)
+	placeFirst.givesBack()
+	endsByLast(first)
+	placeSecond.givesBack()
+	endsByLast(second)
 	holdFirst.forget()
 	holdSecond.forget()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'main'
 
-// heldBeside holds a service in a message, with the place of a task that was let go and has not run on in its gate.
-function heldBeside(svc Count) returns Hold
-	let hold = heldBy(svc)
-	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingAdd(serviceParkedUnit, right: 1))
+// reservedBeside gives a held service its share and the place of another task, so that a sender has no more than the share.
+function reservedBeside(svc Count) returns ReservedPlace
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("doesNothing"))
 	shareIs(svc, share: share)
-	return hold
-end 'heldBeside'
-
-function endsBeside(svc Count)
-	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: __Raw.wrappingAdd(serviceParkedUnit, right: 1)))
-	endsByLast(svc)
-end 'endsBeside'
+	return place
+end 'reservedBeside'
 
 function sendsBoth(g Count) returns Count
 	sends(g, service: 0, n: 3)

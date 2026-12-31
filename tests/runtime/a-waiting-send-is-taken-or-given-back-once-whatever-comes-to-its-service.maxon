@@ -1,0 +1,166 @@
+// A task that has to wait at its send has its message made, and one of six things comes to the service: a start that passes the task's mark, an
+// empty queue, a mute, a stop that runs what is queued, a stop at once, or a cancel of the task. It comes while the task is on the service's
+// list, or while it has its place and has yet to come to the lock of the list (testHoldListing). Whatever comes, the message is queued once and
+// runs, or the send fails and the message never runs, and the service has no place left; the messages of two tasks that wait run in the
+// order they waited. A message with an enqueue time has that of its queueing, not of its send.
+// The held task keeps its processor, so one processor cannot hold it.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// processors: 2 or more
+//> on the list, a start: 2 of 2 sends taken, in order
+//> on the list, an empty queue: 2 of 2 sends taken, in order
+//> on the list, a mute: 2 of 2 sends taken, in order
+//> on the list, a stop: 2 of 2 sends taken, in order
+//> on the list, a stop at once: 2 of 2 sends taken, in order
+//> on the list, a cancel: 1 of 2 sends taken
+//> before the list, a start: 1 of 1 sends taken
+//> before the list, an empty queue: 1 of 1 sends taken
+//> before the list, a mute: 1 of 1 sends taken
+//> before the list, a stop: 1 of 1 sends taken
+//> before the list, a stop at once: 1 of 1 sends taken
+//> before the list, a cancel: 0 of 1 sends taken
+//> a waiting message is as old as its queueing
+
+enum Arrival
+	start
+	emptyQueue
+	mute
+	stop
+	stopAtOnce
+	cancel
+end 'Arrival'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	for listed in [true, false] 'states'
+		for arrival in Arrival.allCases 'arrivals'
+			comes(arrival, listed: listed)
+		end 'arrivals'
+	end 'states'
+	stamped()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function stamped()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine)
+	let told = newWord()
+	let g = greenSpawn(__Raw.codeAddress("sendsStamped"))
+	greenSetArgument(g, index: 0, value: svc)
+	greenSetArgument(g, index: 1, value: told)
+	greenReady(g)
+	awaitSlowed(g)
+	let waited = serviceNow()
+	hold.ends()
+	if greenAwait(g) != 0 then panic("a send that nothing cancels is refused")
+	endsByLast(svc)
+	let stamp = __Raw.loadAcquire(told, offset: 0)
+	if stamp < waited or stamp > serviceNow() then panic("a message that waited is stamped {stamp}, and was queued after {waited}")
+	hold.forget()
+	free(told)
+	print("a waiting message is as old as its queueing\n")
+end 'stamped'
+
+// sendsStamped sends one message with an enqueue time, which is stale as the task comes to wait.
+function sendsStamped(g Count) returns Count
+	let svc = greenArgument(g, index: 0)
+	if serviceReserve(handleOf(svc)) != sendWaits then panic("a send to a service that is behind does not wait")
+	let record = handRecordOf(svc, code: __Raw.codeAddress("tellsStamp"), word: greenArgument(g, index: 1))
+	__Raw.storeWord(record, offset: enqueuedAtOffset(), value: 0)
+	return servicePark(record, stamps: set)
+end 'sendsStamped'
+
+function tellsStamp(record Count) returns Count
+	handStarts(record)
+	__Raw.storeRelease(handWord(record), offset: 0, value: __Raw.loadWord(record, offset: enqueuedAtOffset()))
+	handEnds(record)
+	return 0
+end 'tellsStamp'
+
+function comes(arrival Arrival, listed bool)
+	let scheduler = schedulerOfThread()
+	let svc = newHandService()
+	let ended = serviceStopped(handleOf(svc))
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine - 1)
+	// Where a start is to let the task go, the service stands in this message with others still queued, so that its queue is not empty.
+	let after = Hold.queued(svc)
+	let tally = Tally.make(1)
+	let second = Tally.make(1)
+	if not listed then testHoldsChange(scheduler, clear: 0, add: testHoldListing)
+	let task = startsSends(svc, tally: tally, n: 1)
+	var sends = 1 as Count
+	var other = noGreen
+	if listed 'both'
+		awaitSlowed(task)
+		other = startSender(svc, tally: second)
+		sends = 2
+	end 'both' else 'held'
+		enterBlocking()
+		holdUntil(scheduler, hold: testHoldListing, bits: testEndHeld, value: testEndHeld)
+		exitBlocking()
+		if waitsOn(svc, g: task) then panic("the task was listed before its hold")
+	end 'held'
+	let closes = arrival == Arrival.stop or arrival == Arrival.stopAtOnce
+	match arrival 'arrives'
+		start then passesMark(svc, hold: hold, after: after)
+		emptyQueue then hold.ends()
+		mute then muteService(svc)
+		stop then closed(shutdownRecord(svc))
+		stopAtOnce then closed(stopNowRecord(svc))
+		cancel then asyncRequestCancel(task)
+	end 'arrives'
+	if not listed 'goesOn'
+		testHoldsChange(scheduler, clear: testHoldListing, add: 0)
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	end 'goesOn'
+	if arrival == Arrival.mute then clearGateFlag(svc, flag: serviceMuted)
+	if closes then handEndQueued(svc)
+	// Before the service runs on, which could leave the cancelled task nothing to wait for.
+	if arrival == Arrival.cancel then awaitSent(task)
+	hold.ends()
+	after.ends()
+	var taken = greenAwait(task)
+	if listed then taken = __Raw.wrappingAdd(taken, right: greenAwait(other))
+	if not closes then handPlace(svc, code: __Raw.codeAddress("closes"))
+	_ = asyncAwait(ended)
+	let ran = __Raw.wrappingAdd(tally.count(), right: second.count())
+	if ran != taken then panic("{taken} sends were taken, and {ran} of their messages ran")
+	let inOrder = taken == 2
+	if inOrder and tally.startOf(0) >= second.startOf(0) then panic("the message of the task that waited longer ran last")
+	let places = __Raw.loadAcquire(svc, offset: serviceGateOffset) and (serviceQueued or serviceParked)
+	if places != 0 then panic("a service that ended has {places} places left")
+	print("{"on" if listed else "before"} the list, {named(arrival)}: {taken} of {sends} sends taken{", in order" if inOrder else ""}\n")
+	hold.forget()
+	after.forget()
+	tally.forget()
+	second.forget()
+end 'comes'
+
+// passesMark has the service come to a message with another behind it, which is past what lay ahead of the task.
+function passesMark(svc Count, hold Hold, after Hold)
+	handPlace(svc, code: __Raw.codeAddress("doesNothing"))
+	hold.ends()
+	after.awaits()
+end 'passesMark'
+
+function closed(now bool)
+	if not now then panic("the service was closed before")
+end 'closed'
+
+function named(arrival Arrival) returns String
+	return match arrival 'name'
+		start gives "a start"
+		emptyQueue gives "an empty queue"
+		mute gives "a mute"
+		stop gives "a stop"
+		stopAtOnce gives "a stop at once"
+		cancel gives "a cancel"
+	end 'name'
+end 'named'
+
+// unsupported-targets: wasm32-wasi

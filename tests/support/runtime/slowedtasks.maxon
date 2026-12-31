@@ -188,43 +188,50 @@ export function shareIs(svc Count, share Count)
 	unlock(svc, offset: serviceMutedLockOffset)
 end 'shareIs'
 
-// LetGo is a service that is held in a message once it has let go the one task it slowed, a coroutine of main's that cannot run while main
-// keeps their strand: the task's place stays parked, so a sender beside it has only its share. The service is not behind.
-export type LetGo
-	let first as Hold
-	let second as Hold
+// ReservedPlace is the send of a task that has reserved and not yet come to the lock of its service's list (serviceReserve has answered
+// sendWaits): its place is parked, so a task beside it has only its share, though the service need not be behind.
+export type ReservedPlace
+	let message as Count
 
-	export static function make(svc Count) returns Self
-		let first = heldBy(svc)
-		fills(svc, n: slowingLine - 1)
-		return Self{first: first, second: Hold.queued(svc)}
-	end 'make'
+	export static function taken(svc Count, code Count, word Count = 0) returns Self
+		_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: reservedUnits)
+		let message = handRecordOf(svc, code: code, word: word)
+		// No enqueue time (queueParked).
+		__Raw.storeWord(requestSlot(message), offset: requestNextOffset, value: unset)
+		return Self{message: message}
+	end 'taken'
 
-	// letsGo has the coroutine that names itself in the word at task slowed and let go, and so many messages queued behind the hold.
-	export function letsGo(svc Count, task Count, behind Count)
-		Scheduler.yield()
-		let g = __Raw.loadAcquire(task, offset: 0)
-		awaitSlowed(g)
-		self.first.ends()
-		self.second.awaits()
-		if waitsOn(svc, g: g) then panic("a service that has started all of its messages keeps a task")
-		if slowsSenders(svc) then panic("a service that has started all of its messages is behind")
-		fills(svc, n: behind)
-	end 'letsGo'
+	// record is the message's record, for another green thread to have the place by (of).
+	export function record() returns Count
+		return self.message
+	end 'record'
 
-	export function goesWord() returns Count
-		return self.second.goesWord()
-	end 'goesWord'
+	export static function of(record Count) returns Self
+		return Self{message: record}
+	end 'of'
 
-	export function ends()
-		self.second.ends()
-	end 'ends'
+	// queues is what the task does where it finds nothing to wait for (servicePark).
+	export function queues(consumes self)
+		let svc = self.service()
+		lock(svc, offset: serviceMutedLockOffset)
+		let idle = queueParked(svc, record: self.message)
+		unlock(svc, offset: serviceMutedLockOffset)
+		if idle then schedPush(self.message)
+	end 'queues'
 
-	export function forget(consumes self)
-		self.first.forget()
-		self.second.forget()
-	end 'forget'
-end 'LetGo'
+	// givesBack is what a cancel of the task does (cancelledLeaves), at a service that is open.
+	export function givesBack(consumes self)
+		_ = __Raw.atomicAdd(self.service(), offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: reservedUnits))
+		freeUncounted(self.message)
+	end 'givesBack'
+
+	function service() returns Count
+		return __Raw.loadWord(self.message, offset: recordWordOffset(0))
+	end 'service'
+end 'ReservedPlace'
+
+// A place in the gate, counted among the parked ones too.
+let reservedUnits = serviceParkedUnit or 1
 
 // putInBatches is how many entries went on the global run queue beside another in their batch.
 function putInBatches(scheduler Count) returns Count

@@ -1,0 +1,96 @@
+// Tasks send one service more than slows them, each message with a text of its own and a token that no send may drop, and a cancel ends some of
+// them as they send. Whether the cancel finds a task before it waits, on the service's list, or let go with its message queued, the arguments
+// go one way: the handler has them, or the failed send gives them back. Each token is ended once, each text is whole wherever it comes, and none
+// is freed twice or left. The text is the first word of a message after its service.
+//> every token was ended once, by the service or by its sender
+// model-harness: processors 1 2 3 4, steps 4000000
+
+let tasks = 3 as Count
+
+let sendsEach = 45 as Count
+
+type Token
+	let id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self) returns Count
+		return self.id
+	end 'end'
+end 'Token'
+
+service Taker has stopPolicy Drain
+	var sum as Count
+
+	static function create() returns Self
+		return Self{sum: 0}
+	end 'create'
+
+	export function take(mutates self, consumes text String, consumes token Token)
+		expectText(text, id: token.id)
+		self.sum = __Raw.wrappingAdd(self.sum, right: token.end())
+	end 'take'
+
+	export function total() returns Count
+		return self.sum
+	end 'total'
+end 'Taker'
+
+typealias SumPromise = Promise with (Count)
+
+typealias SumPromises = Array with SumPromise
+
+function main() returns ExitCode
+	let taker = spawn Taker.create()
+	var sending = SumPromises.create(0)
+	for task in 0 upto tasks 'tasks'
+		sending.push(async sends(taker.handle, first: task * sendsEach + 1))
+	end 'tasks'
+	Scheduler.yield()
+	for task in 0 upto sending.count() 'cancels'
+		if task != 0 then sending.get(task).requestCancel()
+	end 'cancels'
+	var ended = 0 as Count
+	for one in sending.drain() 'sent'
+		ended = __Raw.wrappingAdd(ended, right: await one)
+	end 'sent'
+	ended = __Raw.wrappingAdd(ended, right: try await taker.total() otherwise panic("a running service answers"))
+	taker.stop()
+	let last = tasks * sendsEach
+	let all = last * (last + 1) / 2
+	if ended != all then panic("the tokens that were ended add up to {ended}, not {all}")
+	print("every token was ended once, by the service or by its sender\n")
+	return 0
+end 'main'
+
+// sends sends its share of the tokens, and gives the sum of those that came back.
+function sends(consumes to Taker.handle, first Count) returns Count
+	var back = 0 as Count
+	for index in 0 upto sendsEach 'each'
+		let id = __Raw.wrappingAdd(first, right: index)
+		try to.take(textOf(id), token: Token.make(id)) otherwise (e) 'back'
+			match consumes e 'why'
+				serviceStopped(_, token) then back = __Raw.wrappingAdd(back, right: token.end())
+				cancelled(text, token) then back = __Raw.wrappingAdd(back, right: cameBack(text, token: token))
+			end 'why'
+		end 'back'
+	end 'each'
+	return back
+end 'sends'
+
+function cameBack(text String, consumes token Token) returns Count
+	expectText(text, id: token.id)
+	return token.end()
+end 'cameBack'
+
+function textOf(id Count) returns String
+	return "a text that lies in a buffer of its own, number {id}"
+end 'textOf'
+
+function expectText(text String, id Count)
+	if text != textOf(id) then panic("the text of another send came with token {id}")
+end 'expectText'
+
+// unsupported-targets: wasm32-wasi

@@ -1,7 +1,7 @@
-// A task slowed at its send holds a place in the gate that it took before the service was asked to stop, and queues its message only
-// after a message posted behind the end has started. That one is dropped, though a place is left in the gate: the behaviour that ends
+// A task slowed at its send holds a place in the gate that it took before the service was asked to stop, and comes to the lock of the service's
+// list, where it finds it closed and queues its message, only after a message posted behind the end has started. That one is dropped, though a place is left in the gate: the behaviour that ends
 // the state has started, and its mark says so (serviceEndStart). The slowed message still runs, or is the stop's to drop, and the
-// service ends after it. The service is held in its first message until its sender is parked, the end is queued and the post is behind
+// service ends after it. The service is held in its first message until its sender has its place, the end is queued and the post is behind
 // it, so no schedule moves the post ahead of the end.
 // with: runtime/calls
 // with: runtime/handservices
@@ -101,7 +101,7 @@ function holds(sent Count)
 	inCallUntilSet(__Raw.wrappingAdd(sent, right: sentHeldOffset), goes: __Raw.wrappingAdd(sent, right: sentGoesOffset))
 end 'holds'
 
-// slowedSender is a task parked at its send to the held service.
+// slowedSender is a task that has its place, parked, at the held service.
 function slowedSender(sent Count) returns Count
 	let slowed = greenSpawn(__Raw.codeAddress("sendsLate"))
 	greenSetArgument(slowed, index: 0, value: sent)
@@ -111,16 +111,16 @@ function slowedSender(sent Count) returns Count
 end 'slowedSender'
 
 function placeIsParked(svc Count) returns Count
-	return set if __Raw.loadAcquire(svc, offset: serviceMutedOffset) != noSender else unset
+	return set if parkedPlaces(__Raw.loadAcquire(svc, offset: serviceGateOffset)) != 0 else unset
 end 'placeIsParked'
 
-// sendsLate takes its place where the service slows it, and queues its message once it may.
+// sendsLate takes its place where the service slows it, and goes on with its message once it may.
 function sendsLate(g Count) returns Count
 	let sent = greenArgument(g, index: 0)
 	let svc = __Raw.loadWord(sent, offset: sentServiceOffset)
-	if serviceReserve(handleOf(svc)) != svc then panic("a send before the stop was refused")
+	if serviceReserve(handleOf(svc)) != sendWaits then panic("a send to a service that is behind does not wait")
 	watchUntil(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(sent, right: sentQueuesOffset))
-	serviceAcquire(recordOn(svc, sent: sent, code: __Raw.codeAddress("late")), goesOn: unset)
+	if servicePark(recordOn(svc, sent: sent, code: __Raw.codeAddress("late")), stamps: unset) != 0 then panic("a send that a stop let go was refused")
 	return 0
 end 'sendsLate'
 

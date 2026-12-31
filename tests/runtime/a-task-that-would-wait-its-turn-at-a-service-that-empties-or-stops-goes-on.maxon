@@ -1,7 +1,7 @@
 // A task past its share has its place, parked, and is held before the lock of the service's list (testHoldListing) while the service handles
 // all it holds: the release that empties the queue takes the lock, finds nobody on the list and is over. No start is left to let the task go,
 // so it decides again under the lock and goes on. In the other round the service is closed meanwhile, which slows nobody.
-// Another task's place, let go and not run on, stands beside it throughout: a coroutine of main's, whose strand main keeps.
+// Another task's place, reserved and not queued until the round ends, stands beside it throughout.
 // The held task keeps its processor, so one processor cannot hold the case.
 // with: runtime/calls
 // with: runtime/cancelledloops
@@ -23,12 +23,11 @@ end 'main'
 function decides(name String, closes bool)
 	let scheduler = schedulerOfThread()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(3)
-	let task = newWord()
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	let released = newWord()
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: 1)
+	fills(svc, n: 1)
 	shareIs(svc, share: 1)
 	testHoldsChange(scheduler, clear: 0, add: testHoldListing)
 	let sender = startsSends(svc, tally: tally, n: 2)
@@ -49,7 +48,7 @@ function decides(name String, closes bool)
 	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
 	if waitsAtSend(sender) then panic("a task waits at a service that {name}")
 	if closes then hold.ends()
-	if not (await waiting) then panic("a send whose task was let go lost its place")
+	place.queues()
 	if greenAwait(sender) != 2 then panic("a send that nothing cancels is refused")
 	if closes 'ends'
 		handEndQueued(svc)
@@ -60,7 +59,6 @@ function decides(name String, closes bool)
 	if tally.count() != 3 then panic("the service handled {tally.count()} of 3 messages")
 	hold.forget()
 	tally.forget()
-	free(task)
 	free(released)
 	print("a service that {name} meanwhile holds no task\n")
 end 'decides'

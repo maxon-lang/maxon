@@ -485,6 +485,31 @@ function sending(mutates p ast.Project, owned bool, asReply bool) returns IrFunc
 	return b.b.finish()
 end 'sending'
 
+// whenOf is sending whose when is of the kind, and has a register for what it gives where received.
+function whenOf(mutates p ast.Project, kind WhenKind, received bool) returns IrFunction
+	var f = sending(p, owned: true, asReply: false)
+	let dst = f.newReg(IrKind.kindScalar) if received else noReg
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != Opcode.opWhen then continue 'instrs'
+		let given = newWhen(dst, kind: kind, body: whenBody(f, x: x), serviceStart: x.a, serviceCount: x.b, capturesCount: x.c, timed: false)
+		f.instrs.set(k, value: given)
+	end 'instrs'
+	return f
+end 'whenOf'
+
+test 'a when has a register exactly where its kind gives something'
+	var p = irProject()
+	for (kind, answers) in [(WhenKind.whenQueued, false), (WhenKind.whenPosted, true), (WhenKind.whenParked, true)] 'kinds'
+		let label = whenKindText(kind)
+		let right = whenOf(p, kind: kind, received: answers)
+		expectVerified(label, p: p, f: right, optimized: false)
+		let wrong = whenOf(p, kind: kind, received: not answers)
+		let fault = "has no register for what it gives" if answers else "gives nothing, and has a register"
+		bpRefused(label, p: p, f: wrong, fragment: "a {label} when, {fault}")
+	end 'kinds'
+end 'a when has a register exactly where its kind gives something'
+
 test 'the behaviour of a message owns exactly the captures that its when gives away'
 	var p = irProject()
 	let given = sending(p, owned: true, asReply: false)

@@ -1,7 +1,7 @@
-// While a task waits, or was let go and has not run, any other task sends the service its share of messages and then waits its turn behind it,
-// though the service is not behind. The task let go is a coroutine of main's, which cannot run while main keeps their strand, on any number of
-// processors, and the share is one message, or two in the first round:
-// - main's third send waits, its message starts after the coroutine's, and it is the first of main's next share;
+// While a task waits, or has reserved and not come to the lock, any other task sends the service its share of messages and then waits its
+// turn behind it, though the service is not behind. The other task's place is reserved by hand, and the share is one message, or two in the
+// first round:
+// - main's third send waits, its message starts after the one of the task that had reserved, and it is the first of main's next share;
 // - a sender that waits so leaves underLoad() false and a policy that refuses taking messages; its cancel gives its place back, and one that
 //   was cancelled before its send is refused, with no place left;
 // - a service on the list takes the share away, so a task beside both sends on;
@@ -10,7 +10,7 @@
 // with: runtime/cancelledloops
 // with: runtime/handservices
 // with: runtime/slowedtasks
-//> main's third message started after the one of the task let go
+//> main's third message started after the one of the task that had reserved
 //> a sender past its share waited beside 11 messages, and the service was not behind
 //> the tasks beside a listed service have no share
 //> a task that decides beside nobody, or with room in its share, goes on
@@ -44,14 +44,12 @@ end 'main'
 
 function mainWaits()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(1)
 	let own = Tally.make(3)
-	let task = newWord()
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	let sent = newWord()
-	let queuedToo = newWord()
-	let waiting = async sendsAndTells(svc, tally: tally.word(), task: task, told: queuedToo)
-	hold.letsGo(svc, task: task, behind: queued)
+	fills(svc, n: queued)
 	shareIs(svc, share: 2)
 	for _ in 0 upto 2 'share'
 		if not handSend(svc, code: __Raw.codeAddress("counts"), word: own.word()) then panic("a send that nothing cancels is refused")
@@ -61,37 +59,27 @@ function mainWaits()
 	greenSetArgument(guard, index: 0, value: greenCurrent())
 	greenSetArgument(guard, index: 1, value: sent)
 	greenSetArgument(guard, index: 2, value: hold.goesWord())
-	greenSetArgument(guard, index: 3, value: queuedToo)
+	greenSetArgument(guard, index: 3, value: place.record())
 	greenReady(guard)
 	if not handSend(svc, code: __Raw.codeAddress("counts"), word: own.word()) then panic("a send that nothing cancels is refused")
 	if __Raw.loadWord(greenCurrent(), offset: greenSentOffset) != 1 then panic("the message that a task waited with is not the first of its share")
 	opens(sent)
-	if not (await waiting) then panic("a send whose task was let go lost its place")
 	_ = greenAwait(guard)
 	endsByLast(svc)
 	if tally.startOf(0) > own.startOf(2) then panic("a task's message went before that of one that waited longer")
 	hold.forget()
 	tally.forget()
 	own.forget()
-	free(task)
 	free(sent)
-	free(queuedToo)
-	print("main's third message started after the one of the task let go\n")
+	print("main's third message started after the one of the task that had reserved\n")
 end 'mainWaits'
 
-// sendsAndTells is sendsOne, and sets the word at told once its message is queued.
-function sendsAndTells(svc Count, tally Count, task Count, told Count) returns bool
-	let taken = sendsOne(svc, tally: tally, task: task)
-	opens(told)
-	return taken
-end 'sendsAndTells'
-
-// goesOnceMainWaits opens the service's hold once main waits at its send and the coroutine, which has main's strand then, has queued its
-// message, and fails where main's send goes on instead.
+// goesOnceMainWaits queues the reserved place's message once main waits at its send and then opens the service's hold, and fails where
+// main's send goes on instead.
 function goesOnceMainWaits(g Count) returns Count
 	watchUntil(__Raw.codeAddress("mainWaitsOrSent"), argument: g)
 	if __Raw.loadAcquire(greenArgument(g, index: 1), offset: 0) == set then panic("a task sent past its share beside one that waits")
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: greenArgument(g, index: 3))
+	ReservedPlace.of(greenArgument(g, index: 3)).queues()
 	opens(greenArgument(g, index: 2))
 	return 0
 end 'goesOnceMainWaits'
@@ -103,12 +91,10 @@ end 'mainWaitsOrSent'
 
 function waitsBesideFew()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(3)
-	let task = newWord()
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
 	let load = newWord()
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: 0)
 	shareIs(svc, share: 1)
 	if not handOffer(svc, code: __Raw.codeAddress("tellsLoad"), word: load) then panic("a policy refused a message of a service that has none")
 	fills(svc, n: queued - 1)
@@ -119,7 +105,6 @@ function waitsBesideFew()
 	if slowsSenders(svc) then panic("a task that waits for its turn makes the service behind")
 	if not handOffer(svc, code: __Raw.codeAddress("doesNothing")) then panic("a policy refused a message for a task that waits for its turn")
 	asyncRequestCancel(sender)
-	// Main awaits neither before it ends the hold, since the coroutine would run meanwhile.
 	if waitsOn(svc, g: sender) or waitsAtSend(sender) then panic("a cancelled task waits for its turn")
 	let before = __Raw.loadAcquire(svc, offset: serviceGateOffset)
 	let refused = greenSpawn(__Raw.codeAddress("sendsCancelled"))
@@ -133,18 +118,17 @@ function waitsBesideFew()
 	watchUntil(__Raw.codeAddress("isTold"), argument: load)
 	if greenAwait(sender) != 1 then panic("the send of a task cancelled as it waited for its turn was taken")
 	if greenAwait(refused) != 1 then panic("the send past its share of a cancelled task was taken")
-	if not (await waiting) then panic("a send whose task was let go lost its place")
+	place.queues()
 	endsByLast(svc)
 	if tally.count() != 3 then panic("the service handled {tally.count()} of the senders' messages")
 	if __Raw.loadWord(load, offset: 0) != set then panic("underLoad() is true beside a few messages and a task that waits for its turn")
 	hold.forget()
 	tally.forget()
-	free(task)
 	free(load)
 	print("a sender past its share waited beside {queued + 1} messages, and the service was not behind\n")
 end 'waitsBesideFew'
 
-// tellsLoad says whether the service is under no load, set, or under load, loaded, while the coroutine's place is parked still.
+// tellsLoad says whether the service is under no load, set, or under load, loaded, while the reserved place is parked still.
 function tellsLoad(record Count) returns Count
 	handStarts(record)
 	__Raw.storeRelease(handWord(record), offset: 0, value: loaded if serviceUnderLoad() else set)
@@ -168,11 +152,10 @@ end 'sendsCancelled'
 
 function besideService()
 	let svc = newHandService()
-	let hold = LetGo.make(svc)
+	let hold = heldBy(svc)
 	let tally = Tally.make(pastShare + 2)
-	let task = newWord()
-	let waiting = async sendsOne(svc, tally: tally.word(), task: task)
-	hold.letsGo(svc, task: task, behind: queued)
+	let place = ReservedPlace.taken(svc, code: __Raw.codeAddress("counts"), word: tally.word())
+	fills(svc, n: queued)
 	shareIs(svc, share: 1)
 	let few = Hold.queued(svc)
 	fills(svc, n: slowingLine - queued - 1)
@@ -189,7 +172,7 @@ function besideService()
 	let beside = startsSends(svc, tally: tally, n: pastShare)
 	if waitsAtSend(beside) then panic("a task beside a listed service has a share")
 	few.ends()
-	if not (await waiting) then panic("a send whose task was let go lost its place")
+	place.queues()
 	_ = greenAwait(alone)
 	_ = greenAwait(beside)
 	sender.stop()
@@ -197,7 +180,6 @@ function besideService()
 	hold.forget()
 	few.forget()
 	tally.forget()
-	free(task)
 	free(name)
 	print("the tasks beside a listed service have no share\n")
 end 'besideService'
@@ -219,9 +201,7 @@ function decidesAgain()
 	if waitsItsTurn(svc, g: g) then panic("a task waits its turn with room in its share")
 	shareIs(svc, share: noShare)
 	if waitsItsTurn(svc, g: g) then panic("a task waits its turn at a service that gives no share")
-	for _ in 0 upto 2 'back'
-		unparkPlace(svc)
-	end 'back'
+	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: __Raw.wrappingSub(0, right: 2 * serviceParkedUnit))
 	hold.ends()
 	endsByLast(svc)
 	hold.forget()

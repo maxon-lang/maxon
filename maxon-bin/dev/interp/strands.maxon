@@ -416,23 +416,36 @@ function endThreadWaits(mutates vm Vm, row Count, t Count)
 end 'endThreadWaits'
 
 // sendWaitCancelled is what the cancel of a coroutine's promise does to its thread, and says whether that thread was parked at a
-// send to a service that slows it: its entry and its mark come off the receiver's list, its place is given back, and its send
-// fails with cancelled (resumedSend), as the runtime's cancelSendWait. A parked task's place is one no mark counts
-// (countedAhead), so no mark moves. A closed receiver has let every sender go, so it is open here.
+// send to a service that slows it: its entry and its mark come off the receiver's list, its message is discarded, which was queued
+// nowhere, its place is given back, and its send fails with cancelled (parkedSend), as the runtime's cancelSendWait. A parked
+// task's place is one no mark counts (countedAhead), so no mark moves. A closed receiver has let every sender go, so it is open
+// here.
 function sendWaitCancelled(mutates vm Vm, t Count) returns bool
 	if not vm.threadAt(t).parked or vm.threadAt(t).parkedOn != ParkKind.send then return false
-	let d = vm.h.oDataAt(vm.threadAt(t).parkSubject)
-	let entry = taskSender(t)
-	removeSender(vm.h.sharedAt(d), entry: entry)
-	unparkPlace(vm.h.sharedAt(d))
-	vm.h.sharedAt(d).gate = try vm.h.sharedAt(d).gate - 1 otherwise panic("interp: a parked task without its place")
-	// The place it held is in the most the queue held, so the task is a sender to the queue bound, whether or not a message
-	// of it is ever queued.
-	_ = pairOf(vm, from: entry, to: vm.threadAt(t).parkSubject)
-	vm.threadAt(t).sendHold = SendHold.withdrawn
+	let receiver = vm.threadAt(t).parkSubject
+	removeSender(vm.h.sharedAt(vm.h.oDataAt(receiver)), entry: taskSender(t))
+	let wait = exchange(vm.threadAt(t).sendWait, value: SendWait.cancelled)
+	match wait 'wait'
+		listed(message, _) then giveRowBack(vm, kind: RowKind.behaviours, at: message)
+		none or
+		queued or
+		cancelled then panic("interp: a task parked at a send holds no message")
+	end 'wait'
+	giveBackPlace(vm, t: t, receiver: receiver)
 	readyThread(vm, t: t)
 	return true
 end 'sendWaitCancelled'
+
+// giveBackPlace gives back the parked place of task t, whose send to receiver a cancel ends with nothing of it queued. The place
+// it held is in the most the queue held, so the task is a sender to the queue bound, whether or not a message of it is ever
+// queued.
+function giveBackPlace(mutates vm Vm, t Count, receiver Count)
+	let at = vm.h.oDataAt(receiver)
+	unparkPlace(vm.h.sharedAt(at))
+	vm.h.sharedAt(at).gate = try vm.h.sharedAt(at).gate - 1 otherwise panic("interp: a parked task without its place")
+	vm.threadAt(t).sendTo = 0
+	_ = pairOf(vm, from: taskSender(t), to: receiver)
+end 'giveBackPlace'
 
 // dropOutcome drops what a finished promise's function or message gave that no await took: its value and its error.
 function dropOutcome(mutates vm Vm, row Count) throws Halt
@@ -936,58 +949,115 @@ function refusedClosed(mutates vm Vm, x ir.Instr, gate Count) returns bool
 	return true
 end 'refusedClosed'
 
-// entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, or would slow a task
-// whose coroutine was cancelled, which it gives as the case of SendError plus 1, and else gives the service's record
-// (recordWord), and slows the sender of a service that is behind or muted (senderSlowed), or a task that has sent its share while others
-// wait, as the runtime's serviceReserve.
+// sendWaits is the word rt.service.reserve gives a task that is to wait, below the least record (recordWord).
+let sendWaits = 4 as ir.Word
+
+// entryServiceReserve takes a place in a service's mailbox for a message, unless the service is shut down, which it gives as the
+// case of SendError plus 1, and else gives the service's record (recordWord), and lists a service that sends to one that is behind
+// or muted (listService). A task that is to wait, at a service that is behind or, its share spent, beside another that waits, has
+// its place parked and is told so (sendWaits), for its `when` to decide again (parkedSend), as the runtime's serviceReserve.
 function entryServiceReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let resumed = try resumedSend(vm, f: f, x: x)
-	if resumed then return
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
 	let at = vm.h.oDataAt(svc)
 	let gate = vm.h.sharedAt(at).gate
 	if refusedClosed(vm, x: x, gate: gate) then return
 	let behind = slowsSenders(vm, at: at)
-	let isTask = messageOf(vm, t: vm.cur) == 0
-	let shares = isTask and not behind and vm.h.sharedAt(at).parked > 0 and vm.h.sharedAt(at).share != noShare
-	let spent = shares and vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share
-	let slowing = taskWaits(vm, at: at) if isTask else behind
-	if isTask and slowing and isCancelled(vm) 'cancelled'
-		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
-		return
-	end 'cancelled'
-	if shares then vm.threadAt(vm.cur).sent = 1 if spent else table.successor(vm.threadAt(vm.cur).sent)
+	let sender = messageOf(vm, t: vm.cur)
+	let shares = sender == 0 and not behind and vm.h.sharedAt(at).parked > 0 and vm.h.sharedAt(at).share != noShare
+	let spent = shares and shareSpent(vm, at: at)
+	if shares and not spent then vm.threadAt(vm.cur).sent = table.successor(vm.threadAt(vm.cur).sent)
 	takePlace(vm.h.sharedAt(at), turn: vm.turnLimit)
-	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
 	noteReserved(vm, receiver: svc)
-	if slowing then senderSlowed(vm, receiver: svc)
+	if sender == 0 and (behind or spent) 'waits'
+		vm.h.sharedAt(at).parked = table.successor(vm.h.sharedAt(at).parked)
+		giveNum(vm, x: x, n: sendWaits)
+		return
+	end 'waits'
+	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
+	if behind 'behind'
+		listService(vm, receiver: svc, sender: sender)
+		checkClosedUnheld(vm, svc: sender)
+	end 'behind'
 end 'entryServiceReserve'
 
-// taskWaits is whether a send of the task that runs waits at a service, and so fails where the task was cancelled: the service is behind, or
-// the task has sent its share while others wait, as the runtime's waitsItsTurn. A service that holds no message holds nobody, since none of
-// its starts would let the task go.
+// entryServiceWaitedOn gives the record of the service whose reserve told the thread that runs to wait, which the `when` of its
+// message names.
+function entryServiceWaitedOn(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let svc = vm.threadAt(vm.cur).sendTo
+	if svc == 0 then panic("interp: rt.service.waitedOn of a thread that holds no place")
+	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
+end 'entryServiceWaitedOn'
+
+// parkedSend is the `when` of a send whose reserve told the task to wait, as the runtime's servicePark. Where the service holds it
+// no longer the task goes on, its message queued. Where it waits and its coroutine was cancelled, its place is given back and no
+// behaviour is made, so what the `when` captures stays the task's. Else it joins the receiver's list with the behaviour made here
+// and parks until it is let go (letTaskGo) or cancelled (sendWaitCancelled), and the `when`, run again, gives which: 0, or the
+// case of a cancelled send.
+function parkedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let wait = exchange(vm.threadAt(vm.cur).sendWait, value: SendWait.none)
+	match wait 'wait'
+		none then try decideSend(vm, f: f, x: x)
+		listed(_, _) panic("interp: a parked send runs again while its task is on the list")
+		queued then vm.setNum(x.dst, n: 0)
+		cancelled then vm.setNum(x.dst, n: caseWord(ast.sendCancelled))
+	end 'wait'
+end 'parkedSend'
+
+function decideSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let svc = try behaviourService(vm, f: f, x: x)
+	let at = vm.h.oDataAt(svc)
+	let waits = taskWaits(vm, at: at)
+	if waits and isCancelled(vm) 'cancelled'
+		giveBackPlace(vm, t: vm.cur, receiver: svc)
+		vm.setNum(x.dst, n: caseWord(ast.sendCancelled))
+		return
+	end 'cancelled'
+	let b = try addBehaviour(vm, f: f, x: x, svc: svc)
+	if not waits 'goesOn'
+		queueLetGo(vm, t: vm.cur, b: b, timed: ir.whenTimed(x))
+		vm.setNum(x.dst, n: 0)
+		return
+	end 'goesOn'
+	listSender(vm.h.sharedAt(at), entry: taskSender(vm.cur))
+	vm.threadAt(vm.cur).sendWait = SendWait.listed(b, timed: ir.whenTimed(x))
+	waitHere(vm, reason: ParkKind.send, subject: svc)
+end 'decideSend'
+
+// letTaskGo lets a task that waits on a list go: its message is queued as it goes, and it only goes on.
+function letTaskGo(mutates vm Vm, t Count)
+	let wait = exchange(vm.threadAt(t).sendWait, value: SendWait.queued)
+	match wait 'wait'
+		listed(message, timed) then queueLetGo(vm, t: t, b: message, timed: timed)
+		none or
+		queued or
+		cancelled then panic("interp: a task let go from a list holds no message")
+	end 'wait'
+	readyThread(vm, t: t)
+end 'letTaskGo'
+
+// queueLetGo queues the message b of task t, whose parked place its receiver lets go, as the runtime's queueParked. It is the
+// first of the task's share, and its enqueue time, where timed, is now.
+function queueLetGo(mutates vm Vm, t Count, b Count, timed bool)
+	let svc = vm.behaviours.serviceAt(b)
+	unparkPlace(vm.h.sharedAt(vm.h.oDataAt(svc)))
+	vm.threadAt(t).sent = 1
+	noteMessage(vm, t: t, b: b, svc: svc)
+	if timed then stampEnqueued(vm, b: b)
+	queueBehaviour(vm, b: b, posted: false)
+end 'queueLetGo'
+
+// taskWaits is whether the task that runs, its place parked, waits at a service, as its send's `when` decides, and so fails where it
+// was cancelled: the service is behind, or the task has sent its share while another waits too, as the runtime's waitsItsTurn. A
+// service that holds no message holds nobody, since none of its starts would let the task go, and a closed one holds nobody.
 function taskWaits(vm Vm, at Count) returns bool
 	if slowsSenders(vm, at: at) then return true
-	return vm.h.sharedAt(at).parked > 0 and vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share and vm.h.sharedAt(at).queueCount() > 0
+	return vm.h.sharedAt(at).gate < serviceClosed and vm.h.sharedAt(at).parked > 1 and shareSpent(vm, at: at) and vm.h.sharedAt(at).queueCount() > 0
 end 'taskWaits'
 
-// resumedSend is the reserve of a task that a receiver slowed, run again once it goes on, and says whether it was one: the
-// send goes on with the place it took, parked until then, or fails with cancelled where its cancel gave the place back (sendWaitCancelled).
-function resumedSend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns bool throws Halt
-	let held = exchange(vm.threadAt(vm.cur).sendHold, value: SendHold.none)
-	if held == SendHold.none then return false
-	if held == SendHold.withdrawn 'withdrawn'
-		vm.threadAt(vm.cur).sendTo = 0
-		giveNum(vm, x: x, n: caseWord(ast.sendCancelled))
-		return true
-	end 'withdrawn'
-	if held != SendHold.placed then panic("interp: a send held what no send holds")
-	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a send")
-	unparkPlace(vm.h.sharedAt(vm.h.oDataAt(svc)))
-	vm.threadAt(vm.cur).sent = 1
-	vm.setWords(result(x), n: recordWord, w: handleWord(svc))
-	return true
-end 'resumedSend'
+// shareSpent is whether the thread that runs has sent, since a service last let it go, its share of this one.
+function shareSpent(vm Vm, at Count) returns bool
+	return vm.threadAt(vm.cur).sent >= vm.h.sharedAt(at).share
+end 'shareSpent'
 
 // recordWord is the number a register holds where it holds a service's record, whose reference word is the service that a
 // when names: the least word the native reserve gives for a place taken (ir's sendRecordFloor), which a reserve's caller
@@ -1152,7 +1222,7 @@ function takePlace(mutates d SharedData, turn Count)
 	if notes and d.gate > d.most then d.most = d.gate
 end 'takePlace'
 
-// unparkPlace has a slowed task that goes on, or whose send its cancel ends, take its place off the parked ones.
+// unparkPlace takes off the parked places that of a task whose message is queued, or whose send a cancel ends.
 function unparkPlace(mutates d SharedData)
 	d.parked = try d.parked - 1 otherwise panic("interp: a slowed task without its parked place")
 end 'unparkPlace'
@@ -1193,9 +1263,10 @@ end 'startMessage'
 // worker, is listed on it, with a mark, whichever others it is listed on, and muted at the end of a handler, until each has let it go, unless it drains on (drainsOn), which it does for what it held as the drain
 // began (drainBegins): its behaviour keeps
 // its services until it is let go, and a service that is muted lets go the senders listed on it. A task, a thread that works
-// for no service, parks at the send, with a mark. A sender's mark is how many of the receiver's messages will have started
-// once those counted ahead of it have: the places of the gate, less the parked ones, of tasks that have not run on from their slowed
-// sends (listSender); a listed service's send to the same receiver moves its mark to that send's, and the service to the end of the list
+// for no service, parks at the `when` of its send, with a mark and the behaviour made, which whoever lets it go queues (letTaskGo). A
+// sender's mark is how many of the receiver's messages will have started
+// once those counted ahead of it have: the places of the gate, less the parked ones, of tasks whose messages are not queued
+// (listSender); a listed service's send to the same receiver moves its mark to that send's, and the service to the end of the list
 // (markAgain).
 // A list that holds a service goes by the marks: a start that passes the oldest ones lets those senders go, in order, and an empty queue
 // lets them all go. A list of tasks alone goes the oldest first: at its mark, as a start leaves half a turn, or as the queue empties, as
@@ -1226,25 +1297,6 @@ end 'shareLimitOf'
 
 // An entry of a service's senders is a service, senderTag times its object, or a thread, senderTag times its id plus 1.
 let senderTag = 2 as Count
-
-// senderSlowed lists the service that the thread works for on a receiver that is behind (listService); a task parks on the
-// receiver, as the runtime's parkSender. A task whose coroutine was cancelled is refused before it takes a place
-// (entryServiceReserve), where the runtime's parkSender gives its place back.
-function senderSlowed(mutates vm Vm, receiver Count)
-	let t = vm.cur
-	let sender = messageOf(vm, t: t)
-	if sender != 0 'message'
-		listService(vm, receiver: receiver, sender: sender)
-		checkClosedUnheld(vm, svc: sender)
-		return
-	end 'message'
-	let at = vm.h.oDataAt(receiver)
-	vm.h.sharedAt(at).parked = table.successor(vm.h.sharedAt(at).parked)
-	listSender(vm.h.sharedAt(at), entry: taskSender(t))
-	// The send has its place, which its reserve, run again once the task goes on, gives (resumedSend).
-	vm.threadAt(t).sendHold = SendHold.placed
-	waitHere(vm, reason: ParkKind.send, subject: receiver)
-end 'senderSlowed'
 
 // listService lists a sender on a receiver, once, whichever others it is listed on, never on itself and not once it is closed, as the
 // runtime's.
@@ -1290,8 +1342,8 @@ function countedAhead(d SharedData) returns Count
 	return try unparkedPlaces(d) + d.posted otherwise panic("interp: a count past a word")
 end 'countedAhead'
 
-// listSender lists entry on a service with its mark, no earlier than the mark of the entry before. A task parks even where nothing is
-// counted ahead of it, as the runtime's does (parkSender).
+// listSender lists entry on a service with its mark, no earlier than the mark of the entry before. A task waits even where nothing is
+// counted ahead of it, as the runtime's does (servicePark).
 function listSender(mutates d SharedData, entry Count)
 	var mark = (try d.handled + countedAhead(d) otherwise panic("interp: a mark past a word")) as Count
 	if not d.marks.isEmpty() 'before'
@@ -1342,7 +1394,8 @@ function tasksTaken(mutates d SharedData, tasks Count, turn Count, share Count) 
 	return taken
 end 'tasksTaken'
 
-// releaseRoom is the messages sent and queued now, half a turn of them at most, and one more, as the runtime's.
+// releaseRoom is the messages sent and queued now, half a turn of them at most, and one more, as the runtime's,
+// read before the messages of those that go are queued.
 function releaseRoom(d SharedData, turn Count) returns Count
 	let queued = unparkedPlaces(d)
 	return table.successor(queued if queued < slackOf(turn) else slackOf(turn))
@@ -1489,8 +1542,7 @@ function countTurn(mutates vm Vm, svc Count) throws Halt
 end 'countTurn'
 
 // caughtUp is a service whose queue has emptied: it is no longer behind, and its senders go, all of a list that holds a service and the
-// oldest of a list of tasks, whose message lets the next go. A task that finds its strand held sends nothing until it has it, so the next
-// goes too, as the runtime's parkAtSend has it.
+// oldest of a list of tasks, whose message, queued as it goes, lets the next go.
 function caughtUp(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
 	vm.h.sharedAt(at).behind = false
@@ -1498,16 +1550,13 @@ function caughtUp(mutates vm Vm, svc Count) throws Halt
 		try unmuteSenders(vm, svc: svc)
 		return
 	end 'whole'
-	while not vm.h.sharedAt(at).senders.isEmpty() 'tasks'
-		let taken = tasksTaken(vm.h.sharedAt(at), tasks: 1, turn: vm.turnLimit, share: vm.shareLimit)
-		let t = (try taken.first() otherwise panic("interp: one task taken is none")) / senderTag
-		readyThread(vm, t: t)
-		if holdsTurn(vm, t: t) then return
-	end 'tasks'
+	if vm.h.sharedAt(at).senders.isEmpty() then return
+	let taken = tasksTaken(vm.h.sharedAt(at), tasks: 1, turn: vm.turnLimit, share: vm.shareLimit)
+	letTaskGo(vm, t: (try taken.first() otherwise panic("interp: one task taken is none")) / senderTag)
 end 'caughtUp'
 
 // unmuteSenders unmutes the senders listed on a service, in order: one that is still listed elsewhere waits on or runs on, the
-// kept behaviour of another releases its services, and a parked task is readied. A kept message's release counts as its service's own messages' do:
+// kept behaviour of another releases its services, and a task is let go (letTaskGo). A kept message's release counts as its service's own messages' do:
 // one that empties the queue makes the service catch up, which a task parked on it while it was muted waits for.
 function unmuteSenders(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
@@ -1519,7 +1568,7 @@ end 'unmuteSenders'
 function unmuteEntries(mutates vm Vm, receiver Count, senders project.CountList) throws Halt
 	for e in senders 'senders'
 		if e mod senderTag == 1 'task'
-			readyThread(vm, t: e / senderTag)
+			letTaskGo(vm, t: e / senderTag)
 			continue 'senders'
 		end 'task'
 		let s = e / senderTag
@@ -1554,15 +1603,16 @@ end 'entryServiceShutdown'
 
 // closeService closes a service's mailbox once, so every later send fails with serviceStopped, and takes the place of the
 // behaviour that ends its state, so it has not ended until that behaviour has started; it says whether it closed it. The close
-// lets go the senders the service slows and then the service itself (letGoOfReceiver), as the runtime's shutdownRecord does,
-// and from then on slowsSenders is false of it and it is listed nowhere.
+// lets go every sender the service slows, the message of each task queued ahead of that behaviour, and then the service itself
+// (letGoOfReceiver), as the runtime's shutdownRecord does, and from then on slowsSenders is false of it and it is listed nowhere.
 function closeService(mutates vm Vm, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).gate >= serviceClosed then return false
 	vm.h.sharedAt(at).gate = try vm.h.sharedAt(at).gate + serviceClosed + 1 otherwise panic("interp: a gate past a word")
 	vm.deliveries.noteClosed(svc)
 	raceRelease(vm, kind: PointKind.stop, id: svc)
-	try caughtUp(vm, svc: svc)
+	vm.h.sharedAt(at).behind = false
+	try unmuteSenders(vm, svc: svc)
 	try letGoOfReceiver(vm, svc: svc)
 	checkClosedUnheld(vm, svc: svc)
 	return true
@@ -1946,13 +1996,20 @@ let markPolicyUnit = 4294967296 as Count
 // union, then the arguments, which with the case are the union's value a view lends.
 let messageCapture = 2 as Count
 
+let enqueuedCapture = 1 as Count
+
 function markOf(vm Vm, b Count) returns Count
 	return ir.bitsOfWord(try vm.behaviours.capturesNAt(b).get(0) otherwise panic("capturesNAt: index out of range"))
 end 'markOf'
 
 function enqueuedAtOf(vm Vm, b Count) returns ir.Word
-	return try vm.behaviours.capturesNAt(b).get(1) otherwise panic("capturesNAt: index out of range")
+	return try vm.behaviours.capturesNAt(b).get(enqueuedCapture) otherwise panic("capturesNAt: index out of range")
 end 'enqueuedAtOf'
+
+// stampEnqueued gives behaviour b the time it is queued at as its enqueue time.
+function stampEnqueued(mutates vm Vm, b Count)
+	try vm.behaviours.capturesNAt(b).set(enqueuedCapture, value: vm.clockNanos) otherwise panic("capturesNAt: index out of range")
+end 'stampEnqueued'
 
 // stateService is the service whose state the address an entry is given is.
 function stateService(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns Count

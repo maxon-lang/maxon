@@ -18,6 +18,9 @@ export enum OperandUse
 	keeps
 	// takes the value: it moves in, and its new owner frees it. Out of sight to every caller.
 	takes
+	// offered: taken as takes says where the instruction gives 0 in its result, and else left as it was with whoever owned
+	// it: what a parked When captures. Out of sight to every caller, as takes is.
+	offered
 	// lent: not taken, and the callee may change what it reaches: an argument that a call of a runtime entry, or through a
 	// value or a witness, does not say it takes. Out of sight to every caller.
 	lent
@@ -295,13 +298,17 @@ function exchanged(at Count) returns OperandUse
 	return OperandUse.takes
 end 'exchanged'
 
-// sent is the use of the service's record or a capture of the message x sends: taken, but for the cell of its reply, which
-// the sender awaits and the behaviour borrows until it has given the reply.
+// sent is the use of the service's record or a capture of the message x sends: taken, or where the sending task waits
+// offered, but for the cell of its reply, which the sender awaits and the behaviour borrows until it has given the reply.
 function sent(f IrFunction, x Instr, operand Operand) returns OperandUse
 	let count = try whenServiceCount(x) + whenCapturesCount(x) otherwise panic("ir: a when past memory")
 	let at = listed(x, operand: operand, count: count)
 	if at == table.predecessor(count) and f.bodyAt(whenBody(f, x: x)).borrowsReply then return OperandUse.keeps
-	return OperandUse.takes
+	return match whenKind(x) 'kind'
+		whenQueued or
+		whenPosted gives OperandUse.takes
+		whenParked gives OperandUse.offered
+	end 'kind'
 end 'sent'
 
 // madeBody is the index of the body of the closure that x makes, on the heap or in the frame, or whose box in the data x gives.

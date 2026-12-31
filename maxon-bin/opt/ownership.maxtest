@@ -280,6 +280,52 @@ type OwnedFn
 		return returned
 	end 'succeeded'
 
+	// carrier is the behaviour of a message of one value, which it owns, or borrows as the cell of its reply.
+	function carrier(mutates self, mutates p ast.Project, asReply bool) returns Count
+		var behaviour = OwnedFn.body(fn.decl, name: "main$when0", paramCount: 2)
+		behaviour.fn.b.f.borrowsReply = asReply
+		let only = behaviour.block()
+		if not asReply 'owned'
+			behaviour.fn.b.f.ownedParams = secondParam
+			let given = behaviour.reg(ir.IrKind.kindManaged)
+			behaviour.emit(only, x: ir.newLoadParam(given, param: 1))
+			behaviour.drop(only, r: given)
+		end 'owned'
+		behaviour.ret(only)
+		var body = behaviour.fn.b.finish()
+		body.received = ast.GivenBox.laid(ir.rawBox(p, box: ast.BodyBox.message, count: 2))
+		return fn.b.body(body)
+	end 'carrier'
+
+	// waits makes a value and waits in the function's first block with a message that carries it (carrier), and tests there how the
+	// wait ended, or where later in a block past it. It gives the blocks of the two ways, the value and what the wait gave.
+	function waits(mutates self, mutates p ast.Project, asReply bool, later bool) returns (ir.BlockID, ir.BlockID, ir.Reg, ir.Reg)
+		let start = self.block()
+		let queued = self.block()
+		let cancelled = self.block()
+		let index = self.carrier(p, asReply: asReply)
+		let record = fn.konst(start, value: 0)
+		let v = self.made(start)
+		let outcome = self.reg(ir.IrKind.kindScalar)
+		let x = fn.b.parkedWhen(outcome, behaviour: index, serviceRecord: record, captures: ir.regs1(v), timed: false)
+		self.emit(start, x: x)
+		var asked = start
+		if later 'later'
+			asked = self.block()
+			self.jump(start, target: asked)
+		end 'later'
+		self.tested(asked, r: outcome, full: cancelled, empty: queued)
+		return (queued, cancelled, v, outcome)
+	end 'waits'
+
+	// dropsTimes ends block with a return, once it has dropped r times times.
+	function dropsTimes(mutates self, block ir.BlockID, r ir.Reg, times Count)
+		for _ in 0 upto times 'drops'
+			self.drop(block, r: r)
+		end 'drops'
+		self.ret(block)
+	end 'dropsTimes'
+
 	function managedParam(mutates self, block ir.BlockID) returns ir.Reg
 		return fn.b.blockParam(block, kind: ir.IrKind.kindManaged)
 	end 'managedParam'
@@ -1550,19 +1596,7 @@ end 'a write through an address that may be an owning slot leaves its value past
 function sendsMessage(mutates p ast.Project, asReply bool, dropped bool) returns OwnedFn
 	var b = OwnedFn.main(p)
 	let start = b.block()
-	var behaviour = OwnedFn.body(b.fn.decl, name: "main$when0", paramCount: 2)
-	behaviour.fn.b.f.borrowsReply = asReply
-	let only = behaviour.block()
-	if not asReply 'owned'
-		behaviour.fn.b.f.ownedParams = secondParam
-		let given = behaviour.reg(ir.IrKind.kindManaged)
-		behaviour.emit(only, x: ir.newLoadParam(given, param: 1))
-		behaviour.drop(only, r: given)
-	end 'owned'
-	behaviour.ret(only)
-	var body = behaviour.fn.b.finish()
-	body.received = ast.GivenBox.laid(ir.rawBox(p, box: ast.BodyBox.message, count: 2))
-	let index = b.fn.b.body(body)
+	let index = b.carrier(p, asReply: asReply)
 	let record = b.fn.konst(start, value: 0)
 	let v = b.made(start)
 	let x = b.fn.b.whenInstr(ir.noReg, behaviour: index, serviceRecord: record, captures: ir.regs1(v))
@@ -1583,6 +1617,74 @@ test 'a message takes what it carries, but for the cell of its reply, which its 
 	var lost = sendsMessage(p, asReply: true, dropped: false)
 	lost.breaks(p, label: "a reply its sender forgets", want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b0"])
 end 'a message takes what it carries, but for the cell of its reply, which its sender owns'
+
+// expectParked holds to the findings want a function that waits with a message carrying a value, and then drops the value queued times
+// where the message is queued and cancelled times where the send is cancelled.
+function expectParked(asReply bool, queued Count, cancelled Count, want ast.StringList, later bool = false)
+	var p = ir.irProject()
+	var b = OwnedFn.main(p)
+	let (sent, unsent, v, _) = b.waits(p, asReply: asReply, later: later)
+	b.dropsTimes(sent, r: v, times: queued)
+	b.dropsTimes(unsent, r: v, times: cancelled)
+	b.breaks(p, label: "a wait", want: want)
+end 'expectParked'
+
+test 'a message whose sender waits leaves it what the message carries where the send is cancelled'
+	expectParked(false, queued: 0, cancelled: 1, want: ast.StringList.create(0))
+end 'a message whose sender waits leaves it what the message carries where the send is cancelled'
+
+test 'a value that a waiting message carries is not dropped where it is queued'
+	expectParked(false, queued: 1, cancelled: 1, want: ["what instruction 1 (Alloc) gives is taken again: instruction 5 (Drop) of b1"])
+end 'a value that a waiting message carries is not dropped where it is queued'
+
+test 'a value that a waiting message carries is dropped once where the send is cancelled'
+	expectParked(false, queued: 0, cancelled: 2, want: ["what instruction 1 (Alloc) gives is taken again: instruction 7 (Drop) of b2"])
+end 'a value that a waiting message carries is dropped once where the send is cancelled'
+
+test 'a value that a waiting message carries is not lost where the send is cancelled'
+	expectParked(false, queued: 0, cancelled: 0, want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b2"])
+end 'a value that a waiting message carries is not lost where the send is cancelled'
+
+test 'the sender of a waiting message ends the cell of its reply on both ways'
+	expectParked(true, queued: 1, cancelled: 1, want: ast.StringList.create(0))
+end 'the sender of a waiting message ends the cell of its reply on both ways'
+
+test 'the cell of a waiting message is not lost where the message is queued'
+	expectParked(true, queued: 0, cancelled: 1, want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b1"])
+end 'the cell of a waiting message is not lost where the message is queued'
+
+test 'the cell of a waiting message is not lost where the send is cancelled'
+	expectParked(true, queued: 1, cancelled: 0, want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b2"])
+end 'the cell of a waiting message is not lost where the send is cancelled'
+
+test 'how a wait ended is known in a block past it'
+	expectParked(false, queued: 0, cancelled: 1, want: ast.StringList.create(0), later: true)
+end 'how a wait ended is known in a block past it'
+
+// asksAgain waits with a message that carries a value, and past the join of the two ways that ends tests again how it ended: it drops the
+// value where the send was cancelled, or with swapped where the message was queued.
+function asksAgain(mutates p ast.Project, swapped bool) returns OwnedFn
+	var b = OwnedFn.main(p)
+	let (queued, cancelled, v, outcome) = b.waits(p, asReply: false, later: false)
+	let joined = b.block()
+	let ended = b.block()
+	let done = b.block()
+	b.jump(queued, target: joined)
+	b.jump(cancelled, target: joined)
+	b.tested(joined, r: outcome, full: done if swapped else ended, empty: ended if swapped else done)
+	b.dropsTimes(ended, r: v, times: 1)
+	b.ret(done)
+	return b
+end 'asksAgain'
+
+test 'how a wait ended is known past the join of its two ways'
+	var p = ir.irProject()
+	let value = "what instruction 1 (Alloc) gives"
+	var again = asksAgain(p, swapped: false)
+	again.keeps(p, label: "the same question")
+	var swapped = asksAgain(p, swapped: true)
+	swapped.breaks(p, label: "the other answer", want: ["{value} is owned and never taken: the return of b5", "{value} is taken again: instruction 7 (Drop) of b4"])
+end 'how a wait ended is known past the join of its two ways'
 
 // manyPlaces is more places than the states that a block spares past them.
 let manyPlaces = 100 as Count

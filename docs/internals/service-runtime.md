@@ -19,7 +19,7 @@ an idle service holds none, and a busy one holds the one that runs its current t
 
 | File | What it holds |
 | --- | --- |
-| `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and a stop lower to: the `when body service [%record] captures [...]` instruction, the reserve before it and the failure blocks |
+| `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and a stop lower to: the `when queued body service [%record] captures [...]` instruction, the reserve before it, the `when parked` of a task that waits and the failure blocks |
 | `maxon-bin/backend` (`emitWhen`, `emitBehaviourThunk`) | The behaviour's record and its thunk |
 | `runtime/mailbox.maxon` | The queue: `serviceAcquire`, which queues a behaviour, and `releaseService`, which hands the service on |
 | `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, backlog policies, shedding, stops, watches of a stop, posted messages |
@@ -76,11 +76,19 @@ own count off in the step that sets `serviceParented`, completing the child wher
 ## A message is a behaviour
 
 A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a
-compare-exchange of the gate that fails with `SendError` once the service is closed, dropping the arguments, and that slows
-the sender when the service is behind; a task's cancelled coroutine, where it would park, fails with `SendError.cancelled`
-instead, and so does a parked one's at its cancel, which gives its place back. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
-`run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, each in the bytes of its type,
-which move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
+compare-exchange of the gate that fails with `SendError` once the service is closed, dropping the arguments. It gives the service's
+record, and one comparison with `sendRecordFloor` tells that from every other answer. Then the `when` instruction allocates the
+behaviour's **record**: the run queue's link, `run` (the address of the thunk), a request slot `{service, next, owner}`, the
+service, then the captures, each in the bytes of its type, which move into it, and queues it (`serviceAcquire`).
+
+Where a task has to wait, its place is taken parked and the reserve answers `sendWaits` in place of the record. Off the straight path
+the send then asks `rt.service.waitedOn` for the service, makes the same record by a second `when`, of the same body, and waits
+with it (`servicePark`). Whoever lets the task go has queued the record, so the task only goes on, and the send ends as any
+other does. A send that is cancelled before that, or that a cancelled coroutine makes, gives its place back and fails with
+`SendError.cancelled`: the runtime frees the record and drops nothing it holds, since the arguments are the
+sender's still, and the sender ends the cell of the reply, which no behaviour will give.
+
+A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
 so an await of a reply is an await of a coroutine.
 
 A spawn whose factory cannot throw runs it as the service's first behaviour, which stores the state; one whose factory throws
