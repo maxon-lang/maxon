@@ -3,6 +3,15 @@ let preemptedGreen = 7 as Count
 
 let preemptingGreen = 9 as Count
 
+// The green threads of the helpers of parallel loops.
+let outerHelper = 11 as Count
+
+let innerHelper = 13 as Count
+
+let namedHelper = 15 as Count
+
+let lateHelper = 17 as Count
+
 let onlyProcessor = 0 as Count
 
 let otherProcessor = 1 as Count
@@ -19,6 +28,32 @@ end 'a preempted task is laid as a slice on each side of the task that ran meanw
 test 'a task of no length is laid as one slice in the run that holds its instant'
 	expectSlices([TaskSpan.make(0, green: preemptedGreen, start: 300, finish: 300)], segments: [RunSegment.make(preemptedGreen, processor: otherProcessor, start: 100, finish: 300), RunSegment.make(preemptedGreen, processor: onlyProcessor, start: 300, finish: 400)], expected: [TraceSlice.make(0, lane: otherProcessor, start: 300, finish: 300)])
 end 'a task of no length is laid as one slice in the run that holds its instant'
+
+// A share of a loop that a helper started is the task's whose loop that helper is a share of, and one of a loop that no span
+// holds is laid nowhere. A share of a task within a named span, on one thread, is the task's.
+test 'a share is laid under the innermost span that holds it of the thread whose loop it is, through the loops around it'
+	let named = TaskSpan.make(namedSpans, green: preemptedGreen, start: 50, finish: 450)
+	let task = TaskSpan.make(1, green: preemptedGreen, start: 100, finish: 400)
+	var spans = [named.clone(), task.clone()]
+	let shares = [ShareRecord.make(innerHelper, caller: outerHelper, start: 200, finish: 250), ShareRecord.make(outerHelper, caller: preemptedGreen, start: 150, finish: 300), ShareRecord.make(namedHelper, caller: preemptedGreen, start: 60, finish: 90), ShareRecord.make(lateHelper, caller: preemptedGreen, start: 500, finish: 600)]
+	addShares(spans, shares: shares)
+	let expected = [named, task, TaskSpan.make(1, green: innerHelper, start: 200, finish: 250, share: true), TaskSpan.make(1, green: outerHelper, start: 150, finish: 300, share: true), TaskSpan.make(namedSpans, green: namedHelper, start: 60, finish: 90, share: true)]
+	if spans.count() != expected.count() then panic("the spans with their shares are {spans.count()}, where they are {expected.count()}")
+	for (i, span) in spans.enumerated() 'spans'
+		let want = try expected.get(i) otherwise panic("spans: index out of range")
+		if span.task != want.task or span.green != want.green or span.start != want.start or span.finish != want.finish or span.share != want.share then panic("span {i} is of task {span.task} on thread {span.green} from {span.start} to {span.finish}")
+	end 'spans'
+end 'a share is laid under the innermost span that holds it of the thread whose loop it is, through the loops around it'
+
+// A named span that lasts past the tasks' start is written as two events on the lane of the span before the tasks, which the
+// one nests in: a viewer drops a span that overlaps another in part.
+test 'a named span across the end of the span before the tasks is written as two events'
+	let layout = TraceLayout.make("unwritten", origin: 0, prepared: 200000, modules: ModuleNames.create(0), tasks: TracedTasks.create(0))
+	let text = layout.text([TaskSpan.make(namedSpans, green: preemptedGreen, start: 100000, finish: 300000)], slices: [TraceSlice.make(0, lane: onlyProcessor, start: 100000, finish: 300000)], before: 200000)
+	for event in ["\"ts\":100.000,\"dur\":100.000\}", "\"ts\":200.000,\"dur\":100.000\}"] 'events'
+		if not text.contains(event) then panic("the trace holds no event {event}: {text}")
+	end 'events'
+end 'a named span across the end of the span before the tasks is written as two events'
 
 // expectSlices holds slicesOf of spans and segments to the slices expected, in order, none overlapping the one before it.
 function expectSlices(spans TaskSpans, segments RunSegments, expected TraceSlices)

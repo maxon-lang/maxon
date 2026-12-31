@@ -1,6 +1,7 @@
 // The run log: each run of a green thread on a processor as a run segment (the runSegment rows), from the switch
 // onto it to the switch back, Go's traceGoStart to traceGoStop, or to the monitor's take of the processor from a blocking call,
-// Go's ProcSteal, and each task's span as a task record, Go's runtime/trace task events, which `--trace` lays its lanes by: a
+// Go's ProcSteal, each task's span as a task record, Go's runtime/trace task events, and each share of a parallel loop that a
+// helper ran as a share record, Go's traceGoCreate, which names the goroutine that made one. `--trace` lays its lanes by them: a
 // lane is a processor. A processor's buffer (Go's traceBuf) is written only by what holds the processor (execute, exitBlocking's
 // take of an idle one or of its own back from another's call, a task's green thread, the monitor's retake), each write inside the
 // processor's write flag (Go's m.trace.writing), so it takes no lock; a full one goes on the scheduler's list under its lock, as
@@ -81,16 +82,39 @@ end 'runLogStop'
 // runLogTask records the span of a task that the running green thread ran, from start to finish on the clock of
 // Clock.nowNanos, as a task record of its processor's buffer: Go's runtime/trace task events.
 function runLogTask(task Count, start Count, finish Count)
+	runLogSpan(runKindTask, subject: task, start: start, finish: finish)
+end 'runLogTask'
+
+// noShareStart is the start of a helper's share where the log did not record as it began.
+let noShareStart = 0 as Count
+
+// runLogShareStart is the clock as the running green thread, a parallel loop's helper and so one of a scheduler, begins its
+// share, or noShareStart with the log off.
+function runLogShareStart() returns Count
+	if not runLogOn(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)) then return noShareStart
+	return monotonicNanos()
+end 'runLogShareStart'
+
+// runLogShare records the share that the running green thread ran from start of a loop of the green thread caller, whose id
+// names it as Go's traceGoCreate names the goroutine that made one, by which a trace gives a child the task of its creator.
+// The helper records it, not the caller, since a helper has no green thread until a processor takes its part.
+function runLogShare(caller Count, start Count)
+	runLogSpan(runKindShare, subject: __Raw.loadWord(caller, offset: greenIdOffset), start: start, finish: monotonicNanos())
+end 'runLogShare'
+
+// runLogSpan records a span of the running green thread from start to finish, of a kind, with what that kind holds in the task
+// word.
+function runLogSpan(kind Count, subject Count, start Count, finish Count)
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler or not runLogOn(scheduler) then return
 	let proc = heldProc(context)
 	if not runWriteTake(scheduler, proc: proc) then return
-	let record = runRecordNew(scheduler, proc: proc, g: greenCurrent(), kind: runKindTask, start: start)
+	let record = runRecordNew(scheduler, proc: proc, g: greenCurrent(), kind: kind, start: start)
 	__Raw.storeWord(record, offset: runSegmentEndOffset, value: finish)
-	__Raw.storeWord(record, offset: runSegmentTaskOffset, value: task)
+	__Raw.storeWord(record, offset: runSegmentTaskOffset, value: subject)
 	runWriteGive(proc)
-end 'runLogTask'
+end 'runLogSpan'
 
 // runLogOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
 function runLogOpen(scheduler Count, proc Count, g Count)

@@ -143,18 +143,48 @@ function traceNanos(doc JsonDoc, event JsonNodeId, key String) returns Count
 	return try trunc(doc.get(node).numberValue * 1000.0 + 0.5) as Count otherwise panic("turns: a time of the trace is below zero")
 end 'traceNanos'
 
-// openSpans are the tasks of the trace at path, each from its first start to its last stop, in the order they started.
-function openSpans(path String) returns OpenSpans
+// noTaskNumber is the number of the span of an event that names no task.
+let noTaskNumber = 0xFFFFFFFF as Count
+
+// SpanEvent is an event of a trace that lasts: its span, with the number of its task where it names one (noTaskNumber where it
+// does not), and whether its arguments mark it a share.
+type SpanEvent
+	var span as OpenSpan
+	var share as bool
+
+	static function of(consumes span OpenSpan, share bool) returns SpanEvent
+		return SpanEvent{span: span, share: share}
+	end 'of'
+end 'SpanEvent'
+
+typealias SpanEvents = Array with SpanEvent
+
+// spanEvents are the events of the trace at path that last, in the trace's order.
+function spanEvents(path String) returns SpanEvents
 	let doc = try Json.parse(try File.readText(FilePath.init(path)) otherwise panic("turns: {path} cannot be read")) otherwise panic("turns: {path} is not JSON")
 	let events = try doc.getChild(doc.root, key: "traceEvents") otherwise panic("turns: {path} holds no events")
-	var spans = OpenSpans.create(0)
+	var spans = SpanEvents.create(0)
 	for event in doc.get(events).children 'events'
-		if not doc.hasChild(event, key: "args") or not doc.hasChild(event, key: "dur") then continue 'events'
-		let arguments = try doc.getChild(event, key: "args") otherwise panic("turns: the event has arguments")
-		let task = try (try doc.getInt(arguments, key: "task") otherwise continue 'events') as Count otherwise panic("turns: a task below zero")
+		if not doc.hasChild(event, key: "dur") then continue 'events'
+		var task = noTaskNumber
+		var share = false
+		if doc.hasChild(event, key: "args") 'argued'
+			let arguments = try doc.getChild(event, key: "args") otherwise panic("turns: the event has arguments")
+			share = doc.hasChild(arguments, key: "share")
+			if doc.hasChild(arguments, key: "task") then task = try (try doc.getInt(arguments, key: "task") otherwise panic("turns: a task's number is no integer")) as Count otherwise panic("turns: a task below zero")
+		end 'argued'
 		let from = traceNanos(doc, event: event, key: "ts")
 		let until = target.sum(from, b: traceNanos(doc, event: event, key: "dur"))
-		noteSpan(spans, span: OpenSpan.of(task, name: try doc.getString(event, key: "name") otherwise panic("turns: a span has no name"), from: from, until: until))
+		spans.push(SpanEvent.of(OpenSpan.of(task, name: try doc.getString(event, key: "name") otherwise panic("turns: a span has no name"), from: from, until: until), share: share))
+	end 'events'
+	return spans
+end 'spanEvents'
+
+// openSpans are the tasks of the trace at path, each from its first start to its last stop, in the order they started.
+function openSpans(path String) returns OpenSpans
+	var spans = OpenSpans.create(0)
+	for event in spanEvents(path) 'events'
+		if event.span.task != noTaskNumber then noteSpan(spans, span: event.span.clone())
 	end 'events'
 	spans.sort()
 	return spans

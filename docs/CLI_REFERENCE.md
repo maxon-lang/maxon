@@ -2218,15 +2218,25 @@ fails writes its [stack traces](#stack-traces) with no flag.
 **A compile.** `--trace=<file>` (on `build` and `check`) writes the timeline of the compile's tasks to the file in Chrome's trace format
 (`chrome://tracing`, Perfetto; `maxon-bin/timeline/timeline.maxon`): a span for what ran before the tasks (the runtime's compile and the
 discovery), one for each task that ran, named by its stage and module, with its number in the graph and the tasks it waited on
-in its arguments, and the time between them that a processor ran no task. A lane is a processor: the runtime's run log records
+in its arguments, a span named `compile the runtime` for the runtime's compile where the build cache holds none of it, and the
+time between them that a processor ran none of these. A lane is a processor: the runtime's run log records
 each run of a green thread on a processor and each task's span, and a task is laid as one slice for each run of its green thread between its start
 and its finish, on that processor's lane, so a task that was preempted or put off its processor is one slice per stretch it
-held one; a task that took no time on the clock is one slice of no length. Slices on one lane never overlap, and there are never
-more lanes than processors (`MAXON_MAX_PROCS`). The trace is written once the tasks have ended, the log stopped with no wait for
+held one; a task that took no time on the clock is one slice of no length. `compile the runtime` is laid the same way, and has
+no arguments of its own.
+
+A task's work is also run by other processors, as the shares of its parallel loops. Each stretch that a helper of such a loop
+ran is a slice on the lane of the processor that ran it, with the task's name, category and arguments and `"share": true` in its
+arguments, within the task's span, a loop within a loop included; a share of the runtime's compile has `"share": true` alone. So
+the work of a task is the time of the slices that carry its number, and what its own thread ran is that of those without `share`.
+A share of a loop that no task and no runtime's compile started is not in the trace.
+
+There are never
+more lanes than processors (`MAXON_MAX_PROCS`), and the slices of tasks and shares on one lane never overlap. The trace is written once the tasks have ended, the log stopped with no wait for
 the scheduler to go quiet, or, under `--exit-on-stdin-eof`, by the order before it exits, of the tasks that had ended then; an
 order that comes while the compile writes its trace exits once the whole trace is written. The trace is held from the moment
 the log turns on, so a build that ends before its tasks start, refused or ordered, writes a trace of no task. The clock is read twice per task and
-the spans and runs kept only when the flag is on, and keeping them allocates nothing, so `--metrics=` reads the same with it.
+the spans, shares and runs kept only when the flag is on, and keeping them allocates nothing, so `--metrics=` reads the same with it.
 
 **A running program.** `--debugstream` (on `build`, `execute` and `run`) builds an executable that writes the events of its
 `__DebugStream` calls to a ring in shared memory. `maxon monitor <exe>` makes the ring, runs the program and prints the events as

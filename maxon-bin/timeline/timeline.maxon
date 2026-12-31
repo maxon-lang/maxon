@@ -1,12 +1,13 @@
 // The timeline of a compile that runs as behaviours, which --trace=<file> writes in Chrome's trace format (chrome://tracing,
 // Perfetto): a span for what the compile did before its tasks (the runtime's compile and the discovery), one for each task
-// that ran, named by its stage and module, with the tasks it waited on, and the time between them that a processor ran no task.
-// A lane is a processor. The runtime's run log records each run of a green thread on a processor and each task's span, and a
-// task is laid as one slice for each run of its green thread between its start and its finish, on the lane of that run's
-// processor: a task that was preempted or put off its processor is one slice per stretch it held one. Slices on one lane never
-// overlap, so there are never more lanes than processors. The layout is begun as the log turns on and laid before the tasks
-// start, so that whichever end of the process writes the trace (TraceLayout.write), the compile's own or an order's, needs
-// nothing of the compile.
+// that ran, named by its stage and module, with the tasks it waited on, one for what the driver names (recordSpan), and the
+// time between them that a processor ran none. A lane is a processor. The runtime's run log records each run of a green thread
+// on a processor, each task's span and each share of a parallel loop that a helper ran, and a task is laid as one slice for
+// each run of its green thread between its start and its finish, on the lane of that run's processor, and one, marked a share,
+// for each such run of a helper of its loops: a task that was preempted or put off its processor is one slice per stretch it
+// held one. A processor runs one green thread at a time, so there are never more lanes than processors. The layout is begun as
+// the log turns on and laid before the tasks start, so that whichever end of the process writes the trace (TraceLayout.write),
+// the compile's own or an order's, needs nothing of the compile.
 
 // nanosPerMicro is the trace format's unit, the microsecond, in the clock's nanoseconds.
 let nanosPerMicro = 1000 as Count
@@ -16,6 +17,15 @@ let traceProcess = 1 as Count
 
 // beforeLane is the lane of the span of what the compile did before its tasks.
 let beforeLane = 0 as Count
+
+// driverCategory is the category of the spans that are of no stage.
+let driverCategory = "driver"
+
+// shareMember marks the arguments of an event of a share.
+let shareMember = "\"share\":true"
+
+// namedSpans is where the task numbers of the run log's task records that name a TraceSpan begin, past every task of a graph.
+let namedSpans = 0x100000000 as Count
 
 // drainRecords is how many records one drain of the run log takes at most.
 let drainRecords = 4096 as Count
@@ -42,8 +52,20 @@ let runKindRun = 0 as Count
 
 let runKindTask = 1 as Count
 
+let runKindShare = 2 as Count
+
+// Miss is a lookup that found nothing.
+enum Miss implements Error
+	notFound
+end 'Miss'
+
+// TraceSpan names a span of the trace that is no task of the compile's graph, which the driver records (recordSpan).
+export enum TraceSpan
+	runtimeCompile
+end 'TraceSpan'
+
 // TracedTask is what the trace says of a task of the compile's graph: its stage, which is its category, the module it is of, by
-// its number, and the arguments of its event.
+// its number, and the members of the arguments of its events.
 export type TracedTask
 	let stage as String
 	let module as Count
@@ -59,16 +81,27 @@ export typealias TracedTasks = Array with TracedTask
 // ModuleNames are the modules' names (ast.Module.display), by module, which name a task with its stage.
 export typealias ModuleNames = Array with String
 
-// TaskSpan is a task that ran on a green thread, from start to finish on the clock, as its task record names it.
+// TaskSpan is what a green thread did of a task, or of a TraceSpan, from start to finish on the clock: the task itself, as its
+// task record names it, or, where share says so, a share of a parallel loop of its thread that a helper ran.
 type TaskSpan
 	var task as Count
 	var green as Count
 	var start as Count
 	var finish as Count
+	var share as bool
 
-	static function make(task Count, green Count, start Count, finish Count) returns TaskSpan
-		return TaskSpan{task: task, green: green, start: start, finish: finish}
+	static function make(task Count, green Count, start Count, finish Count, share bool = false) returns TaskSpan
+		return TaskSpan{task: task, green: green, start: start, finish: finish, share: share}
 	end 'make'
+
+	// lasts is how long it took.
+	function lasts() returns Count
+		return try finish - start otherwise panic("timeline: a span ends before it starts")
+	end 'lasts'
+
+	function isNamed() returns bool
+		return task >= namedSpans
+	end 'isNamed'
 end 'TaskSpan'
 
 typealias TaskSpans = Array with TaskSpan
@@ -86,6 +119,24 @@ type RunSegment
 end 'RunSegment'
 
 typealias RunSegments = Array with RunSegment
+
+// ShareRecord is a share of a parallel loop that a helper's green thread ran from start to finish, of a loop of the green thread
+// caller, as the run log drains it.
+type ShareRecord
+	var green as Count
+	var caller as Count
+	var start as Count
+	var finish as Count
+
+	static function make(green Count, caller Count, start Count, finish Count) returns ShareRecord
+		return ShareRecord{green: green, caller: caller, start: start, finish: finish}
+	end 'make'
+end 'ShareRecord'
+
+typealias ShareRecords = Array with ShareRecord
+
+// Callers is, by a helper's green thread, the green thread whose loop it is a share of.
+typealias Callers = table.IntMap with Count
 
 // TraceSlice is the stretch from start to finish of the span at an index of the spans, on the lane of the processor it ran on.
 type TraceSlice
@@ -137,7 +188,9 @@ export type TraceLayout
 	export function writeStopped() throws ast.OutputRefusal
 		var spans = TaskSpans.create(0)
 		var runs = RunSegments.create(0)
-		drained(spans, runs: runs)
+		var shares = ShareRecords.create(0)
+		drained(spans, runs: runs, shares: shares)
+		addShares(spans, shares: shares)
 		let before = prepared if laid else (Clock.nowNanos() as Count)
 		try ast.writeOutputText(path, content: self.text(spans, slices: slicesOf(spans, segments: runs), before: before))
 	end 'writeStopped'
@@ -151,7 +204,7 @@ export type TraceLayout
 			if lane == beforeLane or (i > 0 and slices.get(i - 1).lane == lane) then continue 'names'
 			text.appendString(laneName(lane))
 		end 'names'
-		text.appendString(self.event("before the tasks", category: "driver", lane: beforeLane, start: origin, finish: before, args: ""))
+		text.appendString(self.event("before the tasks", category: driverCategory, lane: beforeLane, start: origin, finish: before, args: ""))
 		var idleFrom = before
 		for i in 0 upto slices.count() 'events'
 			let slice = slices.get(i)
@@ -160,16 +213,43 @@ export type TraceLayout
 				text.appendString(",\n")
 				text.appendString(self.event("idle", category: "idle", lane: slice.lane, start: idleFrom, finish: slice.start, args: ""))
 			end 'gap'
-			idleFrom = slice.finish
+			idleFrom = max(idleFrom, slice.finish)
 			let span = try spans.get(slice.span) otherwise panic("spans: index out of range")
-			let task = try tasks.get(span.task) otherwise panic("timeline: a task record names task {span.task}, past the {tasks.count()} tasks of the compile")
+			var from = slice.start
+			// A slice across the end of the span before the tasks is written as two on that span's lane, so that one nests in it.
+			if slice.lane == beforeLane and from < before and before < slice.finish 'across'
+				text.appendString(",\n")
+				text.appendString(self.spanEvent(span, lane: slice.lane, start: from, finish: before))
+				from = before
+			end 'across'
 			text.appendString(",\n")
-			let module = try modules.get(task.module) otherwise panic("timeline: task {span.task} is of module {task.module}, past the {modules.count()} modules of the compile")
-			text.appendString(self.event("{task.stage} {module}", category: task.stage, lane: slice.lane, start: slice.start, finish: slice.finish, args: task.args))
+			text.appendString(self.spanEvent(span, lane: slice.lane, start: from, finish: slice.finish))
 		end 'events'
 		text.appendString("\n]\}\n")
 		return String.from(text)
 	end 'text'
+
+	// spanEvent is the event of a slice of span, under the name of what it is of.
+	function spanEvent(span TaskSpan, lane Count, start Count, finish Count) returns String
+		var name as String
+		var category as String
+		var members as String
+		if span.isNamed() 'named'
+			let named = try TraceSpan.allCases.get(try span.task - namedSpans otherwise panic("timeline: a named span below the named spans")) otherwise panic("timeline: a task record names no span as {span.task}")
+			name = spanName(named)
+			category = driverCategory.clone()
+			members = ""
+		end 'named' else 'task'
+			let task = try tasks.get(span.task) otherwise panic("timeline: a task record names task {span.task}, past the {tasks.count()} tasks of the compile")
+			let module = try modules.get(task.module) otherwise panic("timeline: task {span.task} is of module {task.module}, past the {modules.count()} modules of the compile")
+			name = "{task.stage} {module}"
+			category = task.stage.clone()
+			members = task.args.clone()
+		end 'task'
+		if span.share then members = shareMember.clone() if members == "" else "{members},{shareMember}"
+		let args = "" if members == "" else ",\"args\":\{{members}\}"
+		return self.event(name, category: category, lane: lane, start: start, finish: finish, args: args)
+	end 'spanEvent'
 
 	// event is a span of the trace from start to finish on lane.
 	function event(name String, category String, lane Count, start Count, finish Count, args String) returns String
@@ -187,6 +267,20 @@ export function extended(consumes layout TraceLayout, consumes tasks TracedTasks
 	return grown
 end 'extended'
 
+// recordSpan records a span of the trace by name, which the running green thread worked on from start to finish on the clock of
+// Clock.nowNanos: the trace lays it as it lays a task, by that thread's runs and the shares of its parallel loops. With the run
+// log off it records nothing.
+export function recordSpan(name TraceSpan, start Count, finish Count)
+	__Builtins.schedRunLogTask(try namedSpans + name.ordinal otherwise panic("timeline: more spans than task numbers"), start, finish)
+end 'recordSpan'
+
+// spanName is what the trace calls a named span.
+function spanName(name TraceSpan) returns String
+	return match name 'named'
+		runtimeCompile gives "compile the runtime"
+	end 'named'
+end 'spanName'
+
 // started turns the run log on and is the clock as it does.
 export function started() returns Count
 	__Builtins.schedRunLogStart()
@@ -203,7 +297,8 @@ export function emptied()
 	stopped()
 	var spans = TaskSpans.create(0)
 	var runs = RunSegments.create(0)
-	drained(spans, runs: runs)
+	var shares = ShareRecords.create(0)
+	drained(spans, runs: runs, shares: shares)
 end 'emptied'
 
 // laneName is the event that names lane by its processor.
@@ -211,8 +306,9 @@ function laneName(lane Count) returns String
 	return "\{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{traceProcess},\"tid\":{lane},\"args\":\{\"name\":\"processor {lane}\"\}\},\n"
 end 'laneName'
 
-// drained takes every record of the stopped run log, its task records into spans and its run segments into runs.
-function drained(mutates spans TaskSpans, mutates runs RunSegments)
+// drained takes every record of the stopped run log, its task records into spans, its run segments into runs and its share
+// records into shares.
+function drained(mutates spans TaskSpans, mutates runs RunSegments, mutates shares ShareRecords)
 	let roomBytes = drainRecords * recordWords * recordWordBytes
 	var room = ByteArray.create(0)
 	target.pushZeros(room, n: roomBytes)
@@ -228,8 +324,10 @@ function drained(mutates spans TaskSpans, mutates runs RunSegments)
 				spans.push(TaskSpan.make(recordWord(room, at: at, word: recordTaskWord), green: green, start: start, finish: finish))
 			end 'task' else if kind == runKindRun 'run'
 				runs.push(RunSegment.make(green, processor: recordWord(room, at: at, word: recordProcessorWord), start: start, finish: finish))
-			end 'run' else 'unknown'
-				panic("timeline: a run record of kind {kind}, which is neither a run nor a task")
+			end 'run' else if kind == runKindShare 'share'
+				shares.push(ShareRecord.make(green, caller: recordWord(room, at: at, word: recordTaskWord), start: start, finish: finish))
+			end 'share' else 'unknown'
+				panic("timeline: a run record of kind {kind}, which is neither a run, a task nor a share")
 			end 'unknown'
 			at = try at + recordWords * recordWordBytes otherwise panic("timeline: a run record past the drained bytes")
 		end 'records'
@@ -242,9 +340,38 @@ function recordWord(room ByteArray, at Count, word Count) returns Count
 	return target.readLittle(room, at: try at + word * recordWordBytes otherwise panic("timeline: a run record past the drained bytes"), width: recordWordBytes)
 end 'recordWord'
 
+// addShares adds to spans, for each share, a span of the helper's green thread of the task that the share is of: that of the
+// span that holds it of the green thread whose loop it is, or, where that thread is itself a helper (a loop within a loop), of
+// the one whose loop it is a share of. A share of a loop that no span holds is none of the trace's.
+function addShares(mutates spans TaskSpans, shares ShareRecords)
+	var callers = Callers.new()
+	for share in shares 'callers'
+		callers.insert(share.green, value: share.caller)
+	end 'callers'
+	// Shortest first, so that the first span of a thread that holds a share is the innermost: a task's within a named one.
+	var own = spans.clone()
+	own.sortBy(function(a TaskSpan, b TaskSpan) gives a.lasts().compare(b.lasts()))
+	for share in shares 'shares'
+		var thread = share.caller
+		while callers.has(thread) 'within'
+			thread = try callers.get(thread) otherwise panic("timeline: a helper with no caller")
+		end 'within'
+		let owner = try holding(own, green: thread, share: share) otherwise continue 'shares'
+		spans.push(TaskSpan.make(owner.task, green: share.green, start: share.start, finish: share.finish, share: true))
+	end 'shares'
+end 'addShares'
+
+// holding is the first of spans, of the green thread green, that holds share.
+function holding(spans TaskSpans, green Count, share ShareRecord) returns TaskSpan throws Miss
+	for span in spans 'spans'
+		if span.green == green and span.start <= share.start and share.finish <= span.finish then return span.clone()
+	end 'spans'
+	throw Miss.notFound
+end 'holding'
+
 // slicesOf is each span as a slice for each run of its green thread between its start and finish, on the lane of the run's
 // processor, by lane and then by start; a span that took no time on the clock is one slice of no length, in the run that holds
-// its instant. Two slices of one lane that overlap are a broken run log.
+// its instant.
 function slicesOf(spans TaskSpans, segments RunSegments) returns TraceSlices
 	var runs = segments.clone()
 	runs.sortBy(function(a RunSegment, b RunSegment) gives runOrder(a, b: b))
@@ -263,15 +390,24 @@ function slicesOf(spans TaskSpans, segments RunSegments) returns TraceSlices
 		end 'runs'
 	end 'spans'
 	slices.sortBy(function(a TraceSlice, b TraceSlice) gives sliceOrder(a, b: b))
-	for i in 1 upto slices.count() 'apart'
-		let before = slices.get(i - 1)
-		let slice = slices.get(i)
-		if before.lane == slice.lane and slice.start < before.finish 'overlap'
-			panic("timeline: two slices of processor {slice.lane}'s lane overlap: {before.start} to {before.finish} and {slice.start} to {slice.finish}")
-		end 'overlap'
-	end 'apart'
+	requireApart(spans, slices: slices, named: false)
+	requireApart(spans, slices: slices, named: true)
 	return slices
 end 'slicesOf'
+
+// requireApart panics where two of slices, in sliceOrder, overlap on a lane, which is a broken run log: of those of tasks and
+// shares, or of those of named spans, as named says. One of each may overlap, where one thread worked on both.
+function requireApart(spans TaskSpans, slices TraceSlices, named bool)
+	var lane = beforeLane
+	var until = 0 as Count
+	for slice in slices 'apart'
+		let span = try spans.get(slice.span) otherwise panic("spans: index out of range")
+		if span.isNamed() != named then continue 'apart'
+		if lane == slice.lane and slice.start < until then panic("timeline: two slices of processor {lane}'s lane overlap: one ends at {until} and the next starts at {slice.start}")
+		lane = slice.lane
+		until = slice.finish
+	end 'apart'
+end 'requireApart'
 
 // firstRunEnding is the index of the first of runs, ordered by runOrder, of the green thread green that ends after a time, or at
 // it where the run is to hold it (holding), or of the first run past them. One green thread's runs never overlap, so they end in

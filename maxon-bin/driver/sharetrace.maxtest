@@ -1,0 +1,50 @@
+// The trace of a compile that splits every run of work into shares (Options.forcedSharing), whose parallel loops run on other
+// processors than the thread that started them: each share is in the trace, under the name of the task that it is of, or of the
+// runtime's compile, and within its span. The compile runs in a child on two processors (turns.maxtest's onProcessors), since
+// one processor runs every loop on the thread that starts it.
+
+let sharedRuntimeSpan = "compile the runtime"
+
+// requireSharesTraced holds the trace of such a build to its shares.
+function requireSharesTraced()
+	var program = TurnsProgram.make("shares")
+	var options = program.options(false)
+	options.cacheDir = ""
+	options.forcedSharing = SharePolicy.forced(table.ForcedSharing.always)
+	options.trace = "{program.made.path}/shares.trace"
+	let built = settledBuild(program.root, output: stagedExecutable(program.made.path, name: "shares", target: options.target), options: options)
+	requireClean(built.errors, what: "the traced build of shares")
+	var owns = OpenSpans.create(0)
+	var shares = OpenSpans.create(0)
+	for event in spanEvents(options.trace) 'events'
+		if event.share 'share'
+			shares.push(event.span.clone())
+		end 'share' else if event.span.task != noTaskNumber or event.span.name == sharedRuntimeSpan 'own'
+			noteSpan(owns, span: event.span.clone())
+		end 'own'
+	end 'events'
+	var ofTasks = 0 as Count
+	var ofRuntime = 0 as Count
+	for share in shares 'held'
+		var owned = false
+		for own in owns 'owns'
+			if own.name != share.name then continue 'owns'
+			if share.task != own.task then panic("a share of `{share.name}` names task {share.task}, where its task is {own.task}")
+			if share.from < own.from or share.until > own.until then panic("a share of `{share.name}`, {share.from} to {share.until}, is not within its span, {own.from} to {own.until}")
+			owned = true
+		end 'owns'
+		if not owned then panic("a share is named `{share.name}`, as no span of the trace is")
+		if share.name == sharedRuntimeSpan 'runtime'
+			ofRuntime = target.sum(ofRuntime, b: 1)
+		end 'runtime' else 'task'
+			ofTasks = target.sum(ofTasks, b: 1)
+		end 'task'
+	end 'held'
+	if ofTasks == 0 then panic("a compile that splits every run of work traced no share of a task")
+	if ofRuntime == 0 then panic("a compile that splits every run of work traced no share of the runtime's compile")
+	program.ended()
+end 'requireSharesTraced'
+
+test 'the trace of a compile lays each share of a task under the task, within its span'
+	onProcessors("2", name: "shares", work: requireSharesTraced)
+end 'the trace of a compile lays each share of a task under the task, within its span'
