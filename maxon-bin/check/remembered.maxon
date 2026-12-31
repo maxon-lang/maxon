@@ -3,14 +3,14 @@
 // nothing at all. What is remembered of an expression holds where it is read among the same surroundings (Surroundings), which
 // is proved at each use and never taken for granted.
 
-// Expected is what a place expects of a value: the type, noType where it expects none, the brand, and whether the type is that
-// of a sibling (Checker.expectIsHint).
+// Expected is what a place expects of a value: the type, the brand, and whether the type is that of a sibling
+// (Checker.expectIsHint).
 type Expected
-	var want as ast.TypeID
+	var want as Want
 	var brand as ast.Branding
 	var isHint as bool
 
-	static function make(want ast.TypeID, brand ast.Branding, isHint bool) returns Self
+	static function make(consumes want Want, brand ast.Branding, isHint bool) returns Self
 		return Self{want: want, brand: brand.clone(), isHint: isHint}
 	end 'make'
 end 'Expected'
@@ -28,7 +28,7 @@ type Surroundings
 	var variables as ast.LocalEntryList
 	var changing as table.Places
 	var result as ast.TypeID
-	var resultHint as ast.TypeID
+	var resultHint as Want
 
 	// here are the surroundings of an expression that names no variable, where the code being checked reads it as expected.
 	static function here(c Checker, p ast.Project, ms ast.ModuleState, consumes expected Expected) returns Self
@@ -52,8 +52,8 @@ type Surroundings
 	// areHere is whether the code being checked, about to read the expression that these are of where place expects it, reads
 	// it among them again.
 	function areHere(c Checker, p ast.Project, ms ast.ModuleState, place Expected) returns bool
-		if expected.want != place.want or not expected.brand.equals(place.brand) or expected.isHint != place.isHint or isWide != c.literalWide then return false
-		if result != resultAround(c, p: p, ms: ms) or resultHint != resultHintAround(c) or not changing.equals(changingAround(c)) then return false
+		if not expected.want.tellsAlike(place.want) or not expected.brand.equals(place.brand) or expected.isHint != place.isHint or isWide != c.literalWide then return false
+		if result != resultAround(c, p: p, ms: ms) or not resultHint.tellsAlike(resultHintAround(c)) or not changing.equals(changingAround(c)) then return false
 		for (i, name) in names.enumerated() 'names'
 			let local = lookupLocal(c, name: name)
 			if local == ast.noLocal then return false
@@ -105,8 +105,8 @@ function resultAround(c Checker, p ast.Project, ms ast.ModuleState) returns ast.
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy
 end 'resultAround'
 
-function resultHintAround(c Checker) returns ast.TypeID
-	return c.closureFrameAt(c.activeClosure).resultHint if c.inClosure else ast.noType
+function resultHintAround(c Checker) returns Want
+	return c.closureFrameAt(c.activeClosure).resultHint.clone() if c.inClosure else Want.anything
 end 'resultHintAround'
 
 typealias SurroundingsList = Array with Surroundings
@@ -150,14 +150,14 @@ typealias FailedReadings = Remembered with bool
 
 // failedAs is whether the expression e was read where a value of want of brand brand is expected, among the surroundings it has
 // here, and found wrong, by a reading whose errors were dropped.
-function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Branding) returns bool
-	let at = try c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: false)) otherwise return false
+function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want Want, brand ast.Branding) returns bool
+	let at = try c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want.clone(), brand: brand, isHint: false)) otherwise return false
 	return table.itemAt(c.failedReadings.found, at: at)
 end 'failedAs'
 
 // noteFailedAs remembers what failedAs asks. stores is as in surroundingsOf.
-function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, stores Count, want ast.TypeID, brand ast.Branding)
-	let around = surroundingsOf(c, p: p, ms: ms, e: e, stores: stores, expected: Expected.make(want, brand: brand, isHint: false))
+function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, stores Count, want Want, brand ast.Branding)
+	let around = surroundingsOf(c, p: p, ms: ms, e: e, stores: stores, expected: Expected.make(want.clone(), brand: brand, isHint: false))
 	c.failedReadings.note(e, around: around, what: true)
 end 'noteFailedAs'
 
@@ -237,7 +237,7 @@ end 'noteJoin'
 // readStated reads part, whose first reading is known, as the type it was read again for, and gives the type that the first
 // gave it, which its place joins.
 function readStated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part StatedPart, mutates errs diag.ErrorList) returns ast.TypeID
-	if checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs) == ast.failedType then return ast.failedType
+	if checkExpecting(c, p: p, ms: ms, e: part.node, want: Want.ofType(part.want), errs: errs) == ast.failedType then return ast.failedType
 	c.partStated = LastStated.stated(part.clone())
 	return part.first
 end 'readStated'

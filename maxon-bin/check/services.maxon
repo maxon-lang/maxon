@@ -131,8 +131,8 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	info.body = serviceBody(c, p: p, ms: ms, node: call)
 	// A message that defers its reply answers what its header declares through its Reply.
 	var reply = result
-	if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)) 'deferred'
-		reply = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).facts.deferredTy
+	if let declared = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).facts.deferral.reply() 'deferred'
+		reply = declared
 	end 'deferred'
 	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method))
 	let replies = reply != p.builtins.voidTy or thrown != ast.noType
@@ -324,7 +324,7 @@ end 'refuseOtherMessage'
 // it. The kinds it may be are kept as posted, for the fed-from-outside rule. An instance that names a type parameter is judged
 // for E3968 at each instance of the code, where the instances are found (ir.notePostedHandlers).
 function checkPostedMessage(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, handle ast.TypeID, messages ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let t = checkExpecting(c, p: p, ms: ms, e: e, want: messages, errs: errs)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: Want.typed(messages), errs: errs)
 	if t == ast.failedType then return false
 	let state = ast.serviceState(ms.types, reads: p.types, t: handle)
 	let stateName = nameOfType(p, ms: ms, t: state)
@@ -587,7 +587,7 @@ function requireSpawnHead(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let callee = ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))
 	let qualifier = ast.memberExprObj(ms.tree(), id: callee)
 	if ms.tree().kindOf(qualifier) == ast.NodeKind.nameExpr 'bare'
-		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or typeParamNamed(c, p: p, ms: ms, e: qualifier) != ast.noType then return true
+		if isQualifiedName(c, p: p, ms: ms, e: qualifier) or namesTypeParam(c, p: p, ms: ms, e: qualifier) then return true
 		let named = try typeNamedQuietly(c, p: p, ms: ms, name: qualifier) otherwise return true
 		if named != ast.noType then return true
 		if primitiveNamed(p, ms: ms, e: qualifier) != ast.noType then return true
@@ -609,7 +609,7 @@ function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name
 	let spelling = ast.nameExprName(ms.tree(), id: name)
 	if spelling == "Self" or spelling == ast.rootQualifier or spelling == ast.stdlibQualifier then return false
 	if lookupLocal(c, name: spelling) != ast.noLocal or ast.hasNodeDecl(p, ms: ms, node: name as Count) then return false
-	if typeParamNamed(c, p: p, ms: ms, e: name) != ast.noType or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
+	if namesTypeParam(c, p: p, ms: ms, e: name) or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
 	let rt = selfRecord(p, ms: ms, within: c.fn)
 	return rt == ast.noType or not ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling)
 end 'nameStandsForNothing'

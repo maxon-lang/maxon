@@ -1574,6 +1574,33 @@ extension ConstData
 	end 'cacheLoad'
 end 'ConstData'
 
+function storeConstInstancing(mutates w table.CacheWriter, mutates held HeldPlaces, v ConstInstancing)
+	let start = w.length()
+	match v 'v'
+		single then w.word8(0 as Word64)
+		perInstanceOf(p0) then storeConstInstancingPerInstanceOf(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeConstInstancing'
+
+function storeConstInstancingPerInstanceOf(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.ConstInstancing.perInstanceOf.generic")
+end 'storeConstInstancingPerInstanceOf'
+
+function loadConstInstancing(mutates r table.CacheReader) returns ConstInstancing
+	let tag = r.word8()
+	if tag == 0 'single'
+		r.skip(8)
+		return ConstInstancing.single
+	end 'single'
+	if tag == 1 'perInstanceOf'
+		let theGeneric = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return ConstInstancing.perInstanceOf(theGeneric)
+	end 'perInstanceOf'
+	panic("cache: a stored ConstInstancing has no case {tag}")
+end 'loadConstInstancing'
+
 function storeConstNumber(mutates w table.CacheWriter, v ConstNumber)
 	let start = w.length()
 	match v 'v'
@@ -1630,7 +1657,7 @@ function storeConstValue(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeConstNumber(w, v: v.number)
 	w.flag(v.hasFolded)
 	storeFoldedValue(w, held: held, v: v.folded)
-	storeTypePlace(w, held: held, v: v.instanceOf, field: "ast.ConstValue.instanceOf")
+	storeConstInstancing(w, held: held, v: v.instancing)
 	w.word8(v.form.ordinal as Word64)
 	storeConstData(w, v: v.data)
 	w.flag(v.runsCode)
@@ -1650,7 +1677,7 @@ extension ConstValue
 		let theNumber = loadConstNumber(r)
 		let theHasFolded = r.flag()
 		let theFolded = FoldedValue.cacheLoad(r)
-		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theInstancing = loadConstInstancing(r)
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
 		let theData = ConstData.cacheLoad(r)
 		let theRunsCode = r.flag()
@@ -1662,7 +1689,7 @@ extension ConstValue
 		let theCaseIndex = r.word64() as Count
 		let theBrand = loadBranding(r)
 		let theFn = loadBoundFunction(r)
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instancing: theInstancing, form: theForm, data: theData, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, inPlaceSize: theInPlaceSize, parts: theParts, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1837,6 +1864,60 @@ extension DefaultLends
 	end 'cacheLoadAt'
 end 'DefaultLends'
 
+function storeDeferral(mutates w table.CacheWriter, mutates held HeldPlaces, v Deferral)
+	let start = w.length()
+	match v 'v'
+		notDeferred then w.word8(0 as Word64)
+		deferred(p0) then storeDeferralDeferred(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeDeferral'
+
+function storeDeferralDeferred(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.Deferral.deferred.reply")
+end 'storeDeferralDeferred'
+
+function loadDeferral(mutates r table.CacheReader) returns Deferral
+	let tag = r.word8()
+	if tag == 0 'notDeferred'
+		r.skip(8)
+		return Deferral.notDeferred
+	end 'notDeferred'
+	if tag == 1 'deferred'
+		let theReply = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return Deferral.deferred(theReply)
+	end 'deferred'
+	panic("cache: a stored Deferral has no case {tag}")
+end 'loadDeferral'
+
+function storeDeferredError(mutates w table.CacheWriter, mutates held HeldPlaces, v DeferredError)
+	let start = w.length()
+	match v 'v'
+		noneDeclared then w.word8(0 as Word64)
+		declared(p0) then storeDeferredErrorDeclared(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeDeferredError'
+
+function storeDeferredErrorDeclared(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.DeferredError.declared.error")
+end 'storeDeferredErrorDeclared'
+
+function loadDeferredError(mutates r table.CacheReader) returns DeferredError
+	let tag = r.word8()
+	if tag == 0 'noneDeclared'
+		r.skip(8)
+		return DeferredError.noneDeclared
+	end 'noneDeclared'
+	if tag == 1 'declared'
+		let theError = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return DeferredError.declared(theError)
+	end 'declared'
+	panic("cache: a stored DeferredError has no case {tag}")
+end 'loadDeferredError'
+
 function storeExtAlias(mutates w table.CacheWriter, mutates held HeldPlaces, v ExtAlias)
 	storeTypePlace(w, held: held, v: v.owner, field: "ast.ExtAlias.owner")
 	w.text(v.name)
@@ -2002,8 +2083,8 @@ function storeFuncEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.word64(v.pendingSlot as Word64)
 	w.word64(v.policyField as Word64)
 	w.word64(v.shedPolicy as Word64)
-	storeTypePlace(w, held: held, v: v.awaitErrTy, field: "ast.FuncEntry.awaitErrTy")
-	storeTypePlace(w, held: held, v: v.sendErrTy, field: "ast.FuncEntry.sendErrTy")
+	storeMadeAwaitError(w, held: held, v: v.awaitError)
+	storeMadeSendError(w, held: held, v: v.sendError)
 	storeFuncPlace(w, held: held, v: v.genericOrigin, field: "ast.FuncEntry.genericOrigin")
 	storeArrayOfTypeID(w, held: held, v: v.typeArgs, field: "ast.FuncEntry.typeArgs")
 	storeArrayOfWitness(w, held: held, v: v.witnesses)
@@ -2061,8 +2142,8 @@ extension FuncEntry
 		let thePendingSlot = r.word64() as Count
 		let thePolicyField = r.word64() as Count
 		let theShedPolicy = r.word64() as Count
-		let theAwaitErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theSendErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theAwaitError = loadMadeAwaitError(r)
+		let theSendError = loadMadeSendError(r)
 		let theGenericOrigin = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theTypeArgs = loadArrayOfTypeID(r)
 		let theWitnesses = loadArrayOfWitness(r)
@@ -2087,7 +2168,7 @@ extension FuncEntry
 		let theThrowsUndeclared = r.flag()
 		let thePreconditions = loadArrayOfRequireTerm(r)
 		let theParamNames = MemberRoster.of(theParams)
-		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitErrTy: theAwaitErrTy, sendErrTy: theSendErrTy, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, declaredBody: theDeclaredBody, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, holds: theHolds, heldParams: theHeldParams, holdsDefault: theHoldsDefault, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
+		return FuncEntry{id: theId, name: theName, visibility: theVisibility, hasDecl: theHasDecl, decl: theDecl, module: theModule, nodeID: theNodeID, isStatic: theIsStatic, isDestructor: theIsDestructor, hasReceiver: theHasReceiver, isClosure: theIsClosure, ownerTy: theOwnerTy, selfConv: theSelfConv, generics: theGenerics, bounds: theBounds, params: theParams, paramTypes: theParamTypes, retTy: theRetTy, retBrand: theRetBrand, result: theResult, lendsPlace: theLendsPlace, errTy: theErrTy, errBrand: theErrBrand, policy: thePolicy, policyWritten: thePolicyWritten, policyUnsettled: thePolicyUnsettled, pendingSlot: thePendingSlot, policyField: thePolicyField, shedPolicy: theShedPolicy, awaitError: theAwaitError, sendError: theSendError, genericOrigin: theGenericOrigin, typeArgs: theTypeArgs, witnesses: theWitnesses, intrinsic: theIntrinsic, linkName: theLinkName, declaredBody: theDeclaredBody, isTest: theIsTest, extendedIface: theExtendedIface, conditionalBounds: theConditionalBounds, sendsTo: theSendsTo, adapts: theAdapts, widenedFrom: theWidenedFrom, widenedTable: theWidenedTable, widenedMethods: theWidenedMethods, holds: theHolds, heldParams: theHeldParams, holdsDefault: theHoldsDefault, refused: theRefused, boundsRefused: theBoundsRefused, paramsKnown: theParamsKnown, facts: theFacts, throwsUndeclared: theThrowsUndeclared, preconditions: thePreconditions, paramNames: theParamNames}
 	end 'cacheLoad'
 end 'FuncEntry'
 
@@ -2099,8 +2180,8 @@ function storeFuncFacts(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.word8(v.level.ordinal as Word64)
 	w.flag(v.takesCount)
 	w.flag(v.mutatesCaptures)
-	storeTypePlace(w, held: held, v: v.deferredTy, field: "ast.FuncFacts.deferredTy")
-	storeTypePlace(w, held: held, v: v.deferredErrTy, field: "ast.FuncFacts.deferredErrTy")
+	storeDeferral(w, held: held, v: v.deferral)
+	storeDeferredError(w, held: held, v: v.deferredError)
 end 'storeFuncFacts'
 
 extension FuncFacts
@@ -2112,9 +2193,9 @@ extension FuncFacts
 		let theLevel = try CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored CpuLevel is out of its range")
 		let theTakesCount = r.flag()
 		let theMutatesCaptures = r.flag()
-		let theDeferredTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theDeferredErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		return FuncFacts{diverges: theDiverges, alwaysThrows: theAlwaysThrows, selfKeepsTables: theSelfKeepsTables, selfStoresNoKeys: theSelfStoresNoKeys, level: theLevel, takesCount: theTakesCount, mutatesCaptures: theMutatesCaptures, deferredTy: theDeferredTy, deferredErrTy: theDeferredErrTy}
+		let theDeferral = loadDeferral(r)
+		let theDeferredError = loadDeferredError(r)
+		return FuncFacts{diverges: theDiverges, alwaysThrows: theAlwaysThrows, selfKeepsTables: theSelfKeepsTables, selfStoresNoKeys: theSelfStoresNoKeys, level: theLevel, takesCount: theTakesCount, mutatesCaptures: theMutatesCaptures, deferral: theDeferral, deferredError: theDeferredError}
 	end 'cacheLoad'
 end 'FuncFacts'
 
@@ -4635,6 +4716,60 @@ extension LocalEntry
 	end 'cacheLoad'
 end 'LocalEntry'
 
+function storeMadeAwaitError(mutates w table.CacheWriter, mutates held HeldPlaces, v MadeAwaitError)
+	let start = w.length()
+	match v 'v'
+		handlerAlone then w.word8(0 as Word64)
+		made(p0) then storeMadeAwaitErrorMade(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeMadeAwaitError'
+
+function storeMadeAwaitErrorMade(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.MadeAwaitError.made.error")
+end 'storeMadeAwaitErrorMade'
+
+function loadMadeAwaitError(mutates r table.CacheReader) returns MadeAwaitError
+	let tag = r.word8()
+	if tag == 0 'handlerAlone'
+		r.skip(8)
+		return MadeAwaitError.handlerAlone
+	end 'handlerAlone'
+	if tag == 1 'made'
+		let theError = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return MadeAwaitError.made(theError)
+	end 'made'
+	panic("cache: a stored MadeAwaitError has no case {tag}")
+end 'loadMadeAwaitError'
+
+function storeMadeSendError(mutates w table.CacheWriter, mutates held HeldPlaces, v MadeSendError)
+	let start = w.length()
+	match v 'v'
+		builtIn then w.word8(0 as Word64)
+		made(p0) then storeMadeSendErrorMade(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeMadeSendError'
+
+function storeMadeSendErrorMade(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.MadeSendError.made.error")
+end 'storeMadeSendErrorMade'
+
+function loadMadeSendError(mutates r table.CacheReader) returns MadeSendError
+	let tag = r.word8()
+	if tag == 0 'builtIn'
+		r.skip(8)
+		return MadeSendError.builtIn
+	end 'builtIn'
+	if tag == 1 'made'
+		let theError = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return MadeSendError.made(theError)
+	end 'made'
+	panic("cache: a stored MadeSendError has no case {tag}")
+end 'loadMadeSendError'
+
 function storeMemberInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v MemberInfo)
 	w.word8(v.kind.ordinal as Word64)
 	w.flag(v.hasMethod)
@@ -4657,6 +4792,33 @@ extension MemberInfo
 		return MemberInfo{kind: theKind, hasMethod: theHasMethod, method: theMethod, ownerTy: theOwnerTy, fieldIndex: theFieldIndex, enumCase: theEnumCase, typeArgs: theTypeArgs}
 	end 'cacheLoad'
 end 'MemberInfo'
+
+function storeMemberOfGeneric(mutates w table.CacheWriter, mutates held HeldPlaces, v MemberOfGeneric)
+	let start = w.length()
+	match v 'v'
+		ofNoGeneric then w.word8(0 as Word64)
+		ofGeneric(p0) then storeMemberOfGenericOfGeneric(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeMemberOfGeneric'
+
+function storeMemberOfGenericOfGeneric(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.MemberOfGeneric.ofGeneric.generic")
+end 'storeMemberOfGenericOfGeneric'
+
+function loadMemberOfGeneric(mutates r table.CacheReader) returns MemberOfGeneric
+	let tag = r.word8()
+	if tag == 0 'ofNoGeneric'
+		r.skip(8)
+		return MemberOfGeneric.ofNoGeneric
+	end 'ofNoGeneric'
+	if tag == 1 'ofGeneric'
+		let theGeneric = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return MemberOfGeneric.ofGeneric(theGeneric)
+	end 'ofGeneric'
+	panic("cache: a stored MemberOfGeneric has no case {tag}")
+end 'loadMemberOfGeneric'
 
 function storeMemberRef(mutates w table.CacheWriter, mutates held HeldPlaces, v MemberRef)
 	storePlace(w, held: held, v: v.node as Count, field: "ast.MemberRef.node")
@@ -4778,6 +4940,33 @@ extension NameInfo
 		return NameInfo{kind: theKind, local: theLocal, hasDecl: theHasDecl, decl: theDecl, fieldName: theFieldName, fieldIndex: theFieldIndex, func: theFunc, refit: theRefit}
 	end 'cacheLoad'
 end 'NameInfo'
+
+function storeNamedStopPolicy(mutates w table.CacheWriter, mutates held HeldPlaces, v NamedStopPolicy)
+	let start = w.length()
+	match v 'v'
+		unrecorded then w.word8(0 as Word64)
+		recorded(p0) then storeNamedStopPolicyRecorded(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeNamedStopPolicy'
+
+function storeNamedStopPolicyRecorded(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.NamedStopPolicy.recorded.policy")
+end 'storeNamedStopPolicyRecorded'
+
+function loadNamedStopPolicy(mutates r table.CacheReader) returns NamedStopPolicy
+	let tag = r.word8()
+	if tag == 0 'unrecorded'
+		r.skip(8)
+		return NamedStopPolicy.unrecorded
+	end 'unrecorded'
+	if tag == 1 'recorded'
+		let thePolicy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return NamedStopPolicy.recorded(thePolicy)
+	end 'recorded'
+	panic("cache: a stored NamedStopPolicy has no case {tag}")
+end 'loadNamedStopPolicy'
 
 function storeNodeTypes(mutates w table.CacheWriter, mutates held HeldPlaces, v NodeTypes)
 	storeArrayOfTypeID(w, held: held, v: v.entries, field: "ast.NodeTypes.entries")
@@ -5017,6 +5206,33 @@ extension RefusedParts
 	end 'cacheLoad'
 end 'RefusedParts'
 
+function storeRequestUnion(mutates w table.CacheWriter, mutates held HeldPlaces, v RequestUnion)
+	let start = w.length()
+	match v 'v'
+		noRequests then w.word8(0 as Word64)
+		requests(p0) then storeRequestUnionRequests(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeRequestUnion'
+
+function storeRequestUnionRequests(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.RequestUnion.requests.made")
+end 'storeRequestUnionRequests'
+
+function loadRequestUnion(mutates r table.CacheReader) returns RequestUnion
+	let tag = r.word8()
+	if tag == 0 'noRequests'
+		r.skip(8)
+		return RequestUnion.noRequests
+	end 'noRequests'
+	if tag == 1 'requests'
+		let theMade = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return RequestUnion.requests(theMade)
+	end 'requests'
+	panic("cache: a stored RequestUnion has no case {tag}")
+end 'loadRequestUnion'
+
 function storeRequireSide(mutates w table.CacheWriter, mutates held HeldPlaces, v RequireSide)
 	w.word8(v.root.ordinal as Word64)
 	w.word64(v.param as Word64)
@@ -5121,6 +5337,33 @@ extension SentKind
 	end 'cacheLoadAt'
 end 'SentKind'
 
+function storeSharedArgument(mutates w table.CacheWriter, mutates held HeldPlaces, v SharedArgument)
+	let start = w.length()
+	match v 'v'
+		perArguments then w.word8(0 as Word64)
+		sharedOver(p0) then storeSharedArgumentSharedOver(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeSharedArgument'
+
+function storeSharedArgumentSharedOver(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.SharedArgument.sharedOver.argument")
+end 'storeSharedArgumentSharedOver'
+
+function loadSharedArgument(mutates r table.CacheReader) returns SharedArgument
+	let tag = r.word8()
+	if tag == 0 'perArguments'
+		r.skip(8)
+		return SharedArgument.perArguments
+	end 'perArguments'
+	if tag == 1 'sharedOver'
+		let theArgument = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return SharedArgument.sharedOver(theArgument)
+	end 'sharedOver'
+	panic("cache: a stored SharedArgument has no case {tag}")
+end 'loadSharedArgument'
+
 function storeShell(mutates w table.CacheWriter, mutates held HeldPlaces, v Shell)
 	w.word64(v.stage as Word64)
 	w.word64(v.list as Word64)
@@ -5218,6 +5461,33 @@ extension StructLitInfo
 		return StructLitInfo{ty: theTy, ordered: theOrdered}
 	end 'cacheLoad'
 end 'StructLitInfo'
+
+function storeSupertype(mutates w table.CacheWriter, mutates held HeldPlaces, v Supertype)
+	let start = w.length()
+	match v 'v'
+		topmost then w.word8(0 as Word64)
+		below(p0) then storeSupertypeBelow(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 9)
+end 'storeSupertype'
+
+function storeSupertypeBelow(mutates w table.CacheWriter, mutates held HeldPlaces, p0 TypeID)
+	w.word8(1 as Word64)
+	storeTypePlace(w, held: held, v: p0, field: "ast.Supertype.below.parent")
+end 'storeSupertypeBelow'
+
+function loadSupertype(mutates r table.CacheReader) returns Supertype
+	let tag = r.word8()
+	if tag == 0 'topmost'
+		r.skip(8)
+		return Supertype.topmost
+	end 'topmost'
+	if tag == 1 'below'
+		let theParent = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return Supertype.below(theParent)
+	end 'below'
+	panic("cache: a stored Supertype has no case {tag}")
+end 'loadSupertype'
 
 function storeSurfaceMember(mutates w table.CacheWriter, mutates held HeldPlaces, v SurfaceMember)
 	storeDeclSurface(w, held: held, v: v.s)
@@ -5350,10 +5620,10 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.flag(v.isService)
 	w.word8(v.foreignKind.ordinal as Word64)
 	w.word8(v.stopEnd.ordinal as Word64)
-	storeTypePlace(w, held: held, v: v.stopPolicy, field: "ast.TypeEntry.stopPolicy")
+	storeNamedStopPolicy(w, held: held, v: v.stopPolicy)
 	w.word64(v.stopField as Word64)
 	w.flag(v.stopUnsettled)
-	storeTypePlace(w, held: held, v: v.requestTy, field: "ast.TypeEntry.requestTy")
+	storeRequestUnion(w, held: held, v: v.requestUnion)
 	w.flag(v.requiresService)
 	storeTypePlace(w, held: held, v: v.origin, field: "ast.TypeEntry.origin")
 	w.flag(v.declaring)
@@ -5380,9 +5650,9 @@ function storeTypeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	w.flag(v.mutatesCaptures)
 	w.flag(v.isBrand)
 	w.text(v.brandKey)
-	storeTypePlace(w, held: held, v: v.supertype, field: "ast.TypeEntry.supertype")
-	storeTypePlace(w, held: held, v: v.instanceMemberOf, field: "ast.TypeEntry.instanceMemberOf")
-	storeTypePlace(w, held: held, v: v.sharedArg, field: "ast.TypeEntry.sharedArg")
+	storeSupertype(w, held: held, v: v.supertype)
+	storeMemberOfGeneric(w, held: held, v: v.instanceMemberOf)
+	storeSharedArgument(w, held: held, v: v.sharedArg)
 	w.flag(v.takesOpen)
 	w.flag(v.mayBorrow)
 	storeTypePlace(w, held: held, v: v.family, field: "ast.TypeEntry.family")
@@ -5414,10 +5684,10 @@ extension TypeEntry
 		let theIsService = r.flag()
 		let theForeignKind = try ForeignKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ForeignKind is out of its range")
 		let theStopEnd = try StopEnd.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored StopEnd is out of its range")
-		let theStopPolicy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theStopPolicy = loadNamedStopPolicy(r)
 		let theStopField = r.word64() as Count
 		let theStopUnsettled = r.flag()
-		let theRequestTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theRequestUnion = loadRequestUnion(r)
 		let theRequiresService = r.flag()
 		let theOrigin = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theDeclaring = r.flag()
@@ -5444,9 +5714,9 @@ extension TypeEntry
 		let theMutatesCaptures = r.flag()
 		let theIsBrand = r.flag()
 		let theBrandKey = r.text()
-		let theSupertype = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theInstanceMemberOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theSharedArg = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theSupertype = loadSupertype(r)
+		let theInstanceMemberOf = loadMemberOfGeneric(r)
+		let theSharedArg = loadSharedArgument(r)
 		let theTakesOpen = r.flag()
 		let theMayBorrow = r.flag()
 		let theFamily = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
@@ -5459,7 +5729,7 @@ extension TypeEntry
 		let theCaseRoster = MemberRoster.of(theCases)
 		let theMethodRoster = MemberRoster.of(theMethods)
 		let theSigRoster = MemberRoster.of(theSigs)
-		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, foreignKind: theForeignKind, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestTy: theRequestTy, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
+		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, foreignKind: theForeignKind, stopEnd: theStopEnd, stopPolicy: theStopPolicy, stopField: theStopField, stopUnsettled: theStopUnsettled, requestUnion: theRequestUnion, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawSpan: theRawSpan, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, instanceMemberOf: theInstanceMemberOf, sharedArg: theSharedArg, takesOpen: theTakesOpen, mayBorrow: theMayBorrow, family: theFamily, refusedParts: theRefusedParts, refused: theRefused, nestsByPromise: theNestsByPromise, nestingGives: theNestingGives, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
 
@@ -5771,6 +6041,30 @@ function digestDefaultLends(mutates h table.Hasher, v DefaultLends)
 	h.addBool(v.capturesNothing)
 end 'digestDefaultLends'
 
+function digestDeferral(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v Deferral)
+	match v 'v'
+		notDeferred then h.addCount(0)
+		deferred(p0) then digestDeferralDeferred(h, names: names, p: p, ms: ms, p0: p0)
+	end 'v'
+end 'digestDeferral'
+
+function digestDeferralDeferred(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, p0 TypeID)
+	h.addCount(1)
+	addTypeLinkName(h, p: p, ms: ms, t: p0)
+end 'digestDeferralDeferred'
+
+function digestDeferredError(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v DeferredError)
+	match v 'v'
+		noneDeclared then h.addCount(0)
+		declared(p0) then digestDeferredErrorDeclared(h, names: names, p: p, ms: ms, p0: p0)
+	end 'v'
+end 'digestDeferredError'
+
+function digestDeferredErrorDeclared(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, p0 TypeID)
+	h.addCount(1)
+	addTypeLinkName(h, p: p, ms: ms, t: p0)
+end 'digestDeferredErrorDeclared'
+
 function digestFuncFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v FuncFacts)
 	h.addBool(v.diverges)
 	h.addBool(v.alwaysThrows)
@@ -5779,8 +6073,8 @@ function digestFuncFacts(mutates h table.Hasher, mutates names LinkNames, p Proj
 	h.addCount(v.level.ordinal)
 	h.addBool(v.takesCount)
 	h.addBool(v.mutatesCaptures)
-	addTypeLinkName(h, p: p, ms: ms, t: v.deferredTy)
-	addTypeLinkName(h, p: p, ms: ms, t: v.deferredErrTy)
+	digestDeferral(h, names: names, p: p, ms: ms, v: v.deferral)
+	digestDeferredError(h, names: names, p: p, ms: ms, v: v.deferredError)
 end 'digestFuncFacts'
 
 export function digestI128(mutates h table.Hasher, v I128)

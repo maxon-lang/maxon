@@ -272,7 +272,7 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let hints = hintedArguments(c, p: p, ms: ms, params: params, specs: specs, result: result)
 	// A lone argument that nothing is hinted of has nothing to join.
 	let joins = hints.count() > 0 or ordered.count() > 1
-	let places = hints.isEmpty() and c.expect != ast.noType
+	let places = hints.isEmpty() and c.expect.isKnown()
 	let placed = placedTypes(c, p: p, ms: ms, params: params, result: result)
 	let known = statedTypes(p, ms: ms, placed: placed) if hints.isEmpty() else openArgs(params.count())
 	var untyped = false
@@ -308,11 +308,11 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'again'
 		var t = ast.noType
 		if closes 'closure'
-			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: wanted, errs: errs)
+			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: Want.typed(wanted), errs: errs)
 		end 'closure' else if wanted == ast.noType and not awaitsJoin 'standing'
-			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
+			t = checkExpecting(c, p: p, ms: ms, e: e, want: Want.ofType(hint), errs: errs, isHint: true)
 		end 'standing' else 'placeable'
-			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
+			t = try readsAlone(c, p: p, ms: ms, e: e, hint: Want.ofType(hint), keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
 				if awaitsJoin then (try parts.last() otherwise panic("checkedArgs: readsAlone added no part")).untyped = true
 				continue 'each'
 			end 'waits'
@@ -397,7 +397,7 @@ end 'AloneKeeps'
 // (placeWaiting) as its place expects it, which tells what is wrong with it. That is found out once for e, so that a value
 // in a value in a value, none of which types alone, is not read twice as often at each level. told takes what is wrong with
 // a reading that is kept.
-function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, hint ast.TypeID, keeps AloneKeeps, mutates parts JoinedParts, slot Count, mutates told diag.ErrorList) returns ast.TypeID throws NoneKept
+function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, hint Want, keeps AloneKeeps, mutates parts JoinedParts, slot Count, mutates told diag.ErrorList) returns ast.TypeID throws NoneKept
 	let trial = keeps == AloneKeeps.typedOnly
 	let from = leftNow(c)
 	if failedAs(c, p: p, ms: ms, e: e, want: hint, brand: ast.Branding.unbranded) 'failed'
@@ -454,7 +454,7 @@ end 'waitingAlone'
 // typesAlone is readsAlone for e as one of the values that parts joins, at slot, which keeps a type found with nothing wrong:
 // e is added to parts, where it has one as one that is judged no further unless it holds messages, and otherwise as one that
 // waits. It is whether it has one.
-function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count, hint ast.TypeID = ast.noType) returns bool
+function typesAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates parts JoinedParts, slot Count, hint Want = Want.anything) returns bool
 	let from = leftNow(c)
 	var told = diag.ErrorList.create(0)
 	let t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.typedOnly, parts: parts, slot: slot, told: told) otherwise return false
@@ -513,7 +513,7 @@ end 'orderWithDefaults'
 
 // checkArgExpecting types the argument e of call as a value of the type of its parameter, where a closure of the wrong arity is
 // refused at the call.
-function checkArgExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded) returns ast.TypeID
+function checkArgExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, want Want, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded) returns ast.TypeID
 	c.argNode = e
 	c.argCall = call
 	let t = checkExpecting(c, p: p, ms: ms, e: e, want: want, errs: errs, brand: brand)
@@ -525,7 +525,7 @@ end 'checkArgExpecting'
 // follows from that is a consequence, and any other is the argument's own.
 function checkRefusedArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, mutates errs diag.ErrorList)
 	var found = diag.ErrorList.create(0)
-	_ = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: ast.noType, errs: found)
+	_ = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: Want.anything, errs: found)
 	for one in found 'errors'
 		var error = one.clone()
 		if needsPlaceType(error) then error.consequence = true
@@ -542,7 +542,7 @@ function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
 		if e == 0 then continue 'each'
 		let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
-		let want = specs.get(i).ty
+		let want = Want.typed(specs.get(i).ty)
 		if c.trials > 0 and failedAs(c, p: p, ms: ms, e: e, want: want, brand: brand) 'known'
 			c.failuresUntold = table.successor(c.failuresUntold)
 			return false
@@ -578,7 +578,7 @@ function bindOrdered(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'refused'
 		if not argsChecked 'type'
 			let brand = paramBrand(c, p: p, ms: ms, call: call, spec: specs.get(i))
-			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: argumentWant(specs.get(i)), errs: errs, brand: brand) == ast.failedType 'failed'
+			if checkArgExpecting(c, p: p, ms: ms, call: call, e: try ordered.get(i) otherwise panic("ordered: index out of range"), want: Want.ofType(argumentWant(specs.get(i))), errs: errs, brand: brand) == ast.failedType 'failed'
 				return false
 			end 'failed'
 		end 'type'
@@ -950,8 +950,8 @@ function fixArg(p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, index
 	let given = storedType(p, ms: ms, t: arg)
 	if fixed == given then return
 	let open = fixed == ast.noType or fixed == p.builtins.erasedTy
-	let joined = given if open else joinOpen(p, ms: ms, a: fixed, b: given, targetReads: targetReads)
-	if joined == ast.noType then return
+	var joined = given
+	if not open then joined = try joinOpen(p, ms: ms, a: fixed, b: given, targetReads: targetReads) otherwise return
 	try args.set(index, value: joined) otherwise panic("check: no element {index} in args")
 end 'fixArg'
 
@@ -1110,13 +1110,13 @@ end 'isNamedNumber'
 // unifyExpected fixes the type parameters that the type the context expects of the call's result gives, where the result's
 // type mentions them.
 function unifyExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, result ast.TypeID, mutates args ast.TypeIDList)
-	if c.expect == ast.noType then return
-	unifyType(p, ms: ms, param: result, arg: c.expect, params: params, args: args, targetReads: c.reads)
+	let want = try c.expect.known() otherwise return
+	unifyType(p, ms: ms, param: result, arg: want, params: params, args: args, targetReads: c.reads)
 	if c.expectIsHint or params.contains(result) then return
 	// What a type argument of the place is, a range that no alias names too, only that type is.
 	for (i, param) in params.enumerated() 'params'
 		if table.itemAt(args, at: i as Count) != ast.noType then continue 'params'
-		for part in partsGiven(p, ms: ms, param: param, declared: result, arg: c.expect) 'parts'
+		for part in partsGiven(p, ms: ms, param: param, declared: result, arg: want) 'parts'
 			if typeIsAnonInt(ms.types, reads: p.types, t: part) then table.setItemAt(args, at: i as Count, value: part)
 		end 'parts'
 	end 'params'

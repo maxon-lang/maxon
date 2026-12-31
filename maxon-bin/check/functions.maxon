@@ -31,7 +31,7 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.outers = Array.create(0)
 	c.owner = owner
 	c.constName = ""
-	c.inRawValue = false
+	c.rawOwner = RawOwner.outsideRawValue
 	c.allowCalls = calls
 	c.scopes = ScopeList.create(0)
 	c.scopes.push(LocalScope.new())
@@ -324,8 +324,8 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 	ms.funcs.openEntry(fid).retBrand = retBrand
 	if defersReply(c, p: p, ms: ms, f: f, fid: fid, nt: nt, ret: ret) 'deferred'
 		// Its senders await what the header declares; the function itself answers through its Reply.
-		ms.funcs.openEntry(fid).facts.deferredTy = ret
-		ms.funcs.openEntry(fid).facts.deferredErrTy = err
+		ms.funcs.openEntry(fid).facts.deferral = ast.Deferral.deferred(ret)
+		if err != ast.noType then ms.funcs.openEntry(fid).facts.deferredError = ast.DeferredError.declared(err)
 		ms.funcs.openEntry(fid).retTy = p.builtins.voidTy
 		ms.funcs.openEntry(fid).errTy = ast.noType
 	end 'deferred' else 'plain'
@@ -531,9 +531,9 @@ end 'returnsExitCode'
 
 function isExitCodeAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates targetReads ast.TargetReads) returns bool
 	if not namesExitCode(ast.moduleDecl(p, ref: ref)) then return false
-	let t = declTypeOrNone(p, ms: ms, ref: ref)
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return true
 	let builtin = p.builtins.exitCodeTy
-	return t == ast.noType or t == builtin or intRangeCovers(ms.types, reads: p.types, dst: builtin, src: t, targetReads: targetReads)
+	return t == builtin or intRangeCovers(ms.types, reads: p.types, dst: builtin, src: t, targetReads: targetReads)
 end 'isExitCodeAlias'
 
 function namesExitCode(d ast.Decl) returns bool
@@ -788,7 +788,7 @@ function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		made = false
 		for nt in types 'types'
 			for kind in sendKinds(p, ms: ms, nt: nt) 'kinds'
-				if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendErrTy == ast.noType and givesBackOnSend(c, p: p, ms: ms, nt: nt, kind: kind, policies: policies) 'gives'
+				if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendError.isMade() and givesBackOnSend(c, p: p, ms: ms, nt: nt, kind: kind, policies: policies) 'gives'
 					declareSendError(c, p: p, ms: ms, nt: nt, fid: kind)
 					made = true
 				end 'gives'
@@ -804,14 +804,12 @@ end 'declareSendErrors'
 // error of the module that no value can exist of because making one needs another first (checkCycle).
 function refuseValuelessMessageUnions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	for nt in declaredTypes(c, p: p, ms: ms) 'types'
-		let requests = ast.typeEntry(ms.types, reads: p.types, t: nt).requestTy
-		if requests != ast.noType 'requests'
+		if let requests = try ast.typeEntry(ms.types, reads: p.types, t: nt).requestUnion.made() 'requests'
 			let decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
 			checkCycle(c, p: p, ms: ms, site: CycleSite.requests(serviceDeclOf(p, decl: decl).methods.clone()), t: requests, errs: errs)
 		end 'requests'
 		for kind in sendKinds(p, ms: ms, nt: nt) 'kinds'
-			let sendErr = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendErrTy
-			if sendErr == ast.noType then continue 'kinds'
+			let sendErr = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendError.error() otherwise continue 'kinds'
 			checkCycle(c, p: p, ms: ms, site: CycleSite.sendError(kindParams(p, ms: ms, nt: nt, kind: kind)), t: sendErr, errs: errs)
 		end 'kinds'
 	end 'types'
@@ -945,7 +943,7 @@ end 'thrownAwaitError'
 // isUnmadeSiteOf is whether site is of the message whose await error pending names, and that error is not made yet.
 function isUnmadeSiteOf(p ast.Project, ms ast.ModuleState, site AwaitErrorSite, pending PendingMember) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: site.fid)
-	return site.nt == pending.nt and entry.name == pending.message and entry.awaitErrTy == ast.noType
+	return site.nt == pending.nt and entry.name == pending.message and not entry.awaitError.isMade()
 end 'isUnmadeSiteOf'
 
 // siteWaitedOn is awaitedSite of fid, whose own await error is among those left waiting.
@@ -1120,8 +1118,8 @@ function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'cases'
 	// A header an error refused lacks what the error took from it, as the request union's case of it does.
 	if f.refused then ms.types.openEntry(made).refused = true
-	let sendErrTy = atOwnParams(p, ms: ms, t: made)
-	ms.funcs.openEntry(fid).sendErrTy = sendErrTy
+	let atParams = atOwnParams(p, ms: ms, t: made)
+	ms.funcs.openEntry(fid).sendError = ast.MadeSendError.made(atParams)
 	c.caps.forget()
 end 'declareSendError'
 
@@ -1142,7 +1140,7 @@ function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'throws'
 	if site.busy then _ = ms.types.openEntry(made).addBareCase(ast.busyCaseName)
 	if site.stops then _ = ms.types.openEntry(made).addBareCase(ast.serviceStoppedCaseName)
-	ms.funcs.openEntry(site.fid).awaitErrTy = made
+	ms.funcs.openEntry(site.fid).awaitError = ast.MadeAwaitError.made(made)
 end 'declareAwaitError'
 
 // reportHiddenReturn reports, after a parameter of a signature was refused, the return type where it names a declaration

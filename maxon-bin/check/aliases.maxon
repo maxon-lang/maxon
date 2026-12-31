@@ -143,8 +143,7 @@ end 'aliasSelf'
 
 // selfOfOwner is the type that 'Self' names inside the type of the name ownerName, or none where declaredOwnerType has none.
 function selfOfOwner(p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
-	let declared = declaredOwnerType(p, ms: ms, ownerName: ownerName)
-	if declared == ast.noType then return ast.noType
+	let declared = try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise return ast.noType
 	return ast.selfType(ms.types, reads: p.types, declTy: declared)
 end 'selfOfOwner'
 
@@ -371,7 +370,7 @@ function markInstanceMember(c Checker, p ast.Project, mutates ms ast.ModuleState
 	let generic = genericOwnerOf(c, p: p, ms: ms, ad: ad, ref: ref)
 	if generic == ast.noType then return
 	if let t = try ast.declType(p, ms: ms, ref: ref) 'declared'
-		ms.types.openEntry(t).instanceMemberOf = generic
+		ms.types.openEntry(t).instanceMemberOf = ast.MemberOfGeneric.ofGeneric(generic)
 	end 'declared'
 end 'markInstanceMember'
 
@@ -391,15 +390,15 @@ end 'extensionOwnerOf'
 
 function bodyOwnerOf(p ast.Project, ms ast.ModuleState, ad ast.AliasDecl) returns ast.TypeID
 	let ownerName = try ast.nestedAliasOwner(ad.name) otherwise panic("the nested typealias '{ad.name}' names no owner")
-	return declaredOwnerType(p, ms: ms, ownerName: ownerName)
+	return try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise return ast.noType
 end 'bodyOwnerOf'
 
-// declaredOwnerType is the type of the name ownerName that the module declares, or none where it declares none, or one that
-// was refused. The owner of a nested name need not be the module's: an extension adds names to another module's type, and
+// declaredOwnerType is the type of the name ownerName that the module declares. It misses where the module declares none, or
+// one that was refused. The owner of a nested name need not be the module's: an extension adds names to another module's type, and
 // such a name is read here where no extension files it, as a duplicate of one is not, nor one of an extension filed later.
-function declaredOwnerType(p ast.Project, ms ast.ModuleState, ownerName String) returns ast.TypeID
-	let ref = try ast.declarationNamed(p, module: ms.module, name: ownerName) otherwise return ast.noType
-	return declTypeOrNone(p, ms: ms, ref: ref)
+function declaredOwnerType(p ast.Project, ms ast.ModuleState, ownerName String) returns ast.TypeID throws ast.Miss
+	let ref = try ast.declarationNamed(p, module: ms.module, name: ownerName) otherwise throw ast.Miss.notFound
+	return try ast.declType(p, ms: ms, ref: ref)
 end 'declaredOwnerType'
 
 // declareAliases gives each typealias of an instance that the module declares its type, and the brand of its elements, after
@@ -444,7 +443,7 @@ function declareSupertype(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var own = ast.noType
 	own = try ast.declType(p, ms: ms, ref: ref) otherwise return
 	if let parent = try implementedAlias(c, p: p, ms: ms, a: a, own: own, errs: errs) 'implemented'
-		ms.types.openEntry(own).supertype = parent
+		ms.types.openEntry(own).supertype = ast.Supertype.below(parent)
 	end 'implemented' else 'refused'
 		// Marked refused, so that what needs the link the typealias lacks is a consequence (restsOnRefusal).
 		ast.refuseDecl(ms, ref: ref)
@@ -471,8 +470,7 @@ function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		end 'bare'
 		throw Reported.refused
 	end 'unbound'
-	let parent = declTypeOrNone(p, ms: ms, ref: pref)
-	if parent == ast.noType or not isRangedAlias(p, ms: ms, t: parent) 'notRanged'
+	let parent = try rangedAliasDeclared(p, ms: ms, ref: pref) otherwise 'notRanged'
 		checkFail(c.modID, off: off, code: diag.errExpectedType, msg: diag.notARangedAlias(parentName), errs: errs)
 		throw Reported.refused
 	end 'notRanged'
@@ -493,10 +491,12 @@ function implementedAlias(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return parent
 end 'implementedAlias'
 
-// declTypeOrNone is the type a declaration declares, or noType for one that declares none.
-function declTypeOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	return try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
-end 'declTypeOrNone'
+// rangedAliasDeclared is the ranged alias that ref declares.
+function rangedAliasDeclared(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws ast.Miss
+	let t = try ast.declType(p, ms: ms, ref: ref)
+	if not isRangedAlias(p, ms: ms, t: t) then throw ast.Miss.notFound
+	return t
+end 'rangedAliasDeclared'
 
 // isRangedAlias is whether t is a typealias of an int or a float range.
 function isRangedAlias(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool

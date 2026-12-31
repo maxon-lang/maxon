@@ -483,8 +483,7 @@ end 'verifyMemberRefs'
 function verifyNested(mutates c Checker, p ast.Project, ms ast.ModuleState, nested ast.NestedMemberList, kind ast.DeclaredMember, mutates errs diag.ErrorList)
 	for entry in nested 'each'
 		if ast.isExtensionAlias(ms.tables, ordinal: entry.ordinal) then continue 'each'
-		let owner = declaredOwnerType(p, ms: ms, ownerName: entry.owner)
-		if owner == ast.noType then continue 'each'
+		let owner = try declaredOwnerType(p, ms: ms, ownerName: entry.owner) otherwise continue 'each'
 		let node = p.moduleAt(c.modIdx).declAt(entry.ordinal as Count).nodeID()
 		if ms.tree().isAbandoned(node) then continue 'each'
 		verifyMember(c, p: p, ms: ms, owner: owner, name: entry.member, kind: kind, node: node, inBody: true, errs: errs)
@@ -499,9 +498,10 @@ function verifyMessageUnions(mutates c Checker, p ast.Project, ms ast.ModuleStat
 		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		if not ast.isMessageUnionDecl(p, decl: ref) then continue 'decls'
 		let name = ast.declName(p, ref: ref)
-		let owner = declaredOwnerType(p, ms: ms, ownerName: try ast.nestedAliasOwner(name) otherwise panic("check: the message union '{name}' names no owner"))
+		let ownerName = try ast.nestedAliasOwner(name) otherwise panic("check: the message union '{name}' names no owner")
+		let owner = try declaredOwnerType(p, ms: ms, ownerName: ownerName) otherwise continue 'decls'
 		let node = ast.declNodeID(p, ref: ref)
-		if owner == ast.noType or ms.tree().isAbandoned(node) then continue 'decls'
+		if ms.tree().isAbandoned(node) then continue 'decls'
 		verifyMember(c, p: p, ms: ms, owner: owner, name: ast.nestedAliasMember(name), kind: ast.DeclaredMember.messageUnion, node: node, inBody: true, errs: errs)
 	end 'decls'
 end 'verifyMessageUnions'
@@ -1407,8 +1407,7 @@ function writtenMemberType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'bare'
 	let written = try memberOwnerRef(p, ms: ms, tr: tr) otherwise panic("writtenMemberType: a typealias named Owner.member whose Owner the resolve did not bind")
 	let member = ast.typeRefName(ms.tree(), id: tr).clone()
-	let instance = declTypeOrNone(p, ms: ms, ref: written)
-	if instance == ast.noType 'untypedOwner'
+	let instance = try ast.declType(p, ms: ms, ref: written) otherwise 'untypedOwner'
 		refuseUntypedAlias(c, p: p, ms: ms, ref: written, written: "{ast.declName(p, ref: written)}.{member}", off: off, errs: errs)
 		return ast.failedType
 	end 'untypedOwner'

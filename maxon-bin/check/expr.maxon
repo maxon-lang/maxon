@@ -21,6 +21,13 @@ function typeHasKind(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind ast.T
 	return t != ast.noType and kindOfType(p, ms: ms, t: t) == kind
 end 'typeHasKind'
 
+// wantedOfKind is the type that want tells a value to be, where that is of the kind kind.
+function wantedOfKind(p ast.Project, ms ast.ModuleState, want Want, kind ast.TypeKind) returns ast.TypeID throws ast.Miss
+	let t = try want.known()
+	if kindOfType(p, ms: ms, t: t) != kind then throw ast.Miss.notFound
+	return t
+end 'wantedOfKind'
+
 // declaredNameOfType is the name a type was declared with, which a generic instance shares with its generic. A function type
 // is declared by nothing and only its instances spell their shape, so it keeps its own name.
 function declaredNameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
@@ -30,7 +37,7 @@ end 'declaredNameOfType'
 
 // checkExpr types an expression, which gives the type it has, or none after it reported why it has none.
 function checkExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	return checkExpecting(c, p: p, ms: ms, e: e, want: ast.noType, errs: errs)
+	return checkExpecting(c, p: p, ms: ms, e: e, want: Want.anything, errs: errs)
 end 'checkExpr'
 
 // checkContent types the expression e and gives its type and the type of what its value holds through a frozen value
@@ -41,30 +48,33 @@ function checkContent(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return (typed, ast.contentType(ms.types, reads: p.types, t: typed))
 end 'checkContent'
 
-// checkExpecting types an expression whose context needs a value of want; want is none where the context needs none in
-// particular. The expectation reaches only the expression itself, and the branches that give its value. isHint is whether
-// want is that of a sibling the value joins (Checker.expectIsHint), which counts only where it holds messages, and returned
-// whether e is what a return of a borrowed place gives (Checker.returned).
-function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false, returned bool = false) returns ast.TypeID
+// checkExpecting types an expression whose context needs a value of want. The expectation reaches only the expression
+// itself, and the branches that give its value. isHint is whether want is that of a sibling the value joins
+// (Checker.expectIsHint), which counts only where it holds messages, and returned whether e is what a return of a borrowed
+// place gives (Checker.returned).
+function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want Want, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false, returned bool = false) returns ast.TypeID
 	if not c.partsKnown.isEmpty() 'known'
 		if let part = try c.partsKnown.remove(e as Count) 'part'
 			return readStated(c, p: p, ms: ms, part: part, errs: errs)
 		end 'part'
 	end 'known'
 	c.typing.readings = table.successor(c.typing.readings)
-	let outer = c.expect
+	let outer = c.expect.clone()
 	let outerBrand = c.expectBrand.clone()
 	let outerIsHint = c.expectIsHint
 	let outerReturned = c.returned
-	c.expect = want
+	c.expect = want.clone()
 	c.expectBrand = brand.clone()
 	c.returned = returned
-	let hinted = isHint and holdsMessages(p, ms: ms, t: want)
+	var hinted = false
+	if let told = try want.known() 'told'
+		hinted = isHint and holdsMessages(p, ms: ms, t: told)
+	end 'told'
 	c.expectIsHint = hinted
 	let mark = errs.count()
 	let stated = c.partsStated.count()
 	let stores = c.brandsTaken.count()
-	let recalled = c.joinsMade.has(e) and recallJoin(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: hinted))
+	let recalled = c.joinsMade.has(e) and recallJoin(c, p: p, ms: ms, e: e, place: Expected.make(want.clone(), brand: brand, isHint: hinted))
 	var t = visitExpr(c, p: p, ms: ms, e: e, errs: errs)
 	c.expect = outer
 	c.expectBrand = outerBrand
@@ -72,12 +82,12 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	c.returned = outerReturned
 	if recalled then endRecalled(c, e: e)
 	if c.partsStated.count() > stated 'joined'
-		if not recalled and t != ast.failedType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want, brand: brand, isHint: hinted))
+		if not recalled and t != ast.failedType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want.clone(), brand: brand, isHint: hinted))
 		c.partsStated.truncate(stated)
 	end 'joined'
-	if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: want) 'asFloat'
-		t = floatConstant(p, ms: ms, t: t)
-	end 'asFloat'
+	if let told = try want.known() 'told'
+		if isConstInt(p, ms: ms, t: t) and ast.isFloatType(ms.types, reads: p.types, t: told) then t = floatConstant(p, ms: ms, t: t)
+	end 'told'
 	recordType(c, e: e, t: t)
 	if t != ast.noType then recordUseBrand(c, p: p, ms: ms, e: e, t: t)
 	// Every expression of a constant's value that has a type naming a parameter is noted, which makes it one per instance.
@@ -89,7 +99,7 @@ end 'checkExpecting'
 // checkPart types value, which gives the value of the expression being typed or that of a branch of it, where a value of want
 // is expected, or a sibling's where hinted (Checker.expectIsHint). A part of what a return gives is returned by itself, as of
 // the brand that the return needs.
-function checkPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, want ast.TypeID, hinted bool, mutates errs diag.ErrorList) returns ast.TypeID
+function checkPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, want Want, hinted bool, mutates errs diag.ErrorList) returns ast.TypeID
 	return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: c.expectBrand.clone() if c.returned else ast.Branding.unbranded, isHint: hinted, returned: c.returned)
 end 'checkPart'
 
@@ -174,14 +184,16 @@ end 'checkStrLit'
 // an array of another integer type that holds every byte of it in one byte each, the literal is that array, as maxon's
 // adopts the element type it is written for.
 function checkByteStrLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if adoptsBytes(p, ms: ms, e: e, want: c.expect, targetReads: c.reads) then return c.expect
+	if let want = try c.expect.known() 'told'
+		if adoptsBytes(p, ms: ms, e: e, want: want, targetReads: c.reads) then return want
+	end 'told'
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: p.builtins.byteTy, errs: errs)
 end 'checkByteStrLit'
 
 // adoptsBytes is whether the byte string e can be an array of the type want: an array of an integer type that packs one byte
 // to an element and whose range holds each byte of the literal.
 function adoptsBytes(p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool
-	if want == ast.noType or ast.typeKind(ms.types, reads: p.types, t: want) != ast.TypeKind.builtinArray or ast.originOf(ms.types, reads: p.types, t: want) != p.builtins.arrayOrigin 'notArray'
+	if ast.typeKind(ms.types, reads: p.types, t: want) != ast.TypeKind.builtinArray or ast.originOf(ms.types, reads: p.types, t: want) != p.builtins.arrayOrigin 'notArray'
 		return false
 	end 'notArray'
 	let elem = ast.typeEntry(ms.types, reads: p.types, t: want).typeArgAt(0)
@@ -466,8 +478,8 @@ function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'type'
 	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return checkUnvaluedName(c, p: p, ms: ms, e: e, ref: ref, name: name, off: off, errs: errs)
 	let ty = constant.ty
-	let instanceOf = constant.instanceOf
-	return typeOfConstant(c, p: p, ms: ms, e: e, ref: ref, ty: ty, instanceOf: instanceOf, errs: errs)
+	let instancing = constant.instancing.clone()
+	return typeOfConstant(c, p: p, ms: ms, e: e, ref: ref, ty: ty, instancing: instancing, errs: errs)
 end 'checkDeclaredName'
 
 // checkUnvaluedName types a read at off of the declared name of no constant that has a value: of a constant without one, or
@@ -481,10 +493,9 @@ function checkUnvaluedName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	return functionValue(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
 end 'checkUnvaluedName'
 
-// typeOfConstant types a read of the constant ref, whose value has the type ty and is one for each instance of instanceOf,
-// or of none. A constant whose value runs code is built where it is read, so the read runs it (noteStoredReads).
-function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, ty ast.TypeID, instanceOf ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if instanceOf != ast.noType 'perInstance'
+// typeOfConstant types a read of the constant ref, whose value has the type ty and of which there are instancing. A constant whose value runs code is built where it is read, so the read runs it (noteStoredReads).
+function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, ty ast.TypeID, instancing ast.ConstInstancing, mutates errs diag.ErrorList) returns ast.TypeID
+	if let instanceOf = try instancing.generic() 'perInstance'
 		if let instanceSlot = try c.typing.staticInstances.find(e as Count) 'foundInstance'
 			let instance = c.typing.staticInstances.valueAt(instanceSlot)
 			noteConstantType(c, p: p, ms: ms, t: instance)
@@ -606,13 +617,13 @@ end 'operationOver'
 // loop: each operator is checked once the type of its left operand is known, which is what visiting the left operand
 // first gives.
 function checkBinary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let want = c.expect
+	let want = c.expect.clone()
 	var chain = ast.leftChain(ms.tree(), e: e)
 	var node = ast.nextOperator(chain, e: e)
 	var l = checkExpr(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: node), errs: errs)
 	while node != e 'inner'
 		if l == ast.failedType then return ast.failedType
-		l = checkOperator(c, p: p, ms: ms, e: node, checkedL: l, want: ast.noType, errs: errs)
+		l = checkOperator(c, p: p, ms: ms, e: node, checkedL: l, want: Want.anything, errs: errs)
 		recordType(c, e: node, t: l)
 		node = ast.nextOperator(chain, e: e)
 	end 'inner'
@@ -634,7 +645,7 @@ function isVoidCall(p ast.Project, ms ast.ModuleState, operand ast.NodeID, t ast
 end 'isVoidCall'
 
 // checkOperator types an operator whose left operand has the type l.
-function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, checkedL ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, checkedL ast.TypeID, want Want, mutates errs diag.ErrorList) returns ast.TypeID
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	let rNode = ast.binaryExprR(ms.tree(), id: e)
 	let checkedR = checkExpr(c, p: p, ms: ms, e: rNode, errs: errs)
@@ -929,7 +940,7 @@ function refuseUnsignedLiteral(c Checker, p ast.Project, ms ast.ModuleState, e a
 end 'refuseUnsignedLiteral'
 
 // checkIntegerOp types an arithmetic, bitwise or shift operator on two integers.
-function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, want Want, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if not ast.isIntType(ms.types, reads: p.types, t: l) or not ast.isIntType(ms.types, reads: p.types, t: r) 'notInts'
 		return refuseOperands(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
@@ -985,11 +996,15 @@ function checkIntegerOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let pattern = patternOf(p, ms: ms, l: l, r: r)
 	if pattern != ast.noType 'pattern'
 		setOperand(c, node: e, operand: pattern)
-		if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
+		if let range = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.intRange) 'ranged'
+			return range
+		end 'ranged'
 		return pattern
 	end 'pattern'
 	setOperand(c, node: e, operand: word)
-	if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
+	if let range = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.intRange) 'ranged'
+		return range
+	end 'ranged'
 	return exactResult(p, ms: ms, op: op, l: l, r: r, word: word)
 end 'checkIntegerOp'
 
@@ -1144,7 +1159,7 @@ function failComparison(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'failComparison'
 
 function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let want = c.expect
+	let want = c.expect.clone()
 	let op = ast.unaryExprOp(ms.tree(), id: e)
 	let operand = ast.unaryExprE(ms.tree(), id: e)
 	let checked = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
@@ -1177,7 +1192,7 @@ end 'checkUnary'
 // checkNot gives a complement the operand's alias only where the alias is closed under it (a pattern, or a range that
 // flipping maps onto itself), as maxon does; otherwise, like a negation, the type the context expects or the exact range
 // of the flipped bits.
-function checkNot(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function checkNot(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, want Want, mutates errs diag.ErrorList) returns ast.TypeID
 	if t == p.builtins.boolTy then return t
 	if isConstInt(p, ms: ms, t: t) 'constant'
 		return ast.internConstInt(ms.types, reads: p.types, val: ast.notWord(heldLo(ms.types, reads: p.types, t: t)))
@@ -1196,18 +1211,22 @@ function checkNot(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		if ast.typeEntry(ms.types, reads: p.types, t: t).bitsWidth != 0 or (flippedLo.eq(lo) and flippedHi.eq(hi)) 'closed'
 			return t
 		end 'closed'
-		if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
+		if let range = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.intRange) 'ranged'
+			return range
+		end 'ranged'
 		return exactType(p, ms: ms, word: word, lo: flippedLo, hi: flippedHi)
 	end 'range'
 	return failWith(diag.siteError(diag.errTypeMismatch, message: diag.nonIntegralOperands("not", operand: nameOfType(p, ms: ms, t: t)), module: c.modID, offset: off), errs: errs)
 end 'checkNot'
 
-function checkNegation(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function checkNegation(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, want Want, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.isBitPattern(ms.types, reads: p.types, t: t) then return t
 	if ast.isUnsignedInt(ms.types, reads: p.types, t: t) 'unsigned'
 		return failWith(diag.siteError(diag.errUnsignedNegation, message: diag.unsignedNegation(nameOfType(p, ms: ms, t: t)), module: c.modID, offset: off), errs: errs)
 	end 'unsigned'
-	if typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.intRange) then return want
+	if let range = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.intRange) 'ranged'
+		return range
+	end 'ranged'
 	let lo = heldHi(ms.types, reads: p.types, t: t).neg()
 	let hi = heldLo(ms.types, reads: p.types, t: t).neg()
 	let word = p.builtins.anon64Ty
@@ -1246,17 +1265,19 @@ function readConditional(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return requireDroppedAlike(c, p: p, ms: ms, branches: branches, from: from, errs: errs)
 end 'readConditional'
 
-// statedExpect is the type that the context states of the value being checked, or none where it states none: what a sibling
-// has is no statement (Checker.expectIsHint).
-function statedExpect(c Checker) returns ast.TypeID
-	return ast.noType if c.expectIsHint else c.expect
+// statedExpect is what the context states of the value being checked: what a sibling has is no statement
+// (Checker.expectIsHint).
+function statedExpect(c Checker) returns Want
+	return Want.anything if c.expectIsHint else c.expect.clone()
 end 'statedExpect'
 
 // neededOfBranch is what the values of a branching expression are made before they join, where a value of want is expected, or a
 // sibling's where hinted (Checker.expectIsHint): what is stated, and of what a sibling has an interface alone, which boxes each
 // value that is not of it.
-function neededOfBranch(p ast.Project, ms ast.ModuleState, want ast.TypeID, hinted bool) returns ast.TypeID
-	return want if not hinted or typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.interfaceTy) else ast.noType
+function neededOfBranch(p ast.Project, ms ast.ModuleState, want Want, hinted bool) returns Want
+	if not hinted then return want.clone()
+	let boxing = try wantedOfKind(p, ms: ms, want: want, kind: ast.TypeKind.interfaceTy) otherwise return Want.anything
+	return Want.typed(boxing)
 end 'neededOfBranch'
 
 // checkCast types a cast. The cast that is the default of a field is refused at the name of the field, as maxon places it, and a
@@ -1317,7 +1338,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		src = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
 	end 'number' else 'other'
 		// A literal or a closure is written as the target, as at any place that expects the type.
-		src = checkExpecting(c, p: p, ms: ms, e: operand, want: target, errs: errs)
+		src = checkExpecting(c, p: p, ms: ms, e: operand, want: Want.typed(target), errs: errs)
 	end 'other'
 	if src == ast.noType then return ast.failedType
 	if toInt then admitWide(c, p: p, ms: ms, e: operand, t: src)
@@ -1512,7 +1533,8 @@ end 'reinterpretsFoldedWord'
 function refuseCastRange(mutates c Checker, p ast.Project, ms ast.ModuleState, cast CastSite, at diag.U32, consumes msg String, mutates errs diag.ErrorList)
 	if let node = try cast.node() 'site'
 		if node == c.defaultNode 'default'
-			c.pendingDefaults.push(PendingDefault.make(c.defaultOwner, field: c.defaultField, off: offsetOf(c, p: p, ms: ms, node: node), msg: msg))
+			let record = try c.defaultOwner.declarer() otherwise panic("check: a cast at a field's default of no record")
+			c.pendingDefaults.push(PendingDefault.make(record, field: c.defaultField, off: offsetOf(c, p: p, ms: ms, node: node), msg: msg))
 			return
 		end 'default'
 	end 'site'
@@ -1613,7 +1635,7 @@ end 'checkPanic'
 // checkTry types a try: the value of its expression, or on a failure the value 'otherwise' gives or the jump it makes. One
 // that ignores a failure has no value, so it stands alone as a statement or is all that a closure which gives nothing does.
 function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let want = c.expect
+	let want = c.expect.clone()
 	let guarded = ast.tryExprE(ms.tree(), id: e)
 	let failure = ast.tryFailure(ms.tree(), e: e)
 	let propagates = not failure.handles()
@@ -1623,7 +1645,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return ast.failedType
 	end 'deferred'
 	let joins = match failure 'joins'
-		value(_) gives c.expectIsHint or want == ast.noType
+		value(_) gives c.expectIsHint or not want.isKnown()
 		passes or
 		ignores or
 		handler or
@@ -1736,14 +1758,14 @@ function checkTryHandler(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not c.fn.isInside() 'noFunction'
 		return failWith(nodeError(c, p: p, ms: ms, node: e, code: diag.errUnexpectedToken, msg: "a constant or a default is in no function to run a handler block in: give 'otherwise' the value to use"), errs: errs)
 	end 'noFunction'
-	let want = c.expect
+	let want = c.expect.clone()
 	let wantBrand = c.expectBrand.clone()
 	let statement = c.statement
 	let body = ast.handlerBlockBodyRef(ms.tree(), id: handler)
 	let binding = try HandlerName.named(ast.tryBinding(ms.tree(), e: e)) otherwise HandlerName.unnamed
 	checkHandlerScope(c, p: p, ms: ms, s: e, declaredBy: e, binding: binding, caught: caught, body: body, errs: errs)
 	c.statement = statement
-	c.expect = want
+	c.expect = want.clone()
 	c.expectBrand = wantBrand
 	// Asked once the handler is checked, which knows which of its calls never come back.
 	if not ast.handlerRunsOff(ms.tree(), block: handler) then return result
@@ -1847,7 +1869,7 @@ end 'fallbackIsPlainLiteral'
 
 // inConstantValue is whether the expression being checked is the value of a constant or a static let, outside a closure in it.
 function inConstantValue(c Checker) returns bool
-	return c.constName != "" and not c.inRawValue and not c.inClosure
+	return c.constName != "" and not c.rawOwner.isInRawValue() and not c.inClosure
 end 'inConstantValue'
 
 // lineFrom is the text from at to the end of its line, for a message that quotes an expression written over several lines.

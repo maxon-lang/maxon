@@ -822,8 +822,7 @@ function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if primitive != ast.noType 'primitive'
 		return callPrimitiveStatic(c, p: p, ms: ms, call: call, t: primitive, name: name, errs: errs)
 	end 'primitive'
-	let param = typeParamNamed(c, p: p, ms: ms, e: obj)
-	if param != ast.noType 'parameter'
+	if let param = try typeParamNamed(c, p: p, ms: ms, e: obj) 'parameter'
 		return callOnTypeParam(c, p: p, ms: ms, call: call, param: param, name: name, errs: errs)
 	end 'parameter'
 	let (stands, named) = headType(c, p: p, ms: ms, obj: obj, errs: errs)
@@ -1032,18 +1031,23 @@ end 'headOwnerType'
 // namesTypeHead is whether e, the head of a member, names a type, whose member is its static one, rather than a value.
 // A name that is refused is left to the typing of the expression to report.
 function namesTypeHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	if typeParamNamed(c, p: p, ms: ms, e: e) != ast.noType or primitiveNamed(p, ms: ms, e: e) != ast.noType then return true
+	if namesTypeParam(c, p: p, ms: ms, e: e) or primitiveNamed(p, ms: ms, e: e) != ast.noType then return true
 	var dropped = diag.ErrorList.create(0)
 	return headOwnerType(c, p: p, ms: ms, e: e, errs: dropped) != ast.noType
 end 'namesTypeHead'
 
-// typeParamNamed is the type parameter that the expression e names, or none: a type parameter's name outranks a
-// declaration of that name.
-function typeParamNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return ast.noType
-	let slot = try ast.resolutionOf(p, ms: ms).typeParamSlots.get(e as Count) otherwise return ast.noType
+// typeParamNamed is the type parameter that the expression e names: a type parameter's name outranks a declaration of that
+// name.
+function typeParamNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID throws ast.Miss
+	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
+	let slot = try ast.resolutionOf(p, ms: ms).typeParamSlots.get(e as Count) otherwise throw ast.Miss.notFound
 	return typeParamOfNode(c, p: p, ms: ms, node: ast.resolutionOf(p, ms: ms).typeParamAt(slot).id)
 end 'typeParamNamed'
+
+function namesTypeParam(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	_ = try typeParamNamed(c, p: p, ms: ms, e: e) otherwise return false
+	return true
+end 'namesTypeParam'
 
 // callOnTypeParam refuses a call written on a type parameter's name: a static requirement has no receiver to dispatch
 // on, so only a concrete type reaches it.
@@ -1619,7 +1623,7 @@ function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms
 	let count = ms.tree().listLen(argsRef)
 	for i in 0 upto count 'each'
 		let arg = ms.tree().listAt(argsRef, index: i) as ast.NodeID
-		var want = ast.noType
+		var want = Want.anything
 		if let at = try argSlot(i, label: ast.argLabel(ms.tree(), id: arg), names: ParamNames.declared(fn), p: p, ms: ms) 'taken'
 			if at < specs.count() and specs.get(at).has(ast.ParamFlag.refused) 'refused'
 				// Typed as bindOrdered types the argument of a refused parameter.
@@ -1638,15 +1642,15 @@ end 'typeArgumentsOfOtherModule'
 
 // expectedFor is the type a call verified later expects of the argument for slot: its parameter's, where the call gives no more
 // arguments than the callee has parameters, some of them left to their defaults.
-function expectedFor(specs ast.ParamSpecList, slot Count, given Count) returns ast.TypeID
-	if slot < specs.count() and given <= specs.count() then return specs.get(slot).ty
-	return ast.noType
+function expectedFor(specs ast.ParamSpecList, slot Count, given Count) returns Want
+	if slot < specs.count() and given <= specs.count() then return Want.typed(specs.get(slot).ty)
+	return Want.anything
 end 'expectedFor'
 
 // expectedFrozenContents is what the frozen value the context states holds, or none where it states no frozen value.
 function expectedFrozenContents(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	let stated = statedExpect(c)
-	if stated == ast.noType or ast.typeKind(ms.types, reads: p.types, t: stated) != ast.TypeKind.builtinFrozen then return ast.noType
+	let stated = try statedExpect(c).known() otherwise return ast.noType
+	if ast.typeKind(ms.types, reads: p.types, t: stated) != ast.TypeKind.builtinFrozen then return ast.noType
 	if ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgs.count() == 0 then return ast.noType
 	return ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgAt(0)
 end 'expectedFrozenContents'

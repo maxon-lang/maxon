@@ -199,9 +199,8 @@ end 'foldConstant'
 function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, index Count, node ast.NodeID, raw ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = "{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(index).name}"
 	startStoredValue(c, p: p, ms: ms, name: name, owner: ast.noType, node: raw)
-	c.inRawValue = true
 	c.rawCase = node
-	c.rawOwner = tid
+	c.rawOwner = RawOwner.declaredBy(tid)
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: raw, errs: errs)
 	// The calls the value makes are made where it is read (ast.storedCodeAt).
@@ -209,9 +208,8 @@ function checkRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	keepValueLocals(c, node: raw)
 	_ = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs)
 	if not failedSince(errs, mark: mark) then noteInlineParts(c, p: p, ms: ms, value: raw)
-	c.inRawValue = false
 	c.rawCase = 0 as ast.NodeID
-	c.rawOwner = ast.noType
+	c.rawOwner = RawOwner.outsideRawValue
 	if t == ast.failedType or not checkConstantType(c, p: p, ms: ms, name: name, node: node, value: raw, t: t, errs: errs) 'failed'
 		return ast.failedType
 	end 'failed'
@@ -222,13 +220,14 @@ end 'checkRawValue'
 // out or writes of another type: a struct backing gives every field a constant of the field's type in every case.
 function refuseBackingField(mutates c Checker, p ast.Project, ms ast.ModuleState, rt ast.TypeID, field String, fieldTy ast.TypeID, given bool, mutates errs diag.ErrorList)
 	let structName = declaredNameOfType(p, ms: ms, t: rt)
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: c.rawOwner).name.clone()
+	let declarer = try c.rawOwner.declarer() otherwise panic("check: a case's backing field refused outside a raw value")
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: declarer).name.clone()
 	let off = offsetOf(c, p: p, ms: ms, node: c.rawCase)
 	if given 'mistyped'
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.backingConstantMistyped(field, structName: structName, fieldType: nameOfType(p, ms: ms, t: fieldTy)), errs: errs)
 		return
 	end 'mistyped'
-	let kindWord = "union" if kindOfType(p, ms: ms, t: c.rawOwner) == ast.TypeKind.unionTy else "enum"
+	let kindWord = "union" if kindOfType(p, ms: ms, t: declarer) == ast.TypeKind.unionTy else "enum"
 	let caseName = c.constName.sliceBytes(owner.byteLength() + 1, endPos: c.constName.byteLength()).clone()
 	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: diag.backingFieldUnwritten(field, structName: structName, caseName: caseName, kindWord: kindWord, typeName: owner), errs: errs)
 end 'refuseBackingField'

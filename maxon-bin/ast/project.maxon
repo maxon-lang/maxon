@@ -76,6 +76,27 @@ export union BoundFunction
 	end 'isBound'
 end 'BoundFunction'
 
+// ConstInstancing is whether there is one of a constant, or one for each instance of a generic type, and of which: a static
+// let of one whose value names its type parameters or Self is one for each instance, read through an instance.
+export union ConstInstancing
+	single
+	perInstanceOf(generic TypeID)
+
+	export function generic() returns TypeID throws Miss
+		return match self 'instancing'
+			single throws Miss.notFound
+			perInstanceOf(generic) gives generic
+		end 'instancing'
+	end 'generic'
+
+	export function isPerInstance() returns bool
+		return match self 'instancing'
+			single gives false
+			perInstanceOf(_) gives true
+		end 'instancing'
+	end 'isPerInstance'
+end 'ConstInstancing'
+
 // ConstValue is a constant's type and what the check knows of its value.
 export type ConstValue
 	export var ty as TypeID
@@ -84,9 +105,7 @@ export type ConstValue
 	// runs: a literal's, or that of the constant its value names. An integer constant holds its value in number.
 	export var hasFolded as bool
 	export var folded as FoldedValue
-	// instanceOf is the generic type, for a static let of one whose value names its type parameters or Self, so that it is
-	// one for each instance of the type, read through an instance: noType for any other constant.
-	export var instanceOf as TypeID
+	export var instancing as ConstInstancing
 	// form is how the value is held before the program runs (checkedForm), which the ownership pass and lowering both read.
 	export var form as ConstForm
 	// data is what the value adds to the executable's data where it is laid out there (Walked), which a constant that names
@@ -117,13 +136,13 @@ export type ConstValue
 	var fn as BoundFunction
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: BoundFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instancing: ConstInstancing.single, form: ConstForm.built, data: ConstData.make(DataSize.counted(0), reported: false), runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: Branding.unbranded, fn: BoundFunction.unbound, inPlaceSize: 0, parts: ConstPartList.create(0)}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
 	function mayBeBuilt() returns bool
 		if known then return runsCode
-		return runsCode or instanceOf != noType or form.mayBeBuilt()
+		return runsCode or instancing.isPerInstance() or form.mayBeBuilt()
 	end 'mayBeBuilt'
 
 	// asKnownInteger is the integer that the constant is, where a read of it has nothing to run (known).
@@ -139,7 +158,7 @@ export type ConstValue
 	// heldForm is the form that a read of the constant finds it in: one of each instance of a generic type is built where it is
 	// read, with the instance's arguments bound.
 	export function heldForm() returns ConstForm
-		return ConstForm.built if instanceOf != noType else form
+		return ConstForm.built if instancing.isPerInstance() else form
 	end 'heldForm'
 
 	// asPart is what the check knows of the constant, as of a part of one.
@@ -1987,7 +2006,7 @@ export function declKindOf(p Project, ref DeclRef) returns DeclKind
 end 'declKindOf'
 
 // declaresItself is whether the declaration of the type t is its own, whose body holds its members: not a type the compiler
-// makes and names in the module of another's declaration, as a service's request union (TypeEntry.requestTy) or the error of
+// makes and names in the module of another's declaration, as a service's request union (TypeEntry.requestUnion) or the error of
 // a message's send is named in the service's.
 export function declaresItself(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return typeEntry(tt, reads: reads, t: t).hasDecl and declName(p, ref: typeEntry(tt, reads: reads, t: t).decl) == typeEntry(tt, reads: reads, t: t).name

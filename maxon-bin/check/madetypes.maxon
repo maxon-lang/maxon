@@ -101,7 +101,7 @@ function serviceTypeNamed(p ast.Project, ms ast.ModuleState, written BoundHead, 
 	end 'head'
 	if not isNamed then throw ast.Miss.notFound
 	if member != ast.ServiceMember.request then return MadeType.make(member.help(), ty: MadeDeclaration.undeclared, generic: false)
-	let requests = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).requestTy
+	let requests = try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).requestUnion.made() otherwise throw ast.Miss.notFound
 	let generic = needsInstance(p, ms: ms, nt: requests) and needsInstance(p, ms: ms, nt: owner)
 	return MadeType.make(member.help(), ty: MadeDeclaration.declared(requests), generic: generic)
 end 'serviceTypeNamed'
@@ -120,15 +120,15 @@ function messageErrorNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, 
 		absent then throw ast.Miss.notFound
 	end 'kind'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind)
-	var made = match member 'member'
-		sendError gives entry.sendErrTy
-		awaitError gives entry.awaitErrTy if ast.typeEntry(ms.types, reads: p.types, t: owner).isService else ast.noType
+	if member == ast.ServiceMember.awaitError and not ast.typeEntry(ms.types, reads: p.types, t: owner).isService then throw ast.Miss.notFound
+	let atParams = match member 'member'
+		sendError gives try entry.sendError.error() otherwise throw ast.Miss.notFound
+		awaitError gives try entry.awaitError.error() otherwise throw ast.Miss.notFound
 		handle or
 		owner or
 		request gives panic("check: '{member.word()}' is not named after a message")
 	end 'member'
-	if made == ast.noType then throw ast.Miss.notFound
-	made = ast.originOf(ms.types, reads: p.types, t: made)
+	let made = ast.originOf(ms.types, reads: p.types, t: atParams)
 	let generic = needsInstance(p, ms: ms, nt: made) and needsInstance(p, ms: ms, nt: owner)
 	return MadeType.make(member.help(), ty: MadeDeclaration.declared(made), generic: generic)
 end 'messageErrorNamed'

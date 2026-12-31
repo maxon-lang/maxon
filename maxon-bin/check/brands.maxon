@@ -248,8 +248,9 @@ function instanceMemberBrand(p ast.Project, ms ast.ModuleState, owner ast.Brandi
 	// A handle is that of the instance it was spawned through.
 	let instance = ast.handleInstanceBrand(try owner.brand() otherwise return ast.Branding.unbranded)
 	if not ast.isDeclBrand(instance) or not ast.isInstanceMember(ms.types, reads: p.types, t: t) then return ast.Branding.unbranded
-	let target = brandTarget(p, ms: ms, b: instance)
-	if target == ast.noType or ast.originOf(ms.types, reads: p.types, t: target) != ast.typeEntry(ms.types, reads: p.types, t: t).instanceMemberOf then return ast.Branding.unbranded
+	let target = try brandTarget(p, ms: ms, b: instance) otherwise return ast.Branding.unbranded
+	let generic = try ast.typeEntry(ms.types, reads: p.types, t: t).instanceMemberOf.generic() otherwise return ast.Branding.unbranded
+	if ast.originOf(ms.types, reads: p.types, t: target) != generic then return ast.Branding.unbranded
 	return ast.Branding.branded(ast.memberBrandOf(instance))
 end 'instanceMemberBrand'
 
@@ -351,8 +352,7 @@ function seenInstance(p ast.Project, ms ast.ModuleState, t ast.TypeID, through T
 		return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: through.ty))
 	end 'written'
 	if not ast.isDeclBrand(brand) then throw ast.Miss.notFound
-	let target = brandTarget(p, ms: ms, b: brand)
-	if target == ast.noType then throw ast.Miss.notFound
+	let target = try brandTarget(p, ms: ms, b: brand)
 	return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: target))
 end 'seenInstance'
 
@@ -373,7 +373,10 @@ function isParamHolder(p ast.Project, ms ast.ModuleState, holder ast.TypeID, tar
 	if holder == origin then return true
 	if holder == p.builtins.arrayViewOrigin then return origin == p.builtins.arrayOrigin
 	if not ast.typeEntry(ms.types, reads: p.types, t: origin).isService then return false
-	return holder == ast.typeEntry(ms.types, reads: p.types, t: origin).requestTy or holder == ast.messageUnionOf(p, ms: ms, nt: origin)
+	if let request = try ast.typeEntry(ms.types, reads: p.types, t: origin).requestUnion.made() 'requests'
+		if holder == request then return true
+	end 'requests'
+	return holder == ast.messageUnionOf(p, ms: ms, nt: origin)
 end 'isParamHolder'
 
 // partsThrough is the brand of the parts of the tuple or instance t, each seen through the instance, where that differs from
@@ -430,7 +433,7 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 		let info = nameInfoOf(c.typing, node: e)
 		if info.kind != ast.NameKind.nameConst then return
 		let value = try ast.lentDeclConst(p, ms: ms, ref: info.decl) otherwise return
-		if value.instanceOf == ast.noType then return
+		if not value.instancing.isPerInstance() then return
 		used = MemberTake.make(value.ty, declared: value.brand, owner: Through.typealiased(headBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))))
 	end 'static' else 'field'
 		let slot = try c.typing.members.find(e as Count) otherwise return
@@ -491,8 +494,7 @@ end 'keepDefaultBrand'
 // they carry none.
 function serviceBrand(p ast.Project, ms ast.ModuleState, instance ast.Branding) returns ast.Branding
 	let through = try instance.brand() otherwise return ast.Branding.unbranded
-	let target = brandTarget(p, ms: ms, b: through)
-	if target == ast.noType then return ast.Branding.unbranded
+	let target = try brandTarget(p, ms: ms, b: through) otherwise return ast.Branding.unbranded
 	let origin = ast.originOf(ms.types, reads: p.types, t: target)
 	if not ast.typeEntry(ms.types, reads: p.types, t: origin).isService then return ast.Branding.unbranded
 	if declaresInstanceMember(p, ms: ms, t: target) then return ast.Branding.branded(ast.handleBrandOf(through))
@@ -909,7 +911,9 @@ function declaresInstanceMember(p ast.Project, ms ast.ModuleState, t ast.TypeID)
 		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		if not ast.declIsAlias(p, ref: ref) then continue 'decls'
 		let declared = try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
-		if ast.isInstanceMember(ms.types, reads: p.types, t: declared) and ast.typeEntry(ms.types, reads: p.types, t: declared).instanceMemberOf == origin then return true
+		if not ast.isInstanceMember(ms.types, reads: p.types, t: declared) then continue 'decls'
+		let generic = try ast.typeEntry(ms.types, reads: p.types, t: declared).instanceMemberOf.generic() otherwise panic("check: a member typealias of no generic type")
+		if generic == origin then return true
 	end 'decls'
 	return false
 end 'declaresInstanceMember'
@@ -927,7 +931,10 @@ function elemBrandOf(p ast.Project, mutates ms ast.ModuleState, through Through)
 	let carried = try through.brand.held().brand() otherwise return ast.Branding.unbranded
 	let instance = ast.handleInstanceBrand(ast.viewedBrand(carried))
 	var target = through.ty
-	if not ast.isPartsBrand(instance) then target = brandTarget(p, ms: ms, b: instance)
+	if not ast.isPartsBrand(instance) 'aliased'
+		// A typealias of no type has no literal init to take elements by.
+		target = try brandTarget(p, ms: ms, b: instance) otherwise return declaredPartBrand(p, ms: ms, b: ast.Branding.branded(instance), index: 0)
+	end 'aliased'
 	// A tuple and a promise hold parts, and no elements.
 	if target != ast.noType and (ast.isTupleType(ms.types, reads: p.types, t: target) or typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.builtinPromise)) then return ast.Branding.unbranded
 	if target != ast.noType 'written'
@@ -993,7 +1000,7 @@ end 'nameBrand'
 // each instance of its type, as seen through the typealias that it is read through.
 function constantBrand(p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef) returns ast.Branding
 	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.Branding.unbranded
-	if value.instanceOf == ast.noType or ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return value.brand.clone()
+	if not value.instancing.isPerInstance() or ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return value.brand.clone()
 	return seenBrand(p, ms: ms, t: value.ty, declared: value.brand, through: Through.typealiased(headBrand(p, ms: ms, node: ast.memberExprObj(ms.tree(), id: e))))
 end 'constantBrand'
 
@@ -1190,21 +1197,32 @@ function brandMeeting(p ast.Project, ms ast.ModuleState, expected ast.Brand, got
 	// arguments, which are the handle's parts.
 	if ast.isHandleBrand(expected) or ast.isHandleBrand(got) 'handles'
 		let both = ast.isHandleBrand(expected) and ast.isHandleBrand(got)
-		if not both or brandTarget(p, ms: ms, b: expected) != brandTarget(p, ms: ms, b: got) then return BrandMeeting.agree
-		return BrandMeeting.conflict if declaresInstanceMember(p, ms: ms, t: brandTarget(p, ms: ms, b: expected)) else BrandMeeting.byItems
+		if not both or not namesOneTarget(p, ms: ms, a: expected, b: got) then return BrandMeeting.agree
+		let target = try brandTarget(p, ms: ms, b: expected) otherwise return BrandMeeting.byItems
+		return BrandMeeting.conflict if declaresInstanceMember(p, ms: ms, t: target) else BrandMeeting.byItems
 	end 'handles'
 	// Two typealiases of one instance are two brands: an instance meets by its parts only where one side is of no
 	// typealias.
 	if mergesByParts(p, ms: ms, b: expected) or mergesByParts(p, ms: ms, b: got) 'parts'
 		return BrandMeeting.byItems if hasParts(p, ms: ms, b: expected) and hasParts(p, ms: ms, b: got) else BrandMeeting.agree
 	end 'parts'
-	return BrandMeeting.conflict if brandTarget(p, ms: ms, b: expected) == brandTarget(p, ms: ms, b: got) else BrandMeeting.agree
+	return BrandMeeting.conflict if namesOneTarget(p, ms: ms, a: expected, b: got) else BrandMeeting.agree
 end 'brandMeeting'
 
-// aliasedTarget is the instance that the typealias of brand b names, and noType where b is no typealias's.
-function aliasedTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.TypeID
-	if not ast.isDeclBrand(b) then return ast.noType
-	return brandTarget(p, ms: ms, b: b)
+// namesOneTarget is whether the typealiases of a and b name one instance, or neither names any.
+function namesOneTarget(p ast.Project, ms ast.ModuleState, a ast.Brand, b ast.Brand) returns bool
+	let first = try brandTarget(p, ms: ms, b: a) otherwise 'neither'
+		_ = try brandTarget(p, ms: ms, b: b) otherwise return true
+		return false
+	end 'neither'
+	let second = try brandTarget(p, ms: ms, b: b) otherwise return false
+	return first == second
+end 'namesOneTarget'
+
+// aliasedTarget is the instance that the typealias of brand b names. It misses where b is no typealias's.
+function aliasedTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.TypeID throws ast.Miss
+	if not ast.isDeclBrand(b) then throw ast.Miss.notFound
+	return try brandTarget(p, ms: ms, b: b)
 end 'aliasedTarget'
 
 // givesByParts is whether b carries a brand that meets another by its parts (mergesByParts).
@@ -1216,22 +1234,23 @@ end 'givesByParts'
 // typealias names them (ast.isPartsBrand), or a typealias of a tuple.
 function mergesByParts(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
 	if ast.isPartsBrand(b) then return true
-	let target = aliasedTarget(p, ms: ms, b: b)
-	return target != ast.noType and ast.isTupleType(ms.types, reads: p.types, t: target)
+	let target = try aliasedTarget(p, ms: ms, b: b) otherwise return false
+	return ast.isTupleType(ms.types, reads: p.types, t: target)
 end 'mergesByParts'
 
 // hasParts is whether b carries the brands of its parts: it merges by them (mergesByParts), or is a typealias of an instance.
 function hasParts(p ast.Project, ms ast.ModuleState, b ast.Brand) returns bool
 	if mergesByParts(p, ms: ms, b: b) then return true
-	let target = aliasedTarget(p, ms: ms, b: b)
-	return target != ast.noType and ast.isBrandable(ms.types, reads: p.types, t: ast.argumentsType(ms.types, reads: p.types, t: target))
+	let target = try aliasedTarget(p, ms: ms, b: b) otherwise return false
+	return ast.isBrandable(ms.types, reads: p.types, t: ast.argumentsType(ms.types, reads: p.types, t: target))
 end 'hasParts'
 
 // partCount is the number of parts of the brand b (hasParts).
 function partCount(p ast.Project, ms ast.ModuleState, b ast.Brand) returns Count
 	let bare = ast.viewedBrand(b)
 	if ast.isPartsBrand(bare) then return partsBrandCount(p, ms: ms, b: bare)
-	return partTypeCount(p, ms: ms, t: brandTarget(p, ms: ms, b: bare))
+	let target = try brandTarget(p, ms: ms, b: bare) otherwise return 0 as Count
+	return partTypeCount(p, ms: ms, t: target)
 end 'partCount'
 
 // partsBrandCount is the number of parts of the parts brand b: those composed, or, where it names a node of the module being
@@ -1428,8 +1447,8 @@ function operandBrand(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 end 'operandBrand'
 
 // brandTarget is the instance that the typealias of brand b names: two brands are told apart only where they name one.
-function brandTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.TypeID
-	return try ast.declType(p, ms: ms, ref: ast.brandDecl(b)) otherwise ast.noType
+function brandTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.TypeID throws ast.Miss
+	return try ast.declType(p, ms: ms, ref: ast.brandDecl(b))
 end 'brandTarget'
 
 // brandName is how a message names the typealias of brand b, by its declared name (`Holder.Items` for one a type's body
@@ -1774,7 +1793,8 @@ function brandPlaceType(p ast.Project, ms ast.ModuleState, expected ast.Brand, p
 	if ast.isMemberBrand(expected) then return place if ast.isInstanceMember(ms.types, reads: p.types, t: place) else valueType
 	// The brand of a handle names the instance it is of, and the handle's type is the place's.
 	if mergesByParts(p, ms: ms, b: ast.viewedBrand(expected)) or ast.isHandleBrand(expected) then return valueType
-	return brandTarget(p, ms: ms, b: expected)
+	// A typealias whose declaration failed names a failed type.
+	return try brandTarget(p, ms: ms, b: expected) otherwise return ast.failedType
 end 'brandPlaceType'
 
 // refusesBrand refuses the value e at a place of brand expected and type place that carries another brand (brandsConflict),
@@ -1848,13 +1868,15 @@ function rebrandFix(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, 
 	if site == 0 then return diag.Fix.none()
 	let target = rebrandTarget(c, p: p, ms: ms, e: e, expected: expected, place: place)
 	// A literal's head is its brand, so where the place's typealias names the same type it is written as the head.
-	if ms.tree().kindOf(site) == ast.NodeKind.fromExpr and ast.nodeType(c.typing, node: site) == brandTarget(p, ms: ms, b: expected) 'headed'
-		if let extent = try ast.exprExtent(ms.tree(), e: ast.fromExprHead(ms.tree(), id: site)) 'written'
-			var edits = diag.FixEdits.create(0)
-			edits.push(diag.FixEdit.make(ms.tree().module, begin: extent.begin, until: extent.until, text: target.clone()))
-			return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: true)
-		end 'written'
-	end 'headed'
+	if let named = try brandTarget(p, ms: ms, b: expected) 'aliased'
+		if ms.tree().kindOf(site) == ast.NodeKind.fromExpr and ast.nodeType(c.typing, node: site) == named 'headed'
+			if let extent = try ast.exprExtent(ms.tree(), e: ast.fromExprHead(ms.tree(), id: site)) 'written'
+				var edits = diag.FixEdits.create(0)
+				edits.push(diag.FixEdit.make(ms.tree().module, begin: extent.begin, until: extent.until, text: target.clone()))
+				return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: true)
+			end 'written'
+		end 'headed'
+	end 'aliased'
 	// A re-brand converts nothing, so it keeps every value.
 	return castFix(ms.tree(), e: site, target: target, keepsValue: true)
 end 'rebrandFix'

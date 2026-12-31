@@ -14,14 +14,22 @@ type LiteralColumn
 	var values as JoinedValues
 	var nodes as ast.NodeIDList
 
-	// make is the column of a place that expects want of each value, a column of the brand brand, or none where want is
-	// noType. hinted is whether want is the type of a sibling (Checker.expectIsHint), which one that holds messages takes for a
-	// hint alone.
-	static function make(p ast.Project, mutates ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Branding, noun String, consumes label String) returns Self
-		let isHint = hinted and want != ast.noType and holdsMessages(p, ms: ms, t: want)
-		let stated = want != ast.noType and not isHint
-		let place = JoinPlace.make(JoinSite.elements(noun.clone()), hint: want if isHint else ast.noType)
-		return Self{stated: stated, ty: want if stated else ast.noType, label: label, brand: brand.clone() if stated else ast.Branding.unbranded, place: place, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0)}
+	// make is the column of a place that expects want of each value, a column of the brand brand. hinted is whether want is the
+	// type of a sibling (Checker.expectIsHint), which one that holds messages takes for a hint alone.
+	static function make(p ast.Project, mutates ms ast.ModuleState, want Want, hinted bool, brand ast.Branding, noun String, consumes label String) returns Self
+		var hint = Want.anything
+		var stated = false
+		var ty = ast.noType
+		if let told = try want.known() 'told'
+			if hinted and holdsMessages(p, ms: ms, t: told) 'sibling'
+				hint = want.clone()
+			end 'sibling' else 'place'
+				stated = true
+				ty = told
+			end 'place'
+		end 'told'
+		let place = JoinPlace.make(JoinSite.elements(noun.clone()), hint: hint)
+		return Self{stated: stated, ty: ty, label: label, brand: brand.clone() if stated else ast.Branding.unbranded, place: place, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0)}
 	end 'make'
 
 	// closed is the column as the values that go into it at its type and how one that does not is refused.
@@ -50,7 +58,7 @@ function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let isMap = ms.tree().listLen(valuesRef) > 0
 	let outer = c.literalWide
 	let wide = outer or c.resultLiterals.has(e as Count)
-	let want = c.expect
+	let want = c.expect.clone()
 	c.literalWide = true
 	var result = ast.noType
 	if isMap 'map'
@@ -62,10 +70,15 @@ function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	return result
 end 'checkCollectionLit'
 
-function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
+function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want Want, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
-	let brand = elemBrandOf(p, ms: ms, through: Through.make(c.expectBrand, ty: want))
-	var elems = LiteralColumn.make(p, ms: ms, want: expectedElement(p, ms: ms, want: want), hinted: c.expectIsHint, brand: brand, noun: "elements", label: "'value'")
+	var expectedOfElement = Want.anything
+	var brand = ast.Branding.unbranded
+	if let told = try want.known() 'told'
+		expectedOfElement = Want.ofType(expectedElement(p, ms: ms, want: told))
+		brand = elemBrandOf(p, ms: ms, through: Through.make(c.expectBrand, ty: told))
+	end 'told'
+	var elems = LiteralColumn.make(p, ms: ms, want: expectedOfElement, hinted: c.expectIsHint, brand: brand, noun: "elements", label: "'value'")
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
 		if not addToColumn(c, p: p, ms: ms, col: elems, node: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, slot: i as Count, errs: errs) 'bad'
 			return ast.failedType
@@ -114,17 +127,17 @@ end 'boundTypeOf'
 
 // checkMapLit types a map literal, which makes the standard library's Map, the type that resolve bound the literal to:
 // a call of its static init, as maxon's literal is, with the keys and the values, each converted to its column.
-function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
+function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want Want, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let keysRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
 	let origin = try boundTypeOf(c, p: p, ms: ms, e: e) otherwise return ast.noType
 	var given = ast.TypeIDList.create(0)
-	if want != ast.noType and ast.originOf(ms.types, reads: p.types, t: want) == origin 'expected'
-		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
+	if let told = try want.known() 'expected'
+		if ast.originOf(ms.types, reads: p.types, t: told) == origin then given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: told).typeArgs)
 	end 'expected'
 	let stated = given.count() == 2 and given.get(0) != ast.noType and given.get(1) != ast.noType
-	var keys = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 0) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "keys", label: "'key'")
-	var values = LiteralColumn.make(p, ms: ms, want: table.itemAt(given, at: 1) if stated else ast.noType, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "values", label: "'value'")
+	var keys = LiteralColumn.make(p, ms: ms, want: Want.typed(table.itemAt(given, at: 0)) if stated else Want.anything, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "keys", label: "'key'")
+	var values = LiteralColumn.make(p, ms: ms, want: Want.typed(table.itemAt(given, at: 1)) if stated else Want.anything, hinted: c.expectIsHint, brand: ast.Branding.unbranded, noun: "values", label: "'value'")
 	var slot = 0 as Count
 	for i in 0 upto ms.tree().listLen(keysRef) 'each'
 		let key = ms.tree().listAt(keysRef, index: i) as ast.NodeID
@@ -208,7 +221,7 @@ function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	for i in 0 upto rangeBounds 'bounds'
 		let bound = bounds.get(i)
 		let want = (try specs.get(i) otherwise panic("specs: index out of range")).ty
-		let bt = checkExpecting(c, p: p, ms: ms, e: bound, want: want, errs: errs)
+		let bt = checkExpecting(c, p: p, ms: ms, e: bound, want: Want.typed(want), errs: errs)
 		if bt == ast.failedType then return ast.failedType
 		if not takenAsItIs(c, p: p, ms: ms, node: bound, src: bt, target: want) and not coerce(c, p: p, ms: ms, node: bound, at: exprOffset(c, p: p, ms: ms, node: bound), src: bt, target: want, wrong: Mismatch.argument(argumentLabel((try specs.get(i) otherwise panic("specs: index out of range")).name), element: false), errs: errs) 'wrong'
 			return ast.failedType
@@ -224,7 +237,7 @@ end 'checkRangeExpr'
 
 // checkElementValue types an element of a tuple or of a literal, which holds a value: it is noType, with an error, for an
 // element that has none. noun is the tuple or the literal.
-function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false) returns ast.TypeID
+function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted Want, noun String, mutates errs diag.ErrorList, brand ast.Branding = ast.Branding.unbranded, isHint bool = false) returns ast.TypeID
 	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand, isHint: isHint)
 	if t == ast.failedType then return ast.failedType
 	return ast.failedType if refusesVoidElement(c, p: p, ms: ms, node: node, t: t, noun: noun, errs: errs) else t
@@ -245,7 +258,7 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not col.stated 'open'
 		return readValue(c, p: p, ms: ms, values: col.values, node: node, slot: slot, place: col.place, errs: errs)
 	end 'open'
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: col.ty, noun: "literal", errs: errs, brand: col.brand)
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: Want.typed(col.ty), noun: "literal", errs: errs, brand: col.brand)
 	if t == ast.failedType then return false
 	if ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
 		// maxon converts each element to a stated scalar element as a cast does, which a tuple is no number for.

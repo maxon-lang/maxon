@@ -8,7 +8,9 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'selfType' else 'named'
 		if let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
 			noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: off)
-			target = declTypeOrNone(p, ms: ms, ref: ref)
+			if let declared = try ast.declType(p, ms: ms, ref: ref) 'typed'
+				target = declared
+			end 'typed'
 		end 'bound'
 		if namesEnclosingGeneric(c, p: p, ms: ms, t: target) then target = c.owner
 	end 'named'
@@ -49,7 +51,7 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return failWith(diag.siteError(diag.errBuiltinTypeConstruction, message: diag.builtinTypeConstruction(tName), module: c.modID, offset: restrictionOffset(c, p: p, ms: ms, literal: e)), errs: errs)
 	end 'builtin'
 	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.failedType
-	if not c.inRawValue and (c.owner != target or (not c.fn.isInside() and c.constName == "")) 'restricted'
+	if not c.rawOwner.isInRawValue() and (c.owner != target or (not c.fn.isInside() and c.constName == "")) 'restricted'
 		return refuseRestrictedLiteral(c, p: p, ms: ms, e: e, name: tName, errs: errs)
 	end 'restricted'
 	return checkLiteralFields(c, p: p, ms: ms, e: e, rt: target, errs: errs)
@@ -152,7 +154,7 @@ function checkLiteralFields(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'given'
 	for fi in 0 upto fieldCount 'defaults'
 		if (try ordered.get(fi) otherwise panic("ordered: index out of range")) == 0 'left'
-			if not ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).hasDefault and c.inRawValue 'backing'
+			if not ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).hasDefault and c.rawOwner.isInRawValue() 'backing'
 				refuseBackingField(c, p: p, ms: ms, rt: rt, field: ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(fi).name.clone(), fieldTy: ast.noType, given: false, errs: errs)
 				return ast.failedType
 			end 'backing'
@@ -185,7 +187,7 @@ end 'fieldValueOffset'
 function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, rt ast.TypeID, literal ast.NodeID, sf ast.NodeID, mutates ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let name = ast.structFieldName(ms.tree(), id: sf).clone()
 	let value = ast.structFieldValue(ms.tree(), id: sf)
-	let at = c.rawCase if c.inRawValue else sf
+	let at = c.rawCase if c.rawOwner.isInRawValue() else sf
 	let named = nameField(c, p: p, ms: ms, e: at, record: rt, name: name, errs: errs)
 	if named.isAbsent() 'unknown'
 		failUnknownMember(c, p: p, ms: ms, node: at, t: rt, field: name, errs: errs)
@@ -203,9 +205,9 @@ function checkLiteralField(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'twice'
 	let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
 	let fieldBrand = declaredFieldBrand(p, ms: ms, owner: ast.originOf(ms.types, reads: p.types, t: rt), index: index) if ast.mayCarryBrand(ms.types, reads: p.types, t: fieldTy) else ast.Branding.unbranded
-	let t = checkExpecting(c, p: p, ms: ms, e: value, want: fieldTy, errs: errs, brand: fieldBrand)
+	let t = checkExpecting(c, p: p, ms: ms, e: value, want: Want.typed(fieldTy), errs: errs, brand: fieldBrand)
 	if t == ast.failedType then return false
-	if c.inRawValue 'backing'
+	if c.rawOwner.isInRawValue() 'backing'
 		var probe = diag.ErrorList.create(0)
 		if not coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: sf), src: t, target: fieldTy, wrong: Mismatch.assignment("field '{name}'", bare: "field '{name}'"), errs: probe) 'mistyped'
 			refuseBackingField(c, p: p, ms: ms, rt: rt, field: name, fieldTy: fieldTy, given: true, errs: errs)
@@ -227,12 +229,12 @@ end 'checkLiteralField'
 function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: e)
 	let count = ms.tree().listLen(elemsRef)
-	let want = c.expect
+	let want = c.expect.clone()
 	let hinted = c.expectIsHint
 	var given = ast.TypeIDList.create(0)
-	if ast.isTupleType(ms.types, reads: p.types, t: want) and ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() == count 'stated'
-		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
-	end 'stated'
+	if let tuple = try want.known() 'told'
+		if ast.isTupleType(ms.types, reads: p.types, t: tuple) and ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgs.count() == count then given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgs)
+	end 'told'
 	let outer = c.literalWide
 	let wide = outer or c.resultLiterals.has(e as Count)
 	c.literalWide = true
@@ -268,12 +270,13 @@ end 'checkTupleLit'
 // checkTupleElement types one element of a tuple literal and gives the type it has in the tuple. wanted is what the type want
 // that is expected of the tuple gives it: where that is the type of a tuple beside this one (hinted), an element that holds
 // messages has its own, which the join of the two judges.
-function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want ast.TypeID, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs, isHint: hinted)
+function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want Want, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: Want.ofType(wanted), noun: "tuple", errs: errs, isHint: hinted)
 	if t == ast.failedType then return ast.failedType
 	if hinted and keepsOwnType(c, p: p, ms: ms, t: t, hint: wanted) then return t
 	if wanted != ast.noType 'stated'
-		if not takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: wanted) and not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: want, name: "{index}"), errs: errs) 'badType'
+		let holder = try want.known() otherwise panic("check: an element of a tuple is told its type where no tuple is expected")
+		if not takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: wanted) and not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: holder, name: "{index}"), errs: errs) 'badType'
 			return ast.failedType
 		end 'badType'
 		return wanted
@@ -292,8 +295,9 @@ end 'tupleElementType'
 function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.typing.members.has(e as Count) or isTypedName(c, ms: ms, e: e) then return ast.nodeType(c.typing, node: e)
 	let obj = ast.memberExprObj(ms.tree(), id: e)
-	let param = typeParamNamed(c, p: p, ms: ms, e: obj)
-	if param != ast.noType then return memberOfTypeParam(c, p: p, ms: ms, e: e, param: param, errs: errs)
+	if let param = try typeParamNamed(c, p: p, ms: ms, e: obj) 'parameter'
+		return memberOfTypeParam(c, p: p, ms: ms, e: e, param: param, errs: errs)
+	end 'parameter'
 	let primitive = primitiveNamed(p, ms: ms, e: obj)
 	if primitive != ast.noType 'primitive'
 		let mark = errs.count()
@@ -334,26 +338,26 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if refuseStaticOfInterface(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.failedType
 	let viewed = viewedWant(c, p: p, ms: ms, e: e, errs: errs)
 	var typed = checkExpecting(c, p: p, ms: ms, e: obj, want: viewed, errs: errs)
-	if typed != ast.failedType and viewed != ast.noType and not assignable(p, ms: ms, src: typed, dst: viewed, targetReads: c.reads) 'refit'
-		if let fits = try refitConstant(c, p: p, ms: ms, node: obj, at: offsetOf(c, p: p, ms: ms, node: e), src: typed, target: viewed, errs: errs) 'constant'
-			typed = viewed if fits else ast.failedType
-		end 'constant'
-	end 'refit'
+	if let target = try viewed.known() 'viewed'
+		if typed != ast.failedType and not assignable(p, ms: ms, src: typed, dst: target, targetReads: c.reads) 'refit'
+			if let fits = try refitConstant(c, p: p, ms: ms, node: obj, at: offsetOf(c, p: p, ms: ms, node: e), src: typed, target: target, errs: errs) 'constant'
+				typed = target if fits else ast.failedType
+			end 'constant'
+		end 'refit'
+	end 'viewed'
 	if typed == ast.failedType or refuseInconstructibleFieldBase(c, p: p, ms: ms, obj: obj, t: typed, errs: errs) then return ast.failedType
 	return checkValueMember(c, p: p, ms: ms, e: e, t: typed, errs: errs)
 end 'checkMember'
 
 // viewedWant is the array that the value under the view `.managed` at e is expected to be where the view is expected to be a
 // buffer: the array of the buffer's element, as the buffer is that array, so that an array literal or a constant let of bare
-// numbers under the view is built as it (`a.appendMemory([3, 4].managed)`). It is noType where nothing is expected of e.
-function viewedWant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let want = c.expect
-	if want == ast.noType or ast.originOf(ms.types, reads: p.types, t: want) != p.builtins.managedMemoryOrigin then return ast.noType
-	var viewOrigin = ast.noType
-	let view = try ast.builtinView(p.builtins, owner: p.builtins.arrayOrigin, name: ast.memberExprName(ms.tree(), id: e)) otherwise return ast.noType
-	viewOrigin = view.origin
-	if viewOrigin != p.builtins.managedMemoryOrigin then return ast.noType
-	return instantiateLike(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, like: want, errs: errs)
+// numbers under the view is built as it (`a.appendMemory([3, 4].managed)`).
+function viewedWant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns Want
+	let want = try c.expect.known() otherwise return Want.anything
+	if ast.originOf(ms.types, reads: p.types, t: want) != p.builtins.managedMemoryOrigin then return Want.anything
+	let view = try ast.builtinView(p.builtins, owner: p.builtins.arrayOrigin, name: ast.memberExprName(ms.tree(), id: e)) otherwise return Want.anything
+	if view.origin != p.builtins.managedMemoryOrigin then return Want.anything
+	return Want.typed(instantiateLike(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, like: want, errs: errs))
 end 'viewedWant'
 
 // refuseInterfaceStatic refuses a member read after the name of an interface or of an alias of an interface's instance, which
@@ -438,7 +442,7 @@ function failMethodRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	let member = ast.memberExprName(ms.tree(), id: e)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	let spelled = "{writtenType(c, p: p, ms: ms, obj: obj)}.{member}"
-	if c.inRawValue 'backing'
+	if c.rawOwner.isInRawValue() 'backing'
 		// A case is backed by a function that a module declares, so a dotted name names no type's method there, as maxon
 		// finds none and refuses the name as undefined.
 		checkFail(c.modID, off: ms.tree().startOf(obj), code: diag.errExpressionError, msg: diag.undefinedVariable(spelled), errs: errs)
@@ -587,7 +591,7 @@ end 'bodyStaticOf'
 // readTypeStatic types a read of the static let ref of the type nt, written Type.member at e, where the type is named by a
 // typealias, as an instance, or by an extension's: the bodies make the member a name of the constant, as the resolve
 // makes one of a static let written after its type's own name. A static let whose value names the type's parameters is
-// one for each instance (ConstValue.instanceOf), read through an instance, which binds them; any other is read through the
+// one for each instance (ConstValue.instancing), read through an instance, which binds them; any other is read through the
 // type itself, as maxon has it, but an assignment to one is refused as an assignment. The constants stage shares its tree,
 // so a read in a constant's initializer is rewritten by the bodies stage (Checker.deferredNames).
 function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, nt ast.TypeID, consumes ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
@@ -596,15 +600,15 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: false, errs: errs) then return ast.failedType
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let throughInstance = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0
-	let instanceOf = instanceOfConstant(p, ms: ms, ref: ref)
-	if instanceOf == ast.noType and throughInstance and c.assigned != e 'shared'
+	let perInstance = instancingOfConstant(p, ms: ms, ref: ref).isPerInstance()
+	if not perInstance and throughInstance and c.assigned != e 'shared'
 		let typeName = nameOfType(p, ms: ms, t: origin)
 		return failWith(diag.siteError(diag.errUnknownStaticMember, message: "'{writtenType(c, p: p, ms: ms, obj: obj)}.{member}' is a static of '{typeName}', which is read through the type itself: write '{typeName}.{member}'", module: c.modID, offset: off), errs: errs)
 	end 'shared'
 	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record and familySelf(p, ms: ms, t: nt) != nt and constantType(p, ms: ms, ref: ref) == familySelf(p, ms: ms, t: nt) 'implicitSelf'
 		return failWith(diag.siteError(diag.errUnsupportedFeature, message: implicitSelfRefusal(p, ms: ms, qualifier: nt, name: member), module: c.modID, offset: off), errs: errs)
 	end 'implicitSelf'
-	if instanceOf != ast.noType and throughInstance then c.typing.staticInstances.insert(e as Count, value: nt)
+	if perInstance and throughInstance then c.typing.staticInstances.insert(e as Count, value: nt)
 	if ms.readsSharedTree() 'constant'
 		c.deferredNames.push(e)
 		c.deferredHeads.push(obj)
@@ -621,10 +625,10 @@ function constantType(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) return
 	return (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.noType).ty
 end 'constantType'
 
-// instanceOfConstant is the generic type that the constant ref is one for each instance of, or noType.
-function instanceOfConstant(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	return (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.noType).instanceOf
-end 'instanceOfConstant'
+// instancingOfConstant is how many there are of the constant ref, one before it is typed.
+function instancingOfConstant(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.ConstInstancing
+	return (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ast.ConstInstancing.single).instancing.clone()
+end 'instancingOfConstant'
 
 // failBareInstanceStatic refuses a read of a static let that is one for each instance of the generic type origin, read where
 // nothing names the instance: through the generic type's own name, outside its methods.

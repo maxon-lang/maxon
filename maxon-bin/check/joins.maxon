@@ -55,13 +55,20 @@ enum Joining
 end 'Joining'
 
 // joinOpen is the type that a and b join at where they are of one shape and differ only in the type arguments that a message
-// union in one of them leaves open, each taken from the other, and in the ranges that functions in them take and give, or
-// noType.
-function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+// message union in one of them leaves open, each taken from the other, and in the ranges that functions in them take and
+// give. It misses where they join at none.
+function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID throws ast.Miss
 	if a == b then return a
-	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then return ast.noType
-	return joinShaped(p, ms: ms, parts: ast.TypeIDList from [a, b], over: Joining.values, targetReads: targetReads)
+	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then throw ast.Miss.notFound
+	let joined = joinShaped(p, ms: ms, parts: ast.TypeIDList from [a, b], over: Joining.values, targetReads: targetReads)
+	if joined == ast.noType then throw ast.Miss.notFound
+	return joined
 end 'joinOpen'
+
+function joinsOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	_ = try joinOpen(p, ms: ms, a: a, b: b, targetReads: targetReads) otherwise return false
+	return true
+end 'joinsOpen'
 
 // joinShaped is joinShapes of whole types, nothing of which is joined yet.
 function joinShaped(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, over Joining, mutates targetReads ast.TargetReads) returns ast.TypeID
@@ -214,10 +221,9 @@ function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b as
 	met.push(a)
 	met.push(b)
 	if isMessages(p, ms: ms, t: a) 'messages'
-		let joined = joinOpen(p, ms: ms, a: a, b: b, targetReads: targetReads)
 		let differs = match how 'how'
-			twoInstances gives joined == ast.noType
-			secondOpen gives joined != ast.noType and joined != b
+			twoInstances gives not joinsOpen(p, ms: ms, a: a, b: b, targetReads: targetReads)
+			secondOpen gives (try joinOpen(p, ms: ms, a: a, b: b, targetReads: targetReads) otherwise b) != b
 		end 'how'
 		if differs then return MessagePair.make(a, second: b)
 		throw ast.Miss.notFound
@@ -537,13 +543,14 @@ end 'holdsStore'
 function waitsFor(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if t == want then return false
 	let isOpen = ast.mentionsType(ms.types, reads: p.types, t: t, target: p.builtins.erasedTy)
-	let joined = joinOpen(p, ms: ms, a: t, b: want, targetReads: targetReads)
-	if joined != ast.noType then return joined == want and (isOpen or not assignable(p, ms: ms, src: t, dst: want, targetReads: targetReads))
+	if let joined = try joinOpen(p, ms: ms, a: t, b: want, targetReads: targetReads) 'joined'
+		return joined == want and (isOpen or not assignable(p, ms: ms, src: t, dst: want, targetReads: targetReads))
+	end 'joined'
 	if not isOpen then return false
 	let given = messagesIn(p, ms: ms, t: want)
 	for open in messagesIn(p, ms: ms, t: t) 'held'
 		for instance in given 'given'
-			if open != instance and joinOpen(p, ms: ms, a: open, b: instance, targetReads: targetReads) == instance then return true
+			if open != instance and (try joinOpen(p, ms: ms, a: open, b: instance, targetReads: targetReads) otherwise open) == instance then return true
 		end 'given'
 	end 'held'
 	return false
@@ -612,12 +619,12 @@ end 'readAsWanted'
 // readStanding types the value of part as what it wants, where it stands.
 function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
 	match part.stands 'stands'
-		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
-		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: part.want, errs: errs)
+		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: Want.ofType(part.want), errs: errs)
+		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: Want.ofType(part.want), errs: errs)
 		arms(innermost) then enterArms(c, innermost: innermost)
 		tried(names) then beginCatching(c, names: names)
 	end 'stands'
-	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
+	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: Want.ofType(part.want), errs: errs)
 	match part.stands 'stood'
 		plain or
 		argument then break
@@ -829,7 +836,8 @@ end 'atFixed'
 // its messages are to be is not read again for it.
 function hintedArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, result ast.TypeID) returns ast.TypeIDList
 	var hints = ast.TypeIDList.create(0)
-	if not holdsMessages(p, ms: ms, t: c.expect) then return hints
+	let want = try c.expect.known() otherwise return hints
+	if not holdsMessages(p, ms: ms, t: want) then return hints
 	var args = openArgs(params.count())
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	for spec in specs 'specs'
@@ -884,6 +892,6 @@ end 'closeArguments'
 // and the two join, or t is no value of the hint and no place makes it one (becomes).
 function keepsOwnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, hint ast.TypeID) returns bool
 	if not holdsMessages(p, ms: ms, t: hint) then return false
-	if joinOpen(p, ms: ms, a: t, b: hint, targetReads: c.reads) != ast.noType then return true
+	if joinsOpen(p, ms: ms, a: t, b: hint, targetReads: c.reads) then return true
 	return not becomes(p, ms: ms, t: t, target: hint) and not assignable(p, ms: ms, src: t, dst: hint, targetReads: c.reads)
 end 'keepsOwnType'

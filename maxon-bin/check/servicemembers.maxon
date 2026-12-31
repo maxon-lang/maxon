@@ -146,7 +146,8 @@ end 'namesMessage'
 // parameter of a message names no type (declareCasesOf), which the name's refusal is a consequence of, or where a message
 // has a name no case of a union takes (refusesMessageNames).
 function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, service ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let made = ast.typeEntry(ms.types, reads: p.types, t: service).requestTy
+	// A site names a request union only of a service that declares none of its own (ast.hasServiceUnion).
+	let made = try ast.typeEntry(ms.types, reads: p.types, t: service).requestUnion.made() otherwise return ast.failedType
 	// The declare stage of the service's module may still run beside this module's typealiases, which name the union unread.
 	let settled = c.typing.declared or site.owner.module == c.modID
 	if settled and ast.typeEntry(ms.types, reads: p.types, t: made).refused 'unmade'
@@ -245,8 +246,9 @@ end 'sendErrorNamed'
 // kindSendError is the error of the send of kind, the message or requirement that name names: the one its module made, or
 // pendingOrRefused's answer.
 function kindSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, kind SendKind, mutates errs diag.ErrorList) returns ast.TypeID
-	let made = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).sendErrTy
-	if made != ast.noType then return made
+	if let made = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).sendError.error() 'made'
+		return made
+	end 'made'
 	return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: kind.owner, errs: errs)
 end 'kindSendError'
 
@@ -271,8 +273,9 @@ function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let name = MessageMemberName.make(nt, site: site.clone())
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		if let fid = try methodNamed(p, ms: ms, t: nt, name: site.message) 'declared'
-			let thrown = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy
-			if thrown != ast.noType then return thrown
+			if let made = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitError.error() 'made'
+				return made
+			end 'made'
 		end 'declared'
 		return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, declaring: nt, errs: errs)
 	end 'service'
@@ -397,7 +400,7 @@ function noErrorOfItsOwn(p ast.Project, mutates ms ast.ModuleState, mutates sear
 	let open = ast.kindLinearity(p, ms: ms, search: search, kind: origin) == ast.Linearity.open
 	let takes = "takes an argument that can be dropped at some instances alone, and its policy lets it run at those alone" if open else "takes nothing that cannot be dropped"
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
-	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its kind's is made")
+	if entry.sendError.isMade() then panic("check: a send error refused where its kind's is made")
 	let onlyFor = "the compiler makes an error of its own only for a kind that takes one (a 'TcpClient', a 'Timer', an 'HttpExchange')"
 	if entry.policyUnsettled and ast.hasReply(entry, voidTy: p.builtins.voidTy) 'unsettled'
 		return NameRefusal.unanswered("{subject} {takes}, and {onlyFor}; which built-in error its send fails with is its policy's to say, and its clause was refused where it is declared")

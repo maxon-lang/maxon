@@ -749,6 +749,88 @@ export type TargetRange
 	end 'over'
 end 'TargetRange'
 
+// NamedStopPolicy is whether a service's entry records the type that its stop policy clause names, at the service's own
+// parameters, and which.
+export union NamedStopPolicy
+	unrecorded
+	recorded(policy TypeID)
+
+	export function policy() returns TypeID throws Miss
+		return match self 'stop'
+			unrecorded throws Miss.notFound
+			recorded(policy) gives policy
+		end 'stop'
+	end 'policy'
+end 'NamedStopPolicy'
+
+// RequestUnion is whether a type is a service with a request union, which every service has but one that declares a member
+// `request` of its own, and which it is.
+export union RequestUnion
+	noRequests
+	requests(made TypeID)
+
+	export function made() returns TypeID throws Miss
+		return match self 'request'
+			noRequests throws Miss.notFound
+			requests(made) gives made
+		end 'request'
+	end 'made'
+end 'RequestUnion'
+
+// Supertype is whether a ranged alias implements another, and which.
+export union Supertype
+	topmost
+	below(parent TypeID)
+
+	export function parent() returns TypeID throws Miss
+		return match self 'supertype'
+			topmost throws Miss.notFound
+			below(parent) gives parent
+		end 'supertype'
+	end 'parent'
+end 'Supertype'
+
+// MemberOfGeneric is whether a type is a typealias that each instance of a generic type has of its own, and of which.
+export union MemberOfGeneric
+	ofNoGeneric
+	ofGeneric(generic TypeID)
+
+	export function generic() returns TypeID throws Miss
+		return match self 'member'
+			ofNoGeneric throws Miss.notFound
+			ofGeneric(generic) gives generic
+		end 'member'
+	end 'generic'
+
+	export function isMember() returns bool
+		return match self 'member'
+			ofNoGeneric gives false
+			ofGeneric(_) gives true
+		end 'member'
+	end 'isMember'
+end 'MemberOfGeneric'
+
+// SharedArgument is whether every instance of a type is one type, and the argument that each of its parameters is given to
+// make it that.
+export union SharedArgument
+	perArguments
+	sharedOver(argument TypeID)
+
+	export function argument() returns TypeID throws Miss
+		return match self 'shared'
+			perArguments throws Miss.notFound
+			sharedOver(argument) gives argument
+		end 'shared'
+	end 'argument'
+
+	export function isShared() returns bool
+		return match self 'shared'
+			perArguments gives false
+			sharedOver(_) gives true
+		end 'shared'
+	end 'isShared'
+end 'SharedArgument'
+
 export type TypeEntry
 	export var id as TypeID
 	export var kind as TypeKind
@@ -782,15 +864,15 @@ export type TypeEntry
 	// holds it plus 1, noPolicyField where the header names the type. The declaring module's declare fills them
 	// (check.declareStopPolicies, check.resolveStopPolicies); an instance's entry never holds them (ast.declaredStop).
 	export var stopEnd as StopEnd
-	export var stopPolicy as TypeID
+	export var stopPolicy as NamedStopPolicy
 	export var stopField as Count
 	// stopUnsettled is whether what a stop of the service does is not known: its header's stop policy is not held to the rules
 	// yet, or was refused them. An instance's entry never holds it (ast.stopUnsettled).
 	export var stopUnsettled as bool
-	// requestTy is, on a service, its request union, which the parse stage makes with it so that every module names the one type,
-	// and the declare stage of the service's module gives its cases (check.declareMessageCases). It is none on an instance, on a
-	// service that has no request union (declaresRequestUnion) and on any other type.
-	export var requestTy as TypeID
+	// requestUnion is, on a service, its request union, which the parse stage makes with it so that every module names the one
+	// type, and the declare stage of the service's module gives its cases (check.declareMessageCases). There is none on an
+	// instance, on a service that declares a member `request` of its own (declaresRequestUnion) and on any other type.
+	export var requestUnion as RequestUnion
 	// requiresService is whether an interface was declared with `requires service`: each method that meets one of its
 	// requirements meets the rules of a message of a service fed from outside, which a message that calls one relies on.
 	export var requiresService as bool
@@ -835,15 +917,15 @@ export type TypeEntry
 	// brandKey is, on the origin of a function type that is a brand, the key of the brand (FuncBrand), and "" on any other.
 	export var brandKey as String
 	// supertype is the ranged alias that a ranged alias implements, whose places take its values with no cast.
-	export var supertype as TypeID
+	export var supertype as Supertype
 	// instanceMemberOf is, on a scalar typealias that the body of a generic type or an extension of one declares, that
 	// generic type: every instance has the typealias as a type of its own, which its values tell apart by the brand of the
-	// instance they came through (memberBrandOf). It is none for any other type. Only the aliases stage writes it.
-	export var instanceMemberOf as TypeID
-	// sharedArg is, on the message union of a generic type no message of which names a type parameter, the erased type, the
-	// argument that instantiateType gives each of its parameters, so that every instance of the union is one type; none on any
-	// other type. It is written before anything names an instance (check.declareGenericSends).
-	export var sharedArg as TypeID
+	// instance they came through (memberBrandOf). Only the aliases stage writes it.
+	export var instanceMemberOf as MemberOfGeneric
+	// sharedArg is shared, over the erased type, on the message union of a generic type no message of which names a type
+	// parameter, so that instantiateType makes every instance of the union one type. It is written before anything names an
+	// instance (check.declareGenericSends).
+	export var sharedArg as SharedArgument
 	// takesOpen is, on the message union of a generic type, whether no message holds a value of a type parameter (holdsErased): the
 	// words of a case and its drop are then those of every instance, though the instances are types of their own. Only the
 	// declare stage writes it.
@@ -880,7 +962,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, foreignKind: ForeignKind.ordinary, stopEnd: StopEnd.drains, stopPolicy: noType, stopField: noPolicyField, stopUnsettled: false, requestTy: noType, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, instanceMemberOf: noType, sharedArg: noType, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, foreignKind: ForeignKind.ordinary, stopEnd: StopEnd.drains, stopPolicy: NamedStopPolicy.unrecorded, stopField: noPolicyField, stopUnsettled: false, requestUnion: RequestUnion.noRequests, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawSpan: IntBounds.make(I128.zero(), hi: I128.zero()), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: Supertype.topmost, instanceMemberOf: MemberOfGeneric.ofNoGeneric, sharedArg: SharedArgument.perArguments, takesOpen: false, mayBorrow: false, family: noType, refusedParts: RefusedParts.none(), refused: false, nestsByPromise: false, nestingGives: TypeIDList.create(0), threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -1152,6 +1234,44 @@ end 'RequireTerm'
 
 export typealias RequireTermList = Array with RequireTerm
 
+// Deferral is whether a message defers its reply with `reply.later()` (docs/SUBSET.md, "Deferred replies"), and then the
+// reply type its header declares.
+export union Deferral
+	notDeferred
+	deferred(reply TypeID)
+
+	// reply is the type that the senders of a deferring message await. A reply type that failed defers nothing.
+	export function reply() returns TypeID throws Miss
+		let declared = match self 'deferral'
+			notDeferred throws Miss.notFound
+			deferred(reply) gives reply
+		end 'deferral'
+		if declared == failedType then throw Miss.notFound
+		return declared
+	end 'reply'
+
+	export function isAwaited() returns bool
+		return match self 'deferral'
+			notDeferred gives false
+			deferred(reply) gives reply != failedType
+		end 'deferral'
+	end 'isAwaited'
+end 'Deferral'
+
+// DeferredError is the error that the header of a message that defers its reply declares, ReplyStopped where the message is
+// written as it must be.
+export union DeferredError
+	noneDeclared
+	declared(error TypeID)
+
+	export function error() returns TypeID throws Miss
+		return match self 'declared'
+			noneDeclared throws Miss.notFound
+			declared(error) gives error
+		end 'declared'
+	end 'error'
+end 'DeferredError'
+
 // FuncFacts are what the check infers of a function from its body that the check of a module that calls it reads, kept in one
 // record so that exportedFacts writes them whole: a fact added here enters every summary with no other edit. Its fields are
 // words, so the entry holds them in place.
@@ -1177,17 +1297,57 @@ export type FuncFacts
 	// mutatesCaptures is, for the body of a closure, whether the function type it was checked for mutates its captures: the
 	// closure it takes first changes the variables whose addresses it holds.
 	export var mutatesCaptures as bool
-	// deferredTy is, for a message that defers its reply with `reply.later()` (docs/SUBSET.md, "Deferred replies"), the reply type its
-	// header declares, and deferredErrTy the error it declares, ReplyStopped: its senders await those, while the function
-	// itself returns nothing and throws nothing, and takes the cell of its reply after its parameters. deferredTy is noType
-	// for every other function.
-	export var deferredTy as TypeID
-	export var deferredErrTy as TypeID
+	// deferral and deferredError are what the senders of a deferring message await, while the function itself returns nothing
+	// and throws nothing (errTy), and takes the cell of its reply after its parameters.
+	export var deferral as Deferral
+	export var deferredError as DeferredError
 
 	export static function none() returns FuncFacts
-		return FuncFacts{diverges: false, alwaysThrows: false, selfKeepsTables: false, selfStoresNoKeys: false, level: CpuLevel.baseline, takesCount: false, mutatesCaptures: false, deferredTy: noType, deferredErrTy: noType}
+		return FuncFacts{diverges: false, alwaysThrows: false, selfKeepsTables: false, selfStoresNoKeys: false, level: CpuLevel.baseline, takesCount: false, mutatesCaptures: false, deferral: Deferral.notDeferred, deferredError: DeferredError.noneDeclared}
 	end 'none'
 end 'FuncFacts'
+
+// MadeSendError is whether the compiler made the error of the send of a message, or of a requirement of an interface, which
+// it does where a parameter cannot be dropped, and which it made.
+export union MadeSendError
+	builtIn
+	made(error TypeID)
+
+	export function error() returns TypeID throws Miss
+		return match self 'send'
+			builtIn throws Miss.notFound
+			made(error) gives error
+		end 'send'
+	end 'error'
+
+	export function isMade() returns bool
+		return match self 'send'
+			builtIn gives false
+			made(_) gives true
+		end 'send'
+	end 'isMade'
+end 'MadeSendError'
+
+// MadeAwaitError is whether the compiler made the error of the await of a message's reply, which it does where the reply may
+// fail at its sender's await with more than its handler throws, and which it made.
+export union MadeAwaitError
+	handlerAlone
+	made(error TypeID)
+
+	export function error() returns TypeID throws Miss
+		return match self 'await'
+			handlerAlone throws Miss.notFound
+			made(error) gives error
+		end 'await'
+	end 'error'
+
+	export function isMade() returns bool
+		return match self 'await'
+			handlerAlone gives false
+			made(_) gives true
+		end 'await'
+	end 'isMade'
+end 'MadeAwaitError'
 
 export type FuncEntry
 	export var id as FuncID
@@ -1237,15 +1397,13 @@ export type FuncEntry
 	export var pendingSlot as Count
 	export var policyField as Count
 	export var shedPolicy as Count
-	// awaitErrTy is, for a message whose reply may fail at its sender's await with more than its handler throws, the error
-	// the compiler made for the await (docs/SUBSET.md, "Stops"): the handler's cases, then busy where its policy sheds, then
-	// serviceStopped where its type's stop policy is Discard. It is noType where the await fails with errTy alone.
-	export var awaitErrTy as TypeID
-	// sendErrTy is, for a message, or a requirement of an interface, with a parameter that cannot be dropped, the error of its
-	// send, which the compiler made (docs/SUBSET.md, "Services"): a union with the case serviceStopped, whose payload is the
-	// arguments, given back to the sender that must end them, at the declaration's own type parameters for a message of a generic
-	// service (sendErrorOf). It is noType where the send fails with a built-in error.
-	export var sendErrTy as TypeID
+	// awaitError is the error the compiler made for the await (docs/SUBSET.md, "Stops"): the handler's cases, then busy where
+	// its policy sheds, then serviceStopped where its type's stop policy is Discard.
+	export var awaitError as MadeAwaitError
+	// sendError is the error the compiler made for the send (docs/SUBSET.md, "Services"): a union with the case
+	// serviceStopped, whose payload is the arguments, given back to the sender that must end them, at the declaration's own
+	// type parameters for a message of a generic service (sendErrorOf).
+	export var sendError as MadeSendError
 	export var genericOrigin as FuncID
 	export var typeArgs as TypeIDList
 	// witnesses are, on an instance, its code (Witness.ofCode) with the conformances it was given for the bounds of its type
@@ -1316,7 +1474,7 @@ export type FuncEntry
 	end 'hasWrittenNumber'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: Branding.unbranded, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: Branding.unbranded, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", declaredBody: DeclaredBody.written(WrittenBody.make(0 as diag.U32, requiresList: 0 as diag.U32, closer: 0 as NodeID)), isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: Branding.unbranded, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: Branding.unbranded, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitError: MadeAwaitError.handlerAlone, sendError: MadeSendError.builtIn, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", declaredBody: DeclaredBody.written(WrittenBody.make(0 as diag.U32, requiresList: 0 as diag.U32, closer: 0 as NodeID)), isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	// isStub is whether the compiler writes the function's code, which lowers no body of a declaration (ir.lowerFunction).
@@ -2547,12 +2705,8 @@ end 'ancestorBindingsOf'
 
 // isSubtypeOf is whether the ranged alias sub implements sup, directly or through the aliases it implements.
 export function isSubtypeOf(tt TypeSlot, reads TypeTable, sub TypeID, sup TypeID) returns bool
-	var t = typeEntry(tt, reads: reads, t: sub).supertype
-	while t != noType 'up'
-		if t == sup then return true
-		t = typeEntry(tt, reads: reads, t: t).supertype
-	end 'up'
-	return false
+	let parent = try typeEntry(tt, reads: reads, t: sub).supertype.parent() otherwise return false
+	return parent == sup or isSubtypeOf(tt, reads: reads, sub: parent, sup: sup)
 end 'isSubtypeOf'
 
 // commonSupertype is the nearest alias that both ranged aliases a and b are or implement, or none.
@@ -2560,7 +2714,7 @@ export function commonSupertype(tt TypeSlot, reads TypeTable, a TypeID, b TypeID
 	var t = a
 	while t != noType 'up'
 		if t == b or isSubtypeOf(tt, reads: reads, sub: b, sup: t) then return t
-		t = typeEntry(tt, reads: reads, t: t).supertype
+		t = try typeEntry(tt, reads: reads, t: t).supertype.parent() otherwise break 'up'
 	end 'up'
 	return noType
 end 'commonSupertype'
@@ -2583,8 +2737,7 @@ end 'funcInstanceKey'
 export function instantiateType(mutates tt TypeSlot, reads TypeTable, origin TypeID, args TypeIDList) returns TypeID
 	let baseOrigin = typeEntry(tt, reads: reads, t: origin).effectiveOrigin()
 	if args.count() == 0 then return baseOrigin
-	let shared = typeEntry(tt, reads: reads, t: baseOrigin).sharedArg
-	if shared == noType then return shapeOver(tt, reads: reads, baseOrigin: baseOrigin, args: args)
+	let shared = try typeEntry(tt, reads: reads, t: baseOrigin).sharedArg.argument() otherwise return shapeOver(tt, reads: reads, baseOrigin: baseOrigin, args: args)
 	var one = TypeIDList.create(args.count())
 	for _ in args 'each'
 		one.push(shared)
@@ -2623,7 +2776,7 @@ function shapeOver(mutates tt TypeSlot, reads TypeTable, baseOrigin TypeID, args
 			unsized.push(try args.get(i) otherwise panic("args: index out of range"))
 		end 'elements'
 		let sup = instantiateType(tt, reads: reads, origin: baseOrigin, args: unsized)
-		tt.openEntry(id).supertype = sup
+		tt.openEntry(id).supertype = Supertype.below(sup)
 	end 'counted'
 	return id
 end 'shapeOver'
@@ -3117,7 +3270,7 @@ export function isInstanceMember(tt TypeSlot, reads TypeTable, t TypeID) returns
 	if t == noType or (h and structuralBit) != 0 then return false
 	let kind = handleKind(reads, h: h)
 	if kind != TypeKind.intRange and kind != TypeKind.floatRange then return false
-	return typeEntry(tt, reads: reads, t: t).instanceMemberOf != noType
+	return typeEntry(tt, reads: reads, t: t).instanceMemberOf.isMember()
 end 'isInstanceMember'
 
 // mayCarryBrand is whether a value of type t may carry a brand, which only an instance of a generic type does, and a value
@@ -3914,7 +4067,10 @@ export function aliasedSpelling(tt TypeSlot, reads TypeTable, t TypeID, ref Decl
 	let entry = typeEntry(tt, reads: reads, t: t).clone()
 	let ranged = kind == TypeKind.intRange or kind == TypeKind.floatRange
 	if not ranged or not entry.hasDecl or entry.decl != ref then return typeName(tt, reads: reads, t: t)
-	let parent = "" if entry.supertype == noType else " implements {typeName(tt, reads: reads, t: entry.supertype)}"
+	var parent = ""
+	if let above = try entry.supertype.parent() 'implements'
+		parent = " implements {typeName(tt, reads: reads, t: above)}"
+	end 'implements'
 	if kind == TypeKind.floatRange 'float'
 		let range = "float(f64.min to f64.max)" if isFullFloatRange(tt, reads: reads, t: t) else floatSpelling(tt, reads: reads, t: t)
 		return "{range}{parent}"
@@ -4067,7 +4223,7 @@ end 'memberNamed'
 
 // isSharedInstance is whether t is the one instance of a message union that no type argument tells apart (TypeEntry.sharedArg).
 function isSharedInstance(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).sharedArg != noType
+	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).sharedArg.isShared()
 end 'isSharedInstance'
 
 // mentionsErased is whether t is the erased type or an instance with it anywhere in its arguments, but as those of a shared

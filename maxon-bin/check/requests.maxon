@@ -1,6 +1,6 @@
 // The request union of a service (docs/SUBSET.md, "Services"): maxon's `Calc.request`, a union with a case for each message kind of
 // the service in source order, the first at 0, whose payload is the message's parameters, generic over the service's type
-// parameters. Nothing declares it. The union is made with its service (ast.TypeEntry.requestTy), before anything names it,
+// parameters. Nothing declares it. The union is made with its service (ast.TypeEntry.requestUnion), before anything names it,
 // so that a message may hold it and every module that names it has the one type. Its companion `Calc.request.unionCases` is
 // that of any union the compiler makes (unionCasesOf).
 
@@ -11,8 +11,9 @@ function declareMessageCases(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	for t in declaredTypes(c, p: p, ms: ms) 'types'
 		// The type of a typealias is an instance, of this module's service or another's: the unions are the service's.
 		if not ast.typeEntry(ms.types, reads: p.types, t: t).isService or ast.originOf(ms.types, reads: p.types, t: t) != t then continue 'types'
-		let request = ast.typeEntry(ms.types, reads: p.types, t: t).requestTy
-		if request != ast.noType then declareCasesOf(p, ms: ms, service: t, made: request)
+		if let request = try ast.typeEntry(ms.types, reads: p.types, t: t).requestUnion.made() 'requests'
+			declareCasesOf(p, ms: ms, service: t, made: request)
+		end 'requests'
 		let messages = ast.messageUnionOf(p, ms: ms, nt: t)
 		if messages != ast.noType then declareCasesOf(p, ms: ms, service: t, made: messages)
 		c.caps.forget()
@@ -63,7 +64,7 @@ function requestServiceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) retur
 	if t == ast.noType then return ast.noType
 	let u = ast.originOf(ms.types, reads: p.types, t: t)
 	if ast.typeKind(ms.types, reads: p.types, t: u) != ast.TypeKind.unionTy or not ast.typeEntry(ms.types, reads: p.types, t: u).hasDecl then return ast.noType
-	let owner = declTypeOrNone(p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: u).decl)
-	if owner == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: owner).requestTy != u then return ast.noType
-	return owner
+	let owner = try ast.declType(p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: u).decl) otherwise return ast.noType
+	let requests = try ast.typeEntry(ms.types, reads: p.types, t: owner).requestUnion.made() otherwise return ast.noType
+	return owner if requests == u else ast.noType
 end 'requestServiceOf'

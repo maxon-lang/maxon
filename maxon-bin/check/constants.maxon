@@ -171,14 +171,14 @@ function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast
 		let owner = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: head), selfTy: selfTy)
 		if owner == ast.noType then return ast.noType
 		let alias = try quietMemberAlias(p, ms: ms, ownerTy: owner, member: ast.memberExprName(tree, id: head)) otherwise return ast.noType
-		return declTypeOrNone(p, ms: ms, ref: alias)
+		return try ast.declType(p, ms: ms, ref: alias) otherwise return ast.noType
 	end 'member'
 	if tree.kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
 	if ast.nameExprName(tree, id: head) == selfWord then return selfTy
 	let family = languageFamily(p, res: res, tree: tree, head: head)
 	if family != ast.noType then return family
 	let ref = try res.decls.get(head as Count) otherwise return ast.noType
-	return declTypeOrNone(p, ms: ms, ref: ref)
+	return try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
 end 'namedHeadType'
 
 function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates texts WrittenTexts, mutates out ConstReads)
@@ -406,7 +406,7 @@ end 'caseNamed'
 function staticSelf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String) returns ast.TypeID
 	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) then return ast.extendedBy(p, ms: ms, ref: ref)
 	let typeName = try ast.nestedAliasOwner(name) otherwise return ast.noType
-	return declaredOwnerType(p, ms: ms, ownerName: typeName)
+	return try declaredOwnerType(p, ms: ms, ownerName: typeName) otherwise return ast.noType
 end 'staticSelf'
 
 // constCycle spells the loop that visiting the constant at ord closes, from the first constant of path that is it.
@@ -652,7 +652,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		// A value that may fail is none, so that no body that reads the constant is lowered past the error (ir.hasSoundBody).
 		if refused then return
 		var value = ast.ConstValue.make(t, number: constantNumber(c, p: p, ms: ms, e: cd.value, t: t, s: s))
-		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
+		if c.constNamesParams then value.instancing = ast.ConstInstancing.perInstanceOf(ast.originOf(ms.types, reads: p.types, t: owner))
 		value.runsCode = runsCode
 		if let named = try ast.namedCase(p, ms: ms, tree: ms.tree(), typing: c.typing, e: cd.value) 'named'
 			value.namesCase = true
@@ -670,10 +670,10 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		let number = integer or ast.isFloatType(ms.types, reads: p.types, t: t)
 		var asked = ast.ConstantRuns.new()
 		value.runsWhereRead = (number or value.form.mayBeBuilt()) and asked.of(p, ms: ms, t: ms.tree(), typing: c.typing, e: cd.value)
-		value.known = integer and value.instanceOf == ast.noType and not value.runsWhereRead and s.lo.eq(s.hi)
+		value.known = integer and not value.instancing.isPerInstance() and not value.runsWhereRead and s.lo.eq(s.hi)
 		if value.form == ast.ConstForm.built and not value.runsWhereRead and not value.known then value.inPlaceSize = asked.inPlaceSize()
 		foldConstant(c, p: p, ms: ms, e: cd.value, t: t, value: value)
-		if value.instanceOf == ast.noType then value.parts = constantParts(c, p: p, ms: ms, e: cd.value, errs: errs)
+		if not value.instancing.isPerInstance() then value.parts = constantParts(c, p: p, ms: ms, e: cd.value, errs: errs)
 		// One level is kept of a constant past the limit, so that a chain of tuples that each read the one before twice does
 		// not copy its parts without end.
 		if value.data.size.pastLimit() then value.parts = topParts(value.parts)
@@ -823,8 +823,7 @@ function refuseOversizedConstant(mutates c Checker, p ast.Project, ms ast.Module
 end 'refuseOversizedConstant'
 
 function refuseOversizedDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
-	let t = declTypeOrNone(p, ms: ms, ref: ref)
-	if t == ast.noType then return
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() 'fields'
 		let value = ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).defaultExpr
 		if value == 0 then continue 'fields'
@@ -837,8 +836,8 @@ end 'refuseOversizedDefaults'
 // refuseOversizedRaws refuses each raw value of the enum or union ref past the limit, where the type's raw values would
 // otherwise be in the data: every case's is a box.
 function refuseOversizedRaws(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates walk ast.FormWalk, mutates errs diag.ErrorList)
-	let t = declTypeOrNone(p, ms: ms, ref: ref)
-	if t == ast.noType or ast.rawKindOf(p, ms: ms, t: t) != ast.RawKind.value then return
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return
+	if ast.rawKindOf(p, ms: ms, t: t) != ast.RawKind.value then return
 	var values = WalkedValues.create(0)
 	for case in ast.typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
 		let walked = ast.walkedExpr(walk, p: p, ms: ms, typing: c.typing, tree: ms.tree(), module: c.modID, e: case.rawExpr)
@@ -882,7 +881,7 @@ end 'isLiteralFactoryCall'
 // (`Op.add(1)`). Its value is laid out as data where its arguments are known (datumOf). A raw value makes neither, as
 // maxon's constant evaluator makes neither.
 function isBuildingCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
-	if c.inRawValue or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
+	if c.rawOwner.isInRawValue() or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let (stands, t) = headNamedQuietly(c, p: p, ms: ms, obj: obj)
 	if not stands then return false
@@ -901,5 +900,5 @@ end 'isBuildingCall'
 // isUnboundHead is whether the name obj that a member call is written on names nothing the module can see: no local, no
 // declaration, no primitive and no type parameter.
 function isUnboundHead(c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID) returns bool
-	return lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) == ast.noLocal and not ast.hasNodeDecl(p, ms: ms, node: obj as Count) and primitiveNamed(p, ms: ms, e: obj) == ast.noType and typeParamNamed(c, p: p, ms: ms, e: obj) == ast.noType
+	return lookupLocal(c, name: ast.nameExprName(ms.tree(), id: obj)) == ast.noLocal and not ast.hasNodeDecl(p, ms: ms, node: obj as Count) and primitiveNamed(p, ms: ms, e: obj) == ast.noType and not namesTypeParam(c, p: p, ms: ms, e: obj)
 end 'isUnboundHead'

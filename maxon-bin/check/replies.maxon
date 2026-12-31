@@ -147,7 +147,11 @@ function callReplyLater(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if not ast.defers(f) 'notDeferring'
 		return refuseReplyLater(c, p: p, ms: ms, call: call, why: whyNoDeferral(c, p: p, ms: ms, f: f), errs: errs)
 	end 'notDeferring'
-	if f.facts.deferredErrTy == ast.noType or not ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: f.facts.deferredErrTy, row: ast.LibraryDecl.replyStopped) 'noStoppedClause'
+	var declaresStopped = false
+	if let error = try f.facts.deferredError.error() 'declared'
+		declaresStopped = ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: error, row: ast.LibraryDecl.replyStopped)
+	end 'declared'
+	if not declaresStopped 'noStoppedClause'
 		return refuseReplyLater(c, p: p, ms: ms, call: call, why: "a message that defers its reply declares `throws ReplyStopped`: the caller's `await` receives it when the Reply is dropped unanswered", errs: errs)
 	end 'noStoppedClause'
 	if not isMessage(p, ms: ms, method: c.rootFunction()) 'notMessage'
@@ -155,7 +159,7 @@ function callReplyLater(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return failWith(diag.siteError(diag.errReplyDeferralRefused, message: notAMessageText(f), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: f.declNode())), errs: errs)
 	end 'notMessage'
 	var given = ast.TypeIDList.create(0)
-	given.push(f.facts.deferredTy)
+	given.push(ast.replyTypeOf(f))
 	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: p.builtins.replyLaterFunc, hasGiven: true, given: given, errs: errs)
 end 'callReplyLater'
 

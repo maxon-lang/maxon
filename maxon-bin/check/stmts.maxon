@@ -556,7 +556,7 @@ function checkLoopSettings(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		end 'unknown'
 		let value = ast.loopSettingValue(ms.tree(), id: setting)
 		let want = p.builtins.workerCountTy
-		let t = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs)
+		let t = checkExpecting(c, p: p, ms: ms, e: value, want: Want.typed(want), errs: errs)
 		_ = coerce(c, p: p, ms: ms, node: value, at: ms.tree().startOf(value), src: t, target: want, wrong: Mismatch.expectedGot, errs: errs)
 	end 'settings'
 end 'checkLoopSettings'
@@ -1739,7 +1739,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		wrong = storedMember(p, ms: ms, holder: holder, name: memberName)
 	end 'field'
 	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
-	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
+	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: Want.typed(target), errs: errs, brand: placeBrand)
 	if value == ast.failedType then return
 	if k == ast.NodeKind.nameExpr and not deferredField then noteStore(c, p: p, ms: ms, target: targetNode, value: valueNode)
 	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
@@ -1921,7 +1921,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result == ast.ResultConv.resultBorrowed
 	if lends then c.lentReturns.push(LentReturn.make(fn, value: value))
 	let retBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retBrand.held()
-	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand, returned: lends)
+	let t = checkExpecting(c, p: p, ms: ms, e: value, want: Want.typed(ret), errs: errs, brand: retBrand, returned: lends)
 	_ = returnedAs(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), t: t, errs: errs)
 end 'checkReturn'
 
@@ -2044,13 +2044,15 @@ end 'checkInferredReturn'
 // goes where the closure's hint says, and joins nothing there, is converted to it as to a stated result.
 function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
 	markResultLiterals(c, p: p, ms: ms, value: value)
-	let hint = resultHintAround(c)
-	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hint, errs: errs, isHint: true)
+	let hinted = resultHintAround(c)
+	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hinted, errs: errs, isHint: true)
 	if given == ast.failedType then return
-	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'
-		ms.funcs.openEntry(c.currentFunction()).retTy = hint
-		_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned(returnerOf(c)), errs: errs)
-		return
+	if let hint = try hinted.known() 'hinted'
+		if not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'converted'
+			ms.funcs.openEntry(c.currentFunction()).retTy = hint
+			_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: given, target: hint, wrong: Mismatch.returned(returnerOf(c)), errs: errs)
+			return
+		end 'converted'
 	end 'hinted'
 	let result = arithmeticAlias(c, p: p, ms: ms, e: value, t: given)
 	inferResult(c, p: p, ms: ms, value: value, t: result, errs: errs)

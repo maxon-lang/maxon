@@ -108,14 +108,14 @@ function shareMessageUnions(p ast.Project, mutates ms ast.ModuleState, search Na
 		if search.work.isOpen(search.unions.valueAt(at)) then continue 'unions'
 		let owner = ast.DeclRef.make(ms.module, ordinal: try search.unions.keyAt(at) as ast.DeclOrdinal otherwise panic("check: a message union of no declaration"))
 		let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
-		ms.types.openEntry(messages).sharedArg = p.builtins.erasedTy
+		ms.types.openEntry(messages).sharedArg = ast.SharedArgument.sharedOver(p.builtins.erasedTy)
 	end 'unions'
 end 'shareMessageUnions'
 
 // messageUnionOfDecl is the message union of the type that owner declares, or noType where the parser gave it none.
 function messageUnionOfDecl(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns ast.TypeID
-	let declared = declTypeOrNone(p, ms: ms, ref: owner)
-	if declared == ast.noType or ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.record then return ast.noType
+	let declared = try ast.declType(p, ms: ms, ref: owner) otherwise return ast.noType
+	if ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.record then return ast.noType
 	let named = ast.nestedTypeOf(p, ms: ms, nt: declared, member: ast.messageUnionMember)
 	return named if named != ast.noType and isGenericMessages(p, ms: ms, t: named) else ast.noType
 end 'messageUnionOfDecl'
@@ -210,7 +210,7 @@ function followMessageUnion(p ast.Project, mutates ms ast.ModuleState, mutates s
 	let visit = NamingVisit.make(by, step: step)
 	if owner.module == ms.module 'own'
 		search.work.addBehind(search.unions.expect(owner.ordinal as Count, what: "message union"), work: visit)
-	end 'own' else if ast.typeEntry(ms.types, reads: p.types, t: messages).sharedArg == ast.noType 'foreign'
+	end 'own' else if not ast.typeEntry(ms.types, reads: p.types, t: messages).sharedArg.isShared() 'foreign'
 		search.work.add(visit)
 	end 'foreign'
 	return true
@@ -230,8 +230,8 @@ function followMemberAlias(p ast.Project, mutates ms ast.ModuleState, mutates se
 			search.work.addBehind(source, work: arguments.clone())
 			continue 'declared'
 		end 'own'
-		let typed = declTypeOrNone(p, ms: ms, ref: member.clone())
-		if typed != ast.noType and ast.mentionsTypeParam(ms.types, reads: p.types, t: typed) then search.work.add(arguments.clone())
+		let typed = try ast.declType(p, ms: ms, ref: member.clone()) otherwise continue 'declared'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: typed) then search.work.add(arguments.clone())
 	end 'declared'
 end 'followMemberAlias'
 
@@ -296,8 +296,7 @@ end 'followArguments'
 function followMember(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, site ServiceMemberSite)
 	if site.member == ast.ServiceMember.awaitError then return
 	let instance = try ast.aliasInstanceNode(p, ref: site.owner) otherwise 'declaration'
-		let owner = declTypeOrNone(p, ms: ms, ref: site.owner)
-		if owner == ast.noType then return
+		let owner = try ast.declType(p, ms: ms, ref: site.owner) otherwise return
 		let arguments = NamingVisit.make(by, step: NamingStep.arguments(tr, target: owner))
 		if site.member == ast.ServiceMember.sendError 'sendError'
 			addBehindSend(p, ms: ms, search: search, service: site.owner, message: site.message, visit: arguments)
@@ -330,8 +329,8 @@ function followDecl(p ast.Project, mutates ms ast.ModuleState, mutates search Na
 		followAliased(p, ms: ms, search: search, by: by, ref: ref)
 		return
 	end 'typealias'
-	let target = declTypeOrNone(p, ms: ms, ref: ref)
-	if target != ast.noType then followArguments(p, ms: ms, search: search, by: by, tr: tr, target: target)
+	let target = try ast.declType(p, ms: ms, ref: ref) otherwise return
+	followArguments(p, ms: ms, search: search, by: by, tr: tr, target: target)
 end 'followDecl'
 
 // followAliased has the source by found where the typealias ref names a type parameter of the service, whose target is followed

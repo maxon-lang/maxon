@@ -312,9 +312,9 @@ end 'builtinSendErrorOf'
 // with busy, and SendError, only "stopped", otherwise.
 export function sendErrorOf(p Project, mutates tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, handler FuncID, args TypeIDList) returns TypeID
 	let entry = funcEntry(ft, funcReads: funcReads, f: handler)
-	if entry.sendErrTy != noType 'gives'
-		if args.count() == 0 then return entry.sendErrTy
-		return substituteType(tt, reads: reads, t: entry.sendErrTy, params: entry.generics, args: args)
+	if let made = try entry.sendError.error() 'gives'
+		if args.count() == 0 then return made
+		return substituteType(tt, reads: reads, t: made, params: entry.generics, args: args)
 	end 'gives'
 	return match builtinSendErrorOf(entry, voidTy: p.builtins.voidTy) 'builtin'
 		stopped gives p.builtins.sendErrorTy
@@ -380,21 +380,19 @@ end 'postableMessages'
 
 // defers is whether the message f defers its reply with `reply.later()`.
 export function defers(f FuncEntry) returns bool
-	return f.facts.deferredTy != noType
+	return f.facts.deferral.isAwaited()
 end 'defers'
 
 // replyTypeOf is the type of the reply a send of the message f gives its sender: what its header returns, which a message that
 // defers answers through its Reply.
 export function replyTypeOf(f FuncEntry) returns TypeID
-	if defers(f) then return f.facts.deferredTy
-	return f.retTy
+	return try f.facts.deferral.reply() otherwise return f.retTy
 end 'replyTypeOf'
 
 // replyErrorOf is the error the handler of the message f gives its reply: what its header throws, which for a message that
 // defers is ReplyStopped, the failure of a Reply dropped unanswered.
 export function replyErrorOf(f FuncEntry) returns TypeID
-	if defers(f) then return f.facts.deferredErrTy
-	return f.errTy
+	return try f.facts.deferredError.error() otherwise return f.errTy
 end 'replyErrorOf'
 
 // hasMessageCase is whether the message union u has a case for the message kind named so.
@@ -443,7 +441,8 @@ end 'sendPolicyHooks'
 export function stopPolicyHook(tt TypeSlot, reads TypeTable, nt TypeID) returns PolicyHook throws Miss
 	if declaredStop(tt, reads: reads, nt: nt) != StopEnd.asks or stopUnsettled(tt, reads: reads, nt: nt) then throw Miss.notFound
 	let decl = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
-	return PolicyHook.make(noFunc, policy: typeEntry(tt, reads: reads, t: decl).stopPolicy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName)
+	let policy = try typeEntry(tt, reads: reads, t: decl).stopPolicy.policy() otherwise throw Miss.notFound
+	return PolicyHook.make(noFunc, policy: policy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName)
 end 'stopPolicyHook'
 
 // hasGenericPolicy is whether a message of the type nt runs a hook of an instance of a generic policy, as the library's are:
@@ -668,20 +667,20 @@ end 'endsAtStop'
 // awaitErrorOf is the error an await of the reply of the message f fails with: the one the compiler made where the reply may
 // fail with more than the handler throws, and else the handler's own, or noType.
 export function awaitErrorOf(f FuncEntry) returns TypeID
-	if f.awaitErrTy != noType then return f.awaitErrTy
-	return replyErrorOf(f)
+	return try f.awaitError.error() otherwise return replyErrorOf(f)
 end 'awaitErrorOf'
 
 // awaitWidens is whether the await of the reply of the message f can fail with a case that the error its handler throws lacks:
 // the compiler's error of that await has the handler's cases and only the ones it adds beside them.
 export function awaitWidens(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
-	if f.awaitErrTy == noType then return false
+	let made = try f.awaitError.error() otherwise return false
 	let thrown = replyErrorOf(f)
 	if thrown == noType then return true
-	return typeEntry(tt, reads: reads, t: f.awaitErrTy).cases.count() > typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: thrown)).cases.count()
+	return typeEntry(tt, reads: reads, t: made).cases.count() > typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: thrown)).cases.count()
 end 'awaitWidens'
 
 // awaitFailureCase is the case of the error of the await of the message f's reply named so, which the compiler's error holds.
 export function awaitFailureCase(tt TypeSlot, reads TypeTable, f FuncEntry, name String) returns Count
-	return try typeEntry(tt, reads: reads, t: f.awaitErrTy).findCase(name) otherwise panic("ast: the error of the await of '{f.name}' has no case '{name}'")
+	let made = try f.awaitError.error() otherwise panic("ast: the await of '{f.name}', asked for its case '{name}', fails with no error of its own")
+	return try typeEntry(tt, reads: reads, t: made).findCase(name) otherwise panic("ast: the error of the await of '{f.name}' has no case '{name}'")
 end 'awaitFailureCase'

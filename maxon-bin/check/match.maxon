@@ -364,21 +364,22 @@ end 'blockStatementKeyword'
 // (constantGiven), where expect is an interface the value is put in a box of it, and where expect is a number and t an enum
 // with a number behind it the value is that number, as where it is passed or returned; noType where it cannot be. What a
 // return gives by itself (Checker.returned) is converted as the return converts it. Anywhere else it is t.
-function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect Want, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.returned then return returnedAs(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), t: t, errs: errs)
-	if t != ast.noType and expect == ast.noType and c.resultLiterals.has(ast.through(ms.tree(), e: node) as Count) 'result'
-		return collectionResult(c, p: p, ms: ms, value: node, t: t, errs: errs)
-	end 'result'
-	if t == ast.noType or expect == ast.noType or t == expect then return t
-	let built = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: expect, errs: errs)
+	let needed = try expect.known() otherwise 'unneeded'
+		if t != ast.noType and c.resultLiterals.has(ast.through(ms.tree(), e: node) as Count) then return collectionResult(c, p: p, ms: ms, value: node, t: t, errs: errs)
+		return t
+	end 'unneeded'
+	if t == ast.noType or t == needed then return t
+	let built = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: needed, errs: errs)
 	if built != t then return built
-	let wanted = ast.typeKind(ms.types, reads: p.types, t: expect)
+	let wanted = ast.typeKind(ms.types, reads: p.types, t: needed)
 	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and enumNumber(p, ms: ms, t: t).isNumber()
-	if not numbered and not boxesInto(p, ms: ms, t: t, target: expect) then return t
-	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
+	if not numbered and not boxesInto(p, ms: ms, t: t, target: needed) then return t
+	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: needed, wrong: Mismatch.expectedGot, errs: errs) 'refused'
 		return ast.failedType
 	end 'refused'
-	return expect
+	return needed
 end 'expectedGiven'
 
 // checkExhaustive refuses a match that no default ends and that leaves a case of its subject out.
