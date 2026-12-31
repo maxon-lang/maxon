@@ -2454,6 +2454,7 @@ its row by hand.
 | 2026-12-31 07:37:46 | bff29de4 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 10:21:17 | 5ff393c5 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-31 10:27:49 | 1611e5d2 | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
+| 2026-12-31 11:21:28 | 0b0c4892 | eric-pc x64-windows | Instructions | numbers kept in the bytes that hold their values (maxon#1217) and small steps before it, for 23% less peak memory |
 
 ## Controls
 
