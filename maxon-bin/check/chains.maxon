@@ -19,25 +19,38 @@
 // an end, and few enough to follow where they have none.
 let madeTypesBound = 512 as Count
 
+// TextHolder is what holds the text that a walk is in, by its JudgedRoot.key.
+union TextHolder
+	noText
+	text(key PlaceIndex)
+
+	function key() returns Count throws ast.Miss
+		match self 'holder'
+			noText then throw ast.Miss.notFound
+			text(key) then return key as Count
+		end 'holder'
+	end 'key'
+end 'TextHolder'
+
 // ChainPlace is where a walk is: in the text of holder, a function, or stored code by its node where isStored says so; and isInside in a
 // chain that a call there starts, in a method that was given the conformances numbered given (Conferred).
 type ChainPlace
-	var holder as Count
+	var holder as TextHolder
 	var isStored as bool
 	var isInside as bool
 	var given as Count
 
 	static function none() returns ChainPlace
-		return ChainPlace{holder: noPlace, isStored: false, isInside: false, given: ownGiven}
+		return ChainPlace{holder: TextHolder.noText, isStored: false, isInside: false, given: ownGiven}
 	end 'none'
 
 	static function of(root JudgedRoot) returns ChainPlace
-		return ChainPlace{holder: root.key(), isStored: root.isStored(), isInside: false, given: ownGiven}
+		return ChainPlace{holder: TextHolder.text(placeIndex(root.key())), isStored: root.isStored(), isInside: false, given: ownGiven}
 	end 'of'
 
 	// inside is the place in a method given the conformances numbered conferred, past a call that the walk makes from here through a bound.
 	function inside(conferred Count) returns ChainPlace
-		return ChainPlace{holder: holder, isStored: isStored, isInside: true, given: conferred}
+		return ChainPlace{holder: holder.clone(), isStored: isStored, isInside: true, given: conferred}
 	end 'inside'
 end 'ChainPlace'
 
@@ -91,7 +104,8 @@ type RefusedStarts
 
 	function has(place ChainPlace, call Count) returns bool
 		if starts.isEmpty() then return false
-		return holds(ofStored, holder: place.holder, call: call) if place.isStored else holds(ofFunctions, holder: place.holder, call: call)
+		let holder = try place.holder.key() otherwise return false
+		return holds(ofStored, holder: holder, call: call) if place.isStored else holds(ofFunctions, holder: holder, call: call)
 	end 'has'
 
 	static function holds(held table.IntMap with KeyPlaces, holder Count, call Count) returns bool
@@ -134,11 +148,59 @@ end 'ChainSource'
 
 typealias ChainSources = Array with ChainSource
 
-// ChainSubject is what is found of a function or of stored code, or of what a function does with the function value it is given as its
-// parameter at place, noPlace for the first two.
+// SubjectPart is what a subject is of: the whole of a function or of stored code, or what a function does with the function value it is
+// given as its parameter at place.
+union SubjectPart
+	whole
+	handed(place PlaceIndex)
+
+	function isWhole() returns bool
+		return match self 'part'
+			whole gives true
+			handed(_) gives false
+		end 'part'
+	end 'isWhole'
+
+	// takes is whether a function value that a call passes on, its parameter at param where isParam says so, is one of the part's.
+	function takes(isParam bool, param Count) returns bool
+		return match self 'part'
+			whole gives not isParam
+			handed(place) gives isParam and param == place as Count
+		end 'part'
+	end 'takes'
+
+	// word is the part as a word of a key, apart for each.
+	function word() returns Count
+		return match self 'part'
+			whole gives 0
+			handed(place) gives table.successor(place as Count)
+		end 'part'
+	end 'word'
+end 'SubjectPart'
+
+// BoundSubject is the subject of something that runs, by its place among the subjects, or boundless where it makes no call through a
+// bound that is known of.
+union BoundSubject
+	boundless
+	subject(at PlaceIndex)
+
+	function place() returns Count throws ast.Miss
+		match self 'bound'
+			boundless then throw ast.Miss.notFound
+			subject(at) then return at as Count
+		end 'bound'
+	end 'place'
+end 'BoundSubject'
+
+typealias BoundSubjects = table.IntMap with BoundSubject
+
+// StampNumber numbers each change of what a subject tells.
+typealias StampNumber = int(0 to 9223372036854775806)
+
+// ChainSubject is what is found of one part of a function or of stored code.
 type ChainSubject
 	var root as JudgedRoot
-	var place as Count
+	var part as SubjectPart
 	var params as ast.TypeIDList
 	// isOwn is whether the module being checked declares it, and so finds bounds, which another module published otherwise.
 	var isOwn as bool
@@ -147,17 +209,43 @@ type ChainSubject
 	var bounds as BoundSet
 	var isUnknown as bool
 	// stamp is changed with bounds and isUnknown.
-	var stamp as Count
+	var stamp as StampNumber
 	// past are the starts past the bound that the last judging of it found, and hangers the subjects whose judging asked for this one.
 	var past as ChainStarts
 	var hangers as BoolIntMap
 
-	static function make(root JudgedRoot, place Count, consumes params ast.TypeIDList, isOwn bool, consumes bounds BoundSet) returns ChainSubject
-		return ChainSubject{root: root.clone(), place: place, params: params, isOwn: isOwn, sources: ChainSources.create(0), bounds: bounds, isUnknown: false, stamp: 0, past: ChainStarts.create(0), hangers: BoolIntMap.new()}
+	static function make(root JudgedRoot, consumes part SubjectPart, consumes params ast.TypeIDList, isOwn bool, consumes bounds BoundSet) returns ChainSubject
+		return ChainSubject{root: root.clone(), part: part, params: params, isOwn: isOwn, sources: ChainSources.create(0), bounds: bounds, isUnknown: false, stamp: 0, past: ChainStarts.create(0), hangers: BoolIntMap.new()}
 	end 'make'
 end 'ChainSubject'
 
 typealias ChainSubjects = Array with ChainSubject
+
+// Answered is whether a node was asked what it runs, and the answer's place among the targets (BoundTargets).
+union Answered
+	unasked
+	target(at PlaceIndex)
+
+	function place() returns Count throws ast.Miss
+		match self 'answer'
+			unasked then throw ast.Miss.notFound
+			target(at) then return at as Count
+		end 'answer'
+	end 'place'
+end 'Answered'
+
+// NextBuilt is whether a node's next calls are built, and from what stamp of its subject.
+union NextBuilt
+	unbuilt
+	builtAt(stamp StampNumber)
+
+	function isAt(current StampNumber) returns bool
+		return match self 'next'
+			unbuilt gives false
+			builtAt(stamp) gives stamp == current
+		end 'next'
+	end 'isAt'
+end 'NextBuilt'
 
 // ChainNode is a call through a bound on a chain, of requirement on the type on.
 type ChainNode
@@ -170,21 +258,19 @@ type ChainNode
 	var isParam as bool
 	// isMade is whether the method it runs is at a type that the program need not write (BoundAnswer.isMade).
 	var isMade as bool
-	// call and answer are the numbers of the requirement and the type, and of them with the conformance, and given that of the conformances which
-	// the method it runs was given.
+	// call is the number of the requirement on the type (targetKey), and given that of the conformances which the method it runs was given.
 	var call as Count
-	var answer as Count
+	var answer as Answered
 	var given as Count
-	// subject is the subject of the method it runs, or noPlace where it runs none that makes a call through a bound, and args the type
-	// arguments the method is at.
-	var subject as Count
+	// subject is the subject of the method it runs, and args the type arguments the method is at.
+	var subject as BoundSubject
 	var args as ast.TypeIDList
-	// next are the calls that the method makes on, by what its subject had at stamp.
+	// next are the calls that the method makes on, by what its subject had when they were built.
 	var next as table.Places
-	var stamp as Count
+	var built as NextBuilt
 
-	static function make(requirement ast.FuncID, on ast.TypeID, consumes role ast.BoundRole, consumes conformance Conferral, isParam bool) returns ChainNode
-		return ChainNode{requirement: requirement, on: on, role: role, conformance: conformance, isParam: isParam, isMade: false, call: noPlace, answer: noPlace, given: ownGiven, subject: noPlace, args: ast.TypeIDList.create(0), next: table.Places.create(0), stamp: noPlace}
+	static function make(requirement ast.FuncID, on ast.TypeID, consumes role ast.BoundRole, consumes conformance Conferral, isParam bool, call Count) returns ChainNode
+		return ChainNode{requirement: requirement, on: on, role: role, conformance: conformance, isParam: isParam, isMade: false, call: call, answer: Answered.unasked, given: ownGiven, subject: BoundSubject.boundless, args: ast.TypeIDList.create(0), next: table.Places.create(0), built: NextBuilt.unbuilt}
 	end 'make'
 end 'ChainNode'
 
@@ -210,8 +296,8 @@ typealias ChainViews = Array with ChainView
 // Chains is the counting of the chains of a module.
 type Chains
 	var subjects as ChainSubjects
-	var ofFunctions as KeyPlaces
-	var ofStored as KeyPlaces
+	var ofFunctions as BoundSubjects
+	var ofStored as BoundSubjects
 	var storedIds as InstanceIds
 	var functionIds as InstanceIds
 	// filled is how many of the subjects have their sources.
@@ -221,7 +307,7 @@ type Chains
 	// met is of each node the last following that came to it, and followings how many there were.
 	var met as table.Places
 	var followings as Count
-	var stamps as Count
+	var stamps as StampNumber
 	// queue are the subjects to be judged, by their places, isQueued which are, and judgings how many were.
 	var queue as table.Places
 	var isQueued as BoolIntMap
@@ -229,7 +315,7 @@ type Chains
 	var refused as RefusedStarts
 
 	static function new() returns Chains
-		return Chains{subjects: ChainSubjects.create(0), ofFunctions: KeyPlaces.new(), ofStored: KeyPlaces.new(), storedIds: InstanceIds.new(), functionIds: InstanceIds.new(), filled: 0, nodes: ChainNodes.create(0), nodeIds: InstanceIds.new(), met: table.Places.create(0), followings: 0, stamps: 0, queue: table.Places.create(0), isQueued: BoolIntMap.new(), judgings: 0, refused: RefusedStarts.new()}
+		return Chains{subjects: ChainSubjects.create(0), ofFunctions: BoundSubjects.new(), ofStored: BoundSubjects.new(), storedIds: InstanceIds.new(), functionIds: InstanceIds.new(), filled: 0, nodes: ChainNodes.create(0), nodeIds: InstanceIds.new(), met: table.Places.create(0), followings: 0, stamps: 0, queue: table.Places.create(0), isQueued: BoolIntMap.new(), judgings: 0, refused: RefusedStarts.new()}
 	end 'new'
 
 	function subjectToChange(mutates self, at Count) returns borrowed ChainSubject
@@ -242,7 +328,7 @@ type Chains
 
 	// tells gives the subject at place what was found of it.
 	function tells(mutates self, place Count, consumes bounds BoundSet, isUnknown bool)
-		self.stamps = table.successor(self.stamps)
+		self.stamps = try self.stamps + 1 otherwise panic("check: more stamps than are numbered")
 		self.subjectToChange(place).bounds = bounds
 		self.subjectToChange(place).isUnknown = isUnknown
 		self.subjectToChange(place).stamp = self.stamps
@@ -301,10 +387,11 @@ function decideChains(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var targets = exchange(c.boundTargets, value: BoundTargets.new())
 	var chains = Chains.new()
 	for f in functions 'functions'
-		if c.waits.has(f as Count) then _ = subjectOf(c, p: p, ms: ms, fn: f, place: noPlace, chains: chains)
+		if not c.waits.has(f as Count) then continue 'functions'
+		_ = try subjectOf(c, p: p, ms: ms, fn: f, part: SubjectPart.whole, chains: chains) otherwise continue 'functions'
 	end 'functions'
 	for code in c.storedCode.clone() 'stored'
-		_ = subjectOfStored(c, p: p, ms: ms, code: code, chains: chains)
+		_ = try subjectOfStored(c, p: p, ms: ms, code: code, chains: chains) otherwise continue 'stored'
 	end 'stored'
 	while true 'rounds'
 		settle(c, p: p, ms: ms, chains: chains, targets: targets)
@@ -476,15 +563,14 @@ end 'judgeCall'
 
 // judgeStart adds to view what the chain finds that call starts, which maker makes, run at the node at.
 function judgeStart(c Checker, p ast.Project, mutates ms ast.ModuleState, s Count, call ast.BoundCall, maker ChainMaker, at ast.NodeID, mutates view ChainView, mutates chains Chains, mutates targets BoundTargets)
-	let node = chainNodeOf(p, ms: ms, call: call, conformance: ownConferral, chains: chains)
-	if node == noPlace then return
+	let node = try chainNodeOf(p, ms: ms, call: call, conformance: ownConferral, chains: chains, targets: targets) otherwise return
 	let on = table.itemAt(chains.nodes, at: node).on
 	let root = table.itemAt(chains.subjects, at: s).root.clone()
 	if table.itemAt(chains.nodes, at: node).isParam 'own'
 		if table.itemAt(chains.subjects, at: s).params.contains(on) then view.bounds.add(ast.BoundCall.make(on, requirement: call.requirement, role: call.role.clone()))
 		return
 	end 'own'
-	if chains.refused.has(ChainPlace.of(root), call: targetKey(targets, t: on, requirement: call.requirement, conformance: ownConferral)) then return
+	if chains.refused.has(ChainPlace.of(root), call: table.itemAt(chains.nodes, at: node).call) then return
 	let isPast = view.judged.getOr(node, fallback: false) if view.judged.has(node) else followsPast(c, p: p, ms: ms, s: s, from: node, view: view, chains: chains, targets: targets)
 	view.judged.insert(node, value: isPast)
 	if isPast then view.past.push(ChainStart.make(root, requirement: call.requirement, on: on, maker: maker, at: at, isBoxed: call.role.isBoxed()))
@@ -532,20 +618,21 @@ function followsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, s Cou
 			if table.itemAt(chains.subjects, at: s).params.contains(on) then view.bounds.add(ast.BoundCall.make(on, requirement: table.itemAt(chains.nodes, at: at).requirement, role: table.itemAt(chains.nodes, at: at).role.clone()))
 			continue 'chain'
 		end 'param'
-		asksNode(c, p: p, ms: ms, at: at, chains: chains, targets: targets)
+		let answer = asksNode(c, p: p, ms: ms, at: at, chains: chains, targets: targets)
 		if table.itemAt(chains.nodes, at: at).isMade 'made'
-			made.adds(on, call: table.itemAt(chains.nodes, at: at).call, answer: table.itemAt(chains.nodes, at: at).answer)
+			made.adds(on, call: table.itemAt(chains.nodes, at: at).call, answer: answer)
 			if made.count > madeTypesBound 'past'
 				if isOpen then view.isUnknown = true
 				return true
 			end 'past'
 		end 'made'
-		let subject = table.itemAt(chains.nodes, at: at).subject
-		if subject != noPlace then chains.hangs(s, on: subject)
-		if subject != noPlace and table.itemAt(chains.subjects, at: subject).isUnknown 'unknown'
-			hangsOn.push(subject)
-			continue 'chain'
-		end 'unknown'
+		if let subject = try table.itemAt(chains.nodes, at: at).subject.place() 'bounded'
+			chains.hangs(s, on: subject)
+			if table.itemAt(chains.subjects, at: subject).isUnknown 'unknown'
+				hangsOn.push(subject)
+				continue 'chain'
+			end 'unknown'
+		end 'bounded'
 		for i in 0 upto table.itemAt(chains.nodes, at: at).next.count() 'next'
 			let node = table.itemAt(table.itemAt(chains.nodes, at: at).next, at: i)
 			if table.itemAt(chains.met, at: node) == following then continue 'next'
@@ -561,10 +648,10 @@ function followsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, s Cou
 	return false
 end 'followsPast'
 
-// chainNodeOf is the node of call, whose param is any type, which was given conformance, or noPlace for one that no chain goes on from.
-function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conformance Conferral, mutates chains Chains) returns Count
+// chainNodeOf is the node of call, whose param is any type, which was given conformance. It misses one that no chain goes on from.
+function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conformance Conferral, mutates chains Chains, mutates targets BoundTargets) returns Count throws ast.Miss
 	let on = ast.contentType(ms.types, reads: p.types, t: call.param)
-	if typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.interfaceTy) then return noPlace
+	if typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.interfaceTy) then throw ast.Miss.notFound
 	let role = match call.role 'role'
 		call gives functionNode
 		boxed gives boxedNode
@@ -572,16 +659,17 @@ function chainNodeOf(p ast.Project, ms ast.ModuleState, call ast.BoundCall, conf
 	end 'role'
 	let found = try (chains.nodeIds.keyOf(call.requirement as Count, node: givenNode(role, given: conformance.word()), args: ast.oneType(on)) as Count) - internedKeys otherwise panic("check: a call of a chain is no interned one")
 	if found < chains.nodes.count() then return found
-	chains.nodes.push(ChainNode.make(call.requirement, on: on, role: call.role.clone(), conformance: conformance.clone(), isParam: typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.typeParam)))
+	let number = targetKey(targets, t: on, requirement: call.requirement, conformance: ownConferral)
+	chains.nodes.push(ChainNode.make(call.requirement, on: on, role: call.role.clone(), conformance: conformance.clone(), isParam: typeHasKind(p, ms: ms, t: on, kind: ast.TypeKind.typeParam), call: number))
 	chains.met.push(0)
 	return found
 end 'chainNodeOf'
 
-// asksNode has the node at tell what the method it runs is told of.
-function asksNode(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, mutates chains Chains, mutates targets BoundTargets)
-	if table.itemAt(chains.nodes, at: at).stamp == noPlace then findsMethod(c, p: p, ms: ms, at: at, chains: chains, targets: targets)
-	let subject = table.itemAt(chains.nodes, at: at).subject
-	if subject == noPlace or table.itemAt(chains.nodes, at: at).stamp == table.itemAt(chains.subjects, at: subject).stamp then return
+// asksNode has the node at tell what the method it runs is told of, and is the place of that method among targets.
+function asksNode(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, mutates chains Chains, mutates targets BoundTargets) returns Count
+	let answer = try table.itemAt(chains.nodes, at: at).answer.place() otherwise findsMethod(c, p: p, ms: ms, at: at, chains: chains, targets: targets)
+	let subject = try table.itemAt(chains.nodes, at: at).subject.place() otherwise return answer
+	if table.itemAt(chains.nodes, at: at).built.isAt(table.itemAt(chains.subjects, at: subject).stamp) then return answer
 	let params = table.itemAt(chains.subjects, at: subject).params.clone()
 	let bounds = table.itemAt(chains.subjects, at: subject).bounds.calls.clone()
 	let args = table.itemAt(chains.nodes, at: at).args.clone()
@@ -596,41 +684,42 @@ function asksNode(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count
 		end 'role'
 		if isBoxed and handsOn then continue 'bounds'
 		let on = metAt(p, ms: ms, bound: bound, generics: params, args: args, given: given, targets: targets)
-		let node = chainNodeOf(p, ms: ms, call: ast.BoundCall.make(on.t, requirement: bound.requirement, role: ast.BoundRole.boxed if isBoxed else bound.role.clone()), conformance: on.conformance, chains: chains)
-		if node != noPlace then next.push(node)
+		if let node = try chainNodeOf(p, ms: ms, call: ast.BoundCall.make(on.t, requirement: bound.requirement, role: ast.BoundRole.boxed if isBoxed else bound.role.clone()), conformance: on.conformance, chains: chains, targets: targets) 'chained'
+			next.push(node)
+		end 'chained'
 	end 'bounds'
 	chains.nodeToChange(at).next = next
-	chains.nodeToChange(at).stamp = table.itemAt(chains.subjects, at: subject).stamp
+	chains.nodeToChange(at).built = NextBuilt.builtAt(table.itemAt(chains.subjects, at: subject).stamp)
+	return answer
 end 'asksNode'
 
-// findsMethod finds what the node at runs, of which nothing was asked yet.
-function findsMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, mutates chains Chains, mutates targets BoundTargets)
+// findsMethod finds what the node at runs, of which nothing was asked yet, and is its place among targets.
+function findsMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, mutates chains Chains, mutates targets BoundTargets) returns Count
 	let on = table.itemAt(chains.nodes, at: at).on
 	let requirement = table.itemAt(chains.nodes, at: at).requirement
 	let place = targetPlace(c, p: p, ms: ms, t: on, requirement: requirement, conformance: table.itemAt(chains.nodes, at: at).conformance, targets: targets)
-	chains.nodeToChange(at).answer = place
-	chains.nodeToChange(at).call = targetKey(targets, t: on, requirement: requirement, conformance: ownConferral)
+	chains.nodeToChange(at).answer = Answered.target(placeIndex(place))
 	chains.nodeToChange(at).isMade = table.itemAt(targets.found, at: place).isMade
 	chains.nodeToChange(at).given = table.itemAt(targets.found, at: place).given
-	// Past every stamp of a subject, for a method that has none.
-	chains.nodeToChange(at).stamp = table.predecessor(noPlace)
 	match table.itemAt(targets.found, at: place).target.clone() 'target'
 		method(fn, args) then findsSubject(c, p: p, ms: ms, at: at, called: calledOrigin(p, ms: ms, fn: fn, args: args), chains: chains)
 		typeParam or
 		unseen or
 		refused then break
 	end 'target'
+	return place
 end 'findsMethod'
 
 function findsSubject(c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, called CalledOrigin, mutates chains Chains)
-	let handed = match table.itemAt(chains.nodes, at: at).role 'role'
-		given(place) gives place
+	let part = match table.itemAt(chains.nodes, at: at).role 'role'
+		given(place) gives SubjectPart.handed(placeIndex(place))
 		call or
-		boxed gives noPlace
+		boxed gives SubjectPart.whole
 	end 'role'
-	let subject = subjectOf(c, p: p, ms: ms, fn: called.fn, place: handed, chains: chains)
-	chains.nodeToChange(at).subject = subject
-	chains.nodeToChange(at).args = ast.instanceArgs(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: called.fn, args: called.args) if handed == noPlace else called.args.clone()
+	if let subject = try subjectOf(c, p: p, ms: ms, fn: called.fn, part: part.clone(), chains: chains) 'bounded'
+		chains.nodeToChange(at).subject = BoundSubject.subject(placeIndex(subject))
+	end 'bounded'
+	chains.nodeToChange(at).args = ast.instanceArgs(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: called.fn, args: called.args) if part.isWhole() else called.args.clone()
 end 'findsSubject'
 
 // CalledOrigin is the function that a call runs, which is no instance, and the type arguments it is at.
@@ -673,39 +762,44 @@ function comesToBounds(p ast.Project, ms ast.ModuleState, fact WaitFact) returns
 	return false
 end 'comesToBounds'
 
-// subjectOf is the subject of the function fn, which is no instance, or for a place of a parameter of what it does with the function value
-// given there, by what the module finds of it or another published; or noPlace where it makes no call through a bound that is known of.
-function subjectOf(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, place Count, mutates chains Chains) returns Count
-	let key = chains.functionIds.keyOf(fn as Count, node: place, args: ast.TypeIDList.create(0)) as Count
+// subjectOf is the subject of part of the function fn, which is no instance, by what the module finds of it or another published. It
+// misses where that makes no call through a bound that is known of.
+function subjectOf(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, consumes part SubjectPart, mutates chains Chains) returns Count throws ast.Miss
+	let key = chains.functionIds.keyOf(fn as Count, node: part.word(), args: ast.TypeIDList.create(0)) as Count
 	if let slot = try chains.ofFunctions.find(key) 'held'
-		return chains.ofFunctions.valueAt(slot)
+		return try chains.ofFunctions.valueAt(slot).place()
 	end 'held'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	let isOwn = entry.module == c.modID
-	var found = noPlace
+	var found = BoundSubject.boundless
 	if entry.intrinsic == ast.Intrinsic.intrNone and ((c.waits.has(fn as Count) and comesToBounds(p, ms: ms, fact: c.waits.expect(fn as Count, what: "the facts of a function"))) if isOwn else entry.module != diag.stdlibID) 'told'
 		var bounds = BoundSet.new()
-		if not isOwn then bounds = BoundSet.of(boundsOfFunction(c, p: p, ms: ms, fn: fn).calls) if place == noPlace else publishedUse(publishedFacts(c, p: p, module: entry.module), f: fn, place: place).given.clone()
-		if isOwn or bounds.count() > 0 then found = addsSubject(ChainSubject.make(JudgedRoot.function(fn), place: place, params: genericsOf(p, ms: ms, f: fn), isOwn: isOwn, bounds: bounds), chains: chains)
+		if not isOwn 'published'
+			bounds = match part 'part'
+				whole gives BoundSet.of(boundsOfFunction(c, p: p, ms: ms, fn: fn).calls)
+				handed(place) gives publishedUse(publishedFacts(c, p: p, module: entry.module), f: fn, place: place as Count).given.clone()
+			end 'part'
+		end 'published'
+		if isOwn or bounds.count() > 0 then found = BoundSubject.subject(placeIndex(addsSubject(ChainSubject.make(JudgedRoot.function(fn), part: part, params: genericsOf(p, ms: ms, f: fn), isOwn: isOwn, bounds: bounds), chains: chains)))
 	end 'told'
-	chains.ofFunctions.insert(key, value: found)
-	return found
+	chains.ofFunctions.insert(key, value: found.clone())
+	return try found.place()
 end 'subjectOf'
 
 // subjectOfStored is subjectOf for stored code.
-function subjectOfStored(c Checker, p ast.Project, ms ast.ModuleState, code ast.StoredCode, mutates chains Chains) returns Count
+function subjectOfStored(c Checker, p ast.Project, ms ast.ModuleState, code ast.StoredCode, mutates chains Chains) returns Count throws ast.Miss
 	let key = chains.storedIds.keyOf(ast.modIndex(code.module), node: code.node as Count, args: ast.TypeIDList.create(0)) as Count
 	if let slot = try chains.ofStored.find(key) 'held'
-		return chains.ofStored.valueAt(slot)
+		return try chains.ofStored.valueAt(slot).place()
 	end 'held'
 	let isOwn = code.module == c.modID
-	var place = noPlace
+	var found = BoundSubject.boundless
 	if storedHasFacts(c, p: p, code: code) 'told'
 		let bounds = BoundSet.new() if isOwn else BoundSet.of(CalleeBounds.published(code.params.clone(), key: code.node as Count, short: publishedFacts(c, p: p, module: code.module).storedBoundCalls, deep: publishedFacts(c, p: p, module: code.module).storedPast).calls)
-		if isOwn or bounds.count() > 0 then place = addsSubject(ChainSubject.make(JudgedRoot.stored(code.clone()), place: noPlace, params: code.params.clone(), isOwn: isOwn, bounds: bounds), chains: chains)
+		if isOwn or bounds.count() > 0 then found = BoundSubject.subject(placeIndex(addsSubject(ChainSubject.make(JudgedRoot.stored(code.clone()), part: SubjectPart.whole, params: code.params.clone(), isOwn: isOwn, bounds: bounds), chains: chains)))
 	end 'told'
-	chains.ofStored.insert(key, value: place)
-	return place
+	chains.ofStored.insert(key, value: found.clone())
+	return try found.place()
 end 'subjectOfStored'
 
 function addsSubject(consumes subject ChainSubject, mutates chains Chains) returns Count
@@ -723,9 +817,9 @@ function fillSources(c Checker, p ast.Project, mutates ms ast.ModuleState, mutat
 		if not table.itemAt(chains.subjects, at: s).isOwn then continue 'subjects'
 		let root = table.itemAt(chains.subjects, at: s).root.clone()
 		let fact = factOf(c, root: root).clone()
-		let place = table.itemAt(chains.subjects, at: s).place
+		let part = table.itemAt(chains.subjects, at: s).part.clone()
 		var sources = ChainSources.create(0)
-		if place == noPlace 'whole'
+		if part.isWhole() 'whole'
 			let params = table.itemAt(chains.subjects, at: s).params.clone()
 			for bound in fact.bounds 'bounds'
 				if params.contains(bound.bound.param) then sources.push(ChainSource.own(bound.bound.clone()))
@@ -734,9 +828,14 @@ function fillSources(c Checker, p ast.Project, mutates ms ast.ModuleState, mutat
 				addSourcesOf(c, p: p, ms: ms, edge: edge, place: placeOf(root), sources: sources, chains: chains)
 			end 'calls'
 		end 'whole'
-		if place == noPlace or not fact.params.contains(place) 'handed'
+		// A parameter that the function calls itself passes nothing on.
+		let passesOn = match part 'part'
+			whole gives true
+			handed(place) gives not fact.params.contains(place as Count)
+		end 'part'
+		if passesOn 'handed'
 			for passed in fact.passes 'passes'
-				if (not passed.isParam) if place == noPlace else (passed.isParam and passed.param == place) then addPassedSource(c, p: p, ms: ms, passed: passed, sources: sources, chains: chains)
+				if part.takes(passed.isParam, param: passed.param) then addPassedSource(c, p: p, ms: ms, passed: passed, sources: sources, chains: chains)
 			end 'passes'
 		end 'handed'
 		chains.subjectToChange(s).sources = sources
@@ -756,15 +855,14 @@ end 'addSourcesOf'
 
 function addCallSource(c Checker, p ast.Project, ms ast.ModuleState, called CalledOrigin, at ast.NodeID, mutates sources ChainSources, mutates chains Chains)
 	if called.args.count() == 0 then return
-	let callee = subjectOf(c, p: p, ms: ms, fn: called.fn, place: noPlace, chains: chains)
-	if callee == noPlace then return
+	let callee = try subjectOf(c, p: p, ms: ms, fn: called.fn, part: SubjectPart.whole, chains: chains) otherwise return
 	sources.push(ChainSource.call(callee, args: ast.instanceArgs(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: called.fn, args: called.args), fn: called.fn, at: at))
 end 'addCallSource'
 
 function addStoredSource(c Checker, p ast.Project, ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, mutates sources ChainSources, mutates chains Chains)
 	if code.args.count() == 0 then return
-	let callee = subjectOfStored(c, p: p, ms: ms, code: code, chains: chains)
-	if callee != noPlace then sources.push(ChainSource.call(callee, args: code.args.clone(), fn: code.declaredBy, at: at))
+	let callee = try subjectOfStored(c, p: p, ms: ms, code: code, chains: chains) otherwise return
+	sources.push(ChainSource.call(callee, args: code.args.clone(), fn: code.declaredBy, at: at))
 end 'addStoredSource'
 
 // addBoxSources adds the methods that the witness of a value of the type src put in a value of iface holds (reachBox).
@@ -794,8 +892,8 @@ function addWrittenSource(c Checker, p ast.Project, ms ast.ModuleState, passed P
 end 'addWrittenSource'
 
 function addParamSource(c Checker, p ast.Project, ms ast.ModuleState, called CalledOrigin, place Count, at ast.NodeID, mutates sources ChainSources, mutates chains Chains)
-	let callee = subjectOf(c, p: p, ms: ms, fn: called.fn, place: place, chains: chains)
-	if callee != noPlace then sources.push(ChainSource.call(callee, args: called.args.clone(), fn: called.fn, at: at))
+	let callee = try subjectOf(c, p: p, ms: ms, fn: called.fn, part: SubjectPart.handed(placeIndex(place)), chains: chains) otherwise return
+	sources.push(ChainSource.call(callee, args: called.args.clone(), fn: called.fn, at: at))
 end 'addParamSource'
 
 // isSaidBefore is whether another of starts is of the same type at the same place, by a requirement of a lesser name: a call may start a

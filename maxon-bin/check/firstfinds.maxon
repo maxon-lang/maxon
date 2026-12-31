@@ -80,10 +80,10 @@ type FirstSearch
 	var met as BoolIntMap
 	// witnessOnly is how its walks take an entry (WaitWalk.witnessOnly).
 	var witnessOnly as bool
-	// cycle is the node's cycle (LeftNode.cycle), or noPlace.
-	var cycle as Count
+	// cycle is the node's cycle (LeftNode.cycle), and none for a search that is of no node.
+	var cycle as CycleOf
 
-	static function make(consumes params ast.TypeIDList, witnessOnly bool, cycle Count) returns FirstSearch
+	static function make(consumes params ast.TypeIDList, witnessOnly bool, consumes cycle CycleOf) returns FirstSearch
 		return FirstSearch{params: params, epoch: 0 as WalkEpoch, met: BoolIntMap.new(), witnessOnly: witnessOnly, cycle: cycle}
 	end 'make'
 
@@ -109,8 +109,7 @@ end 'FirstSearch'
 function firstOfNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
 	if not mayFind(table.itemAt(graph.nodes, at: g), graph: graph) then return FirstFind.none()
 	if graph.firsts.found.has(g) then return graph.firsts.found.expect(g, what: "the first find of a node").clone()
-	let cycle = table.itemAt(graph.nodes, at: g).cycle
-	if cycle == noPlace then return firstAlone(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+	let cycle = try table.itemAt(graph.nodes, at: g).cycle.number() otherwise return firstAlone(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
 	settleCycle(c, p: p, ms: ms, members: table.itemAt(graph.cycles, at: cycle).clone(), graph: graph, walk: walk)
 	return graph.firsts.found.expect(g, what: "the first find of a node of a cycle").clone()
 end 'firstOfNode'
@@ -122,16 +121,31 @@ function firstAlone(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 	return find
 end 'firstAlone'
 
+// Leading is the member of a cycle whose find the cycle takes, of those asked so far.
+union Leading
+	noMember
+	member(at PlaceIndex)
+
+	function place() returns Count throws ast.Miss
+		match self 'leading'
+			noMember then throw ast.Miss.notFound
+			member(at) then return at as Count
+		end 'leading'
+	end 'place'
+end 'Leading'
+
 // settleCycle settles what each of members, the nodes of a cycle, finds first.
 function settleCycle(c Checker, p ast.Project, mutates ms ast.ModuleState, members table.Places, mutates graph LeftGraph, mutates walk WaitWalk)
 	var best = FirstFind.none()
-	var from = noPlace
+	var from = Leading.noMember
 	for g in members 'members'
 		if not mayFind(table.itemAt(graph.nodes, at: g), graph: graph) then continue 'members'
 		let find = firstAlone(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
 		if not find.found then continue 'members'
-		if from != noPlace and not rootBefore(p, ms: ms, root: table.itemAt(graph.nodes, at: g).root, other: table.itemAt(graph.nodes, at: from).root) then continue 'members'
-		from = g
+		if let other = try from.place() 'led'
+			if not rootBefore(p, ms: ms, root: table.itemAt(graph.nodes, at: g).root, other: table.itemAt(graph.nodes, at: other).root) then continue 'members'
+		end 'led'
+		from = Leading.member(placeIndex(g))
 		best = find.clone() if graph.isOpen else find.liesAt(ast.CallDepth.pastUnnamed)
 	end 'members'
 	for g in members 'share'
@@ -170,10 +184,10 @@ end 'isSought'
 function firstOfCalls(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, consumes params ast.TypeIDList, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
 	var itself = table.itemAt(graph.nodes, at: g).itself.clone()
 	if graph.goal == WalkGoal.verdict and not isSought(itself.why, graph: graph) then itself = FirstFind.none()
-	var search = FirstSearch.make(params, witnessOnly: false, cycle: table.itemAt(graph.nodes, at: g).cycle)
+	var search = FirstSearch.make(params, witnessOnly: false, cycle: table.itemAt(graph.nodes, at: g).cycle.clone())
 	var i = 0 as Count
 	while i < table.itemAt(graph.nodes, at: g).left.count() 'left'
-		if itself.found and i >= table.itemAt(graph.nodes, at: g).itselfAfter then return itself
+		if itself.found and table.itemAt(graph.nodes, at: g).itselfAfter.isBeforeCall(i) then return itself
 		let call = table.itemAt(table.itemAt(graph.nodes, at: g).left, at: i).clone()
 		let find = firstOfCallee(c, p: p, ms: ms, call: call, search: search, graph: graph, walk: walk)
 		if find.found then return find
@@ -193,11 +207,10 @@ end 'meetsCall'
 function firstOfCallee(c Checker, p ast.Project, mutates ms ast.ModuleState, call LeftCall, mutates search FirstSearch, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
 	if not meetsCall(c, p: p, ms: ms, call: call, search: search, graph: graph, walk: walk) then return FirstFind.none()
 	let depth = depthOfCall(p, ms: ms, call: call, walk: walk)
-	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
 	var itself = FirstFind.none()
-	if node != noPlace 'own'
+	if let node = try nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk) 'own'
 		// What one of the same cycle finds by itself, settleCycle asks of it.
-		if search.cycle == noPlace or table.itemAt(graph.nodes, at: node).cycle != search.cycle then itself = firstOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk)
+		if not search.cycle.shares(table.itemAt(graph.nodes, at: node).cycle) then itself = firstOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk)
 	end 'own' else 'published'
 		search.starts(graph.firsts.unseen, walk: walk)
 		notePublished(c, p: p, ms: ms, call: call, walk: walk)
@@ -307,7 +320,7 @@ end 'searchRoot'
 // pastEntry is the first entry the target lacks that the calls the walk left reach.
 function pastEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates walk WaitWalk) returns String throws ast.Miss
 	let left = exchange(walk.left, value: LeftCalls.create(0))
-	var search = FirstSearch.make(ast.TypeIDList.create(0), witnessOnly: walk.witnessOnly, cycle: noPlace)
+	var search = FirstSearch.make(ast.TypeIDList.create(0), witnessOnly: walk.witnessOnly, cycle: CycleOf.acyclic)
 	let find = firstOfLeft(c, p: p, ms: ms, left: left, search: search, graph: graph, walk: walk)
 	return try find.entry.symbolMet()
 end 'pastEntry'

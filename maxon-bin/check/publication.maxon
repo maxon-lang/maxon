@@ -39,23 +39,28 @@ function calleeFirst(c Checker, p ast.Project, ms ast.ModuleState, functions ast
 	graph.openRows()
 	for root in roots 'roots'
 		for edge in factOf(c, root: root).calls 'calls'
-			let place = placeCalled(c, p: p, ms: ms, edge: edge, places: places, storedPlaces: storedPlaces)
-			if place != noPlace then graph.push(place)
+			if let place = try placeCalled(c, p: p, ms: ms, edge: edge, places: places, storedPlaces: storedPlaces) 'judged'
+				graph.push(place)
+			end 'judged'
 		end 'calls'
 		graph.closeRow()
 	end 'roots'
 	return CalleeFirst.of(roots, components: graph.components())
 end 'calleeFirst'
 
-// placeCalled is the place, by those of the functions and of the stored code, of what edge runs of the module, or noPlace.
-function placeCalled(c Checker, p ast.Project, ms ast.ModuleState, edge WaitCall, places KeyPlaces, storedPlaces KeyPlaces) returns Count
-	return match edge 'edge'
-		call(callee, _, _) gives places.getOr(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: callee) as Count, fallback: noPlace)
-		stored(code, _) gives storedPlaces.getOr(code.node as Count, fallback: noPlace) if code.module == c.modID else noPlace
-		named(_, _) gives noPlace
-		entry(_, _, _) gives noPlace
-		boxed(_, _, _) gives noPlace
+// placeCalled is the place, by those of the functions and of the stored code, of what edge runs of the module. It misses an edge
+// that runs nothing the order holds.
+function placeCalled(c Checker, p ast.Project, ms ast.ModuleState, edge WaitCall, places KeyPlaces, storedPlaces KeyPlaces) returns Count throws ast.Miss
+	var code as ast.StoredCode
+	match edge 'edge'
+		call(callee, _, _) then return try places.get(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: callee) as Count) otherwise throw ast.Miss.notFound
+		stored(held, _) then code = held.clone()
+		named(_, _) then throw ast.Miss.notFound
+		entry(_, _, _) then throw ast.Miss.notFound
+		boxed(_, _, _) then throw ast.Miss.notFound
 	end 'edge'
+	if code.module != c.modID then throw ast.Miss.notFound
+	return try storedPlaces.get(code.node as Count) otherwise throw ast.Miss.notFound
 end 'placeCalled'
 
 type RootSet

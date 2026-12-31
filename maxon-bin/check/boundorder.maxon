@@ -65,8 +65,10 @@ end 'boundsOfNode'
 // boundsOfCall are the calls that the callee of call makes through bounds: of its node, or, where it has none, as its module published
 // them.
 function boundsOfCall(c Checker, p ast.Project, mutates ms ast.ModuleState, call LeftCall, mutates graph LeftGraph, mutates walk WaitWalk) returns CalleeBounds
-	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
-	return boundsOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk) if node != noPlace else boundsPublished(c, p: p, ms: ms, call: call)
+	if let node = try nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk) 'judged'
+		return boundsOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk)
+	end 'judged'
+	return boundsPublished(c, p: p, ms: ms, call: call)
 end 'boundsOfCall'
 
 // boundsPublished is boundsOfNode for the callee of call, by what its module published of it.
@@ -94,7 +96,7 @@ function ordersBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, g Co
 		let params = table.itemAt(graph.nodes, at: g).params.clone()
 		order = sortedBounds(graph.ranks, params: params, bounds: order)
 	end 'named'
-	if goesByName(table.itemAt(graph.nodes, at: g)) and table.itemAt(graph.nodes, at: g).cycle == noPlace 'followed'
+	if goesByName(table.itemAt(graph.nodes, at: g)) and not table.itemAt(graph.nodes, at: g).cycle.isCycle() 'followed'
 		var followed = BoundSet.new()
 		followBounds(c, p: p, ms: ms, g: g, order: followed, graph: graph, walk: walk)
 		for bound in order 'rest'
@@ -109,13 +111,13 @@ end 'ordersBounds'
 // goesByName is whether the bound calls of the node, or some of them, are ordered by name: the walk of it did not meet them all in their
 // order.
 function goesByName(node LeftNode) returns bool
-	return node.bounds.count() > 1 and (node.cycle != noPlace or node.begun > 0)
+	return node.bounds.count() > 1 and (node.cycle.isCycle() or node.begun > 0)
 end 'goesByName'
 
 // followBounds adds to order the bound calls of the node g, which is in no cycle, as following its calls meets them.
 function followBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates order BoundSet, mutates graph LeftGraph, mutates walk WaitWalk)
 	let walked = table.itemAt(graph.nodes, at: g).walkedBounds.clone()
-	var search = FirstSearch.make(table.itemAt(graph.nodes, at: g).params.clone(), witnessOnly: false, cycle: noPlace)
+	var search = FirstSearch.make(table.itemAt(graph.nodes, at: g).params.clone(), witnessOnly: false, cycle: CycleOf.acyclic)
 	var next = 0 as Count
 	for i in 0 upto table.itemAt(graph.nodes, at: g).begun 'left'
 		while next < walked.calls.count() and table.itemAt(walked.after, at: next) <= i 'walked'
