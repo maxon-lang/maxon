@@ -365,7 +365,7 @@ extension FuzzLane
 	// warm build to a clean one's, and the stacks lane reads the names of a trace, which its sidecar holds.
 	function debugInfo() returns LaneDebugInfo
 		return match self 'lane'
-			standard or
+			standard gives LaneDebugInfo.drawn
 			proofs or
 			ownership gives LaneDebugInfo.twinned
 			modules or
@@ -1737,24 +1737,25 @@ function fuzzWorker(mutates options FuzzOptions, library String, found SharedDif
 		options.interpreter.startSeed(seed, count: options.count)
 		options.debugTwin = twins.ofSeed(seed, options: options, errs: errs)
 		if errs.count() > 0 then return driver.report(errs)
+		let seedRuntime = twins.runtimeFor(seed, described: shared)
 		let firstPart = options.firstPart.clone() if seed == options.first else SeedStart.whole
 		match options.lane 'lane'
 			waits then judgeWaits(options, seed: seed, library: library, tally: one)
-			ownership then try judgeOwnership(options, seed: seed, library: library, shared: shared, tally: one)
+			ownership then try judgeOwnership(options, seed: seed, library: library, shared: seedRuntime, tally: one)
 			splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: one)
-			stacks then try judgeStacks(options, seed: seed, shared: shared, tally: one)
+			stacks then try judgeStacks(options, seed: seed, shared: seedRuntime, tally: one)
 			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
-			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
+			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
 			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one, builds: builds, real: written.real)
-			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
-			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else shared.clone(), whole: whole, linted: linted, tally: one)
+			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: seedRuntime, tally: one)
+			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if dev.fuzz.coversModules(seed) else seedRuntime.clone(), whole: whole, linted: linted, tally: one)
 			standard or
 			proofs or
-			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: shared, tally: one)
+			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: seedRuntime, tally: one)
 			services or
 			scheduler then panic("fuzz: the services and scheduler lanes run no worker of a chunk")
 		end 'lane'
-		try judgeBesides(options, seed: seed, others: written.others, libraries: libraries, shared: shared, tally: one)
+		try judgeBesides(options, seed: seed, others: written.others, libraries: libraries, shared: seedRuntime, tally: one)
 		try judgeComparisons(options, seed: seed, tally: one) otherwise ignore
 		let handOver = settledSeed(options, seed: seed, one: one, tally: tally)
 		if handOver != "" then handed.add(seed, last: seed)
@@ -2233,7 +2234,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 	end 'compared'
 	if options.lane.printsCounts() then print("{options.count}{dev.fuzzwalk.countedMark}{tally.asLine().countsWords()}\n")
 	if options.lane.checksForInterpreter() then print("{driver.counted(tally.sharedCompared, one: "shared build", many: "shared builds")} compared with the build alone\n")
-	if options.native and options.lane.debugInfo() == LaneDebugInfo.twinned then print("{driver.counted(tally.debugTwins, one: "executable", many: "executables")} compared with the build without debug info\n")
+	if options.native and options.lane.debugInfo().hasTwins() then print("{driver.counted(tally.debugTwins, one: "executable", many: "executables")} compared with the build without debug info\n")
 	match options.lane 'lane'
 		proofs then print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
 		concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")

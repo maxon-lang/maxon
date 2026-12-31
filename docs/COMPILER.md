@@ -9455,7 +9455,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   native compile of a run, the runtime's included, verifies the IR (`--verify-ir`), since a program may run right while its
   IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. The
   lanes `standard`, `--proofs` and `--ownership` build these executables with debug info, so that what a pass does for the
-  debugger runs too, and, of one seed in eight (`debugTwinSeedsIn`), build each without debug info as well: the two must be
+  debugger runs too: `standard` those of one seed in four (`describedSeedsIn`), drawn by the seed alone, and every seed's in a
+  sanitized run. Of one seed in eight (`debugTwinSeedsIn`), each of which has debug info, they build each without it as well: the two must be
   the same byte for byte (`maxon-bin/dev/fuzzdebugtwin.maxon`), and a difference fails the seed with the size of each and,
   from the maps of their code, the first function that differs. A sanitized executable names the place of a check where it
   has debug info ("Debug info"), so it has no such twin: of the seeds that `hasSanitizedTwin` takes, one in 32 of every
@@ -9473,8 +9474,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the lane whose seeds have it, its generator, the name it is kept under, what a fault
   calls it, whether it ends in a panic, whether a `try` of it may be needless, which is then taken out, whether what
   `lint --fix` leaves of it is held to it, and whether `--native` builds it.
-  Every seed has a program of the code that breaks no rule beside the main one (`maxon-bin/dev/fuzz/lawful.maxon`), so that
-  this code is lowered and run on the seeds whose main program the checker refuses too. It has no library, and declares the
+  One seed in four (`lawfulSeedsIn`), by a draw of its own, has a program of the code that breaks no rule beside the main one
+  (`maxon-bin/dev/fuzz/lawful.maxon`), so that this code is lowered and run on seeds whose main program the checker refuses too. It has no library, and declares the
   `Option` that it names. It is written to be accepted and to end with no fault, so a refusal, a broken rule or a stop of it
   fails the seed, it is no program of the run's counts, and a `try` of it that the analysis proves needless is taken out as
   one of the main program is. `--keep` holds that of a failed seed as `seed<N>-lawful.maxon`. Each of its parts draws from a

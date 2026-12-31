@@ -2,6 +2,10 @@
 // program. So a lane of the fuzzer that builds its executables with debug info builds those of some seeds without it too, the
 // seed's debug twin, and holds the two to each other byte for byte.
 
+// describedSeedsIn is how many seeds of a lane that draws its debug info there are for each one whose executables have it. It
+// divides debugTwinSeedsIn, so that every seed drawn to have a twin (isOneSeedIn) has debug info to hold to it.
+let describedSeedsIn = 4 as DivisorCount
+
 // debugTwinSeedsIn is how many seeds there are for each one whose executables are built without debug info too. A twin costs
 // about a build of each of its seed's programs.
 let debugTwinSeedsIn = 8 as DivisorCount
@@ -19,6 +23,18 @@ enum LaneDebugInfo
 	written
 	// twinned is written, and the executables of the seeds that have debug twins are built without it too (DebugTwin).
 	twinned
+	// drawn is twinned for one seed in describedSeedsIn, and omitted for the others.
+	drawn
+
+	// hasTwins is whether some seeds of the lane have debug twins.
+	function hasTwins() returns bool
+		return match self 'info'
+			twinned or
+			drawn gives true
+			omitted or
+			written gives false
+		end 'info'
+	end 'hasTwins'
 end 'LaneDebugInfo'
 
 // DebugTwin is what an executable built with debug info is held to.
@@ -57,12 +73,26 @@ type DebugTwins
 	var twin as DebugTwin
 	var sanitizes as bool
 	var prepares as bool
+	// draws is whether the seeds that have no debug info link with the runtime of the twins. A sanitized run writes it for every
+	// seed, since a report of the sanitizer names its place by it.
+	var draws as bool
 
 	static function of(options FuzzOptions, mutates errs diag.ErrorList) returns DebugTwins
-		if not options.native or options.lane.debugInfo() != LaneDebugInfo.twinned then return DebugTwins{twin: DebugTwin.unbuilt, sanitizes: options.sanitizes, prepares: false}
-		if options.sanitizes then return DebugTwins{twin: DebugTwin.unbuilt, sanitizes: true, prepares: true}
-		return DebugTwins{twin: DebugTwin.builtOn(twinRuntime(options, debugInfo: false, errs: errs)), sanitizes: false, prepares: false}
+		if not options.native or not options.lane.debugInfo().hasTwins() then return DebugTwins{twin: DebugTwin.unbuilt, sanitizes: options.sanitizes, prepares: false, draws: false}
+		if options.sanitizes then return DebugTwins{twin: DebugTwin.unbuilt, sanitizes: true, prepares: true, draws: false}
+		return DebugTwins{twin: DebugTwin.builtOn(twinRuntime(options, debugInfo: false, errs: errs)), sanitizes: false, prepares: false, draws: options.lane.debugInfo() == LaneDebugInfo.drawn}
 	end 'of'
+
+	// runtimeFor is what the executables of a seed link with: described, the run's own runtime, or, for a seed without debug info,
+	// the one that the twins are built on.
+	function runtimeFor(seed Count, described driver.SharedRuntime) returns driver.SharedRuntime
+		if not draws or hasDrawnDebugInfo(seed) then return described.clone()
+		return match twin 'twin'
+			builtOn(plain) gives plain.clone()
+			unbuilt panic("fuzz: a run that draws the debug info of its seeds has no runtime without it")
+			builtTwice(_, _) panic("fuzz: a sanitized run draws the debug info of its seeds")
+		end 'twin'
+	end 'runtimeFor'
 
 	// ofSeed is what the executables of a seed are held to.
 	function ofSeed(mutates self, seed Count, options FuzzOptions, mutates errs diag.ErrorList) returns DebugTwin
@@ -74,6 +104,11 @@ type DebugTwins
 		return twin.clone()
 	end 'ofSeed'
 end 'DebugTwins'
+
+// hasDrawnDebugInfo is whether the executables of the seed have debug info in a lane that draws it, a fact of the seed alone.
+function hasDrawnDebugInfo(seed Count) returns bool
+	return isOneSeedIn(seed, of: describedSeedsIn)
+end 'hasDrawnDebugInfo'
 
 // hasSanitizedTwin is whether the seed has a twin in a sanitized run. It is a fact of the seed alone, so that a rerun of it has one too.
 function hasSanitizedTwin(seed Count) returns bool

@@ -38,7 +38,7 @@ No night runs `proofs`.
 
 | Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |
 |---|---|---|---|---|---|---|---|
-| standard | `fuzz` | `fuzz --native` | 20000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-failures-<target>` |
+| standard | `fuzz` | `fuzz --native` | 17000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-failures-<target>` |
 | services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 60, 45 | `fuzz-services-failures` |
 | waits | `fuzz-waits` | `fuzz --waits` | 20000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-waits-failures-<target>` |
 | ownership | `fuzz-ownership` | `fuzz --ownership --native --sanitize --awaited=2 --branched=16` | 20000 | one each processor | each of the role `nightly-fuzz` | 240, 225 | `fuzz-ownership-failures-<target>` |

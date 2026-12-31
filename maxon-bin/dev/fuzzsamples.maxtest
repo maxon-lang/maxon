@@ -42,7 +42,7 @@ let lawfulSampleSeeds = [27 as Count, 7 as Count, 4 as Count]
 let lawfulFunctions = ["knots", "crowd", "folded", "doubles", "floatSides", "holders", "idle", "eithers", "tupled"]
 
 // A seed whose main program the checker refuses, whose program of code that breaks no rule has idle.
-let refusedMainSeed = 75 as Count
+let refusedMainSeed = 117 as Count
 
 // Seeds with a program of switches beside the main one.
 let switchSampleSeeds = [16 as Count, 17 as Count, 27 as Count, 78 as Count]
@@ -176,12 +176,22 @@ end 'requireSampleRuns'
 
 function requireSampleRun(options FuzzOptions, libraries driver.FixLibraries, seed Count, beside BesideProgram)
 	let program = try beside.generated(seed) otherwise panic("fuzz: seed {seed} has no program {beside.told()}: choose one that does")
+	requireBesideRun(options, libraries: libraries, seed: seed, program: program, beside: beside)
+end 'requireSampleRun'
+
+// requireLawfulRuns is requireSampleRuns for the program of code that breaks no rule that each of the seeds gives, which a run may
+// leave out of them.
+function requireLawfulRuns(seeds project.CountList)
+	overSampleSeeds(FuzzLane.standard, seeds: seeds, fixes: BesideProgram.lawful.untries(), step: function(options FuzzOptions, libraries driver.FixLibraries, seed Count) gives requireBesideRun(options, libraries: libraries, seed: seed, program: dev.fuzz.lawfulProgram(seed), beside: BesideProgram.lawful))
+end 'requireLawfulRuns'
+
+function requireBesideRun(options FuzzOptions, libraries driver.FixLibraries, seed Count, consumes program dev.fuzz.GeneratedProgram, beside BesideProgram)
 	let outcome = judgedBeside(options, program: program, beside: beside, libraries: libraries).outcome.clone()
 	try besideRunFault(outcome, beside: beside) otherwise (fault) 'faulted'
 		panic("fuzz: seed {seed}: {fault.message()}")
 	end 'faulted'
 	if printsWanted(beside) then requireWanted(outcome, seed: seed, what: "program {beside.told()}")
-end 'requireSampleRun'
+end 'requireBesideRun'
 
 // printsWanted is whether the program prints the lines that it is held to before its own. The others compare what they compute
 // with a twin of it or with the generator's numbers, or are only held to the interpreter's run.
@@ -230,11 +240,11 @@ test 'main generator programs run with no fault'
 end 'main generator programs run with no fault'
 
 test 'programs of code that breaks no rule print what their generator computed'
-	requireSampleRuns(BesideProgram.lawful, seeds: lawfulSampleSeeds)
+	requireLawfulRuns(lawfulSampleSeeds)
 end 'programs of code that breaks no rule print what their generator computed'
 
 test 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
-	requireSampleRuns(BesideProgram.lawful, seeds: lawfulNeedlessSeeds)
+	requireLawfulRuns(lawfulNeedlessSeeds)
 end 'programs of code that breaks no rule with a needless try in a loop pass the checker after the fix and run'
 
 test 'the main program has none of the code that breaks no rule, which the program beside it calls'
@@ -244,8 +254,7 @@ test 'the main program has none of the code that breaks no rule, which the progr
 	var everCalled = ast.StringList.create(0)
 	for seed in lawfulSampleSeeds 'seeds'
 		let main = seedPrograms(options, seed: seed, library: library).program.onlyText()
-		let beside = try BesideProgram.lawful.generated(seed) otherwise panic("fuzz: seed {seed} has no program beside it")
-		let called = beside.onlyText()
+		let called = dev.fuzz.lawfulProgram(seed).onlyText()
 		for name in lawfulFunctions 'functions'
 			if main.contains("{name}()") then panic("fuzz: the main program of seed {seed} has {name}")
 			if not called.contains("\t{name}()\n") then continue 'functions'
