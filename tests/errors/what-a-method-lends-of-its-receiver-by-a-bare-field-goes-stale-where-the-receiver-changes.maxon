@@ -1,0 +1,87 @@
+// What a method lends of its receiver by a bare field name, in a closure, a loop, a match and a conditional, goes stale when
+// the receiver changes by another path.
+typealias Nums = Array with Count
+
+typealias Rows = Array with Nums
+
+union Slot
+	full(ns Nums)
+	empty
+end 'Slot'
+
+type Bag
+	var rows as Rows
+	var slot as Slot
+
+	static function make() returns Self
+		return Self{rows: Rows.create(0), slot: Slot.empty}
+	end 'make'
+
+	function clear(mutates self)
+		rows = Rows.create(0)
+	end 'clear'
+
+	function row(i ElementIndex) returns borrowed Nums
+		return try rows.get(i) otherwise panic("none")
+	end 'row'
+
+	function a(mutates self) returns Count
+		let r = row(0)
+		clear()
+		return r.count()
+	end 'a'
+
+	function b(mutates self) returns Count
+		let r = try rows.get(0) otherwise return 0
+		self.rows = Rows.create(0)
+		return r.count()
+	end 'b'
+
+	function c(mutates self) returns Count
+		for r in rows 'each'
+			clear()
+			print("{r.count()}")
+		end 'each'
+		return 0
+	end 'c'
+
+	function d(mutates self) returns Count
+		return match slot 'm'
+			full(ns) gives drop(self, ns: ns)
+			empty gives 0
+		end 'm'
+	end 'd'
+
+	function e(mutates self) returns Count
+		let r = row(0) if rows.count() > 2 else row(1)
+		clear()
+		return r.count()
+	end 'e'
+
+	function f(mutates self) returns Count
+		let r = row(0)
+		let g = function() gives r.count()
+		clear()
+		return g()
+	end 'f'
+
+	static function drop(mutates b Bag, ns Nums) returns Count
+		b.slot = Slot.empty
+		return ns.count()
+	end 'drop'
+end 'Bag'
+
+function main() returns ExitCode
+	var b = Bag.make()
+	_ = b.a()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 30:3
+// expect-error: E3186 at 36:8
+// expect-error: E3186 at 42:4
+// expect-error: E2013 at 50:24
+// expect-error: E3186 at 50:24
+// expect-error: E3900 at 56:11
+// expect-error: E3900 at 56:43
+// expect-error: E3186 at 64:3

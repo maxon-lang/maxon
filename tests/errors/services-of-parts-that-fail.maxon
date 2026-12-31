@@ -1,0 +1,82 @@
+// Messages, factories, policies and destructors of services whose parts fail.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+union Reason uses T implements Error
+	bad(v T)
+end 'Reason'
+
+service S has stopPolicy Nope
+	var n as Nope
+	var ns as Nums
+
+	static function create(k Nope) returns Self
+		let h = self.handle
+		h.missing()
+		self.n = k
+		self.ns = Nums.create(0)
+		return Self{n: k}
+	end 'create'
+
+	export function ask(mutates self, a Num, a Num) returns Nope throws Reason with Nope
+		let later = reply.later()
+		self.n = a
+		parallel i in 0 upto 2 'each'
+			self.ns.push(i)
+			return i
+		end 'each'
+		return later
+	end 'ask'
+
+	export function get() returns Num throws Missing
+		return self.handle.nothing()
+	end 'get'
+
+	export function none(_ Num, _ Num) returns Num
+		return ns.count()
+	end 'none'
+
+	function end()
+		self.n.close()
+	end 'end'
+end 'S'
+
+type D
+	var h as S
+
+	function end(destructs self)
+		self.h.stop()
+		_ = self.k
+	end 'end'
+end 'D'
+
+function use(h S.handle) returns Num
+	_ = try await h.ask(1, a: 2) otherwise (e) 'e'
+		match e 'm'
+			bad(v) then print("{v}")
+			noReply then return 2
+		end 'm'
+	end 'e'
+	let p = h.get()
+	h.notifyStopped(h.post(S.Message.get(1)))
+	return try await p otherwise 0
+end 'use'
+
+function main() returns ExitCode
+	let s = spawn S.create(nope)
+	s.stop()
+	let t = spawn S.build()
+	return use(s.handle)
+end 'main'
+
+// expect-error: E3011 at 10:26
+// expect-error: E3011 at 11:11
+// expect-error: E3011 at 14:27
+// expect-error: E3006 at 22:43
+// expect-error: E3011 at 22:58
+// expect-error: E3113 at 32:18
+// expect-error: E3038 at 55:25
+// expect-error: E3036 at 62:35
+// expect-error: E2004 at 67:25
+// unsupported-targets: wasm32-wasi

@@ -4627,7 +4627,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   written, name a type parameter of the service (`check.declareGenericSends`, `ast.sendErrorIsGeneric`), and `declareSendErrors`, which runs at the end of the
   declare stage's headers, gives it its case (kinds that take the error of another are found by a second pass) or refuses the
   name, and forgets what the module learnt of which types can be dropped meanwhile. A module that names the service reads the
-  message's entry (`sendErrTy`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
+  message's entry (`sendError`), which its declare stage wrote, so the error is made only in the declare stage of its module, in a
   declare-stage file, and a typealias of another module's error is `E2015`, since the typealiases come before that module's declare;
   a typealias of the module's own is fine. The name is no text of its own: the error is made from the message's declaration, so
   the build cache's surface digest and keys of the module already hold it, in the shown text that names the message and the types of its
@@ -4804,7 +4804,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   send nor a send of a kind with a policy to a service that is not behind makes one, and a union that nothing names adds
   nothing to the executable. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
   `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
-  service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
+  service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestUnion`) and given its cases once the module's
   messages are declared (`check.declareMessageCases`), so every module that names it has the one type; the defaults of the module's fields are typed after
   that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is
   that of any union the compiler makes (above, **`unionCases`**), the text of a string makes none, and a service whose body
@@ -5423,7 +5423,7 @@ the bodies stage (`Checker.deferredNames`), and the constants stage orders the c
 A static let of a generic type whose value names the type's parameters or `Self` (`static let width = sizeof(T)`,
 `static let origin = Self{size: 0}`), through an expression whose type names them too (`Me{}`, where `Me` is a typealias of
 the type at its own parameters), asks about one by an instance constant of the library (`__Builtins.elementsAreBoxed()`), or
-reads such a static, is one for each instance of the type (`ConstValue.instanceOf`).
+reads such a static, is one for each instance of the type (`ConstValue.instancing`).
 A closure's body counts, a static call on such a typealias (`Me.name()`) or of a static function of the type by its bare
 name included, whether or not the function reads a parameter. Such a static is
 read through an instance, a typealias of one (`typealias CountBox = Box with Count`, `CountBox.width`), which binds the

@@ -52,28 +52,33 @@ function declaredInScopes(scopes ScopeList, name String) returns bool
 	return false
 end 'declaredInScopes'
 
-// namingScopes are the innermost scopes that declare name, among those of the code being checked and, for a name inside a
-// behaviour, those of the functions around it, and those of the code being checked where none does.
-function namingScopes(c Checker, name String) returns borrowed ScopeList
-	if declaredInScopes(c.scopes, name: name) then return c.scopes
-	var i = c.outers.count()
-	while i > 0 'outers'
-		i = i - 1
-		if declaredInScopes(c.outerAt(i).scopes, name: name) then return c.outerAt(i).scopes
-		if not c.outerAt(i).closure then break 'outers'
-	end 'outers'
-	return c.scopes
-end 'namingScopes'
-
 // lookupLocal is the local that a name stands for where it is written. For a name inside a behaviour that is a variable of
 // an enclosing function it is that variable, and nothing is captured: this only asks.
 function lookupLocal(c Checker, name String) returns ast.LocalID throws ast.Miss
-	return try lookupScopes(namingScopes(c, name: name), name: name)
+	if let own = try lookupScopes(c.scopes, name: name) 'own'
+		return own
+	end 'own'
+	var i = c.outers.count()
+	while i > 0 'outers'
+		i = i - 1
+		if let found = try lookupScopes(c.outerAt(i).scopes, name: name) 'found'
+			return found
+		end 'found'
+		if not c.outerAt(i).closure then break 'outers'
+	end 'outers'
+	throw ast.Miss.notFound
 end 'lookupLocal'
 
-// namesLocal is whether a name stands for a local where it is written (lookupLocal).
+// namesLocal is whether a name stands for a local where it is written: lookupLocal would find one.
 function namesLocal(c Checker, name String) returns bool
-	return declaredInScopes(namingScopes(c, name: name), name: name)
+	if declaredInScopes(c.scopes, name: name) then return true
+	var i = c.outers.count()
+	while i > 0 'outers'
+		i = i - 1
+		if declaredInScopes(c.outerAt(i).scopes, name: name) then return true
+		if not c.outerAt(i).closure then break 'outers'
+	end 'outers'
+	return false
 end 'namesLocal'
 
 // selfRecord is the record that the method fn belongs to.
@@ -381,7 +386,7 @@ end 'blockStatementKeyword'
 // expectedGiven is the type of the value node, of type t, that an arm or a branch gives where expect is needed, so that
 // arms giving values of different types that each go there join, as maxon's do: a constant is built again as expect
 // (constantGiven), where expect is an interface the value is put in a box of it, and where expect is a number and t an enum
-// with a number behind it the value is that number, as where it is passed or returned; noType where it cannot be. What a
+// with a number behind it the value is that number, as where it is passed or returned; failedType where it cannot be. What a
 // return gives by itself (Checker.returned) is converted as the return converts it. Anywhere else it is t.
 function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect Want, mutates errs diag.ErrorList) returns ast.TypeID
 	if c.returned then return returnedAs(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), t: t, errs: errs)

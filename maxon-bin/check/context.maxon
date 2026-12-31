@@ -263,20 +263,6 @@ export enum ForeignFields
 	called
 end 'ForeignFields'
 
-// BoundCallee is the function whose call gave a bound, as its type parameter's bound or as its own 'where', and noCall for
-// the bound of a type's instance, or where no bound is judged.
-export union BoundCallee
-	noCall
-	call(fn ast.FuncID)
-
-	function target() returns ast.FuncID throws ast.Miss
-		return match self 'bound'
-			noCall throws ast.Miss.notFound
-			call(fn) gives fn
-		end 'bound'
-	end 'target'
-end 'BoundCallee'
-
 // BoundMethod is the method whose own 'where' a bound is, and noMethod for any other bound.
 export union BoundMethod
 	noMethod
@@ -316,7 +302,9 @@ export type PendingBound
 	// inStored is, for a carried bound, the stored code the call was checked in (Checker.storedNow).
 	export var inStored as CodeStored
 	export var method as BoundMethod
-	export var callee as BoundCallee
+	// callee is the function whose call gave the bound, as its type parameter's bound or as its own 'where', and noCall for the
+	// bound of a type's instance.
+	export var callee as ast.Callee
 	// receiverTy is, for a bound that the 'where' of a conditional extension gives, the type of the value the method is
 	// called on; none for any other bound.
 	export var receiverTy as ast.TypeID
@@ -339,7 +327,7 @@ export type PendingBound
 	// foreignFields says that argTy is an instance of a generic foreign type, where paramTy and ifaceTy are none.
 	export var foreignFields as ForeignFields
 
-	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction, consumes method BoundMethod, consumes callee BoundCallee) returns PendingBound
+	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction, consumes method BoundMethod, consumes callee ast.Callee) returns PendingBound
 		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn.clone(), inFn: inFn.clone(), method: method, callee: callee, receiverTy: ast.noType, regionWord: BoundRegion.ofInterface, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: BoundUse.argument, scope: ScopeGuard.unguarded, inStored: CodeStored.unstored, brands: BoundBrands.none(), foreignFields: ForeignFields.none}
 	end 'make'
 
@@ -349,28 +337,36 @@ export type PendingBound
 		return try method.target() otherwise panic("check: a bound of no method's 'where' is asked for the method")
 	end 'whereMethod'
 
+	// ofNoInterface is a bound of no type parameter and no interface, which says what else is checked of it: of no method's
+	// 'where' and given by no call until its maker says otherwise.
+	static function ofNoInterface(modID diag.ModuleID, off diag.U32, argTy ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
+		return PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: argTy, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.noMethod, callee: ast.Callee.noCall)
+	end 'ofNoInterface'
+
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.BoundsInForce, inFn ast.WithinFunction, consumes inStored CodeStored) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.noMethod, callee: BoundCallee.noCall)
+		var held = PendingBound.ofNoInterface(modID, off: off, argTy: instance, withinFn: withinFn, inFn: inFn)
 		held.carried = true
 		held.inStored = inStored
 		return held
 	end 'carriedBy'
 
 	export static function foreignFieldsOf(modID diag.ModuleID, off diag.U32, instance ast.TypeID, made ForeignFields, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.noMethod, callee: BoundCallee.noCall)
+		var held = PendingBound.ofNoInterface(modID, off: off, argTy: instance, withinFn: withinFn, inFn: inFn)
 		held.foreignFields = made
 		return held
 	end 'foreignFieldsOf'
 
 	export static function memberCalled(modID diag.ModuleID, off diag.U32, method ast.FuncID, consumes args ast.TypeIDList, form AddedCallForm, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.ofMethod(method), callee: BoundCallee.call(method))
+		var held = PendingBound.ofNoInterface(modID, off: off, argTy: ast.noType, withinFn: withinFn, inFn: inFn)
+		held.method = BoundMethod.ofMethod(method)
+		held.callee = ast.Callee.call(method)
 		held.memberArgs = args
 		held.form = form
 		return held
 	end 'memberCalled'
 
 	export static function memberUsed(modID diag.ModuleID, off diag.U32, consumes use MemberUse, withinFn ast.BoundsInForce, inFn ast.WithinFunction) returns PendingBound
-		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, method: BoundMethod.noMethod, callee: BoundCallee.noCall)
+		var held = PendingBound.ofNoInterface(modID, off: off, argTy: ast.noType, withinFn: withinFn, inFn: inFn)
 		held.used = BoundUse.member(use)
 		return held
 	end 'memberUsed'
@@ -853,7 +849,7 @@ export type Checker
 	export var extensionScope as ScopeGuard
 	// boundCallee is, while verifyBounds judges a bound that a call of a function gave, that function: its type parameters name what the
 	// author wrote only where the author could write them.
-	export var boundCallee as BoundCallee
+	export var boundCallee as ast.Callee
 	export var owner as WithinType
 	export var allowCalls as bool
 	// constName is the module-level constant whose initializer is being typed, for the message that refuses a call in it.
@@ -1139,7 +1135,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), placesNamed: ast.PlacesNamed.none(), modIdx: mIdx, failedBefore: false, halted: false, pastPlaces: false, reportsAll: false, typesPastHalt: false, reversesSettling: false, lints: false, bodyMarks: LeftMarks.make(0 as Count), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingPlaces: PendingPlaceList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.WithinFunction.outside, rootFn: ast.WithinFunction.outside, boundedFn: ast.BoundsInForce.unbounded, extensionScope: ScopeGuard.unguarded, boundCallee: BoundCallee.noCall, owner: WithinType.outside, allowCalls: false, constName: "", agreements: Agreements.new(), constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), rawCase: 0 as ast.NodeID, rawOwner: RawOwner.outsideRawValue, dead: false, expect: Want.anything, expectBrand: ast.Branding.unbranded, expectIsHint: false, awaiting: 0 as ast.NodeID, returned: false, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), wideAdmissions: AdmissionList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), firstStmtLocal: FirstLocal.beforeAll, bodiesMade: 0 as Count, valueSite: ValueSite.inFunction, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: DefaultOwner.noDefault, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), brandsTaken: BrandsTaken.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, keeping: KeptArgument.plain, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNotes: WaitNotes.create(0), waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), closureWaits: WaitFacts.new(), closureHolders: ClosureHolders.new(), storedNow: CodeStored.unstored, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: ast.FuncIDList.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), entryPoints: ast.FuncIDList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, blindVias: ast.TypeIDList.create(0), partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), pendingLends: PendingRequirementList.create(0), pendingKept: PendingKeptList.create(0), services: ast.TypeIDList.create(0), discardedSends: ast.NodeIDList.create(0), droppedReplies: ast.NodeIDList.create(0), functionBody: 0 as diag.U32, hasLevels: false, guardFn: ProbeGuard.unprobed, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), runOffs: RunOffRefusals.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: ast.FuncIDList.create(0), refusedCasts: BoolIntMap.new(), madeInstances: MadeInstances.new(), closuresRead: ClosuresRead.new(), failedReadings: FailedReadings.new(), refusedAlone: BoolIntMap.new(), resultsFound: ResultsFound.new(), trials: 0 as Count, failuresUntold: 0 as Count, joinsMade: JoinsMade.new(), partsStated: StatedParts.create(0), partsKnown: PartsKnown.new(), partStated: LastStated.unstated, standingArms: StandingArms.create(0), deferredTargets: DeferredTargets.new(), constantCaptures: BoolIntMap.new(), varStores: VarStores.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), keyMatchSubjects: KeyMatches.new(), declMembers: ast.DeclMembersByDecl.new(), spareTyping: SpareTyping.unmade, spareReads: SpareReads.unmade, spareDeclMembers: SpareDeclMembers.unmade, extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), sends: SendsMap.new(), storedSends: SendsMap.new(), pastSends: SendsMap.new(), storedCauses: ast.PartyCauses.new(), storedParks: ast.FuncFlagMap.new(), caps: ast.CapSearch.new(), boundSets: BoundsBySet.none(), givenAncestors: GivenAncestors.shut(), directives: ModuleDirectives.unmade(), recordedBlocks: RecordedBlocks.new(), exitsHang: false, brokenLoops: BoolIntMap.new(), grounded: BoolIntMap.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), placesNamed: ast.PlacesNamed.none(), modIdx: mIdx, failedBefore: false, halted: false, pastPlaces: false, reportsAll: false, typesPastHalt: false, reversesSettling: false, lints: false, bodyMarks: LeftMarks.make(0 as Count), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), lentReturns: LentReturnList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingPlaces: PendingPlaceList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.WithinFunction.outside, rootFn: ast.WithinFunction.outside, boundedFn: ast.BoundsInForce.unbounded, extensionScope: ScopeGuard.unguarded, boundCallee: ast.Callee.noCall, owner: WithinType.outside, allowCalls: false, constName: "", agreements: Agreements.new(), constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), rawCase: 0 as ast.NodeID, rawOwner: RawOwner.outsideRawValue, dead: false, expect: Want.anything, expectBrand: ast.Branding.unbranded, expectIsHint: false, awaiting: 0 as ast.NodeID, returned: false, literalWide: false, resultLiterals: BoolIntMap.new(), wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), wideAdmissions: AdmissionList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), firstStmtLocal: FirstLocal.beforeAll, bodiesMade: 0 as Count, valueSite: ValueSite.inFunction, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: DefaultOwner.noDefault, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), brandsTaken: BrandsTaken.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, keeping: KeptArgument.plain, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNotes: WaitNotes.create(0), waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramUses: ParamUses.new(), boundTargets: BoundTargets.new(), waits: WaitFacts.new(), closureWaits: WaitFacts.new(), closureHolders: ClosureHolders.new(), storedNow: CodeStored.unstored, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: ast.FuncIDList.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), entryPoints: ast.FuncIDList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, blindVias: ast.TypeIDList.create(0), partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), pendingLends: PendingRequirementList.create(0), pendingKept: PendingKeptList.create(0), services: ast.TypeIDList.create(0), discardedSends: ast.NodeIDList.create(0), droppedReplies: ast.NodeIDList.create(0), functionBody: 0 as diag.U32, hasLevels: false, guardFn: ProbeGuard.unprobed, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), runOffs: RunOffRefusals.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: ast.FuncIDList.create(0), refusedCasts: BoolIntMap.new(), madeInstances: MadeInstances.new(), closuresRead: ClosuresRead.new(), failedReadings: FailedReadings.new(), refusedAlone: BoolIntMap.new(), resultsFound: ResultsFound.new(), trials: 0 as Count, failuresUntold: 0 as Count, joinsMade: JoinsMade.new(), partsStated: StatedParts.create(0), partsKnown: PartsKnown.new(), partStated: LastStated.unstated, standingArms: StandingArms.create(0), deferredTargets: DeferredTargets.new(), constantCaptures: BoolIntMap.new(), varStores: VarStores.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), keyMatchSubjects: KeyMatches.new(), declMembers: ast.DeclMembersByDecl.new(), spareTyping: SpareTyping.unmade, spareReads: SpareReads.unmade, spareDeclMembers: SpareDeclMembers.unmade, extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), sends: SendsMap.new(), storedSends: SendsMap.new(), pastSends: SendsMap.new(), storedCauses: ast.PartyCauses.new(), storedParks: ast.FuncFlagMap.new(), caps: ast.CapSearch.new(), boundSets: BoundsBySet.none(), givenAncestors: GivenAncestors.shut(), directives: ModuleDirectives.unmade(), recordedBlocks: RecordedBlocks.new(), exitsHang: false, brokenLoops: BoolIntMap.new(), grounded: BoolIntMap.new()}
 	end 'make'
 
 	// currentFunction is the function whose code is checked, for what only the code of a function writes: a statement, a
@@ -2628,14 +2624,14 @@ end 'copyAdviceText'
 // bounds, whose check against them waits (queueHeldBounds).
 export type HeldInstance
 	export var off as diag.U32
-	export var callee as BoundCallee
+	export var callee as ast.Callee
 	export var params as ast.TypeIDList
 	export var args as ast.TypeIDList
 	export var scope as ScopeGuard
 	// arguments is the brand of the arguments args as the instance is written.
 	export var arguments as ast.Branding
 
-	export static function make(off diag.U32, consumes callee BoundCallee, consumes params ast.TypeIDList, consumes args ast.TypeIDList, scope ScopeGuard, arguments ast.Branding) returns Self
+	export static function make(off diag.U32, consumes callee ast.Callee, consumes params ast.TypeIDList, consumes args ast.TypeIDList, scope ScopeGuard, arguments ast.Branding) returns Self
 		return Self{off: off, callee: callee, params: params, args: args, scope: scope.clone(), arguments: arguments.clone()}
 	end 'make'
 end 'HeldInstance'
@@ -2664,7 +2660,7 @@ end 'pushPendingBound'
 // queueInstanceChecks queues what the verify stage holds the arguments args of the generic with the parameters params to: that
 // the borrow-free parameters take no borrow, and the bounds. arguments is the brand of args, a brand of parts in the order of
 // params, where the code that gives them writes or carries one.
-function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, consumes callee BoundCallee, params ast.TypeIDList, args ast.TypeIDList, arguments ast.Branding = ast.Branding.unbranded)
+function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, consumes callee ast.Callee, params ast.TypeIDList, args ast.TypeIDList, arguments ast.Branding = ast.Branding.unbranded)
 	queueArguments(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args)
 	if c.boundsOpen 'open'
 		let at = c.aliasAt if c.declaringAlias else off
@@ -2675,7 +2671,7 @@ function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'queueInstanceChecks'
 
 // typeParamBound is the bound that a call of callee gives a type argument at off, against ifaceTy, none for a region bound.
-function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, consumes callee BoundCallee, brands BoundBrands = BoundBrands.none()) returns PendingBound
+function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, consumes callee ast.Callee, brands BoundBrands = BoundBrands.none()) returns PendingBound
 	var out = PendingBound.make(c.modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: c.boundedFn, inFn: c.rootFn, method: BoundMethod.noMethod, callee: callee)
 	out.brands = brands.clone()
 	return out
@@ -2683,7 +2679,7 @@ end 'typeParamBound'
 
 // queueBounds queues the check of each type argument against its parameter's bounds, which are read at the arguments: a
 // bound may bind an interface's associated type to another of the parameters.
-function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee BoundCallee, params ast.TypeIDList, args ast.TypeIDList, inherited ast.TypeIDList = ast.TypeIDList.create(0), arguments ast.Branding = ast.Branding.unbranded)
+function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.Callee, params ast.TypeIDList, args ast.TypeIDList, inherited ast.TypeIDList = ast.TypeIDList.create(0), arguments ast.Branding = ast.Branding.unbranded)
 	let at = c.aliasAt if c.declaringAlias else off
 	for i in 0 upto params.count() 'each'
 		// An erased argument meets no bound: the code it is erased in never reads it (inferRest).
@@ -2771,7 +2767,7 @@ function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(bi).brand.clone()
 		for gi in 0 upto generics.count() 'findG'
 			if generics.get(gi) == pTy and gi < args.count() and args.get(gi) != p.builtins.erasedTy 'hit'
-				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, method: BoundMethod.ofMethod(method), callee: BoundCallee.call(method))
+				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, method: BoundMethod.ofMethod(method), callee: ast.Callee.call(method))
 				bound.brands = boundBrands(p, ms: ms, t: declared, declared: written, params: generics, arguments: arguments, index: gi)
 				if bi < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'conditional'
 					bound.receiverTy = receiverOf(p, ms: ms, method: method, args: args)
@@ -2883,7 +2879,7 @@ function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let instance = ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
 	var arguments = ast.Branding.unbranded
 	if written != 0 then arguments = brandOfTypeRef(p, ms: ms, tr: written, t: instance)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: BoundCallee.noCall, params: params, args: args, arguments: arguments)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.Callee.noCall, params: params, args: args, arguments: arguments)
 	queueForeignFields(c, p: p, ms: ms, off: off, instance: instance, made: ForeignFields.written)
 	c.madeInstances.note(instance)
 	return instance
@@ -2985,7 +2981,7 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 		if at == ast.failedType then return ast.failedType
 		args.push(at)
 	end 'args'
-	queueArguments(c, p: p, ms: ms, off: off, callee: BoundCallee.noCall, params: params, args: args)
+	queueArguments(c, p: p, ms: ms, off: off, callee: ast.Callee.noCall, params: params, args: args)
 	return ast.instantiateType(ms.types, reads: p.types, origin: tid, args: args)
 end 'verifyInterfaceTarget'
 

@@ -1,0 +1,56 @@
+// The handle that a factory names of the service it starts stands beside a table that the factory fills, in a loop, in a
+// closure, as an argument beside a mutated value and beside an index that is proven.
+//> 2 3
+
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+service Holder has stopPolicy Drain
+	var ns as Nums
+	var told as Num
+
+	static function create(consumes given Nums) returns Self
+		var ns = given
+		let h = self.handle
+		for i in (0 as Num) upto 1 'each'
+			ns.push(i)
+			try self.handle.tell(1) otherwise ignore
+		end 'each'
+		note(ns, h: self.handle, first: ns.get(0) if ns.count() > 0 else 0)
+		let sums = ns.map(function(n Num) gives n + 1 if n < 5 else n)
+		try h.tell(1) otherwise ignore
+		if ns.count() > 1 'proven'
+			try self.handle.tell(ns.get(1)) otherwise ignore
+		end 'proven'
+		return Self{ns: ns, told: 0}
+	end 'create'
+
+	static function note(mutates ns Nums, h Holder.handle, first Num)
+		try h.tell(first) otherwise ignore
+		ns.push(0)
+	end 'note'
+
+	export function tell(mutates self, n Num)
+		self.told = try self.told + n otherwise 0
+	end 'tell'
+
+	export function read() returns Num
+		return self.told
+	end 'read'
+
+	export function size() returns Num
+		return 2 if self.ns.count() == 3 else 1
+	end 'size'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create(Nums from [1])
+	let size = try await h.size() otherwise 0
+	let told = try await h.read() otherwise 0
+	print("{size} {told}\n")
+	h.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
