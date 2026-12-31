@@ -2455,6 +2455,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 20:04:07 | d2dfe7bc | The wasm link refuses a reference of the wrong kind to a symbol | 482771 | 8911 | 9000 | 7509 | 22012928 | 1387.0 | 1420.4 | eric-pc x64-windows | Lint +1.4% | 5308 | 126727 | 2.5 | 0.5 | 1.4 | 29709 | — | 233231926066 (index 91.655859, 81e5ce4a) |
 | 2026-12-31 20:11:36 | 9831d824 | CFloat is float32(f32.min to f32.max) | 482642 | 8679 | 9116 | 7339 | 22006592 | 1395.9 | 1430.1 | eric-pc x64-windows | Lint +1.5% since d2dfe7bc | 5272 | 126653 | 0.8 | 1.6 | 1.1 | 29713 | — | 233434213015 (index 91.765918, per 1000 lines) |
 | 2026-12-31 20:17:38 | 0c5edff1 | C++ and thread-local variables in static libraries on x64 Windows | 482864 | 8775 | 9069 | 7393 | 22015424 | 1388.6 | 1421.9 | eric-pc x64-windows | Lint +0.7% since d2dfe7bc | 5320 | 126679 | 6.9 | 2.8 | 0.4 | 29486 | — | 233365786961 (index 91.642398, 9831d824) |
+| 2026-12-31 20:25:40 | c0253176 | The fuzzer holds the lint over cached facts and the fix of a discarded result to what its programs were written with | 482875 | 8673 | 9351 | 7316 | 22015424 | 1397.6 | 1431.5 | eric-pc x64-windows | Lint +0.7% since d2dfe7bc | 5324 | 126679 | 1.9 | 3.6 | 1.3 | 29485 | — | 233357453388 (index 91.560613, 9831d824) |
 
 ## Accepted rises
 
@@ -4093,6 +4094,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 20:04:07 | d2dfe7bc | eric-pc x64-windows | 6 | 50990530 | 9304.0 | 63218 | 952.7 | 1.994 | 5.93 | 4.33 | — | 31505060 | 2.001 |
 | 2026-12-31 20:11:36 | 9831d824 | eric-pc x64-windows | 6 | 50981977 | 9303.4 | 66375 | 950.4 | 1.994 | 6.00 | 4.43 | — | 31505044 | 2.001 |
 | 2026-12-31 20:17:38 | 0c5edff1 | eric-pc x64-windows | 6 | 50987756 | 9303.8 | 64312 | 951.9 | 1.994 | 5.85 | 4.31 | — | 31505044 | 2.001 |
+| 2026-12-31 20:25:40 | c0253176 | eric-pc x64-windows | 6 | 50987756 | 9303.8 | 64937 | 952.3 | 1.994 | 5.80 | 4.32 | — | 31505044 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
