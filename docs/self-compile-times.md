@@ -2385,6 +2385,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 03:17:36 | 1a52e855 | The free lists of green threads have a lock of their own (#678) | 542746 | 10190 | 10133 | 9754 | 24546304 | 2049.1 | 2154.2 | eric-pc x64-windows | Lint +5.4%, Instructions +0.61% since af2ac9f9 | 5570 | 126015 | 6.0 | 1.5 | 1.2 | 33043 | — | 255266545205 (index 91.492684, af2ac9f9) |
 | 2026-12-31 03:24:16 | 3cda8eb1 | A stop of a process empties its threads' store buffers in the machine model (#678) | 542748 | 9494 | 9931 | 9663 | 24546304 | 2045.3 | 2155.7 | eric-pc x64-windows | Lint +2.2% since 1a52e855, Instructions +0.66% since af2ac9f9 | 5575 | 126015 | 3.8 | 4.5 | 1.1 | 32027 | — | 255232318258 (index 91.531584, af2ac9f9) |
 | 2026-12-31 03:39:16 | 2ec7938b | 32 more lookups of a function throw where they find none (#723) | 542934 | 9375 | 9484 | 9553 | 24550848 | 2031.6 | 2131.8 | eric-pc x64-windows | Lint +1.9% since 1a52e855, Instructions +0.67% since af2ac9f9 | 5460 | 126032 | 4.3 | 2.7 | 1.0 | 31957 | — | 254877920515 (index 91.541361, af2ac9f9) |
+| 2026-12-31 03:48:13 | 1d5651e8 | The MCP server has no `spec_test` tool | 542810 | 10413 | 9611 | 9455 | 24544064 | 2028.2 | 2133.2 | eric-pc x64-windows | Lint +1.4% since 1a52e855, Instructions +0.63% since af2ac9f9 | 5526 | 126032 | 2.5 | 1.0 | 0.3 | 31798 | — | 255396795337 (index 91.503968, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3941,6 +3942,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 03:17:36 | 1a52e855 | eric-pc x64-windows | 6 | 50788850 | 11364.8 | 16859 | 1210.1 | 1.999 | 2.11 | 1.83 | — | 31359732 | 2.001 |
 | 2026-12-31 03:24:16 | 3cda8eb1 | eric-pc x64-windows | 6 | 50788850 | 11364.8 | 16296 | 1215.5 | 1.999 | 2.28 | 1.85 | — | 31359732 | 2.001 |
 | 2026-12-31 03:39:16 | 2ec7938b | eric-pc x64-windows | 6 | 50789582 | 11365.0 | 16078 | 1207.6 | 1.999 | 2.22 | 1.80 | — | 31359732 | 2.001 |
+| 2026-12-31 03:48:13 | 1d5651e8 | eric-pc x64-windows | 6 | 50789582 | 11365.0 | 16187 | 1210.4 | 1.999 | 2.19 | 1.83 | — | 31359732 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
