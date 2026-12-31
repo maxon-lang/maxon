@@ -236,7 +236,8 @@ end 'main'
 ```
 
 <!-- test: inline-records.a-static-let-is-image-data -->
-Control: a `static let` of such a record is a constant laid down with the program, so nothing is live when `main` starts. A `static let` record is image data whether or not its fields are words, and the case holds that property for a value that is not a record at all.
+Control: a `static let` of such a record is image data, so nothing is live when `main` starts.
+The recursive call keeps the pair crossing a call boundary so the reads exercise both fields in the image.
 ```maxon
 typealias Half = int(0 to u32.max)
 
@@ -246,14 +247,17 @@ type Pair
 	static let origin = Pair{lo: 1, hi: 2}
 end 'Pair'
 
+function checkPair(pair Pair, repeat bool) returns ExitCode
+	if pair.lo != 1 then return 90
+	if pair.hi != 2 then return 91
+	if repeat and checkPair(pair, repeat: false) != 0 then panic("unstable pair")
+	return 0
+end 'checkPair'
+
 function main() returns ExitCode
 	let live = HeapStats.allocationsLive()
-	if Pair.origin.lo != 1 'lo'
-		return 90
-	end 'lo'
-	if Pair.origin.hi != 2 'hi'
-		return 91
-	end 'hi'
+	let result = checkPair(Pair.origin, repeat: true)
+	if result != 0 then return result
 	return try live as ExitCode otherwise panic("out of range")
 end 'main'
 ```

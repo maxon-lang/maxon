@@ -153,9 +153,10 @@ let Keyword = b"critsplit"
 
 function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
-	let a = try Keyword.get(0) otherwise 0
-	let b = try Keyword.get(1) otherwise 0
-	let c = try Keyword.get(2) otherwise 0
+	let first = try Keyword.count() - 9 otherwise panic("short keyword")
+	let a = try Keyword.get(first) otherwise 0
+	let b = try Keyword.get(first + 1) otherwise 0
+	let c = try Keyword.get(first + 2) otherwise 0
 	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	if allocs != 0 'perRead'
 		return 2
@@ -192,8 +193,8 @@ let Empty = NumArray.create(0)
 
 function main() returns ExitCode
 	let allocsBefore = HeapStats.threadAllocations()
-	let a = try Literal.get(0) otherwise 0
 	let n = Empty.count()
+	let a = try Literal.get(n) otherwise 0
 	let allocs = try HeapStats.threadAllocations() - allocsBefore otherwise panic("a counter falls")
 	if allocs != 0 'perRead'
 		return 2
@@ -290,12 +291,14 @@ let NoSlot = Slot.empty
 
 let SevenSlot = Slot.filled(7)
 
-function tallyOf(s Slot) returns Tally
-	return match s 'kind'
+function tallyOf(s Slot, repeat bool = true) returns Tally
+	let tally = match s 'kind'
 		empty gives 0
 		filled(n) gives n
-		pair(low, high) gives try low + high otherwise panic("out of range")
+		pair(low, high) gives low + high
 	end 'kind'
+	if repeat and tallyOf(s, repeat: false) != tally then panic("unstable tally")
+	return try tally as Tally otherwise panic("out of range")
 end 'tallyOf'
 
 function main() returns ExitCode

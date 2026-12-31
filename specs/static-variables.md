@@ -2291,11 +2291,17 @@ end 'Boxed'
 
 let boxedCase = Boxed.plain
 
-function main() returns ExitCode
-	return match boxedCase 'k'
+function valueOf(b Boxed, repeat bool) returns ExitCode
+	let value = match b 'k'
 		plain gives 0
 		withPayload(n) gives try n as ExitCode otherwise panic("out of range")
 	end 'k'
+	if repeat and valueOf(b, repeat: false) != value then panic("unstable value")
+	return value
+end 'valueOf'
+
+function main() returns ExitCode
+	return valueOf(boxedCase, repeat: true)
 end 'main'
 ```
 ```exitcode
@@ -2324,12 +2330,14 @@ end 'Boxed'
 
 let konst = Boxed.beta
 
-function tagOf(b Boxed) returns Integer
-	return match b 'k'
+function tagOf(b Boxed, repeat bool = true) returns Integer
+	let tag = match b 'k'
 		alpha gives 10
 		beta gives 20
 		withPayload(n) gives n
 	end 'k'
+	if repeat and tagOf(b, repeat: false) != tag then panic("unstable tag")
+	return tag
 end 'tagOf'
 
 function main() returns ExitCode
