@@ -2526,7 +2526,7 @@ proves it at each store into an owner and knows it at each read out of one:
   a table it no longer holds. A key of another owner value converts with `try t.check(k)`.
 
 A program that holds no table pays nothing for these rules. The resolve notes whether a module writes a type of tables (`Table`,
-`SideTable`, `KeyRange` or `TableKey`, `ast.Resolution.namesTables`), and the order marks each module that does or that names
+`SideTable`, `KeyRange` or `TableKey`, `ast.ModuleNaming.namesTables`), and the order marks each module that does or that names
 such a module, directly or through others (`driver.tablesReached`): a type that holds a table is written by a marked module, so
 an unmarked one meets none, and its check skips the two inferences of the declare and the range analysis's judgements of keys
 (`check.Checker.tables`), which would find nothing there. A module that names another's owner without writing a table type
@@ -5731,8 +5731,8 @@ end 'load'
 functions alone, which any program may call, every argument by its place (a label is `E2067`). `nameId("name")` is the id of a
 name, which only a string literal with no hole writes (a value is `E3005` at it, a hole `E2010` at its `{`): the names of the
 whole program are numbered from 1, in the output order of its modules ("Output order" in COMPILER.md) and, in each, of the
-calls (`ast.Resolution.debugStreamNames`, recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
-The order numbers them (`nameIdsOf`, `maxon-bin/driver/tasks.maxon`), since it is the one task that sees every module's resolve, and
+calls (`ast.ModuleNaming.debugStreamNames`, recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
+The order numbers them (`nameIdsOf`, `maxon-bin/driver/tasks.maxon`), since it is the one task that sees what every module's resolve found, and
 gives each module the ids of its own names, which its cache key holds, as another module's names decide them. No check reads an id:
 `nameId` is an `int(0 to 65535)`, what the 16-bit field of an event holds, so a place that holds fewer of those is reached with
 `try` (`E3057`), and a module's findings do not rest on the names another writes. A compile that makes code types each call as its

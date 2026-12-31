@@ -61,20 +61,21 @@ end 'HeapUse'
 // entered, how many bodies its bodies stage checked, and how many tasks its task graph ran.
 type WorkCounts
 	var modulesParsed as Count
+	var modulesResolved as Count
 	var declarationsEntered as Count
 	var bodiesChecked as Count
 	var tasksScheduled as Count
 
 	static function none() returns WorkCounts
-		return WorkCounts{modulesParsed: 0, declarationsEntered: 0, bodiesChecked: 0, tasksScheduled: 0}
+		return WorkCounts{modulesParsed: 0, modulesResolved: 0, declarationsEntered: 0, bodiesChecked: 0, tasksScheduled: 0}
 	end 'none'
 
 	function equals(other WorkCounts) returns bool
-		return modulesParsed == other.modulesParsed and declarationsEntered == other.declarationsEntered and bodiesChecked == other.bodiesChecked and tasksScheduled == other.tasksScheduled
+		return modulesParsed == other.modulesParsed and modulesResolved == other.modulesResolved and declarationsEntered == other.declarationsEntered and bodiesChecked == other.bodiesChecked and tasksScheduled == other.tasksScheduled
 	end 'equals'
 
 	function summary() returns String
-		return "modulesParsed={modulesParsed}, declarationsEntered={declarationsEntered}, bodiesChecked={bodiesChecked}, tasksScheduled={tasksScheduled}"
+		return "modulesParsed={modulesParsed}, modulesResolved={modulesResolved}, declarationsEntered={declarationsEntered}, bodiesChecked={bodiesChecked}, tasksScheduled={tasksScheduled}"
 	end 'summary'
 end 'WorkCounts'
 
@@ -146,10 +147,11 @@ type Timings
 		work.tasksScheduled = try work.tasksScheduled + 1 otherwise panic("driver: more tasks scheduled than memory")
 	end 'addProject'
 
-	// addWork charges the work counts of one task: whether it parsed a module, how many declarations it entered, and how many
+	// addWork charges the work counts of one task: whether it parsed a module and whether it resolved one, how many declarations it entered, and how many
 	// bodies it checked.
-	function addWork(mutates self, parsed bool, declarations Count, bodies Count)
+	function addWork(mutates self, parsed bool, resolved bool, declarations Count, bodies Count)
 		if parsed then work.modulesParsed = try work.modulesParsed + 1 otherwise panic("driver: more modules parsed than memory")
+		if resolved then work.modulesResolved = table.successor(work.modulesResolved)
 		work.declarationsEntered = try work.declarationsEntered + declarations otherwise panic("driver: more declarations entered than memory")
 		work.bodiesChecked = try work.bodiesChecked + bodies otherwise panic("driver: more bodies checked than memory")
 	end 'addWork'
@@ -271,6 +273,7 @@ type Timings
 			if compiled.compiles(m) then rows.push(metricsRow(metricsModuleRow, columns: [(try names.get(m) otherwise panic("names: index out of range")).clone(), "{moduleNanos.get(m)}"]))
 		end 'modules'
 		rows.push(metricsRow(metricsCountRow, columns: [metricsModulesLowered, "{modulesLowered}"]))
+		rows.push(metricsRow(metricsCountRow, columns: [metricsModulesResolved, "{work.modulesResolved}"]))
 		rows.push(metricsRow(metricsCountRow, columns: [metricsDeclarationsEntered, "{work.declarationsEntered}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["linesCompiled", "{linesCompiled}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["checkedKept", "{checkedKept}"]))
@@ -369,6 +372,8 @@ export function countedByCompile(metrics FilePath, name String) returns project.
 end 'countedByCompile'
 
 export let metricsModulesLowered = "modulesLowered"
+
+let metricsModulesResolved = "modulesResolved"
 
 let metricsDeclarationsEntered = "declarationsEntered"
 

@@ -1,0 +1,403 @@
+// A module that took the record of its resolve in place of the resolve, held to a build that keeps nothing: after an edit that changes
+// what a module finds of the others though its own source is as it was, and after one that changes nothing of that.
+
+// SourceEdit is a change of a file of a program, or of the library that it is built with, whose module is then named `stdlib/<module>`.
+union SourceEdit
+	replaces(module String, before String, after String)
+	adds(module String, file String, text String)
+	removes(module String)
+end 'SourceEdit'
+
+typealias SourceEdits = Array with SourceEdit
+
+// ResolvedAgain is how many modules a build resolves: none, where every record stands; fewer than one that keeps nothing; or as many.
+enum ResolvedAgain
+	none
+	fewer
+	every
+end 'ResolvedAgain'
+
+// ResolveStep is an edit made after those before it, and what the build after it resolves again.
+type ResolveStep
+	let what as String
+	let edits as SourceEdits
+	let again as ResolvedAgain
+
+	static function make(what String, edits SourceEdits, again ResolvedAgain) returns ResolveStep
+		return ResolveStep{what: what.clone(), edits: edits.clone(), again: again}
+	end 'make'
+end 'ResolveStep'
+
+typealias ResolveSteps = Array with ResolveStep
+
+// ResolvedProgram is a program in a directory of its own, with the options of its builds on a cache and of those that keep nothing.
+type ResolvedProgram
+	var made as TestDirectory
+	var program as LayeredProgram
+	var kept as Options
+	var anew as Options
+	let runtime as SharedRuntime
+
+	// of is the program of modules, whose library holds library beside the modules that every fixture's has.
+	static function of(use String, modules BesideModules, library BesideModules) returns ResolvedProgram
+		var made = TestDirectory.make(use, of: "layered")
+		let program = LayeredProgram.of(made, modules: modules)
+		var anew = uncachedOptions(made)
+		anew.debugInfo = true
+		let kept = spanOptions(made)
+		let runtime = editRuntime(anew)
+		var fixture = ResolvedProgram{made: made, program: program, kept: kept, anew: anew, runtime: runtime}
+		for module in library 'library'
+			fixture.write("stdlib/{module.name}", file: module.name, text: module.text)
+		end 'library'
+		return fixture
+	end 'of'
+
+	function directoryOf(module String) returns FilePath
+		if module.startsWith("stdlib/") then return made.root.join("stdlib").join(ast.lastComponent(module))
+		return program.root.join(module)
+	end 'directoryOf'
+
+	function write(module String, file String, text String)
+		table.madeDirectory(self.directoryOf(module))
+		try File.writeText(self.directoryOf(module).join("{file}.maxon"), content: text) otherwise panic("{module} cannot be written")
+	end 'write'
+
+	function make(edit SourceEdit)
+		match edit 'edit'
+			replaces(module, before, after) then self.replace(module, before: before, after: after)
+			adds(module, file, text) then self.write(module, file: file, text: text)
+			removes(module) then _ = Directory.removeTree(self.directoryOf(module))
+		end 'edit'
+	end 'make'
+
+	function replace(module String, before String, after String)
+		let file = program.fileOf(module) if module == layeredMain else self.directoryOf(module).join("{ast.lastComponent(module)}.maxon")
+		let text = readText(file.path)
+		if not text.contains(before) then panic("{module} does not hold {before}")
+		try File.writeText(file, content: text.replace(before, with: after)) otherwise panic("{module} cannot be written")
+	end 'replace'
+
+	// built is what a build with options answers, with the bytes that it wrote where it reports no error.
+	function built(options Options) returns BuiltProgram
+		let ended = buildCacheEdit(program, runtime: runtime, options: program.measured(options))
+		if not ended.errors.isEmpty() then return BuiltProgram.of(program, answer: joinErrors(ended.errors), exe: ByteArray.create(0), sidecar: ByteArray.create(0))
+		return BuiltProgram.of(program, answer: self.ranAnswer(ended, options: options), exe: fileBytes(program.exe), sidecar: fileBytes(mxdbg.sidecarPathOf(program.exe)))
+	end 'built'
+
+	function ranAnswer(ended PathBuild, options Options) returns String
+		if options.target.name() != hostTarget().name() then return "built for {options.target.name()}"
+		return program.answerOf(ended)
+	end 'ranAnswer'
+end 'ResolvedProgram'
+
+// BuiltProgram is what a build made: its errors or what its program answers, the files it wrote, how many modules its last compile
+// resolved, and how many compiles it ran.
+type BuiltProgram
+	let answer as String
+	let exe as ByteArray
+	let sidecar as ByteArray
+	let resolved as Count
+	let compiles as Count
+
+	static function of(program LayeredProgram, consumes answer String, consumes exe ByteArray, consumes sidecar ByteArray) returns BuiltProgram
+		return BuiltProgram{answer: answer, exe: exe, sidecar: sidecar, resolved: resolvedIn(program), compiles: compilesIn(program.metrics)}
+	end 'of'
+
+	// faultBeside is how the build differs from clean, one of the same source that keeps nothing, or "".
+	function faultBeside(clean BuiltProgram) returns String
+		if answer != clean.answer then return "the build from the cache answers\n{answer}\nand one from nothing\n{clean.answer}"
+		if not exe.equals(clean.exe) then return "the executable built from the cache differs from one built from nothing"
+		if not sidecar.equals(clean.sidecar) then return "the sidecar built from the cache differs from one built from nothing"
+		return ""
+	end 'faultBeside'
+end 'BuiltProgram'
+
+function resolvedIn(program LayeredProgram) returns Count
+	let resolved = countedByCompile(program.metrics, name: metricsModulesResolved)
+	return try resolved.get(resolved.count() - 1) otherwise panic("a build of the program ran no compile of it")
+end 'resolvedIn'
+
+function againOf(warm Count, clean Count) returns ResolvedAgain
+	if warm == 0 then return ResolvedAgain.none
+	return ResolvedAgain.fewer if warm < clean else ResolvedAgain.every
+end 'againOf'
+
+// expectResolves builds the program of modules and library, and again after each of steps, on the cache that the builds before
+// filled. It holds each build to what one that keeps nothing answers and writes, and one that reports no error to resolving what
+// the step says and to the records that a build which verifies the cache makes.
+function expectResolves(use String, modules BesideModules, steps ResolveSteps, library BesideModules = BesideModules.create(0))
+	var fixture = ResolvedProgram.of(use, modules: modules, library: library)
+	let cold = fixture.built(fixture.kept)
+	if cold.exe.isEmpty() then panic("the cold build reports {cold.answer}")
+	var faults = ast.StringList.create(0)
+	for step in steps 'steps'
+		for edit in step.edits 'edits'
+			fixture.make(edit)
+		end 'edits'
+		let warm = fixture.built(fixture.kept)
+		let clean = fixture.built(fixture.anew)
+		let fault = warm.faultBeside(clean)
+		if fault != "" then faults.push("after {step.what}, {fault}")
+		if clean.exe.isEmpty() then continue 'steps'
+		if againOf(warm.resolved, clean: clean.resolved) != step.again then faults.push("after {step.what}, the build resolved {warm.resolved} modules, where one that keeps nothing resolves {clean.resolved}, and not {step.again.name}")
+		var verifying = fixture.kept.clone()
+		verifying.verifiesCache = true
+		let verified = fixture.built(verifying)
+		if verified.answer != clean.answer then faults.push("after {step.what}, the build that verifies the cache answers\n{verified.answer}")
+	end 'steps'
+	fixture.made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'expectResolves'
+
+function replacing(module String, before String, after String) returns SourceEdit
+	return SourceEdit.replaces(module.clone(), before: before.clone(), after: after.clone())
+end 'replacing'
+
+// beside is a module that no other names, whose one exported function is called name.
+function beside(module String, name String) returns BesideModule
+	return BesideModule.make(module, text: "export function {name}() returns Count\n\treturn 2\nend '{name}'\n")
+end 'beside'
+
+// besides are count modules that no other names.
+function besides(count Count) returns BesideModules
+	var modules = BesideModules.create(0)
+	for i in 0 upto count 'modules'
+		modules.push(beside("beside{i}", name: "spare{i}"))
+	end 'modules'
+	return modules
+end 'besides'
+
+// resolvedAfterPrivateEdit is how many modules a build resolves after an edit of the private body of low, in a program with count modules
+// that nothing names, and holds a build of the same source to none.
+function resolvedAfterPrivateEdit(count Count) returns Count
+	var modules = besides(count)
+	modules.append([privateLow(), midDeclaring(0), BesideModule.make(layeredMain, text: toldMid)])
+	var fixture = ResolvedProgram.of("resolve-beside{count}", modules: modules, library: BesideModules.create(0))
+	_ = fixture.built(fixture.kept)
+	let unchanged = fixture.built(fixture.kept)
+	fixture.make(replacing("low", before: "return n\nend 'hidden'", after: "return try n + 1 otherwise n\nend 'hidden'"))
+	let warm = fixture.built(fixture.kept)
+	let fault = warm.faultBeside(fixture.built(fixture.anew))
+	fixture.made.ended()
+	if unchanged.resolved != 0 then panic("a build of the source of the one before it resolved {unchanged.resolved} modules")
+	if fault != "" then panic("after an edit of a private body, {fault}")
+	return warm.resolved
+end 'resolvedAfterPrivateEdit'
+
+test 'a build after an edit of a private body resolves no loaded module, and writes what a build that keeps nothing writes'
+	let few = resolvedAfterPrivateEdit(1)
+	let many = resolvedAfterPrivateEdit(6)
+	if few != many then panic("the build after the edit resolved {many} modules of a program with six modules that nothing names, and {few} of one with one")
+end 'a build after an edit of a private body resolves no loaded module, and writes what a build that keeps nothing writes'
+
+// toldUser is the root of a program that tells what the module user gives.
+let toldUser = "function main() returns ExitCode\n\tprint(\"\{user.told()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// hueLibrary is a module of the library whose public function a program names bare.
+let hueLibrary = "public function hue() returns Count\n\treturn 7\nend 'hue'\n"
+
+let hueUser = "export function told() returns Count\n\treturn hue()\nend 'told'\n"
+
+test 'a build after a module that nothing names declares a bare name of the library refuses the modules that write it as one from nothing does'
+	expectResolves("resolve-bare", modules: [BesideModule.make("user", text: hueUser), beside("aside", name: "spare"), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a function of the library's name in a module that nothing names", edits: [replacing("aside", before: "spare", after: "hue")], again: ResolvedAgain.every), ResolveStep.make("the function as it was", edits: [replacing("aside", before: "hue", after: "spare")], again: ResolvedAgain.none), ResolveStep.make("a new module that declares the name", edits: [SourceEdit.adds("more", file: "more", text: beside("more", name: "hue").text.clone())], again: ResolvedAgain.every), ResolveStep.make("that module taken out", edits: [SourceEdit.removes("more")], again: ResolvedAgain.none), ResolveStep.make("a new file of a module that declares the name", edits: [SourceEdit.adds("aside", file: "second", text: beside("aside", name: "hue").text.clone())], again: ResolvedAgain.every)], library: [BesideModule.make("hues", text: hueLibrary)])
+end 'a build after a module that nothing names declares a bare name of the library refuses the modules that write it as one from nothing does'
+
+test 'a build after a module that nothing names is added, changed or taken out resolves every module once more'
+	expectResolves("resolve-modules", modules: [BesideModule.make("user", text: hueUser), beside("aside", name: "spare"), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a new module", edits: [SourceEdit.adds("more", file: "more", text: beside("more", name: "another").text.clone())], again: ResolvedAgain.every), ResolveStep.make("a private function in a module that nothing names", edits: [replacing("aside", before: "export function", after: "function inner(n Count) returns Count\n\treturn n\nend 'inner'\n\nexport function")], again: ResolvedAgain.every), ResolveStep.make("another body of the private function", edits: [replacing("aside", before: "\treturn n\n", after: "\treturn n / 2\n")], again: ResolvedAgain.fewer), ResolveStep.make("a module taken out", edits: [SourceEdit.removes("more")], again: ResolvedAgain.every)], library: [BesideModule.make("hues", text: hueLibrary)])
+end 'a build after a module that nothing names is added, changed or taken out resolves every module once more'
+
+// The typealias that the module aside adds to String is what the bare name Held would mean in user's extension of it.
+test 'a build after an extension that nothing names hides a typealias of the library refuses the extension that writes it as one from nothing does'
+	let more = "public function mark() returns Count\n\treturn 1\nend 'mark'\n\nextension String\n\tpublic typealias Held = int(0 to 9)\nend 'String'\n"
+	let user = "extension String\n\texport function peek() returns Count\n\t\tlet n = 4 as Held\n\t\treturn n as Count\n\tend 'peek'\nend 'String'\n\nexport function told() returns Count\n\treturn try \"a\".peek() + mark() otherwise 0\nend 'told'\n"
+	let hiding = "extension String\n\ttypealias Held = int(0 to 5)\nend 'String'\n\n"
+	expectResolves("resolve-hides", modules: [BesideModule.make("user", text: user), beside("aside", name: "spare"), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a typealias that hides the library's", edits: [replacing("aside", before: "export function", after: "{hiding}export function")], again: ResolvedAgain.every), ResolveStep.make("the extension as it was", edits: [replacing("aside", before: hiding, after: "")], again: ResolvedAgain.none)], library: [BesideModule.make("more", text: more)])
+end 'a build after an extension that nothing names hides a typealias of the library refuses the extension that writes it as one from nothing does'
+
+// Each library module declares a public name; paints, whose source no step edits, is the later of the two.
+test 'a build after a module of the library declares the public name of a later one refuses the later one as one from nothing does'
+	let both = "export function told() returns Count\n\treturn try hue() + paint() otherwise 0\nend 'told'\n"
+	expectResolves("resolve-clash", modules: [BesideModule.make("user", text: both), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("the public name of a later module", edits: [SourceEdit.adds("stdlib/hues", file: "second", text: "public function paint() returns Count\n\treturn 1\nend 'paint'\n")], again: ResolvedAgain.every)], library: [BesideModule.make("hues", text: hueLibrary), BesideModule.make("paints", text: "public function paint() returns Count\n\treturn 8\nend 'paint'\n")])
+end 'a build after a module of the library declares the public name of a later one refuses the later one as one from nothing does'
+
+// labelled is a module whose interface requires a static function called name.
+function labelled(module String, name String) returns BesideModule
+	return BesideModule.make(module, text: "export interface Asked\n\tstatic function {name}() returns Count\nend 'Asked'\n")
+end 'labelled'
+
+// The unexported static function label of low's type is in low's public text where an interface, whichever, requires one of the name.
+// The first step takes the requirement from one module and gives it to another: either edit alone would leave another answer.
+test 'a build after interfaces that nothing names begin and cease to require a name makes the public text of the modules that declare it again'
+	let low = "export type Tag\n\texport var n as Count\n\n\texport static function of(n Count) returns Tag\n\t\treturn Tag\{n: n\}\n\tend 'of'\n\n\tstatic function label() returns Count\n\t\treturn 1\n\tend 'label'\nend 'Tag'\n"
+	let user = "export function told() returns Count\n\treturn low.Tag.of(3).n\nend 'told'\n"
+	expectResolves("resolve-requires", modules: [BesideModule.make("low", text: low), BesideModule.make("user", text: user), labelled("asks", name: "label"), labelled("begs", name: "other"), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("the requirement moves to another module", edits: [replacing("asks", before: "label", after: "none"), replacing("begs", before: "other", after: "label")], again: ResolvedAgain.every), ResolveStep.make("it goes, as another module gains a function", edits: [replacing("begs", before: "label", after: "other"), SourceEdit.adds("asks", file: "second", text: beside("asks", name: "spare").text.clone())], again: ResolvedAgain.every), ResolveStep.make("it is there again", edits: [replacing("asks", before: "none", after: "label")], again: ResolvedAgain.every)])
+end 'a build after interfaces that nothing names begin and cease to require a name makes the public text of the modules that declare it again'
+
+// Hue is a typealias of a type of colors, which user does not name: the static member best that it writes after Hue is of an extension of
+// that type in yet another module, which the root alone names, so that the program reaches it.
+test 'a build after an edit of what a typealias stands for finds the static members of the type that it then names'
+	let colors = "public type Color uses T\n\tpublic var held as T\n\n\tpublic static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Color'\n\npublic type Shade uses T\n\tpublic var held as T\n\n\tpublic static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Shade'\n"
+	let user = "export function told() returns Count\n\treturn Hue.best()\nend 'told'\n"
+	let steps = [ResolveStep.make("another type at the end of the typealias", edits: [replacing("stdlib/names", before: "Color", after: "Shade")], again: ResolvedAgain.every), ResolveStep.make("the member goes to the first type alone", edits: [replacing("stdlib/shadeextras", before: "best", after: "worst")], again: ResolvedAgain.every), ResolveStep.make("the first type again", edits: [replacing("stdlib/names", before: "Shade", after: "Color")], again: ResolvedAgain.every)] as ResolveSteps
+	expectResolves("resolve-chain", modules: [BesideModule.make("user", text: user), BesideModule.make(layeredMain, text: toldUser.replace("\{user", with: "\{colormark()\} \{shademark()\} \{user"))], steps: steps, library: [BesideModule.make("colors", text: colors), BesideModule.make("names", text: "public typealias Hue = colors.Color with Count\n"), BesideModule.make("colorextras", text: "public function colormark() returns Count\n\treturn 1\nend 'colormark'\n\nextension colors.Color\n\tpublic static function best() returns Count\n\t\treturn 1\n\tend 'best'\nend 'Color'\n"), BesideModule.make("shadeextras", text: "public function shademark() returns Count\n\treturn 2\nend 'shademark'\n\nextension colors.Shade\n\tpublic static function best() returns Count\n\t\treturn 2\n\tend 'best'\nend 'Shade'\n")])
+end 'a build after an edit of what a typealias stands for finds the static members of the type that it then names'
+
+// low's generic calls a function called noted, so its lines show their places where a function of the name, of whatever module, takes its
+// caller's line.
+test 'a build after a default argument begins to be its caller line keys the generic bodies that call the name by their places'
+	let low = "export function noted(at Count = 4) returns Count\n\treturn at\nend 'noted'\n\nexport function pair(x T) uses T returns Count\n\treturn noted()\nend 'pair'\n"
+	let user = "export function told() returns Count\n\treturn low.pair(\"a\")\nend 'told'\n"
+	let aside = "export function noted(at Count = 4) returns Count\n\treturn at\nend 'noted'\n"
+	expectResolves("resolve-line", modules: [BesideModule.make("low", text: low), BesideModule.make("user", text: user), BesideModule.make("aside", text: aside), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("the default of a function that nothing calls is the caller's line", edits: [replacing("aside", before: "= 4", after: "= __line__")], again: ResolvedAgain.every), ResolveStep.make("a comment above the generic", edits: [replacing("low", before: "export function pair", after: "// a comment\nexport function pair")], again: ResolvedAgain.fewer), ResolveStep.make("the default of low's own is the caller's line", edits: [replacing("low", before: "= 4", after: "= __line__")], again: ResolvedAgain.every)])
+end 'a build after a default argument begins to be its caller line keys the generic bodies that call the name by their places'
+
+test 'a build with another define, or for another target, takes no record that was made without it'
+	let low = "export let level = \"quiet\"\n"
+	let user = "export function told() returns String\n\treturn low.level.clone()\nend 'told'\n"
+	var fixture = ResolvedProgram.of("resolve-options", modules: [BesideModule.make("low", text: low), BesideModule.make("user", text: user), BesideModule.make(layeredMain, text: toldUser)], library: BesideModules.create(0))
+	let plain = fixture.built(fixture.kept)
+	var faults = ast.StringList.create(0)
+	for value in ["loud", "louder"] 'defines'
+		var kept = fixture.kept.clone()
+		kept.defines = [projectfile.Define.make("low.level", value: value.clone())]
+		var anew = fixture.anew.clone()
+		anew.defines = kept.defines.clone()
+		let warm = fixture.built(kept)
+		let fault = warm.faultBeside(fixture.built(anew))
+		if fault != "" then faults.push("defined as {value}, {fault}")
+		if warm.resolved == 0 or warm.answer == plain.answer then faults.push("defined as {value}, the build resolved {warm.resolved} modules and answers {warm.answer}")
+	end 'defines'
+	if fixture.built(fixture.kept).resolved != 0 then faults.push("the build with no define after those with one resolved a module")
+	var other = fixture.kept.clone()
+	other.target = otherTarget()
+	var otherAnew = fixture.anew.clone()
+	otherAnew.target = otherTarget()
+	let crossed = fixture.built(other)
+	let clean = fixture.built(otherAnew)
+	let fault = crossed.faultBeside(clean)
+	if fault != "" then faults.push("for {otherTarget().name()}, {fault}")
+	if crossed.resolved != clean.resolved then faults.push("the first build for {otherTarget().name()} resolved {crossed.resolved} modules, not {clean.resolved}")
+	fixture.made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'a build with another define, or for another target, takes no record that was made without it'
+
+// smallProgram is a program of three modules, each of which names the one before it.
+function smallProgram(use String) returns ResolvedProgram
+	return ResolvedProgram.of(use, modules: [privateLow(), midDeclaring(0), BesideModule.make(layeredMain, text: toldMid)], library: BesideModules.create(0))
+end 'smallProgram'
+
+// expectTakesNone builds the program of fixture, which cold built last, as refusing says, by which no record of the cache answers, and
+// then as before, by which every record does.
+function expectTakesNone(cold BuiltProgram, consumes fixture ResolvedProgram, refusing Options, what String)
+	let without = fixture.built(refusing)
+	let after = fixture.built(fixture.kept)
+	fixture.made.ended()
+	let fault = without.faultBeside(cold)
+	if fault != "" then panic("{what}, {fault}")
+	if without.resolved != cold.resolved then panic("{what}, the build resolved {without.resolved} modules, where the cold one resolved {cold.resolved}")
+	if after.resolved != 0 then panic("{what}, the build after it resolved {after.resolved} modules")
+end 'expectTakesNone'
+
+// The module that holds a name the compiler wrote has no record, so the other modules' keys tell the name here.
+test 'a build in which the compiler wrote a name into the source takes no record that was made without it'
+	var fixture = smallProgram("resolve-minted")
+	let cold = fixture.built(fixture.kept)
+	var minting = fixture.kept.clone()
+	minting.minted.push(ast.mintedName("a file of no module", name: "__maxon_entry"))
+	expectTakesNone(cold, fixture: fixture, refusing: minting, what: "with a name of the compiler's")
+end 'a build in which the compiler wrote a name into the source takes no record that was made without it'
+
+// Each program is refused after an edit, warm, where the edited module's stages find the error, or another's, or the resolve.
+test 'a build after an edit that is refused reports what a build that keeps nothing reports, though it took records'
+	let modules = [privateLow(), midDeclaring(0), BesideModule.make("user", text: "export function told() returns Count\n\treturn mid.told()\nend 'told'\n"), beside("aside", name: "spare"), BesideModule.make(layeredMain, text: toldUser)] as BesideModules
+	for (use, edit) in [("body", replacing("low", before: "return n\nend 'hidden'", after: "return \"n\"\nend 'hidden'")), ("signature", replacing("low", before: "run(n Num)", after: "run(n Num, m Num)")), ("name", replacing("low", before: "let m = hidden(n)", after: "let m = hiden(n)")), ("module", replacing("user", before: "mid.told()", after: "aside.spare(1)")), ("syntax", replacing("low", before: "let m = hidden(n)", after: "let m = hidden(n")), ("hidden", replacing("mid", before: "low.run(1)", after: "low.hidden(1)"))] 'edits'
+		expectResolves("resolve-refused-{use}", modules: modules, steps: [ResolveStep.make("an edit of {use}", edits: [edit.clone()], again: ResolvedAgain.every)])
+	end 'edits'
+end 'a build after an edit that is refused reports what a build that keeps nothing reports, though it took records'
+
+// tintedAtHome is a module whose extension adds tinted to String and gives it an interface of the module's own, so that which modules see
+// the member is asked of what the module's resolve bound.
+function tintedAtHome(module String) returns BesideModule
+	return BesideModule.make(module, text: "public interface Tinted\n\tfunction tinted() returns Count\nend 'Tinted'\n\nextension String implements Tinted\n\tpublic function tinted() returns Count\n\t\treturn self.byteLength()\n\tend 'tinted'\nend 'String'\n\npublic function hostmark() returns Count\n\treturn 3\nend 'hostmark'\n")
+end 'tintedAtHome'
+
+// In each program the refused body lacks a member that a module which nothing compiled reaches adds.
+test 'a build after an edit that uses a member which a loaded module adds is refused as one that keeps nothing refuses it'
+	let zuser = "extension String\n\tpublic function zuse() returns Count\n\t\treturn 1\n\tend 'zuse'\nend 'String'\n\npublic function usemark() returns Count\n\treturn 4\nend 'usemark'\n"
+	let root = "function main() returns ExitCode\n\tprint(\"\{hostmark()\} \{usemark()\} \{\"ab\".zuse()\}\\n\")\n\treturn 0\nend 'main'\n"
+	expectResolves("resolve-lacks-library", modules: [BesideModule.make(layeredMain, text: root)], steps: [ResolveStep.make("a member that another module of the library adds", edits: [replacing("stdlib/zuser", before: "\t\treturn 1\n", after: "\t\treturn tinted()\n")], again: ResolvedAgain.every), ResolveStep.make("the body as it was", edits: [replacing("stdlib/zuser", before: "\t\treturn tinted()\n", after: "\t\treturn 1\n")], again: ResolvedAgain.none)], library: [tintedAtHome("zhost"), BesideModule.make("zuser", text: zuser)])
+	let user = "function held(s String) returns Count\n\treturn s.byteLength()\nend 'held'\n\nexport function told() returns Count\n\treturn held(\"ab\")\nend 'told'\n"
+	expectResolves("resolve-lacks-program", modules: [tintedAtHome("aside"), BesideModule.make("user", text: user), BesideModule.make(layeredMain, text: toldUser)], steps: [ResolveStep.make("a member that another module of the program adds", edits: [replacing("user", before: "s.byteLength()", after: "s.tinted()")], again: ResolvedAgain.every)])
+end 'a build after an edit that uses a member which a loaded module adds is refused as one that keeps nothing refuses it'
+
+test 'a build that took records and reports an error is done again, and one that took none is not'
+	var fixture = smallProgram("resolve-redone")
+	_ = fixture.built(fixture.kept)
+	fixture.make(replacing("low", before: "return n\nend 'hidden'", after: "return \"n\"\nend 'hidden'"))
+	let after = fixture.built(fixture.kept)
+	fixture.make(replacing("low", before: "export function run", after: "export function ran"))
+	let anotherOutline = fixture.built(fixture.kept)
+	fixture.made.ended()
+	if after.compiles != 2 then panic("a refused build that took records ran {after.compiles} compiles, not two")
+	if anotherOutline.compiles != 1 then panic("a refused build that took no record ran {anotherOutline.compiles} compiles, not one")
+end 'a build that took records and reports an error is done again, and one that took none is not'
+
+// RecordDamage is what a test makes of the records of resolves that a cache holds: the last byte of each changed, or the segments that
+// hold them cut within the first of each.
+enum RecordDamage
+	lastByte
+	cut
+end 'RecordDamage'
+
+function damageResolves(options Options, damage RecordDamage)
+	if damage == RecordDamage.lastByte 'byte'
+		changeStoredRecords(options.cacheDir, kinds: SealedKinds from [SealedKind.resolved], change: CacheChange.lastByte)
+		return
+	end 'byte'
+	for record in StoreIndex.load(options.cacheDir).records 'records'
+		if record.kind != SealedKind.resolved then continue 'records'
+		var bytes = fileBytes(record.at.segment)
+		if bytes.count() <= record.at.offset then continue 'records'
+		bytes.truncate(record.at.offset + record.at.length / 2)
+		writeFileBytes(record.at.segment, bytes: bytes)
+	end 'records'
+end 'damageResolves'
+
+// withOtherShown is contents, a record of a resolve, with another digest of the module's public text.
+function withOtherShown(contents String) returns ByteArray
+	var r = table.ByteReader.of(contents.clone())
+	var w = table.ByteWriter.new()
+	for part in ResolvePart.allCases 'parts'
+		let text = r.text()
+		if part != ResolvePart.shown 'kept'
+			w.text(text)
+			continue 'parts'
+		end 'kept'
+		var shown = table.ByteWriter.new()
+		shown.digest(table.digestOfBytes("another public text".toByteArray()))
+		w.run(shown.bytes)
+	end 'parts'
+	return w.bytes
+end 'withOtherShown'
+
+test 'a build over damaged or cut records of resolves takes none of them and writes what the cold one wrote'
+	for damage in RecordDamage.allCases 'damages'
+		var fixture = smallProgram("resolve-{damage.name}")
+		let cold = fixture.built(fixture.kept)
+		let over = fixture.kept.clone()
+		damageResolves(over, damage: damage)
+		expectTakesNone(cold, fixture: fixture, refusing: over, what: "over records with {damage.name}")
+	end 'damages'
+end 'a build over damaged or cut records of resolves takes none of them and writes what the cold one wrote'
+
+test 'a record of a resolve that another answer stands in is told by the part it differs in'
+	let modules = backend.UnitModules.none()
+	let record = ResolveRecord.make(ast.ModuleNaming.new(0 as diag.ModuleID), targetReads: ast.TargetReads.none(), shown: table.digestOfBytes("shown".toByteArray()), bodies: freeze(FunctionTable.none()))
+	let kept = String.from(record.bytes(modules))
+	if let part = try differingPart(kept, made: record.bytes(modules)) 'same'
+		panic("a record differs from itself in its {part.name}")
+	end 'same'
+	let part = try differingPart(String.from(withOtherShown(kept)), made: record.bytes(modules)) otherwise panic("another digest of the public text is no difference")
+	if part != ResolvePart.shown then panic("another digest of the public text is told as a difference of the {part.name}")
+end 'a record of a resolve that another answer stands in is told by the part it differs in'

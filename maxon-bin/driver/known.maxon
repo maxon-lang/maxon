@@ -83,23 +83,25 @@ type Known implements NamedDigests
 	// names are the names of the modules (ast.ProjectNames), which the task parsed makes, or the compile's base where it parses
 	// nothing: every task after it knows them.
 	var names as frozen with ast.ProjectNames
+	// resolves is what the keys of the modules' resolves hold of the whole program (resolveProgramOf), which the task parsed makes too.
+	var resolves as frozen with ResolveKey
 
 	// none knows no module: the outcome of no task.
 	static function none() returns Known
-		return Known{root: freeze(KnownNode.leaf(0, products: KnownProducts.create(0))), slots: 0, reach: ast.productWidth, bits: ast.productBits, names: freeze(ast.ProjectNames.unbuilt())}
+		return Known{root: freeze(KnownNode.leaf(0, products: KnownProducts.create(0))), slots: 0, reach: ast.productWidth, bits: ast.productBits, names: freeze(ast.ProjectNames.unbuilt()), resolves: freeze(ResolveKey.unkept)}
 	end 'none'
 
 	// of knows products, one per slot, made by stamps.
 	static function of(products KnownProducts, mutates stamps KnownStamps) returns Known
 		let reach = reachOfSlots(products.count())
-		return Known{root: builtBelow(products, first: 0, reach: reach, stamps: stamps), slots: products.count(), reach: reach, bits: bitsOfReach(reach), names: freeze(ast.ProjectNames.unbuilt())}
+		return Known{root: builtBelow(products, first: 0, reach: reach, stamps: stamps), slots: products.count(), reach: reach, bits: bitsOfReach(reach), names: freeze(ast.ProjectNames.unbuilt()), resolves: freeze(ResolveKey.unkept)}
 	end 'of'
 
 	// merging knows of each slot the product of an input gathered in merge that no other input's supersedes (supersedes), the
 	// earliest input's where several tie.
 	static function merging(mutates merge KnownMerge, mutates stamps KnownStamps) returns Known
 		if merge.inputs == 0 then panic("driver: a merge of what no input knows")
-		return Known{root: mergedBelow(distinctNodes(merge.roots), reach: merge.reach, stamps: stamps), slots: merge.slots, reach: merge.reach, bits: bitsOfReach(merge.reach), names: share(merge.names)}
+		return Known{root: mergedBelow(distinctNodes(merge.roots), reach: merge.reach, stamps: stamps), slots: merge.slots, reach: merge.reach, bits: bitsOfReach(merge.reach), names: share(merge.names), resolves: share(merge.resolves)}
 	end 'merging'
 
 	function count() returns Count
@@ -107,7 +109,7 @@ type Known implements NamedDigests
 	end 'count'
 
 	function copy() returns Known
-		return Known{root: share(root), slots: slots, reach: reach, bits: bits, names: share(names)}
+		return Known{root: share(root), slots: slots, reach: reach, bits: bits, names: share(names), resolves: share(resolves)}
 	end 'copy'
 
 	function at(slot Count) returns borrowed frozen with Product
@@ -331,9 +333,10 @@ type KnownMerge
 	var slots as Count
 	var reach as Count
 	var names as frozen with ast.ProjectNames
+	var resolves as frozen with ResolveKey
 
 	static function empty() returns KnownMerge
-		return KnownMerge{roots: KnownNodes.create(0), inputs: 0, slots: 0, reach: ast.productWidth, names: freeze(ast.ProjectNames.unbuilt())}
+		return KnownMerge{roots: KnownNodes.create(0), inputs: 0, slots: 0, reach: ast.productWidth, names: freeze(ast.ProjectNames.unbuilt()), resolves: freeze(ResolveKey.unkept)}
 	end 'empty'
 
 	function add(mutates self, known Known)
@@ -342,7 +345,10 @@ type KnownMerge
 		reach = known.reach
 		inputs = table.successor(inputs)
 		roots.push(share(known.root))
-		if known.names.isBuilt() and not names.isBuilt() then names = share(known.names)
+		if known.names.isBuilt() and not names.isBuilt() 'parsed'
+			names = share(known.names)
+			resolves = share(known.resolves)
+		end 'parsed'
 	end 'add'
 end 'KnownMerge'
 

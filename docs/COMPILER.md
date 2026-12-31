@@ -3121,7 +3121,7 @@ it reaches; the lower of a module reads of other modules only the typings of tho
 directly or through the verifies of the modules it names, so it waits for no other module's lower; the inline of a module
 reads the optimized code, the leaves and the function tables of the modules it names, directly or through others (`markNamedClosure`, the set the cache's order
 checks and lowers for a module that is not settled, so none is a module the compile did not reach), whose calls it inlines.
-A module that another names by its typealiases of instances at its top alone (`Resolution.aliasDeps`, which the resolve
+A module that another names by its typealiases of instances at its top alone (`ModuleNaming.aliasDeps`, which the resolve
 records) is read by that one only for the types its aliases stage gives them, and for what the declarations their targets name
 are: so the stages of the namer from the declare on wait, in place of that module's, on the stages of the modules those
 declarations belong to (`ast.stageReads`, from what the named module's resolve recorded of each target, `AliasReach`), and its
@@ -3177,7 +3177,8 @@ reads entries takes the pair (`tt`, `reads`; `ft`, `funcReads`), and one that ma
 also holds the module's `ModuleTables` (the type, function and constant of each declaration, the locals its bodies bind, the
 typealiases a type written `Owner.member` names, and what its extensions add to types, each in the part of the stage that
 decided it); the resolve alone holds its `Resolution`, which every later stage reads in the project as the resolve's product
-(`ast.resolutionOf`, and `ast.nodeDecl` for what a name or a type is bound to); and what else of the module its stage writes
+(`ast.resolutionOf`, and `ast.nodeDecl` for what a name or a type is bound to; `Project.namingAt` for the `ast.ModuleNaming` in it,
+which is all there is of a module whose resolve the build cache's record stands for); and what else of the module its stage writes
 (`ast.Lent`): the module it makes for the parse (`source`, what the parse writes being an `ast.ParsedModule` in `ms.parsed`),
 the tree and the resolution for the resolve (`resolution`), the tree for the check (`tree`), nothing more for the lower, the
 inline and the emit (`tables`). A stage reads its module's tree through `ms.tree()`: the resolve, which rewrites qualified names, and the
@@ -4182,7 +4183,7 @@ the same words where a file is at the root or a directory above it.
 **Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
 its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
-set of modules for each configuration. A compile therefore keeps its entries, checked states, looked records, predictions,
+set of modules for each configuration. A compile therefore keeps its entries, checked states, looked records, records of resolves, predictions,
 `latest` records and names indexes, as records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
 compiler's executable path: `compilers/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
 (`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
@@ -4302,7 +4303,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   `Box` declares a `helper`, and is refused then (E3008); behind a parameter `geo` of type `base.Box`, `geo.Point.parse(4)` names
   the module `geo` until `Box` has a member `Point` (E3964). An edit of the member's signature, value or body shows nothing, since
   the module that meets it is refused. The hidden names of a module itself need not show: the resolve alone meets one, and every
-  compile runs the resolve of every module.
+  module is resolved again after an edit that adds, removes or renames one, since its outline is in the key of every record of a
+  resolve ("Build cache").
 
   Of the lines of the surface that another module's code is made of (a body it copies, and stored code that can panic), those whose place that code
   shows when it runs go in with their line number: a line that holds a panic, or the name of a function that takes the line of its
@@ -4342,8 +4344,9 @@ or changes a record without naming the store's layout. None of the four makes a 
 - **The digest of a generic body** (`ast.Surface.addBody`) holds the name of the function's file and its live lines from its header's
   to its `end`, each with its line number where another module's code shows its place and, in a build that keeps spans, with its
   place by its anchor, as the surface keys the lines it keeps. A comment above the function moves it only where the body shows a
-  line, and one inside it also in a build that keeps spans. The function's anchor key names it. The parse and the resolve of every
-  module run before the order plans, so the digest is known as the keys are made and is never predicted.
+  line, and one inside it also in a build that keeps spans. The function's anchor key names it. Every module is parsed, and
+  resolved or given the record of its resolve, which holds the digest, before the order plans, so the digest is known as the keys are
+  made and is never predicted.
 - **What a module enters** (`ast.EnteredBodies`) is each generic body of another module that one of its stages read: every such read
   goes through one door, `ast.enterBody`, which records it, once, in the order of the search for instances. A module makes the
   instances that its own code asks for and those that their bodies ask for in turn, so the list holds bodies of modules that it does
@@ -4486,7 +4489,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   needs a fresh compile passes `cache: TestCache.cold`. A test that controls the cache contents passes
   `cache: TestCache.dedicated(dir)` with its own directory.
 - **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
-  looked records, predictions (of kind `summary`), `latest` records and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
+  looked records, records of resolves (of kind `resolved`), predictions (of kind `summary`), `latest` records and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
   identity's directory, `<space>-<pid>-<seq>.seg`, named through the pid space door (`ownEntryName`), and after each record
   an index record of fixed size to the index beside it, `<space>-<pid>-<seq>.idx`: the record's kind, key, offset and length,
   with a check over them, so that an index record a write tore fails its check. The record goes first and its index record
@@ -4586,7 +4589,30 @@ or changes a record without naming the store's layout. None of the four makes a 
   module (`ModuleTables.partCount`), and the link takes the entry function's name from the order's plan. Where the compile reads
   its declarations, its check ends where its constants did (`Reach.declared`, `declarationsRead`): in a compile that makes other
   than an executable, and for a module of the runtime or one that declares a foreign type of a library, each with the modules it
-  names.
+  names. The resolve of a loaded module is not made either, where the cache holds its record (below).
+- **The record of a resolve** (of kind `resolved`, `maxon-bin/driver/resolverecord.maxon`) is what a compile reads of the resolution of
+  a module that no module it compiles reaches: its `ast.ModuleNaming` (the modules it depends on, the typealiases that a dependency
+  is named by alone and what each reaches, whether it extends its own types, writes extensions or names tables, the debug streams it
+  names, the modules that hide a name from it), its reads of the target, the digest of its shown text and those of its generic
+  bodies (`ResolvePart`). Modules are written by path, never by number. The resolve task looks its key up first and, on a hit,
+  publishes the module with the record's naming and no table of nodes (`ast.recallNaming`). A reader takes the naming through
+  `Project.namingAt`; `Project.resolutionAt` of a module whose resolve did not run stops the compile, naming the module, in every
+  build. A new read of a resolution between the resolve and the link is so either in the naming or a panic.
+  - **Its key** holds the compile's key base, the module's own path, place and source digest, and one digest of the program that the
+    `parsed` task makes (`resolveProgramOf`): of every module its path, tier, children, whether its directory holds source, and
+    its outline, then the root module, the library's roots, the runtime's source, and the names that the compiler
+    minted. A resolve looks names up in every module, those it does not name among them, so a module that
+    begins to declare, hide or extend a name changes the key of all; an edit of a private body changes the key of its own
+    module alone, unless the body makes the program reach a module of the library that it did not, or reach one no more, which
+    changes the key of all.
+  - **A module with a record that a compiled module reaches** is resolved as its aliases task begins (`resolvedInAliases`), so the
+    graph has no task and no edge for it, and that resolve is held to the record: a part that differs, or a part of the naming that the
+    record leaves out, stops the compile with an internal error naming the module and the part, since the key then leaves out
+    something the resolve reads.
+  - **None is written** for a resolve that reports a diagnostic, in a compile with a parse error, in the lint tier, for a module with
+    files of tests or the runtime's, by a compile that makes no executable, stands on a library compiled before, or is a seed's
+    (`--bootstrap`). A compile that reports an error and took a record is done again with none (`erredOnRecords`), so its diagnostics
+    are an uncached compile's. The compile that speculation has done again takes none either.
 - **The checked state** of a module (a record of kind `checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
   the bodies and later stages left, the parts of its `ModuleTables` from the bodies'
@@ -4703,17 +4729,19 @@ or changes a record without naming the store's layout. None of the four makes a 
   its declarations hold (`check.HeldValues`), as a module that the cache restores holds those defaults judged. Nothing is kept of
   a module that reaches an unconfirmed one, or one whose entry failed (`standsOnUnconfirmed`): no entry, checked state, looked
   record, prediction or `latest` record. A settled module between the two may have given it a digest that the refuted prediction
-  led to, beside the other module's code and facts as they are, so that no key would say what it is made from.
+  led to, beside the other module's code and facts as they are, so that no key would say what it is made from. A compile that took the
+  record of a resolve is done again on any error (above), whatever its facts.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in output order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
   `--reverse-modules`, and the entries a build writes are the same under every hash seed of the compiler and every worker
   count but for the stamp of the library's names index (`build-under-three-hash-seeds-and-at-one-worker-writes-the-same-cache-entries`). `--verify-cache` checks every module and holds the unit, the surface digest, the function table and the final key it
   makes to the entry under its key, and the checked state it makes, its basis's digest included, to the one under its checked key,
-  byte for byte, an internal error naming the module where they differ. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
+  byte for byte, an internal error naming the module where they differ, and it resolves every module and holds its record to the one
+  under its key in the same way. `tools/gate/cachetest`, the gate's cache step, holds builds of edits and of
   both tiers (the compiler's and a program's) on one cache to the uncached builds and to `--verify-cache`.
 
-What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the parse and the resolve of
-every module, the runtime, and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
+What an edit costs (`build maxon-bin`, best of three, 16 cores): with an empty cache 1.9 s; nothing changed 0.38 s (the parse of every module,
+the runtime and the link); a body edited in `diag`, which every module names, 0.39 s; a body in `check` 1.35 s, as
 `check`'s check and lower need those of `ast`, `diag` and `table` again; an export added to `diag` 1.83 s, everything. `test
 maxon-bin/ir` takes 1.1 s with an empty cache and 0.34 s warm. The language server does not read this cache: it keeps the
 checked state of its projects in memory (see "The language server").

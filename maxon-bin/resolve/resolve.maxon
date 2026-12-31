@@ -223,7 +223,7 @@ function isHeldTypeName(name String) returns bool
 end 'isHeldTypeName'
 
 // isTablesTypeName is whether a type written with no qualifier is one of the built-in types of tables, which a program that
-// holds a table writes in some module (Resolution.namesTables).
+// holds a table writes in some module (ast.ModuleNaming.namesTables).
 function isTablesTypeName(name String) returns bool
 	return name == ast.tableTypeName or name == ast.sideTableTypeName or name == "KeyRange" or name == "TableKey"
 end 'isTablesTypeName'
@@ -319,12 +319,12 @@ end 'takeLookup'
 // noteDependency records that the module depends on the module that declares ref, which it names at off, unless that is
 // itself or the built-ins.
 function noteDependency(mutates r Resolver, p ast.Project, ref ast.DeclRef, off diag.U32)
-	if ref.module == r.modID or ref.module == diag.stdlibID or r.res.namesWhole(ref.module, built: not r.inTests) then return
+	if ref.module == r.modID or ref.module == diag.stdlibID or r.res.naming.namesWhole(ref.module, built: not r.inTests) then return
 	if ast.isModuleInstanceAlias(p, ref: ref) 'alias'
-		r.res.addAliasDep(ref.module, offset: off, ordinal: ref.ordinal, built: not r.inTests)
+		r.res.naming.addAliasDep(ref.module, offset: off, ordinal: ref.ordinal, built: not r.inTests)
 		return
 	end 'alias'
-	r.res.addDep(ref.module, offset: off, built: not r.inTests)
+	r.res.naming.addDep(ref.module, offset: off, built: not r.inTests)
 end 'noteDependency'
 
 // bareLookup looks up a name written without a module: a typealias of the type being resolved, else the module's own
@@ -707,7 +707,7 @@ function refuseName(mutates r Resolver, node ast.NodeID, consumes error diag.Com
 	errs.push(error)
 	r.res.refusedNames.insert(node as Count, value: true)
 	let module = try reaches.reached() otherwise return
-	if not r.res.namesWhole(module, built: not r.inTests) then r.res.addDep(module, offset: off, built: not r.inTests)
+	if not r.res.naming.namesWhole(module, built: not r.inTests) then r.res.naming.addDep(module, offset: off, built: not r.inTests)
 end 'refuseName'
 
 // refuseUndeclared reports, at off, that the module which the qualified name written led to declares no name; first is the
@@ -820,7 +820,7 @@ function resolveTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeID, mutate
 	let tName = ast.typeRefName(r.tree, id: tr).clone()
 	let off = r.tree.startOf(tr)
 	if qualCount == 0 'unqual'
-		if isTablesTypeName(tName) then r.res.namesTables = true
+		if isTablesTypeName(tName) then r.res.naming.namesTables = true
 		if let tp = try r.typeParams.find(tName) 'tp'
 			let slot = r.typeParams.valueAt(tp)
 			r.res.bindTypeParam(tr, slot: slot)
@@ -1342,7 +1342,7 @@ function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, ro
 			errs.push(refusal(r, off: off, code: diag.errUnknownType, msg: ast.libraryMessage(p, msg: "for {what} {ast.missingLibraryModule(row)}")))
 			return
 		end 'absent'
-		if holder != r.modID and not r.res.namesWhole(holder, built: not r.inTests) then r.res.addDep(holder, offset: off, built: not r.inTests)
+		if holder != r.modID and not r.res.naming.namesWhole(holder, built: not r.inTests) then r.res.naming.addDep(holder, offset: off, built: not r.inTests)
 		return
 	end 'missing'
 	noteDependency(r, p: p, ref: ref, off: off)
@@ -1668,7 +1668,7 @@ function recordDebugStreamName(mutates r Resolver, callee ast.NodeID, arg ast.No
 	let name = ast.strPartsText(r.tree, partsRef: ast.strLitPartsRef(r.tree, id: arg))
 	if name.isEmpty() or r.streamNames.has(name) then return
 	r.streamNames.insert(name.clone(), value: true)
-	r.res.debugStreamNames.push(name)
+	r.res.naming.debugStreamNames.push(name)
 end 'recordDebugStreamName'
 
 function resolveStructLitExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
@@ -2525,7 +2525,7 @@ function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleInde
 		if not ast.programAvailable(p, owner: p.moduleAt(target).id, from: r.modID) then continue 'modules'
 		// A package's members are the program's to reach: the library sees no layer above it, and the packages name one another.
 		if p.moduleAt(target).tier.isScriptlib and not reachesPackages then continue 'modules'
-		r.res.addDep(p.moduleAt(target).id, offset: 0, built: not r.inTests)
+		r.res.naming.addDep(p.moduleAt(target).id, offset: 0, built: not r.inTests)
 	end 'modules'
 end 'addModuleDeps'
 
@@ -2539,10 +2539,10 @@ function noteDeclaredNeeds(mutates r Resolver, p ast.Project)
 	end 'needs'
 end 'noteDeclaredNeeds'
 
-// noteNeed makes the module depend on the module that need is of, at offset. built is ast.Resolution.addDep's.
+// noteNeed makes the module depend on the module that need is of, at offset. built is ast.ModuleNaming.addDep's.
 function noteNeed(mutates r Resolver, p ast.Project, need ast.UnwrittenNeed, offset diag.U32, built bool)
 	let module = try ast.neededModule(p, from: r.modID, need: need) otherwise return
-	r.res.addDep(module, offset: offset, built: built)
+	r.res.naming.addDep(module, offset: offset, built: built)
 end 'noteNeed'
 
 // noteReadByOthers records what a module that names this one by its typealiases of instances alone reads of it through the
@@ -2563,8 +2563,8 @@ function noteReadByOthers(mutates r Resolver, p ast.Project, d ast.Decl, ordinal
 end 'noteReadByOthers'
 
 function noteExtensionWritten(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
-	r.res.writesExtensions = true
-	r.res.extendsOwnTypes = r.res.extendsOwnTypes and extendsOwnType(r, p: p, xd: xd)
+	r.res.naming.writesExtensions = true
+	r.res.naming.extendsOwnTypes = r.res.naming.extendsOwnTypes and extendsOwnType(r, p: p, xd: xd)
 end 'noteExtensionWritten'
 
 // noteAliasReach records what the target of a typealias of an instance at the top of the module names. A function type is
@@ -2574,7 +2574,7 @@ function noteAliasReach(mutates r Resolver, p ast.Project, ad ast.AliasDecl, ord
 	var reach = ast.AliasReach.new()
 	if ad.instance != 0 then reachOfTypeRef(r, p: p, tr: ad.instance, reach: reach)
 	if ad.fn != 0 then reach.local = true
-	r.res.noteAliasReach(ordinal, reach: reach)
+	r.res.naming.noteAliasReach(ordinal, reach: reach)
 end 'noteAliasReach'
 
 // reachOfTypeRef adds to reach what the type written at tr names, in itself, its type arguments and its elements. A count is
@@ -2614,7 +2614,7 @@ function extendsOwnType(r Resolver, p ast.Project, xd ast.ExtensionDecl) returns
 end 'extendsOwnType'
 
 // enterFile goes on to a declaration of a file of tests, where inTests, or of a file that a build reads. The members noted
-// already are those of the kind of file left alone (ast.Resolution.depSeen).
+// already are those of the kind of file left alone (ast.ModuleNaming.depSeen).
 function enterFile(mutates r Resolver, inTests bool)
 	if r.inTests == inTests then return
 	r.inTests = inTests
@@ -2643,9 +2643,10 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
 		ast.functionEnds(p, ms: ms)
 	end 'eachD'
-	if not r.tree.lostExtensions.isEmpty() then r.res.writesExtensions = true
+	if not r.tree.lostExtensions.isEmpty() then r.res.naming.writesExtensions = true
 	r.surfaces.holdTargets(p, tree: r.tree, resolution: r.res, errs: errs)
 	r.res.surfaceMembers = r.surfaces.takeMembers()
+	r.res.noteHiders()
 	if p.moduleAt(modIdx).tier.isLibrary then refuseLayerCollisions(r, p: p, layer: libraryLayerWord, errs: errs)
 	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
 	noteDeclaredNeeds(r, p: p)

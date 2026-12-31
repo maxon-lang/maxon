@@ -360,6 +360,13 @@ function loadArrayOfDeclaredFunction(mutates r table.CacheReader) returns Array 
 	return a
 end 'loadArrayOfDeclaredFunction'
 
+function storeArrayOfDiagModuleID(mutates w table.CacheWriter, v Array with diag.ModuleID)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		w.word64(item as Word64)
+	end 'items'
+end 'storeArrayOfDiagModuleID'
+
 function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -5179,6 +5186,19 @@ extension ModuleLater
 	end 'cacheLoad'
 end 'ModuleLater'
 
+function storeModuleNaming(mutates w table.CacheWriter, mutates held HeldPlaces, v ModuleNaming)
+	w.word64(v.module as Word64)
+	storeArrayOfModuleDep(w, held: held, v: v.deps)
+	storeIntMapOfBool(w, v: v.depSeen)
+	storeIntMapOfArrayOfDeclOrdinal(w, v: v.aliasDeps)
+	storeIntMapOfAliasReach(w, v: v.aliasReaches)
+	w.flag(v.extendsOwnTypes)
+	w.flag(v.writesExtensions)
+	storeArrayOfString(w, v: v.debugStreamNames)
+	w.flag(v.namesTables)
+	storeArrayOfDiagModuleID(w, v: v.hiders)
+end 'storeModuleNaming'
+
 function storeNameInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v NameInfo)
 	w.word8(v.kind.ordinal as Word64)
 	storePlace(w, held: held, v: v.local as Count, field: "ast.NameInfo.local")
@@ -5688,12 +5708,7 @@ function storeResolution(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeArrayOfTypeParam(w, held: held, v: v.typeParams)
 	storeIntMapOfCount(w, v: v.typeParamSlots)
 	storeIntMapOfCount(w, v: v.extParams)
-	storeArrayOfModuleDep(w, held: held, v: v.deps)
-	storeIntMapOfBool(w, v: v.depSeen)
-	storeIntMapOfArrayOfDeclOrdinal(w, v: v.aliasDeps)
-	storeIntMapOfAliasReach(w, v: v.aliasReaches)
-	w.flag(v.extendsOwnTypes)
-	w.flag(v.writesExtensions)
+	storeModuleNaming(w, held: held, v: v.naming)
 	storeIntMapOfArrayOfString(w, v: v.captures)
 	storeIntMapOfArrayOfString(w, v: v.hiddenPolicyNames)
 	storeArrayOfUnboundName(w, held: held, v: v.unbound)
@@ -5704,8 +5719,6 @@ function storeResolution(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeIntMapOfKeyNames(w, v: v.keys)
 	storeIntMapOfString(w, v: v.shadowingLocals)
 	storeIntMapOfBool(w, v: v.refusedNames)
-	storeArrayOfString(w, v: v.debugStreamNames)
-	w.flag(v.namesTables)
 	storeIntMapOfSendErrorBars(w, v: v.sendErrorBars)
 	storeIntMapOfNodeID(w, held: held, v: v.localBinders, field: "ast.Resolution.localBinders")
 	storeIntMapOfBool(w, v: v.valueHeads)
@@ -6410,6 +6423,23 @@ function basisModuleBasis(mutates held HeldPlaces, v ModuleBasis) returns table.
 	h.addBytes(w.finish())
 	return h.digest()
 end 'basisModuleBasis'
+
+function basisModuleNaming(mutates held HeldPlaces, v ModuleNaming) returns table.Digest
+	var w = table.CacheWriter.new()
+	w.word64(v.module as Word64)
+	storeArrayOfModuleDep(w, held: held, v: v.deps)
+	storeIntMapOfBool(w, v: v.depSeen)
+	storeIntMapOfArrayOfDeclOrdinal(w, v: v.aliasDeps)
+	storeIntMapOfAliasReach(w, v: v.aliasReaches)
+	w.flag(v.extendsOwnTypes)
+	w.flag(v.writesExtensions)
+	storeArrayOfString(w, v: v.debugStreamNames)
+	w.flag(v.namesTables)
+	storeArrayOfDiagModuleID(w, v: v.hiders)
+	var h = table.Hasher.new()
+	h.addBytes(w.finish())
+	return h.digest()
+end 'basisModuleNaming'
 
 function basisNameAnswers(mutates held HeldPlaces, v NameAnswers) returns table.Digest
 	var w = table.CacheWriter.new()

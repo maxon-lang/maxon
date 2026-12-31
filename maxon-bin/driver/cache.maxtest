@@ -1126,6 +1126,13 @@ function comesBack() returns ModuleEdit
 	return ModuleEdit.make("base", before: neverBack, after: "end 'halt'\n")
 end 'comesBack'
 
+// anotherPrivate gives module one more private function, called next, before the one whose header is header: no other module reads it, and it
+// has each resolve its names among the program's anew, so that the build takes no record of a resolve, one more reason to run twice
+// where it is refused (erredOnRecords).
+function anotherPrivate(module String, header String) returns ModuleEdit
+	return ModuleEdit.make(module, before: header, after: "function next() returns bool\n\treturn true\nend 'next'\n\n{header}")
+end 'anotherPrivate'
+
 // fallsOffText is a function called name that gives nothing after the call called, which only one that never comes back may be.
 function fallsOffText(name String, called String) returns String
 	return "export function {name}(n Count) returns Count\n\tif n > 2 then return 1\n\t{called}(n)\nend '{name}'\n"
@@ -1147,9 +1154,9 @@ end 'a build of an edited module that is refused refuses a module that reads wha
 
 test 'a build of an edited module that is refused runs one compile where no other module reads what the edit changed'
 	let modules = [haltingBase(), BesideModule.make("top", text: fallsOffText("two", called: "base.stop")), callsMain("top.two")] as BesideModules
-	expectRefused("cache-refused-apart", modules: modules, edits: [apartRefused()], errors: 1, compiles: 1)
+	expectRefused("cache-refused-apart", modules: modules, edits: [apartRefused(), anotherPrivate("base", header: "function apart()")], errors: 1, compiles: 1)
 	// The edited module is sound, and another is refused.
-	expectRefused("cache-refused-other", modules: modules, edits: [ModuleEdit.make("base", before: "\treturn 1\nend 'apart'", after: "\treturn 2\nend 'apart'"), ModuleEdit.make("top", before: "\tif n > 2 then return 1\n", after: "\tif n > 2 then return \"one\"\n")], errors: 1, compiles: 1)
+	expectRefused("cache-refused-other", modules: modules, edits: [ModuleEdit.make("base", before: "\treturn 1\nend 'apart'", after: "\treturn 2\nend 'apart'"), ModuleEdit.make("top", before: "\tif n > 2 then return 1\n", after: "\tif n > 2 then return \"one\"\n"), anotherPrivate("base", header: "function apart()")], errors: 1, compiles: 1)
 end 'a build of an edited module that is refused runs one compile where no other module reads what the edit changed'
 
 // lendingModules are base, whose apart no module reads, rows, whose Holder has a field with a default that borrows from a temporary, and
@@ -1162,8 +1169,8 @@ end 'lendingModules'
 // so that a build that keeps nothing refuses user as one that restores rows does.
 test 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
 	let leavesOut = ModuleEdit.make("user", before: "\t\tlet xs = rows.numbers(1)\n\t\tlet h = Self\{n: 1, at: rows.walk(xs)\}\n", after: "\t\tlet h = Self\{n: 1\}\n")
-	expectRefused("cache-lends-above", modules: lendingModules(), edits: [ModuleEdit.make("base", before: "\treturn 1\n", after: "\treturn \"one\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
-	expectRefused("cache-lends-own", modules: lendingModules(), edits: [ModuleEdit.make("rows", before: "\treturn 2\n", after: "\treturn \"two\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
+	expectRefused("cache-lends-above", modules: lendingModules(), edits: [ModuleEdit.make("base", before: "\treturn 1\n", after: "\treturn \"one\"\n"), leavesOut.clone(), anotherPrivate("base", header: "function apart()")], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
+	expectRefused("cache-lends-own", modules: lendingModules(), edits: [ModuleEdit.make("rows", before: "\treturn 2\n", after: "\treturn \"two\"\n"), leavesOut.clone(), anotherPrivate("rows", header: "function beside()")], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
 end 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
 
 // StoredRecord is a kind and key that the store of a build cache indexes, the length of its newest record, and the digest of
@@ -1185,7 +1192,7 @@ typealias SealedKinds = Array with SealedKind
 
 // moduleKinds are the kinds of records that the build cache keeps of a module.
 function moduleKinds() returns SealedKinds
-	return SealedKinds from [SealedKind.entry, SealedKind.checked, SealedKind.summary, SealedKind.latest, SealedKind.looked]
+	return SealedKinds from [SealedKind.entry, SealedKind.checked, SealedKind.summary, SealedKind.latest, SealedKind.looked, SealedKind.resolved]
 end 'moduleKinds'
 
 function kindAmong(kind SealedKind, kinds SealedKinds) returns bool

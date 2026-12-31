@@ -754,16 +754,12 @@ end 'MemberRef'
 
 export typealias MemberRefList = Array with MemberRef
 
-export type Resolution
+// ModuleNaming is what a module's resolve found of the other modules that it names, and what else of it the order and the keys of the
+// build cache read: every part of a resolution that a compile may read of a module that it does not resolve, whose names the
+// cache's record of an earlier resolve gives (driver.ResolveRecord). Whatever else a resolution holds is read of a module that was
+// resolved alone (Project.resolutionAt).
+export type ModuleNaming
 	export var module as diag.ModuleID
-	export var decls as NodeDeclMap
-	export var modules as NodeModMap
-	export var becomeNames as NodeBoolMap
-	export var typeParams as TypeParamList
-	export var typeParamSlots as NodeSlotMap
-	// extParams gives for an extension, by its node, the slot of the first of the type parameters it takes from the type it
-	// extends: one for each parameter of that type, in order, each with a node of its own that the extension's code names it by.
-	export var extParams as NodeSlotMap
 	export var deps as ModuleDepList
 	// depSeen is, by the module of each of deps, whether a file that a build reads names it, and not files of tests alone.
 	export var depSeen as NodeBoolMap
@@ -776,28 +772,6 @@ export type Resolution
 	export var extendsOwnTypes as bool
 	// writesExtensions is whether the module writes an extension, or lost text that may have held one.
 	export var writesExtensions as bool
-	export var captures as NodeStrListMap
-	// hiddenPolicyNames are, by the node of a type declaration, the names of the library's policies (ast.headerPolicyNames)
-	// that do not mean the library's at its header (policySpelling).
-	export var hiddenPolicyNames as NodeStrListMap
-	export var unbound as UnboundNameList
-	// hiders are, by the node of a bare name in the body of a type or an extension that only a declaration the module cannot see
-	// and is told of (ast.isConcealed) has, that declaration: the resolve leaves the name unbound, since a method of the enclosing type that the check finds
-	// outranks it, and the check refuses it as hidden (E3008) where nothing answers it.
-	export var hiders as NodeDeclMap
-	// memberRefs are the types written as a member of a type, and memberSlots their places in it by node.
-	export var memberRefs as MemberRefList
-	export var memberSlots as NodeSlotMap
-	// surfaceMembers are those of memberRefs that the surfaces of the module's exported and public declarations name.
-	export var surfaceMembers as SurfaceMemberList
-	// keys are, by enum, the declarations it is a key by, where the library declares them all.
-	export var keys as NodeKeyNamesMap
-	// shadowingLocals are, by the node of a type written after a module's name, `url.URL.parse(...)`, the local, parameter or
-	// field of that name that the module's name was read past (resolve's namesModuleTypeMember).
-	export var shadowingLocals as NodeStrMap
-	// refusedNames are, by their node, the names that the resolve refused: the typeRef of a type, the head of a qualified
-	// name of a value. The check finds no declaration for them as a consequence (nameRefused).
-	export var refusedNames as NodeBoolMap
 	// debugStreamNames are the names that the module's calls of __DebugStream.nameId write, each once, in the order the
 	// resolve meets them, which the order numbers across the program (NameIds).
 	export var debugStreamNames as StringList
@@ -805,42 +779,12 @@ export type Resolution
 	// not, of a program none of whose modules it names does, holds no table, and the check skips what the rules of tables
 	// infer and judge there (the order's tablesReached).
 	export var namesTables as bool
-	// sendErrorBars are what bars a built-in send error from a name, by the node of its `sendError` member.
-	export var sendErrorBars as NodeSendErrorBarsMap
-	// localBinders are, by the node of a name that uses a local, the node that declares it, where the name alone does not
-	// tell: where a loop lends it an element to be changed, where it holds the promise of an async call, whose await may
-	// lend a place to be changed, and where it hides a parameter, another local or a field. Any other use names the one
-	// local, parameter or field of its name.
-	export var localBinders as NodeJumpMap
-	// valueHeads are the names at the head of a member that stand for a local, a parameter or a field, which no type, module
-	// or word of the language of the same name takes over (languageHead).
-	export var valueHeads as NodeBoolMap
+	// hiders are the modules of the declarations of Resolution.hiders, the built-ins' aside, in the order of the names' nodes.
+	export var hiders as ModuleIDList
 
-	export static function new(module diag.ModuleID) returns Resolution
-		let dm = NodeDeclMap.new()
-		let mm = NodeModMap.new()
-		let bm = NodeBoolMap.new()
-		let tps = TypeParamList.create(0)
-		let tpsm = NodeSlotMap.new()
-		let eps = NodeSlotMap.new()
-		let ds = NodeBoolMap.new()
-		let cm = NodeStrListMap.new()
-		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, writesExtensions: false, captures: cm, hiddenPolicyNames: NodeStrListMap.new(), unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), memberSlots: NodeSlotMap.new(), surfaceMembers: SurfaceMemberList.create(0), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedNames: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false, sendErrorBars: NodeSendErrorBarsMap.new(), localBinders: NodeJumpMap.new(), valueHeads: NodeBoolMap.new()}
+	export static function new(module diag.ModuleID) returns ModuleNaming
+		return ModuleNaming{module: module, deps: ModuleDepList.create(0), depSeen: NodeBoolMap.new(), aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, writesExtensions: false, debugStreamNames: StringList.create(0), namesTables: false, hiders: ModuleIDList.create(0)}
 	end 'new'
-
-	export function addTypeParam(mutates self, consumes tp TypeParam) returns Count
-		let slot = typeParams.count()
-		typeParams.push(tp)
-		return slot
-	end 'addTypeParam'
-
-	export function bindTypeParam(mutates self, node NodeID, slot Count)
-		typeParamSlots.insert(node as Count, value: slot)
-	end 'bindTypeParam'
-
-	export function bindDecl(mutates self, node NodeID, consumes d DeclRef)
-		decls.insert(node as Count, value: d)
-	end 'bindDecl'
 
 	// addDep records that the module names a declaration of dep, at offset, other than a typealias of an instance at the top of
 	// dep (addAliasDep). built is whether a file that a build reads names it.
@@ -917,8 +861,96 @@ export type Resolution
 	end 'insertDep'
 
 	function depAt(at Count) returns borrowed ModuleDep
-		return try deps.get(at) otherwise panic("Resolution.deps: an index past the end")
+		return try deps.get(at) otherwise panic("ModuleNaming.deps: an index past the end")
 	end 'depAt'
+end 'ModuleNaming'
+
+// ResolutionSource is where a module's resolution is from: its resolve in this compile; the cache's record of an earlier one, which gives
+// what the module names alone (recalled); or a resolve that ran after the order had read such a record (confirmed).
+export enum ResolutionSource
+	resolved
+	recalled
+	confirmed
+end 'ResolutionSource'
+
+export type Resolution
+	export var module as diag.ModuleID
+	export var decls as NodeDeclMap
+	export var modules as NodeModMap
+	export var becomeNames as NodeBoolMap
+	export var typeParams as TypeParamList
+	export var typeParamSlots as NodeSlotMap
+	// extParams gives for an extension, by its node, the slot of the first of the type parameters it takes from the type it
+	// extends: one for each parameter of that type, in order, each with a node of its own that the extension's code names it by.
+	export var extParams as NodeSlotMap
+	// naming is what the module names of the others (ModuleNaming), which a build may have of the cache's record of an earlier
+	// resolve, and source says where the resolution is from.
+	export var naming as ModuleNaming
+	export var source as ResolutionSource
+	export var captures as NodeStrListMap
+	// hiddenPolicyNames are, by the node of a type declaration, the names of the library's policies (ast.headerPolicyNames)
+	// that do not mean the library's at its header (policySpelling).
+	export var hiddenPolicyNames as NodeStrListMap
+	export var unbound as UnboundNameList
+	// hiders are, by the node of a bare name in the body of a type or an extension that only a declaration the module cannot see
+	// and is told of (ast.isConcealed) has, that declaration: the resolve leaves the name unbound, since a method of the enclosing type that the check finds
+	// outranks it, and the check refuses it as hidden (E3008) where nothing answers it.
+	export var hiders as NodeDeclMap
+	// memberRefs are the types written as a member of a type, and memberSlots their places in it by node.
+	export var memberRefs as MemberRefList
+	export var memberSlots as NodeSlotMap
+	// surfaceMembers are those of memberRefs that the surfaces of the module's exported and public declarations name.
+	export var surfaceMembers as SurfaceMemberList
+	// keys are, by enum, the declarations it is a key by, where the library declares them all.
+	export var keys as NodeKeyNamesMap
+	// shadowingLocals are, by the node of a type written after a module's name, `url.URL.parse(...)`, the local, parameter or
+	// field of that name that the module's name was read past (resolve's namesModuleTypeMember).
+	export var shadowingLocals as NodeStrMap
+	// refusedNames are, by their node, the names that the resolve refused: the typeRef of a type, the head of a qualified
+	// name of a value. The check finds no declaration for them as a consequence (nameRefused).
+	export var refusedNames as NodeBoolMap
+	// sendErrorBars are what bars a built-in send error from a name, by the node of its `sendError` member.
+	export var sendErrorBars as NodeSendErrorBarsMap
+	// localBinders are, by the node of a name that uses a local, the node that declares it, where the name alone does not
+	// tell: where a loop lends it an element to be changed, where it holds the promise of an async call, whose await may
+	// lend a place to be changed, and where it hides a parameter, another local or a field. Any other use names the one
+	// local, parameter or field of its name.
+	export var localBinders as NodeJumpMap
+	// valueHeads are the names at the head of a member that stand for a local, a parameter or a field, which no type, module
+	// or word of the language of the same name takes over (languageHead).
+	export var valueHeads as NodeBoolMap
+
+	export static function new(module diag.ModuleID) returns Resolution
+		let dm = NodeDeclMap.new()
+		let mm = NodeModMap.new()
+		let bm = NodeBoolMap.new()
+		let tps = TypeParamList.create(0)
+		let tpsm = NodeSlotMap.new()
+		let eps = NodeSlotMap.new()
+		let cm = NodeStrListMap.new()
+		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, naming: ModuleNaming.new(module), source: ResolutionSource.resolved, captures: cm, hiddenPolicyNames: NodeStrListMap.new(), unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), memberSlots: NodeSlotMap.new(), surfaceMembers: SurfaceMemberList.create(0), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedNames: NodeBoolMap.new(), sendErrorBars: NodeSendErrorBarsMap.new(), localBinders: NodeJumpMap.new(), valueHeads: NodeBoolMap.new()}
+	end 'new'
+
+	static function from(consumes naming ModuleNaming, source ResolutionSource) returns Resolution
+		var resolution = Resolution.new(naming.module)
+		resolution.naming = naming
+		resolution.source = source
+		return resolution
+	end 'from'
+
+	export function addTypeParam(mutates self, consumes tp TypeParam) returns Count
+		let slot = typeParams.count()
+		typeParams.push(tp)
+		return slot
+	end 'addTypeParam'
+
+	export function bindTypeParam(mutates self, node NodeID, slot Count)
+		typeParamSlots.insert(node as Count, value: slot)
+	end 'bindTypeParam'
+
+	export function bindDecl(mutates self, node NodeID, consumes d DeclRef)
+		decls.insert(node as Count, value: d)
+	end 'bindDecl'
 
 	export function memberRefAt(at Count) returns borrowed MemberRef
 		return try memberRefs.get(at) otherwise panic("Resolution.memberRefs: an index past the end")
@@ -937,6 +969,13 @@ export type Resolution
 	export function typeParamAt(at Count) returns borrowed TypeParam
 		return try typeParams.get(at) otherwise panic("Resolution.typeParams: an index past the end")
 	end 'typeParamAt'
+
+	// noteHiders records the modules of the declarations of hiders (ModuleNaming.hiders), once the resolve has met them all.
+	export function noteHiders(mutates self)
+		for i in hiders.inKeyOrder() 'hiders'
+			if hiders.valueAt(i).module != diag.stdlibID then naming.hiders.push(hiders.valueAt(i).module)
+		end 'hiders'
+	end 'noteHiders'
 
 	// policySpelling is how the header of the type declaration at td writes the library's policy name policy: bare, or
 	// qualified where the bare name means something else there.

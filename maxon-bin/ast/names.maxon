@@ -223,16 +223,34 @@ export type ProjectNames
 	end 'isRequirement'
 end 'ProjectNames'
 
-// An UnseenExtension is an extension of module that adds a member to owner and that the module which lacks the member does
-// not see (ExtensionSource). atHome is whether a module that reaches module would see it.
+// An UnseenExtension is an extension of module, its declaration at place, that adds a member to owner and that the module which
+// lacks the member does not see (ExtensionSource).
 export type UnseenExtension
 	export var module as diag.ModuleID
 	export var owner as diag.ExtendedOwner
-	export var atHome as bool
+	let place as Count
 
-	static function make(module diag.ModuleID, consumes owner diag.ExtendedOwner, atHome bool) returns UnseenExtension
-		return UnseenExtension{module: module, owner: owner, atHome: atHome}
+	static function make(module diag.ModuleID, consumes owner diag.ExtendedOwner, place Count) returns UnseenExtension
+		return UnseenExtension{module: module, owner: owner, place: place}
 	end 'make'
+
+	// isAtHome is whether a module that reaches module sees the extension (check.extensionAtHome of the declarations alone, where the
+	// extended type is owner). It asks the resolve of module, which the build cache may stand for: a module that the compile
+	// checks asks it of those it reaches alone, and a refusal's message of any (driver, nameUnnamedModules).
+	export function isAtHome(p Project) returns bool
+		if owner.declaredIn == module then return true
+		let host = moduleWithId(p, modID: module)
+		match host.declAt(place) 'd'
+			extensionDecl(xd) then return clauseNamesOwnInterface(p, module: module, tree: host.tree, xd: xd)
+			funcDecl or
+			constDecl or
+			typeDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl panic("ast: the extension kept at {place} is another declaration")
+		end 'd'
+	end 'isAtHome'
 end 'UnseenExtension'
 
 export typealias UnseenExtensions = Array with UnseenExtension
@@ -252,9 +270,9 @@ end 'unseenExtension'
 function collectUnseen(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember, isStatic bool, mutates found UnseenExtensions)
 	if host.id == from or namesModule(p, from: from, named: host.id) then return
 	let reached = moduleWithId(p, modID: from).tables.hasHome(host.id)
-	for decl in host.decls 'decls'
+	for (place, decl) in host.decls.enumerated() 'decls'
 		match decl 'd'
-			extensionDecl(xd) then addUnseen(p, host: host, xd: xd, lacked: lacked, isStatic: isStatic, reached: reached, found: found)
+			extensionDecl(xd) then addUnseen(p, host: host, xd: xd, place: place as Count, lacked: lacked, isStatic: isStatic, reached: reached, found: found)
 			funcDecl or
 			constDecl or
 			typeDecl or
@@ -267,9 +285,10 @@ function collectUnseen(p Project, host Module, from diag.ModuleID, lacked diag.L
 	end 'decls'
 end 'collectUnseen'
 
-function addUnseen(p Project, host Module, xd ExtensionDecl, lacked diag.LackedMember, isStatic bool, reached bool, mutates found UnseenExtensions)
-	let candidate = try extensionAdding(p, m: host, xd: xd, lacked: lacked, isStatic: isStatic) otherwise return
-	if not (reached and candidate.atHome) then found.push(candidate)
+function addUnseen(p Project, host Module, xd ExtensionDecl, place Count, lacked diag.LackedMember, isStatic bool, reached bool, mutates found UnseenExtensions)
+	if not addsWritable(xd, member: lacked.name, isStatic: isStatic) then return
+	let candidate = UnseenExtension.make(host.id, owner: try ownerExtended(host, xd: xd, owners: lacked.owners) otherwise return, place: place)
+	if not (reached and candidate.isAtHome(p)) then found.push(candidate)
 end 'addUnseen'
 
 // unseenExtensionOf is unseenExtension of the member lacked, as a value may have it and as a type may.
@@ -284,9 +303,9 @@ export function unseenExtensionOf(p Project, host Module, from diag.ModuleID, la
 end 'unseenExtensionOf'
 
 // isAddedUnnamed is whether a module of the library that the compile parsed adds the member that the module of the library
-// from lacks, and from does not see it (unseenExtension). It reads what the modules declare as they are parsed (ProjectNames),
-// which every module may, so it holds nothing back: only an error that refuses the build asks it, after which no compile keeps a
-// module.
+// from lacks, and from does not see it (hasUnseenExtension). It reads what the modules declare as they are parsed (ProjectNames),
+// which every module may, and the resolves of those alone that from reaches, which ran before from's stages. Only an error that
+// refuses the build asks it, after which no compile keeps a module.
 export function isAddedUnnamed(p Project, from diag.ModuleID, lacked diag.LackedMember) returns bool
 	if not isLibraryModule(p, modID: from) then return false
 	for host in p.heldNames().extensionHostsOf(lacked.name) 'hosts'
@@ -299,20 +318,11 @@ end 'isAddedUnnamed'
 
 // namesModule is whether the module from names the module named.
 function namesModule(p Project, from diag.ModuleID, named diag.ModuleID) returns bool
-	for dep in p.resolutionAt(modIndex(from)).deps 'deps'
+	for dep in p.namingAt(modIndex(from)).deps 'deps'
 		if dep.module == named then return true
 	end 'deps'
 	return false
 end 'namesModule'
-
-// extensionAdding is the extension xd of the module m where it adds the member lacked to one of its owners.
-function extensionAdding(p Project, m Module, xd ExtensionDecl, lacked diag.LackedMember, isStatic bool) returns UnseenExtension throws Miss
-	if not addsWritable(xd, member: lacked.name, isStatic: isStatic) then throw Miss.notFound
-	let owner = try ownerExtended(m, xd: xd, owners: lacked.owners)
-	// check.extensionAtHome of the declarations alone, where the extended type is owner.
-	let atHome = owner.declaredIn == m.id or clauseNamesOwnInterface(p, module: m.id, tree: m.tree, xd: xd)
-	return UnseenExtension.make(m.id, owner: owner, atHome: atHome)
-end 'extensionAdding'
 
 // ownerExtended is the one of owners that the extension xd of the module m extends. The name of a type that m
 // declares means that type there, and no other type of the name.

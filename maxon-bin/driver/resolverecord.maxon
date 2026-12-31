@@ -1,0 +1,416 @@
+// The record of a module's resolve: what the order, the keys and the link read of it (ast.ModuleNaming, with the digests of the module's
+// public text and generic bodies and its reads of the target), kept in the build cache, so that a module whose unit the cache holds and
+// that nothing compiled reaches is never resolved.
+//
+// A resolve looks names up in the whole program: a name that a module the reader does not name begins to declare, to hide or to
+// extend changes its answer. So the key holds, beside the module's source, what every module of the program declares, by its outline,
+// and the tree of the modules (resolveProgramOf). An edit of a private body leaves every other module's key as it was, and an edit of
+// a declaration has every module resolved once more. A record names a module by its path, as another compile may number it otherwise.
+//
+// A module that took a record and that a module to be compiled reaches is resolved as its aliases begin (resolvedInAliases), where the
+// view holds all that a resolve reads, and that resolve is held to the record: a difference is a fault of the key.
+
+let resolvedMagic = "maxon module cache resolve"
+
+let resolvedFormat = 1 as Count
+
+// ResolveKey is the key that a module's resolve is kept under, or the part of every such key that holds the whole program
+// (resolveProgramOf): none where the module, or the compile, takes and makes no record.
+union ResolveKey
+	unkept
+	kept(key table.Digest)
+
+	function digest() returns table.Digest throws Miss
+		return match self 'key'
+			kept(key) gives key.clone()
+			unkept throws Miss.notFound
+		end 'key'
+	end 'digest'
+end 'ResolveKey'
+
+// RecalledResolve is the contents of the record that a module took in place of its resolve, which the resolve that follows is held to.
+union RecalledResolve
+	none
+	taken(contents String)
+
+	function isTaken() returns bool
+		return match self 'recalled'
+			taken gives true
+			none gives false
+		end 'recalled'
+	end 'isTaken'
+
+	function contents() returns String throws Miss
+		return match self 'recalled'
+			taken(contents) gives contents.clone()
+			none throws Miss.notFound
+		end 'recalled'
+	end 'contents'
+end 'RecalledResolve'
+
+// ResolvePart is a part of a record, each laid out apart, so that a difference between two is told by the part it is in.
+enum ResolvePart
+	deps
+	aliasDeps
+	aliasReaches
+	extendsOwnTypes
+	writesExtensions
+	namesTables
+	debugStreamNames
+	hiders
+	targetReads
+	shown
+	bodies
+end 'ResolvePart'
+
+// ResolveRecord is what a record holds.
+type ResolveRecord
+	var naming as ast.ModuleNaming
+	var targetReads as ast.TargetReads
+	var shown as table.Digest
+	var bodies as frozen with FunctionTable
+
+	static function make(consumes naming ast.ModuleNaming, consumes targetReads ast.TargetReads, consumes shown table.Digest, consumes bodies frozen with FunctionTable) returns ResolveRecord
+		return ResolveRecord{naming: naming, targetReads: targetReads, shown: shown, bodies: bodies}
+	end 'make'
+
+	// bytes are the contents of the record, which names modules by their paths in modules.
+	function bytes(modules backend.UnitModules) returns ByteArray
+		var w = table.ByteWriter.new()
+		for part in ResolvePart.allCases 'parts'
+			w.run(partBytes(part, modules: modules))
+		end 'parts'
+		return w.bytes
+	end 'bytes'
+
+	function partBytes(part ResolvePart, modules backend.UnitModules) returns ByteArray
+		if part == ResolvePart.targetReads 'stored'
+			var stored = table.CacheWriter.new()
+			ast.storeTargetReads(stored, v: targetReads)
+			return stored.finish()
+		end 'stored'
+		var w = table.ByteWriter.new()
+		match part 'part'
+			deps then writeDeps(w, naming: naming, modules: modules)
+			aliasDeps then writeAliasDeps(w, naming: naming, modules: modules)
+			aliasReaches then writeAliasReaches(w, naming: naming, modules: modules)
+			extendsOwnTypes then w.flag(naming.extendsOwnTypes)
+			writesExtensions then w.flag(naming.writesExtensions)
+			namesTables then w.flag(naming.namesTables)
+			debugStreamNames then writeNames(w, names: naming.debugStreamNames)
+			hiders then writeHiders(w, naming: naming, modules: modules)
+			shown then w.digest(shown)
+			bodies then w.text(bodies.rows)
+			targetReads then panic("driver: the reads of the target are laid out by their own store")
+		end 'part'
+		return w.bytes
+	end 'partBytes'
+
+	// readPart reads part, laid out as text, into the record.
+	function readPart(mutates self, part ResolvePart, consumes text String, modules backend.UnitModules, key table.Digest)
+		if part == ResolvePart.targetReads 'stored'
+			var stored = table.CacheReader.of(text)
+			targetReads = ast.TargetReads.cacheLoad(stored)
+			if stored.broken or not stored.atEnd() then panic("driver: the record of a resolve under {key.hex()} holds the bytes it was written with, and its {part.name} do not load")
+			return
+		end 'stored'
+		var r = table.ByteReader.of(text)
+		match part 'part'
+			deps then readDeps(r, naming: naming, modules: modules)
+			aliasDeps then readAliasDeps(r, naming: naming, modules: modules)
+			aliasReaches then readAliasReaches(r, naming: naming, modules: modules)
+			extendsOwnTypes then naming.extendsOwnTypes = r.flag()
+			writesExtensions then naming.writesExtensions = r.flag()
+			namesTables then naming.namesTables = r.flag()
+			debugStreamNames then naming.debugStreamNames = readNames(r)
+			hiders then readHiders(r, naming: naming, modules: modules)
+			shown then shown = r.digest()
+			bodies then bodies = freeze(FunctionTable.of(r.text()))
+			targetReads then panic("driver: the reads of the target are loaded by their own store")
+		end 'part'
+		requireWhole(r, kind: SealedKind.resolved, key: key)
+	end 'readPart'
+end 'ResolveRecord'
+
+function writeDeps(mutates w table.ByteWriter, naming ast.ModuleNaming, modules backend.UnitModules)
+	w.count(naming.deps.count())
+	for dep in naming.deps 'deps'
+		w.text(modules.pathOf(dep.module))
+		w.count(dep.offset as Count)
+		w.flag(not naming.isNamedByTestsAlone(dep.module))
+	end 'deps'
+end 'writeDeps'
+
+function readDeps(mutates r table.ByteReader, mutates naming ast.ModuleNaming, modules backend.UnitModules)
+	let n = r.items()
+	for _ in 0 upto n 'deps'
+		let module = modules.moduleOf(r.text())
+		let offset = try r.word() as diag.U32 otherwise panic("driver: the record of a resolve names a module past the end of its text")
+		naming.addDep(module, offset: offset, built: r.flag())
+	end 'deps'
+end 'readDeps'
+
+// writeAliasDeps lays out the typealiases of each module of deps that is named by them alone, in the order of deps.
+function writeAliasDeps(mutates w table.ByteWriter, naming ast.ModuleNaming, modules backend.UnitModules)
+	w.count(naming.aliasDeps.count())
+	for dep in naming.deps 'deps'
+		let slot = try naming.aliasDeps.find(ast.modIndex(dep.module)) otherwise continue 'deps'
+		w.text(modules.pathOf(dep.module))
+		writeOrdinals(w, ordinals: naming.aliasDeps.valueAt(slot))
+	end 'deps'
+end 'writeAliasDeps'
+
+function readAliasDeps(mutates r table.ByteReader, mutates naming ast.ModuleNaming, modules backend.UnitModules)
+	let n = r.items()
+	for _ in 0 upto n 'deps'
+		let module = modules.moduleOf(r.text())
+		naming.aliasDeps.insert(ast.modIndex(module), value: readOrdinals(r))
+	end 'deps'
+end 'readAliasDeps'
+
+function writeAliasReaches(mutates w table.ByteWriter, naming ast.ModuleNaming, modules backend.UnitModules)
+	w.count(naming.aliasReaches.count())
+	for slot in naming.aliasReaches.inKeyOrder() 'aliases'
+		w.count(naming.aliasReaches.keyAt(slot))
+		w.flag(naming.aliasReaches.valueAt(slot).local)
+		w.count(naming.aliasReaches.valueAt(slot).modules.count())
+		for m in naming.aliasReaches.valueAt(slot).modules 'modules'
+			w.text(modules.pathOf(try m as diag.ModuleID otherwise panic("driver: a module past the handles")))
+		end 'modules'
+		writeOrdinals(w, ordinals: naming.aliasReaches.valueAt(slot).aliases)
+	end 'aliases'
+end 'writeAliasReaches'
+
+function readAliasReaches(mutates r table.ByteReader, mutates naming ast.ModuleNaming, modules backend.UnitModules)
+	let n = r.items()
+	for _ in 0 upto n 'aliases'
+		let ordinal = ordinalIn(r)
+		var reach = ast.AliasReach.new()
+		reach.local = r.flag()
+		let named = r.items()
+		for _ in 0 upto named 'modules'
+			reach.modules.push(ast.modIndex(modules.moduleOf(r.text())))
+		end 'modules'
+		reach.aliases = readOrdinals(r)
+		naming.noteAliasReach(ordinal, reach: reach)
+	end 'aliases'
+end 'readAliasReaches'
+
+function writeOrdinals(mutates w table.ByteWriter, ordinals ast.OrdinalList)
+	w.count(ordinals.count())
+	for ordinal in ordinals 'ordinals'
+		w.count(ordinal as Count)
+	end 'ordinals'
+end 'writeOrdinals'
+
+function readOrdinals(mutates r table.ByteReader) returns ast.OrdinalList
+	var ordinals = ast.OrdinalList.create(0)
+	let n = r.items()
+	for _ in 0 upto n 'ordinals'
+		ordinals.push(ordinalIn(r))
+	end 'ordinals'
+	return ordinals
+end 'readOrdinals'
+
+function ordinalIn(mutates r table.ByteReader) returns ast.DeclOrdinal
+	return try r.word() as ast.DeclOrdinal otherwise panic("driver: the record of a resolve names a declaration past the ordinals")
+end 'ordinalIn'
+
+function writeNames(mutates w table.ByteWriter, names ast.StringList)
+	w.count(names.count())
+	for name in names 'names'
+		w.text(name)
+	end 'names'
+end 'writeNames'
+
+function readNames(mutates r table.ByteReader) returns ast.StringList
+	var names = ast.StringList.create(0)
+	let n = r.items()
+	for _ in 0 upto n 'names'
+		names.push(r.text())
+	end 'names'
+	return names
+end 'readNames'
+
+function writeHiders(mutates w table.ByteWriter, naming ast.ModuleNaming, modules backend.UnitModules)
+	w.count(naming.hiders.count())
+	for module in naming.hiders 'hiders'
+		w.text(modules.pathOf(module))
+	end 'hiders'
+end 'writeHiders'
+
+function readHiders(mutates r table.ByteReader, mutates naming ast.ModuleNaming, modules backend.UnitModules)
+	let n = r.items()
+	for _ in 0 upto n 'hiders'
+		naming.hiders.push(modules.moduleOf(r.text()))
+	end 'hiders'
+end 'readHiders'
+
+// readResolve is the record of the module, kept under key, whose contents are contents.
+function readResolve(contents String, module diag.ModuleID, modules backend.UnitModules, key table.Digest) returns ResolveRecord
+	var record = ResolveRecord.make(ast.ModuleNaming.new(module), targetReads: ast.TargetReads.none(), shown: table.Digest.none(), bodies: freeze(FunctionTable.none()))
+	var r = table.ByteReader.of(contents.clone())
+	for part in ResolvePart.allCases 'parts'
+		record.readPart(part, text: r.text(), modules: modules, key: key)
+	end 'parts'
+	requireWhole(r, kind: SealedKind.resolved, key: key)
+	return record
+end 'readResolve'
+
+// differingPart is the first part that the contents kept and made of two records of one module hold otherwise.
+function differingPart(kept String, made ByteArray) returns ResolvePart throws Miss
+	var before = table.ByteReader.of(kept.clone())
+	var after = table.ByteReader.of(String.from(made.clone()))
+	for part in ResolvePart.allCases 'parts'
+		if before.text() != after.text() then return part
+	end 'parts'
+	throw Miss.notFound
+end 'differingPart'
+
+// keepsResolves is whether the compile c takes and makes records of resolves: a build of an executable on the build cache that has a
+// task of every module but the runtime's. The lint tier reads more of a resolve than a record holds, a program on a library
+// compiled before it reads modules that no key here holds, and a compile by a seed keeps out of what the compilers after it read.
+function keepsResolves(c Compile) returns bool
+	return c.cache.enabled() and c.goal == Goal.executable and c.taker.isBuild() and not c.options.bootstrap and not c.options.checksTier(diag.CodeTier.lint) and not c.onLibrary()
+end 'keepsResolves'
+
+// resolveProgramOf is what the key of every resolve of the compile holds of the whole program p, once every module is parsed: each
+// module in the project's order, with its path, its tier, its children, whether its directory holds source, which tells a module of the
+// library from a group directory where neither is parsed, and its outline; the roots that a qualified name starts from; and the
+// names that the compiler wrote into the program. A parse that found an error may have lost names that no outline tells, so a
+// compile with one keeps none.
+function resolveProgramOf(c Compile, p ast.Project, known Known) returns ResolveKey
+	if not keepsResolves(c) then return ResolveKey.unkept
+	var h = table.Hasher.new()
+	h.addCount(p.moduleCount())
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		h.addText(module.path)
+		ast.digestModuleTier(h, v: module.tier)
+		h.addBool(module.filePaths.isEmpty())
+		h.addCount(module.childNames.count())
+		for (i, child) in module.childNames.enumerated() 'children'
+			h.addText(child)
+			h.addCount(ast.modIndex(table.itemAt(module.childIDs, at: i as Count)))
+		end 'children'
+		if not c.compiled.compiles(m) 'before'
+			if not module.tier.isRuntime then return ResolveKey.unkept
+			h.addDigest(module.sourceDigest)
+			continue 'modules'
+		end 'before'
+		let parsed = known.at(c.compiled.slotOf(m)).segments() >= segmentsUpTo(Stage.parse)
+		if parsed and not known.at(c.compiled.slotOf(m)).digests.parsedClean then return ResolveKey.unkept
+		h.addBool(parsed)
+		h.addDigest(known.outlineAt(c.compiled.slotOf(m)))
+	end 'modules'
+	h.addCount(ast.modIndex(p.rootModule))
+	addLibraryRoot(h, root: p.library)
+	addLibraryRoot(h, root: p.scriptlib)
+	h.addCount(c.options.minted.count())
+	for name in c.options.minted 'minted'
+		h.addText(name)
+	end 'minted'
+	return ResolveKey.kept(h.digest())
+end 'resolveProgramOf'
+
+function addLibraryRoot(mutates h table.Hasher, root ast.LibraryRoot)
+	h.addBool(root.isLoaded())
+	match root 'root'
+		loaded(module) then h.addCount(ast.modIndex(module))
+		absent then return
+	end 'root'
+end 'addLibraryRoot'
+
+// resolveKeyOf is the key of the resolve of the module of work. A module with files of tests has none, as what its resolve met of them
+// is in no record, nor has the runtime's, which names no module, nor one at a place that the cache keeps nothing of.
+function resolveKeyOf(c Compile, work ModuleWork, p ast.Project, known Known) returns ResolveKey
+	let program = try known.resolves.digest() otherwise return ResolveKey.unkept
+	let m = ast.modIndex(work.home.module)
+	if p.moduleAt(m).tier.isRuntime or holdsTests(p.moduleAt(m), minted: c.options.minted) then return ResolveKey.unkept
+	var h = table.Hasher.new()
+	h.addDigest(c.cache.base)
+	h.addDigest(program)
+	match work.digests.place 'place'
+		kept(digest) then h.addDigest(digest)
+		unkept then return ResolveKey.unkept
+	end 'place'
+	h.addText(p.moduleAt(m).path)
+	h.addDigest(work.digests.source)
+	return ResolveKey.kept(h.digest())
+end 'resolveKeyOf'
+
+function keptResolve(c Compile, key ResolveKey) returns String throws Miss
+	var file = try c.cache.get(SealedKind.resolved, key: try key.digest(), check: ContentsCheck.onRead)
+	return file.text.sliceBytes(file.start, endPos: file.text.byteLength()).clone()
+end 'keptResolve'
+
+// recallResolve gives the module of work what the record contents of its resolve, kept under key, holds in place of the resolve,
+// and its product.
+function recallResolve(c Compile, mutates work ModuleWork, p ast.Project, consumes contents String, key ResolveKey) returns frozen with Product
+	let digest = try key.digest() otherwise panic("driver: the record of a resolve that has no key")
+	let record = readResolve(contents, module: work.home.module, modules: c.cache.modules, key: digest)
+	work.home.noteNamed(p, named: record.naming)
+	work.home.recallNaming(record.naming, reads: record.targetReads)
+	work.digests.shown = record.shown.clone()
+	work.digests.bodies = share(record.bodies)
+	work.recalled = RecalledResolve.taken(contents)
+	return work.product(segmentsUpTo(Stage.resolve))
+end 'recallResolve'
+
+// holdToResolve holds made, the record of the resolve of the module of work, to the contents kept of the cache's under its key. The
+// digest of the naming holds a part that a record leaves out.
+function holdToResolve(c Compile, work ModuleWork, made ResolveRecord, kept String, key table.Digest)
+	if let part = try differingPart(kept, made: made.bytes(c.cache.modules)) 'differs'
+		panic("driver: the resolve of {work.display} makes another {part.name} than the build cache's record under its key holds, so its key leaves out something the resolve reads")
+	end 'differs'
+	let recalled = readResolve(kept, module: work.home.module, modules: c.cache.modules, key: key)
+	if not ast.namingDigest(recalled.naming).equals(ast.namingDigest(made.naming)) then panic("driver: the resolve of {work.display} names what the build cache's record of it does not hold (ast.ModuleNaming), so the record leaves out a part of it (ResolvePart)")
+end 'holdToResolve'
+
+// keepResolve keeps the record of the resolve that ended with ms, which found no error, under key, held to the one that is there where
+// the module took it or the compile verifies the cache.
+function keepResolve(c Compile, work ModuleWork, ms ast.ModuleState, key ResolveKey)
+	let digest = try key.digest() otherwise return
+	if ms.testsMet != ast.TestsMet.nothing or not ms.testsCollisions.isEmpty() or not ms.entered.list.isEmpty() then panic("driver: the resolve of {work.display}, which holds no test, met one or entered a generic body, which its record does not say")
+	let made = ResolveRecord.make(ms.resolution.naming.clone(), targetReads: ms.targetReads.clone(), shown: work.digests.shown.clone(), bodies: share(work.digests.bodies))
+	if let taken = try work.recalled.contents() 'taken'
+		holdToResolve(c, work: work, made: made, kept: taken, key: digest)
+		return
+	end 'taken'
+	if c.cache.verifies 'verified'
+		if let kept = try keptResolve(c, key: key) 'kept'
+			holdToResolve(c, work: work, made: made, kept: kept, key: digest)
+			return
+		end 'kept'
+	end 'verified'
+	c.cache.put(SealedKind.resolved, key: digest, contents: made.bytes(c.cache.modules))
+end 'keepResolve'
+
+// resolvedInAliases resolves the module of work, which took the record of its resolve and which a module to be compiled reaches, before
+// its aliases, and gives what the task then knows: known, with that resolve's product of the module.
+function resolvedInAliases(c Compile, mutates work ModuleWork, m Count, known Known, reader String, mutates timing TaskTiming) returns Known
+	var found = diag.ErrorList.create(0)
+	work.home.startResolveAgain()
+	let product = resolveTask(c, work: work, known: known, reader: reader, timing: timing, errs: found)
+	if not found.isEmpty() then panic("driver: the resolve of {work.display} reports {found.get(0).code}, though the build cache holds its record, which no resolve that finds an error makes, so its key leaves out something the resolve reads")
+	work.recalled = RecalledResolve.none
+	return knownWith(c, known: known, m: m, product: product)
+end 'resolvedInAliases'
+
+// erredOnRecords is whether a compile that knows known reports an error, one of errors, by task, or of errs, though a module took the
+// record of its resolve: what an error says of the program may read more of a resolution than a record holds, so the compile is done
+// again without records.
+function erredOnRecords(known Known, errors ErrorLists, errs diag.ErrorList) returns bool
+	var erred = not errs.isEmpty()
+	for found in errors 'tasks'
+		erred = erred or not found.isEmpty()
+	end 'tasks'
+	return erred and tookRecord(known)
+end 'erredOnRecords'
+
+function tookRecord(known Known) returns bool
+	for k in 0 upto known.count() 'modules'
+		if known.at(k).model.readsRecord() then return true
+	end 'modules'
+	return false
+end 'tookRecord'

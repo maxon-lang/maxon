@@ -1206,7 +1206,7 @@ end 'StageReads'
 // (docs/COMPILER.md, "The modules phase").
 export function stageReads(p Project, m Count) returns StageReads
 	requireOneView(p)
-	let res = p.resolutionAt(m)
+	let res = p.namingAt(m)
 	var stage = StageReads.none()
 	for dep in res.deps 'deps'
 		let d = modIndex(dep.module)
@@ -1217,7 +1217,7 @@ export function stageReads(p Project, m Count) returns StageReads
 				for k in reached 'reached'
 					pushModule(stage.reads, m: k)
 					let through = try k as diag.ModuleID otherwise panic("a module past the handles")
-					if named and not p.resolutionAt(d).isNamedByTestsAlone(through) then pushModule(stage.built, m: k)
+					if named and not p.namingAt(d).isNamedByTestsAlone(through) then pushModule(stage.built, m: k)
 				end 'reached'
 				stage.shown.push(d)
 				continue 'deps'
@@ -1233,7 +1233,7 @@ end 'stageReads'
 // the module's own typealiases of instances that they name, and is whether those targets name no other declaration of the
 // module and the module extends only types and interfaces it declares.
 function aliasReach(p Project, module Count, aliases OrdinalList, mutates reached ModuleIndexes) returns bool
-	let res = p.resolutionAt(module)
+	let res = p.namingAt(module)
 	if not res.extendsOwnTypes then return false
 	var pending = aliases.clone()
 	var visited = OrdinalList.create(0)
@@ -1313,7 +1313,7 @@ end 'reachOf'
 export function closeNamed(p Project, fence F, mutates pending ModuleIndexes, mutates places ModulePlaces, mutates reached ModuleIndexes) uses F where F implements ReachFence
 	while pending.count() > 0 'closure'
 		let from = pending.pop()
-		for dep in p.resolutionAt(from).deps 'deps'
+		for dep in p.namingAt(from).deps 'deps'
 			let d = modIndex(dep.module)
 			if fence.passes(d) and not places.has(d) 'reached'
 				places.insert(d, value: reached.count())
@@ -1329,7 +1329,7 @@ export function closeReach(p Project, mutates reached Array with bool, consumes 
 	var left = pending
 	while left.count() > 0 'reach'
 		let at = left.pop()
-		for dep in p.resolutionAt(at).deps 'deps'
+		for dep in p.namingAt(at).deps 'deps'
 			let d = modIndex(dep.module)
 			if not (try reached.get(d) otherwise panic("reached: index out of range")) 'new'
 				try reached.set(d, value: true) otherwise panic("reached: index out of range")
@@ -1845,12 +1845,24 @@ export type Project
 		return try typings.get(at - n) otherwise panic("Project.typings: an index past the end")
 	end 'typingAt'
 
+	// resolutionAt is the resolution of the module at at. A read of one that the build cache's record stands for stops the compile, as
+	// the record holds nothing of it but what the module names (namingAt).
 	export function resolutionAt(at Count) returns borrowed frozen with Resolution
+		if heldResolutionAt(at).source == ResolutionSource.recalled then panic("ast: a read of the resolution of module {self.moduleAt(at).display()}, whose resolve did not run, as the build cache holds its record")
+		return heldResolutionAt(at)
+	end 'resolutionAt'
+
+	// namingAt is what the module at at names (ModuleNaming), whether its resolve ran or the build cache holds its record.
+	export function namingAt(at Count) returns borrowed ModuleNaming
+		return heldResolutionAt(at).naming
+	end 'namingAt'
+
+	function heldResolutionAt(at Count) returns borrowed frozen with Resolution
 		if views.count() > 0 then return views.get(0).resolutionAt(at)
 		let n = prefix.resolutions.count()
 		if at < n then return prefix.resolutions.get(at)
 		return try resolutions.get(at - n) otherwise panic("Project.resolutions: an index past the end")
-	end 'resolutionAt'
+	end 'heldResolutionAt'
 
 	export function moduleCount() returns Count
 		if views.count() > 0 then return views.get(0).base.compiled.moduleCount()

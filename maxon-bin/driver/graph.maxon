@@ -761,6 +761,11 @@ type Run
 		return false
 	end 'doneAgain'
 
+	// lastKnown is what the run's last task knew.
+	function lastKnown() returns borrowed Known
+		return (try outcomes.get(table.predecessor(outcomes.count())) otherwise panic("driver: a run of no task")).known
+	end 'lastKnown'
+
 	// generated is what the generate stage lowered, which is nothing when the check did not end without errors: the IR as
 	// lowered of a compile that keeps it or that makes no code.
 	function generated(mutates self) returns Generated
@@ -938,7 +943,9 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	putHomes(run, p: p)
 	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), options: options, p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
-	nameUnnamedModules(p, memory: memory, errs: errs)
+	// A run that took a record of a resolve is done again where it reports an error (erredOnRecords): its messages are not made, as they
+	// ask the resolves of modules that nothing it compiled reaches.
+	if not tookRecord(run.lastKnown()) then nameUnnamedModules(p, memory: memory, errs: errs)
 	endUnchecked(run, p: p)
 	endCheck(run)
 	return run
@@ -1019,7 +1026,7 @@ function chargeTask(mutates timings Timings, stage Stage, module Count, timing T
 		timings.addProject(stage.ordinal, nanos: timing.nanos, allocations: timing.allocations)
 	end 'ofProject'
 	timings.addTask(timing.lower, emitted: timing.emit, inlined: timing.inlined, ranged: timing.ranges, lowersModule: timing.lowered, lines: timing.lines, keptChecked: timing.kept, shares: timing.shares)
-	timings.addWork(timing.parsed, declarations: timing.declarationsEntered, bodies: timing.bodiesChecked)
+	timings.addWork(timing.parsed, resolved: timing.resolved, declarations: timing.declarationsEntered, bodies: timing.bodiesChecked)
 end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is

@@ -230,16 +230,35 @@ export type ModuleHome
 		record.madeFor = try MadeFor.target(knownTargetIndex(target)) otherwise MadeFor.untracked
 	end 'setMadeFor'
 
-	// noteNamed records which version of each module that resolved names the module's resolve read in p (Module.namedFor).
-	export function noteNamed(mutates self, p Project, resolved Resolution)
-		record.namedFor = freeze(versionsNamed(p, resolved: resolved))
+	// recallNaming makes naming, which the build cache's record of an earlier resolve holds, what the module names in this compile,
+	// and reads what that resolve read of the target.
+	export function recallNaming(mutates self, consumes naming ModuleNaming, reads TargetReads)
+		resolution = freeze(Resolution.from(naming, source: ResolutionSource.recalled))
+		record.targetReads.merge(reads)
+	end 'recallNaming'
+
+	// startResolveAgain leaves the module to a resolve that confirms the naming it recalled.
+	export function startResolveAgain(mutates self)
+		resolution = freeze(Resolution.from(ModuleNaming.new(module), source: ResolutionSource.confirmed))
+	end 'startResolveAgain'
+
+	// segmentsMade is how many of the first segments of the module's slots of types and functions a reader may be shown: no list of a
+	// stage that did not run is complete, the resolve of a module whose naming is recalled among them.
+	function segmentsMade(segments Count) returns Count
+		if resolution.source == ResolutionSource.recalled and segments > Phase.resolve.ordinal then return Phase.resolve.ordinal
+		return tables.segmentsMade(segments)
+	end 'segmentsMade'
+
+	// noteNamed records which version of each module that named holds the module's resolve read in p (Module.namedFor).
+	export function noteNamed(mutates self, p Project, named ModuleNaming)
+		record.namedFor = freeze(versionsNamed(p, named: named))
 	end 'noteNamed'
 
 	// noteNamedAgain records which versions p, which its check reads, holds of the modules that the module's resolution names, where
 	// each stands as the one its resolve read does (namesStandIn).
 	export function noteNamedAgain(mutates self, p Project)
 		if not namesStandIn(p) then panic("ast: module {module} ({path()}) is checked with the names that its resolve found among other declarations")
-		record.namedFor = freeze(versionsNamed(p, resolved: resolution))
+		record.namedFor = freeze(versionsNamed(p, named: resolution.naming))
 	end 'noteNamedAgain'
 
 	// namesStandIn is whether the declarations of every module that the module's resolution names stand in p where its resolve read them.
@@ -538,7 +557,7 @@ export function copyHome(p Project, module diag.ModuleID) returns ModuleHome
 	let slot = moduleSlot(module)
 	var record = p.moduleAt(m).clone()
 	let tables = exchange(record.tables, value: ModuleTables.lentOut())
-	return ModuleHome.make(module, types: p.types.slotAt(slot).clone(), funcs: p.funcs.slotAt(slot).clone(), tables: tables, record: record, resolution: share(p.resolutionAt(m)), typing: share(p.typingAt(m)))
+	return ModuleHome.make(module, types: p.types.slotAt(slot).clone(), funcs: p.funcs.slotAt(slot).clone(), tables: tables, record: record, resolution: share(p.heldResolutionAt(m)), typing: share(p.typingAt(m)))
 end 'copyHome'
 
 // putHome gives the project back what takeHome took.
@@ -704,6 +723,11 @@ export type ModuleProducts
 	static function make(segments Count, consumes types frozen with TypeSlot, consumes funcs frozen with FuncSlot, consumes record Module, consumes lent Module, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleProducts
 		return ModuleProducts{segments: segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing}
 	end 'make'
+
+	// readsRecord is whether the compile took what the module names of the build cache's record.
+	export function readsRecord() returns bool
+		return resolution.source != ResolutionSource.resolved
+	end 'readsRecord'
 end 'ModuleProducts'
 
 // publish is the products of the module's stages that ended, up to the first segments.
@@ -717,7 +741,7 @@ export function publish(home ModuleHome, segments Count) returns ModuleProducts
 	var lent = record.clone()
 	lent.tables = ModuleTables.lentOut()
 	let slot = moduleSlot(module)
-	let made = home.tables.segmentsMade(segments)
+	let made = home.segmentsMade(segments)
 	let types = freeze(TypeSlot.seen(slot, lists: typeListsSeen(home.types, waited: made)))
 	let funcs = freeze(FuncSlot.seen(slot, lists: funcListsSeen(home.funcs, waited: made)))
 	return ModuleProducts.make(segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing)
@@ -792,16 +816,16 @@ export type CompileBase
 	end 'placeAt'
 end 'CompileBase'
 
-// versionsNamed are the versions that p holds of the modules that resolved names.
-function versionsNamed(p Project, resolved Resolution) returns VersionList
-	var named = VersionList.create(0)
-	for dep in resolved.deps 'deps'
-		named.push(versionIn(p, module: dep.module, hides: false))
+// versionsNamed are the versions that p holds of the modules that named holds.
+function versionsNamed(p Project, named ModuleNaming) returns VersionList
+	var versions = VersionList.create(0)
+	for dep in named.deps 'deps'
+		versions.push(versionIn(p, module: dep.module, hides: false))
 	end 'deps'
-	for i in resolved.hiders.inKeyOrder() 'hiders'
-		if resolved.hiders.valueAt(i).module != diag.stdlibID then named.push(versionIn(p, module: resolved.hiders.valueAt(i).module, hides: true))
+	for module in named.hiders 'hiders'
+		versions.push(versionIn(p, module: module, hides: true))
 	end 'hiders'
-	return named
+	return versions
 end 'versionsNamed'
 
 function versionIn(p Project, module diag.ModuleID, hides bool) returns ModuleVersion
@@ -1036,7 +1060,7 @@ type TaskView
 	function resolutionAt(at Count) returns borrowed frozen with Resolution
 		let place = placeOf(self, slot: table.successor(at))
 		match place.from 'from'
-			kept then return base.project.resolutionAt(table.predecessor(place.at))
+			kept then return base.project.heldResolutionAt(table.predecessor(place.at))
 			held then return heldModel().resolution
 			product then return models.modelAt(place.at).resolution
 		end 'from'
