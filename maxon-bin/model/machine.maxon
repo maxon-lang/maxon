@@ -142,6 +142,17 @@ end 'resultNumber'
 // code which takes it for its argument faults as it uses it.
 let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
 
+typealias SyncingOps = Array with bool
+
+function syncingOps() returns SyncingOps
+	var syncing = SyncingOps.create(0)
+	for op in ir.Opcode.allCases 'operations'
+		// No instruction is of opNone, which has no effects.
+		syncing.push(op != ir.Opcode.opNone and ir.synchronises(op))
+	end 'operations'
+	return syncing
+end 'syncingOps'
+
 // Machine is what executes: the thread that runs (threads.maxon), its process and that process's memory, each out of its table while it
 // runs; the simulated system, which holds the others and whose scheduler decides which of the threads runs; the program's code and image;
 // the count of the switch points that the scheduler was asked at, the tally of stops across processes, the layouts of the functions of
@@ -185,6 +196,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var carried as Words
 	// leaving is the registers whose words the instruction that runs takes out of its function, a field for the same reason.
 	var leaving as ir.RegList
+	// syncing is ir.synchronises of each operation, by its place: every step asks it of its instruction.
+	var syncing as SyncingOps
 
 	// Only the Linux main thread shares the process's id.
 	static function make(consumes memory Memory, consumes system System, consumes program frozen with ProgramIndex, consumes linked backend.Linked, pc Count, limit Count) returns Machine
@@ -198,7 +211,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(ThreadIdentity.of(id), pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, slotPlaces: backend.FrameSlots.new(), thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: MarkReached.unreached, schedule: ScheduleFold.new(), ending: Ending.unended, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, slotPlaces: backend.FrameSlots.new(), thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: MarkReached.unreached, schedule: ScheduleFold.new(), ending: Ending.unended, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0), syncing: syncingOps()}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem

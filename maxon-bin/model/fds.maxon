@@ -486,6 +486,14 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'closed'
 
+	// dupCall is dup(fd): one more fd of its open file, the lowest that is free.
+	function dupCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.fileNamed(argumentAt(args, at: 0) and intArgumentMask, call: SystemCall.dup, args: args, pathAllowed: true) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.duplicatedFrom(at, from: 0, flags: 0)
+		end 'fd'
+	end 'dupCall'
+
 	// dup3Call is dup3(from, to, flags): one more fd of an open file, of a number that the call names, whose fd it closes in the same step.
 	function dup3Call(mutates self, args Words) returns SyscallOutcome
 		let from = argumentAt(args, at: 0) and intArgumentMask
@@ -600,13 +608,18 @@ extension Machine
 		return gapOf(casewords.GapKind.files, what: "fcntl of the command {command}")
 	end 'fcntlOf'
 
-	// duplicated is one more fd of an open file, the lowest from a number up.
+	// duplicated is F_DUPFD, which refuses a number that no fd may have before it looks for a free one.
 	function duplicated(mutates self, file OpenFileIndex, from Count, flags Count) returns SyscallOutcome
 		if from >= table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEinval)
+		return self.duplicatedFrom(file, from: from, flags: flags)
+	end 'duplicated'
+
+	// duplicatedFrom is one more fd of an open file, the lowest from a number up.
+	function duplicatedFrom(mutates self, file OpenFileIndex, from Count, flags Count) returns SyscallOutcome
 		let number = try self.numberReserved(from) otherwise return failure(linuxEmfile)
 		self.numberShared(number, file: file, flags: flags)
 		return SyscallOutcome.returned(number)
-	end 'duplicated'
+	end 'duplicatedFrom'
 
 	// ioctlCall is ioctl(fd, request, argument): how many bytes a pipe or a socket holds that no read has taken (FIONREAD), an int, and
 	// the group that a terminal has in front (TIOCGPGRP), which no file of the model is.

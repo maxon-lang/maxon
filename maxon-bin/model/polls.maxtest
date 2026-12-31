@@ -2,9 +2,9 @@ let pollEntry = scratch + 0x680
 
 let pollTime = scratch + 0x6c0
 
-// polls is a thread that waits in a ppoll of one fd for something to read, for the nanoseconds that are at pollTime where timed says so.
-function polls(mutates m Machine, fd Count, timed bool) returns ModelThread
-	putWords(m, address: pollEntry, words: [fd or (linuxEpollIn shl secondIntShift)] as Words)
+// polls is a thread that waits in a ppoll of one fd for some events, for the nanoseconds that are at pollTime where timed says so.
+function polls(mutates m Machine, fd Count, timed bool, events Count = linuxEpollIn) returns ModelThread
+	putWords(m, address: pollEntry, words: [ir.wrapMul(events, b: (1 as Count) shl secondIntShift) or fd] as Words)
 	return blockedIn(m, number: linuxSysPpoll, args: [pollEntry, 1, pollTime if timed else 0, 0, linuxSignalMaskBytes] as Words)
 end 'polls'
 
@@ -99,3 +99,140 @@ test 'a poll of a kind of file that the model does not poll, and one for an even
 		_ = metGap(m, number: linuxSysPpoll, args: [pollEntry, 1, 0, 0, linuxSignalMaskBytes] as Words)
 	end 'entries'
 end 'a poll of a kind of file that the model does not poll, and one for an event that it does not know, are gaps'
+
+// expectWaits is a thread that polls one fd and sleeps on as the threads that wait are moved twice.
+function expectWaits(mutates m Machine, fd Count, events Count = linuxEpollIn) returns ThreadSlots throws TestFailure
+	var slots = slotsWith(polls(m, fd: fd, timed: false, events: events))
+	try expectWaiting(m, slots: slots)
+	try expectWaiting(m, slots: slots)
+	return slots
+end 'expectWaits'
+
+// expectWoke holds that thread to go on with events once a change has been made.
+function expectWoke(mutates m Machine, mutates slots ThreadSlots, events Count) throws TestFailure
+	try expectGone(m, slots: slots, answer: 1)
+	try expectPolled(m, events: events)
+end 'expectWoke'
+
+// expectCloseWakes holds a poll of one fd for some events to go on once another fd is closed, with the events that makes.
+function expectCloseWakes(mutates m Machine, polled Count, closed Count, woke Count, events Count = linuxEpollIn) throws TestFailure
+	var slots = try expectWaits(m, fd: polled, events: events)
+	try closeFd(m, fd: closed)
+	try expectWoke(m, slots: slots, events: woke)
+end 'expectCloseWakes'
+
+// Each test below makes one kind of change that a poll's answer can come of, a wake of which a poll that is not asked again would miss.
+// The write of a pipe, the end of a poll's time and a number that is closed have their tests above. The model polls no event queue.
+function fills(mutates m Machine, pipe PipeEnds) throws TestFailure
+	for _ in 0 upto pipeSlots 'pages'
+		try Expect.equal(pipeWritten(m, pipe: pipe, bytes: linuxPageBytes), expected: linuxPageBytes)
+	end 'pages'
+end 'fills'
+
+test 'a poll wakes for the room that a read of a full pipe makes, and for each end of a pipe that closes'
+	var m = newRig()
+	let full = newPipe(m, flags: linuxOpenNonblock)
+	try fills(m, pipe: full)
+	var room = try expectWaits(m, fd: full.writer, events: linuxEpollOut)
+	Expect.equal(pipeRead(m, pipe: full, bytes: linuxPageBytes), expected: linuxPageBytes)
+	try expectWoke(m, slots: room, events: linuxEpollOut)
+	let ended = newPipe(m, flags: 0)
+	try expectCloseWakes(m, polled: ended.reader, closed: ended.writer, woke: linuxEpollHup)
+	let unread = newPipe(m, flags: linuxOpenNonblock)
+	try fills(m, pipe: unread)
+	try expectCloseWakes(m, polled: unread.writer, closed: unread.reader, woke: linuxEpollErr, events: linuxEpollOut)
+end 'a poll wakes for the room that a read of a full pipe makes, and for each end of a pipe that closes'
+
+test 'a poll wakes for a write to an eventfd and for the read that makes room in a full one'
+	var m = newRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	var readable = try expectWaits(m, fd: fd)
+	try bump(m, fd: fd, by: mostEventCount)
+	try expectWoke(m, slots: readable, events: linuxEpollIn)
+	var writable = try expectWaits(m, fd: fd, events: linuxEpollOut)
+	try expectDrained(m, fd: fd, count: mostEventCount)
+	try expectWoke(m, slots: writable, events: linuxEpollOut)
+end 'a poll wakes for a write to an eventfd and for the read that makes room in a full one'
+
+test 'a poll wakes for a timerfd that the clock expires, though the timer was armed after the poll began'
+	var m = newRig()
+	let fd = newTimerfd(m)
+	var slots = try expectWaits(m, fd: fd)
+	putWords(m, address: valueBuffer, words: [0, 0, 0, 5] as Words)
+	try expectDone(m, number: linuxSysTimerfdSettime, args: [fd, 0, valueBuffer, 0] as Words, expected: 0)
+	try expectWaiting(m, slots: slots)
+	m.system.clock.advance(5)
+	try expectWoke(m, slots: slots, events: linuxEpollIn)
+end 'a poll wakes for a timerfd that the clock expires, though the timer was armed after the poll began'
+
+test 'a poll of a signalfd wakes for a signal of its process, one of its own thread, and a mask that takes a signal that waits'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	var process = try expectWaits(m, fd: fd)
+	try killed(m)
+	try expectWoke(m, slots: process, events: linuxEpollIn)
+	Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+	var waiter = polls(m, fd: fd, timed: false)
+	waiter.sigmask = askedSignals()
+	m.system.threads = slotsWith(waiter)
+	try expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId + 1, usr1()] as Words, expected: 0)
+	m.waitersMoved()
+	try expectGoneOn(m.system.threads, answer: 1)
+	try expectPolled(m, events: linuxEpollIn)
+	var other = signalRig()
+	putWords(other, address: valueBuffer, words: [0] as Words)
+	let empty = callOn(other, number: linuxSysSignalfd4, args: [intMask, valueBuffer, linuxSignalMaskBytes, 0] as Words)
+	try killed(other)
+	var masked = try expectWaits(other, fd: empty)
+	putWords(other, address: valueBuffer, words: [askedSignals()] as Words)
+	try expectDone(other, number: linuxSysSignalfd4, args: [empty, valueBuffer, linuxSignalMaskBytes, 0] as Words, expected: empty)
+	try expectWoke(other, slots: masked, events: linuxEpollIn)
+end 'a poll of a signalfd wakes for a signal of its process, one of its own thread, and a mask that takes a signal that waits'
+
+test 'a poll of a pidfd wakes for the end of its process, and one that asks for nothing for its reap'
+	var m = newRig()
+	m.system.legacyWait = false
+	let index = childInRig(m, id: 71)
+	let fd = callOn(m, number: linuxSysPidfdOpen, args: [71, 0] as Words)
+	var ended = try expectWaits(m, fd: fd)
+	zombieInRig(m, index: index, status: 0, leader: 0)
+	try expectWoke(m, slots: ended, events: linuxEpollIn)
+	var reaped = try expectWaits(m, fd: fd, events: 0)
+	try expectWaitStatus(m, pid: 71, status: 0)
+	try expectWoke(m, slots: reaped, events: linuxEpollHup)
+end 'a poll of a pidfd wakes for the end of its process, and one that asks for nothing for its reap'
+
+test 'a poll of a socket wakes for what its peer sends, takes, shuts and closes'
+	var m = newRig()
+	let pair = newSockets(m, kind: linuxSockStream)
+	var data = try expectWaits(m, fd: pair.reader)
+	Expect.equal(sent(m, sockets: pair, bytes: 1), expected: 1)
+	try expectWoke(m, slots: data, events: linuxEpollIn)
+	let full = newSockets(m, kind: linuxSockStream)
+	let packets = sentUntilFull(m, sockets: full)
+	var room = try expectWaits(m, fd: full.writer, events: linuxEpollOut)
+	for _ in 0 upto packets 'drains'
+		Expect.equal(callOn(m, number: linuxSysRecvfrom, args: [full.reader, bulk, 1, linuxMsgDontwait, 0, 0] as Words), expected: 1)
+	end 'drains'
+	try expectWoke(m, slots: room, events: linuxEpollOut)
+	let shut = newSockets(m, kind: linuxSockStream)
+	var over = try expectWaits(m, fd: shut.reader)
+	try expectDone(m, number: linuxSysShutdown, args: [shut.writer, linuxShutWrite] as Words, expected: 0)
+	try expectWoke(m, slots: over, events: linuxEpollIn)
+	let closed = newSockets(m, kind: linuxSockStream)
+	try expectCloseWakes(m, polled: closed.reader, closed: closed.writer, woke: linuxEpollIn or linuxEpollHup)
+end 'a poll of a socket wakes for what its peer sends, takes, shuts and closes'
+
+test 'a poll wakes for a connection that a listener is asked for, and for the bytes and the close of a peer over the loopback'
+	var m = newRig()
+	let (listener, port, client) = newDial(m)
+	var asked = try expectWaits(m, fd: listener)
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	try expectWoke(m, slots: asked, events: linuxEpollIn)
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	var data = try expectWaits(m, fd: server)
+	Expect.equal(sentTo(m, fd: client, bytes: 1), expected: 1)
+	try expectWoke(m, slots: data, events: linuxEpollIn)
+	Expect.equal(callOn(m, number: linuxSysRead, args: [server, bulk, 1] as Words), expected: 1)
+	try expectCloseWakes(m, polled: server, closed: client, woke: linuxEpollIn)
+end 'a poll wakes for a connection that a listener is asked for, and for the bytes and the close of a peer over the loopback'

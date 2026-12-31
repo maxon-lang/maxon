@@ -12,12 +12,13 @@
 //
 // Many variables in the environment keep the kernel at the worker's execve for longer once its arguments are in place.
 // with: foreigners
+// with: library_search
 // with: runtime/calls
 // with: runtime/denials
 // with: runtime/members
 // with: runtime/threads
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-// model-gap: processes shell
+// model-gap: processes program
 //> a thread that ends with its lock refused by 3: exited(0), while the other thread runs: true
 //> a thread that ends with its lock refused by 12: exited(0), while the other thread runs: true
 //> while the reaper can read nothing the call waits: true
@@ -45,6 +46,9 @@
 
 	let leavingCode = 5 as Count
 
+	// The mode 0111, of a file that its user may execute and not read.
+	let executedOnlyMode = 0x49 as Count
+
 	let commandWords = 4
 
 	let environmentVariables = 3000
@@ -67,7 +71,6 @@
 		foreign function pthread_exit(value CSize)
 		foreign function getppid() returns CInt
 		foreign function prctl(option CInt, value CSize) returns CInt
-		foreign function system(command String) returns CInt
 		foreign function strdup(text String) returns CSize
 		foreign function calloc(count CSize, bytes CSize) returns CSize
 		foreign function memcpy(target CSize, words ThreadIds, bytes CSize) returns CSize
@@ -118,10 +121,14 @@ function main() returns ExitCode
 		readsNothing()
 		endsUntraceable()
 		print("another program whose first thread leaves alone: {executed(ownPath())}\n")
-		let unreadable = "/var/tmp/maxon-unreadable-{osProcessId()}"
-		shell("cp {ownPath()} {unreadable} && chmod 0111 {unreadable}")
+		let unreadableName = "maxon-unreadable-{osProcessId()}"
+		let unreadable = "/var/tmp/{unreadableName}"
+		programCopied(try FilePath.from("/var/tmp") otherwise panic("/var/tmp is no path"), name: unreadableName)
+		madeExecutedOnly(unreadable)
 		print("one that may not be read: {executed(unreadable)}\n")
-		shell("rm -f {unreadable}")
+		var refused = 0 as Count
+		osDelete(unreadable, takesLink: false, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("{unreadable} was not deleted: os error {refused}")
 		print("one that the loader executes: {executed(loaderPath, program: ownPath())}\n")
 		variableSet(reaperStatusVariable, value: "0")
 		print("one of which the kernel says the first thread's end before the reap: {executed(ownPath())}\n")
@@ -203,11 +210,13 @@ end 'main'
 		c.close()
 	end 'endsUntraceable'
 
-	function shell(command String)
-		var c = Threads.opened()
-		if (try c.system(command) otherwise -1) != 0 then panic("the shell failed: {command}")
-		c.close()
-	end 'shell'
+	// madeExecutedOnly leaves the file at a path one that its user may execute and not read.
+	function madeExecutedOnly(path String)
+		let fd = openPath(path, flags: openReadOnly, mode: 0)
+		if failed(fd) then panic("{path} was not opened: os error {errnoOf(fd)}")
+		if failed(sysFchmod(fd, bits: executedOnlyMode)) then panic("the mode of {path} was not set")
+		closeFd(fd)
+	end 'madeExecutedOnly'
 
 	// executed is what the call came to in which C executed a file with this program's mode as its last argument, after the program's path for the loader.
 	function executed(file String, program String = "") returns String

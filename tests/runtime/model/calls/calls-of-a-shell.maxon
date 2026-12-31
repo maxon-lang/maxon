@@ -1,5 +1,5 @@
-// The calls that a shell makes and the runtime does not, each made by its number: rt_sigsuspend, vfork, dup2 and fcntl's F_DUPFD. The real
-// system and the model must give these lines alike.
+// The calls that a shell and setsid make and the runtime does not, each made by its number: rt_sigsuspend, vfork, dup2, fcntl's F_DUPFD,
+// dup and getpgrp. The real system and the model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // with: runtime/callfds
 // with: runtime/forks
@@ -20,6 +20,9 @@
 //> dup2: of an fd that is closed, onto itself too, and to a number that no fd may have: EBADF, EBADF, EBADF
 //> fcntl: F_DUPFD gives the lowest number from one on, which an execve keeps: true, true
 //> fcntl: F_DUPFD from a number that no fd may have: EINVAL
+//> dup: one more fd of the file, past the standard three, which an execve keeps: true, true
+//> dup: of an fd that is closed: EBADF
+//> getpgrp: the caller's group, which is its own id once it leads one: true, true
 
 // Past every limit of open files.
 let pastEveryFd = 2147483647 as Count
@@ -39,6 +42,13 @@ let childsWord = 0x6d61786f6e as Count
 #if arch(arm64)
 	let linuxSysRtSigsuspend = 133 as Count
 
+	let linuxSysDup = 23 as Count
+
+	// arm64 has no getpgrp: its C library's is a getpgid of the caller.
+	function ownGroup() returns Count
+		return __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	end 'ownGroup'
+
 	// arm64 has no vfork: its C library's is a clone with the flags of one.
 	function vforked() returns Count
 		return __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
@@ -57,6 +67,14 @@ let childsWord = 0x6d61786f6e as Count
 
 	let linuxSysDup2 = 33 as Count
 
+	let linuxSysDup = 32 as Count
+
+	let linuxSysGetpgrp = 111 as Count
+
+	function ownGroup() returns Count
+		return __Raw.syscall0(linuxSysGetpgrp)
+	end 'ownGroup'
+
 	function vforked() returns Count
 		return __Raw.syscall0(linuxSysVfork)
 	end 'vforked'
@@ -72,6 +90,8 @@ function main() returns ExitCode
 	children()
 	places()
 	numbers()
+	lowest()
+	groups()
 	return 0
 end 'main'
 
@@ -179,3 +199,24 @@ function numbers()
 	closeIt(writerOf(pair))
 	free(pair)
 end 'numbers'
+
+function lowest()
+	let pair = pipeMade()
+	let made = __Raw.syscall1(linuxSysDup, arg1: readerOf(pair))
+	print("dup: one more fd of the file, past the standard three, which an execve keeps: {not failed(made) and made > 2 and made != readerOf(pair)}, {not closedOnExec(made)}\n")
+	closeAndAsk(made)
+	print("dup: of an fd that is closed: {answerName(__Raw.syscall1(linuxSysDup, arg1: made))}\n")
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	free(pair)
+end 'lowest'
+
+function groups()
+	let shared = ownGroup() == __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	let member = forked()
+	if member == 0 'member'
+		if failed(__Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)) then panic("the copy leads no group")
+		_ = __Raw.syscall1(linuxSysExitGroup, arg1: childCode if ownGroup() == __Raw.syscall0(linuxSysGetpid) else 0)
+	end 'member'
+	print("getpgrp: the caller's group, which is its own id once it leads one: {shared}, {forkedOver(member) == childCode}\n")
+end 'groups'

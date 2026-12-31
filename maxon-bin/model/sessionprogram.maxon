@@ -1,0 +1,110 @@
+// setsid of util-linux: what a run of it keeps beside its row of the programs, and what it does with an answer that the row does not say
+// alone. It leads a new session and then executes the program that its arguments name, by glibc's execvp.
+
+// The directories that execvp searches where the environment has no PATH (confstr of _CS_PATH).
+let execvpDefaultPath = "/bin:/usr/bin"
+
+// The errnos of an execve after which execvp goes on to the next directory.
+let execvpPassesOn = [linuxEacces, linuxEnoent, linuxEnotdir, linuxEnodev, linuxEtimedout] as Words
+
+// SessionRun is what setsid keeps: its own name in a message and the program's, the files that execvp tries for that and which of them it
+// is at, the errno and the words of it that setsid ends with where none starts, and the group that it found itself in.
+type SessionRun
+	var own = ""
+	var name = ""
+	var files = Texts.create(0)
+	var at = 0 as Count
+	var denied = false
+	var errno as Count
+	var reason = ""
+	var group = 0 as Count
+
+	static function of(own String, name String, consumes files Texts) returns SessionRun
+		return SessionRun{own: own.clone(), name: name.clone(), files: files, errno: linuxEnoent}
+	end 'of'
+
+	static function none() returns SessionRun
+		return SessionRun.of("", name: "", files: Texts.create(0))
+	end 'none'
+
+	function file() returns String
+		return table.itemAt(files, at: at).clone()
+	end 'file'
+
+	function status() returns Count
+		return (notFoundStatus if errno == linuxEnoent else notStartedStatus) as Count
+	end 'status'
+end 'SessionRun'
+
+// sessionRunOf is what a run of setsid makes of its arguments and environment, and throws for a form of it that the model has no run of.
+function sessionRunOf(args Texts, env Texts) returns SessionRun throws RunRefusal
+	if args.count() < 2 then throw RunRefusal.refused("setsid with no program")
+	let name = table.itemAt(args, at: 1)
+	if name.startsWith("-") and name != "-" then throw RunRefusal.refused("setsid option {name}")
+	let paths = try environmentValue(env, name: "PATH") otherwise execvpDefaultPath
+	var files = Texts.create(0)
+	if name.contains("/") 'path'
+		files.push(name.clone())
+	end 'path' else if not name.isEmpty() 'search'
+		for directory in paths.split(":") 'directories'
+			files.push(name.clone() if directory.isEmpty() else "{directory}/{name}")
+		end 'directories'
+	end 'search'
+	for file in files 'files'
+		if file.byteLength() >= pathBytes then throw RunRefusal.refused("setsid of a path past {pathBytes} bytes")
+	end 'files'
+	let words = table.itemAt(args, at: 0).split("/")
+	let own = try words.last() otherwise panic("model: a program with no name")
+	return SessionRun.of(own, name: name, files: files)
+end 'sessionRunOf'
+
+// environmentValue is what getenv finds of a variable, the first of its name.
+function environmentValue(env Texts, name String) returns String throws Miss
+	for variable in env 'variables'
+		return (try variable.cutPrefix("{name}=") otherwise continue 'variables').clone()
+	end 'variables'
+	throw Miss.notFound
+end 'environmentValue'
+
+// sessionExecve is the execve of the file that the search is at, with the arguments and the environment that setsid has in its stack.
+function sessionExecve(mutates memory Memory, file String, exec TraceExec) returns Words
+	var at = tracePath
+	let path = textPut(memory, text: file, at: at)
+	return match exec 'exec'
+		exec(arguments, environment, _) gives [path, arguments, environment] as Words
+		noExec gives panic("model: an execve of a program that executes none")
+	end 'exec'
+end 'sessionExecve'
+
+extension Machine
+	// searchFailed is execvp after an execve that failed, or with no file to try.
+	function searchFailed(mutates self, mutates trace ProgramTrace, errno Count)
+		var reported = errno
+		if not trace.session.files.isEmpty() 'tried'
+			let file = trace.session.file()
+			if errno == linuxEnoexec 'script'
+				self.gap(casewords.GapKind.processes, what: "setsid of {file}, which execvp gives to a shell")
+				return
+			end 'script'
+			if execvpPassesOn.contains(errno) 'passed'
+				if errno == linuxEnoent and isSystemCommand(file) 'unmodelled'
+					self.gap(casewords.GapKind.processes, what: "execve of {file}")
+					return
+				end 'unmodelled'
+				if errno == linuxEacces then trace.session.denied = true
+				if table.successor(trace.session.at) < trace.session.files.count() 'next'
+					trace.session.at = table.successor(trace.session.at)
+					return
+				end 'next'
+				if trace.session.denied then reported = linuxEacces
+			end 'passed'
+		end 'tried'
+		let reason = try errnoText(reported) otherwise (refusal) 'unsaid'
+			self.gap(casewords.GapKind.processes, what: refusal.what())
+			return
+		end 'unsaid'
+		trace.session.errno = reported
+		trace.session.reason = reason
+		trace.toStep(ProgramStep.writeProgram)
+	end 'searchFailed'
+end 'Machine'

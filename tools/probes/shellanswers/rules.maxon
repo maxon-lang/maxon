@@ -42,6 +42,7 @@ function allRules() returns RuleList
 	addBuiltinRules(r)
 	addWordRules(r)
 	addNotFoundRules(r)
+	addSessionRules(r)
 	return r.list.clone()
 end 'allRules'
 
@@ -108,8 +109,9 @@ function addSignalRules(mutates r Rules)
 	end 'signals'
 	r.add("last-child-ended-by-9", line: "sh -c 'kill -9 $$'")
 	r.add("subshell-child-ended-by-9", line: "( sh -c 'kill -9 $$' ); echo $?")
-	r.add("job-ended-by-9-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; wait $!; echo $?")
-	r.add("job-ended-by-term-waited", line: "sleep 5 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
+	// dash reaps after a builtin without a message, so a job that the shell's own `kill` ends may be reaped before `wait` asks for it.
+	r.add("job-ended-by-9-waited", line: "sh -c 'sleep 0.1; kill -9 $$' & wait $!; echo $?")
+	r.add("job-ended-by-term-waited", line: "sh -c 'sleep 0.1; kill -TERM $$' & wait $!; echo $?")
 	r.add("job-ended-by-9-wait-all", line: "sleep 5 & sleep 0.1; kill -9 $!; wait; echo $?")
 	r.add("job-ended-by-9-not-waited", line: "sleep 5 & sleep 0.1; kill -9 $!; sleep 0.1; echo $?")
 	for signal in ["9", "TERM", "INT", "QUIT", "HUP", "USR1"] 'own'
@@ -127,7 +129,7 @@ function addJobRules(mutates r Rules)
 	r.add("subshell-input", line: "( cat )", input: "one\n")
 	r.add("job-ignores-int", line: "sleep 0.3 & sleep 0.1; kill -INT $!; wait $!; echo $?")
 	r.add("job-ignores-quit", line: "sleep 0.3 & sleep 0.1; kill -QUIT $!; wait $!; echo $?")
-	r.add("job-takes-term", line: "sleep 0.3 & sleep 0.1; kill -TERM $!; wait $!; echo $?")
+	r.add("job-takes-term", line: "sleep 0.3 & sleep 0.1; kill -TERM $!; wait; echo $?")
 	r.add("job-shell-keeps-int-ignored", line: "sh -c 'kill -INT $$; echo alive' & wait $!; echo $?")
 	r.add("job-shell-keeps-quit-ignored", line: "sh -c 'kill -QUIT $$; echo alive' & wait $!; echo $?")
 	r.add("job-subshell", line: "( sleep 0; sleep 0 ) & wait")
@@ -145,7 +147,8 @@ function addTrapRules(mutates r Rules)
 	r.add("trap-self", line: "trap 'echo trapped' TERM; kill -TERM $$; echo $?")
 	r.add("trap-exits", line: "trap 'exit 9' TERM; kill -TERM $$; echo after")
 	r.add("trap-keeps-status", line: "trap 'false' TERM; kill -TERM $$; echo $?")
-	r.add("trap-after-foreground", line: "trap 'echo trapped' TERM; ( sleep 0.2 >F; kill -TERM $$ ) & while [ ! -f F ]; do :; done; sleep 0.4; echo $?")
+	// The first sleep has the shell start its next program after the job has started its own.
+	r.add("trap-after-foreground", line: "trap 'echo trapped' TERM; ( sleep 0.2 >F; kill -TERM $$ ) & while [ ! -f F ]; do :; done; sleep 0.1; sleep 0.4; echo $?")
 	r.add("trap-interrupts-wait-pid", line: "trap 'echo trapped' TERM; ( sleep 0.2; kill -TERM $$; sleep 0.3 ) & wait $!; echo $?; wait $!; echo $?")
 	r.add("trap-interrupts-wait-all", line: "trap 'echo trapped' TERM; ( sleep 0.2; kill -TERM $$; sleep 0.3 ) & wait; echo $?; wait; echo $?")
 	r.add("trap-child-has-default", line: "trap 'echo trapped' TERM; sh -c 'kill -TERM $$'; echo $?")
@@ -210,3 +213,12 @@ function addNotFoundRules(mutates r Rules)
 	r.add("exec-path-not-there", line: "exec /nonexistent/x; echo after")
 	r.add("not-executable", line: ": >F; ./F; echo $?")
 end 'addNotFoundRules'
+
+function addSessionRules(mutates r Rules)
+	r.add("setsid", line: "setsid sleep 0; echo $?")
+	// The inner setsid leads the group that the outer one made, so it clones before it leads another.
+	r.add("setsid-leader", line: "setsid sh -c 'exec setsid sh -c \"echo led\"'")
+	r.add("setsid-job", line: "setsid sh -c 'echo led' & wait $!; echo $?")
+	r.add("setsid-not-found", line: "setsid nosuch; echo $?")
+	r.add("setsid-not-executable", line: ": >F; setsid ./F; echo $?")
+end 'addSessionRules'

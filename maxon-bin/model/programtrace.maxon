@@ -177,6 +177,7 @@ type ProgramTrace
 	var written = 0 as Count
 	var output = TraceOutput.unknownOutput
 	var exec = TraceExec.noExec
+	var session = SessionRun.none()
 
 	static function start(consumes steps ProgramSteps, args Texts) returns ProgramTrace
 		var trace = ProgramTrace{steps: steps}
@@ -249,9 +250,25 @@ type ProgramTrace
 			setNoNewPrivileges gives [linuxPrSetNoNewPrivileges, 1, 0, 0, 0] as Words
 			setSeccompFilter gives traceFilter(memory, filter: exec.filter())
 			execArguments gives traceExecve(memory, exec: exec)
+			getProcessGroup or
+			getProcessId or
+			setSession gives Words.create(0)
+			leaderFork gives [target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words
+			duplicateOutput gives [out] as Words
+			duplicateError gives [backend.linuxStderrFd as Count] as Words
+			execSearched gives sessionExecve(memory, file: session.file(), exec: exec)
+			writeProgram gives traceWarn(memory, text: "{session.own}: ")
+			writeFailure gives traceWarn(memory, text: "failed to execute {session.name}")
+			writeReason gives traceWarn(memory, text: ": {session.reason}\n")
+			exitUnstarted gives [session.status()] as Words
 		end 'args'
 	end 'argsFor'
 end 'ProgramTrace'
+
+// traceWarn is a write of a part of a message of warn(3), which standard error takes unbuffered.
+function traceWarn(mutates memory Memory, text String) returns Words
+	return writeWords(memory, fd: backend.linuxStderrFd as Count, bytes: text.toByteArray())
+end 'traceWarn'
 
 function traceStat(fd Count) returns Words
 	return [fd, traceEmpty, traceBuffer, linuxAtEmptyPath] as Words
@@ -285,6 +302,15 @@ extension Machine
 			try requireSuccess(answer) otherwise (refusal) 'failed'
 				let errno = refusal.errno()
 				if (step == ProgramStep.readInput or step == ProgramStep.writeOutput) and errno == linuxEintr then return
+				if step == ProgramStep.execSearched 'searched'
+					self.searchFailed(trace, errno: errno)
+					return
+				end 'searched'
+				// A stream that has no fd has nothing to close, of which close_stream of util-linux says nothing.
+				if (step == ProgramStep.duplicateOutput or step == ProgramStep.duplicateError) and errno == linuxEbadf 'closed'
+					trace.at = table.successor(table.successor(trace.at))
+					return
+				end 'closed'
 				self.gap(casewords.GapKind.processes, what: "system program {step.name} failed with errno {errno}")
 				return
 			end 'failed'
@@ -314,6 +340,14 @@ extension Machine
 				end 'alias'
 			end 'regular'
 		end 'input'
+		if (step == ProgramStep.getProcessId and answer != trace.session.group) or (step == ProgramStep.leaderFork and answer == 0) 'alone'
+			trace.toStep(ProgramStep.setSession)
+			return
+		end 'alone'
+		if step == ProgramStep.setSession and trace.session.files.isEmpty() 'unnamed'
+			self.searchFailed(trace, errno: linuxEnoent)
+			return
+		end 'unnamed'
 		match step 'answer'
 			openCache or
 			openLibm or
@@ -321,7 +355,10 @@ extension Machine
 			openLibcrypt then trace.library = TraceLibrary.library(answer)
 			openInput or
 			openRandom or
-			openScript then trace.input = answer
+			openScript or
+			duplicateOutput or
+			duplicateError then trace.input = answer
+			getProcessGroup then trace.session.group = answer
 			closeLibrary then trace.library = TraceLibrary.unopened
 			statOutput then trace.readsOutput(memory)
 			statInput or
@@ -343,10 +380,18 @@ extension Machine
 			readRandom or
 			setProcessGroup or
 			setNoNewPrivileges or
-			setSeccompFilter then break
+			setSeccompFilter or
+			getProcessId or
+			leaderFork or
+			setSession or
+			writeProgram or
+			writeFailure or
+			writeReason then break
 			exitSuccess or
 			exitFailure or
-			execArguments then panic("model: {step.name} returned")
+			exitUnstarted or
+			execArguments or
+			execSearched then panic("model: {step.name} returned")
 		end 'answer'
 		trace.at = table.successor(trace.at)
 		// The loader's calls of a shell end with the last of the list.
@@ -411,6 +456,13 @@ extension Machine
 				return
 			end 'refused'
 		end 'script'
+		if trace.steps.contains(ProgramStep.setSession) 'session'
+			trace.session = try sessionRunOf(image.args, env: image.env) otherwise (refusal) 'unmodelled'
+				self.gap(casewords.GapKind.processes, what: refusal.reason())
+				return
+			end 'unmodelled'
+			trace.exec = execOfImage(image.args, first: 1, sp: thread.regs.sp(), filter: Words.create(0))
+		end 'session'
 		process.trace = Tracing.tracing(trace)
 	end 'traceArguments'
 

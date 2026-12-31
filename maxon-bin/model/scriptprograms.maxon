@@ -26,8 +26,8 @@ union TraceExec
 	end 'filter'
 end 'TraceExec'
 
-// ScriptRefusal is why the model has no run of a script with its arguments.
-union ScriptRefusal implements Error
+// RunRefusal is why the model has no run of a program with its arguments.
+union RunRefusal implements Error
 	refused(reason String)
 
 	function reason() returns String
@@ -35,7 +35,7 @@ union ScriptRefusal implements Error
 			refused(reason) gives reason.clone()
 		end 'refusal'
 	end 'reason'
-end 'ScriptRefusal'
+end 'RunRefusal'
 
 extension NodeBody
 	// systemName is the name of the program of the system that a file is, and throws for a file that is none.
@@ -118,27 +118,32 @@ function refusingFilter(list String) returns Words throws Miss
 end 'refusingFilter'
 
 // perlExec is what a script executes, of the arguments of a run of perl whose stack starts at sp.
-function perlExec(args Texts, filters bool, sp Count) returns TraceExec throws ScriptRefusal
+function perlExec(args Texts, filters bool, sp Count) returns TraceExec throws RunRefusal
 	let first = perlArgumentsAt + (filterScriptShifts if filters else 0)
 	if args.count() > perlArgumentsAt 'switch'
 		let following = table.itemAt(args, at: perlArgumentsAt)
-		if following.startsWith("-") then throw ScriptRefusal.refused("perl's switch {following} after its script")
+		if following.startsWith("-") then throw RunRefusal.refused("perl's switch {following} after its script")
 	end 'switch'
-	if args.count() <= first then throw ScriptRefusal.refused("perl's exec of no program")
+	if args.count() <= first then throw RunRefusal.refused("perl's exec of no program")
 	var filter = Words.create(0)
 	if filters 'filters'
 		let number = table.itemAt(args, at: perlArgumentsAt)
-		if number != "{linuxSysPrctl}" then throw ScriptRefusal.refused("perl's syscall {number}")
+		if number != "{linuxSysPrctl}" then throw RunRefusal.refused("perl's syscall {number}")
 		let list = table.itemAt(args, at: table.successor(perlArgumentsAt))
-		filter = try refusingFilter(list) otherwise throw ScriptRefusal.refused("perl's filter of the calls {list}")
+		filter = try refusingFilter(list) otherwise throw RunRefusal.refused("perl's filter of the calls {list}")
 	end 'filters'
 	let command = table.itemAt(args, at: first)
-	if args.count() == table.successor(first) and hasShellCharacter(command) then throw ScriptRefusal.refused("perl's shell for {command}")
-	if not command.contains("/") then throw ScriptRefusal.refused("perl's search of PATH for {command}")
+	if args.count() == table.successor(first) and hasShellCharacter(command) then throw RunRefusal.refused("perl's shell for {command}")
+	if not command.contains("/") then throw RunRefusal.refused("perl's search of PATH for {command}")
+	return execOfImage(args, first: first, sp: sp, filter: filter)
+end 'perlExec'
+
+// execOfImage is the execve of the arguments of an image from one of them on, with its environment, where its stack starts at sp.
+function execOfImage(args Texts, first Count, sp Count, consumes filter Words) returns TraceExec
 	// The stack has the count of the arguments, their vector with its null, and the vector of the environment.
 	let vector = wordsPast(sp, words: 1)
 	return TraceExec.exec(wordsPast(vector, words: first), environment: wordsPast(vector, words: table.successor(args.count())), filter: filter)
-end 'perlExec'
+end 'execOfImage'
 
 function hasShellCharacter(command String) returns bool
 	for byte in command.toByteArray() 'bytes'

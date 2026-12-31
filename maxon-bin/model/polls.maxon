@@ -216,7 +216,7 @@ extension Machine
 		let now = self.wakesOf(files, filters: poll.filters)
 		var next = poll.clone()
 		next.seen = now.clone()
-		if now == poll.seen and not hasCome(deadline, now: system.clock.elapsed) then return self.pollSaw(0, revents: Words.create(0), args: args, poll: next, files: files, deadline: deadline)
+		if not system.files.pollWoken(poll, waitedOn: files) and not hasCome(deadline, now: system.clock.elapsed) then return self.pollSaw(0, revents: Words.create(0), args: args, poll: next, files: files, deadline: deadline)
 		return match consumes self.lookedAt(poll.entries, args: args) 'look'
 			refused(outcome) gives outcome
 			saw(count, revents) gives self.pollSaw(count, revents: revents, args: args, poll: next, files: files, deadline: deadline)
@@ -318,3 +318,41 @@ extension Machine
 		return BrokenEnd.byRule if self.timeLeftStored(args, timed: poll.timed, deadline: deadline) else BrokenEnd.answers(errnoWord(linuxEintr))
 	end 'pollBroken'
 end 'Machine'
+
+extension OpenFiles
+	// pollWoken is whether a file that a poll's wait holds has woken it since the poll last looked, which is when it looks at its fds again.
+	function pollWoken(poll Poll, waitedOn NumberedFiles) returns bool
+		for (at, numbered) in waitedOn.enumerated() 'files'
+			if self.wakesOf(numbered.file, events: table.itemAt(poll.filters, at: at as Count)) != table.itemAt(poll.seen, at: at as Count) then return true
+		end 'files'
+		return false
+	end 'pollWoken'
+
+	// pollStandsStill is whether a wait is a ppoll's that, made again at the model time now, would end as it began: it would not look at its
+	// fds, its files have been told of no more than it has seen, and the clock has nothing to bring them. What such a call would do first,
+	// have the signalfds take the signals of its thread, shows to no one: whoever asks what a file is ready for has them take its own
+	// before (looksAtFiles, looksAtSignals).
+	function pollStandsStill(wait Wait, now Count) returns bool
+		if hasCome(wait.deadline, now: now) or hasCome(nextExpiry, now: now) or hasCome(net.earliest(), now: now) then return false
+		return match wait.on 'on'
+			remade(watched) gives self.watchedStandsStill(watched, seen: wait.seen)
+			windows or
+			vfork or
+			child or
+			futex or
+			lockPi or
+			sleep gives false
+		end 'on'
+	end 'pollStandsStill'
+
+	function watchedStandsStill(watched Watched, seen Count) returns bool
+		return match watched.midway 'midway'
+			polling(poll) gives not self.pollWoken(poll, waitedOn: watched.files) and self.stirsAmong(watched.files) == seen
+			start or
+			part or
+			opening or
+			accepting or
+			locking gives false
+		end 'midway'
+	end 'watchedStandsStill'
+end 'OpenFiles'
