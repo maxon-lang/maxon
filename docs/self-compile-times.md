@@ -2467,6 +2467,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 21:33:29 | 1df6c227 | A number of 4 bytes or fewer beside an empty case is never put in a box | 484216 | 8142 | 8327 | 7372 | 22078208 | 1412.4 | 1447.8 | eric-pc x64-windows | Lint +0.5% since 69e911ca | 5166 | 126733 | 0.5 | 2.3 | 1.6 | 29509 | — | 233704737957 (index 91.526905, 9831d824) |
 | 2026-12-31 21:39:46 | 78a5c893 | The fuzzer finds the relay file of its split program on Windows too | 484216 | 8339 | 9072 | 7224 | 22078208 | 1413.6 | 1448.3 | eric-pc x64-windows | Lint +0.4% since 69e911ca | 5136 | 126733 | 2.5 | 1.9 | 0.5 | 29475 | — | 233440487667 (index 91.247271, 9831d824) |
 | 2026-12-31 21:46:01 | 93d2a0f0 | A division whose operands are proven to fit 32 bits divides in 32 | 484581 | 8491 | 8457 | 7278 | 22091328 | 1411.0 | 1446.7 | eric-pc x64-windows | Lint +1.7% since 69e911ca | 5113 | 126759 | 1.6 | 1.4 | 1.2 | 29860 | — | 233474794762 (index 91.202313, per 1000 lines) |
+| 2026-12-31 21:51:11 | e35da37c | What C and C++ ask of the start and the static part of their runtime on x64 Windows | 484622 | 8298 | 8406 | 7360 | 22092544 | 1414.2 | 1450.1 | eric-pc x64-windows |  | 5140 | 126759 | 5.2 | 3.1 | 0.6 | 29396 | — | 233384561763 (index 91.129704, 93d2a0f0) |
 
 ## Accepted rises
 
@@ -4119,6 +4120,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 21:33:29 | 1df6c227 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63031 | 955.8 | 1.994 | 5.71 | 4.24 | — | 31397129 | 2.001 |
 | 2026-12-31 21:39:46 | 78a5c893 | eric-pc x64-windows | 6 | 50675310 | 9270.2 | 63703 | 953.4 | 1.994 | 5.71 | 4.28 | — | 31397129 | 2.001 |
 | 2026-12-31 21:46:01 | 93d2a0f0 | eric-pc x64-windows | 6 | 50678107 | 9270.4 | 64156 | 958.7 | 1.994 | 5.88 | 4.32 | — | 31397129 | 2.001 |
+| 2026-12-31 21:51:11 | e35da37c | eric-pc x64-windows | 6 | 50678107 | 9270.4 | 64921 | 955.4 | 1.994 | 5.98 | 4.38 | — | 31397129 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
