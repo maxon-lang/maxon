@@ -1,0 +1,246 @@
+// A union whose payload is a union of numbers, alone, beside another of its kind or beside a text, goes to a coroutine, a closure that
+// outlives its function and a service, and each ends the one it owns.
+typealias Port = int(0 to 65535)
+
+typealias Next = function(Port) returns String mutates captures
+
+union Told
+	nobody
+	port(number Port)
+
+	static function of(number Port) returns Told
+		return Told.nobody if number == 0 else Told.port(number)
+	end 'of'
+
+	function text() returns String
+		return match self 'told'
+			nobody gives "nobody"
+			port(number) gives "{number}"
+		end 'told'
+	end 'text'
+end 'Told'
+
+function changed(mutates told Told, number Port) returns String
+	let was = told.text()
+	told = Told.of(number)
+	return "{was} then {told.text()}"
+end 'changed'
+
+union Around
+	nothing
+	inner(told Told)
+
+	static function of(number Port) returns Around
+		return Around.inner(Told.of(number)) if number != 300 else Around.nothing
+	end 'of'
+
+	function text() returns String
+		return match self 'it'
+			nothing gives "nothing"
+			inner(told) gives told.text()
+		end 'it'
+	end 'text'
+end 'Around'
+
+function changedAround(mutates told Around, number Port) returns String
+	let was = told.text()
+	told = Around.of(number)
+	return "{was} then {told.text()}"
+end 'changedAround'
+
+function afterAround(small Port, told Around, name String) returns String
+	return "{small} {told.text()} {name}"
+end 'afterAround'
+
+function keptAround(consumes told Around, name String) returns String
+	return "{told.text()} {name}"
+end 'keptAround'
+
+function changingAround(first Port, consumes label String) returns Next
+	let held = Around.of(first)
+	return function(number Port) gives "{changedAround(held, number: number)} {label}"
+end 'changingAround'
+
+service TellerAround has stopPolicy Drain
+	var last as Around
+
+	static function create() returns Self
+		return Self{last: Around.of(300)}
+	end 'create'
+
+	export function tell(mutates self, consumes told Around, name String) returns String
+		let was = last.text()
+		last = told
+		return "{was} then {last.text()} {name}"
+	end 'tell'
+end 'TellerAround'
+
+function runAround()
+	print("{await async afterAround(1, told: Around.of(65535), name: "one")}\n")
+	print("{await async afterAround(2, told: Around.of(0), name: "two")}\n")
+	print("{await async keptAround(Around.of(256), name: "three")}\n")
+	let never = async afterAround(3, told: Around.of(300), name: "never".toUpper())
+	never.cancel()
+	var next = changingAround(300, label: "a label of more than fifteen bytes".clone())
+	print("{next(65535)}\n{next(0)}\n")
+	let teller = spawn TellerAround.create()
+	print("{try await teller.tell(Around.of(512), name: "four") otherwise panic("stopped")}\n")
+	print("{try await teller.tell(Around.of(0), name: "five") otherwise panic("stopped")}\n")
+	teller.stop()
+end 'runAround'
+
+union Pairs
+	nothing
+	inner(told Told, other Told)
+
+	static function of(number Port) returns Pairs
+		return Pairs.inner(Told.of(number), other: Told.of(7)) if number != 300 else Pairs.nothing
+	end 'of'
+
+	function text() returns String
+		return match self 'it'
+			nothing gives "nothing"
+			inner(told, other) gives "{told.text()}+{other.text()}"
+		end 'it'
+	end 'text'
+end 'Pairs'
+
+function changedPairs(mutates told Pairs, number Port) returns String
+	let was = told.text()
+	told = Pairs.of(number)
+	return "{was} then {told.text()}"
+end 'changedPairs'
+
+function afterPairs(small Port, told Pairs, name String) returns String
+	return "{small} {told.text()} {name}"
+end 'afterPairs'
+
+function keptPairs(consumes told Pairs, name String) returns String
+	return "{told.text()} {name}"
+end 'keptPairs'
+
+function changingPairs(first Port, consumes label String) returns Next
+	let held = Pairs.of(first)
+	return function(number Port) gives "{changedPairs(held, number: number)} {label}"
+end 'changingPairs'
+
+service TellerPairs has stopPolicy Drain
+	var last as Pairs
+
+	static function create() returns Self
+		return Self{last: Pairs.of(300)}
+	end 'create'
+
+	export function tell(mutates self, consumes told Pairs, name String) returns String
+		let was = last.text()
+		last = told
+		return "{was} then {last.text()} {name}"
+	end 'tell'
+end 'TellerPairs'
+
+function runPairs()
+	print("{await async afterPairs(1, told: Pairs.of(65535), name: "one")}\n")
+	print("{await async afterPairs(2, told: Pairs.of(0), name: "two")}\n")
+	print("{await async keptPairs(Pairs.of(256), name: "three")}\n")
+	let never = async afterPairs(3, told: Pairs.of(300), name: "never".toUpper())
+	never.cancel()
+	var next = changingPairs(300, label: "a label of more than fifteen bytes".clone())
+	print("{next(65535)}\n{next(0)}\n")
+	let teller = spawn TellerPairs.create()
+	print("{try await teller.tell(Pairs.of(512), name: "four") otherwise panic("stopped")}\n")
+	print("{try await teller.tell(Pairs.of(0), name: "five") otherwise panic("stopped")}\n")
+	teller.stop()
+end 'runPairs'
+
+union Texts
+	words(text String)
+	inner(told Told)
+
+	static function of(number Port) returns Texts
+		return Texts.inner(Told.of(number)) if number != 300 else Texts.words("some words that are not few")
+	end 'of'
+
+	function text() returns String
+		return match self 'it'
+			words(text) gives text.clone()
+			inner(told) gives told.text()
+		end 'it'
+	end 'text'
+end 'Texts'
+
+function changedTexts(mutates told Texts, number Port) returns String
+	let was = told.text()
+	told = Texts.of(number)
+	return "{was} then {told.text()}"
+end 'changedTexts'
+
+function afterTexts(small Port, told Texts, name String) returns String
+	return "{small} {told.text()} {name}"
+end 'afterTexts'
+
+function keptTexts(consumes told Texts, name String) returns String
+	return "{told.text()} {name}"
+end 'keptTexts'
+
+function changingTexts(first Port, consumes label String) returns Next
+	let held = Texts.of(first)
+	return function(number Port) gives "{changedTexts(held, number: number)} {label}"
+end 'changingTexts'
+
+service TellerTexts has stopPolicy Drain
+	var last as Texts
+
+	static function create() returns Self
+		return Self{last: Texts.of(300)}
+	end 'create'
+
+	export function tell(mutates self, consumes told Texts, name String) returns String
+		let was = last.text()
+		last = told
+		return "{was} then {last.text()} {name}"
+	end 'tell'
+end 'TellerTexts'
+
+function runTexts()
+	print("{await async afterTexts(1, told: Texts.of(65535), name: "one")}\n")
+	print("{await async afterTexts(2, told: Texts.of(0), name: "two")}\n")
+	print("{await async keptTexts(Texts.of(256), name: "three")}\n")
+	let never = async afterTexts(3, told: Texts.of(300), name: "never".toUpper())
+	never.cancel()
+	var next = changingTexts(300, label: "a label of more than fifteen bytes".clone())
+	print("{next(65535)}\n{next(0)}\n")
+	let teller = spawn TellerTexts.create()
+	print("{try await teller.tell(Texts.of(512), name: "four") otherwise panic("stopped")}\n")
+	print("{try await teller.tell(Texts.of(0), name: "five") otherwise panic("stopped")}\n")
+	teller.stop()
+end 'runTexts'
+
+function main() returns ExitCode
+	runAround()
+	runPairs()
+	runTexts()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+//> 1 65535 one
+//> 2 nobody two
+//> 256 three
+//> nothing then 65535 a label of more than fifteen bytes
+//> 65535 then nobody a label of more than fifteen bytes
+//> nothing then 512 four
+//> 512 then nobody five
+//> 1 65535+7 one
+//> 2 nobody+7 two
+//> 256+7 three
+//> nothing then 65535+7 a label of more than fifteen bytes
+//> 65535+7 then nobody+7 a label of more than fifteen bytes
+//> nothing then 512+7 four
+//> 512+7 then nobody+7 five
+//> 1 65535 one
+//> 2 nobody two
+//> 256 three
+//> some words that are not few then 65535 a label of more than fifteen bytes
+//> 65535 then nobody a label of more than fifteen bytes
+//> some words that are not few then 512 four
+//> 512 then nobody five
