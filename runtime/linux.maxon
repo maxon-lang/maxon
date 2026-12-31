@@ -472,13 +472,25 @@
 		let read = syscallRetrying(linuxSysReadlinkat, arg1: atCwd(), arg2: room, arg3: name, arg4: linuxPathBytes)
 		if read >= linuxPathBytes then return (0, 0)
 		__Raw.storeByte(name, offset: read, value: 0)
-		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: room, arg3: stat, arg4: noFlags)) then return (0, 0)
+		if failed(imageStatus(room, stat: stat)) then return (0, 0)
 		let device = statDevice(stat)
 		let inode = __Raw.loadWord(stat, offset: statInodeOffset)
 		if failed(syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: name, arg3: stat, arg4: noFlags)) then return (0, 0)
 		if statDevice(stat) != device or __Raw.loadWord(stat, offset: statInodeOffset) != inode then return (0, 0)
 		return (name, read)
 	end 'presentImagePath'
+
+	// imageStatus writes in stat the struct stat of the file of the running image, which the zero-terminated link names, and
+	// gives the kernel's result. It asks an open of the link, O_PATH, which needs no permission to read the file, since an
+	// emulator may answer a stat of the link by name with its own file where it answers readlink and an open with the
+	// program's, as Valgrind does. A process that can open no more files asks by name.
+	function imageStatus(link Count, stat Count) returns Count
+		let fd = syscallRetrying(linuxSysOpenat, arg1: atCwd(), arg2: link, arg3: linuxOpenIdentity, arg4: 0)
+		if failed(fd) then return syscallRetrying(linuxSysNewfstatat, arg1: atCwd(), arg2: link, arg3: stat, arg4: noFlags)
+		let statted = sysFstat(fd, stat: stat)
+		closeFd(fd)
+		return statted
+	end 'imageStatus'
 
 	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, and gives 0 and its length, or the errno of
 	// why it could not and 0.
