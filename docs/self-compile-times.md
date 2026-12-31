@@ -2392,6 +2392,7 @@ its row by hand.
 | 2026-12-30 09:39:04 | 7525614d | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 11:13:14 | 06b35b53 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 | 2026-12-30 13:56:29 | a1c9d3bb | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
+| 2026-12-30 23:16:09 | a327bc24 | eric-pc x64-windows | Cached, Lint | the fuzzer left maxon at d081a17f, so there are fewer lines for the same fixed work; about 4% of the rise of Lint came before that, in small steps from a1c9d3bb to f5fc8161, over half of it more source and no one commit |
 | 2026-12-30 23:41:30 | 60da33d0 | eric-pc x64-windows | Instructions | a gain that 2 quiet rows in turn show |
 
 ## Controls
