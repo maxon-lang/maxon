@@ -2,49 +2,52 @@
 // which is checked as a function of its own, and the checks that 'freeze', 'share' and 'thaw' make of their argument.
 
 // useLocal is the variable that a name stands for, for code that uses it. A variable of the enclosing function is
-// captured: the closure's body gets a local of its own that holds the value. It gives none after reporting why a
-// variable cannot be captured.
-function useLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
-	let own = lookupScopes(c.scopes, name: name)
-	if own != ast.noLocal 'own'
+// captured: the closure's body gets a local of its own that holds the value. It misses where the name stands for no
+// variable, and after reporting why a variable cannot be captured.
+function useLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
+	if let own = try lookupScopes(c.scopes, name: name) 'own'
 		requireParallelRead(c, p: p, ms: ms, use: use, local: own, errs: errs)
 		return own
 	end 'own'
-	if not c.inClosure then return ast.noLocal
-	return captureOuter(c, p: p, ms: ms, use: use, name: name, errs: errs)
+	if not c.inClosure then throw ast.Miss.notFound
+	return try captureOuter(c, p: p, ms: ms, use: use, name: name, errs: errs)
 end 'useLocal'
 
 // captureOuter captures into the closure being checked the variable name of the function around it, for the use that
-// names it itself. It gives none after reporting why the variable cannot be captured.
-function captureOuter(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
+// names it itself. It misses as useLocal does.
+function captureOuter(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
 	let level = table.predecessor(c.outers.count())
 	let frame = c.activeClosure
-	return captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: 0 as ast.NodeID, name: name, errs: errs)
+	return try captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: 0 as ast.NodeID, name: name, errs: errs)
 end 'captureOuter'
 
 // useHiddenLocal is the variable that no name writes, the receiver or a count parameter, that the use at node reads: the
-// function's own, or one a closure captures by names made for it (ast.Tree.newCaptureRefs). It gives none where neither
-// the function nor one around the closure has it.
-function useHiddenLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
-	let own = lookupScopes(c.scopes, name: name)
-	if own != ast.noLocal or not c.inClosure then return own
+// function's own, or one a closure captures by names made for it (ast.Tree.newCaptureRefs). It misses where neither the
+// function nor one around the closure has it, and as useLocal does.
+function useHiddenLocal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
+	if let own = try lookupScopes(c.scopes, name: name) 'own'
+		return own
+	end 'own'
+	if not c.inClosure then throw ast.Miss.notFound
 	let level = table.predecessor(c.outers.count())
 	let refs = ms.ownTree.newCaptureRefs(ms.tree().startOf(use), depth: c.outers.count())
 	let frame = c.activeClosure
-	return captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: refs, name: name, errs: errs)
+	return try captureFrom(c, p: p, ms: ms, frame: frame, level: level, use: use, refs: refs, name: name, errs: errs)
 end 'useHiddenLocal'
 
 // captureFrom finds the name in the function that encloses the closure of frame, which may itself be the body of a closure
 // that captures it from the one around it, and captures it into that closure. refs is the first of the names the capture
 // reads it by, one for each level, or 0 for the use's own (ast.Tree.appendCaptureRefs).
-function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, frame Count, level Count, use ast.NodeID, refs ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID
-	var outer = lookupScopes(c.outerAt(level).scopes, name: name)
-	if outer == ast.noLocal and c.outerAt(level).closure 'enclosing'
+function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, frame Count, level Count, use ast.NodeID, refs ast.NodeID, name String, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
+	var outer as ast.LocalID
+	if let here = try lookupScopes(c.outerAt(level).scopes, name: name) 'here'
+		outer = here
+	end 'here' else 'enclosing'
+		if not c.outerAt(level).closure then throw ast.Miss.notFound
 		let enclosingLevel = table.predecessor(level)
 		let enclosingFrame = c.outerAt(level).closureIdx
-		outer = captureFrom(c, p: p, ms: ms, frame: enclosingFrame, level: enclosingLevel, use: use, refs: refs, name: name, errs: errs)
+		outer = try captureFrom(c, p: p, ms: ms, frame: enclosingFrame, level: enclosingLevel, use: use, refs: refs, name: name, errs: errs)
 	end 'enclosing'
-	if outer == ast.noLocal then return ast.noLocal
 	for i in 0 upto c.closureFrameAt(frame).capturedOuter.count() 'taken'
 		if c.closureFrameAt(frame).capturedOuterAt(i) == outer then return c.closureFrameAt(frame).capturedInnerAt(i)
 	end 'taken'
@@ -52,7 +55,7 @@ function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if ast.holdsReply(ms.types, reads: p.types, t: c.typing.localAt(outer as Count).ty) 'reply'
 		try ast.captureStays(ms.types, reads: p.types, name: name, t: c.typing.localAt(outer as Count).ty) otherwise (denied) 'denied'
 			failCrossingAt(c, p: p, ms: ms, node: use, denied: denied, errs: errs)
-			return ast.noLocal
+			throw ast.Miss.notFound
 		end 'denied'
 		panic("check: a reply may not be captured")
 	end 'reply'
@@ -105,11 +108,7 @@ end 'captureLocal'
 
 // holdsLentScalar is whether the scalar in the local is one lent to be changed (ast.lentToChange), or a capture's copy of one.
 function holdsLentScalar(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
-	var origin = local
-	while c.typing.localAt(origin as Count).isCapture 'captures'
-		origin = capturedFrom(c, inner: origin)
-	end 'captures'
-	return ast.lentToChange(ms.tree(), v: c.typing.localAt(origin as Count))
+	return ast.lentToChange(ms.tree(), v: c.typing.localAt(outermost(c, local: local) as Count))
 end 'holdsLentScalar'
 
 // borrowsValue is whether a local only borrows its value: a match binding, the variable of a loop over a collection, or

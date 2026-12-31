@@ -73,12 +73,12 @@ type ReplacedWalk
 		throw ast.Miss.notFound
 	end 'placeOf'
 
-	// receiverAt is what a 'self' written at `at` names, and noLocal in a method whose receiver the walk does not judge.
-	function receiverAt(at diag.U32) returns ast.LocalID
+	// receiverAt is what a 'self' written at `at` names. It misses in a method whose receiver the walk does not judge.
+	function receiverAt(at diag.U32) returns ast.LocalID throws ast.Miss
 		for method in methods 'methods'
 			if method.start <= at and at < method.until then return method.receiver
 		end 'methods'
-		return ast.noLocal
+		throw ast.Miss.notFound
 	end 'receiverAt'
 end 'ReplacedWalk'
 
@@ -150,9 +150,12 @@ function noteLentParams(c Checker, p ast.Project, ms ast.ModuleState, f ast.Func
 	end 'receiver'
 	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() 'params'
 		if not isJudgedAt(p, ms: ms, f: f, position: i + 1) then continue 'params'
-		let local = ast.noLocal if unread else ast.paramLocal(p, ms: ms, f: f, index: i)
-		// One that its function does not name is passed on nowhere.
-		if local != ast.noLocal then walk.byLocal.insert(local as Count, value: walk.params.count())
+		// One that its function does not name, and every one of a body that was not read, is passed on nowhere.
+		if not unread 'read'
+			if let local = try ast.paramLocal(p, ms: ms, f: f, index: i) 'named'
+				walk.byLocal.insert(local as Count, value: walk.params.count())
+			end 'named'
+		end 'read'
 		walk.params.push(WalkedParam.make(f, closure: closure, position: i + 1))
 	end 'params'
 	return walk.params.count() > before
@@ -223,11 +226,16 @@ function noteGiven(o Ownership, p ast.Project, mutates ms ast.ModuleState, call 
 	// The calls are those of every body, and one that an error halted has arguments that were never typed.
 	if ownType(o, node: given) == ast.noType then return
 	for place in wholePlaces(o, p: p, ms: ms, e: given) 'places'
-		let isSelf = ms.tree().kindOf(place) == ast.NodeKind.selfExpr
-		let local = walk.receiverAt(ms.tree().startOf(place)) if isSelf else outermost(o.c, local: ownName(o, node: place).local)
+		let local = try givenLocal(o, ms: ms, place: place, walk: walk) otherwise continue 'places'
 		if walk.byLocal.has(local as Count) then followInto(o, p: p, ms: ms, call: call, position: position, from: walk.byLocal.expect(local as Count, what: "lent parameter"), walk: walk)
 	end 'places'
 end 'noteGiven'
+
+// givenLocal is the variable that place, a name or 'self' that a call is given, holds, through the captures of it.
+function givenLocal(o Ownership, ms ast.ModuleState, place ast.NodeID, walk ReplacedWalk) returns ast.LocalID throws ast.Miss
+	if ms.tree().kindOf(place) == ast.NodeKind.selfExpr then return try walk.receiverAt(ms.tree().startOf(place))
+	return outermost(o.c, local: ownName(o, node: place).local)
+end 'givenLocal'
 
 // followInto follows the parameter at the place from into the call that is given it whole at position.
 function followInto(o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count, from Count, mutates walk ReplacedWalk)

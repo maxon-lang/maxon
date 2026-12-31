@@ -642,17 +642,12 @@ function refusesUnwritable(c Checker, p ast.Project, ms ast.ModuleState, call as
 		return true
 	end 'computed'
 	if k != ast.NodeKind.nameExpr then return false
-	var local = ast.noLocal
-	if let infoSlot = try c.typing.names.find(written as Count) 'info'
-		let info = c.typing.names.valueAt(infoSlot)
-		if info.kind == ast.NameKind.nameLocal then local = info.local
-	end 'info'
-	if local != ast.noLocal and c.typing.localAt(local as Count).isCapture 'capture'
-		var outer = capturedFrom(c, inner: local)
-		while outer != ast.noLocal and c.typing.localAt(outer as Count).isCapture 'through'
-			outer = capturedFrom(c, inner: outer)
-		end 'through'
-		if not isLetLocal(c, ms: ms, local: outer) then return false
+	let infoSlot = try c.typing.names.find(written as Count) otherwise return false
+	let info = c.typing.names.valueAt(infoSlot)
+	if info.kind != ast.NameKind.nameLocal then return false
+	let local = info.local
+	if c.typing.localAt(local as Count).isCapture 'capture'
+		if not isLetLocal(c, ms: ms, local: outermost(c, local: local)) then return false
 		failAt(c, p: p, ms: ms, node: call, code: diag.errAssignToImmutable, msg: diag.capturedLetToWrittenParam(c.typing.localAt(local as Count).name.clone(), param: param), errs: errs)
 		return true
 	end 'capture'
@@ -663,7 +658,7 @@ end 'refusesUnwritable'
 
 // isLetLocal is whether local is one that a let statement declares: a loop's variable or a match's binding is none.
 function isLetLocal(c Checker, ms ast.ModuleState, local ast.LocalID) returns bool
-	if local == ast.noLocal or c.typing.localAt(local as Count).isVar or c.typing.localAt(local as Count).isParam then return false
+	if c.typing.localAt(local as Count).isVar or c.typing.localAt(local as Count).isParam then return false
 	return ms.tree().kindOf(c.typing.localAt(local as Count).definedAt) == ast.NodeKind.letStmt
 end 'isLetLocal'
 

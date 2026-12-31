@@ -860,6 +860,27 @@ function loadArrayOfParallelCrossing(mutates r table.CacheReader) returns Array 
 	return a
 end 'loadArrayOfParallelCrossing'
 
+function storeArrayOfParamBinding(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with ParamBinding)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeParamBinding(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfParamBinding'
+
+function loadArrayOfParamBinding(mutates r table.CacheReader) returns Array with ParamBinding
+	let n = r.items()
+	var a as Array with ParamBinding
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(5, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 5 otherwise panic("cache: a place past memory")
+		a.push(loadParamBindingAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfParamBinding'
+
 function storeArrayOfParamBound(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with ParamBound)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -2205,14 +2226,14 @@ function storeFuncInstance(mutates w table.CacheWriter, mutates held HeldPlaces,
 end 'storeFuncInstance'
 
 function storeFuncLocals(mutates w table.CacheWriter, mutates held HeldPlaces, v FuncLocals)
-	storePlace(w, held: held, v: v.receiver as Count, field: "ast.FuncLocals.receiver")
-	storeArrayOfLocalID(w, held: held, v: v.params, field: "ast.FuncLocals.params")
+	storeReceiverBinding(w, held: held, v: v.receiver)
+	storeArrayOfParamBinding(w, held: held, v: v.params)
 end 'storeFuncLocals'
 
 extension FuncLocals
 	static function cacheLoad(mutates r table.CacheReader) returns FuncLocals
-		let theReceiver = try (r.word32() as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
-		let theParams = loadArrayOfLocalID(r)
+		let theReceiver = loadReceiverBinding(r)
+		let theParams = loadArrayOfParamBinding(r)
 		return FuncLocals{receiver: theReceiver, params: theParams}
 	end 'cacheLoad'
 end 'FuncLocals'
@@ -5011,6 +5032,30 @@ function loadParallelPart(mutates r table.CacheReader) returns ParallelPart
 	panic("cache: a stored ParallelPart has no case {tag}")
 end 'loadParallelPart'
 
+function storeParamBinding(mutates w table.CacheWriter, mutates held HeldPlaces, v ParamBinding)
+	let start = w.length()
+	match v 'v'
+		unbound then w.word8(0 as Word64)
+		bound(p0) then storeParamBindingBound(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 5)
+end 'storeParamBinding'
+
+function storeParamBindingBound(mutates w table.CacheWriter, mutates held HeldPlaces, p0 LocalID)
+	w.word8(1 as Word64)
+	storePlace(w, held: held, v: p0 as Count, field: "ast.ParamBinding.bound.local")
+end 'storeParamBindingBound'
+
+function loadParamBindingAt(r table.CacheReader, at Count) returns ParamBinding
+	let tag = r.word8At(at, offset: 0)
+	if tag == 0 then return ParamBinding.unbound
+	if tag == 1 'bound'
+		let theLocal = try (r.word32At(at, offset: 1) as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
+		return ParamBinding.bound(theLocal)
+	end 'bound'
+	panic("cache: a stored ParamBinding has no case {tag}")
+end 'loadParamBindingAt'
+
 function storeParamBound(mutates w table.CacheWriter, mutates held HeldPlaces, v ParamBound)
 	storeTypePlace(w, held: held, v: v.paramTy, field: "ast.ParamBound.paramTy")
 	storeTypePlace(w, held: held, v: v.ifaceTy, field: "ast.ParamBound.ifaceTy")
@@ -5150,6 +5195,33 @@ extension RawFold
 		return RawFold{kind: theKind, cases: theCases, runs: theRuns, span: theSpan}
 	end 'cacheLoad'
 end 'RawFold'
+
+function storeReceiverBinding(mutates w table.CacheWriter, mutates held HeldPlaces, v ReceiverBinding)
+	let start = w.length()
+	match v 'v'
+		unbound then w.word8(0 as Word64)
+		bound(p0) then storeReceiverBindingBound(w, held: held, p0: p0)
+	end 'v'
+	w.fill(start, size: 5)
+end 'storeReceiverBinding'
+
+function storeReceiverBindingBound(mutates w table.CacheWriter, mutates held HeldPlaces, p0 LocalID)
+	w.word8(1 as Word64)
+	storePlace(w, held: held, v: p0 as Count, field: "ast.ReceiverBinding.bound.local")
+end 'storeReceiverBindingBound'
+
+function loadReceiverBinding(mutates r table.CacheReader) returns ReceiverBinding
+	let tag = r.word8()
+	if tag == 0 'unbound'
+		r.skip(4)
+		return ReceiverBinding.unbound
+	end 'unbound'
+	if tag == 1 'bound'
+		let theLocal = try (r.word32() as LocalID) otherwise panic("cache: a stored LocalID is out of its range")
+		return ReceiverBinding.bound(theLocal)
+	end 'bound'
+	panic("cache: a stored ReceiverBinding has no case {tag}")
+end 'loadReceiverBinding'
 
 function storeRecord(mutates w table.CacheWriter, mutates held HeldPlaces, v Record)
 	w.word8(v.kind.ordinal as Word64)

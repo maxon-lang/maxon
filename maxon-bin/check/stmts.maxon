@@ -172,7 +172,7 @@ function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, state
 		let callee = recordedCallee(c, t: ms.tree(), call: call)
 		if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then continue 'calls'
 		let at = offset if call == written else offsetOf(c, p: p, ms: ms, node: call)
-		c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: at, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
+		c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: at, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal.opened()))
 	end 'calls'
 end 'noteDiscard'
 
@@ -185,7 +185,7 @@ function noteBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast
 	let callee = recordedCallee(c, t: ms.tree(), call: node)
 	let named = callee != ast.noFunc
 	let subject = funcTitle(p, ms: ms, f: callee) if named else ""
-	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal))
+	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal.opened()))
 end 'noteBinding'
 
 // calledNode is the call that value is, a value under a try being its call, or value where it is none.
@@ -213,8 +213,8 @@ function discardText() returns String
 end 'discardText'
 
 function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
-	let outer = c.firstStmtLocal
-	c.firstStmtLocal = c.typing.nextLocal()
+	let own = FirstLocal.from(c.typing.nextLocal())
+	let outer = exchange(c.firstStmtLocal, value: own)
 	checkStmtOfKind(c, p: p, ms: ms, s: s, errs: errs)
 	c.firstStmtLocal = outer
 end 'checkStmt'
@@ -617,19 +617,19 @@ end 'rangeKeywordOffset'
 function checkForBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, varType ast.TypeID, borrows bool, brand ast.Branding, mutates errs diag.ErrorList)
 	enterForBody(c, p: p, ms: ms, s: s)
 	let destructures = ms.tree().listLen(ast.forStmtVarsRef(ms.tree(), id: s)) > 0
-	var local = ast.noLocal
-	var bound = ast.NodeIDList.create(0)
 	if destructures 'tuples'
-		local = declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, brand: brand, bound: bound, errs: errs)
+		var bound = ast.NodeIDList.create(0)
+		if let tuple = try declareTupleVariable(c, p: p, ms: ms, s: s, varType: varType, lends: borrows, brand: brand, bound: bound, errs: errs) 'declared'
+			checkForBodyOf(c, p: p, ms: ms, s: s, local: tuple, projected: borrows, errs: errs)
+			putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
+		end 'declared'
 	end 'tuples' else 'single'
 		let name = ast.forStmtVar(ms.tree(), id: s)
-		local = declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+		if let local = try declareLocal(c, p: p, ms: ms, name: name, t: varType, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs) 'variable'
+			c.typing.localAt(local as Count).brand = brand.clone()
+			checkForBodyOf(c, p: p, ms: ms, s: s, local: local, projected: borrows, errs: errs)
+		end 'variable'
 	end 'single'
-	if local != ast.noLocal 'declared'
-		if not destructures then c.typing.localAt(local as Count).brand = brand.clone()
-		checkForBodyOf(c, p: p, ms: ms, s: s, local: local, projected: borrows, errs: errs)
-		if destructures then putStepsBeforeBody(c, p: p, ms: ms, s: s, steps: bound)
-	end 'declared'
 	leaveForBody(c, s: s)
 end 'checkForBody'
 
@@ -646,7 +646,7 @@ function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s as
 	if ast.forStmtIsParallel(ms.tree(), id: s) 'parallel'
 		let top = table.predecessor(c.blocks.count())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
-		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = c.typing.nextLocal()
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = FirstLocal.from(c.typing.nextLocal())
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).tries = c.tries.count()
 	end 'parallel'
 	pushScope(c)
@@ -687,7 +687,7 @@ function requireParallelRead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	var i = c.blocks.count()
 	while i > 0 'blocks'
 		i = i - 1
-		if not c.blockAt(i).isParallel or (local as Count) >= (c.blockAt(i).firstInner as Count) then continue 'blocks'
+		if not c.blockAt(i).isParallel or c.blockAt(i).firstInner.covers(local) then continue 'blocks'
 		// A read judged at this loop was judged at those around it too, unless it was refused.
 		if c.blockAt(i).hasJudged(local) then return
 		c.blockAt(i).judged.push(JudgedRead.make(local, use: use))
@@ -897,8 +897,7 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let indexAt = ms.tree().listAt(namesRef, index: 0) as ast.NodeID
 	let indexName = ast.bindNameName(ms.tree(), id: indexAt).clone()
 	if indexName != "_" 'index'
-		let index = declareLocal(c, p: p, ms: ms, name: indexName, t: p.builtins.elementIndexTy, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: indexAt), errs: errs)
-		if index == ast.noLocal 'failed'
+		let index = try declareLocal(c, p: p, ms: ms, name: indexName, t: p.builtins.elementIndexTy, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: indexAt), errs: errs) otherwise 'failed'
 			leaveForBody(c, s: s)
 			return
 		end 'failed'
@@ -906,17 +905,18 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'index'
 	let elementAt = ms.tree().listAt(namesRef, index: 1) as ast.NodeID
 	let elementName = ast.bindNameName(ms.tree(), id: elementAt).clone()
-	var element = ast.noLocal
+	var element as ast.LocalID
 	if elementName == "_" 'unnamed'
 		element = declareHidden(c, name: elementName, t: elem, definedAt: s)
 	end 'unnamed' else 'named'
-		element = declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs)
+		element = try declareLocal(c, p: p, ms: ms, name: elementName, t: elem, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: elementAt), errs: errs) otherwise 'refused'
+			leaveForBody(c, s: s)
+			return
+		end 'refused'
 	end 'named'
-	if element != ast.noLocal 'declared'
-		let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
-		c.typing.localAt(element as Count).brand = brand
-		checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
-	end 'declared'
+	let brand = walkedBrand(c, p: p, ms: ms, s: s, collection: receiver, elem: elem)
+	c.typing.localAt(element as Count).brand = brand
+	checkForBodyOf(c, p: p, ms: ms, s: s, local: element, projected: lent, errs: errs)
 	leaveForBody(c, s: s)
 end 'checkEnumerated'
 
@@ -1377,8 +1377,8 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 			return
 		end 'badType'
-		let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
-		if local != ast.noLocal then c.typing.localAt(local as Count).brand = brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared).held()
+		let local = try declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs) otherwise return
+		c.typing.localAt(local as Count).brand = brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared).held()
 		return
 	end 'declaredOnly'
 	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
@@ -1406,11 +1406,11 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.failedType, isVar: isVar, off: off, errs: errs)
 		return
 	end 'bareNumber'
-	let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
-	if local != ast.noLocal then noteBinding(c, p: p, ms: ms, s: s, value: initNode)
+	let local = try declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs) otherwise return
+	noteBinding(c, p: p, ms: ms, s: s, value: initNode)
 	let literal = ast.through(ms.tree(), e: initNode)
-	if wide and local != ast.noLocal and ms.tree().kindOf(literal) == ast.NodeKind.intLit then c.wideLets.push(WideLet.make(local, literal: literal))
-	if local != ast.noLocal and (bindsLent(c, p: p, ms: ms, e: initNode, t: t) or (not isVar and lendsConstant(c, p: p, ms: ms, e: initNode, t: t))) 'lent'
+	if wide and ms.tree().kindOf(literal) == ast.NodeKind.intLit then c.wideLets.push(WideLet.make(local, literal: literal))
+	if bindsLent(c, p: p, ms: ms, e: initNode, t: t) or (not isVar and lendsConstant(c, p: p, ms: ms, e: initNode, t: t)) 'lent'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).projected = true
 	end 'lent'
 end 'checkLet'
@@ -1450,7 +1450,7 @@ function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.N
 		return
 	end 'none'
 	for local in wideLetsNamed(c, ms: ms, e: e) 'named'
-		c.wideAdmissions.push(local)
+		c.wideAdmissions.push(Admission.admitted(local))
 	end 'named'
 end 'admitWide'
 
@@ -1464,9 +1464,10 @@ function wideLetsNamed(c Checker, ms ast.ModuleState, e ast.NodeID) returns ast.
 	let info = c.typing.names.valueAt(infoSlot)
 	if info.kind != ast.NameKind.nameLocal then return lets
 	var local = info.local
-	while local != ast.noLocal 'outward'
+	while true 'outward'
 		if isAmong(c.wideLets, local: local) or isAmong(c.awaitedWideLets, local: local) then lets.push(local)
-		local = capturedFrom(c, inner: local) if c.typing.localAt(local as Count).isCapture else ast.noLocal
+		if not c.typing.localAt(local as Count).isCapture then break 'outward'
+		local = capturedFrom(c, inner: local)
 	end 'outward'
 	return lets
 end 'wideLetsNamed'
@@ -1495,7 +1496,7 @@ end 'awaitsWideUse'
 function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, failed bool, mutates errs diag.ErrorList)
 	let awaits = c.pendingCalls.count() > c.bodyMarks.of(Left.pendingCalls)
 	for wide in c.wideLets 'lets'
-		if c.wideAdmissions.contains(wide.local) then continue 'lets'
+		if isAdmitted(c, local: wide.local) then continue 'lets'
 		if awaits and (not failed or awaitsWideUse(c, ms: ms, local: wide.local)) 'awaits'
 			c.awaitedWideLets.push(wide.clone())
 		end 'awaits' else 'now'
@@ -1508,7 +1509,7 @@ end 'refuseUnadmittedLets'
 // refuseAwaitedLets is refuseUnadmittedLets for the literals that waited for the calls into other modules to be bound.
 function refuseAwaitedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for wide in c.awaitedWideLets 'lets'
-		if not c.wideAdmissions.contains(wide.local) then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
+		if not isAdmitted(c, local: wide.local) then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
 	end 'lets'
 	c.awaitedWideLets.truncate(0)
 end 'refuseAwaitedLets'
@@ -1673,13 +1674,12 @@ function bindsLent(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t
 end 'bindsLent'
 
 function bindLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList)
-	_ = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
+	_ = try declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs) otherwise return
 end 'bindLet'
 
-// declareLet declares the local that the statement s binds, and gives it, or noLocal where the declaration was refused.
-function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
-	let local = declareLocal(c, p: p, ms: ms, name: name, t: t, isVar: isVar, definedAt: s, off: off, errs: errs)
-	if local == ast.noLocal then return local
+// declareLet declares the local that the statement s binds. It throws where declareLocal refuses the declaration.
+function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, name String, t ast.TypeID, isVar bool, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
+	let local = try declareLocal(c, p: p, ms: ms, name: name, t: t, isVar: isVar, definedAt: s, off: off, errs: errs)
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
@@ -1761,9 +1761,10 @@ function noteStore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let name = nameInfoOf(c.typing, node: target).clone()
 	if name.kind != ast.NameKind.nameLocal or not ast.lendsPlace(ms.types, reads: p.types, t: c.typing.localAt(name.local as Count).ty) then return
 	var local = name.local
-	while local != ast.noLocal 'captures'
-		c.varStores.note(local, value: value)
+	c.varStores.note(local, value: value)
+	while c.typing.localAt(local as Count).isCapture 'captures'
 		local = capturedFrom(c, inner: local)
+		c.varStores.note(local, value: value)
 	end 'captures'
 end 'noteStore'
 
@@ -2293,8 +2294,7 @@ end 'checkTryStmt'
 function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, declaredBy ast.NodeID, binding String, caught Caught, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
 	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, caught: caught, errs: errs)
 	if handled == ast.noType then return
-	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
-	if local == ast.noLocal then return
+	let local = try declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs) otherwise return
 	c.typing.localAt(local as Count).brand = try caught.brandOfError(handled) otherwise ast.Branding.unbranded
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	c.bindings.push(TryBinding.make(local))
@@ -2486,7 +2486,7 @@ end 'takesSends'
 // markMatchedBinding notes a match on the error that a handler names.
 function markMatchedBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, subject ast.NodeID)
 	if ms.tree().kindOf(subject) != ast.NodeKind.nameExpr then return
-	let local = lookupLocal(c, name: ast.nameExprName(ms.tree(), id: subject))
+	let local = try lookupLocal(c, name: ast.nameExprName(ms.tree(), id: subject)) otherwise return
 	for i in 0 upto c.bindings.count() 'each'
 		if c.bindings.get(i).local == local then c.bindings.get(i).matched = true
 	end 'each'

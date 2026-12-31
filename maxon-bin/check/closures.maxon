@@ -319,15 +319,18 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		ms.funcs.openEntry(fid).addParam(spec)
 		ms.funcs.openEntry(fid).paramTypes.push(types.get(i))
 		if name == "_" 'anonymous'
-			ast.pushParamLocal(ms, f: fid, l: ast.noLocal)
+			ast.pushUnboundParam(ms, f: fid)
 			continue 'params'
 		end 'anonymous'
 		var local = ast.LocalEntry.make(name, ty: types.get(i), isVar: false, isParam: true, conv: try convs.get(i) otherwise panic("convs: index out of range"), definedAt: param)
 		local.paramIndex = i + 1
 		local.brand = brand
-		let id = bindLocal(c, p: p, ms: ms, entry: local, off: offsetOf(c, p: p, ms: ms, node: param), errs: errs)
-		ast.pushParamLocal(ms, f: fid, l: id)
-		if id == ast.noLocal then failedParam = true
+		if let id = try bindLocal(c, p: p, ms: ms, entry: local, off: offsetOf(c, p: p, ms: ms, node: param), errs: errs) 'bound'
+			ast.pushParamLocal(ms, f: fid, l: id)
+		end 'bound' else 'refused'
+			ast.pushUnboundParam(ms, f: fid)
+			failedParam = true
+		end 'refused'
 	end 'params'
 	if failedParam then return ast.noFunc
 	return fid
@@ -391,14 +394,13 @@ end 'markResultLiterals'
 // A captured conditional leaves its choice behind, so its value has to keep the original columns.
 function resultConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let name = ast.nameExprName(ms.tree(), id: e)
-	let local = lookupLocal(c, name: name)
 	var literal = 0 as ast.NodeID
 	var t = ast.noType
-	if local != ast.noLocal 'local'
+	if let local = try lookupLocal(c, name: name) 'local'
 		if mutableCapture(c, local: local) then return false
 		literal = letLiteral(c, p: p, ms: ms, local: local)
 		if literal == 0 then return false
-		if ms.tree().kindOf(literal) == ast.NodeKind.condExpr and lookupScopes(c.scopes, name: name) == ast.noLocal then return false
+		if ms.tree().kindOf(literal) == ast.NodeKind.condExpr and not declaredInScopes(c.scopes, name: name) then return false
 		t = c.typing.localAt(local as Count).ty
 	end 'local' else 'module'
 		let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise return false
@@ -415,7 +417,7 @@ end 'resultConstant'
 // result must read that value even when the outer closure started with a constant.
 function mutableCapture(c Checker, local ast.LocalID) returns bool
 	var held = local
-	while held != ast.noLocal and c.typing.localAt(held as Count).isCapture 'captures'
+	while c.typing.localAt(held as Count).isCapture 'captures'
 		if c.typing.localAt(held as Count).conv == ast.Convention.convMutates then return true
 		held = capturedFrom(c, inner: held)
 	end 'captures'
@@ -483,8 +485,8 @@ function withdrawAdmission(mutates c Checker, local ast.LocalID, from Count)
 	var at = c.wideAdmissions.count()
 	while at > from 'last'
 		at = at - 1
-		if table.itemAt(c.wideAdmissions, at: at) != local then continue 'last'
-		table.setItemAt(c.wideAdmissions, at: at, value: ast.noLocal)
+		if not table.itemAt(c.wideAdmissions, at: at).admits(local) then continue 'last'
+		table.setItemAt(c.wideAdmissions, at: at, value: Admission.withdrawn)
 		return
 	end 'last'
 end 'withdrawAdmission'

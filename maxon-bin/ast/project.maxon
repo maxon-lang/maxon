@@ -234,23 +234,41 @@ typealias RawFoldMap = table.IntMap with RawFold
 
 typealias FuncLocalsMap = table.IntMap with Count
 
-// FuncLocals are the locals that the bodies stage bound to a function's receiver and parameters: noLocal for a receiver it
-// has none of and for a parameter named `_`.
+// ReceiverBinding is whether the bodies stage bound a function's receiver to a local: no function without a receiver has
+// one, nor any whose body it has not checked.
+union ReceiverBinding
+	unbound
+	bound(local LocalID)
+end 'ReceiverBinding'
+
+// ParamBinding is whether a parameter has a local of the body: one named `_` has none, nor one whose declaration was
+// refused.
+union ParamBinding
+	unbound
+	bound(local LocalID)
+end 'ParamBinding'
+
+typealias ParamBindingList = Array with ParamBinding
+
+// FuncLocals are the locals that the bodies stage bound to a function's receiver and parameters.
 type FuncLocals
-	var receiver as LocalID
-	var params as LocalIDList
+	var receiver as ReceiverBinding
+	var params as ParamBindingList
 
 	static function new() returns Self
-		return Self{receiver: noLocal, params: LocalIDList.create(0)}
+		return Self{receiver: ReceiverBinding.unbound, params: ParamBindingList.create(0)}
 	end 'new'
 
 	function clear(mutates self)
-		receiver = noLocal
+		receiver = ReceiverBinding.unbound
 		params.truncate(0)
 	end 'clear'
 
-	function paramAt(at Count) returns borrowed LocalID
-		return try params.get(at) otherwise panic("FuncLocals.params: an index past the end")
+	function paramAt(at Count) returns LocalID throws Miss
+		return match try params.get(at) otherwise panic("FuncLocals.params: an index past the end") 'param'
+			bound(local) gives local
+			unbound throws Miss.notFound
+		end 'param'
 	end 'paramAt'
 end 'FuncLocals'
 
@@ -501,21 +519,30 @@ export type ModuleTables
 		return try latest(BoundLocalsColumn.field, key: f as Count)
 	end 'boundLocals'
 
-	export function receiverLocal(f FuncID) returns LocalID
-		return try boundLocals(f).receiver otherwise noLocal
+	export function receiverLocal(f FuncID) returns LocalID throws Miss
+		let held = try boundLocals(f)
+		return match held.receiver 'receiver'
+			bound(local) gives local
+			unbound throws Miss.notFound
+		end 'receiver'
 	end 'receiverLocal'
 
-	export function paramLocal(f FuncID, index Count) returns LocalID
-		return try boundLocals(f).paramAt(index) otherwise panic("a parameter is read of a function whose body has bound none")
+	export function paramLocal(f FuncID, index Count) returns LocalID throws Miss
+		let held = try boundLocals(f) otherwise panic("a parameter is read of a function whose body has bound none")
+		return try held.paramAt(index)
 	end 'paramLocal'
 
 	export function setReceiverLocal(mutates self, f FuncID, l LocalID)
-		written().localBindings(f).receiver = l
+		written().localBindings(f).receiver = ReceiverBinding.bound(l)
 	end 'setReceiverLocal'
 
 	export function pushParamLocal(mutates self, f FuncID, l LocalID)
-		written().localBindings(f).params.push(l)
+		written().localBindings(f).params.push(ParamBinding.bound(l))
 	end 'pushParamLocal'
+
+	export function pushUnboundParam(mutates self, f FuncID)
+		written().localBindings(f).params.push(ParamBinding.unbound)
+	end 'pushUnboundParam'
 
 	// forgetLocals drops the locals bound to the function f, whose body is to be checked again.
 	export function forgetLocals(mutates self, f FuncID)
@@ -1327,16 +1354,24 @@ export function setRawType(mutates ms ModuleState, t TypeID, raw TypeID)
 	ms.tables.setRawType(t, raw: raw)
 end 'setRawType'
 
-// receiverLocal is the local the body of f binds its receiver to, or noLocal.
+// receiverLocal is the local the body of f binds its receiver to, for code of that body.
 export function receiverLocal(p Project, ms ModuleState, f FuncID) returns LocalID
 	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	return tablesOf(p, ms: ms, module: module).receiverLocal(f)
+	return try tablesOf(p, ms: ms, module: module).receiverLocal(f) otherwise panic("a receiver is read of a function whose body has bound none")
 end 'receiverLocal'
 
-// paramLocal is the local the body of f binds its parameter at index to, or noLocal for one named `_`.
-export function paramLocal(p Project, ms ModuleState, f FuncID, index Count) returns LocalID
+// bindsReceiver is whether the body of f has bound a receiver (receiverLocal).
+export function bindsReceiver(p Project, ms ModuleState, f FuncID) returns bool
 	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	return tablesOf(p, ms: ms, module: module).paramLocal(f, index: index)
+	_ = try tablesOf(p, ms: ms, module: module).receiverLocal(f) otherwise return false
+	return true
+end 'bindsReceiver'
+
+// paramLocal is the local the body of f binds its parameter at index to. It misses for one it binds to none
+// (ParamBinding.unbound).
+export function paramLocal(p Project, ms ModuleState, f FuncID, index Count) returns LocalID throws Miss
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	return try tablesOf(p, ms: ms, module: module).paramLocal(f, index: index)
 end 'paramLocal'
 
 export function setReceiverLocal(mutates ms ModuleState, f FuncID, l LocalID)
@@ -1348,6 +1383,11 @@ export function pushParamLocal(mutates ms ModuleState, f FuncID, l LocalID)
 	requireOwn(ms, module: heldFuncEntry(ms.funcs, f: f).module)
 	ms.tables.pushParamLocal(f, l: l)
 end 'pushParamLocal'
+
+export function pushUnboundParam(mutates ms ModuleState, f FuncID)
+	requireOwn(ms, module: heldFuncEntry(ms.funcs, f: f).module)
+	ms.tables.pushUnboundParam(f)
+end 'pushUnboundParam'
 
 export union ProgramChoice
 	ordinary

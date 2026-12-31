@@ -35,29 +35,46 @@ function popBlock(mutates c Checker)
 	try c.blocks.pop() otherwise ignore
 end 'popBlock'
 
-function lookupScopes(scopes ScopeList, name String) returns ast.LocalID
+function lookupScopes(scopes ScopeList, name String) returns ast.LocalID throws ast.Miss
 	var i = scopes.count()
 	while i > 0 'scopes'
 		i = i - 1
 		return try (try scopes.get(i) otherwise panic("scopes: index out of range")).get(name) otherwise continue 'scopes'
 	end 'scopes'
-	return ast.noLocal
+	throw ast.Miss.notFound
 end 'lookupScopes'
 
-// lookupLocal is the local that a name stands for where it is written, or none. For a name inside a behaviour that is a
-// variable of an enclosing function it is that variable, and nothing is captured: this only asks.
-function lookupLocal(c Checker, name String) returns ast.LocalID
-	let own = lookupScopes(c.scopes, name: name)
-	if own != ast.noLocal then return own
+// declaredInScopes is whether one of scopes declares name (lookupScopes).
+function declaredInScopes(scopes ScopeList, name String) returns bool
+	for scope in scopes 'scopes'
+		if scope.has(name) then return true
+	end 'scopes'
+	return false
+end 'declaredInScopes'
+
+// namingScopes are the innermost scopes that declare name, among those of the code being checked and, for a name inside a
+// behaviour, those of the functions around it, and those of the code being checked where none does.
+function namingScopes(c Checker, name String) returns borrowed ScopeList
+	if declaredInScopes(c.scopes, name: name) then return c.scopes
 	var i = c.outers.count()
 	while i > 0 'outers'
 		i = i - 1
-		let found = lookupScopes(c.outerAt(i).scopes, name: name)
-		if found != ast.noLocal then return found
+		if declaredInScopes(c.outerAt(i).scopes, name: name) then return c.outerAt(i).scopes
 		if not c.outerAt(i).closure then break 'outers'
 	end 'outers'
-	return ast.noLocal
+	return c.scopes
+end 'namingScopes'
+
+// lookupLocal is the local that a name stands for where it is written. For a name inside a behaviour that is a variable of
+// an enclosing function it is that variable, and nothing is captured: this only asks.
+function lookupLocal(c Checker, name String) returns ast.LocalID throws ast.Miss
+	return try lookupScopes(namingScopes(c, name: name), name: name)
 end 'lookupLocal'
+
+// namesLocal is whether a name stands for a local where it is written (lookupLocal).
+function namesLocal(c Checker, name String) returns bool
+	return declaredInScopes(namingScopes(c, name: name), name: name)
+end 'namesLocal'
 
 // selfRecord is the record that the method fn belongs to, or none where fn is no method.
 function selfRecord(p ast.Project, ms ast.ModuleState, within WithinFunction) returns ast.TypeID
@@ -77,18 +94,19 @@ function nominalRecordOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) re
 	return ast.noType
 end 'nominalRecordOrNone'
 
-// bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's.
-function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
+// bindLocal makes a local of the code being checked, visible in the innermost scope, and lists it with the function's. It
+// throws after reporting why the name may not be declared here.
+function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
 	let name = entry.name.clone()
 	let rt = selfRecord(p, ms: ms, within: c.fn)
 	if rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'shadows'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
-		return ast.noLocal
+		throw Reported.refused
 	end 'shadows'
 	let top = table.predecessor(c.scopes.count())
 	if c.scopeAt(top).has(name) 'twice'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is declared twice in this scope", errs: errs)
-		return ast.noLocal
+		throw Reported.refused
 	end 'twice'
 	let id = c.typing.allocLocal(entry)
 	c.scopeAt(top).insert(name, value: id)
@@ -98,9 +116,9 @@ end 'bindLocal'
 
 // declareLocal makes a variable of the code being checked, which the node definedAt declares: a statement, a try, or the
 // pattern of a match.
-function declareLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, name String, t ast.TypeID, isVar bool, definedAt ast.NodeID, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
+function declareLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, name String, t ast.TypeID, isVar bool, definedAt ast.NodeID, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID throws Reported
 	let entry = newLocalEntry(name, t: t, isVar: isVar, definedAt: definedAt)
-	return bindLocal(c, p: p, ms: ms, entry: entry, off: off, errs: errs)
+	return try bindLocal(c, p: p, ms: ms, entry: entry, off: off, errs: errs)
 end 'declareLocal'
 
 // newLocalEntry is the entry of a variable of the code being checked.
@@ -524,8 +542,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: binding), code: diag.errMutatesBindingConsumed, msg: "'match consumes' takes its subject apart, so '{bindingName}' already owns its payload; drop 'mutates', and bind it to a 'var' to change it, or match without 'consumes' to change the payload in place", errs: errs)
 		end 'consumed'
 		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: st, caseIndex: caseIdx, index: i)
-		let id = declareLocal(c, p: p, ms: ms, name: bindingName, t: payloadTy, isVar: false, definedAt: binding, off: off, errs: errs)
-		if id == ast.noLocal then return false
+		let id = try declareLocal(c, p: p, ms: ms, name: bindingName, t: payloadTy, isVar: false, definedAt: binding, off: off, errs: errs) otherwise return false
 		// A payload lent to be changed is the subject's, a scalar too: a copy of one would take the change and lose it. No
 		// payload is a view, which a union's case may not hold.
 		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = (lent or ast.isManagedType(ms.types, reads: p.types, t: payloadTy)) and not owned

@@ -247,8 +247,7 @@ end 'viewAsType'
 // receiverAsType types the bare name e of the receiver's view of another type: the receiver the method was given, or the one a
 // closure in it captured, which that type's instance reads.
 function receiverAsType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let receiver = readReceiver(c, p: p, ms: ms, use: e, errs: errs)
-	if receiver == ast.noLocal then return ast.noType
+	let receiver = try readReceiver(c, p: p, ms: ms, use: e, errs: errs) otherwise return ast.noType
 	c.typing.names.insert(e as Count, value: ast.NameInfo.localName(receiver))
 	return instantiateLike(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: origin, like: c.owner, errs: errs)
 end 'receiverAsType'
@@ -256,17 +255,16 @@ end 'receiverAsType'
 // receiverPromiseHandle types the bare name e of a promise's green-thread handle, read of the receiver the method was given or
 // the one a closure in it captured.
 function receiverPromiseHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, origin ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let receiver = readReceiver(c, p: p, ms: ms, use: e, errs: errs)
-	if receiver == ast.noLocal then return ast.noType
+	let receiver = try readReceiver(c, p: p, ms: ms, use: e, errs: errs) otherwise return ast.noType
 	c.typing.names.insert(e as Count, value: ast.NameInfo.promiseHandleName(receiver if c.inClosure else ast.noLocal))
 	return origin
 end 'receiverPromiseHandle'
 
 // readReceiver is the receiver that the use of a bare view name reads, which no name writes: the method's own, or the one a
-// closure in it captured. It gives none after reporting why a closure cannot capture it.
-function readReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, mutates errs diag.ErrorList) returns ast.LocalID
-	let receiver = useHiddenLocal(c, p: p, ms: ms, use: use, name: ast.receiverName, errs: errs)
-	if receiver != ast.noLocal and not c.inClosure then requireParallelRead(c, p: p, ms: ms, use: use, local: receiver, errs: errs)
+// closure in it captured. It misses as useHiddenLocal does.
+function readReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, mutates errs diag.ErrorList) returns ast.LocalID throws ast.Miss
+	let receiver = try useHiddenLocal(c, p: p, ms: ms, use: use, name: ast.receiverName, errs: errs)
+	if not c.inClosure then requireParallelRead(c, p: p, ms: ms, use: use, local: receiver, errs: errs)
 	return receiver
 end 'readReceiver'
 

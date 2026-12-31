@@ -53,11 +53,7 @@ function bindDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		failAt(c, p: p, ms: ms, node: target, code: diag.errUnsupportedFeature, msg: diag.deferredFieldOwnsHeap(name.clone(), typeName: declaredNameOfType(p, ms: ms, t: owner), literal: "Self\{…\}"), errs: errs)
 		return
 	end 'heap'
-	var local = deferredLocalOf(c, field: index)
-	if local == ast.noLocal 'first'
-		local = declareDeferredLocal(c, name: name, t: fieldTy, definedAt: target)
-		c.deferred.push(DeferredField.make(index, local: local, node: target))
-	end 'first'
+	let local = try deferredLocalOf(c, field: index) otherwise declareDeferredLocal(c, field: index, name: name, t: fieldTy, definedAt: target)
 	c.deferredTargets.insert(target as Count, value: local)
 	nameDeferredTarget(c, ms: ms, target: target, local: local)
 end 'bindDeferredTarget'
@@ -71,20 +67,22 @@ function nameDeferredTarget(mutates c Checker, mutates ms ast.ModuleState, targe
 end 'nameDeferredTarget'
 
 // declareDeferredLocal makes the variable of a deferred field. No name written in a program is its own, and no scope holds it.
-function declareDeferredLocal(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
+function declareDeferredLocal(mutates c Checker, field Count, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
 	var entry = ast.LocalEntry.make("self.{name}", ty: t, isVar: true, isParam: false, conv: ast.Convention.convLet, definedAt: definedAt)
 	entry.deferredField = true
 	let id = c.typing.allocLocal(entry)
 	c.fnLocals.push(id)
+	c.deferred.push(DeferredField.make(field, local: id, node: definedAt))
 	return id
 end 'declareDeferredLocal'
 
-// deferredLocalOf is the variable of the field of the factory being checked, or none where it gives the field no value.
-function deferredLocalOf(c Checker, field Count) returns ast.LocalID
+// deferredLocalOf is the variable of the field of the factory being checked. It misses where the factory gives the field
+// no value.
+function deferredLocalOf(c Checker, field Count) returns ast.LocalID throws ast.Miss
 	for d in c.deferred 'each'
 		if d.field == field then return d.local
 	end 'each'
-	return ast.noLocal
+	throw ast.Miss.notFound
 end 'deferredLocalOf'
 
 // deferredValueFor is the node that reads the field of a literal of the type rt from the factory's variable for it, or 0

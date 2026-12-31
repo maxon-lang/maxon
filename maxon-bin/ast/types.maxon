@@ -5515,35 +5515,58 @@ export function addKept(mutates kept KeptDefaults, one KeptDefault)
 	if not holdsKept(kept, one: one) then kept.push(one.clone())
 end 'addKept'
 
+// PlacedLocal is what stands at the place of a parameter or a field of a site: the local placed there, or none yet.
+export union PlacedLocal
+	unplaced
+	placed(local LocalID)
+
+	// holds is whether the place holds id.
+	export function holds(id LocalID) returns bool
+		return match self 'place'
+			unplaced gives false
+			placed(local) gives local == id
+		end 'place'
+	end 'holds'
+end 'PlacedLocal'
+
+export typealias PlacedLocals = Array with PlacedLocal
+
+// PlacedSites are, by site, the locals placed at the parameters or the fields of each.
+export typealias PlacedSites = table.IntMap with PlacedLocals
+
 // placedLocal is the local that locals holds for the parameter or the field at place of site. It throws Miss where it holds none.
-export function placedLocal(locals NodeLocalListMap, site NodeID, place Count) returns LocalID throws Miss
+export function placedLocal(locals PlacedSites, site NodeID, place Count) returns LocalID throws Miss
 	let slot = try locals.find(site as Count) otherwise throw Miss.notFound
-	let local = localAtPlace(locals, slot: slot, place: place)
-	if local == noLocal then throw Miss.notFound
-	return local
+	return match placedAt(locals, slot: slot, place: place) 'place'
+		placed(local) gives local
+		unplaced throws Miss.notFound
+	end 'place'
 end 'placedLocal'
 
-export function hasPlacedLocal(locals NodeLocalListMap, site NodeID, place Count) returns bool
+export function hasPlacedLocal(locals PlacedSites, site NodeID, place Count) returns bool
 	let slot = try locals.find(site as Count) otherwise return false
-	return localAtPlace(locals, slot: slot, place: place) != noLocal
+	return match placedAt(locals, slot: slot, place: place) 'place'
+		placed(_) gives true
+		unplaced gives false
+	end 'place'
 end 'hasPlacedLocal'
 
-// localAtPlace is the element at place of the site whose row locals holds at slot, noLocal where nothing is placed there.
-function localAtPlace(locals NodeLocalListMap, slot Count, place Count) returns LocalID
+// placedAt is the element at place of the site whose row locals holds at slot.
+function placedAt(locals PlacedSites, slot Count, place Count) returns borrowed PlacedLocal
 	return try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
-end 'localAtPlace'
+end 'placedAt'
 
 // placeLocal makes local what locals holds for the parameter or the field at place of site, which has count of them.
-export function placeLocal(mutates locals NodeLocalListMap, site NodeID, place Count, count Count, local LocalID)
-	var placed = LocalIDList.create(0)
+export function placeLocal(mutates locals PlacedSites, site NodeID, place Count, count Count, local LocalID)
+	var placed = PlacedLocals.create(0)
 	if let slot = try locals.find(site as Count) 'known'
 		placed = locals.valueAt(slot).clone()
 	end 'known' else 'first'
 		for _ in 0 upto count 'each'
-			placed.push(noLocal)
+			placed.push(PlacedLocal.unplaced)
 		end 'each'
 	end 'first'
-	try placed.set(place, value: local) otherwise panic("ast: a site has no place {place}")
+	try placed.set(place, value: PlacedLocal.placed(local)) otherwise panic("ast: a site has no place {place}")
 	locals.insert(site as Count, value: placed)
 end 'placeLocal'
 
