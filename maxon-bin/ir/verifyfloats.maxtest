@@ -52,9 +52,10 @@ end 'instructionOf'
 union PrecisionStep
 	constant(value Word)
 	float(precision ast.FloatPrecision)
-	// memory reads raw memory, and place a place of a double.
+	// memory reads raw memory, place a place of a double, and element an element of an array of doubles, by its index.
 	memory(bytes Count, signed bool)
 	place
+	element
 	// done is the operation op, one of readers or makers, and bin one of integers with a constant on its right.
 	done(op Opcode)
 	bin(op BinOp, value Word)
@@ -151,6 +152,14 @@ type FloatTrial
 		self.load(place)
 	end 'loadDouble'
 
+	function loadElement(mutates self)
+		let place = placeOf(self.doublePlace())
+		let array = fn.emptyManaged(at)
+		let index = fn.konst(at, value: 0)
+		let dst = self.reg()
+		self.emit(newElemLoad(dst, arr: array, index: index, shift: wordElementShift, filled: false, signed: false, place: place))
+	end 'loadElement'
+
 	function storeDouble(mutates self)
 		let place = self.doublePlace()
 		let address = fn.konst(at, value: 0)
@@ -201,6 +210,7 @@ type FloatTrial
 			float(precision) then _ = self.float(precision)
 			memory(bytes, signed) then self.load(placedAt(rawPlace, access: scalarAccess(bytes, signed: signed)))
 			place then self.loadDouble()
+			element then self.loadElement()
 			done(op) then self.done(op)
 			bin(op, value) then self.bin(op, value: value)
 			below then self.compare()
@@ -274,7 +284,7 @@ test 'the bits of a float32 are a number in a word of their own'
 end 'the bits of a float32 are a number in a word of their own'
 
 test 'a slot and a place keep the precision of what is stored, in as many bytes as that takes'
-	expectRows([("a float32 in a slot of 4 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readSingle], ""), ("a float32 in a slot of a word", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readSingle], ""), ("a float32 in a slot of 4 bytes, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of a word, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of 2 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(2, signed: false)], "moves 2 bytes of a float32"), ("a float32 in a slot read with its sign", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: true)], "extends the sign of a float32"), ("a double in a slot of 4 bytes", [PrecisionStep.float(double), PrecisionStep.slotted(4, signed: false)], "moves 4 bytes of a double"), ("the bits of a double that are a small number", [PrecisionStep.float(double), PrecisionStep.guarded, PrecisionStep.slotted(4, signed: false)], ""), ("a double in its place", [PrecisionStep.float(double), PrecisionStep.stored, PrecisionStep.place, readDouble], ""), ("a float32 in the place of a double", [PrecisionStep.float(single), PrecisionStep.stored], "which is a float32, for a double"), ("the place of a double read as a float32", [PrecisionStep.place, readSingle], "which is a double, for a float32")], optimized: false)
+	expectRows([("a float32 in a slot of 4 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readSingle], ""), ("a float32 in a slot of a word", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readSingle], ""), ("a float32 in a slot of 4 bytes, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of a word, read as a double", [PrecisionStep.float(single), PrecisionStep.slotted(8, signed: false), readDouble], "which is a float32, for a double"), ("a float32 in a slot of 2 bytes", [PrecisionStep.float(single), PrecisionStep.slotted(2, signed: false)], "moves 2 bytes of a float32"), ("a float32 in a slot read with its sign", [PrecisionStep.float(single), PrecisionStep.slotted(4, signed: true)], "extends the sign of a float32"), ("a double in a slot of 4 bytes", [PrecisionStep.float(double), PrecisionStep.slotted(4, signed: false)], "moves 4 bytes of a double"), ("the bits of a double that are a small number", [PrecisionStep.float(double), PrecisionStep.guarded, PrecisionStep.slotted(4, signed: false)], ""), ("a double in its place", [PrecisionStep.float(double), PrecisionStep.stored, PrecisionStep.place, readDouble], ""), ("a float32 in the place of a double", [PrecisionStep.float(single), PrecisionStep.stored], "which is a float32, for a double"), ("the place of a double read as a float32", [PrecisionStep.place, readSingle], "which is a double, for a float32"), ("an element that is a double", [PrecisionStep.element, readDouble], ""), ("an element that is a double read as a float32", [PrecisionStep.element, readSingle], "which is a double, for a float32")], optimized: false)
 end 'a slot and a place keep the precision of what is stored, in as many bytes as that takes'
 
 test 'a join of two precisions is a fault as lowered, and shows nothing in optimized code'

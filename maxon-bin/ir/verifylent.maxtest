@@ -1,0 +1,510 @@
+// The verifier's rules of the addresses that functions lend one another (verifylent.maxon). In each form in which a place of a number reaches a
+// function that changes it, in the narrow layout and in that of whole words, a place as wide as the function takes it is kept, and one as wide as
+// the other layout has it is refused.
+
+// LendForm is how a place of a number is lent to a function that changes it.
+enum LendForm
+	byName
+	asCoroutine
+	throughFunctionValue
+	throughClosure
+	throughTable
+	// The rest lend it by its name in a body, which has the address from the box that it is given, whose maker says what the address is one of.
+	fromCapture
+	fromStartedWord
+	fromEnvironment
+end 'LendForm'
+
+// LentBy is how a function comes to the place that another lends it.
+enum LentBy
+	callByName
+	callOfValue
+	callThroughTable
+	awaitOfCall
+	takeOfCall
+	awaitOfStart
+end 'LentBy'
+
+// LendTrial is a function that lends places, in a project whose layout is that for purpose.
+type LendTrial
+	var p as ast.Project
+	var fn as BpFn
+	// number takes two bytes in the narrow layout, and spot is a record that is held in place.
+	var number as ast.TypeID
+	var spot as ast.TypeID
+	// moves changes a number and gives a record in the room of its caller, so that it is given the number's address however it is called.
+	var moves as ast.FuncID
+
+	static function over(purpose ast.LayoutPurpose) returns Self
+		var p = irProject()
+		p.switches.emittedLayout = purpose
+		let numbers = NarrowNumbers.of(p)
+		let spot = plainRecord(p, name: "Spot", fields: ast.TypeIDList from [numbers.small, numbers.signed, numbers.wide])
+		let moves = lendee(p, name: "moves", t: numbers.signed, conv: ast.Convention.convMutates, gives: spot)
+		var fn = BpFn.new(p)
+		_ = fn.block()
+		return Self{p: p, fn: fn, number: numbers.signed, spot: spot, moves: moves}
+	end 'over'
+
+	// bits is how a variable of the number is moved, and stale how it is in the other layout.
+	function bits() returns AccessCode
+		return slotBitsOf(accessOf(p, tt: ast.TypeSlot.none(), t: number, holding: ast.HoldingKind.word, within: ast.noType))
+	end 'bits'
+
+	function stale() returns AccessCode
+		return slotBitsOf(scalarAccess(2, signed: true)) if self.bits() == wholeSlot else wholeSlot
+	end 'stale'
+
+	// problems is what the verifier says of the function.
+	function problems(mutates self) returns String
+		fn.returnsConstant(block(0), value: 0)
+		return bpProblems(p, f: fn.b.clone().finish()).joined(separator: "\n")
+	end 'problems'
+
+	// lendsAs lends moves, or a function that takes a number as it does, the place at address by form.
+	function lendsAs(mutates self, form LendForm, address Reg)
+		match form 'form'
+			byName then callsMoves(fn, moves: moves, address: address)
+			asCoroutine then startsMoves(fn, moves: moves, address: address)
+			throughFunctionValue then self.callsValue(address)
+			throughClosure then self.callsClosure(address)
+			throughTable then self.callsTable(address)
+			fromCapture then self.captures(address)
+			fromStartedWord then self.starts(address)
+			fromEnvironment then self.fillsLoop(address)
+		end 'form'
+	end 'lendsAs'
+
+	// placeOf is the address of the place that lender lends, as by has it.
+	function placeOf(mutates self, lender ast.FuncID, by LentBy) returns Reg
+		let address = fn.b.f.newReg(IrKind.kindScalar)
+		let none = RegList.create(0)
+		match by 'by'
+			callByName then callsLender(fn, lender: lender, address: address)
+			callOfValue then self.callsValueOf(lender, args: none, dst: address)
+			callThroughTable then self.callsMethod(lender, args: none, dst: address)
+			awaitOfCall then self.awaitsCall(lender, dst: address, symbol: Rt.rtAsyncAwait)
+			takeOfCall then self.awaitsCall(lender, dst: address, symbol: Rt.rtAsyncTake)
+			awaitOfStart then self.awaitsStart(lender, dst: address)
+		end 'by'
+		return address
+	end 'placeOf'
+
+	// callsValueOf calls a value that the function makes of the function named.
+	function callsValueOf(mutates self, named ast.FuncID, args RegList, dst Reg = noReg)
+		let value = fn.b.f.newReg(IrKind.kindManaged)
+		let made = fn.b.funcValueInstr(value, fn: named)
+		fn.b.emit(block(0), i: made)
+		callsMade(fn, value: value, args: args, dst: dst)
+	end 'callsValueOf'
+
+	// awaitsCall awaits an async call of lender by the entry symbol, and awaitsStart a start body that gives what lender lends it.
+	function awaitsCall(mutates self, lender ast.FuncID, dst Reg, symbol Rt)
+		let promise = fn.b.f.newReg(IrKind.kindManaged)
+		let start = fn.b.asyncInstr(promise, target: lender, args: RegList.create(0), owns: table.noArgs)
+		fn.b.emit(block(0), i: start)
+		awaitsPromise(fn, promise: promise, dst: dst, symbol: symbol)
+	end 'awaitsCall'
+
+	function awaitsStart(mutates self, lender ast.FuncID, dst Reg)
+		var body = bodyOf(interpFunction(p, name: "started", convs: convs0()), encloses: false)
+		body.b.f.startBody = StartBody.make(StartParamList.create(0), errTy: ast.noType)
+		let lent = body.b.f.newReg(IrKind.kindScalar)
+		callsLender(body, lender: lender, address: lent)
+		body.b.terminate(block(0), t: newRet(lent))
+		var made = body.b.clone().finish()
+		made.received = ast.GivenBox.laid(boxOf(p, box: ast.BodyBox.environment, held: ast.HeldPartList.create(0), purpose: p.layoutPurpose()))
+		let index = fn.b.body(made)
+		let promise = fn.b.f.newReg(IrKind.kindManaged)
+		let start = fn.b.startInstr(promise, body: index, args: RegList.create(0))
+		fn.b.emit(block(0), i: start)
+		awaitsPromise(fn, promise: promise, dst: dst, symbol: Rt.rtAsyncAwait)
+	end 'awaitsStart'
+
+	// callsMethod calls method through the table of an interface value that the function makes.
+	function callsMethod(mutates self, method ast.FuncID, args RegList, dst Reg = noReg)
+		let value = fn.konst(block(0), value: 0)
+		let boxed = fn.b.f.newReg(IrKind.kindManaged)
+		let made = fn.b.frameBox(boxed, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method]), src: value)
+		fn.b.emit(block(0), i: made)
+		let call = fn.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: boxed, args: args, err: noReg, sig: FloatSignature.words(), owns: table.noArgs, lends: dst != noReg)
+		fn.b.emit(block(0), i: call)
+	end 'callsMethod'
+
+	function callsValue(mutates self, address Reg)
+		let room = roomIn(fn)
+		self.callsValueOf(moves, args: regs2(address, b: room))
+	end 'callsValue'
+
+	function callsClosure(mutates self, address Reg)
+		var body = bodyOf(lendee(p, name: "main.closure", t: number, conv: ast.Convention.convMutates, leads: LeadingWord.closure), encloses: false)
+		body.returnsConstant(block(0), value: 0)
+		let index = fn.b.body(body.b.clone().finish())
+		let value = fn.b.f.newReg(IrKind.kindManaged)
+		let made = fn.b.bodyValueInstr(value, body: index)
+		fn.b.emit(block(0), i: made)
+		callsMade(fn, value: value, args: regs1(address))
+	end 'callsClosure'
+
+	function callsTable(mutates self, address Reg)
+		let method = lendee(p, name: "method", t: number, conv: ast.Convention.convMutates, gives: spot, leads: LeadingWord.receiver)
+		let room = roomIn(fn)
+		self.callsMethod(method, args: regs2(address, b: room))
+	end 'callsTable'
+
+	function captures(mutates self, address Reg)
+		let box = addressBox(p, box: ast.BodyBox.closure)
+		var body = self.lendsGiven(StoragePlaceKind.capture, box: box)
+		body.captureTypes.push(number)
+		body.captureOwned.push(false)
+		let index = fn.b.body(body)
+		let closure = fn.b.f.newReg(IrKind.kindManaged)
+		let made = fn.b.closureInstr(closure, body: index, captures: regs1(address))
+		fn.b.emit(block(0), i: made)
+	end 'captures'
+
+	function starts(mutates self, address Reg)
+		var body = bodyOf(interpFunction(p, name: "started", convs: convs0()), encloses: false)
+		body.b.f.startBody = StartBody.make(StartParamList from [StartParam.make(number, access: ParamAccess.changes)], errTy: ast.noType)
+		let given = body.loadedParam(block(0), param: 0)
+		let lends = self.lendsIn(body, address: given, box: addressBox(p, box: ast.BodyBox.environment))
+		let index = fn.b.body(lends)
+		let promise = fn.b.f.newReg(IrKind.kindManaged)
+		let start = fn.b.startInstr(promise, body: index, args: regs1(address))
+		fn.b.emit(block(0), i: start)
+	end 'starts'
+
+	function fillsLoop(mutates self, address Reg)
+		let box = addressBox(p, box: ast.BodyBox.environment)
+		let lends = self.lendsGiven(StoragePlaceKind.environment, box: box)
+		let index = fn.b.body(lends)
+		let area = roomIn(fn)
+		let part = box.partAt(0)
+		let place = StoragePlace.make(StoragePlaceKind.environment, owner: ast.noType, holding: part.holding, caseIndex: table.successor(index))
+		let at = placedAt(fn.b.placeNumber(place), access: partAccess(part))
+		fn.b.emit(block(0), i: newStoreField(area, offset: part.offset, src: address, borrow: false, place: at))
+	end 'fillsLoop'
+
+	// lendsGiven is a body that is given box, reads the address in it as a place of the kind kind, and lends moves the place there.
+	function lendsGiven(mutates self, kind StoragePlaceKind, box ast.BodyLayout) returns IrFunction
+		var body = bodyOf(interpFunction(p, name: "body", convs: convs0()), encloses: kind == StoragePlaceKind.environment)
+		let from = body.b.f.newReg(IrKind.kindManaged)
+		body.b.emit(block(0), i: newLoadParam(from, param: 0))
+		let given = body.b.f.newReg(IrKind.kindScalar)
+		let part = box.partAt(0)
+		let at = placedAt(body.b.placeNumber(StoragePlace.make(kind, owner: ast.noType, holding: part.holding)), access: partAccess(part))
+		body.b.emit(block(0), i: newLoadField(given, obj: from, offset: part.offset, place: at))
+		return self.lendsIn(body, address: given, box: box)
+	end 'lendsGiven'
+
+	// lendsIn ends body, which is given box, with a call that lends moves the place at address.
+	function lendsIn(mutates self, mutates body BpFn, address Reg, box ast.BodyLayout) returns IrFunction
+		callsMoves(body, moves: moves, address: address)
+		body.returnsConstant(block(0), value: 0)
+		var made = body.b.clone().finish()
+		made.received = ast.GivenBox.laid(box.clone())
+		return made
+	end 'lendsIn'
+end 'LendTrial'
+
+// LeadingWord is what a function takes before its parameters.
+enum LeadingWord
+	none
+	closure
+	receiver
+end 'LeadingWord'
+
+// lendee is a function named name that takes one parameter of the type t as conv, after what leads says, and gives a value of the type gives.
+function lendee(mutates p ast.Project, name String, t ast.TypeID, conv ast.Convention, gives ast.TypeID = ast.noType, leads LeadingWord = LeadingWord.none) returns ast.FuncID
+	var entry = interpEntry(p, name: name, convs: convs0())
+	entry.addParam(ast.ParamSpec.make("p0", ty: t, conv: conv))
+	entry.paramTypes.push(t)
+	if gives != ast.noType then entry.retTy = gives
+	entry.isClosure = leads == LeadingWord.closure
+	entry.hasReceiver = leads == LeadingWord.receiver
+	if entry.hasReceiver then entry.ownerTy = p.builtins.countTy
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'lendee'
+
+// bodyOf starts the code of a body of the declaration decl, of the code around it where encloses says so, with its entry block.
+function bodyOf(decl ast.FuncID, encloses bool) returns BpFn
+	var b = Builder.new()
+	b.start(decl, name: "main$body", paramCount: 1)
+	b.f.declIsEnclosing = encloses
+	var body = BpFn.of(b, decl: decl)
+	_ = body.block()
+	return body
+end 'bodyOf'
+
+// addressBox is the box box of one value, the address of a variable.
+function addressBox(p ast.Project, box ast.BodyBox) returns ast.BodyLayout
+	return boxOf(p, box: box, held: ast.HeldPartList from [ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.address)], purpose: p.layoutPurpose())
+end 'addressBox'
+
+// lentSlotOf is the address of a new slot of fn that is moved as bits says.
+function lentSlotOf(mutates fn BpFn, bits AccessCode) returns Reg
+	let slot = fn.b.f.newSlot(IrKind.kindScalar, bits: bits)
+	let address = fn.b.f.newReg(IrKind.kindScalar)
+	fn.b.emit(block(0), i: newSlotAddr(address, slot: slot))
+	return address
+end 'lentSlotOf'
+
+// roomIn is an area of the frame of fn that a record of three numbers fits in.
+function roomIn(mutates fn BpFn) returns Reg
+	let room = fn.b.f.newReg(IrKind.kindScalar)
+	let area = fn.b.frameArea(room, bytes: 24)
+	fn.b.emit(block(0), i: area)
+	return room
+end 'roomIn'
+
+function callsMoves(mutates fn BpFn, moves ast.FuncID, address Reg)
+	let room = roomIn(fn)
+	let call = fn.b.call(noReg, target: moves, args: regs2(address, b: room), area: noReg, err: noReg, sig: FloatSignature.words())
+	fn.b.emit(block(0), i: call)
+end 'callsMoves'
+
+function startsMoves(mutates fn BpFn, moves ast.FuncID, address Reg)
+	let promise = fn.b.f.newReg(IrKind.kindManaged)
+	let room = roomIn(fn)
+	let start = fn.b.asyncInstr(promise, target: moves, args: regs2(address, b: room), owns: table.noArgs)
+	fn.b.emit(block(0), i: start)
+end 'startsMoves'
+
+// callsLender calls lender, a function of no parameters, for the address that it gives.
+function callsLender(mutates fn BpFn, lender ast.FuncID, address Reg)
+	let call = fn.b.call(address, target: lender, args: RegList.create(0), area: noReg, err: noReg, sig: FloatSignature.words())
+	fn.b.emit(block(0), i: call)
+end 'callsLender'
+
+// awaitsPromise is an await of promise by the entry symbol, which gives dst.
+function awaitsPromise(mutates fn BpFn, promise Reg, dst Reg, symbol Rt)
+	let taken = fn.b.callRuntime(dst, symbol: symbol, args: regs1(promise), routine: ast.noFunc, proven: false, lends: true)
+	fn.b.emit(block(0), i: taken)
+end 'awaitsPromise'
+
+function callsMade(mutates fn BpFn, value Reg, args RegList, dst Reg = noReg)
+	let call = fn.b.callValueInstr(dst, target: value, args: args, sig: FloatSignature.words(), owns: table.noArgs)
+	fn.b.emit(block(0), i: call)
+end 'callsMade'
+
+let bothLayouts = [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current]
+
+test 'a place of a number is lent in the width that the function takes it in, by each form of call and from each box, and in no other'
+	for purpose in bothLayouts 'layouts'
+		for form in LendForm.allCases 'forms'
+			var right = LendTrial.over(purpose)
+			let place = lentSlotOf(right.fn, bits: right.bits())
+			right.lendsAs(form, address: place)
+			table.assertEqStr(right.problems(), expected: "", label: "a number lent {form.name}, laid out as {purpose.name}")
+			var wrong = LendTrial.over(purpose)
+			let other = lentSlotOf(wrong.fn, bits: wrong.stale())
+			wrong.lendsAs(form, address: other)
+			expectSaid(wrong.problems(), label: "a number lent {form.name}, laid out as {purpose.name}", fragment: "an address that is one of {"i16" if purpose == ast.LayoutPurpose.current else "u64"}, where one of {"u64" if purpose == ast.LayoutPurpose.current else "i16"} is lent")
+		end 'forms'
+	end 'layouts'
+end 'a place of a number is lent in the width that the function takes it in, by each form of call and from each box, and in no other'
+
+function expectSaid(said String, label String, fragment String)
+	if not table.contains(said, fragment: fragment) then panic("{label}: the verifier says `{said}` and not `{fragment}`")
+end 'expectSaid'
+
+// lentFrom is a trial whose function is lent the place of a String, or of an array, to change, and the address of it.
+function lentFrom(purpose ast.LayoutPurpose, text bool) returns (LendTrial, Reg)
+	var trial = LendTrial.over(purpose)
+	let array = arrayType(trial.p, element: trial.number)
+	let lent = trial.p.builtins.stringTy if text else array
+	let decl = lendee(trial.p, name: "gives", t: lent, conv: ast.Convention.convMutates)
+	trial.fn = bodyOf(decl, encloses: false)
+	let given = trial.fn.loadedParam(block(0), param: 0)
+	return (trial, given)
+end 'lentFrom'
+
+test 'what a function is lent it lends on, reads and drops in no other width than its declaration says'
+	for purpose in bothLayouts 'layouts'
+		let label = "laid out as {purpose.name}"
+		let number = "u64" if purpose == ast.LayoutPurpose.current else "i16"
+		var (trial, given) = lentFrom(purpose, text: true)
+		callsMoves(trial.fn, moves: trial.moves, address: given)
+		expectSaid(trial.problems(), label: "a String that is lent on as a number, {label}", fragment: "is one of u128, where one of {number} is lent")
+		(trial, given) = lentFrom(purpose, text: true)
+		let into = trial.fn.b.f.newReg(IrKind.kindScalar)
+		let at = wholeAt(trial.fn, p: trial.p, t: trial.number)
+		trial.fn.b.emit(block(0), i: newLoadAt(into, addr: given, filled: false, place: at))
+		expectSaid(trial.problems(), label: "a String read as a number, {label}", fragment: "moves {number} at 0 of an address of u128")
+		for (text, said) in [(true, ""), (false, "is one of u64, where one of u128 is lent")] 'dropped'
+			(trial, given) = lentFrom(purpose, text: text)
+			let string = trial.fn.b.typed(trial.p.builtins.stringTy)
+			trial.fn.b.emit(block(0), i: newDropAt(given, ty: string))
+			let problems = trial.problems()
+			if text then table.assertEqStr(problems, expected: said, label: "a String that is dropped, {label}")
+			if not text then expectSaid(problems, label: "an array that is dropped as a String, {label}", fragment: said)
+		end 'dropped'
+	end 'layouts'
+end 'what a function is lent it lends on, reads and drops in no other width than its declaration says'
+
+// wholeAt is the place of a whole value of the type t that a variable of it takes, accessed as its layout has it.
+function wholeAt(mutates fn BpFn, p ast.Project, t ast.TypeID) returns Placed
+	let place = StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: ast.holdingKind(ast.TypeSlot.none(), reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable))
+	return placedAt(fn.b.placeNumber(place), access: accessOf(p, tt: ast.TypeSlot.none(), t: t, holding: place.holding, within: t))
+end 'wholeAt'
+
+// lenderOf is the declaration of a function, or of a method of Count, that lends a place of the type t by its address.
+function lenderOf(mutates p ast.Project, t ast.TypeID, method bool = false) returns ast.FuncID
+	var entry = interpEntry(p, name: "lender", convs: convs0())
+	entry.hasReceiver = method
+	if method then entry.ownerTy = p.builtins.countTy
+	entry.retTy = t
+	entry.result = ast.ResultConv.resultBorrowed
+	entry.lendsPlace = true
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'lenderOf'
+
+test 'the place that a function lends is as wide as its declaration says, whichever way it comes to the one that lends it on, and where it is lent'
+	for purpose in bothLayouts 'layouts'
+		let number = "u64" if purpose == ast.LayoutPurpose.current else "i16"
+		for isNumber in [true, false] 'types'
+			let label = "a lent {"number" if isNumber else "String"}, laid out as {purpose.name}"
+			for by in LentBy.allCases 'ways'
+				var lent = LendTrial.over(purpose)
+				let lends = lenderOf(lent.p, t: lent.number if isNumber else lent.p.builtins.stringTy, method: by == LentBy.callThroughTable)
+				let address = lent.placeOf(lends, by: by)
+				callsMoves(lent.fn, moves: lent.moves, address: address)
+				let lentOn = lent.problems()
+				if isNumber then table.assertEqStr(lentOn, expected: "", label: "{label}, by a {by.name}")
+				if not isNumber then expectSaid(lentOn, label: "{label}, by a {by.name}", fragment: "is one of u128, where one of {number} is lent")
+			end 'ways'
+			var trial = LendTrial.over(purpose)
+			let lender = lenderOf(trial.p, t: trial.number if isNumber else trial.p.builtins.stringTy)
+			// A field of a record that the lender makes, whose address may leave it.
+			var body = bodyOf(lender, encloses: false)
+			let record = body.konst(block(0), value: 0)
+			let place = StoragePlace.make(StoragePlaceKind.part, owner: trial.spot, holding: ast.HoldingKind.word, index: 1)
+			let field = body.b.f.newReg(IrKind.kindScalar)
+			var offsets = ast.LayoutOffsets.create(0)
+			ast.emittedPlaces(trial.p, tt: ast.TypeSlot.none(), t: trial.spot, run: ast.ContentRun.parts, places: offsets)
+			let at = placedAt(body.b.placeNumber(place), access: accessOf(trial.p, tt: ast.TypeSlot.none(), t: trial.number, holding: ast.HoldingKind.word, within: trial.spot))
+			body.b.emit(block(0), i: newFieldAddr(field, obj: record, offset: table.itemAt(offsets, at: 1), place: at))
+			body.b.terminate(block(0), t: newRet(field))
+			let lends = bpProblems(trial.p, f: body.b.clone().finish()).joined(separator: "\n")
+			if isNumber then table.assertEqStr(lends, expected: "", label: "{label}, by its lender")
+			if not isNumber then expectSaid(lends, label: "{label}, by its lender", fragment: "lends its caller an address that is one of {number}, where one of u128 is lent")
+		end 'types'
+	end 'layouts'
+end 'the place that a function lends is as wide as its declaration says, whichever way it comes to the one that lends it on, and where it is lent'
+
+test 'an element is lent where elements are as far apart as one of its type is wide, a number to change and a record to read'
+	for purpose in bothLayouts 'layouts'
+		for isRecord in [false, true] 'types'
+			for shift in 0 to stringElementShift 'elements'
+				var trial = LendTrial.over(purpose)
+				let held = trial.spot if isRecord else trial.number
+				let holding = ast.HoldingKind.inPlace if isRecord else ast.HoldingKind.word
+				let stride = ast.emittedStrideRead(trial.p, tt: ast.TypeSlot.none(), t: held, holding: holding)
+				let address = lentElementOf(trial.fn, shift: shift)
+				if isRecord 'read'
+					let reads = lendee(trial.p, name: "reads", t: held, conv: ast.Convention.convLet)
+					let call = trial.fn.b.call(noReg, target: reads, args: regs1(address), area: noReg, err: noReg, sig: FloatSignature.words())
+					trial.fn.b.emit(block(0), i: call)
+				end 'read' else 'changed'
+					callsMoves(trial.fn, moves: trial.moves, address: address)
+				end 'changed'
+				let bytes = strideOfShift(shift)
+				let label = "type {held} in elements of {bytes} bytes, laid out as {purpose.name}"
+				let problems = trial.problems()
+				if bytes == stride then table.assertEqStr(problems, expected: "", label: label)
+				if bytes != stride then expectSaid(problems, label: label, fragment: "is one of a value of {bytes} bytes, where one of {stride} is lent")
+			end 'elements'
+		end 'types'
+	end 'layouts'
+end 'an element is lent where elements are as far apart as one of its type is wide, a number to change and a record to read'
+
+// lentElementOf is the address of an element of 1 shl shift bytes.
+function lentElementOf(mutates fn BpFn, shift Count) returns Reg
+	let array = fn.emptyManaged(block(0))
+	let index = fn.konst(block(0), value: 0)
+	let address = fn.b.f.newReg(IrKind.kindScalar)
+	fn.b.emit(block(0), i: newElemAddr(address, arr: array, index: index, shift: shift, units: false))
+	return address
+end 'lentElementOf'
+
+test 'an address that is one of places of two widths by the way to it is lent to no function'
+	var trial = LendTrial.over(ast.LayoutPurpose.numeric)
+	let number = lentSlotOf(trial.fn, bits: trial.bits())
+	let word = lentSlotOf(trial.fn, bits: trial.stale())
+	let yes = trial.fn.konst(block(0), value: 1)
+	let left = trial.fn.block()
+	let right = trial.fn.block()
+	let meets = trial.fn.block()
+	let either = trial.fn.param(meets)
+	trial.fn.b.terminate(block(0), t: newBranch(yes, ifTrue: left, ifFalse: right))
+	trial.fn.jumpTo(left, target: meets, args: regs1(number))
+	trial.fn.jumpTo(right, target: meets, args: regs1(word))
+	let room = trial.fn.b.f.newReg(IrKind.kindScalar)
+	let area = trial.fn.b.frameArea(room, bytes: 24)
+	trial.fn.b.emit(meets, i: area)
+	let call = trial.fn.b.call(noReg, target: trial.moves, args: regs2(either, b: room), area: noReg, err: noReg, sig: FloatSignature.words())
+	trial.fn.b.emit(meets, i: call)
+	trial.fn.returnsConstant(meets, value: 0)
+	expectSaid(bpProblems(trial.p, f: trial.fn.b.clone().finish()).joined(separator: "\n"), label: "a place of either width", fragment: "is one of places read in two ways, where one of i16 is lent")
+end 'an address that is one of places of two widths by the way to it is lent to no function'
+
+// PlacedIn is a place of the types of a trial.
+typealias PlacedIn = function(LendTrial) returns StoragePlace
+
+// readProblem is what the verifier says of a read of an element of 1 shl shift bytes at place number, those of the trial being the one that placed is, extended where signed says so: with the
+// array's box, or with its elements' address once the read is split.
+function readProblem(purpose ast.LayoutPurpose, shift Count, signed bool, split bool, placed PlacedIn, number PlaceNumber = 1) returns String
+	var trial = LendTrial.over(purpose)
+	_ = trial.fn.b.placeNumber(placed(trial))
+	let array = trial.fn.emptyManaged(block(0))
+	let index = trial.fn.konst(block(0), value: 0)
+	let into = trial.fn.b.f.newReg(IrKind.kindScalar)
+	let data = trial.fn.b.f.newReg(IrKind.kindScalar)
+	if split then trial.fn.b.emit(block(0), i: newBuffer(data, src: array))
+	trial.fn.b.emit(block(0), i: newElemAt(into, data: data, index: index, shift: shift, disp: 1, filled: false, signed: signed, place: number) if split else newElemLoad(into, arr: array, index: index, shift: shift, filled: false, signed: signed, place: number))
+	return trial.problems()
+end 'readProblem'
+
+// The bytes and the sign that the layouts have of the number are written here, so that the test holds the layout's owner to them too.
+test 'an element is read in the bytes, and with the extension, that the layout has of the place that the read stands for'
+	let number = function(t LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.whole, owner: t.number, holding: ast.HoldingKind.word)
+	for split in [false, true] 'reads'
+		for (purpose, kept, sign) in [(ast.LayoutPurpose.numeric, 1 as Count, true), (ast.LayoutPurpose.current, wordElementShift, false)] 'layouts'
+			let label = "an element of a number, laid out as {purpose.name}, {"split" if split else "whole"}"
+			for shift in 0 to stringElementShift 'elements'
+				let said = readProblem(purpose, shift: shift, signed: sign, split: split, placed: number)
+				if shift == kept then table.assertEqStr(said, expected: "", label: label)
+				if shift != kept then expectSaid(said, label: label, fragment: "finds a whole Signed in elements of {strideOfShift(shift)} bytes, of which one takes {strideOfShift(kept)}")
+			end 'elements'
+		end 'layouts'
+		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 1, signed: false, split: split, placed: number), label: "a number below 0 read with zeros", fragment: "reads a whole Signed as u16, which its layout keeps as of 2 bytes as word, its sign extended")
+		let count = function(t LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.whole, owner: ast.fieldTypeIn(ast.TypeSlot.none(), reads: t.p.types, owner: t.spot, index: 2), holding: ast.HoldingKind.word)
+		table.assertEqStr(readProblem(ast.LayoutPurpose.numeric, shift: 2, signed: false, split: split, placed: count), expected: "", label: "a number of 32 bits")
+		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 2, signed: true, split: split, placed: count), label: "a number of 32 bits read with its sign", fragment: "reads a whole Wide as i32, which its layout keeps as of 4 bytes as word")
+		let given = function(_ LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.capture, owner: ast.noType, holding: ast.HoldingKind.address)
+		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: wordElementShift, signed: false, split: split, placed: given), label: "a capture read as an element", fragment: "reads as an element capture 0, a variable, which is none")
+		expectSaid(readProblem(ast.LayoutPurpose.numeric, shift: 1, signed: true, split: split, placed: number, number: 2), label: "a place past the function's", fragment: "names place 2 of 1")
+	end 'reads'
+end 'an element is read in the bytes, and with the extension, that the layout has of the place that the read stands for'
+
+test 'a read of an element that names no place is refused in every width, but of a table that a switch is made of, which has no type'
+	let number = function(t LendTrial) returns StoragePlace gives StoragePlace.make(StoragePlaceKind.whole, owner: t.number, holding: ast.HoldingKind.word)
+	for purpose in bothLayouts 'layouts'
+		for split in [false, true] 'reads'
+			for shift in 0 to stringElementShift 'elements'
+				let said = readProblem(purpose, shift: shift, signed: false, split: split, placed: number, number: rawPlace)
+				expectSaid(said, label: "an element of {strideOfShift(shift)} bytes, laid out as {purpose.name}", fragment: "reads an element and names no place that says of what")
+			end 'elements'
+		end 'reads'
+		var trial = LendTrial.over(purpose)
+		let base = trial.fn.b.f.newReg(IrKind.kindManaged)
+		var words = Datum.make("switch table")
+		words.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: 1))
+		words.words.push(DatumWord.make(DatumPart.scalar, value: 7))
+		let made = trial.fn.b.datum(base, d: words)
+		trial.fn.b.emit(block(0), i: made)
+		let index = trial.fn.konst(block(0), value: 0)
+		_ = trial.fn.wordElement(block(0), data: base, index: index, place: rawPlace)
+		table.assertEqStr(trial.problems(), expected: "", label: "a table of a switch, laid out as {purpose.name}")
+	end 'layouts'
+end 'a read of an element that names no place is refused in every width, but of a table that a switch is made of, which has no type'

@@ -103,10 +103,17 @@ export function groupUnitBytes(symbol Rt) returns Count
 	return 1 if symbol == Rt.rtGroupsByte else 0
 end 'groupUnitBytes'
 
-// controlWord is the address of the control word of a group.
-function controlWord(mutates l Lowerer, p ast.Project, g Groups, arr Reg, group Reg) returns Reg
-	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
-	return groupsUnit(l, p: p, g: g, arr: arr, index: index)
+// firstUnit is the index of the first unit of a group, or how many units lie in as many groups.
+function firstUnit(mutates l Lowerer, g Groups, group Reg) returns Reg
+	return binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
+end 'firstUnit'
+
+// controlWord is the address and the place of the control word of the group that a call of __GroupMemory names first, whose buffer is arr.
+function controlWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, arr Reg, args RegList) returns (Reg, Placed)
+	let g = groupsOfCall(l, p: p, ms: ms, c: c)
+	let index = firstUnit(l, g: g, group: argAt(args, index: 0))
+	let addr = groupsUnit(l, p: p, g: g, arr: arr, index: index)
+	return (addr, controlPlace(l, p: p, ms: ms))
 end 'controlWord'
 
 // pairHalf is the address of a half of the pair at an index over every group.
@@ -151,7 +158,7 @@ end 'lowerLeadingZeros'
 // with 0, and then the control word is written at each group's start.
 function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let units = binConst(l, op: BinOp.binMul, a: argAt(args, index: 0), value: g.groupUnits(), unsigned: true)
+	let units = firstUnit(l, g: g, group: argAt(args, index: 0))
 	let unitBytes = countWord(g.layout.unit)
 	let out = newArrayOf(l, p: p, site: g.site, count: units, bytes: unitBytes)
 	let empty = konst(l, value: 0 as Word)
@@ -163,12 +170,18 @@ function lowerGroupsCreate(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	end 'sized'
 	let groups = countedLoopBegin(l, limit: argAt(args, index: 0))
 	let group = countedLoopIndex(l, loop: groups)
-	let index = binConst(l, op: BinOp.binMul, a: group, value: g.groupUnits(), unsigned: true)
+	let index = firstUnit(l, g: g, group: group)
 	let addr = elementEntry(l, p: p, site: g.site, symbol: unitEntry(g.layout.unit), args: argsOf2(out, b: index), checked: false)
-	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: rawAccess()))
+	let place = controlPlace(l, p: p, ms: ms)
+	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: place))
 	countedLoopEnd(l, loop: groups)
 	return out
 end 'lowerGroupsCreate'
+
+// controlPlace is the control word of a group, which __GroupMemory gives and takes as a Count.
+function controlPlace(mutates l Lowerer, p ast.Project, ms ast.ModuleState) returns Placed
+	return wholePlace(l, p: p, ms: ms, t: p.builtins.countTy, holding: ast.HoldingKind.word)
+end 'controlPlace'
 
 function lowerGroupsCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let g = groupsOfCall(l, p: p, ms: ms, c: c)
@@ -176,16 +189,13 @@ function lowerGroupsCount(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 end 'lowerGroupsCount'
 
 function lowerGroupsControl(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let addr = controlWord(l, p: p, g: g, arr: recv, group: argAt(args, index: 0))
-	let d = lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: rawAccess())
-	return d
+	let (addr, place) = controlWord(l, p: p, ms: ms, c: c, arr: recv, args: args)
+	return lentWordAt(l, addr: addr, kind: IrKind.kindScalar, place: place)
 end 'lowerGroupsControl'
 
 function lowerGroupsSetControl(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let g = groupsOfCall(l, p: p, ms: ms, c: c)
-	let addr = controlWord(l, p: p, g: g, arr: recv, group: argAt(args, index: 0))
-	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: rawAccess()))
+	let (addr, place) = controlWord(l, p: p, ms: ms, c: c, arr: recv, args: args)
+	emit(l, i: newStoreAt(addr, src: argAt(args, index: 1), place: place))
 	return konst(l, value: 0 as Word)
 end 'lowerGroupsSetControl'
 

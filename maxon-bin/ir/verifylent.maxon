@@ -1,0 +1,220 @@
+// The verifier's rules of the addresses that a function is lent or lends. Its declaration says what lies at the address that a parameter word is
+// given, and at the one that it gives back for a place that it lends (lendsByAddressOf), and its caller, its own code and what either lends on are
+// held to that. A caller is held to it wherever its function shows the code that it calls (reachedCode). An entry of the runtime, an import, a
+// system call and a call of a code address take plain words, which nothing is said of.
+// What a body is given in its box, a capture, a value of a parallel loop's environment or a word of a start body, is no parameter: whoever makes
+// the box says what an address in it is one of (lentToBodies).
+
+// Lent is what an address is one of, as Lies has it of a register: how what lies there is moved, and how many bytes one takes.
+typealias Lent = (Count, Count)
+
+function nothingLent() returns Lent
+	return (untold, untold)
+end 'nothingLent'
+
+// lentWhole is the address of a value of the type t that is kept as holding, and lentVariable that of a variable of the type.
+function lentWhole(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind) returns Lent
+	let place = StoragePlace.make(StoragePlaceKind.whole, owner: t, holding: holding)
+	return (movedBits(laidAccess(p, tt: tt, place: place)) as Count, ast.emittedStrideRead(p, tt: tt, t: t, holding: holding))
+end 'lentWhole'
+
+function lentVariable(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Lent
+	return lentWhole(p, tt: tt, t: t, holding: ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inVariable))
+end 'lentVariable'
+
+// lentWords is what a register that holds a value of the type t holds the address of, where the type is held in place: its words.
+function lentWords(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns Lent
+	if not ast.heldInPlace(tt, reads: p.types, t: t) then return nothingLent()
+	return (untold, ast.emittedStrideRead(p, tt: tt, t: t, holding: ast.HoldingKind.inPlace))
+end 'lentWords'
+
+// lentParam is what the parameter word word of the function called is given the address of, where the caller passes the address of
+// each place that the function changes. A value that a parameter consumes comes in a box of its own.
+function lentParam(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID, word Count) returns Lent
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: called)
+	let leading = ast.leadingParams(entry)
+	if word < leading 'leading'
+		if not entry.hasReceiver or ast.ownsValue(entry.selfConv) then return nothingLent()
+		if takesSelfByAddressOf(tt, reads: p.types, b: p.builtins, ft: ft, funcReads: funcReads, f: called) then return lentVariable(p, tt: tt, t: entry.ownerTy)
+		return lentWords(p, tt: tt, t: entry.ownerTy)
+	end 'leading'
+	let declared = word - leading
+	if declared >= entry.params.count() 'area'
+		// The area of a lent result keeps borrows of its parts, and not the parts.
+		if declared > entry.params.count() or entry.result == ast.ResultConv.resultBorrowed or not ast.takesResultArea(tt, reads: p.types, result: entry.result, t: entry.retTy) then return nothingLent()
+		return lentWords(p, tt: tt, t: entry.retTy)
+	end 'area'
+	let conv = entry.paramAt(declared).conv
+	if ast.isByAddress(conv) then return lentVariable(p, tt: tt, t: entry.paramTypeAt(declared))
+	return nothingLent() if ast.ownsValue(conv) else lentWords(p, tt: tt, t: entry.paramTypeAt(declared))
+end 'lentParam'
+
+// lentResult is what the function called gives the address of, where it lends a place by address.
+function lentResult(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID) returns Lent
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: called)
+	if entry.result != ast.ResultConv.resultBorrowed or not lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: called) then return nothingLent()
+	if ast.heldInPlace(tt, reads: p.types, t: entry.retTy) then return lentWords(p, tt: tt, t: entry.retTy)
+	if isLentByte(p, tt: tt, t: entry.retTy) then return (movedAs(1, signed: false) as Count, untold)
+	return lentVariable(p, tt: tt, t: entry.retTy)
+end 'lentResult'
+
+// isLentByte is whether a call that lends a place of the type t lends one byte wherever it lies (lentInByte).
+function isLentByte(p ast.Project, tt ast.TypeSlot, t ast.TypeID) returns bool
+	return ast.holdingKind(tt, reads: p.types, b: p.builtins, t: t, holder: ast.Holder.inElement) == ast.HoldingKind.packed
+end 'isLentByte'
+
+// ReachedCode is what a call runs, as far as its function shows it: the function called, whose first parameter word is the call's argument
+// at from, or the body at index of the function that makes the call, a closure's, which takes the closure as the call does.
+union ReachedCode
+	unknown
+	function(called ast.FuncID, from Count)
+	body(index Count)
+end 'ReachedCode'
+
+// reachedCode is the code that x, a call of f or an async one, runs: a direct call's callee; that of a call of a function value where the
+// function makes the value, a closure of a body or a function's name; and that of a call through a table where it makes the interface
+// value. A parameter, a field, a block's parameter and any other that gives the value or the interface value shows none.
+function reachedCode(f IrFunction, defs Defs, x Instr) returns ReachedCode
+	if x.op == Opcode.opCall then return ReachedCode.function(callCallee(f, x: x), from: 0)
+	if x.op == Opcode.opAsync then return ReachedCode.function(asyncCallee(f, x: x), from: 0)
+	if x.op != Opcode.opCallValue and x.op != Opcode.opCallWitness then return ReachedCode.unknown
+	let start = callValueArgsStart(x) if x.op == Opcode.opCallValue else callWitnessArgsStart(x)
+	let made = defs.instrAt(regIndex(f.argAt(start)))
+	if made == noDef then return ReachedCode.unknown
+	let maker = f.instrAt(made as Count)
+	if x.op == Opcode.opCallValue 'value'
+		if maker.op == Opcode.opClosure or maker.op == Opcode.opFrameClosure or maker.op == Opcode.opBodyValue then return ReachedCode.body(madeBody(f, x: maker))
+		if maker.op == Opcode.opFuncValue then return ReachedCode.function(funcValueCallee(f, x: maker), from: 1)
+		return ReachedCode.unknown
+	end 'value'
+	if maker.op == Opcode.opBox then return ReachedCode.function(boxTable(f, x: maker).methodAt(callWitnessSlot(x)), from: 0)
+	if maker.op == Opcode.opFrameBox then return ReachedCode.function(frameBoxTable(f, x: maker).methodAt(callWitnessSlot(x)), from: 0)
+	return ReachedCode.unknown
+end 'reachedCode'
+
+// lentFaults adds to problems what f, the function name, breaks of the rules, lies being what the addresses in its registers say.
+function lentFaults(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, defs Defs, lies Lies, mutates problems ast.StringList)
+	var plan = WordPlan.new()
+	for (k, x) in f.instrs.enumerated() 'calls'
+		let (first, count) = try passedWords(x) otherwise continue 'calls'
+		if not lies.tellsAny(f, first: first, count: count) then continue 'calls'
+		let (called, from) = try calledFunction(f, code: reachedCode(f, defs: defs, x: x)) otherwise continue 'calls'
+		plan.clear()
+		// Only a call by its name passes the word that comes back in a register, and not its address.
+		if x.op == Opcode.opCall then plan.find(p, tt: tt, reads: p.types, ft: ft, funcReads: funcReads, f: called)
+		for i in from upto count 'words'
+			let r = f.argAt(try first + i otherwise panic("ir: an argument past the pool"))
+			let word = i - from
+			if not lies.tells(r) or plan.holds(word) then continue 'words'
+			try requireLent(lies, r: r, wanted: lentParam(p, tt: tt, ft: ft, funcReads: funcReads, called: called, word: word)) otherwise (fault) 'broken'
+				problems.push("{name}: {opcodeName(x.op)}, instruction {k}, gives parameter word {word} of '{ast.funcEntry(ft, funcReads: funcReads, f: called).name}' an address that {fault.words()}")
+			end 'broken'
+		end 'words'
+	end 'calls'
+	let own = try f.ownParams() otherwise return
+	let wanted = lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: own)
+	let (moved, stride) = wanted
+	if moved == untold and stride == untold then return
+	for (b, block) in f.blocks.enumerated() 'returns'
+		if block.term.kind != TermKind.termRet or not lies.tells(retValue(block.term)) then continue 'returns'
+		let r = retValue(block.term)
+		// The byte of a type that a call lends in a byte may be the low one of the word that a variable takes (movesLentByte).
+		if moved == movedAs(1, signed: false) as Count and lies.of(r, kind: LieKind.moved) == movedAs(wordBytes, signed: false) as Count and keepsByteInWord(p, tt: tt, t: ast.funcEntry(ft, funcReads: funcReads, f: own).retTy) then continue 'returns'
+		try requireLent(lies, r: r, wanted: wanted) otherwise (fault) 'broken'
+			problems.push("{name}: b{b} lends its caller an address that {fault.words()}")
+		end 'broken'
+	end 'returns'
+end 'lentFaults'
+
+// passedWords are the arguments of a call of a function's code, async or not, as the first and how many.
+function passedWords(x Instr) returns (Count, Count) throws Miss
+	if x.op == Opcode.opCall then return (callArgsStart(x), callArgsCount(x))
+	if x.op == Opcode.opAsync then return (asyncArgsStart(x), asyncArgsCount(x))
+	if x.op == Opcode.opCallValue then return (callValueArgsStart(x), callValueArgsCount(x))
+	if x.op == Opcode.opCallWitness then return (callWitnessArgsStart(x), callWitnessArgsCount(x))
+	throw Miss.notFound
+end 'passedWords'
+
+// calledFunction is the declaration of what a call of f runs, and which of its arguments the first parameter word is.
+function calledFunction(f IrFunction, code ReachedCode) returns (ast.FuncID, Count) throws Miss
+	match code 'code'
+		unknown then throw Miss.notFound
+		function(called, from) then return (called, from)
+		body(index) then return (try f.bodyAt(index).ownDecl(), 0)
+	end 'code'
+end 'calledFunction'
+
+// lentByCall is what x, an instruction of f, gives the address of where it is a call that lends a place by address, or the await of an async one:
+// what the code that it runs declares to lend, as far as f shows that code.
+function lentByCall(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, defs Defs, x Instr) returns Lent
+	var call = x.clone()
+	if x.op == Opcode.opCallRuntime 'await'
+		if callRuntimeSymbol(x) != Rt.rtAsyncAwait and callRuntimeSymbol(x) != Rt.rtAsyncTake then return nothingLent()
+		let made = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
+		if made == noDef then return nothingLent()
+		call = f.instrAt(made as Count).clone()
+		if call.op == Opcode.opStart then return lentByBody(p, tt: tt, ft: ft, funcReads: funcReads, body: f.bodyAt(startBody(f, x: call)))
+	end 'await'
+	let (called, _) = try calledFunction(f, code: reachedCode(f, defs: defs, x: call)) otherwise return nothingLent()
+	return lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: called)
+end 'lentByCall'
+
+// lentByBody is what the start body body gives the address of, which has no declaration to say it: what the function lends whose call, by its name,
+// gives what the body returns.
+function lentByBody(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, funcReads ast.FuncTable, body IrFunction) returns Lent
+	for block in body.blocks 'returns'
+		if block.term.kind != TermKind.termRet then continue 'returns'
+		for x in body.instrs 'calls'
+			if x.op == Opcode.opCall and x.dst == retValue(block.term) then return lentResult(p, tt: tt, ft: ft, funcReads: funcReads, called: callCallee(body, x: x))
+		end 'calls'
+	end 'returns'
+	return nothingLent()
+end 'lentByBody'
+
+// requireLent holds what lies says of the address in r to wanted.
+function requireLent(lies Lies, r Reg, wanted Lent) throws PlaceFault
+	let (moved, stride) = wanted
+	let said = lies.of(r, kind: LieKind.moved)
+	if moved != untold and said != untold and said != moved 'moved'
+		if said == disputed then throw PlaceFault.broken("is one of places read in two ways, where one of {movedText(moved)} is lent")
+		throw PlaceFault.broken("is one of {movedText(said)}, where one of {movedText(moved)} is lent")
+	end 'moved'
+	let step = lies.of(r, kind: LieKind.stride)
+	// The step of a buffer of groups says nothing of a whole value.
+	if stride == untold or step == untold or step == inUnits or step == stride then return
+	if step == disputed then throw PlaceFault.broken("is one of values of two sizes, where one of {stride} bytes is lent")
+	throw PlaceFault.broken("is one of a value of {step} bytes, where one of {stride} is lent")
+end 'requireLent'
+
+function movedText(moved Count) returns String
+	return extensionText(try moved as AccessCode otherwise panic("ir: an address that says no access"))
+end 'movedText'
+
+// untoldBoxes is lentToBodies where nothing is known of the addresses of f.
+function untoldBoxes(f IrFunction) returns LiesList
+	var given = LiesList.create(0)
+	for body in f.bodies 'bodies'
+		given.push(Lies.new(body.received.count()))
+	end 'bodies'
+	return given
+end 'untoldBoxes'
+
+// lentToBodies is, for each body of f, what lies says of the addresses that its box is given, by their place there: by whoever makes the box
+// (boxMade), and by each store of the environment of a parallel loop.
+function lentToBodies(f IrFunction, lies Lies) returns LiesList
+	var given = untoldBoxes(f)
+	if given.isEmpty() then return given
+	for x in f.instrs 'makers'
+		if x.op == Opcode.opStoreField and x.place() != rawPlace 'environment'
+			let place = f.placeAt(x.place())
+			if place.kind != StoragePlaceKind.environment or place.caseIndex == 0 then continue 'makers'
+			(try given.get(table.predecessor(place.caseIndex)) otherwise panic("ir: the environment of a body past the function's")).joinFrom(lies, r: storeFieldSrc(x), place: place.index)
+			continue 'makers'
+		end 'environment'
+		let (body, first, count) = try boxMade(f, x: x) otherwise continue 'makers'
+		for i in 0 upto count 'values'
+			(try given.get(body) otherwise panic("ir: a box of a body past the function's")).joinFrom(lies, r: f.argAt(try first + i otherwise panic("ir: an argument past the pool")), place: i)
+		end 'values'
+	end 'makers'
+	return given
+end 'lentToBodies'

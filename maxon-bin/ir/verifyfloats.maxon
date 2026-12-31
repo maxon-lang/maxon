@@ -149,7 +149,7 @@ end 'givenPrecision'
 
 // placePrecision is the precision of the float that the access x of f goes to, by the type of its place.
 function placePrecision(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns ast.FloatPrecision throws Miss
-	if not hasPlace(x.op) or x.place() == rawPlace then throw Miss.notFound
+	if x.place() == rawPlace then throw Miss.notFound
 	return try heldPrecision(p, tt: tt, place: f.placeAt(x.place()))
 end 'placePrecision'
 
@@ -334,9 +334,9 @@ type FloatChecker
 			opLoadParam gives self.shownByParam(f, x: x)
 			opCall gives self.shownByCall(tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
 			opLoadField or
-			opLoadAt gives shownByAccess(p, tt: tt, f: f, x: x)
-			opElemLoad gives Shown.word(elementReach(elemLoadShift(x), signed: elemLoadSigned(x)))
-			opElemAt gives Shown.word(elementReach(elemAtShift(x), signed: elemAtSigned(x)))
+			opLoadAt gives shownByAccess(p, tt: tt, f: f, x: x, access: bitsMoved(x.placed()))
+			opElemLoad or
+			opElemAt gives shownByAccess(p, tt: tt, f: f, x: x, access: elementRead(x))
 			opLoadRaw gives Shown.word(widthReach(loadRawWidth(x)))
 			opLoadWord gives Shown.word(untoldReach if loadWordWidth(x) > singleReach else loadWordWidth(x))
 			opWordAt gives Shown.word(widthReach(wordAtWidth(x)))
@@ -694,12 +694,12 @@ function readsSingles(op Opcode) returns bool
 	return op == Opcode.opF32Bin or op == Opcode.opF32Cmp or op == Opcode.opF32Unary or op == Opcode.opF32ToInt or op == Opcode.opF32Widen
 end 'readsSingles'
 
-// shownByAccess is what the load x of f shows by the type of its place, or by how many bits it reads.
-function shownByAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr) returns Shown
+// shownByAccess is what the load x of f shows by the type of its place, or by how many bits it reads by the access.
+function shownByAccess(p ast.Project, tt ast.TypeSlot, f IrFunction, x Instr, access AccessCode) returns Shown
 	if let precision = try placePrecision(p, tt: tt, f: f, x: x) 'typed'
 		return Shown.ofPrecision(precision)
 	end 'typed'
-	return Shown.word(reachRead(accessIn(x.placed())))
+	return Shown.word(reachRead(access))
 end 'shownByAccess'
 
 // reachRead is the reach of what a read by the access gives, untold for a whole word.
@@ -707,10 +707,6 @@ function reachRead(access AccessCode) returns Count
 	if accessSigned(access) and movesUnderWord(access) then return wordReach
 	return bitsOfAccess(access) if movesUnderWord(access) else untoldReach
 end 'reachRead'
-
-function elementReach(shift Count, signed bool) returns Count
-	return untoldReach if shift >= wordElementShift else reachRead(elementMoved(shift, signed: signed))
-end 'elementReach'
 
 function widthReach(width RawWidth) returns Count
 	return untoldReach if width == RawWidth.width64 else try rawWidthBytes(width) * bitsOfByte otherwise panic("ir: a read past memory")

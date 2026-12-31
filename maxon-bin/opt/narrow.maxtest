@@ -15,7 +15,7 @@ end 'rawAs'
 function narrowFn(mutates p ast.Project) returns ir.BpFn
 	var fn = ir.BpFn.new(p)
 	_ = fn.block()
-	_ = fn.b.placeNumber(ir.StoragePlace.make(ir.StoragePlaceKind.whole, owner: p.builtins.countTy, holding: ast.HoldingKind.word))
+	_ = fn.elementPlace(p, t: p.builtins.countTy)
 	return fn
 end 'narrowFn'
 
@@ -174,8 +174,9 @@ test 'a copy of a field is a move out of it only where nothing between writes a 
 end 'a copy of a field is a move out of it only where nothing between writes a byte of the field and the whole of it is stored next'
 
 // keepsElement is whether the element of 1 shl shift bytes that a loop reads, with its sign where signed says so, and stores, as place
-// says, stays in a slot through the loop, which every read that the pass leaves is then to extend as the loop's does.
-function keepsElement(shift Count, place ir.Placed, signed bool = false) returns bool
+// says, stays in a slot through the loop, which every read that the pass leaves is then to extend as the loop's does, and to name the place that
+// the loop's names.
+function keepsElement(shift Count, place ir.Placed, signed bool = false, named ir.PlaceNumber = 1) returns bool
 	var p = ir.irProject()
 	var fn = narrowFn(p)
 	let entry = ir.block(0)
@@ -185,7 +186,7 @@ function keepsElement(shift Count, place ir.Placed, signed bool = false) returns
 	let index = fn.konst(entry, value: 1)
 	fn.b.terminate(entry, t: ir.newJump(body))
 	let read = fn.b.f.newReg(ir.IrKind.kindScalar)
-	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed))
+	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed, place: named))
 	let next = fn.bin(body, op: ir.BinOp.binAdd, left: read, right: index, fail: ir.noBlock)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
 	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement, units: false))
@@ -196,7 +197,9 @@ function keepsElement(shift Count, place ir.Placed, signed bool = false) returns
 	var elements = ElementSlots.new()
 	let kept = elements.promote(f, analysis: analysis, facts: facts)
 	for x in f.instrs 'reads'
-		if x.op == ir.Opcode.opElemAt and ir.elemAtSigned(x) != signed then panic("the read before the loop extends the element in another way than the loop's")
+		if x.op != ir.Opcode.opElemAt then continue 'reads'
+		if ir.elemAtSigned(x) != signed then panic("the read before the loop extends the element in another way than the loop's")
+		if x.place() != named then panic("the read before the loop names another place than the loop's")
 	end 'reads'
 	return kept
 end 'keepsElement'
@@ -209,6 +212,7 @@ test 'an element that a loop keeps in a slot is stored whole, and reads back as 
 	if keepsElement(1, place: typedAs(2, signed: false), signed: true) then panic("a halfword stored as an unsigned one is kept for a read that extends its sign")
 	if keepsElement(ir.wordElementShift, place: typedAs(2, signed: false)) then panic("two bytes of a word are taken for the word")
 	if keepsElement(1, place: rawAs(2)) then panic("the low bytes of a register are taken for all of it")
+	if keepsElement(ir.wordElementShift, place: ir.rawAccess(), named: ir.rawPlace) then panic("a word that no access of the loop names the place of is read before it")
 end 'an element that a loop keeps in a slot is stored whole, and reads back as it was stored'
 
 function elementCallIn(mutates fn ir.BpFn, array ir.Reg, at ir.Word, symbol ir.Rt) returns ir.Reg
@@ -377,7 +381,7 @@ end 'freedAs'
 
 // elementFreedAs is freedAs of an element of 1 shl shift bytes.
 function elementFreedAs(shift Count, signed bool) returns ir.Word
-	let read = ir.newElemAt(ir.regOf(2), data: ir.regOf(0), index: ir.regOf(1), shift: shift, disp: ir.noDisplacement, filled: false, signed: signed)
+	let read = ir.newElemAt(ir.regOf(2), data: ir.regOf(0), index: ir.regOf(1), shift: shift, disp: ir.noDisplacement, filled: false, signed: signed, place: ir.rawPlace)
 	return match readOfElement(read) 'read'
 		loaded(_, width) gives filledAt(width)
 		none or

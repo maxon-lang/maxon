@@ -584,8 +584,8 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 	let at = c.bp.b.f.newReg(ir.IrKind.kindScalar)
 	c.bp.b.emit(body, i: ir.newByteAt(at, data: placesData, index: i, disp: ir.noDisplacement))
 	let tableData = bufferOf(c, into: body, src: table)
-	let word = c.bp.b.f.newReg(ir.IrKind.kindScalar)
-	c.bp.b.emit(body, i: ir.newElemAt(word, data: tableData, index: at, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false, signed: false))
+	let named = c.bp.elementPlace(p, t: p.builtins.countTy)
+	let word = c.bp.wordElement(body, data: tableData, index: at, place: named)
 	let bytesData = bufferOf(c, into: body, src: bytes)
 	let address = c.bp.b.f.newReg(ir.IrKind.kindScalar)
 	c.bp.b.emit(body, i: ir.newElemAddrAt(address, data: bytesData, index: i, shift: ir.byteElementShift, disp: ir.noDisplacement, units: false))
@@ -608,7 +608,7 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 			_ = ownsAt(c, into: body, growing: growing)
 		end 'own'
 	end 'owns'
-	finishAndExpectInLoop(p, c: c, i: i, result: i, op: ir.Opcode.opBuffer, want: stayed, label: "{write.name}, {growth.name}")
+	_ = finishAndExpectInLoop(p, c: c, i: i, result: i, op: ir.Opcode.opBuffer, want: stayed, label: "{write.name}, {growth.name}")
 end 'expectBuffersRead'
 
 // A store through an element's address writes inside a buffer, whatever its width, so no box's word changes under it.
@@ -624,29 +624,38 @@ test 'a loop that stores through element addresses and may grow or own an array 
 	end 'growths'
 end 'a loop that stores through element addresses and may grow or own an array reads its buffers on each pass'
 
-function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, result ir.Reg, op ir.Opcode, want Count, label String)
+// finishAndExpectInLoop counts i at the end of the loop's body, returns result past it, runs the pass and holds the loop to holding want
+// instructions of op. It gives the function.
+function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, result ir.Reg, op ir.Opcode, want Count, label String) returns ir.IrFunction
 	let next = c.added(writesBody, left: i, right: c.one)
 	c.below(writesBody, value: next, body: writesLatch, exit: writesExit)
 	c.jump(writesLatch, to: writesBody, args: ir.regs1(next))
 	var f = c.found(writesExit, result: result)
 	_ = hoistVerified(p, f: f, c: c)
 	expectInLoop(f, op: op, want: want, label: label)
+	return f
 end 'finishAndExpectInLoop'
 
-function expectVectorInLoop(withCall bool, stayed Count)
-	var p = ir.irProject()
+// loopOverParam opens a loop that counts from 0, and gives it with the function's parameter, loaded before it, and the count.
+function loopOverParam(mutates p ast.Project) returns (Counting, ir.Reg, ir.Reg)
 	var c = Counting.open(p, count: writesBlocks)
 	let x = c.bp.loadedParam(c.block(writesEntry), param: 0)
 	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
+	let i = c.bp.param(c.block(writesBody))
+	return (c, x, i)
+end 'loopOverParam'
+
+function expectVectorInLoop(withCall bool, stayed Count)
+	var p = ir.irProject()
+	var (c, x, i) = loopOverParam(p)
 	let body = c.block(writesBody)
-	let i = c.bp.param(body)
 	let word = vecWordFrom(c.bp.b, block: body, low: x, high: x)
 	if withCall 'call'
 		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
 		let called = c.bp.b.callCode(answer, args: ir.regs1(word))
 		c.bp.b.emit(body, i: called)
 	end 'call'
-	finishAndExpectInLoop(p, c: c, i: i, result: word, op: ir.Opcode.opVecFromWords, want: stayed, label: "withCall={withCall}")
+	_ = finishAndExpectInLoop(p, c: c, i: i, result: word, op: ir.Opcode.opVecFromWords, want: stayed, label: "withCall={withCall}")
 end 'expectVectorInLoop'
 
 test 'a pure vector value stays in a loop that calls and is hoisted from one that does not'

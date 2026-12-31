@@ -1,0 +1,261 @@
+// A number, a String, a union and a record that is held in place are lent as the address of a local, a field, an element, a payload, a
+// capture or what another call lends, to a function called by its name, through a function value, an interface value and a bound, by a
+// coroutine and in a parallel loop. Each is changed where it lies, and what lies beside it is as it was.
+// unsupported-targets: wasm32-wasi
+export typealias Small = int(0 to 255)
+
+export typealias Signed = int(-128 to 127)
+
+typealias Half = int(0 to 65535)
+
+export typealias SignedHalf = int(-32768 to 32767)
+
+export typealias SignedLong = int(i32.min to i32.max)
+
+typealias Row = Array with SignedHalf
+
+typealias Fixed = FixedArray with 3 SignedHalf
+
+typealias Spots = Array with Spot
+
+typealias Lowers = function(mutates SignedHalf, mutates Signed) returns Small
+
+typealias Lowering = function() returns Small mutates captures
+
+union Maybe uses T
+	some(value T)
+	none
+end 'Maybe'
+
+// Spot takes 12 bytes, and lies in 24 where every number takes a word.
+export type Spot
+	export var low as Small
+	export var at as SignedHalf
+	export var far as SignedLong
+	export var sign as Signed
+
+	static function make(at SignedHalf) returns Self
+		return Self{low: 255, at: at, far: -2147483648, sign: -128}
+	end 'make'
+
+	function text() returns String
+		return "{low} {at} {far} {sign}"
+	end 'text'
+
+	// shift lends its own numbers, and gives a record in the room of its caller.
+	function shift(mutates self) returns Spot
+		return moved(at, sign: sign, spot: Spot.make(low as SignedHalf))
+	end 'shift'
+end 'Spot'
+
+interface Lender
+	function place(mutates self) returns borrowed SignedHalf
+	function take(mutates given SignedHalf, seen Spot) returns Signed
+end 'Lender'
+
+type Shelf implements Lender
+	export var before as Small
+	export var half as SignedHalf
+	export var spot as Spot
+	export var name as String
+	export var held as Maybe with Signed
+	export var last as Half
+
+	static function make() returns Self
+		return Self{before: 255, half: 5, spot: Spot.make(7), name: "a name on the heap {1}", held: Maybe.some(-5), last: 65535}
+	end 'make'
+
+	export function place(mutates self) returns borrowed SignedHalf
+		return half
+	end 'place'
+
+	export function take(mutates given SignedHalf, seen Spot) returns Signed
+		given = seen.at
+		return seen.sign
+	end 'take'
+
+	function text() returns String
+		return "{before} {half} {spot.text()} {name} {said(held)} {last}"
+	end 'text'
+end 'Shelf'
+
+// stepped has more numbers to change than a target gives back in registers, so the last two are lent by their addresses.
+function stepped(mutates a SignedHalf, mutates b Signed, mutates c Small, mutates d Half, mutates e SignedLong)
+	a = try a - 1 otherwise 32767
+	b = try b - 1 otherwise 127
+	c = try c + 1 otherwise 0
+	d = try d + 1 otherwise 0
+	e = try e - 1 otherwise 2147483647
+end 'stepped'
+
+// moved gives a record in the room of its caller, so its numbers are lent by their addresses.
+function moved(mutates half SignedHalf, mutates sign Signed, spot Spot) returns Spot
+	half = try half - spot.at otherwise 0
+	sign = try sign - 1 otherwise 127
+	return Spot.make(half)
+end 'moved'
+
+function lowers(mutates half SignedHalf, mutates sign Signed) returns Small
+	half = try half - 2 otherwise 0
+	sign = try sign - 2 otherwise 0
+	return 9
+end 'lowers'
+
+function through(step Lowers, mutates half SignedHalf, mutates sign Signed) returns Small
+	return step(half, sign)
+end 'through'
+
+function run(mutates step Lowering) returns Small
+	return step()
+end 'run'
+
+function renamed(mutates name String, mutates held Maybe with Signed, mutates spot Spot)
+	name = "another on the heap {2}"
+	held = Maybe.some(-128)
+	spot = Spot.make(-32768)
+end 'renamed'
+
+function slowly(mutates half SignedHalf, mutates sign Signed, spot Spot) returns Spot
+	sleep(1)
+	return moved(half, sign: sign, spot: spot)
+end 'slowly'
+
+function byBound(mutates lender T, spot Spot) uses T returns SignedHalf where T implements Lender
+	var half = 1 as SignedHalf
+	var sign = lender.take(half, seen: spot)
+	_ = moved(lender.place(), sign: sign, spot: spot)
+	return half
+end 'byBound'
+
+function byValue(mutates lender Lender, spot Spot) returns SignedHalf
+	var half = 1 as SignedHalf
+	var sign = lender.take(half, seen: spot)
+	_ = moved(lender.place(), sign: sign, spot: spot)
+	return half
+end 'byValue'
+
+function said(held Maybe with Signed) returns String
+	return match held 'held'
+		some(value) gives "{value}"
+		none gives "none"
+	end 'held'
+end 'said'
+
+function listed(values Array with T) uses T returns String where T implements Stringable
+	var text = ""
+	for value in values 'values'
+		text = "{text}[{value}]"
+	end 'values'
+	return text
+end 'listed'
+
+// lentOn gives on the address of the place that it is lent.
+function lentOn(mutates half SignedHalf, mutates sign Signed, spot Spot) returns Spot
+	_ = moved(half, sign: sign, spot: spot)
+	return moved(half, sign: sign, spot: spot)
+end 'lentOn'
+
+function changed(consumes held Maybe with Signed, spot Spot) returns Maybe with Signed
+	var here = held
+	var half = 0 as SignedHalf
+	match here 'here'
+		some(mutates value) then _ = moved(half, sign: value, spot: spot)
+		none then break
+	end 'here'
+	return here
+end 'changed'
+
+function numbers()
+	var half = 32767 as SignedHalf
+	var sign = -128 as Signed
+	var shelf = Shelf.make()
+	let spot = moved(half, sign: sign, spot: shelf.spot)
+	print("{half} {sign} {spot.text()}\n")
+	let other = lentOn(shelf.half, sign: shelf.spot.sign, spot: spot)
+	print("{shelf.text()} {other.at}\n")
+	print("{through(lowers, half: half, sign: sign)} {half} {sign}\n")
+	print("{through(function(mutates a SignedHalf, mutates b Signed) returns Small gives lowers(a, sign: b), half: shelf.half, sign: sign)} {sign}\n")
+	renamed(shelf.name, held: shelf.held, spot: shelf.spot)
+	print("{shelf.text()} {shelf.spot.shift().at}\n")
+	print("{said(changed(Maybe.some(-128), spot: spot))} {said(changed(Maybe.none, spot: spot))}\n")
+end 'numbers'
+
+function elements()
+	var row = [1, 2, 3, 4, -5] as Row
+	var fixed = Fixed.create()
+	var spots = [Spot.make(1), Spot.make(2), Spot.make(3)] as Spots
+	var small = 255 as Small
+	var last = 65535 as Half
+	if row.count() < 5 or spots.count() < 3 then return
+	var sign = 127 as Signed
+	var far = 9 as SignedLong
+	stepped(row.get(0), b: sign, c: small, d: last, e: spots.get(2).far)
+	stepped(row.get(1), b: sign, c: small, d: last, e: far)
+	let spot = moved(row.get(4), sign: spots.get(0).sign, spot: Spot.make(5))
+	_ = moved(fixed.get(1), sign: spots.get(2).sign, spot: spot)
+	var names = ["", "first"] as Array with String
+	var held = [Maybe.none, Maybe.some(1)] as Array with (Maybe with Signed)
+	renamed(try names.get(1) otherwise panic("no text"), held: try held.get(0) otherwise panic("no union"), spot: spots.get(0))
+	for mutates one in spots 'spots'
+		_ = moved(one.at, sign: one.sign, spot: spot)
+	end 'spots'
+	for mutates half in row 'row'
+		_ = moved(half, sign: spots.get(0).sign, spot: spot)
+	end 'row'
+	print("{listed(row)} {small} {last} {far} {sign} {spot.text()} {fixed.get(1)} {listed(names)} {said(try held.get(0) otherwise Maybe.none)}\n")
+	for one in spots 'read'
+		print("[{one.text()}]")
+	end 'read'
+	print("\n")
+end 'elements'
+
+function lenders()
+	var shelf = Shelf.make()
+	let spot = Spot.make(100)
+	var sign = 4 as Signed
+	print("{byBound(shelf, spot: spot)} {moved(shelf.place(), sign: sign, spot: spot).at}\n")
+	var lender = shelf as Lender
+	print("{byValue(lender, spot: spot)}\n")
+	var half = 3 as SignedHalf
+	print("{run(function() gives moved(half, sign: sign, spot: Spot.make(100)).low)} {half} {sign}\n")
+	let promise = async slowly(half, sign: sign, spot: spot)
+	let given = await promise
+	print("{given.at} {half} {sign}\n")
+	var other = Shelf.make()
+	let lent = async slowly(other.place(), sign: sign, spot: spot)
+	_ = await lent
+	print("{other.text()}\n")
+end 'lenders'
+
+function loops()
+	var row = [1, 2, 3, 4, -5] as Row
+	let spot = Spot.make(-1)
+	parallel half in row 'row'
+		var sign = 1 as Signed
+		_ = moved(half, sign: sign, spot: spot)
+	end 'row'
+	print("{listed(row)}\n")
+end 'loops'
+
+function main() returns ExitCode
+	numbers()
+	elements()
+	lenders()
+	loops()
+	return 0
+end 'main'
+
+//> 32760 127 255 32760 -2147483648 -128
+//> 255 0 255 7 -2147483648 126 a name on the heap 1 -5 65535 0
+//> 9 32758 125
+//> 9 123
+//> 255 -2 255 -32768 -2147483648 -128 another on the heap 2 -128 65535 0
+//> 127 none
+//> [10][11][13][14][0] 1 1 8 125 255 -10 -2147483648 -128 10 [][another on the heap 2] -128
+//> [255 -32758 -2147483648 122][255 12 -2147483648 127][255 13 2147483647 126]
+//> 100 -195
+//> 100
+//> 255 -97 2
+//> -197 -197 1
+//> 255 -95 255 7 -2147483648 -128 a name on the heap 1 -5 65535
+//> [2][3][4][5][-4]

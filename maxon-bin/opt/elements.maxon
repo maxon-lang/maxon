@@ -40,8 +40,9 @@ export type ElementSlots
 	var shift as Count
 	var signed as bool
 	var preheader as Count
-	// place is that of the elements which the loop stores, one for all of a buffer.
+	// place is how the loop stores the elements, and named the place that an access of one names, each one for all of a buffer.
 	var place as ir.Placed
+	var named as ir.PlaceNumber
 	// By instruction of the loop: the element plus 1 it reads (an ElemAt) or writes (a StoreAt), or 0.
 	var accessOf as Array with Count
 	var accesses as Array with Count
@@ -53,7 +54,7 @@ export type ElementSlots
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, signed: false, preheader: 0, place: ir.rawAccess(), accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, signed: false, preheader: 0, place: ir.rawAccess(), named: ir.rawPlace, accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -83,6 +84,7 @@ export type ElementSlots
 		data = ir.noReg
 		shift = 0
 		signed = false
+		named = ir.rawPlace
 		preheader = try facts.existingPreheader(f, l: l, flow: analysis.flow) otherwise return false
 		if not facts.isInnermost(l) then return false
 		table.resetCounts(noMoves, n: analysis.flow.segCount())
@@ -126,7 +128,8 @@ export type ElementSlots
 			if not (try mustRun.get(i) otherwise panic("mustRun: index out of range")) then return false
 			stores = stores or (try written.get(i) otherwise panic("written: index out of range"))
 		end 'elements'
-		return stores
+		// The read before the loop names the place of what it reads.
+		return stores and named != ir.rawPlace
 	end 'decide'
 
 	// access records instruction k of loop l, which reads into or writes from value the element at index i plus disp of the
@@ -165,6 +168,7 @@ export type ElementSlots
 		try written.set(e, value: (try written.get(e) otherwise panic("written: index out of range")) or store) otherwise panic("written: index out of range")
 		try mustRun.set(e, value: (try mustRun.get(e) otherwise panic("mustRun: index out of range")) or runs) otherwise panic("mustRun: index out of range")
 		try readsFilled.set(e, value: (try readsFilled.get(e) otherwise panic("readsFilled: index out of range")) or filled) otherwise panic("readsFilled: index out of range")
+		if f.instrAt(k).place() != ir.rawPlace then named = f.instrAt(k).place()
 		if store 'stored'
 			place = ir.storeAtPlace(f.instrAt(k))
 			// What a slot holds is read as it was stored.
@@ -254,7 +258,7 @@ export type ElementSlots
 	function elementAt(mutates self, mutates f ir.IrFunction, b Count, e Count, address bool) returns ir.Reg
 		let at = editor.appendConst(f, b: b, v: try index.get(e) otherwise panic("index: index out of range"))
 		let r = f.newReg(ir.IrKind.kindScalar)
-		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, units: false) if address else ir.newElemAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range"), signed: signed), span: ir.noSpan)
+		editor.append(b, x: ir.newElemAddrAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, units: false) if address else ir.newElemAt(r, data: data, index: at, shift: shift, disp: ir.noDisplacement, filled: try readsFilled.get(e) otherwise panic("readsFilled: index out of range"), signed: signed, place: named), span: ir.noSpan)
 		return r
 	end 'elementAt'
 end 'ElementSlots'

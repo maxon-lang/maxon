@@ -16,7 +16,10 @@ let singlesProgram = "a-helper-changes-a-float32-wherever-it-lies-and-a-parallel
 // from below its empty case.
 let thrownProgram = "a-thrown-union-of-a-number-and-nothing-reads-back-each-value"
 
-// LaidFault is a fault of the layout that a test writes into the IR of a program as lowered. The first four are of a number of two bytes that
+// lendsProgram lends a place of a number to be changed by each form of call.
+let lendsProgram = "a-place-of-every-width-is-lent-by-its-address-through-each-form-of-call"
+
+// LaidFault is a fault of the layout that a test writes into the IR of a program as lowered. The first eight are of a number of two bytes that
 // is taken for one of the other layout: for a word in the narrow one, and in that of whole words for its two bytes. Only the narrow layout has a
 // place for the rest.
 enum LaidFault
@@ -26,10 +29,17 @@ enum LaidFault
 	// takes no power of two, whose bytes a call is given, by the bytes of a number.
 	staleShift
 	staleStride
+	// staleElement reads an element, by its index alone, in the bytes that it takes in the other layout.
+	staleElement
+	// staleLend lends a call a place of the bytes that the other layout has a variable in, staleStart a coroutine, and staleCapture a closure.
+	staleLend
+	staleStart
+	staleCapture
 	// movedCapture reads a capture where another one begins.
 	movedCapture
-	// signedReload reads a field that holds no number below 0 as one that does.
+	// signedReload reads a field that holds no number below 0 as one that does, and unsignedElement an element that may as one that does not.
 	signedReload
+	unsignedElement
 	// joinedPlaces reads two bytes through an address that is on one way that of a place of two and on the other of one.
 	joinedPlaces
 	// signedSingle reads a field that holds a float32 as one whose sign a read extends, wideSingle all of a word at one, and
@@ -76,6 +86,11 @@ function plantLayoutFault(mutates f ir.IrFunction, purpose ast.LayoutPurpose, fa
 		staleStore then try plantAccess(f, op: ir.Opcode.opStoreField, held: numberBytes(purpose), signed: purpose == ast.LayoutPurpose.numeric, bytes: staleBytes(purpose))
 		staleShift then try plantShift(f, held: numberBytes(purpose), bytes: staleBytes(purpose))
 		staleStride then try plantStride(f, bytes: staleBytes(purpose))
+		staleElement then try plantElement(f, held: numberBytes(purpose), bytes: staleBytes(purpose), signed: true)
+		unsignedElement then try plantElement(f, held: 2, bytes: 2, signed: false)
+		staleLend then try plantLend(f, makers: [ir.Opcode.opCall], purpose: purpose)
+		staleStart then try plantLend(f, makers: [ir.Opcode.opAsync, ir.Opcode.opStart], purpose: purpose)
+		staleCapture then try plantLend(f, makers: [ir.Opcode.opClosure, ir.Opcode.opFrameClosure], purpose: purpose)
 		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, held: 2, signed: false, bytes: 2)
 		movedCapture then try plantCapture(f)
 		joinedPlaces then try plantJoin(f)
@@ -113,6 +128,40 @@ function plantShift(mutates f ir.IrFunction, held Count, bytes Count) throws dri
 	end 'addresses'
 	throw driver.Miss.notFound
 end 'plantShift'
+
+// plantElement has the first read of an element of held bytes by its index, whose extension is that of a number which may be below 0 where
+// it takes fewer than a word, read bytes bytes, with its sign where signed says so.
+function plantElement(mutates f ir.IrFunction, held Count, bytes Count, signed bool) throws driver.Miss
+	for (k, x) in f.instrs.clone().enumerated() 'reads'
+		if x.op != ir.Opcode.opElemLoad or x.place() == ir.rawPlace or ir.elementRead(x) != ir.movedAs(held, signed: true) then continue 'reads'
+		let changed = ir.newElemLoad(x.dst, arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), shift: ir.elementShiftOf(bytes), filled: ir.elemLoadFilled(x), signed: signed, place: x.place())
+		ir.putInstr(f, k: k as Count, x: changed)
+		return
+	end 'reads'
+	throw driver.Miss.notFound
+end 'plantElement'
+
+typealias Opcodes = Array with ir.Opcode
+
+// plantLend has the first instruction of f that one of makers is, and that is given the address of a slot of a number of two bytes, given that
+// of a slot which the other layout would have it in.
+function plantLend(mutates f ir.IrFunction, makers Opcodes, purpose ast.LayoutPurpose) throws driver.Miss
+	let kept = ir.slotBitsOf(ir.scalarAccess(numberBytes(purpose), signed: numberBytes(purpose) < ir.wordBytes))
+	let stale = ir.slotBitsOf(ir.scalarAccess(staleBytes(purpose), signed: staleBytes(purpose) < ir.wordBytes))
+	for x in f.instrs.clone() 'makers'
+		if not makers.contains(x.op) then continue 'makers'
+		var given = ir.RegList.create(0)
+		ir.instrReads(f, x: x, out: given)
+		for (k, made) in f.instrs.clone().enumerated() 'slots'
+			if made.op != ir.Opcode.opSlotAddr or not given.contains(made.dst) then continue 'slots'
+			if f.slotAt(ir.slotAddrSlot(made)) != ir.IrKind.kindScalar or f.slotBitsAt(ir.slotAddrSlot(made)) != kept then continue 'slots'
+			let other = f.newSlot(ir.IrKind.kindScalar, bits: stale)
+			ir.putInstr(f, k: k as Count, x: ir.newSlotAddr(made.dst, slot: other))
+			return
+		end 'slots'
+	end 'makers'
+	throw driver.Miss.notFound
+end 'plantLend'
 
 // isRead is whether f reads a part of the record at address, or a word of it.
 function isRead(f ir.IrFunction, address ir.Reg) returns bool
@@ -226,6 +275,7 @@ test 'a program in the narrow layout prints what it prints in today s, and each 
 	let compiled = narrowRuns(made, name: boundsProgram)
 	let stored = plantedProgram(compiled, fault: LaidFault.staleStore, said: "has the access of 8 bytes as word of part 1 of Reading, which its layout keeps as of 2 bytes as word, its sign extended")
 	let reloaded = plantedProgram(compiled, fault: LaidFault.signedReload, said: "has the access of 2 bytes as word, its sign extended of part 5 of Reading, which its layout keeps as of 2 bytes as word")
+	_ = plantedProgram(compiled, fault: LaidFault.unsignedElement, said: "reads a whole SignedHalf as u16, which its layout keeps as of 2 bytes as word, its sign extended")
 	_ = plantedProgram(compiled, fault: LaidFault.joinedPlaces, said: "goes through an address that is one of places read in two ways")
 	// The box of a record that is being made is of no type yet, so the word stored there is found by the read that follows.
 	for (broken, said) in [(stored, "reaches a part of"), (reloaded, "mistyped place")] 'interpreted'
@@ -252,6 +302,15 @@ test 'a thrown union of a number and nothing reads back in the layout of whole w
 	made.ended()
 end 'a thrown union of a number and nothing reads back in the layout of whole words'
 
+// lendsNarrowly runs lendsProgram, built in made on shared, the runtime in the narrow layout, and has each fault of the place that it lends refused.
+function lendsNarrowly(shared driver.SharedRuntime, made driver.TestDirectory)
+	let lends = laidProgram(shared, made: made, name: lendsProgram, purpose: ast.LayoutPurpose.numeric)
+	expectCorpusRun(lends, made: made, name: lendsProgram)
+	for fault in [LaidFault.staleLend, LaidFault.staleStart, LaidFault.staleCapture] 'lends'
+		_ = plantedProgram(lends, fault: fault, said: "an address that is one of u64, where one of i16 is lent")
+	end 'lends'
+end 'lendsNarrowly'
+
 test 'each fault that the narrow layout and that of whole words both have a place for is refused in either'
 	for purpose in [ast.LayoutPurpose.numeric, ast.LayoutPurpose.current] 'layouts'
 		var made = driver.TestDirectory.make("narrow", of: "{purpose}")
@@ -261,8 +320,11 @@ test 'each fault that the narrow layout and that of whole words both have a plac
 		let through = "goes through the address of an element of {staleBytes(purpose)} bytes to"
 		_ = plantedProgram(numbers, fault: LaidFault.staleStore, said: "of Reading, which its layout keeps as of {numberBytes(purpose)} bytes as word")
 		_ = plantedProgram(numbers, fault: LaidFault.staleShift, said: "{through} a whole SignedHalf, of which one takes {numberBytes(purpose)}")
+		_ = plantedProgram(numbers, fault: LaidFault.staleElement, said: "in elements of {staleBytes(purpose)} bytes, of which one takes {numberBytes(purpose)}")
 		_ = plantedProgram(numbers, fault: LaidFault.movedCapture, said: "goes to offset")
 		_ = plantedProgram(records, fault: LaidFault.staleStride, said: "{through} part 0 of Trio, of which one takes 12" if purpose == ast.LayoutPurpose.numeric else "reaches 8 bytes of an element of 2")
+		// Each form of a call is held to the lent width in either layout by itself (ir/verifylent.maxtest).
+		if purpose == ast.LayoutPurpose.numeric then lendsNarrowly(shared, made: made)
 		made.ended()
 	end 'layouts'
 end 'each fault that the narrow layout and that of whole words both have a place for is refused in either'

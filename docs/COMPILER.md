@@ -2855,7 +2855,8 @@ a line that starts with `&&` or `=>` goes on with the rule before it, and `//` s
   number in a pattern, a Maxon expression of the rule's variables in a result. Operands left off the end of a pattern match
   anything; a result leaves off only an optional one (a failure block, an error register, a routine), which is then absent. A
   flag that says how an operation reads memory (`access` in the table: `filled` and `signextended` of an `elemAt`) is kept by a result
-  of the pattern's own operation that does not name it, and a result of another operation may not leave it out.
+  of the pattern's own operation that does not name it, and a result of another operation may not leave it out. The place of an element is kept so too, and no
+  rule names it.
   A terminator's pattern names its targets and never its edge arguments (`jump`'s `Args`, `branch`'s `TrueArgs` and
   `FalseArgs`, `switch`'s `FallbackArgs`): they are no operands of a rule, and follow the edge that the rule keeps.
 - A variable that the pattern names once is read by the condition or a result, or the generator refuses the rule: `_` matches
@@ -7326,7 +7327,11 @@ they name (two cases of a union may keep a payload at one offset); the read that
 ones. A place is therefore what is known of an access, and a raw access may reach whatever a typed one does.
 
 An element that an `ElemLoad` or an `ElemAt` reads takes 1 shl `Shift` bytes, and the flag `Signed` (` signed` as it is printed) says that
-the read of one of fewer than a word's extends its sign. It has no place.
+the read of one of fewer than a word's extends its sign. Its place (an operand of the kind `storage` in `ops.tsv`, which is the number alone) is
+that of the load that the expansion made it of, and moves with it through every pass, so that the verifier holds the bytes and the extension to the
+layout. Of two reads of an element that are merged, the one that stays keeps its place, whatever the other names, since an element is of one type. The
+read before a loop that keeps its elements in registers names the place that an access of the loop names, and a loop of which none does keeps them in
+memory. A `LoadByte` and a `ByteAt` have none: they read one byte and extend it with zeros, whatever the array is of.
 
 Selection takes the instruction of an access from its bytes and its extension. The first rule of each load and store, and of each
 read of an element, sends whatever moves no whole word to `maxon-bin/backend/otheraccesses.maxon`, by one test of the instruction's
@@ -7383,6 +7388,28 @@ another type that takes as many bytes passes. The addresses that edges join in a
 say together what each says, so an access through a parameter that is on one way the address of two bytes and on another of one is refused.
 The units of a buffer of groups (`rt.groups.word` to `rt.groups.byte`, `ast.GroupLayout`) are no values of their own, so their entries say
 nothing of what begins there, and neither does the `ElemAddr` that the expansion makes of one of them, which is marked `units`.
+A read of an element by its index (`ElemLoad`, `ElemAt`, `ir.holdElement`) is held to the layout of its place: its elements are as many bytes
+apart as one takes there, and it extends one as the layout does. One that names no place is refused, in every width, since it would be held to
+nothing where a pass lost the place. Only a table that a switch is made of has elements of no type (`opt/switches.maxon`): the `ElemAt` whose data is what a
+`Datum` gives, which reads no other constant, passes with no place.
+
+An address that a function is lent is held to the declaration of its parameter (`ir.lentFaults`, `maxon-bin/ir/verifylent.maxon`): it is that of
+a variable of the parameter's type where the function changes it (`mutates`, or a `self` that is taken by its place), and that of as many bytes as a
+value of the type takes where one that is held in place is only read. The caller's address of a slot, of a field, of an element or of a place that a
+call lends (`ir.lentByCall`) says its width, and the declaration of a function says it of its own parameters, of the room of its result and of the
+place that it lends, so what its code reads, writes, drops, lends on and lends back there is held to it too. A caller is held where its function shows
+the code that it calls (`ir.reachedCode`, by which the float signatures are held too): the callee of a `call` and an `async`, the closure's body or
+the named function of a `callvalue` whose value the function makes, and the method in the table of an interface value that it makes. The place that
+any of these calls lends is held in the same way, and so is that which the await of an `async` or a `start` gives where the function makes the
+promise. The capture of a closure, a word of a start body and a value of a parallel loop's environment have no declaration: the body's code is held to
+what the maker of its box puts there.
+
+These say no width, and pass: an argument of a call of a function value or through a table that a parameter, a field or an edge gives, since the call
+does not name a type, and the place that such a call lends, or the await of a promise that comes from there; an address that is read of memory, is
+computed, or lies in a slot that the optimizer has not taken apart; a frame area, which says how much room it has and not of what; and what the
+entries of the runtime, imports, system calls and code addresses take, which are words, the bytes of an element that an entry is given as a number and
+the byte that `rt.bytes.get` reads by itself among them. A word that comes back in a register is no address (see "Words that come back in registers").
+
 `ir.slotFaults` refuses a narrow slot of a kind that owns a value or is a vector, one that an operation other than a
 load, a store or an `addr` names, and an access through a slot's address that goes past the slot's bytes.
 

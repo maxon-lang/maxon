@@ -1465,7 +1465,7 @@ export type Instr
 		subOrigin = (subOrigin and not originBits) or (held shl originShift)
 	end 'setOrigin'
 
-	// place is the place that an operation with one (hasPlace) reaches, by its number (IrFunction.placeAt).
+	// place is the place that an operation reaches, by its number (IrFunction.placeAt), and rawPlace for one that names none.
 	export function place() returns PlaceNumber
 		return placeOf(self.placed())
 	end 'place'
@@ -2125,7 +2125,7 @@ end 'newElemAddr'
 
 // ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a
 // scalar, or a managed element or a String lent as LoadAt lends it.
-export function newElemLoad(dst Reg, arr Reg, index Reg, shift Count, filled bool, signed bool) returns Instr
+export function newElemLoad(dst Reg, arr Reg, index Reg, shift Count, filled bool, signed bool, place PlaceNumber) returns Instr
 	var r = Instr.make(Opcode.opElemLoad)
 	r.dst = dst
 	r.a = arr
@@ -2133,6 +2133,7 @@ export function newElemLoad(dst Reg, arr Reg, index Reg, shift Count, filled boo
 	r.imm = try shift as Word otherwise panic("ir: elemLoad shift is out of range")
 	if filled then r.flags = r.flags or flagFilled
 	if signed then r.flags = r.flags or flagSignExtended
+	r.setPlace(place)
 	return r
 end 'newElemLoad'
 
@@ -2426,7 +2427,7 @@ end 'newBuffer'
 
 // ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift
 // bytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
-export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, filled bool, signed bool) returns Instr
+export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, filled bool, signed bool, place PlaceNumber) returns Instr
 	var r = Instr.make(Opcode.opElemAt)
 	r.dst = dst
 	r.a = data
@@ -2435,6 +2436,7 @@ export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, 
 	r.imm = disp
 	if filled then r.flags = r.flags or flagFilled
 	if signed then r.flags = r.flags or flagSignExtended
+	r.setPlace(place)
 	return r
 end 'newElemAt'
 
@@ -7863,6 +7865,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opElemLoad'
 	if x.op == Opcode.opLoadByte 'opLoadByte'
@@ -8024,6 +8027,7 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.a = renamedReg(at.names, r: x.a)
 		x.b = renamedReg(at.names, r: x.b)
+		x.setPlace(shiftedPlaceNumber(x.place(), by: at.places))
 		return
 	end 'opElemAt'
 	if x.op == Opcode.opElemAddrAt 'opElemAddrAt'
@@ -8676,6 +8680,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 							x.dst = placedReg(at.regs, v: x.dst, count: 1)
 							x.a = placedReg(at.regs, v: x.a, count: 1)
 							x.b = placedReg(at.regs, v: x.b, count: 1)
+							x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 							return
 						end 'opElemLoad'
 						if x.op == Opcode.opLoadByte 'opLoadByte'
@@ -8854,6 +8859,7 @@ function placeInstr(mutates x Instr, mutates at BodyPlaces)
 							x.dst = placedReg(at.regs, v: x.dst, count: 1)
 							x.a = placedReg(at.regs, v: x.a, count: 1)
 							x.b = placedReg(at.regs, v: x.b, count: 1)
+							x.setPlace(keptPlaceNumber(at.places, v: x.place()))
 							return
 						end 'opElemAt'
 						if x.op == Opcode.opElemAddrAt 'opElemAddrAt'

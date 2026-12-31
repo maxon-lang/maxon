@@ -1,0 +1,90 @@
+// The read of an element names the place of what it reads through every pass that makes one, writes another in its stead, merges two, moves one or
+// copies it: the verifier holds the read to the layout of that place, and refuses one that names none. The slots of a loop's elements are held to
+// it by keepsElement, and the rules of generic.rules by expectDisplaced.
+
+// secondPlace is the place of the elements below, which no pass gives a read by itself: the first place of the function is another.
+function secondPlace(mutates fn ir.BpFn, p ast.Project) returns ir.PlaceNumber
+	_ = fn.elementPlace(p, t: p.builtins.stringTy)
+	return fn.elementPlace(p, t: p.builtins.countTy)
+end 'secondPlace'
+
+// heldElement opens a function that is given an array and an index, and gives it with the array, the index and the place of its elements.
+function heldElement(mutates p ast.Project) returns (ir.BpFn, ir.Reg, ir.Reg, ir.PlaceNumber)
+	var fn = ir.BpFn.new(p)
+	let entry = fn.block()
+	let place = secondPlace(fn, p: p)
+	let array = heldParam(fn)
+	let index = fn.loadedParam(entry, param: 1)
+	return (fn, array, index, place)
+end 'heldElement'
+
+// expectNamed holds f to count reads of elements by the operation op and to none by another, each of which names place.
+function expectNamed(f ir.IrFunction, op ir.Opcode, count Count, place ir.PlaceNumber, label String)
+	var met = 0 as Count
+	for x in f.instrs 'reads'
+		if x.op != ir.Opcode.opElemLoad and x.op != ir.Opcode.opElemAt then continue 'reads'
+		if x.op != op then panic("{label}: an element is read by a {ir.opcodeName(x.op)}")
+		if x.place() != place then panic("{label}: the read names place {x.place() as Count}, not {place as Count}")
+		met = table.successor(met)
+	end 'reads'
+	if met != count then panic("{label}: {met} reads of an element, not {count}")
+end 'expectNamed'
+
+test 'the read that the expansion makes of a load at an element names its place, and so does the one that the split and its displacement leave'
+	var p = ir.irProject()
+	var (fn, array, start, place) = heldElement(p)
+	let entry = ir.block(0)
+	let three = fn.konst(entry, value: 3)
+	let index = fn.b.f.newReg(ir.IrKind.kindScalar)
+	emitIn(fn, x: ir.newBin(index, op: ir.BinOp.binAdd, left: start, right: three, unsigned: true, fail: ir.noBlock))
+	let address = wordRegister(fn.b.f)
+	callIn(fn, block: entry, dst: address, symbol: ir.Rt.rtArrayElem, args: ir.regs2(array, b: index))
+	_ = readIn(fn, at: address, place: ir.rawAccess() or ir.placedAt(place, access: 0))
+	var f = finishedIn(fn)
+	var expander = Expander.new()
+	if not expander.expandFunction(f) then panic("the call of the element's entry stays")
+	expectNamed(f, op: ir.Opcode.opElemLoad, count: 1, place: place, label: "expanded")
+	var split = BufferSplit.new()
+	if not split.split(f, scope: SplitScope.everyAccess) then panic("the read of the element stays whole")
+	expectNamed(f, op: ir.Opcode.opElemAt, count: 1, place: place, label: "split")
+	var analysis = Analysis.new()
+	analysis.dominance(f)
+	if not split.displace(f, defs: analysis.flow.defs) then panic("the constant stays in the index")
+	expectNamed(f, op: ir.Opcode.opElemAt, count: 1, place: place, label: "displaced")
+end 'the read that the expansion makes of a load at an element names its place, and so does the one that the split and its displacement leave'
+
+test 'two reads of one element are one, which names the place that the first did, also where the other names another'
+	for (second, split) in [(2, false), (2, true), (1, false), (1, true)] 'reads'
+		var p = ir.irProject()
+		var (fn, array, index, place) = heldElement(p)
+		let entry = ir.block(0)
+		let data = wordRegister(fn.b.f)
+		if split then emitIn(fn, x: ir.newBuffer(data, src: array))
+		var read = ir.RegList.create(0)
+		for named in [place, second as ir.PlaceNumber] 'both'
+			let into = wordRegister(fn.b.f)
+			emitIn(fn, x: ir.newElemAt(into, data: data, index: index, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false, signed: false, place: named) if split else ir.newElemLoad(into, arr: array, index: index, shift: ir.wordElementShift, filled: false, signed: false, place: named))
+			read.push(into)
+		end 'both'
+		let sum = fn.bin(entry, op: ir.BinOp.binAdd, left: table.itemAt(read, at: 0), right: table.itemAt(read, at: 1), fail: ir.noBlock)
+		fn.b.terminate(entry, t: ir.newRet(sum))
+		var f = fn.b.clone().finish()
+		_ = eliminated(f)
+		expectNamed(f, op: ir.Opcode.opElemAt if split else ir.Opcode.opElemLoad, count: 1, place: place, label: "merged with a read of place {second}")
+	end 'reads'
+end 'two reads of one element are one, which names the place that the first did, also where the other names another'
+
+test 'the read of an element that leaves a loop names its place, and so does each copy that unrolling makes of one'
+	var p = ir.irProject()
+	var (c, data, i) = loopOverParam(p)
+	let place = secondPlace(c.bp, p: p)
+	let body = c.block(writesBody)
+	let read = c.bp.wordElement(body, data: data, index: c.one, place: place)
+	let hoisted = finishAndExpectInLoop(p, c: c, i: i, result: read, op: ir.Opcode.opElemAt, want: 0, label: "hoisted")
+	expectNamed(hoisted, op: ir.Opcode.opElemAt, count: 1, place: place, label: "hoisted")
+	var loop = TwiceLoop.open()
+	let named = secondPlace(loop.bp, p: p)
+	let at = loop.i
+	_ = loop.bp.wordElement(loop.body, data: loop.x, index: at, place: named)
+	expectNamed(loop.unrolled(), op: ir.Opcode.opElemAt, count: unrolledTrips as Count, place: named, label: "unrolled")
+end 'the read of an element that leaves a loop names its place, and so does each copy that unrolling makes of one'

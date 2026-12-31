@@ -431,7 +431,9 @@ function build(mutates b String, mutates e Emitter, t OpTerm, dst tsv.CellText, 
 			panic("rule: a result builds the call {o.name}, whose float signature or failure its function's pool holds")
 		end 'pools' else if k == ir.Kind.place 'place'
 			panic("rule: a result builds the access {o.name}, whose place no pattern reads")
-		end 'place' else if k == ir.Kind.enum 'enum'
+		end 'place' else if k == ir.Kind.storage 'storage'
+			v = "{try keepsRead(e, t: t, what: "place")}.place()"
+		end 'storage' else if k == ir.Kind.enum 'enum'
 			let en = enumOf(tables, name: x.required(ir.OperandCell.enumName))
 			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{resolved.cas.held()}"
 		end 'enum' else if k == ir.Kind.flag 'flag'
@@ -461,9 +463,14 @@ end 'build'
 // keptFlag is a flag that says how the operation of the result t reads memory, which t does not name: the flag of the instruction
 // that the rule rewrites, where that is one of the same operation.
 function keptFlag(e Emitter, t OpTerm, o ir.Op, x ir.Operand) returns String throws Problem
-	if e.r.pattern.irOp().index != t.irOp().index then throw e.r.at.fail("{t.name} reads memory as its flag {output.lowerFirst(x.name)} says, which a result can only keep, and the rule matches {e.r.pattern.name}")
-	return "{getter(o, x: x)}({rootInstr})"
+	return "{getter(o, x: x)}({try keepsRead(e, t: t, what: "flag {output.lowerFirst(x.name)}")})"
 end 'keptFlag'
+
+// keepsRead is the instruction that the rule matched, whose operand that what names the result t, of the same operation, keeps.
+function keepsRead(e Emitter, t OpTerm, what String) returns String throws Problem
+	if e.r.pattern.irOp().index != t.irOp().index then throw e.r.at.fail("{t.name} reads memory as its {what} says, which a result can only keep, and the rule matches {e.r.pattern.name}")
+	return rootInstr.clone()
+end 'keepsRead'
 
 function buildReg(mutates b String, mutates e Emitter, a Term, tables Tables) returns String throws Problem
 	return match a 'term'

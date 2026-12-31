@@ -21,7 +21,7 @@ end 'ownsWords'
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
 	let inRuntime = fromRuntimeSource(p, ft: ft, funcReads: funcReads, f: f)
-	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, captured: ast.GivenBox.none, inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, captured: ast.GivenBox.none, received: Lies.new(f.received.count()), around: Lies.new(0), inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
@@ -34,8 +34,9 @@ end 'fromRuntimeSource'
 
 // verifyInto is verifyIr for f and its bodies; folded says the fold ran on f, which it does on optimized IR but that of a
 // function with a refusal and of its bodies. captured is where the closure around f holds what it captured, which a body that is a part of the
-// code around it (IrFunction.declIsEnclosing) reads as that code does.
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, captured ast.GivenBox, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
+// code around it (IrFunction.declIsEnclosing) reads as that code does. received is what the addresses in the box that f is given its values in
+// say, and around those in captured.
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, captured ast.GivenBox, received Lies, around Lies, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
 	let foldedHere = folded and f.refusals.count() == 0
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
@@ -55,15 +56,22 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if inRuntime and v.problems.count() == 0 then v.noFixedLoad(f)
 	let own = captured.clone() if f.declIsEnclosing else f.received.clone()
 	if v.problems.count() == 0 then boxFaults(v.name, f: f, problems: v.problems)
-	if v.problems.count() == 0 then placeFaults(p, tt: tt, name: v.name, f: f, captured: own, problems: v.problems)
+	if v.problems.count() == 0 then placeFaults(p, tt: tt, name: v.name, f: f, defs: v.flow.defs, captured: own, problems: v.problems)
 	if v.problems.count() == 0 then slotFaults(v.name, f: f, problems: v.problems)
-	if v.problems.count() == 0 then addressFaults(p, tt: tt, name: v.name, f: f, problems: v.problems)
+	let lent = around.clone() if f.declIsEnclosing else received.clone()
+	var given = untoldBoxes(f)
+	if v.problems.count() == 0 'addresses'
+		let lies = liesOf(p, tt: tt, ft: ft, funcReads: funcReads, f: f, defs: v.flow.defs, received: received, captured: lent)
+		addressFaults(p, tt: tt, name: v.name, f: f, lies: lies, problems: v.problems)
+		lentFaults(p, tt: tt, ft: ft, funcReads: funcReads, name: v.name, f: f, defs: v.flow.defs, lies: lies, problems: v.problems)
+		given = lentToBodies(f, lies: lies)
+	end 'addresses'
 	if v.problems.count() == 0 then floatFaults(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, name: v.name, f: f, isStrict: not optimized, problems: v.problems)
 	problems.append(v.problems)
 	if not optimized and problems.count() == 0 then grownFaults(f, problems: problems)
 	if not optimized and problems.count() == 0 then heldFaults(v.name, f: f, problems: problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, received: try given.get(i) otherwise panic("ir: a body of whose box nothing is said"), around: lent, inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
@@ -945,43 +953,27 @@ type Verifier
 	function checkFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let op = f.instrs.get(k).op
-			if op == Opcode.opCall 'call'
-				var wide = table.WideArgs.none
-				let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: f.instrs.get(k)), wide: wide)
-				self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 0, of: "its callee's declaration")
-			end 'call' else if op == Opcode.opCallValue 'value'
-				let made = flow.defs.instrAt(regIndex(f.argAt(callValueArgsStart(f.instrs.get(k)) as Count)))
-				if made != noDef 'shown'
-					let at = made as Count
-					if f.instrAt(at).op == Opcode.opClosure or f.instrAt(at).op == Opcode.opFrameClosure or f.instrAt(at).op == Opcode.opBodyValue 'closure'
-						let body = madeBody(f, x: f.instrAt(at))
-						self.expectFloats(f, k: k, args: f.bodyAt(body).floatParams, wide: f.bodyAt(body).wideArgs, result: f.bodyAt(body).floatResult, shift: 0, of: "its closure's body")
-					end 'closure' else if f.instrAt(at).op == Opcode.opFuncValue 'named'
-						var wide = table.WideArgs.none
-						let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: funcValueCallee(f, x: f.instrAt(at)), wide: wide)
-						self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 1, of: "the declaration of the function it holds")
-					end 'named'
-				end 'shown'
-			end 'value' else if op == Opcode.opCallWitness 'witness'
-				let made = flow.defs.instrAt(regIndex(f.argAt(callWitnessArgsStart(f.instrs.get(k)) as Count)))
-				if made != noDef 'shown'
-					let at = made as Count
-					if f.instrAt(at).op == Opcode.opBox 'box'
-						self.expectMethodFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, t: boxTable(f, x: f.instrAt(at)))
-					end 'box' else if f.instrAt(at).op == Opcode.opFrameBox 'frameBox'
-						self.expectMethodFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, t: frameBoxTable(f, x: f.instrAt(at)))
-					end 'frameBox'
-				end 'shown'
-			end 'witness'
+			if op != Opcode.opCall and op != Opcode.opCallValue and op != Opcode.opCallWitness then continue 'instrs'
+			match reachedCode(f, defs: flow.defs, x: f.instrs.get(k)) 'code'
+				unknown then break
+				function(called, from) then self.expectDeclaredFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, called: called, shift: from)
+				body(index) then self.expectFloats(f, k: k, args: f.bodyAt(index).floatParams, wide: f.bodyAt(index).wideArgs, result: f.bodyAt(index).floatResult, shift: 0, of: "its closure's body")
+			end 'code'
 		end 'instrs'
 	end 'checkFloats'
 
-	// expectMethodFloats holds the callwitness f.instrAt(k) to the method that its slot names in the table t.
-	function expectMethodFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, t WitnessTable)
+	// expectDeclaredFloats holds the call f.instrAt(k) to the declaration of called, the function that it runs, as expectFloats does.
+	function expectDeclaredFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, called ast.FuncID, shift Count)
+		let of = match f.instrAt(k).op 'op'
+			opCall gives "its callee's declaration"
+			opCallValue gives "the declaration of the function it holds"
+			opCallWitness gives "the method of its interface value's table"
+			default panic("ir: the floats of an instruction that is no call of a function")
+		end 'op'
 		var wide = table.WideArgs.none
-		let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: t.methodAt(callWitnessSlot(f.instrAt(k))), wide: wide)
-		self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 0, of: "the method of its interface value's table")
-	end 'expectMethodFloats'
+		let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: called, wide: wide)
+		self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: shift, of: of)
+	end 'expectDeclaredFloats'
 
 	// expectFloats holds the call f.instrAt(k) to the signature args, a set of wide, and result of the code it reaches, whose
 	// parameter i is the call's argument i + shift (the closure a named function's code does not take).
