@@ -1,26 +1,42 @@
 // The fields a move takes out of a local, which leave it partly moved, and what a partly moved local can still do: read
 // and assign the fields it has, be given back the ones it lost, and be dropped in what is left of it.
 
+// MovedType is what a move takes apart: a field of a type, or nothing, where a drain left the field empty.
+union MovedType
+	drained
+	taken(ty ast.TypeID)
+
+	function takenTy() returns ast.TypeID throws ast.Miss
+		return match self 'move'
+			drained throws ast.Miss.notFound
+			taken(ty) gives ty
+		end 'move'
+	end 'takenTy'
+end 'MovedType'
+
 // OwnMove is a field that moved out of a local: the fields to select from the local to reach it, its type, and where it
 // went.
 type OwnMove
 	var fields as PathSteps
-	var ty as ast.TypeID
+	var ty as MovedType
 	var site as diag.U32
 	var dest as OwnDest
 
-	static function make(consumes fields PathSteps, ty ast.TypeID, site diag.U32, consumes dest OwnDest) returns OwnMove
+	static function make(consumes fields PathSteps, consumes ty MovedType, site diag.U32, consumes dest OwnDest) returns OwnMove
 		return OwnMove{fields: fields, ty: ty, site: site, dest: dest}
 	end 'make'
 
 	// emptied is a field that a drain left empty, which the local keeps, as a move: a drop finds nothing there.
 	static function emptied(consumes fields PathSteps) returns OwnMove
-		return OwnMove.make(fields, ty: ast.noType, site: 0 as diag.U32, dest: OwnDest.of(OwnDestKind.destVariable))
+		return OwnMove.make(fields, ty: MovedType.drained, site: 0 as diag.U32, dest: OwnDest.of(OwnDestKind.destVariable))
 	end 'emptied'
 
-	// isEmptied is whether the move is one of emptied, which takes nothing apart.
+	// isEmptied is whether the move takes nothing apart, as one of emptied does and one of a value whose type failed.
 	function isEmptied() returns bool
-		return ty == ast.noType
+		return match ty 'move'
+			drained gives true
+			taken(t) gives t == ast.failedType
+		end 'move'
 	end 'isEmptied'
 
 	// covers is whether the move takes the place named by fields, or a place that contains it.
@@ -140,7 +156,7 @@ function movePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if not requireMayTakeApartFrom(o, p: p, ms: ms, e: e, what: "moving '{pathText(o, p: p, ms: ms, path: path)}'") 'refused'
 		return refusedMove(o, e: e, s: s)
 	end 'refused'
-	let m = OwnMove.make(fieldsOf(path), ty: ownType(o, node: e), site: site, dest: dest)
+	let m = OwnMove.make(fieldsOf(path), ty: MovedType.taken(ownType(o, node: e)), site: site, dest: dest)
 	var moves = OwnMoves.create(0)
 	if s.hasPartial(path.root) 'earlier'
 		let fact = s.factOf(path.root)
@@ -335,7 +351,9 @@ function lostOnOnePath(mutates o Ownership, p ast.Project, mutates ms ast.Module
 				if fact.moves.get(i).covers(gone.get(j).fields) then inside.push(gone.get(j).clone())
 			end 'within'
 			let m = fact.moves.get(i).clone()
-			requireRemainder(o, p: p, ms: ms, site: m.site, ty: m.ty, depth: m.fields.count(), moves: inside, name: moveText(o, p: p, ms: ms, m: m, root: ob.local), kind: OwnDropKind.dropOtherPath, destroys: false)
+			// A fact's moves are the ones taken: a drain's are only ever among those that nothing is left in.
+			let movedTy = try m.ty.takenTy() otherwise continue 'each'
+			requireRemainder(o, p: p, ms: ms, site: m.site, ty: movedTy, depth: m.fields.count(), moves: inside, name: moveText(o, p: p, ms: ms, m: m, root: ob.local), kind: OwnDropKind.dropOtherPath, destroys: false)
 		end 'each'
 		return
 	end 'partly'

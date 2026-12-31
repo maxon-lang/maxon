@@ -171,10 +171,18 @@ end 'lentRepair'
 function viewCopyAdvice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder String, bound ast.NodeID, hold LetHold) returns String
 	return match hold.ends 'ends'
 		lastUse gives ", or copy out what is used later ('.toArray()' copies a view); a '.clone()' of '{holder}' still borrows" if ast.holdsView(ms.types, reads: p.types, t: ownType(o, node: bound)) else ""
-		itsScope gives ", or bind {hold.holder} to a copy ('.toArray()' copies a view); a '.clone()' of {hold.holder} still borrows" if copiesOut(o, p: p, ms: ms, t: hold.borrower) else ""
-		itsLoop gives ", or walk a copy ('.toArray()' copies a view)" if copiesOut(o, p: p, ms: ms, t: hold.borrower) else ""
+		itsScope gives ", or bind {hold.holder} to a copy ('.toArray()' copies a view); a '.clone()' of {hold.holder} still borrows" if borrowerCopiesOut(o, p: p, ms: ms, borrower: hold.borrower) else ""
+		itsLoop gives ", or walk a copy ('.toArray()' copies a view)" if borrowerCopiesOut(o, p: p, ms: ms, borrower: hold.borrower) else ""
 	end 'ends'
 end 'viewCopyAdvice'
+
+// borrowerCopiesOut is copiesOut of the value that borrows, false where no value does.
+function borrowerCopiesOut(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, borrower Borrower) returns bool
+	return match borrower 'by'
+		noValue gives false
+		ofType(ty) gives copiesOut(o, p: p, ms: ms, t: ty)
+	end 'by'
+end 'borrowerCopiesOut'
 
 // copiesOut is whether t is a view whose elements can be copied into an array of its own.
 function copiesOut(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
@@ -911,10 +919,11 @@ function requireDeclaredMutable(mutates o Ownership, p ast.Project, mutates ms a
 		return false
 	end 'letField'
 	if root.isCapture and not isMutableLocal(root) 'capture'
-		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: o.closureTy) 'immutable'
+		let closure = try o.closureTy.ty() otherwise panic("ownership: a capture is read outside a closure's body")
+		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: closure) 'immutable'
 			return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: diag.Fix.none(), msg: "'{root.name}' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'")
 		end 'immutable'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: diag.Fix.none(), code: diag.errCapabilityConversion, msg: diag.writesCaptures(nameOfType(p, ms: ms, t: o.closureTy)))
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: diag.Fix.none(), code: diag.errCapabilityConversion, msg: diag.writesCaptures(nameOfType(p, ms: ms, t: closure)))
 		return false
 	end 'capture'
 	if root.isSelf and not isMutableLocal(root) 'self'
@@ -1126,7 +1135,7 @@ end 'requireNotProjected'
 function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool = false)
 	// Every change and take of a place comes by here, so what a closure does to its captures and an iteration to its element is
 	// noted, and the lazy arguments of the calls around it are held to it.
-	if byChange and o.closureTy != ast.noType 'inClosure'
+	if byChange and o.closureTy.isClosure() 'inClosure'
 		let root = lentRoot(o, path: path)
 		if o.c.typing.localAt(root as Count).isCapture then o.changedCaptures.insert(root as Count, value: true)
 	end 'inClosure'
@@ -1268,15 +1277,15 @@ function lendsOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 end 'lendsOn'
 
 // LetHold is what holds a let bound to a borrowed result: why says so in a message, ends is when it lets go of the let, and
-// holder and borrower are its name and type where it is a value that borrows the let, and "" and noType where it is not.
+// holder and borrower are its name and the value where it is a value that borrows the let, and "" and noValue where it is not.
 type LetHold
 	var why as String
 	var ends as HoldEnd
 	var holder as String
-	var borrower as ast.TypeID
+	var borrower as Borrower
 
 	static function make(consumes why String, ends HoldEnd) returns Self
-		return Self{why: why, ends: ends, holder: "", borrower: ast.noType}
+		return Self{why: why, ends: ends, holder: "", borrower: Borrower.noValue}
 	end 'make'
 
 	static function captured(name String) returns Self
@@ -1285,7 +1294,7 @@ type LetHold
 
 	// of is the hold held of the let name.
 	static function of(held OwnProjection, name String) returns Self
-		return Self{why: heldText(held, name: name), ends: held.ends(), holder: held.holder.clone(), borrower: held.borrower}
+		return Self{why: heldText(held, name: name), ends: held.ends(), holder: held.holder.clone(), borrower: held.borrower.clone()}
 	end 'of'
 end 'LetHold'
 
@@ -1451,7 +1460,7 @@ function heldBeside(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	for arg in args 'args'
 		if capturedBy(o, p: p, ms: ms, e: arg, local: local) then return LetHold.captured(name)
 	end 'args'
-	return LetHold.of(OwnProjection.capture(AccessPath.none(), kind: by, ty: ast.noType, holder: ""), name: name)
+	return LetHold.of(OwnProjection.capture(AccessPath.none(), kind: by, ty: o.c.typing.localAt(local as Count).ty, holder: ""), name: name)
 end 'heldBeside'
 
 // refuseReadByCoroutine refuses change, whose let a coroutine reads until its promise is awaited.

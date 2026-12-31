@@ -138,7 +138,8 @@ end 'mentionedKeys'
 export function ownerTableField(p Project, ms ModuleState, t TypeID, key TypeID) returns Count throws Miss
 	let content = try ownerRecord(p, ms: ms, t: t)
 	for (f, field) in typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
-		if tableKeyOf(p, ms: ms, t: field.ty) == key then return f as Count
+		let held = try tableKeyOf(p, ms: ms, t: field.ty) otherwise continue 'fields'
+		if held == key then return f as Count
 	end 'fields'
 	throw Miss.notFound
 end 'ownerTableField'
@@ -158,8 +159,7 @@ export function ownedKeys(p Project, ms ModuleState, t TypeID) returns TypeIDLis
 	var keys = TypeIDList.create(0)
 	let content = try ownerRecord(p, ms: ms, t: t) otherwise return keys
 	for field in typeEntry(ms.types, reads: p.types, t: content).fields 'fields'
-		let key = tableKeyOf(p, ms: ms, t: field.ty)
-		if key != noType then keys.push(key)
+		keys.push(try tableKeyOf(p, ms: ms, t: field.ty) otherwise continue 'fields')
 	end 'fields'
 	return keys
 end 'ownedKeys'
@@ -170,10 +170,10 @@ export function isOwnerRecord(p Project, ms ModuleState, t TypeID) returns bool
 	return typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 and typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0
 end 'isOwnerRecord'
 
-// tableKeyOf is the key of the Table t, or none where t is no Table.
-export function tableKeyOf(p Project, ms ModuleState, t TypeID) returns TypeID
+// tableKeyOf is the key of the Table t, and misses where t is no Table.
+export function tableKeyOf(p Project, ms ModuleState, t TypeID) returns TypeID throws Miss
 	let content = contentType(ms.types, reads: p.types, t: t)
-	if typeKind(ms.types, reads: p.types, t: content) != TypeKind.builtinArray or originOf(ms.types, reads: p.types, t: content) != p.builtins.tableOrigin then return noType
+	if typeKind(ms.types, reads: p.types, t: content) != TypeKind.builtinArray or originOf(ms.types, reads: p.types, t: content) != p.builtins.tableOrigin then throw Miss.notFound
 	return tableKeyType(ms.types, reads: p.types, t: content)
 end 'tableKeyOf'
 
@@ -260,15 +260,17 @@ export type HiddenOwners
 
 	// hidesOwner is whether an owner of the key may be among them.
 	export function hidesOwner(p Project, ms ModuleState, key TypeID) returns bool
-		return unnamed or self.ownerOf(p, ms: ms, key: key) != noType
+		if unnamed then return true
+		_ = try self.ownerOf(p, ms: ms, key: key) otherwise return false
+		return true
 	end 'hidesOwner'
 
-	// ownerOf is the first of the named owners that owns a table of the key, or none.
-	export function ownerOf(p Project, ms ModuleState, key TypeID) returns TypeID
+	// ownerOf is the first of the named owners that owns a table of the key.
+	export function ownerOf(p Project, ms ModuleState, key TypeID) returns TypeID throws Miss
 		for owner in owners 'owners'
 			if ownsTable(p, ms: ms, t: owner, key: key) then return owner
 		end 'owners'
-		return noType
+		throw Miss.notFound
 	end 'ownerOf'
 
 	// keysElsewhere is whether one of them that owns a table of the key, of the type table, may hold keys of it beside the table.
@@ -481,7 +483,8 @@ export function hiddenKeyOf(p Project, ms ModuleState, place TypeID, lend Unread
 	let hidden = HiddenOwners.within(p, ms: ms, receiver: lend.receiver, lent: lend.lent)
 	for key in mentionedKeys(p, ms: ms, t: place) 'keys'
 		if holdsKey(p, ms: ms, t: place, key: key) and (ownsTable(p, ms: ms, t: lend.receiver, key: key) or hidden.hidesOwner(p, ms: ms, key: key)) then return key
-		if tableKeyOf(p, ms: ms, t: place) != key then continue 'keys'
+		let held = try tableKeyOf(p, ms: ms, t: place) otherwise continue 'keys'
+		if held != key then continue 'keys'
 		if hidden.keysElsewhere(p, ms: ms, key: key, table: place) or strandsKeys(p, ms: ms, owner: lend.receiver, key: key, table: place) then return key
 	end 'keys'
 	return noType

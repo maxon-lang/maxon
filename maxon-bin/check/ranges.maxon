@@ -1,13 +1,36 @@
+// HandlerTakes is the errors that a RangeHandler takes: anyError, the one of the type `only` names, or, until one is
+// walked, that of the first failure it catches.
+union HandlerTakes
+	anyError
+	firstFailure
+	only(ty ast.TypeID)
+
+	function fixed() returns ast.TypeID throws ast.Miss
+		return match self 'takes'
+			anyError throws ast.Miss.notFound
+			firstFailure throws ast.Miss.notFound
+			only(ty) gives ty
+		end 'takes'
+	end 'fixed'
+
+	function isFirstFailure() returns bool
+		return match self 'takes'
+			anyError gives false
+			firstFailure gives true
+			only(_) gives false
+		end 'takes'
+	end 'isFirstFailure'
+end 'HandlerTakes'
+
 // RangeHandler is a try that catches the failures of what it covers: the state where its handler starts is the join of
 // the states at those failures. A try with no handler passes them to the caller.
 type RangeHandler
 	export var propagates as bool
 	export var entry as Count
 	// takes is the one error type that every failure the handler catches must have: the error its handler names, or for
-	// one that adopts, the error of the first failure walked; none for a try block's handler that names none, and a test's,
-	// which catch any. first is the first failure walked of that type, or 0 where none is yet.
-	export var takes as ast.TypeID
-	export var adopts as bool
+	// one that names none, that of the first failure walked; a try block's handler that names none, and a test's, take any.
+	// first is the first failure walked of that type, or 0 where none is yet.
+	export var takes as HandlerTakes
 	export var first as ast.NodeID
 	// site is the try, or 0 for the handler a test's body has.
 	export var site as ast.NodeID
@@ -21,8 +44,8 @@ type RangeHandler
 	export var taken as Count
 	export var past as Count
 
-	static function make(propagates bool, takes ast.TypeID, adopts bool, site ast.NodeID, past Count) returns RangeHandler
-		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, adopts: adopts, first: 0 as ast.NodeID, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID, taken: 0 as Count, past: past}
+	static function make(propagates bool, consumes takes HandlerTakes, site ast.NodeID, past Count) returns RangeHandler
+		return RangeHandler{propagates: propagates, entry: deadState, takes: takes, first: 0 as ast.NodeID, site: site, failures: 0 as Count, proofs: 0 as Count, proven: 0 as ast.NodeID, taken: 0 as Count, past: past}
 	end 'make'
 end 'RangeHandler'
 
@@ -631,7 +654,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerWide = exchange(r.wide, value: r.states.spansOf(typed))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isTest 'test'
 		// A test handles every error its body raises: the failure of any call, of any error type, ends the test.
-		r.handlers.push(RangeHandler.make(false, takes: ast.noType, adopts: false, site: 0 as ast.NodeID, past: 0 as Count))
+		r.handlers.push(RangeHandler.make(false, takes: HandlerTakes.anyError, site: 0 as ast.NodeID, past: 0 as Count))
 	end 'test'
 	rangeProveUncalledRequires(r, p: p, ms: ms, fid: fid)
 	rangeAssumeRequires(r, p: p, ms: ms, fid: fid)
@@ -1674,13 +1697,18 @@ end 'rangeRelateStart'
 // the error of the first failure it catches, so it catches one error type as a named handler does; only a try block's
 // handler that names none catches every error.
 function rangeEnterTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID, handles bool, binder ast.NodeID) returns RangeTry
-	let takes = try r.typing.localType(nodeLocalOf(r, node: binder)) otherwise ast.noType
-	let adopts = handles and takes == ast.noType and ms.tree().kindOf(site) != ast.NodeKind.tryStmt
+	var takes = HandlerTakes.anyError
+	if handles and ms.tree().kindOf(site) != ast.NodeKind.tryStmt then takes = HandlerTakes.firstFailure
+	if let local = try nodeLocalOf(r, node: binder) 'bound'
+		let named = r.typing.localType(local)
+		// A binder whose type was refused names no error.
+		if named != ast.failedType then takes = HandlerTakes.only(named)
+	end 'bound'
 	var added = false
 	if handles or r.handlers.count() == 0 'own'
 		if not handles then rangeRequirePropagates(r, p: p, ms: ms, site: site)
 		if handles or not r.stopped 'allowed'
-			r.handlers.push(RangeHandler.make(not handles, takes: takes, adopts: adopts, site: site, past: pastHere(r)))
+			r.handlers.push(RangeHandler.make(not handles, takes: takes, site: site, past: pastHere(r)))
 			added = true
 		end 'allowed'
 	end 'own'

@@ -709,7 +709,7 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let checker = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 	let found = exchange(o.errs, value: diag.ErrorList.create(0))
 	var inner = Ownership.make(checker, errs: found)
-	inner.closureTy = closureTy
+	inner.closureTy = ClosureBody.ofType(closureTy)
 	inner.guarded = o.guarded.clone()
 	inner.borrowing = exchange(o.borrowing, value: BoolIntMap.new())
 	inner.lendable = exchange(o.lendable, value: BoolIntMap.new())
@@ -745,7 +745,7 @@ end 'liftCaptured'
 
 // noteChangedPlace records a change or a take of path, at site, by the closure being checked, where path is of a capture.
 function noteChangedPlace(mutates o Ownership, path AccessPath, site diag.U32)
-	if o.closureTy == ast.noType then return
+	if not o.closureTy.isClosure() then return
 	let place = lentPlace(o, path: path)
 	if not o.c.typing.localAt(place.root as Count).isCapture then return
 	for noted in o.changedPlaces 'noted'
@@ -1964,8 +1964,9 @@ function holdWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: source), code: diag.errBorrowEscapes, msg: "{holder} holds a borrow that the compiler cannot follow, so what it borrows cannot be held for the walk; bind it to a variable first, and walk that")
 		return
 	end 'untracked'
-	var held = OwnProjection.capture(AccessPath.none(), kind: OwnProjectionKind.projectBorrow, ty: ast.noType, holder: holder.clone())
-	held.borrower = ownType(o, node: source)
+	let walkedTy = ownType(o, node: source)
+	var held = OwnProjection.capture(AccessPath.none(), kind: OwnProjectionKind.projectBorrow, ty: walkedTy, holder: holder.clone())
+	held.borrower = Borrower.ofType(walkedTy)
 	held.walked = true
 	holdBorrowed(o, ms: ms, b: borrowed, by: held)
 end 'holdWalked'
@@ -2205,7 +2206,7 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		end 'hold'
 		let lenderMark = o.lenders.count()
 		let closed = o.closed
-		if lendAt != 0 then lendSubject(o, p: p, ms: ms, arm: arm, source: source, subjectPaths: subjectPaths)
+		if lendAt != 0 then lendSubject(o, p: p, ms: ms, arm: arm, source: source, subjectPaths: subjectPaths, subjectTy: ownType(o, node: subject))
 		let form = ast.matchArmForm(ms.tree(), id: arm)
 		if form == ast.ArmKind.armThen 'then'
 			a = stmt(o, p: p, ms: ms, st: ast.matchArmAction(ms.tree(), id: arm), s: a)
@@ -2342,10 +2343,10 @@ function holderBorrows(o Ownership, at Count, path AccessPath) returns bool
 end 'holderBorrows'
 
 // lendSubject lends the arm each payload it binds with 'mutates', a part of the place source, and closes what the subject
-// holds, subjectPaths, to every use until the arm ends.
-function lendSubject(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, source AccessPath, subjectPaths AccessPaths)
+// holds, subjectPaths, to every use until the arm ends. subjectTy is the subject's type.
+function lendSubject(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, source AccessPath, subjectPaths AccessPaths, subjectTy ast.TypeID)
 	for path in subjectPaths 'hold'
-		o.projections.push(OwnProjection.make(path.clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectMatchLend, ty: ast.noType))
+		o.projections.push(OwnProjection.make(path.clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectMatchLend, ty: subjectTy))
 	end 'hold'
 	if subjectPaths.count() > 0 then o.closed = table.successor(o.closed)
 	// A subject that is no place was refused already, and its bindings are lent nothing (requireMutable).
