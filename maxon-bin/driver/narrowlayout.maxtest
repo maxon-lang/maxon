@@ -8,7 +8,9 @@ let boundsProgram = "numbers-of-every-width-keep-their-bounds-in-every-place-tha
 enum LaidFault
 	// storedWord stores a word where a field of two bytes lies.
 	storedWord
-	// staleStride finds an element of two bytes by the words of today's.
+	// staleShift finds an element of two bytes, whose index is shifted, by the words of today's, and staleStride one of a record that takes no
+	// power of two, whose bytes a call is given.
+	staleShift
 	staleStride
 	// signedReload reads a field that holds no number below 0 as one that does.
 	signedReload
@@ -44,6 +46,7 @@ end 'fieldAccess'
 function plantLayoutFault(mutates f ir.IrFunction, fault LaidFault) throws Miss
 	match fault 'fault'
 		storedWord then try plantAccess(f, op: ir.Opcode.opStoreField, signed: true, bytes: 8)
+		staleShift then try plantShift(f)
 		staleStride then try plantStride(f)
 		signedReload then try plantAccess(f, op: ir.Opcode.opLoadField, signed: false, bytes: 2)
 		movedCapture then try plantCapture(f)
@@ -60,12 +63,32 @@ function plantAccess(mutates f ir.IrFunction, op ir.Opcode, signed bool, bytes C
 	ir.putInstr(f, k: k, x: x)
 end 'plantAccess'
 
+// plantShift has the first address of an element of two bytes step by words.
+function plantShift(mutates f ir.IrFunction) throws Miss
+	for (k, x) in f.instrs.clone().enumerated() 'addresses'
+		if x.op != ir.Opcode.opElemAddr or ir.elemAddrShift(x) != ir.elementShiftOf(2) or ir.elemAddrUnits(x) then continue 'addresses'
+		ir.putInstr(f, k: k as Count, x: ir.newElemAddr(x.dst, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), shift: ir.elementShiftOf(8), units: false))
+		return
+	end 'addresses'
+	throw Miss.notFound
+end 'plantShift'
+
+// readsPart is whether f reads a field of the record at address.
+function readsPart(f ir.IrFunction, address ir.Reg) returns bool
+	for x in f.instrs 'reads'
+		if x.op != ir.Opcode.opLoadField or ir.loadFieldObj(x) != address then continue 'reads'
+		if (try placeKindOf(f, x: x) otherwise continue 'reads') == ir.StoragePlaceKind.part then return true
+	end 'reads'
+	return false
+end 'readsPart'
+
+// plantStride has the first call that finds a record by its bytes, a field of which is read there, step by a word.
 function plantStride(mutates f ir.IrFunction) throws Miss
 	for x in f.instrs.clone() 'calls'
-		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem then continue 'calls'
-		let bytes = ir.callRuntimeArg(f, x: x, i: 2)
+		if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtRecsElem or not readsPart(f, address: x.dst) then continue 'calls'
+		let bytes = ir.callRuntimeArg(f, x: x, i: ir.elementBytesOperand)
 		for (k, made) in f.instrs.clone().enumerated() 'makers'
-			if made.dst != bytes or made.op != ir.Opcode.opConst or ir.constValue(made) != 2 then continue 'makers'
+			if made.dst != bytes or made.op != ir.Opcode.opConst then continue 'makers'
 			ir.putInstr(f, k: k as Count, x: ir.newConst(bytes, value: 8))
 			return
 		end 'makers'
@@ -163,7 +186,8 @@ test 'a program in the narrow layout prints what it prints in today s, and each 
 	let compiled = narrowRuns(made, name: boundsProgram)
 	let stored = plantedProgram(compiled, fault: LaidFault.storedWord, said: "has the access of 8 bytes as word of part 1 of Reading, which its layout keeps as of 2 bytes as word, its sign extended")
 	let reloaded = plantedProgram(compiled, fault: LaidFault.signedReload, said: "has the access of 2 bytes as word, its sign extended of part 5 of Reading, which its layout keeps as of 2 bytes as word")
-	_ = plantedProgram(compiled, fault: LaidFault.staleStride, said: "goes through the address of an element of 8 bytes to a whole Maybe with Signed, of which one takes 2")
+	_ = plantedProgram(compiled, fault: LaidFault.staleShift, said: "goes through the address of an element of 8 bytes to a whole SignedHalf, of which one takes 2")
+	_ = plantedProgram(compiled, fault: LaidFault.staleStride, said: "goes through the address of an element of 8 bytes to part 0 of SortRun, of which one takes 24")
 	_ = plantedProgram(compiled, fault: LaidFault.movedCapture, said: "goes to offset")
 	_ = plantedProgram(compiled, fault: LaidFault.joinedPlaces, said: "goes through an address that is one of places read in two ways")
 	// The box of a record that is being made is of no type yet, so the word stored there is found by the read that follows.
