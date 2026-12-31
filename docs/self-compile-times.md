@@ -2387,6 +2387,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 03:39:16 | 2ec7938b | 32 more lookups of a function throw where they find none (#723) | 542934 | 9375 | 9484 | 9553 | 24550848 | 2031.6 | 2131.8 | eric-pc x64-windows | Lint +1.9% since 1a52e855, Instructions +0.67% since af2ac9f9 | 5460 | 126032 | 4.3 | 2.7 | 1.0 | 31957 | — | 254877920515 (index 91.541361, af2ac9f9) |
 | 2026-12-31 03:48:13 | 1d5651e8 | The MCP server has no `spec_test` tool | 542810 | 10413 | 9611 | 9455 | 24544064 | 2028.2 | 2133.2 | eric-pc x64-windows | Lint +1.4% since 1a52e855, Instructions +0.63% since af2ac9f9 | 5526 | 126032 | 2.5 | 1.0 | 0.3 | 31798 | — | 255396795337 (index 91.503968, af2ac9f9) |
 | 2026-12-31 03:53:33 | 47b2071d | Timers with one deadline fire in the order of their arms | 542634 | 9405 | 10384 | 9802 | 24540160 | 2050.6 | 2154.3 | eric-pc x64-windows | Lint +4.6% since 1a52e855, Instructions +0.93% since af2ac9f9 | 5592 | 126082 | 2.5 | 2.0 | 1.2 | 32788 | — | 256528712730 (index 91.779025, af2ac9f9) |
+| 2026-12-31 04:01:41 | bc96992c | An array that grows takes the whole of the box that the heap gives it (#678) | 542695 | 11294 | 13680 | 9823 | 24541056 | 2009.4 | 2108.3 | eric-pc x64-windows | busy machine | 5662 | 126129 | 32.9 | 3.0 | 1.8 | 34575 | — | 257470370293 (index 92.066318, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3945,6 +3946,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 03:39:16 | 2ec7938b | eric-pc x64-windows | 6 | 50789582 | 11365.0 | 16078 | 1207.6 | 1.999 | 2.22 | 1.80 | — | 31359732 | 2.001 |
 | 2026-12-31 03:48:13 | 1d5651e8 | eric-pc x64-windows | 6 | 50789582 | 11365.0 | 16187 | 1210.4 | 1.999 | 2.19 | 1.83 | — | 31359732 | 2.001 |
 | 2026-12-31 03:53:33 | 47b2071d | eric-pc x64-windows | 6 | 50862166 | 11369.6 | 16484 | 1217.5 | 1.999 | 2.25 | 1.84 | — | 31405171 | 2.001 |
+| 2026-12-31 04:01:41 | bc96992c | eric-pc x64-windows | 6 | 50790322 | 11156.9 | 16593 | 1218.8 | 1.999 | 2.47 | 1.86 | — | 31377619 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
