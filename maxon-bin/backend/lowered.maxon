@@ -166,7 +166,7 @@ export union RuntimeShape
 end 'RuntimeShape'
 
 // InPlaceEntry is an entry written in place: the size of an inPlace shape is a record's bytes or those of a unit of a buffer of groups (recordsElem, recordsOpen),
-// the width of an appended word (appendWord), and 0 for the others.
+// those of an element that is a number in under a word (arrayInsertSized), the width of an appended word (appendWord), and 0 for the others.
 export enum InPlaceEntry
 	arrayElem
 	stringsElem
@@ -175,6 +175,7 @@ export enum InPlaceEntry
 	recordsOpen
 	bytesGet
 	arrayInsert
+	arrayInsertSized
 	bytesInsert
 	appendWord
 	stringByteAt
@@ -230,11 +231,17 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 			sized = true
 		end 'constant'
 	end 'records'
+	// So is a number put in an array of numbers in under a word.
+	let inserts = symbol == ir.Rt.rtArrayInsertSized
+	if inserts 'number'
+		size = insertedBytesOf(constants)
+		sized = size != 0
+	end 'number'
 	// A word appended to a byte array is written in place where its width is a constant and its order the little-endian one, as
 	// appendWord gives them.
 	let appends = symbol == ir.Rt.rtBytesAppendWord
 	let wordWidth = appendedWidthOf(constants) if appends else 0 as Count
-	if not ir.writtenInPlace(symbol) or (reads and ins.dst == ir.noReg) or (records and not sized) or (appends and wordWidth == 0) 'call'
+	if not ir.writtenInPlace(symbol) or (reads and ins.dst == ir.noReg) or ((records or inserts) and not sized) or (appends and wordWidth == 0) 'call'
 		let failure = ir.callFailure(fn, x: ins)
 		if failure != ir.noFailure then return RuntimeShape.failing(failure)
 		return RuntimeShape.entry
@@ -283,6 +290,12 @@ function appendedWidthOf(constants RuntimeConstants) returns Count
 	return width as Count
 end 'appendedWidthOf'
 
+// insertedBytesOf is how many bytes rt.array.insertSized gives an element that is written in place, and 0 where the entry writes it: a word's,
+// or a number that no constant says.
+function insertedBytesOf(constants RuntimeConstants) returns Count
+	return ir.bytesUnderWord(try constants.constantAt(insertedBytesOperand) otherwise return 0)
+end 'insertedBytesOf'
+
 // storedWidthOf is the width of the one store that appends width bytes in place: the least of 1, 2, 4 and 8 that holds them. The bytes it
 // writes past them lie past the array's length, in room that the append asks for.
 function storedWidthOf(width Count) returns Count
@@ -295,9 +308,11 @@ function holdsConstant(constants RuntimeConstants, at Count, value ir.Word) retu
 	return try (constants.constantAt(at) == value) otherwise false
 end 'holdsConstant'
 
-// The operands of the entries written in place that a constant gives: a record's size, the width of an appended word and
+// The operands of the entries written in place that a constant gives: a record's size, a number's bytes, the width of an appended word and
 // its order, whose little-endian one is 0.
 let recordSizeOperand = 2 as Count
+
+let insertedBytesOperand = 3 as Count
 
 let appendWordWidthOperand = 2 as Count
 
@@ -314,6 +329,7 @@ function inPlaceEntryOf(symbol ir.Rt) returns InPlaceEntry
 	if symbol == ir.Rt.rtRecsOpen or symbol == ir.Rt.rtRecsOpenSized then return InPlaceEntry.recordsOpen
 	if symbol == ir.Rt.rtBytesGet then return InPlaceEntry.bytesGet
 	if symbol == ir.Rt.rtArrayInsert then return InPlaceEntry.arrayInsert
+	if symbol == ir.Rt.rtArrayInsertSized then return InPlaceEntry.arrayInsertSized
 	if symbol == ir.Rt.rtBytesInsert then return InPlaceEntry.bytesInsert
 	if symbol == ir.Rt.rtBytesAppendWord then return InPlaceEntry.appendWord
 	if symbol == ir.Rt.rtStrByteAt then return InPlaceEntry.stringByteAt

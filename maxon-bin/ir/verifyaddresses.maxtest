@@ -1,5 +1,5 @@
 // The verifier's rules of the addresses of elements (verifyaddresses.maxon): an entry that finds an element of an array says how wide it is,
-// and the units of a buffer of groups say nothing, by themselves or as the ElemAddr that both are expanded to. A part of what an element
+// and so does the ElemAddr that it is expanded to. The units of a buffer of groups say nothing, by themselves or expanded. A part of what an element
 // keeps in place is one of the element, by its type and at its byte.
 
 // StepTrial is a function of a project that has an array and an index, and the address that is found with them.
@@ -34,9 +34,9 @@ type StepTrial
 		return t
 	end 'byEntry'
 
-	static function byShift(shift Count) returns Self
+	static function byShift(shift Count, units bool) returns Self
 		var t = Self.make()
-		t.fn.b.emit(block(0), i: newElemAddr(t.address, arr: t.array, index: t.index, shift: shift))
+		t.fn.b.emit(block(0), i: newElemAddr(t.address, arr: t.array, index: t.index, shift: shift, units: units))
 		return t
 	end 'byShift'
 
@@ -67,18 +67,29 @@ test 'a number of four bytes is no element of an array of words, and any unit of
 	for symbol in [Rt.rtGroupsByte, Rt.rtGroupsQuarter, Rt.rtGroupsHalf, Rt.rtGroupsWord] 'units'
 		var unit = StepTrial.byEntry(symbol)
 		table.assertEqStr(unit.numberProblem(), expected: "", label: "a number of 4 bytes at {rtSymbol(symbol)}")
-		var expanded = StepTrial.byShift(elementShiftOf(groupUnitBytes(symbol)))
+		var expanded = StepTrial.byShift(elementShiftOf(groupUnitBytes(symbol)), units: true)
 		table.assertEqStr(expanded.numberProblem(), expected: "", label: "a number of 4 bytes at {rtSymbol(symbol)}, expanded")
 	end 'units'
-	var texts = StepTrial.byShift(stringElementShift)
-	if not table.contains(texts.numberProblem(), fragment: "an element of 16 bytes to a whole Wide") then panic("a number of 4 bytes is read of an array of Strings")
+	for shift in 0 to stringElementShift 'elements'
+		var element = StepTrial.byShift(shift, units: false)
+		let read = element.numberProblem()
+		let bytes = (1 as Count) shl shift
+		if bytes == 4 'number'
+			table.assertEqStr(read, expected: "", label: "a number of 4 bytes in an array of them")
+			continue 'elements'
+		end 'number'
+		if not table.contains(read, fragment: "an element of {bytes} bytes to a whole Wide") then panic("a number of 4 bytes in an array of elements of {bytes}: the verifier says `{read}`")
+	end 'elements'
 end 'a number of four bytes is no element of an array of words, and any unit of a buffer of groups may begin one'
 
 test 'a word of raw memory lies at a unit of any width'
 	for shift in 0 to wordElementShift 'units'
-		var unit = StepTrial.byShift(shift)
+		var unit = StepTrial.byShift(shift, units: true)
 		table.assertEqStr(unit.problem(rawAccess()), expected: "", label: "a control word at a unit of 1 shl {shift} bytes")
 	end 'units'
+	var half = StepTrial.byShift(2, units: false)
+	let said = half.problem(rawAccess())
+	if not table.contains(said, fragment: "reaches 8 bytes of an element of 4") then panic("a word of raw memory in an array of elements of 4 bytes: the verifier says `{said}`")
 end 'a word of raw memory lies at a unit of any width'
 
 // PartTypes are records of numbers that are held in place. point is a number and one of two bytes; twin is made alike; pair is a tuple of the

@@ -62,6 +62,8 @@ enum NarrowReach
 	firstOfWord
 	// boxedElement is read by the ElemLoad of an array.
 	boxedElement
+	// pushedElement is put after the last element of an array that has room, by the entry that is written in place, and read as boxedElement.
+	pushedElement
 	// constantStored is a field given a constant, which x64 writes in the store itself where the store has room for one.
 	constantStored
 	// emptied is a field that a MoveAt reads and leaves 0.
@@ -92,7 +94,8 @@ function offsetReached(reach NarrowReach, kind NarrowKind) returns ir.Word
 		indexAdded gives byteIndexGiven
 		elementIndexed or
 		lentIndexed or
-		boxedElement gives kind.after(indexGiven)
+		boxedElement or
+		pushedElement gives kind.after(indexGiven)
 		elementDisplaced or
 		lentDisplaced gives kind.after(indexGiven - 2)
 		elementConstant or
@@ -135,6 +138,12 @@ function emitProbedStore(mutates b ir.FnBuilder, given ProbeParams, kind NarrowK
 		b.emit(ir.newStoreField(given.base, offset: fieldOffset(reach, kind: kind), src: value, borrow: false, place: kind.placed()))
 		return
 	end 'field'
+	if reach == NarrowReach.pushedElement 'pushed'
+		let bytes = b.constant(try kind.bytes as ir.Word otherwise panic("a kind past a word"))
+		let start = b.pushArgs([given.array, given.index, given.value, bytes] as ir.RegList)
+		b.emit(ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtArrayInsertSized, argsStart: start, argsCount: 4 as ir.Reg, routine: ir.noRoutine, proven: false, ownedResult: false))
+		return
+	end 'pushed'
 	let address = probedAddress(b, given: given, kind: kind, reach: reach)
 	b.emit(ir.newStoreAt(address, src: given.value, place: kind.placed()))
 end 'emitProbedStore'
@@ -152,7 +161,8 @@ function emitProbedLoad(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKi
 		elementConstant or
 		elementFar gives ir.newElemAt(loaded, data: from, index: index, shift: kind.shift(), disp: ir.noDisplacement, filled: false, signed: kind.signed)
 		elementDisplaced gives ir.newElemAt(loaded, data: from, index: index, shift: kind.shift(), disp: -2, filled: false, signed: kind.signed)
-		boxedElement gives ir.newElemLoad(loaded, arr: given.array, index: index, shift: kind.shift(), filled: false, signed: kind.signed)
+		boxedElement or
+		pushedElement gives ir.newElemLoad(loaded, arr: given.array, index: index, shift: kind.shift(), filled: false, signed: kind.signed)
 		emptied gives ir.newMoveAt(loaded, addr: from, place: kind.placed())
 		register or
 		constantAdded or
@@ -186,7 +196,8 @@ function readsAddress(reach NarrowReach) returns bool
 		elementDisplaced or
 		elementConstant or
 		elementFar or
-		boxedElement gives false
+		boxedElement or
+		pushedElement gives false
 	end 'reach'
 end 'readsAddress'
 
@@ -206,7 +217,7 @@ function probedAddress(mutates b ir.FnBuilder, given ProbeParams, kind NarrowKin
 	let shift = ir.wordElementShift if reach == NarrowReach.firstOfWord else kind.shift()
 	let disp = -2 if reach == NarrowReach.elementDisplaced or reach == NarrowReach.lentDisplaced else ir.noDisplacement
 	let address = b.reg()
-	b.emit(ir.newElemAddrAt(address, data: given.base, index: index, shift: shift, disp: disp))
+	b.emit(ir.newElemAddrAt(address, data: given.base, index: index, shift: shift, disp: disp, units: false))
 	return address
 end 'probedAddress'
 
@@ -280,10 +291,17 @@ type NarrowTrial
 			b.storeWord(box, offset: target.sum(first, b: word * ir.wordBytes), src: pattern)
 		end 'before'
 		let index = b.constant(byteIndexGiven if reach == NarrowReach.indexAdded else indexGiven)
+		b.storeWord(box, offset: arrayLengthOffset, src: index)
+		let room = b.constant(indexGiven + 1)
+		b.storeWord(box, offset: arrayCapacityOffset, src: room)
 		// The bits past those of the kind are no part of what a store writes.
 		let given = b.constant(value)
 		let loaded = b.call(id, args: [base, index, given, box], errReg: ir.noReg)
 		self.holds(loaded, value: value)
+		if reach == NarrowReach.pushedElement 'counted'
+			let length = b.loadWord(box, offset: arrayLengthOffset)
+			self.holds(length, value: indexGiven + 1)
+		end 'counted'
 		let left = 0 as ir.Word if reach == NarrowReach.emptied else value
 		for word in 0 upto 3 'after'
 			let offset = target.sum(first, b: word * ir.wordBytes)
@@ -337,7 +355,7 @@ test 'a narrow place at an address is read back as it was stored, whatever makes
 end 'a narrow place at an address is read back as it was stored, whatever makes the address, and the bytes beside it stay'
 
 test 'a narrow element is read back as it was stored, whatever its index is, and the elements beside it stay'
-	runsWithExtremes([NarrowReach.elementIndexed, NarrowReach.elementDisplaced, NarrowReach.elementConstant, NarrowReach.elementFar, NarrowReach.boxedElement])
+	runsWithExtremes([NarrowReach.elementIndexed, NarrowReach.elementDisplaced, NarrowReach.elementConstant, NarrowReach.elementFar, NarrowReach.boxedElement, NarrowReach.pushedElement])
 end 'a narrow element is read back as it was stored, whatever its index is, and the elements beside it stay'
 
 test 'a narrow element is read back through its address as it was stored, and one whose index counts words is reached by words'

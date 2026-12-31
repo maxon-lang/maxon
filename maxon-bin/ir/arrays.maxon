@@ -4,7 +4,7 @@
 // buffer that has to grow; a word of a constant width appended to a byte array in the little-endian order calls the entry
 // only for a buffer that has to grow.
 export function writtenInPlace(symbol Rt) returns bool
-	return symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen or symbol == Rt.rtRecsOpenSized or groupUnitBytes(symbol) != 0
+	return symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtArrayInsert or symbol == Rt.rtArrayInsertSized or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen or symbol == Rt.rtRecsOpenSized or groupUnitBytes(symbol) != 0
 end 'writtenInPlace'
 
 // elementShiftOf is how far the index of an element of 1, 2, 4 or 8 bytes is shifted to its offset in the buffer.
@@ -17,6 +17,17 @@ export function elementShiftOf(bytes Count) returns Count
 	end 'halves'
 	return shift
 end 'elementShiftOf'
+
+// bytesUnderWord is said, where it is the bytes of a number that a layout keeps in under a word, 1, 2 or 4, which a shift of the index finds
+// in a buffer; and 0 for any other number.
+export function bytesUnderWord(said Word) returns Count
+	return match said 'bytes'
+		1 gives 1 as Count
+		2 gives 2
+		4 gives 4
+		default gives 0
+	end 'bytes'
+end 'bytesUnderWord'
 
 // readsElementInPlace is whether an entry written in place gives an element, its address or a byte's value, which a call
 // that keeps nothing does not write in place.
@@ -235,14 +246,14 @@ function arrayRemove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'arrayRemove'
 
 // arrayPop moves the last element out, which the caller has checked there is, or the checker proved (not checked): nothing
-// follows it, so nothing moves. An array of strings, of records held in place or of scalars in under a word takes the
-// element's address and then closes its room, which moves nothing for the last.
+// follows it, so nothing moves. An array of strings or of records held in place takes the element's address and then closes its room, which
+// moves nothing for the last.
 function arrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
 	return match roomOf(p, ms: ms, box: box) 'room'
 		record or
 		sizedRecord or
-		sizedWord or
 		string gives arrayRemove(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
+		sizedWord gives popSized(l, p: p, ms: ms, box: box, arr: arr, last: last, checked: checked)
 		word or
 		byte gives popWord(l, p: p, ms: ms, box: box, arr: arr, checked: checked)
 	end 'room'
@@ -253,6 +264,14 @@ function popWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, b
 	let kind = kindOf(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
 	return accessEntry(l, p: p, site: box.site, symbol: Rt.rtArrayPop, kind: kind, args: argsOf1(arr), checked: checked)
 end 'popWord'
+
+// popSized moves the last scalar, at last, of an array of scalars in under a word out: its value is read, and the length is one less.
+function popSized(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, last Reg, checked bool) returns Reg
+	let at = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: last, checked: checked)
+	let d = lentForm(l, p: p, ms: ms, elem: arrayElem(p, ms: ms, box: box), addr: at)
+	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: last))
+	return d
+end 'popSized'
 
 // removeFound moves out the element at index of an array whose elements are found by their bytes, a record's words to a
 // frame area of its own and a scalar by its value, and closes its room.

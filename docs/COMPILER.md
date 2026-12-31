@@ -7258,8 +7258,7 @@ an element begins with lies at the element's own address. An address says the by
 another type that takes as many bytes passes. The addresses that edges join in a block's parameter
 say together what each says, so an access through a parameter that is on one way the address of two bytes and on another of one is refused.
 The units of a buffer of groups (`rt.groups.word` to `rt.groups.byte`, `ast.GroupLayout`) are no values of their own, so their entries say
-nothing of what begins there, and neither does an `ElemAddr` that steps a word or less, which the expansion makes of those entries and of an
-array's alike.
+nothing of what begins there, and neither does the `ElemAddr` that the expansion makes of one of them, which is marked `units`.
 `ir.slotFaults` refuses a narrow slot of a kind that owns a value or is a vector, one that an operation other than a
 load, a store or an `addr` names, and an access through a slot's address that goes past the slot's bytes.
 
@@ -7406,7 +7405,7 @@ runtime each implement the entries. The element is always visible in the call:
   %s` read the count (`rt.array.len`, `rt.bytes.len`, `rt.str.len`), `bounds %i, %n else b7` goes to `b7` unless `%i` is
   below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i shl 3` is the address of the element of an
   array of words (`rt.array.elem`) or of what begins at a unit of a buffer of groups (`rt.groups.word`; `rt.groups.half`, `quarter` and
-  `byte` shift by 2, 1 and 0), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
+  `byte` shift by 2, 1 and 0, and each is marked `units`), of an element of a constant 1, 2 or 4 bytes (`rt.recs.elem`; one of any other bytes stays a call), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
   of a byte array (`rt.bytes.elem`), `elem %a, %i shl s`
   reads it where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
   as `loadat` lends it), and `byte.array %a, %i` and `byte.string %s, %i` read a byte

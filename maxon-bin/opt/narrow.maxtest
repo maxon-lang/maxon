@@ -188,7 +188,7 @@ function keepsElement(shift Count, place ir.Placed, signed bool = false) returns
 	fn.b.emit(body, i: ir.newElemAt(read, data: data, index: index, shift: shift, disp: ir.noDisplacement, filled: false, signed: signed))
 	let next = fn.bin(body, op: ir.BinOp.binAdd, left: read, right: index, fail: ir.noBlock)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
-	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement))
+	fn.b.emit(body, i: ir.newElemAddrAt(address, data: data, index: index, shift: shift, disp: ir.noDisplacement, units: false))
 	fn.b.emit(body, i: ir.newStoreAt(address, src: next, place: place))
 	fn.branchOn(body, op: ir.CmpOp.cmpLt, left: next, right: data, ifTrue: body, ifFalse: exit)
 	fn.returnsConstant(exit, value: 0)
@@ -235,6 +235,38 @@ test 'a read of the first bytes of an element is no read of the element'
 	if not readsWhole(ir.rawAccess()) then panic("a read of the element stays one of its address")
 	if readsWhole(typedAs(4, signed: false)) then panic("four bytes are read as eight")
 end 'a read of the first bytes of an element is no read of the element'
+
+// foundBytes is how the expansion reads the element that an entry finds by the bytes said, moved as place says: the shift of the read, with
+// s where it extends a sign, or stays where the call stays.
+function foundBytes(said ir.Word, place ir.Placed, known bool = true) returns String
+	var p = ir.irProject()
+	var fn = narrowFn(p)
+	let array = heldParam(fn)
+	let index = fn.konst(ir.block(0), value: 1)
+	let bytes = fn.konst(ir.block(0), value: said) if known else fn.loadedParam(ir.block(0), param: 0)
+	let address = wordRegister(fn.b.f)
+	callIn(fn, block: ir.block(0), dst: address, symbol: ir.Rt.rtRecsElem, args: [array, index, bytes] as ir.RegList)
+	_ = readIn(fn, at: address, place: place)
+	var f = finishedIn(fn)
+	var expander = Expander.new()
+	if not expander.expandFunction(f) then return "stays"
+	for x in f.instrs 'reads'
+		if x.op == ir.Opcode.opElemLoad then return "{ir.elemLoadShift(x)}{"s" if ir.elemLoadSigned(x) else ""}"
+	end 'reads'
+	return "an address"
+end 'foundBytes'
+
+test 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them'
+	table.assertEqStr(foundBytes(1, place: typedAs(1, signed: true)), expected: "0s", label: "a signed byte")
+	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: false)), expected: "1", label: "a halfword")
+	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: true)), expected: "1s", label: "a signed halfword")
+	table.assertEqStr(foundBytes(4, place: typedAs(4, signed: true)), expected: "2s", label: "a signed number of 4 bytes")
+	table.assertEqStr(foundBytes(4, place: typedAs(2, signed: false)), expected: "an address", label: "the first 2 bytes of 4")
+	for bytes in [3, 6, 8, 12, 16] 'records'
+		table.assertEqStr(foundBytes(bytes as ir.Word, place: typedAs(1, signed: false)), expected: "stays", label: "an element of {bytes} bytes")
+	end 'records'
+	table.assertEqStr(foundBytes(2, place: typedAs(2, signed: false), known: false), expected: "stays", label: "an element of bytes that no constant says")
+end 'an element that is found by its bytes is read by a shift where a constant says 1, 2 or 4 of them'
 
 // framedBytes is the bytes of the frame area of an array made with room for four elements of made bytes, and filled with as many of
 // filled, or stays where it stays on the heap.
@@ -365,7 +397,7 @@ function byteAddressIn(mutates fn ir.BpFn) returns ir.Reg
 	let data = bufferIn(fn, array: bytes)
 	let index = fn.konst(ir.block(0), value: 1)
 	let address = fn.b.f.newReg(ir.IrKind.kindScalar)
-	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement))
+	emitIn(fn, x: ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement, units: false))
 	return address
 end 'byteAddressIn'
 
