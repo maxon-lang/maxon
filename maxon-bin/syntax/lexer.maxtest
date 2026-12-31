@@ -366,3 +366,43 @@ test 'a character that a comment or a blank may not hold refuses no code'
 	table.assertEqStr(recoveredKinds("// \u0001\nb\n"), expected: " name newline fileEnd eof; 1 errors, lost names false", label: "a comment's own line")
 	table.assertEqStr(recoveredKinds("a \r b\n"), expected: " name name newline fileEnd eof; 1 errors, lost names false", label: "a carriage return")
 end 'a character that a comment or a blank may not hold refuses no code'
+
+// placedKinds are the tokens of a lexing of src, each written with the offset it starts at.
+function placedKinds(src String) returns String
+	var written = ""
+	for t in expectOk(src, label: "placed") 'tokens'
+		written = "{written} {t.kind.name}@{t.start}"
+	end 'tokens'
+	return written
+end 'placedKinds'
+
+// refusalOf is the code and the place of the error that lexing src stops at.
+function refusalOf(src String) returns String
+	return match consumes lex(src) 'res'
+		ok(_) panic("lexing succeeded where an error was expected")
+		err(e) gives "{e.code} {e.line}:{e.col}"
+	end 'res'
+end 'refusalOf'
+
+test 'a line comment that follows code is whitespace to the end of its line'
+	table.assertEqStr(placedKinds("a // end"), expected: " name@0 newline@8 fileEnd@8 eof@8", label: "the file ends with no newline")
+	table.assertEqStr(placedKinds("a //\nb//"), expected: " name@0 newline@4 name@5 newline@8 fileEnd@8 eof@8", label: "an empty comment")
+	table.assertEqStr(placedKinds("a // é 𝄞 /* \"\nb\n"), expected: " name@0 newline@17 name@18 newline@19 fileEnd@20 eof@20", label: "non-ASCII, and what opens a comment or a string")
+	table.assertEqStr(placedKinds("a // c\r\nb\r\n"), expected: " name@0 newline@7 name@8 newline@10 fileEnd@11 eof@11", label: "CRLF")
+	table.assertEqStr(placedKinds("a / // c\nb\n"), expected: " name@0 slash@2 newline@8 name@9 newline@10 fileEnd@11 eof@11", label: "a division before a comment")
+	table.assertEqStr(placedKinds("a /// c\n"), expected: " name@0 newline@7 fileEnd@8 eof@8", label: "three slashes")
+	table.assertEqStr(placedKinds("f(a / // c\n\t// d\n\tb // e\n) // f\n"), expected: " name@0 lParen@1 name@2 slash@4 name@18 rParen@25 newline@31 fileEnd@32 eof@32", label: "inside brackets")
+end 'a line comment that follows code is whitespace to the end of its line'
+
+test 'a character that a line comment after code may not hold is refused where it stands'
+	table.assertEqStr(refusalOf("a // x\u0001y\nb\n"), expected: "{diag.errControlCharacter} 1:7", label: "a control character")
+	table.assertEqStr(refusalOf("a\nf(b, // \u0001\n\tc)\n"), expected: "{diag.errControlCharacter} 2:9", label: "inside brackets")
+	table.assertEqStr(refusalOf("a // c\rd\n"), expected: "{diag.errControlCharacter} 1:7", label: "a carriage return that ends no line")
+end 'a character that a line comment after code may not hold is refused where it stands'
+
+test 'commentEnd ends a line comment at its line\'s end and a block comment after it closes'
+	table.assertEqStr("{commentEnd("a // b\r\nc", at: 2, limit: 10)}", expected: "7", label: "a line comment")
+	table.assertEqStr("{commentEnd("//", at: 0, limit: 2)}", expected: "2", label: "an empty one that ends the text")
+	table.assertEqStr("{commentEnd("// abc", at: 0, limit: 4)}", expected: "4", label: "one the limit cuts")
+	table.assertEqStr("{commentEnd("/* a\n// */ b", at: 0, limit: 12)}", expected: "10", label: "a block comment")
+end 'commentEnd ends a line comment at its line\'s end and a block comment after it closes'

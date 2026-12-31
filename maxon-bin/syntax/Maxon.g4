@@ -51,8 +51,9 @@
 //                      the lexer's error for input that stops partway through it: "incomplete label".
 //   Token : regex ;    A token rule: literals, [sets] with ranges, ~ to negate a set or one character, . for any
 //                      byte, groups, and ? * +. `-> skip` drops what it matches; `-> scan` has the DFA match only
-//                      the token's first byte and the hand-written lexer method scan<Token> read the rest, for a
-//                      token that is not regular. `-> noSpaceBefore`, `-> noSpaceAfter` and `-> noSpace` join the
+//                      what starts the token, the single bytes its rule opens with or else its first byte, and the
+//                      hand-written lexer read the rest: by its method scan<Token>, for a token that is not regular,
+//                      or where it drops a skipped one. `-> noSpaceBefore`, `-> noSpaceAfter` and `-> noSpace` join the
 //                      token to its neighbours wherever it appears.
 //   ^x, x^             Join a literal or token to the one before or after it, here only: a call's `^'('`.
 //   x=elem{name}       An action: the hand-written parser method name takes the token the label stores before it is
@@ -900,7 +901,7 @@ Newline : '\n' ;
 Whitespace : [ \t\r]+ -> skip ;
 
 /** a comment */
-LineComment : '//' ~[\n]* -> skip ;
+LineComment : '//' ~[\n]* -> skip, scan ;
 
 /** a block comment */
 BlockComment : '/*' (~'*' | '*'+ ~[*/])* '*'+ '/' -> skip ;

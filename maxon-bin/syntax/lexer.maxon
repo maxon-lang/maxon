@@ -387,7 +387,7 @@ type Lexer
 				pos = table.successor(at)
 				continue 'lines'
 			end 'blank'
-			if c == byteSlash and table.successor(at) < limit and src.text.byteAt(table.successor(at)) == byteSlash 'comment'
+			if opensComment(src.text, at: at, limit: limit, second: byteSlash) 'comment'
 				let stop = try self.comment(src, start: at)
 				pos = table.successor(stop)
 				continue 'lines'
@@ -474,7 +474,7 @@ type Lexer
 				at = table.successor(at)
 			end 'blank' else if c == byteCR 'cr'
 				at = try self.spaceCharacter(src, at: at)
-			end 'cr' else if c == byteSlash and table.successor(at) < limit and src.text.byteAt(table.successor(at)) == byteStar 'block'
+			end 'cr' else if opensComment(src.text, at: at, limit: limit, second: byteStar) 'block'
 				lexemeAt = at
 				var state = dfaStart
 				let stop = longestMatch(src.text, from: at, limit: limit, state: state)
@@ -576,9 +576,9 @@ type Lexer
 			if c == byteQuote 'string'
 				at = quotedEnd(src.text, from: next, limit: limit)
 				if at < limit and src.text.byteAt(at) == byteQuote then at = table.successor(at)
-			end 'string' else if c == byteSlash and next < limit and src.text.byteAt(next) == byteSlash 'comment'
+			end 'string' else if opensComment(src.text, at: at, limit: limit, second: byteSlash) 'comment'
 				return lineEndFrom(src.text, from: at, limit: limit)
-			end 'comment' else if c == byteSlash and next < limit and src.text.byteAt(next) == byteStar 'block'
+			end 'comment' else if opensComment(src.text, at: at, limit: limit, second: byteStar) 'block'
 				var state = dfaStart
 				let stop = longestMatch(src.text, from: at, limit: limit, state: state)
 				if dfaAccept(state) != TokenKind.blockComment 'unclosed'
@@ -877,8 +877,9 @@ type Lexer
 		return first >= byteZero and first <= byteNine and src.text.byteAt(table.predecessor(stop)) == byteDot
 	end 'isIntegerBeforePoint'
 
-	// skipped is where lexLine goes on after the whitespace or the comment from start to stop, which are not tokens. They are
-	// checked here, off lexLine's path: a carriage return that ends no line is a control character.
+	// skipped is where lexLine goes on after the whitespace or the comment at start, which are not tokens. They are checked
+	// here, off lexLine's path: a carriage return that ends no line is a control character. stop is where the DFA stopped,
+	// which in a line comment is past its `//` alone (Maxon.g4), so comment reads that one to the end of its line.
 	function skipped(mutates self, src Source, kind TokenKind, start Count, stop Count) returns Count throws SyntaxError
 		if kind == TokenKind.whitespace 'space'
 			for at in start upto stop 'each'
@@ -910,7 +911,7 @@ type Lexer
 			// A quoted label, test name or character that its line ends is maxon's unterminated literal.
 			return self.failWith(src, code: diag.errUnterminatedString, message: diag.unterminatedString(), at: start)
 		end 'quoted'
-		if first == byteSlash and table.successor(start) < limit and src.text.byteAt(table.successor(start)) == byteStar 'blockComment'
+		if opensComment(src.text, at: start, limit: limit, second: byteStar) 'blockComment'
 			return self.failWith(src, code: diag.errUnterminatedBlockComment, message: diag.unterminatedBlockComment(), at: start)
 		end 'blockComment'
 		let msg = dfaIncomplete(state)
@@ -955,6 +956,11 @@ function lineEndFrom(text String, from Count, limit Count) returns Count
 	return at
 end 'lineEndFrom'
 
+// opensComment is whether a comment opens at at: a '/' and then second, a '/' or a '*'.
+function opensComment(text String, at Count, limit Count, second Byte) returns bool
+	return text.byteAt(at) == byteSlash and table.successor(at) < limit and text.byteAt(table.successor(at)) == second
+end 'opensComment'
+
 // longestMatch runs the generated DFA (tokens_gen.maxon) over text from `from` to the longest token there, leaving in state
 // the state it stopped in, and returns where that token ends.
 function longestMatch(text String, from Count, limit Count, mutates state Count) returns Count
@@ -997,13 +1003,14 @@ export function commentStart(text String, from Count, until Count) returns Count
 end 'commentStart'
 
 // commentEnd is where the comment that starts at at, between two tokens the lexer read, ends: a line comment where its line
-// does, a block comment after its `*/`. The lexer's DFA decides it, so every reader of the text between tokens agrees with
-// the compiler.
+// does, a block comment after its `*/`. The lexer's DFA decides which it is, and where a block comment ends, so every reader
+// of the text between tokens agrees with the compiler.
 export function commentEnd(text String, at Count, limit Count) returns Count
 	var state = dfaStart
 	let stop = longestMatch(text, from: at, limit: limit, state: state)
 	let kind = dfaAccept(state)
-	if kind != TokenKind.lineComment and kind != TokenKind.blockComment then panic("the text between two tokens holds a slash that starts no comment")
+	if kind == TokenKind.lineComment then return lineEndFrom(text, from: stop, limit: limit)
+	if kind != TokenKind.blockComment then panic("the text between two tokens holds a slash that starts no comment")
 	return stop
 end 'commentEnd'
 

@@ -3658,7 +3658,8 @@ One lexer pass covers the whole buffer, file by file: at each file boundary it r
 so no token spans two files, and emits a `fileEnd` token. It reads a file line by line: it checks each line's indentation and
 emits `indent` and `dedent` where it changes, passes over blank lines and comment lines, and runs the DFA over each code line,
 stepping over the space between two tokens without a round of the DFA. Comments are `-> skip` token rules, so the lexer
-drops them. One parser reads the module's stream, naming each file in its diagnostics. A syntax error abandons only what it is
+drops them; a line comment is `-> scan` too, so the DFA matches its `//` alone and the lexer reads the rest once. One
+parser reads the module's stream, naming each file in its diagnostics. A syntax error abandons only what it is
 in (the parse step of the table above), so one run reports each of a file's syntax errors (`E2007` for a declaration left open at
 the end of a file). A parse that does not recover, as `fmt`'s, `rewrite`'s and a project file's do not, stops at the first
 lexical or syntax error. The same parser, in a mode that writes the layout, is the formatter
