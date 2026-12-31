@@ -1,0 +1,91 @@
+// Two timers that fall due in one lap of the scheduler (runTimersAt) ready two green threads onto one ring. The first is pinned to another
+// thread, so the lap's thread hands that thread the processor (startPinned, Go's startlockedm, which wakes nobody) with the second still on
+// the ring, and the first keeps the processor until the second has run. The second needs the other processor, which is idle, and a thread
+// that a wake before the hand-off starts for it. Which wake that is hangs on the lap's thread, so there is a round for each kind. In both
+// the lap is made by the thread that main parks on:
+// - it does not spin: both timers are due as main arms them, and main's thread fires them as it begins to look for work. The wake is
+//   ready's.
+// - it spins: main parks before the deadlines. Its thread finds nothing as a spinning one, waits for the timers in the event queue and
+//   looks again as a spinning one. A ready wakes nobody beside a thread that spins, and the wake is resetSpinning's.
+// The monitor is held, since it would start a thread for a due timer, or take the processor from the first green thread. Main arms both
+// timers beside a spinning thread that it has counted, so that no arm starts a thread that would wait in the event queue in place of main's.
+// The second is lost once the only thread that runs is the first's: a thread that waits for a timer in the event queue counts as running.
+// processors: 2
+//> a lap whose thread does not spin woke a thread for the rest
+//> a lap whose thread spins woke a thread for the rest
+// with: runtime/watches
+// model-harness: processors 2, steps 106114
+
+// The threads that run while main or the first green thread alone does.
+let testAlone = 1 as Count
+
+// How long after its arm the first timer is due where main's thread is to wait for it. The wait begins well before that, though a search
+// moves the clock on by up to 20 ms at a time.
+let testWaitNanos = 50000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	holdMonitor(scheduler)
+	testLap(scheduler, spins: false)
+	print("a lap whose thread does not spin woke a thread for the rest\n")
+	testLap(scheduler, spins: true)
+	print("a lap whose thread spins woke a thread for the rest\n")
+	releaseMonitor(scheduler)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	return 0
+end 'main'
+
+function testLap(scheduler Count, spins bool)
+	let second = greenSpawn(__Raw.codeAddress("testSecond"))
+	let first = greenSpawn(__Raw.codeAddress("testPinned"))
+	greenSetArgument(first, index: 0, value: second)
+	greenSetArgument(first, index: 1, value: set if spins else unset)
+	// Not greenReady, whose wake is the one that the lap is held to: without it this green thread would not start.
+	if not queueReady(__Raw.threadContext(), g: first) then panic("the green thread was not new")
+	wakeProc(scheduler)
+	while threadsRunning(scheduler) != testAlone or not waitsInPark(first) 'settling'
+		__Raw.spinPause()
+	end 'settling'
+	countSpinning(scheduler)
+	let due = eventDeadline(testWaitNanos if spins else 0)
+	testArm(first, due: due)
+	testArm(second, due: __Raw.wrappingAdd(due, right: 1))
+	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+end 'testLap'
+
+// testArm arms the timer of a green thread that is parked or has not started, on the running processor's heap.
+function testArm(g Count, due Count)
+	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+end 'testArm'
+
+function testPinned(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	let second = greenArgument(g, index: 0)
+	_ = schedPin()
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	while not testRan(second) 'waiting'
+		// The count of threads is read first: a thread that has stopped ran what it took before.
+		if threadsRunning(scheduler) == testAlone and not testRan(second) 'lost'
+			if __Raw.loadAcquire(second, offset: greenStatusOffset) != greenRunnable then panic("no lap fired the second timer")
+			let lap = "spins" if greenArgument(g, index: 1) == set else "does not spin"
+			panic("the second timer's green thread waited behind the pinned first, after a lap whose thread {lap}")
+		end 'lost'
+		__Raw.spinPause()
+	end 'waiting'
+	schedUnpin()
+	return 0
+end 'testPinned'
+
+function testSecond(g Count) returns Count
+	return 0
+end 'testSecond'
+
+function testRan(g Count) returns bool
+	return __Raw.loadAcquire(g, offset: greenWaiterOffset) == greenFinished
+end 'testRan'
+
+// wasm32-wasi has one thread and no scheduler.
+// unsupported-targets: wasm32-wasi
