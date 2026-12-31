@@ -2378,6 +2378,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-31 02:19:30 | 12af2127 | A CI test takes the statuses of a saved spec from the union's cases | 542244 | 9806 | 9813 | 9413 | 24535680 | 2027.1 | 2130.8 | eric-pc x64-windows | busy machine | 5663 | 125887 | 3.9 | 7.6 | 0.9 | 31936 | — | 254991144023 (index 91.516508, af2ac9f9) |
 | 2026-12-31 02:31:39 | 03768bd0 | The case of a file call broken off by EINTR has a row for each rename of the at family | 542244 | 9811 | 9963 | 9771 | 24535680 | 2042.5 | 2153.1 | eric-pc x64-windows | Instructions +0.62% since af2ac9f9 | 5498 | 125887 | 6.3 | 1.8 | 1.5 | 31320 | — | 255233524425 (index 91.495900, af2ac9f9) |
 | 2026-12-31 02:34:15 | ab5bd54f | Decode fixed COFF tables directly and index symbol places densely | 542291 | 9547 | 9910 | 11034 | 24536320 | 2048.5 | 2153.7 | eric-pc x64-windows | busy machine | 5674 | 125887 | 31.1 | 0.6 | 0.2 | 33170 | — | 255235243885 (index 91.456429, af2ac9f9) |
+| 2026-12-31 02:44:04 | a4f22fc5 | A test holds the monitor's start of a thread for a due timer | 542291 | 9460 | 9963 | 9611 | 24536320 | 2047.4 | 2153.7 | eric-pc x64-windows | Lint +0.4% | 5446 | 125948 | 4.3 | 1.0 | 1.0 | 31444 | — | 255415310517 (index 91.384446, af2ac9f9) |
 
 ## Accepted rises
 
@@ -3927,6 +3928,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-31 02:19:30 | 12af2127 | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 17265 | 1208.8 | 1.999 | 2.11 | 1.82 | — | 31362623 | 2.001 |
 | 2026-12-31 02:31:39 | 03768bd0 | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 16437 | 1209.7 | 1.999 | 2.71 | 1.92 | — | 31362623 | 2.001 |
 | 2026-12-31 02:34:15 | ab5bd54f | eric-pc x64-windows | 6 | 50828223 | 11366.2 | 16734 | 1202.4 | 1.999 | 2.33 | 1.85 | — | 31362623 | 2.001 |
+| 2026-12-31 02:44:04 | a4f22fc5 | eric-pc x64-windows | 6 | 50828227 | 11366.3 | 16265 | 1210.8 | 1.999 | 2.34 | 1.86 | — | 31362623 | 2.001 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
