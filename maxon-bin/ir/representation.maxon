@@ -1,0 +1,157 @@
+// What a register, a slot and a place hold (docs/COMPILER.md, "The IR"): a number, an address of data, a reference to code, and the lanes of
+// what is no one word. It is said where the register or the slot is made, by the type or the operation that it is made for, and never found
+// out from its uses, so that a target whose addresses take fewer bytes than a word knows of each word whether it is one.
+
+// Representation is what the bytes of a value are, named as the kinds of a field in the ABI table (maxon-bin/backend/abi.tsv) are: what an
+// access of memory moves, and what a register holds.
+export enum Representation
+	word
+	dataAddress
+	// codeReference names code that a call runs. It is no address of data: nothing is read or written through it.
+	codeReference
+	taggedReference
+	string
+	// wide is a value held in place, however many bytes its type takes, whose address alone a register holds.
+	wide
+	vector
+	vector256
+end 'Representation'
+
+// RegForm is what a register or a slot of a function is made as, in one byte: its kind (IrKind, what it may own) and its representation. A
+// register of any kind but kindScalar has the one representation of its kind; one that owns nothing is a number, an address or a reference to
+// code, as what makes it says.
+export enum RegForm
+	number
+	address
+	code
+	// reference is a tagged reference that the register does not own: a __TaggedAddress of the runtime's source.
+	reference
+	managed
+	tagged
+	string
+	vector
+	vector256
+
+	export function kind() returns IrKind
+		return match self 'form'
+			number or
+			address or
+			code or
+			reference gives IrKind.kindScalar
+			managed gives IrKind.kindManaged
+			tagged gives IrKind.kindTagged
+			string gives IrKind.kindString
+			vector gives IrKind.kindVector
+			vector256 gives IrKind.kindVector256
+		end 'form'
+	end 'kind'
+
+	export function holds() returns Representation
+		return match self 'form'
+			number gives Representation.word
+			address or
+			managed gives Representation.dataAddress
+			code gives Representation.codeReference
+			reference or
+			tagged gives Representation.taggedReference
+			string gives Representation.string
+			vector gives Representation.vector
+			vector256 gives Representation.vector256
+		end 'form'
+	end 'holds'
+end 'RegForm'
+
+export typealias RegFormList = Array with RegForm
+
+// formOfKind is the form of a register of the kind kind that holds what: what only decides for a kind that owns nothing.
+export function formOfKind(kind IrKind, what Representation = Representation.word) returns RegForm
+	return match kind 'kind'
+		kindScalar gives scalarForm(what)
+		kindManaged gives RegForm.managed
+		kindTagged gives RegForm.tagged
+		kindString gives RegForm.string
+		kindVector gives RegForm.vector
+		kindVector256 gives RegForm.vector256
+	end 'kind'
+end 'formOfKind'
+
+function scalarForm(what Representation) returns RegForm
+	return match what 'what'
+		word gives RegForm.number
+		dataAddress gives RegForm.address
+		codeReference gives RegForm.code
+		taggedReference gives RegForm.reference
+		string or
+		wide or
+		vector or
+		vector256 gives panic("ir: a {what.name} in a register that owns nothing")
+	end 'what'
+end 'scalarForm'
+
+// formOfHolding is the form of a register that has a value that a variable keeps as holding.
+function formOfHolding(holding ast.HoldingKind) returns RegForm
+	return match holding 'holding'
+		word gives RegForm.number
+		address gives RegForm.address
+		text gives RegForm.string
+		box gives RegForm.managed
+		tagged gives RegForm.tagged
+		inPlace or
+		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+end 'formOfHolding'
+
+// representationOf is what the bytes of a value held as holding are.
+function representationOf(holding ast.HoldingKind) returns Representation
+	return match holding 'holding'
+		word or
+		packed gives Representation.word
+		box or
+		address gives Representation.dataAddress
+		tagged gives Representation.taggedReference
+		text gives Representation.string
+		inPlace gives Representation.wide
+	end 'holding'
+end 'representationOf'
+
+// rawWordHolds is what a value of the type t holds, one of the runtime's words that are no numbers (ast.isRawWordType).
+function rawWordHolds(b ast.Builtins, t ast.TypeID) returns Representation
+	if t == b.addressTy then return Representation.dataAddress
+	if t == b.taggedAddressTy then return Representation.taggedReference
+	if t == b.codeTy then return Representation.codeReference
+	panic("ir: a word of the runtime's that says nothing of what it holds")
+end 'rawWordHolds'
+
+// valueHolds is what the bytes of a value of the type t are that is held as holding.
+function valueHolds(b ast.Builtins, tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, holding ast.HoldingKind) returns Representation
+	if holding == ast.HoldingKind.word and t != ast.noType and ast.isRawWordType(tt, reads: reads, t: t) then return rawWordHolds(b, t: t)
+	return representationOf(holding)
+end 'valueHolds'
+
+// passedAs is what a register holds that has a value of the type t, an instance's, as a call passes and returns one: a value held in place is
+// the address of its words.
+function passedAs(b ast.Builtins, tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Representation
+	return match ast.valueForm(tt, reads: reads, t: t) 'form'
+		formManaged gives Representation.dataAddress
+		formString gives Representation.string
+		formTagged gives Representation.taggedReference
+		formScalar gives Representation.dataAddress if ast.heldInPlace(tt, reads: reads, t: t) else valueHolds(b, tt: tt, reads: reads, t: t, holding: ast.HoldingKind.word)
+	end 'form'
+end 'passedAs'
+
+// Conversions is what a function has of the steps between a number and an address (Convert). Where an address takes a word of the code, the
+// optimizer begins with taking them out (opt.forgetConversions): a register of such a function may then be read as either, and each address is
+// made a number (IrFunction.forgetAddresses), which a function that a copy of it goes to takes over.
+export enum Conversions
+	none
+	written
+	forgotten
+end 'Conversions'
+
+// entryGivesAddress is whether what the runtime's entry symbol gives, in a register that owns nothing, is an address: that of an element, of
+// the room made for one, or of the memory of a call of C.
+function entryGivesAddress(symbol Rt) returns bool
+	return addressEntries.contains(symbol)
+end 'entryGivesAddress'
+
+let addressEntries = [Rt.rtArrayElem, Rt.rtStrsElem, Rt.rtStrsOpen, Rt.rtRecsElem, Rt.rtRecsOpen, Rt.rtRecsOpenSized, Rt.rtGroupsWord, Rt.rtGroupsHalf, Rt.rtGroupsQuarter, Rt.rtGroupsByte, Rt.rtBytesElem, Rt.rtForeignAreaOf, Rt.rtForeignTaken, Rt.rtForeignGiven]

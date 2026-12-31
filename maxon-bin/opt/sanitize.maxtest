@@ -49,38 +49,31 @@ type SiteFunction
 	// place is that of an element of words.
 	var place as ir.PlaceNumber
 
-	static function start(mutates p ast.Project, string bool) returns SiteFunction
+	static function start(mutates p ast.Project, string bool, result ir.RegForm = ir.RegForm.number) returns SiteFunction
 		var b = ir.BpFn.new(p)
 		let block = b.block()
-		let collection = paramOf(b, block: block, kind: ir.IrKind.kindString if string else ir.IrKind.kindManaged, param: 0)
+		let collection = b.loadedParam(block, param: 0, form: ir.RegForm.string if string else ir.RegForm.managed)
 		let index = b.loadedParam(block, param: 1)
 		var data = ir.noReg
 		if string 'string'
 			data = b.stringBytes(block, src: collection)
 		end 'string' else 'array'
-			data = b.b.f.newReg(ir.IrKind.kindScalar)
+			data = b.b.f.newAddress()
 			b.b.emit(block, i: ir.newBuffer(data, src: collection))
 		end 'array'
-		let result = b.b.f.newReg(ir.IrKind.kindScalar)
+		let read = b.b.f.newFormReg(result)
 		let place = b.elementPlace(p, t: p.builtins.countTy)
-		return SiteFunction{b: b, block: block, index: index, data: data, result: result, place: place}
+		return SiteFunction{b: b, block: block, index: index, data: data, result: read, place: place}
 	end 'start'
 
 	// sanitized ends the function in the access x and a return of what it reads, and gives it as the sanitizer leaves it,
 	// held to the verifier's rules for IR the optimizer left.
 	function sanitized(mutates self, p ast.Project, consumes x ir.Instr, label String) returns ir.IrFunction
 		b.b.emit(block, i: x)
-		b.b.terminate(block, t: ir.newRet(result))
+		b.returns(block, value: result)
 		return sanitizedOf(b, p: p, label: label)
 	end 'sanitized'
 end 'SiteFunction'
-
-// paramOf is a register of kind that block loads the function's parameter at index param into.
-function paramOf(mutates b ir.BpFn, block ir.BlockID, kind ir.IrKind, param Count) returns ir.Reg
-	let r = b.b.f.newReg(kind)
-	b.b.emit(block, i: ir.newLoadParam(r, param: param))
-	return r
-end 'paramOf'
 
 // sanitizedOf is the function b built, which has a place for a check, as the sanitizer leaves it, held to the verifier's rules
 // for IR the optimizer left.
@@ -161,7 +154,7 @@ test 'the sanitizer tests the index of each access of a collection s elements'
 	let element = SiteFunction.start(p, string: false)
 	let read = ir.newElemAt(element.result, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false, signed: false, place: element.place)
 	expectSiteTested(p, site: element, x: read, op: ir.Opcode.opElemAt, offset: 0, label: "elemat")
-	let address = SiteFunction.start(p, string: false)
+	let address = SiteFunction.start(p, string: false, result: ir.RegForm.address)
 	let addressAt = ir.newElemAddrAt(address.result, data: address.data, index: address.index, stride: ir.stringValueBytes, disp: 2, units: false)
 	expectSiteTested(p, site: address, x: addressAt, op: ir.Opcode.opElemAddrAt, offset: 2, label: "elemaddrat")
 	let byte = SiteFunction.start(p, string: true)
@@ -188,7 +181,7 @@ type ProvenCase
 		var b = ir.BpFn.new(p)
 		let block = b.block()
 		var args = ir.RegList.create(0)
-		args.push(paramOf(b, block: block, kind: ir.IrKind.kindManaged, param: 0))
+		args.push(b.loadedParam(block, param: 0, form: ir.RegForm.managed))
 		for i in 0 upto words 'words'
 			args.push(b.loadedParam(block, param: table.successor(i)))
 		end 'words'
@@ -301,7 +294,7 @@ end 'the sanitizer tests a filled element against the empty slot'
 test 'the sanitizer tests a filled read through an element s address against the empty slot'
 	var p = ir.irProject()
 	var element = SiteFunction.start(p, string: false)
-	let address = element.b.b.f.newReg(ir.IrKind.kindScalar)
+	let address = element.b.b.f.newAddress()
 	element.b.b.emit(element.block, i: ir.newElemAddrAt(address, data: element.data, index: element.index, stride: ir.wordBytes, disp: ir.noDisplacement, units: false))
 	let read = element.result
 	let f = element.sanitized(p, x: ir.newLoadAt(read, addr: address, filled: true, place: ir.rawAccess()), label: "through")
@@ -393,7 +386,7 @@ function used(mutates b ir.BpFn, block ir.BlockID, r ir.Reg)
 		result = b.b.f.newReg(ir.IrKind.kindScalar)
 		b.b.emit(block, i: ir.newVecWord(result, src: r, lane: 1))
 	end 'vector'
-	b.b.terminate(block, t: ir.newRet(result))
+	b.returns(block, value: result)
 end 'used'
 
 // kindRead is the kind of the value that read gives.
@@ -535,12 +528,12 @@ function readBuilt(read Read) returns ReadBuilt
 	var p = ir.irProject()
 	var b = ir.BpFn.new(p)
 	let block = b.block()
-	let box = paramOf(b, block: block, kind: ir.IrKind.kindManaged, param: 0)
-	let at = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 1)
-	let index = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 2)
-	let data = b.b.f.newReg(ir.IrKind.kindScalar)
+	let box = b.loadedParam(block, param: 0, form: ir.RegForm.managed)
+	let at = b.loadedParam(block, param: 1, form: ir.RegForm.address)
+	let index = b.loadedParam(block, param: 2)
+	let data = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newBuffer(data, src: box))
-	let value = b.b.f.newReg(kindRead(read))
+	let value = b.b.f.newAddress() if read == Read.recordAddress else b.b.f.newReg(kindRead(read))
 	var result = value
 	var address = ExpectedAddress.register(at)
 	if read == Read.field or read == Read.stringField or read == Read.taggedField 'field'
@@ -591,12 +584,14 @@ function readBuilt(read Read) returns ReadBuilt
 		b.b.emit(block, i: ir.newDropAt(at, ty: ty))
 		result = ir.noReg
 	end 'dropped' else if read == Read.calledValue 'closure'
-		let start = argumentsOf(b.b.f, regs: [box])
-		b.b.emit(block, i: ir.newCallValue(value, argsStart: start, argsCount: ir.regOf(1), floatResult: false, ownedResult: false))
+		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: value)
+		let call = b.b.callValueInstr(value, target: box, args: noArgs(), sig: sig, owns: table.noArgs)
+		b.b.emit(block, i: call)
 		address = ExpectedAddress.field(box, offset: 0)
 	end 'closure' else if read == Read.calledMethod 'method'
-		let start = argumentsOf(b.b.f, regs: [box])
-		b.b.emit(block, i: ir.newCallWitness(value, recv: ir.ReceiverConv.receiverLent, slot: 0, argsStart: start, argsCount: ir.regOf(1), errReg: ir.noReg, floatResult: false, lends: false, ownedResult: false, fallible: false))
+		let sig = ir.signatureAsMade(b.b.f, holder: box, args: noArgs(), dst: value)
+		let call = b.b.callWitness(value, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: box, args: noArgs(), err: ir.noReg, sig: sig, owns: table.noArgs, lends: false)
+		b.b.emit(block, i: call)
 		address = ExpectedAddress.field(box, offset: 0)
 	end 'method' else if read == Read.testedType 'typeTest'
 		let ty = stringTypeIn(b.b.f, p: p)
@@ -747,17 +742,17 @@ test 'the sanitizer tests no read of the frame, of a global or of a literal s by
 	var b = ir.BpFn.new(p)
 	let block = b.block()
 	let slot = b.b.f.newSlot(ir.IrKind.kindScalar)
-	let slotAt = wordRegister(b.b.f)
+	let slotAt = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newSlotAddr(slotAt, slot: slot))
 	let fromSlot = wordRegister(b.b.f)
 	b.b.emit(block, i: ir.newLoadAt(fromSlot, addr: slotAt, filled: false, place: ir.rawAccess()))
-	let global = wordRegister(b.b.f)
+	let global = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newGlobalAddr(global, symbol: ir.Rt.rtHeap))
-	let past = wordRegister(b.b.f)
+	let past = b.b.f.newAddress()
 	b.b.emit(block, i: ir.newFieldAddr(past, obj: global, offset: 8, place: ir.rawArea()))
 	let fromGlobal = wordRegister(b.b.f)
 	b.b.emit(block, i: ir.newLoadByteAt(fromGlobal, addr: past, place: ir.rawByte()))
-	let area = wordRegister(b.b.f)
+	let area = b.b.f.newAddress()
 	let box = b.b.f.newFrameBox()
 	b.b.emit(block, i: ir.newFrameArea(area, bytes: 16, box: box))
 	let fromArea = wordRegister(b.b.f)
@@ -766,7 +761,7 @@ test 'the sanitizer tests no read of the frame, of a global or of a literal s by
 	let literal = b.b.str(text, text: "literal")
 	b.b.emit(block, i: literal)
 	let bytes = b.stringBytes(block, src: text)
-	let index = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 1)
+	let index = b.loadedParam(block, param: 1)
 	let fromLiteral = wordRegister(b.b.f)
 	b.b.emit(block, i: ir.newByteAt(fromLiteral, data: bytes, index: index, disp: ir.noDisplacement))
 	b.b.terminate(block, t: ir.newRet(fromLiteral))

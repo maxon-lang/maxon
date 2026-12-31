@@ -136,7 +136,7 @@ end 'queueSent'
 // holds the service's record and the address of the body, which names the reply in a report of a deadlock (rt.reply.new).
 function replyCell(mutates l Lowerer, p ast.Project, c CallSite, sending Sending, record Reg, mutates captures RegList) returns Reg
 	if not sending.kept then return noReg
-	let code = newReg(l, kind: IrKind.kindScalar)
+	let code = newFormReg(l, form: RegForm.code)
 	emit(l, i: newBodyAddress(code, body: sending.body))
 	let cell = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtReplyNew, kind: IrKind.kindManaged, args: argsOf2(record, b: code))
 	captures.push(cell)
@@ -776,7 +776,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
 	inner.b.f.borrowsReply = cell
 	inner.b.f.runsUnrun = not factory and ast.hasUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info(p).fn)
-	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
+	let state = paramReg(inner, index: 0 as Count, form: RegForm.address)
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
 	let from = ArgumentSource.make(first, pendingBoxTy: boxTy)
@@ -797,21 +797,19 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let box = takenBox(inner, p: p, site: siteOf(l, p: p, node: c.node), state: state, slot: pendingSlot)
 	if stopEnd == ast.StopEnd.asks then askAtStart(inner, l: l, p: p, ms: ms, c: c, target: target, state: state, unhandled: unhandled, from: from, box: box)
 	var owned = RegList.create(0)
-	var strings = table.noArgs
 	var given = table.noArgs
 	// The words of the runtime's, the arguments but for those in a pending word's box, and the cell.
 	var held = ast.HeldPartList.filled(table.predecessor(first), value: ast.HeldPart.rawWord())
 	let places = params + first
 	for i in 0 upto params 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
-		let kind = holderKind(l, p: p, ms: ms, t: ty)
+		let form = holderForm(l, p: p, ms: ms, t: ty)
 		let param = i + first
 		if not pending 'param'
-			if kind == IrKind.kindString then strings = table.withArg(strings, place: param, places: places, wide: inner.b.f.wideArgs)
-			if owning(kind) then given = table.withArg(given, place: param, places: places, wide: inner.b.f.wideArgs)
+			if owning(form.kind()) then given = table.withArg(given, place: param, places: places, wide: inner.b.f.wideArgs)
 			held.push(formPart(p, ms: ms, t: ty))
 		end 'param'
-		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind, moves: true)
+		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, form: form, moves: true)
 		args.push(v)
 		owned.push(v)
 	end 'params'
@@ -823,15 +821,15 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'receiver'
 	let resultTy = applyType(l, p: p, ms: ms, t: fn.retTy)
 	var dst = noReg
-	if resultTy != p.builtins.voidTy then dst = newReg(inner, kind: kindOf(l, p: p, ms: ms, t: resultTy))
+	if resultTy != p.builtins.voidTy then dst = newFormReg(inner, form: formOf(l, p: p, ms: ms, t: resultTy))
 	let deferred = not factory and ast.defers(fn)
 	if deferred 'deferred'
 		// A handler that defers its reply takes its cell, or 0 where the sender dropped the reply, and answers through the Reply
 		// it makes of it, whose drop fails the await, so the behaviour gives the cell nothing.
 		if cell 'kept'
-			args.push(paramReg(inner, index: cellIndex, kind: IrKind.kindScalar))
+			args.push(paramReg(inner, index: cellIndex, form: RegForm.address))
 		end 'kept' else 'dropped'
-			args.push(konst(inner, value: 0 as Word))
+			args.push(nothing(inner, form: RegForm.address))
 		end 'dropped'
 	end 'deferred'
 	let err = errorRegOf(inner, p: p, ms: ms, errTy: fn.errTy)
@@ -842,7 +840,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let place = formPlace(inner, p: p, ms: ms, t: resultTy)
 		emit(inner, i: newStoreAt(state, src: held, place: place))
 	end 'store' else if cell and not deferred 'reply'
-		let cellReg = paramReg(inner, index: cellIndex, kind: IrKind.kindScalar)
+		let cellReg = paramReg(inner, index: cellIndex, form: RegForm.address)
 		giveReply(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), cell: cellReg, dst: dst, resultTy: resultTy, err: err)
 	end 'reply' else 'dropped'
 		dropReply(inner, p: p, ms: ms, l: l, dst: dst, resultTy: resultTy, err: err, errTy: fn.errTy)
@@ -853,8 +851,8 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), running: true)
 		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: symbol)
 	end 'shot'
-	if cell then held.push(ast.HeldPart.rawWord())
-	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, strings: strings, owned: given, start: GreenStart.running(target), endsState: false)
+	if cell then held.push(wholePart(RegForm.address))
+	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, owned: given, start: GreenStart.running(target), endsState: false)
 end 'lowerServiceBody'
 
 // formPart is a value of the type t, an instance's, as a message or an error that gives its arguments back holds it (formPlace).
@@ -873,14 +871,14 @@ type ArgumentSource
 	end 'make'
 end 'ArgumentSource'
 
-// argumentOf is the argument at index of a message, of the kind kind: a parameter of the body, or a field of box, which it
+// argumentOf is the argument at index of a message, in a register made as form: a parameter of the body, or a field of box, which it
 // moves out where moves says the body takes the argument over, and else leaves there.
-function argumentOf(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, from ArgumentSource, box Reg, index Count, kind IrKind, moves bool) returns Reg
-	if from.pendingBoxTy == ast.noType then return paramReg(inner, index: try index + from.first otherwise panic("ir: more parameters than a word"), kind: kind)
+function argumentOf(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, from ArgumentSource, box Reg, index Count, form RegForm, moves bool) returns Reg
+	if from.pendingBoxTy == ast.noType then return paramReg(inner, index: try index + from.first otherwise panic("ir: more parameters than a word"), form: form)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: from.pendingBoxTy, index: table.successor(index))
 	let place = fieldOf(inner, p: p, ms: ms, owner: from.pendingBoxTy, index: table.successor(index))
-	if moves then return takeField(inner, box: box, offset: offset, kind: kind, place: place)
-	return readField(inner, obj: box, offset: offset, kind: kind, place: place)
+	if moves then return takeField(inner, box: box, offset: offset, kind: form.kind(), place: place)
+	return readField(inner, obj: box, offset: offset, kind: form.kind(), place: place)
 end 'argumentOf'
 
 // giveReply finishes the cell of a handler's reply with the value in dst and the error in err, noReg for a handler that
@@ -984,7 +982,7 @@ end 'dropOutcome'
 // cell the behaviour gave the handler after its parameters (lowerServiceBody).
 function lowerReplyLater(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let last = table.predecessor(l.b.f.paramCount)
-	let cell = paramReg(l, index: last, kind: IrKind.kindScalar)
+	let cell = paramReg(l, index: last, form: RegForm.address)
 	let site = siteOf(l, p: p, node: c.node)
 	return entry(l, p: p, site: site, symbol: Rt.rtReplyDefer, kind: IrKind.kindManaged, args: argsOf1(cell))
 end 'lowerReplyLater'
@@ -1159,7 +1157,7 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		captures.push(konst(l, value: 0 as Word))
 	end 'shedding'
 	inner.b.f.paramCount = 1 + captures.count()
-	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
+	let state = paramReg(inner, index: 0 as Count, form: RegForm.address)
 	// It gives the place the close took for it in the gate back, as a message's start gives a send's.
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceEndStart, args: argsOf1(state))
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: false)
@@ -1169,7 +1167,7 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	var start = GreenStart.stateDrop(handleTy)
 	if finish != ast.noFunc then start = GreenStart.running(finish)
 	let held = ast.HeldPartList.filled(captures.count(), value: ast.HeldPart.rawWord())
-	let index = closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, strings: table.noArgs, owned: table.noArgs, start: start, endsState: true)
+	let index = closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: handleTy, held: held, owned: table.noArgs, start: start, endsState: true)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	emitWhen(l, behaviour: index, serviceRecord: record, captures: captures)
 end 'endState'
@@ -1202,7 +1200,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 	let value = newReg(inner, kind: IrKind.kindManaged)
 	let place = formPlace(inner, p: p, ms: ms, t: stateTy)
 	emit(inner, i: newMoveAt(value, addr: state, place: place))
-	let empty = konst(inner, value: 0 as Word)
+	let empty = nothing(inner, form: RegForm.address)
 	emit(inner, i: newStoreAt(state, src: empty, place: place))
 	let finish = stateFinish(inner, p: p, ms: ms, stateTy: stateTy)
 	if finish != ast.noFunc 'finish'
@@ -1417,8 +1415,8 @@ function askAtStart(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mut
 	var args = RegList.create(0)
 	for i in 0 upto fn.params.count() 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
-		let kind = holderKind(l, p: p, ms: ms, t: ty)
-		args.push(argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind, moves: false))
+		let form = holderForm(l, p: p, ms: ms, t: ty)
+		args.push(argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, form: form, moves: false))
 	end 'params'
 	let message = arrivingMessage(inner, p: p, ms: ms, handler: handler, stateTy: unhandled.stateTy, captures: args)
 	askStopPolicy(inner, l: l, p: p, ms: ms, site: site, stateTy: unhandled.stateTy, state: state, message: message, run: run)
@@ -1592,7 +1590,7 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	if unhandled.cell 'reply'
 		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 		let failed = konst(inner, value: try (ast.awaitFailureCase(ms.types, reads: p.types, f: f, name: failure) + 1) as Word otherwise panic("ir: an error case past a word"))
-		let cellReg = paramReg(inner, index: unhandled.cellIndex, kind: IrKind.kindScalar)
+		let cellReg = paramReg(inner, index: unhandled.cellIndex, form: RegForm.address)
 		// The await of a String takes its words out of the box its value is, also where the reply failed: the empty String's.
 		let reply = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: ast.replyTypeOf(f))
 		let value = strReg(inner, value: "") if kindOf(l, p: p, ms: ms, t: reply) == IrKind.kindString else zero
@@ -1612,9 +1610,9 @@ function dropArguments(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	for i in 0 upto fn.paramTypes.count() 'params'
 		let ty = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: fn.paramTypes.get(i))
-		let kind = holderKind(l, p: p, ms: ms, t: ty)
-		if owning(kind) 'owned'
-			let v = paramReg(inner, index: try i + unhandled.first otherwise panic("ir: more parameters than a word"), kind: kind)
+		let form = holderForm(l, p: p, ms: ms, t: ty)
+		if owning(form.kind()) 'owned'
+			let v = paramReg(inner, index: try i + unhandled.first otherwise panic("ir: more parameters than a word"), form: form)
 			dropOuter(inner, l: l, p: p, ms: ms, v: v, t: ty)
 		end 'owned'
 	end 'params'
@@ -1631,8 +1629,8 @@ function runUnrun(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 	var args = RegList.create(0)
 	for i in 0 upto fn.params.count() 'params'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
-		let kind = holderKind(l, p: p, ms: ms, t: ty)
-		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind, moves: true)
+		let form = holderForm(l, p: p, ms: ms, t: ty)
+		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, form: form, moves: true)
 		args.push(v)
 	end 'params'
 	// The state is lent once the arguments are out of a pending box: one may be a handle to this service, which holds it.
@@ -1669,7 +1667,7 @@ function postedRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		captures.push(zero)
 	end 'links'
 	captures.push(message)
-	let made = newReg(l, kind: IrKind.kindScalar)
+	let made = newAddress(l)
 	let record = recordOf(l, p: p, site: site, handle: watcher)
 	let instr = l.b.whenInstr(made, behaviour: body, serviceRecord: record, captures: captures)
 	emit(l, i: instr)
@@ -1686,8 +1684,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms), captured: ast.GivenBox.none)
 	let unionIndex = postedLinkWords + 2
 	inner.b.f.paramCount = unionIndex + 1
-	let stateReg = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
-	let box = paramReg(inner, index: unionIndex, kind: IrKind.kindManaged)
+	let stateReg = paramReg(inner, index: 0 as Count, form: RegForm.address)
+	let box = paramReg(inner, index: unionIndex, form: RegForm.managed)
 	var horizon = 0 as Count
 	if ast.sheds(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: decl) 'sheds'
 		horizon = table.successor(ast.pendingWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: decl))
@@ -1742,7 +1740,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let owned = table.withArg(table.noArgs, place: unionIndex, places: table.successor(unionIndex), wide: inner.b.f.wideArgs)
 	var held = ast.HeldPartList.filled(table.predecessor(unionIndex), value: ast.HeldPart.rawWord())
 	held.push(ast.HeldPart.make(messages, holding: ast.HoldingKind.box))
-	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: applied, held: held, strings: table.noArgs, owned: owned, start: GreenStart.posted(applied), endsState: false)
+	return closeBehaviour(l, p: p, ms: ms, inner: inner, serviceType: applied, held: held, owned: owned, start: GreenStart.posted(applied), endsState: false)
 end 'lowerPostedBody'
 
 // postedKind is whether the kind named so of a service's type decl is one a post can name (ast.isPostable).

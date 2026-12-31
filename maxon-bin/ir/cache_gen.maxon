@@ -264,27 +264,6 @@ function loadArrayOfIrFunction(mutates r table.CacheReader) returns Array with I
 	return a
 end 'loadArrayOfIrFunction'
 
-function storeArrayOfIrKind(mutates w table.CacheWriter, v Array with IrKind)
-	w.word64(v.count() as Word64)
-	for item in v 'items'
-		w.word8(item.ordinal as Word64)
-	end 'items'
-end 'storeArrayOfIrKind'
-
-function loadArrayOfIrKind(mutates r table.CacheReader) returns Array with IrKind
-	let n = r.items()
-	var a as Array with IrKind
-	a = Array.create(0)
-	a.reserve(n)
-	let first = r.block(1, count: n)
-	if r.broken then return a
-	for i in 0 upto n 'items'
-		let at = try first + i * 1 otherwise panic("cache: a place past memory")
-		a.push(try IrKind.fromRawValue(r.word8At(at, offset: 0) as Count) otherwise panic("cache: a stored IrKind is out of its range"))
-	end 'items'
-	return a
-end 'loadArrayOfIrKind'
-
 function storeArrayOfLetField(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v Array with LetField)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -344,6 +323,48 @@ function loadArrayOfReg(mutates r table.CacheReader) returns Array with Reg
 	end 'items'
 	return a
 end 'loadArrayOfReg'
+
+function storeArrayOfRegForm(mutates w table.CacheWriter, v Array with RegForm)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		w.word8(item.ordinal as Word64)
+	end 'items'
+end 'storeArrayOfRegForm'
+
+function loadArrayOfRegForm(mutates r table.CacheReader) returns Array with RegForm
+	let n = r.items()
+	var a as Array with RegForm
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(1, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 1 otherwise panic("cache: a place past memory")
+		a.push(try RegForm.fromRawValue(r.word8At(at, offset: 0) as Count) otherwise panic("cache: a stored RegForm is out of its range"))
+	end 'items'
+	return a
+end 'loadArrayOfRegForm'
+
+function storeArrayOfSignature(mutates w table.CacheWriter, v Array with Signature)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeSignature(w, v: item)
+	end 'items'
+end 'storeArrayOfSignature'
+
+function loadArrayOfSignature(mutates r table.CacheReader) returns Array with Signature
+	let n = r.items()
+	var a as Array with Signature
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(33, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 33 otherwise panic("cache: a place past memory")
+		a.push(Signature.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfSignature'
 
 function storeArrayOfSpanOrigin(mutates w table.CacheWriter, v Array with SpanOrigin)
 	w.word64(v.count() as Word64)
@@ -736,9 +757,9 @@ export function storeIrFunction(mutates w table.CacheWriter, mutates held ast.He
 	w.text(v.name)
 	w.flag(v.declIsEnclosing)
 	w.word64(v.paramCount as Word64)
-	storeArrayOfIrKind(w, v: v.slots)
+	storeArrayOfRegForm(w, v: v.slots)
 	storeArrayOfAccessCode(w, v: v.slotBits)
-	storeArrayOfIrKind(w, v: v.regs)
+	storeArrayOfRegForm(w, v: v.regs)
 	w.word64(v.frameBoxes as Word64)
 	storeArrayOfInstr(w, v: v.instrs)
 	storeArrayOfBlock(w, v: v.blocks)
@@ -774,13 +795,15 @@ export function storeIrFunction(mutates w table.CacheWriter, mutates held ast.He
 	w.flag(v.lendsResult)
 	w.flag(v.takesArea)
 	w.flag(v.passesTupleWords)
+	w.word8(v.conversions.ordinal as Word64)
 	w.word64(v.floatParams as Word64)
 	w.flag(v.floatResult)
-	w.word64(v.stringParams as Word64)
-	w.flag(v.stringResult)
+	storeSignature(w, v: v.passes)
 	w.word64(v.ownedParams as Word64)
 	storeArrayOfCount(w, v: v.callStarts)
 	storeArrayOfTableArgSet(w, v: v.callMasks)
+	storeArrayOfCount(w, v: v.signedStarts)
+	storeArrayOfSignature(w, v: v.signatures)
 	table.storeWideArgs(w, v: v.wideArgs)
 	storeArrayOfCount(w, v: v.failStarts)
 	storeArrayOfIndex(w, v: v.failTexts)
@@ -803,9 +826,9 @@ extension IrFunction
 		let theName = r.text()
 		let theDeclIsEnclosing = r.flag()
 		let theParamCount = r.word64() as Count
-		let theSlots = loadArrayOfIrKind(r)
+		let theSlots = loadArrayOfRegForm(r)
 		let theSlotBits = loadArrayOfAccessCode(r)
-		let theRegs = loadArrayOfIrKind(r)
+		let theRegs = loadArrayOfRegForm(r)
 		let theFrameBoxes = r.word64() as Count
 		let theInstrs = loadArrayOfInstr(r)
 		let theBlocks = loadArrayOfBlock(r)
@@ -842,13 +865,15 @@ extension IrFunction
 		let theLendsResult = r.flag()
 		let theTakesArea = r.flag()
 		let thePassesTupleWords = r.flag()
+		let theConversions = try Conversions.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored Conversions is out of its range")
 		let theFloatParams = r.word64() as table.ArgSet
 		let theFloatResult = r.flag()
-		let theStringParams = r.word64() as table.ArgSet
-		let theStringResult = r.flag()
+		let thePasses = Signature.cacheLoad(r)
 		let theOwnedParams = r.word64() as table.ArgSet
 		let theCallStarts = loadArrayOfCount(r)
 		let theCallMasks = loadArrayOfTableArgSet(r)
+		let theSignedStarts = loadArrayOfCount(r)
+		let theSignatures = loadArrayOfSignature(r)
 		let theWideArgs = table.loadWideArgs(r)
 		let theFailStarts = loadArrayOfCount(r)
 		let theFailTexts = loadArrayOfIndex(r)
@@ -863,7 +888,7 @@ extension IrFunction
 		let theLetFields = loadArrayOfLetField(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
 		let theLoweredAs = loadLoweredForm(r)
-		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, slotBits: theSlotBits, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, places: thePlaces, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, selfCapture: theSelfCapture, received: theReceived, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, startBody: theStartBody, callbackType: theCallbackType, foundByName: theFoundByName, level: theLevel, standsForC: theStandsForC, lendsResult: theLendsResult, takesArea: theTakesArea, passesTupleWords: thePassesTupleWords, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
+		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, slotBits: theSlotBits, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, places: thePlaces, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, selfCapture: theSelfCapture, received: theReceived, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, startBody: theStartBody, callbackType: theCallbackType, foundByName: theFoundByName, level: theLevel, standsForC: theStandsForC, lendsResult: theLendsResult, takesArea: theTakesArea, passesTupleWords: thePassesTupleWords, conversions: theConversions, floatParams: theFloatParams, floatResult: theFloatResult, passes: thePasses, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, signedStarts: theSignedStarts, signatures: theSignatures, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
 	end 'cacheLoad'
 end 'IrFunction'
 
@@ -923,6 +948,34 @@ extension Refusal
 		return Refusal{module: theModule, offset: theOffset, code: theCode, message: theMessage}
 	end 'cacheLoad'
 end 'Refusal'
+
+function storeSignature(mutates w table.CacheWriter, v Signature)
+	w.word64(v.strings as Word64)
+	w.word64(v.addresses as Word64)
+	w.word64(v.tagged as Word64)
+	w.word64(v.codes as Word64)
+	w.word8(v.result.ordinal as Word64)
+end 'storeSignature'
+
+extension Signature
+	static function cacheLoad(mutates r table.CacheReader) returns Signature
+		let theStrings = r.word64() as table.ArgSet
+		let theAddresses = r.word64() as table.ArgSet
+		let theTagged = r.word64() as table.ArgSet
+		let theCodes = r.word64() as table.ArgSet
+		let theResult = try Representation.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored Representation is out of its range")
+		return Signature{strings: theStrings, addresses: theAddresses, tagged: theTagged, codes: theCodes, result: theResult}
+	end 'cacheLoad'
+
+	static function cacheLoadAt(r table.CacheReader, at Count) returns Signature
+		let theStrings = r.word64At(at, offset: 0) as table.ArgSet
+		let theAddresses = r.word64At(at, offset: 8) as table.ArgSet
+		let theTagged = r.word64At(at, offset: 16) as table.ArgSet
+		let theCodes = r.word64At(at, offset: 24) as table.ArgSet
+		let theResult = try Representation.fromRawValue(r.word8At(at, offset: 32) as Count) otherwise panic("cache: a stored Representation is out of its range")
+		return Signature{strings: theStrings, addresses: theAddresses, tagged: theTagged, codes: theCodes, result: theResult}
+	end 'cacheLoadAt'
+end 'Signature'
 
 function storeSpanOrigin(mutates w table.CacheWriter, v SpanOrigin)
 	w.word64(v.module as Word64)

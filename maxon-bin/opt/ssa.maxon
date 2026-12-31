@@ -75,7 +75,7 @@ export type Ssa
 	var stack as Array with Count
 	var cursor as Array with Count
 	var heights as Array with Count
-	// By the ordinal of an IrKind that zeroKind gives: the register that holds 0 for a read of an empty slot of that
+	// By the ordinal of an ir.RegForm that zeroForm gives: the register that holds 0 for a read of an empty slot of that
 	// kind, ir.noReg until one is needed.
 	var zeros as ir.RegList
 	// rebuildTerm sends an edge to retargetFrom to retargetTo instead, and, when extending, gives it an argument for each
@@ -448,7 +448,7 @@ export type Ssa
 		if moved == 0 then return false
 		for k in 0 upto paramSlot.count() 'regs'
 			let v = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
-			let r = self.newReg(f, kind: f.slotAt(v))
+			let r = self.newReg(f, form: f.slotFormAt(v))
 			paramReg.push(r)
 		end 'regs'
 		params = try params + paramReg.count() otherwise panic("opt: a count past memory")
@@ -584,8 +584,8 @@ export type Ssa
 		end 'walk'
 	end 'staleJoins'
 
-	function newReg(mutates self, mutates f ir.IrFunction, kind ir.IrKind) returns ir.Reg
-		let r = f.newReg(kind)
+	function newReg(mutates self, mutates f ir.IrFunction, form ir.RegForm) returns ir.Reg
+		let r = f.newFormReg(form)
 		repl.push(r)
 		return r
 	end 'newReg'
@@ -611,9 +611,9 @@ export type Ssa
 		cursor.clear()
 		heights.clear()
 		zeros.clear()
-		for _ in ir.IrKind.allCases 'kinds'
+		for _ in ir.RegForm.allCases 'forms'
 			zeros.push(ir.noReg)
-		end 'kinds'
+		end 'forms'
 		retargetFrom = ir.noBlock
 		retargetTo = ir.noBlock
 		extending = true
@@ -830,6 +830,7 @@ export type Ssa
 			opElemAddrAt or
 			opByteAt or
 			opWordAt or
+			opConvert or
 			opStrPtr or
 			opStrBytes or
 			opStrWord or
@@ -913,11 +914,11 @@ export type Ssa
 	function valueOf(mutates self, mutates f ir.IrFunction, v Count) returns ir.Reg
 		let r = try cur.get(v) otherwise panic("cur: index out of range")
 		if r != knownEmpty then return r
-		let kind = zeroKind(f.slotAt(v))
-		let zero = table.itemAt(zeros, at: kind.ordinal)
+		let form = zeroForm(f.slotFormAt(v))
+		let zero = table.itemAt(zeros, at: form.ordinal)
 		if zero != ir.noReg then return zero
-		let made = self.newReg(f, kind: kind)
-		table.setItemAt(zeros, at: kind.ordinal, value: made)
+		let made = self.newReg(f, form: form)
+		table.setItemAt(zeros, at: form.ordinal, value: made)
 		return made
 	end 'valueOf'
 
@@ -1084,15 +1085,18 @@ function placeZero(mutates order Array with Count, mutates spans ir.SpanList, mu
 	ir.addSpan(spans, f: f, span: ir.noSpan)
 end 'placeZero'
 
-// zeroKind is the kind of the register that a read of an empty slot of the kind k gives: the slot's own where it may
-// own something, which the edges it is passed on hold to that kind, and a scalar's for a slot that owns nothing.
-function zeroKind(k ir.IrKind) returns ir.IrKind
-	return match k 'kind'
-		kindManaged or
-		kindString or
-		kindTagged gives k
-		kindScalar or
-		kindVector or
-		kindVector256 gives ir.IrKind.kindScalar
-	end 'kind'
-end 'zeroKind'
+// zeroForm is what the register is made as that a read of an empty slot of the form form gives: the slot's own, which the edges it is
+// passed on hold it to, and a number for a vector's slot, whose reads take it for one.
+function zeroForm(form ir.RegForm) returns ir.RegForm
+	return match form 'form'
+		number or
+		address or
+		code or
+		reference or
+		managed or
+		string or
+		tagged gives form
+		vector or
+		vector256 gives ir.RegForm.number
+	end 'form'
+end 'zeroForm'

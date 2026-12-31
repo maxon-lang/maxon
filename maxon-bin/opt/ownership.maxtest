@@ -47,9 +47,7 @@ type OwnedFn
 
 	// body is a body of the function decl with a name of its own.
 	static function body(decl ast.FuncID, name String, paramCount Count) returns OwnedFn
-		var b = ir.Builder.new()
-		b.start(decl, name: name.clone(), paramCount: paramCount)
-		return OwnedFn.of(ir.BpFn.of(b, decl: decl))
+		return OwnedFn.of(ir.BpFn.started(decl, name: name, paramCount: paramCount))
 	end 'body'
 
 	// reading is a function whose first block reads the field of the box lent to it, as fieldOf does.
@@ -83,9 +81,7 @@ type OwnedFn
 	end 'made'
 
 	function loaded(mutates self, block ir.BlockID, kind ir.IrKind) returns ir.Reg
-		let r = self.reg(kind)
-		self.emit(block, x: ir.newLoadParam(r, param: 0))
-		return r
+		return fn.loadedParam(block, param: 0, form: ir.formOfKind(kind))
 	end 'loaded'
 
 	function drop(mutates self, block ir.BlockID, r ir.Reg)
@@ -94,9 +90,7 @@ type OwnedFn
 
 	// nothing is the constant 0 in a register of the kind.
 	function nothing(mutates self, block ir.BlockID, kind ir.IrKind) returns ir.Reg
-		let r = self.reg(kind)
-		self.emit(block, x: ir.newConst(r, value: 0))
-		return r
+		return fn.nothing(block, form: ir.formOfKind(kind))
 	end 'nothing'
 
 	function store(mutates self, block ir.BlockID, slot Count, src ir.Reg, borrow bool)
@@ -124,22 +118,22 @@ type OwnedFn
 	end 'switched'
 
 	function address(mutates self, block ir.BlockID, slot Count) returns ir.Reg
-		let r = self.reg(ir.IrKind.kindScalar)
+		let r = fn.b.f.newAddress()
 		self.emit(block, x: ir.newSlotAddr(r, slot: slot))
 		return r
 	end 'address'
 
 	function fieldAddress(mutates self, block ir.BlockID, of ir.Reg, offset Count) returns ir.Reg
-		let r = self.reg(ir.IrKind.kindScalar)
+		let r = fn.b.f.newAddress()
 		self.emit(block, x: ir.newFieldAddr(r, obj: of, offset: offset, place: ir.rawArea()))
 		return r
 	end 'fieldAddress'
 
-	// throughCell is the word after a store in a slot of numbers and a load of it.
-	function throughCell(mutates self, block ir.BlockID, word ir.Reg) returns ir.Reg
-		let cell = fn.b.f.newSlot(ir.IrKind.kindScalar)
-		self.store(block, slot: cell, src: word, borrow: false)
-		let r = self.reg(ir.IrKind.kindScalar)
+	// throughCell is the address after a store in a slot of addresses and a load of it.
+	function throughCell(mutates self, block ir.BlockID, address ir.Reg) returns ir.Reg
+		let cell = fn.b.f.newFormSlot(ir.RegForm.address)
+		self.store(block, slot: cell, src: address, borrow: false)
+		let r = fn.b.f.newAddress()
 		self.emit(block, x: ir.newLoadSlot(r, slot: cell))
 		return r
 	end 'throughCell'
@@ -148,11 +142,11 @@ type OwnedFn
 	function fieldOf(mutates self, block ir.BlockID, holder ir.Reg, moved bool) returns ir.Reg
 		let r = self.reg(ir.IrKind.kindManaged)
 		if moved 'moved'
-			let at = self.reg(ir.IrKind.kindScalar)
+			let at = fn.b.f.newAddress()
 			self.emit(block, x: ir.newFieldAddr(at, obj: holder, offset: 0, place: ir.rawArea()))
-			self.emit(block, x: ir.newMoveAt(r, addr: at, place: ir.rawAccess()))
+			self.emit(block, x: ir.newMoveAt(r, addr: at, place: managedAt()))
 		end 'moved' else 'loaded'
-			self.emit(block, x: ir.newLoadField(r, obj: holder, offset: 0, place: ir.rawAccess()))
+			self.emit(block, x: ir.newLoadField(r, obj: holder, offset: 0, place: managedAt()))
 		end 'loaded'
 		return r
 	end 'fieldOf'
@@ -172,7 +166,7 @@ type OwnedFn
 	// fillLent stores a new value in the field that reading read.
 	function fillLent(mutates self, block ir.BlockID)
 		let next = self.made(block)
-		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false, place: ir.rawAccess()))
+		self.emit(block, x: ir.newStoreField(lent, offset: 0, src: next, borrow: false, place: managedAt()))
 	end 'fillLent'
 
 	// call is a call of target with args, whose result is dst and whose error is err, ir.noReg for either it has not.
@@ -196,7 +190,7 @@ type OwnedFn
 
 	// tested ends block in a branch on whether r holds nothing: to empty where it is 0, and to full where it is not.
 	function tested(mutates self, block ir.BlockID, r ir.Reg, full ir.BlockID, empty ir.BlockID)
-		let zero = fn.konst(block, value: 0)
+		let zero = fn.nothing(block, form: fn.b.f.formAt(r))
 		fn.branchOn(block, op: ir.CmpOp.cmpNe, left: r, right: zero, ifTrue: full, ifFalse: empty)
 	end 'tested'
 
@@ -288,13 +282,12 @@ type OwnedFn
 		let only = behaviour.block()
 		if not asReply 'owned'
 			behaviour.fn.b.f.ownedParams = secondParam
-			let given = behaviour.reg(ir.IrKind.kindManaged)
-			behaviour.emit(only, x: ir.newLoadParam(given, param: 1))
+			let given = behaviour.fn.loadedParam(only, param: 1, form: ir.RegForm.managed)
 			behaviour.drop(only, r: given)
 		end 'owned'
 		behaviour.ret(only)
 		var body = behaviour.fn.b.finish()
-		body.received = ast.GivenBox.laid(ir.rawBox(p, box: ast.BodyBox.message, count: 2))
+		body.received = ast.GivenBox.laid(ir.boxOfForms(p, box: ast.BodyBox.message, forms: [ir.RegForm.number, ir.RegForm.managed]))
 		return fn.b.body(body)
 	end 'carrier'
 
@@ -347,6 +340,11 @@ type OwnedFn
 		self.breaks(p, label: label, want: ast.StringList.create(0))
 	end 'keeps'
 end 'OwnedFn'
+
+// managedAt is the access of memory that holds a box.
+function managedAt() returns ir.Placed
+	return ir.rawAccess(ir.IrKind.kindManaged)
+end 'managedAt'
 
 function expectBroken(p ast.Project, f ir.IrFunction, label String, want ast.StringList)
 	expectJudged(p, f: f, label: label, want: want, untold: ast.StringList.create(0))
@@ -438,7 +436,8 @@ type Straight
 
 	static function new(conv ast.Convention = ast.Convention.convLet) returns Straight
 		var p = ir.irProject()
-		var entry = ir.interpEntry(p, name: "first", convs: ir.ConvList from [ast.Convention.convLet])
+		var entry = ir.arrayEntry(p, name: "first", convs: ir.ConvList from [ast.Convention.convLet])
+		entry.retTy = entry.paramTypeAt(0)
 		entry.result = ast.ResultConv.resultBorrowed
 		let lends = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 		let (takes, looks, changes) = calledEachWay(p)
@@ -467,11 +466,11 @@ type Straight
 		var at = ir.noReg
 		for i in 0 upto steps.count() 'steps'
 			let step = stepNamed(steps.get(i))
-			let given = self.given(b, step: step)
+			var given = self.given(b, step: step)
 			if step == Step.make then made = given
 			match step 'step'
 				make then b.emit(block, x: ir.newAlloc(given, bytes: boxBytes, ty: b.ty, drop: 0))
-				param then b.emit(block, x: ir.newLoadParam(given, param: 0))
+				param then given = b.loaded(block, kind: ir.IrKind.kindManaged)
 				call then b.call(block, target: makes, args: noArgs(), dst: given)
 				part then b.call(block, target: lends, args: ir.regs1(held), dst: given)
 				nothing then b.emit(block, x: ir.newConst(given, value: 0))
@@ -485,9 +484,9 @@ type Straight
 				move then b.emit(block, x: ir.newMoveSlot(given, slot: slot, vacant: false))
 				dropSlot then b.dropSlot(block, slot: slot)
 				address then at = b.address(block, slot: slot)
-				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held, place: ir.rawAccess()))
-				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false, place: ir.rawAccess()))
-				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at, place: ir.rawAccess()))
+				storeAt then b.emit(block, x: ir.newStoreAt(at, src: held, place: managedAt()))
+				loadAt then b.emit(block, x: ir.newLoadAt(given, addr: at, filled: false, place: managedAt()))
+				moveAt then b.emit(block, x: ir.newMoveAt(given, addr: at, place: managedAt()))
 				dropAt then b.emit(block, x: ir.newDropAt(at, ty: b.ty))
 				take then b.call(block, target: takes, args: ir.regs1(held))
 				look then b.call(block, target: looks, args: ir.regs1(held))
@@ -505,7 +504,6 @@ type Straight
 	function given(mutates b OwnedFn, step Step) returns ir.Reg
 		return match step 'step'
 			make or
-			param or
 			call or
 			part or
 			nothing or
@@ -514,7 +512,8 @@ type Straight
 			loadAt or
 			moveAt gives b.reg(ir.IrKind.kindManaged)
 			tag gives b.reg(ir.IrKind.kindTagged)
-			area gives b.reg(ir.IrKind.kindScalar)
+			area gives b.fn.b.f.newAddress()
+			param or
 			drop or
 			dropMade or
 			store or
@@ -537,8 +536,11 @@ function called(mutates p ast.Project, conv ast.Convention) returns ast.FuncID
 	return ir.arrayFunction(p, name: "called", convs: ir.ConvList from [conv])
 end 'called'
 
+// maker is a function that gives an array it makes, declared but for its body.
 function maker(mutates p ast.Project) returns ast.FuncID
-	return ir.interpFunction(p, name: "make", convs: ir.convs0())
+	var entry = ir.interpEntry(p, name: "make", convs: ir.convs0())
+	entry.retTy = ir.arrayType(p, element: p.builtins.countTy)
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 end 'maker'
 
 function noArgs() returns ir.RegList
@@ -556,7 +558,11 @@ function handingOn(consumes fn ir.BpFn, dropped bool, throws bool) returns Owned
 	let start = b.block()
 	let v = b.made(start)
 	if dropped then b.drop(start, r: v)
-	b.fn.b.terminate(start, t: ir.newThrow(v) if throws else ir.newRet(v))
+	if throws 'throws'
+		b.fn.b.terminate(start, t: ir.newThrow(v))
+	end 'throws' else 'returns'
+		b.fn.returns(start, value: v)
+	end 'returns'
 	return b
 end 'handingOn'
 
@@ -609,7 +615,7 @@ function endless(mutates p ast.Project, again ir.Word) returns OwnedFn
 	b.jump(body, target: start)
 	let v = b.made(after)
 	b.drop(after, r: v)
-	b.fn.b.terminate(after, t: ir.newRet(v))
+	b.fn.returns(after, value: v)
 	return b
 end 'endless'
 
@@ -1087,7 +1093,7 @@ function partial(mutates p ast.Project, dropped bool) returns OwnedFn
 	let start = b.block()
 	let box = b.made(start)
 	let part = b.made(start)
-	b.emit(start, x: ir.newStoreField(box, offset: 0, src: part, borrow: false, place: ir.rawAccess()))
+	b.emit(start, x: ir.newStoreField(box, offset: 0, src: part, borrow: false, place: managedAt()))
 	let moved = b.fieldOf(start, holder: box, moved: true)
 	b.drop(start, r: box)
 	if dropped then b.drop(start, r: moved)
@@ -1431,10 +1437,10 @@ function receiving(mutates p ast.Project, value ReceiverForm, error ReceiverForm
 	return b
 end 'receiving'
 
-// refusedReceiving requires the call of receiving to be refused for what alone.
+// refusedReceiving requires the call of receiving, some of which the IR's verifier refuses too, to be refused for what alone.
 function refusedReceiving(mutates p ast.Project, label String, value ReceiverForm, error ReceiverForm, what String)
-	var b = receiving(p, value: value, error: error)
-	b.breaks(p, label: label, want: ["{what} is received by no register of its kind: instruction 0 (Call) of b0"])
+	let b = receiving(p, value: value, error: error)
+	expectBroken(p, f: b.fn.b.clone().finish(), label: label, want: ["{what} is received by no register of its kind: instruction 0 (Call) of b0"])
 end 'refusedReceiving'
 
 test 'what a call gives its caller to own is received by a register of its kind'
@@ -1475,7 +1481,7 @@ function unreceived(mutates p ast.Project, throughTable bool, taken bool) return
 	let start = b.block()
 	let holder = b.made(start)
 	let v = b.reg(ir.IrKind.kindManaged)
-	let sig = ir.FloatSignature.words()
+	let sig = ir.signatureAsMade(b.fn.b.f, holder: holder, args: noArgs(), dst: v)
 	var call = b.fn.b.callValueInstr(v, target: holder, args: noArgs(), sig: sig, owns: table.noArgs)
 	if throughTable then call = b.fn.b.callWitness(v, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: holder, args: noArgs(), err: ir.noReg, sig: sig, owns: table.noArgs, lends: false)
 	if taken then call.dst = ir.noReg
@@ -1511,17 +1517,17 @@ function aliased(mutates p ast.Project, by Alias, dropped bool) returns OwnedFn
 	let next = b.block()
 	let held = b.filledSlot(start)
 	let at = b.address(start, slot: held)
-	var other = b.fn.param(next)
+	let other = b.fn.addressParam(next)
 	var passed = other
 	match by 'by'
 		param then passed = at
 		field then passed = b.fieldAddress(start, of: at, offset: 0)
-		cell then passed = b.throughCell(start, word: at)
+		cell then passed = b.throughCell(start, address: at)
 	end 'by'
 	b.fn.jumpTo(start, target: next, args: ir.regs1(passed))
 	if dropped then b.emit(next, x: ir.newDropAt(other, ty: b.ty))
 	let second = b.made(next)
-	b.emit(next, x: ir.newStoreAt(other, src: second, place: ir.rawAccess()))
+	b.emit(next, x: ir.newStoreAt(other, src: second, place: managedAt()))
 	b.dropSlot(next, slot: held)
 	b.ret(next)
 	return b
@@ -1563,7 +1569,7 @@ function reaching(mutates p ast.Project, by Reached) returns OwnedFn
 	let first = b.address(start, slot: other)
 	let second = b.address(start, slot: held)
 	let within = b.fieldAddress(start, of: second, offset: 8)
-	let at = b.fn.param(next)
+	let at = b.fn.addressParam(next)
 	b.flagged(start, ifTrue: left, ifFalse: right)
 	b.fn.jumpTo(left, target: next, args: ir.regs1(within if by == Reached.inside else first))
 	b.fn.jumpTo(right, target: next, args: ir.regs1(within if by == Reached.inside else second))
@@ -1852,25 +1858,25 @@ function passedFar(mutates p ast.Project, how FarCall, consumed bool, dropped bo
 	var b = OwnedFn.main(p)
 	let start = b.block()
 	let v = b.made(start)
-	let zero = b.fn.konst(start, value: 0)
+	let empty = b.nothing(start, kind: ir.IrKind.kindManaged)
 	let holder = b.made(start)
 	// The closure, or the interface value, is place 0 of its call, so the arguments after it are one fewer.
 	let first = 0 as Count if how == FarCall.started else 1 as Count
 	var args = ir.RegList.create(0)
 	for _ in first upto farPlace 'before'
-		args.push(zero)
+		args.push(empty)
 	end 'before'
 	args.push(v)
 	let places = farPlace + 1
 	let held = farPlace if consumed else farPlace - 1
 	let owns = table.withArg(table.noArgs, place: held, places: places, wide: b.fn.b.f.wideArgs)
-	let sig = ir.FloatSignature.words()
+	let sig = ir.signatureAsMade(b.fn.b.f, holder: holder, args: args)
 	// The function a coroutine starts only reads its parameters.
 	var convs = ir.ConvList.create(0)
 	for _ in 0 upto places 'params'
 		convs.push(ast.Convention.convLet)
 	end 'params'
-	let started = ir.interpFunction(p, name: "started", convs: convs)
+	let started = ir.arrayFunction(p, name: "started", convs: convs)
 	let promise = b.reg(ir.IrKind.kindManaged)
 	let call = match how 'how'
 		ofValue gives b.fn.b.callValueInstr(ir.noReg, target: holder, args: args, sig: sig, owns: owns)
@@ -1919,8 +1925,7 @@ function farParameter(mutates p ast.Project, drops Count, loaded bool = true) re
 		b.ret(start)
 		return b
 	end 'unloaded'
-	let given = b.reg(ir.IrKind.kindManaged)
-	b.emit(start, x: ir.newLoadParam(given, param: farPlace))
+	let given = b.fn.loadedParam(start, param: farPlace, form: ir.RegForm.managed)
 	for _ in 0 upto drops 'drops'
 		b.drop(start, r: given)
 	end 'drops'

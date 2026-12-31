@@ -205,8 +205,9 @@ function holdWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState)
 	l.firstWordSlot = l.b.f.slots.count()
 	for i in 0 upto l.words.count() 'words'
 		let t = wordType(p, ms: ms, f: l.fn, word: l.words.placeAt(i))
-		let slot = l.b.f.newSlot(IrKind.kindScalar, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar))
-		let given = newReg(l, kind: IrKind.kindScalar)
+		let form = formOfType(p, ms: ms, t: t)
+		let slot = l.b.f.newFormSlot(form, bits: variableBits(p, ms: ms, t: t, kind: IrKind.kindScalar))
+		let given = newFormReg(l, form: form)
 		emit(l, i: newLoadParam(given, param: l.words.placeAt(i)))
 		emit(l, i: newStoreSlot(slot, src: given, borrow: false))
 	end 'words'
@@ -238,7 +239,7 @@ function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes
 	var elements = RegList.create(0)
 	for i in 0 upto l.words.elementCount() 'elements'
 		if thrown 'nothing'
-			elements.push(konst(l, value: 0 as Word))
+			elements.push(nothing(l, form: elementForm(p, ms: ms, tuple: tuple, index: i)))
 			continue 'elements'
 		end 'nothing'
 		let place = fieldOf(l, p: p, ms: ms, owner: tuple, index: i)
@@ -259,14 +260,19 @@ function giveBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes
 	return newRet(argAt(elements, index: 0))
 end 'giveBack'
 
-// takeElements takes, right behind the call just emitted, whose result is first, the count elements of the tuple it returns in
+// elementForm is what the register of the element at index of a tuple is made as that comes back in registers.
+function elementForm(p ast.Project, ms ast.ModuleState, tuple ast.TypeID, index Count) returns RegForm
+	return formOfKind(IrKind.kindScalar, what: elementHolds(p.builtins, tt: ms.types, reads: p.types, tuple: tuple, index: index))
+end 'elementForm'
+
+// takeElements takes, right behind the call just emitted, whose result is first, the count elements of the type tuple it returns in
 // registers, and gives them all; none where count is 0.
-function takeElements(mutates l Lowerer, first Reg, count Count) returns RegList
+function takeElements(mutates l Lowerer, p ast.Project, ms ast.ModuleState, tuple ast.TypeID, first Reg, count Count) returns RegList
 	var elements = RegList.create(0)
 	if count == 0 then return elements
 	elements.push(first)
 	for i in 1 upto count 'elements'
-		let element = newReg(l, kind: IrKind.kindScalar)
+		let element = newFormReg(l, form: elementForm(p, ms: ms, tuple: tuple, index: i))
 		emit(l, i: newTakeElement(element, element: i))
 		elements.push(element)
 	end 'elements'
@@ -467,7 +473,7 @@ end 'nowHolds'
 function takeWordsBack(mutates l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID, args RegList, held HeldWords)
 	var taken = RegList.create(0)
 	for i in 0 upto l.callWords.count() 'takewords'
-		let word = newReg(l, kind: IrKind.kindScalar)
+		let word = newFormReg(l, form: formOfType(p, ms: ms, t: wordType(p, ms: ms, f: callee, word: l.callWords.placeAt(i))))
 		emit(l, i: newTakeWord(word, param: l.callWords.placeAt(i)))
 		taken.push(word)
 	end 'takewords'

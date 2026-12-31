@@ -320,30 +320,39 @@ function rtFunctionsText(t Types, runtime RuntimeTable, built Built) returns Str
 	end 'functions'
 	let fnsSplit = output.splitRows("rtFunctions", params: "b ast.Builtins, mutates fns RtFunctionList", args: "b, fns: fns", rows: rows)
 	sb = "{sb}{fnsSplit.body}\treturn fns\nend 'rtFunctions'\n{fnsSplit.parts}"
-	sb = "{sb}\n// rtGivesString is whether the function that defines an entry returns a String, which a call of it gives in a\n// register of that kind.\nfunction rtGivesString(r Rt) returns bool\n\treturn match r 'entry'\n"
-	var strs = StringArray.create(0)
-	var others = StringArray.create(0)
-	others.push("rtNone")
-	for e in runtime.entries 'entries'
-		if givesString(built, name: e.name) 'string'
-			strs.push("rt{e.name}")
-		end 'string' else 'other'
-			others.push("rt{e.name}")
-		end 'other'
-	end 'entries'
-	if strs.count() > 0 then sb = "{sb}\t\t{output.joined(strs, separator: " or\n\t\t")} gives true\n"
-	if others.count() > 0 then sb = "{sb}\t\t{output.joined(others, separator: " or\n\t\t")} gives false\n"
-	return "{sb}\tend 'entry'\nend 'rtGivesString'\n"
+	sb = "{sb}\n// rtGives is what a call holds that calls the function that defines an entry, by the type that the function declares its result of.\nfunction rtGives(r Rt) returns Representation\n\treturn match r 'entry'\n"
+	for what in EntryResult.allCases 'results'
+		var names = StringArray.create(0)
+		if what == EntryResult.word then names.push("rtNone")
+		for e in runtime.entries 'entries'
+			if entryResultOf(built, name: e.name) == what then names.push("rt{e.name}")
+		end 'entries'
+		if names.count() > 0 then sb = "{sb}\t\t{output.joined(names, separator: " or\n\t\t")} gives Representation.{what.name}\n"
+	end 'results'
+	return "{sb}\tend 'entry'\nend 'rtGives'\n"
 end 'rtFunctionsText'
 
-// givesString is whether the runtime's function that defines the entry of the name returns a String.
-function givesString(built Built, name String) returns bool
-	var result = false
+// EntryResult is what a function of the runtime gives, named as the representations of the IR (ir.Representation) are.
+enum EntryResult
+	string
+	dataAddress
+	taggedReference
+	codeReference
+	word
+end 'EntryResult'
+
+// entryResultOf is what the runtime's function that defines the entry of the name gives, a word for an entry that none defines.
+function entryResultOf(built Built, name String) returns EntryResult
 	for r in built.rtFuncs 'functions'
-		if r.entry.name == name then result = r.result.name == stringName
+		if r.entry.name != name then continue 'functions'
+		if r.result.name == stringName then return EntryResult.string
+		if r.result.name == "Address" then return EntryResult.dataAddress
+		if r.result.name == "TaggedAddress" then return EntryResult.taggedReference
+		if r.result.name == "Code" then return EntryResult.codeReference
+		return EntryResult.word
 	end 'functions'
-	return result
-end 'givesString'
+	return EntryResult.word
+end 'entryResultOf'
 
 // intrinsicsText is maxon-bin/ir's dispatch from an intrinsic to its lowering: the call of its runtime entry with its arguments
 // as words where its rows name one, and otherwise the function that the lowerer defines for it.

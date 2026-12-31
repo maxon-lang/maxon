@@ -1031,6 +1031,32 @@ test 'an edge leaving a branch on the negated or the swapped comparison goes pas
 	expectCompare(others, op: ir.CmpOp.cmpGe, label: "other operands")
 end 'an edge leaving a branch on the negated or the swapped comparison goes past the join that repeats it'
 
+// The join repeats the entry's test, and the block where its sides meet reads through the address that the join takes, which each moved edge
+// leaves in a slot.
+test 'an address that a join takes is one still past the edges threaded past it'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let fork = Fork.open(b)
+	let first = b.loadedParam(fork.entry, param: 2, form: ir.RegForm.address)
+	let second = b.loadedParam(fork.entry, param: 3, form: ir.RegForm.address)
+	b.branchOn(fork.entry, op: ir.CmpOp.cmpLt, left: fork.x, right: fork.y, ifTrue: fork.onTrue, ifFalse: fork.onFalse)
+	b.jumpTo(fork.onTrue, target: fork.join, args: ir.regs1(first))
+	b.jumpTo(fork.onFalse, target: fork.join, args: ir.regs1(second))
+	let from = b.addressParam(fork.join)
+	let yes = b.block()
+	let no = b.block()
+	b.branchOn(fork.join, op: ir.CmpOp.cmpLt, left: fork.x, right: fork.y, ifTrue: yes, ifFalse: no)
+	let last = b.block()
+	b.jumpTo(yes, target: last, args: ir.RegList.create(0))
+	b.jumpTo(no, target: last, args: ir.RegList.create(0))
+	let word = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(last, i: ir.newLoadRaw(word, addr: from, width: ir.RawWidth.width64))
+	b.returns(last, value: word)
+	var f = b.b.finish()
+	if not threaded(f) then panic("address: nothing was threaded")
+	ir.expectVerified("address", p: p, f: f, optimized: false)
+end 'an address that a join takes is one still past the edges threaded past it'
+
 // An edge that passes a constant into a block that compares its parameter and branches goes to the side the constant takes;
 // the edge that passes what the entry tested, of which its branch says nothing that decides the test, is kept.
 test 'an edge passing a constant through a block of a compare and a branch is threaded'

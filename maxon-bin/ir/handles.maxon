@@ -135,14 +135,16 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	var dst = noReg
 	if c.info(p).replyKept then dst = newReg(l, kind: IrKind.kindManaged)
 	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info(p).failure)
-	let floats = argumentFloats(l, p: p, ms: ms, c: c)
+	var sig = requirementSignature(l, p: p, ms: ms, params: c.info(p).paramSpecs, conv: ast.ResultConv.resultOwned, result: ast.noType)
+	// The stub gives the promise of the reply that the sender keeps.
+	if c.info(p).replyKept then sig.passes.result = Representation.dataAddress
 	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info(p).fn, kept: c.info(p).replyKept)
 	let places = args.count() + 1
 	var owns = ownershipOf(ast.Convention.convLet, places: places, wide: l.b.f.wideArgs)
 	for i in 0 upto args.count() 'moved'
 		owns = withArgument(owns, place: i + 1, places: places, conv: ast.Convention.convConsumes, wide: l.b.f.wideArgs)
 	end 'moved'
-	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: FloatSignature.make(floats, result: false), owns: owns, lends: false)
+	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: sig, owns: owns, lends: false)
 	emit(l, i: call)
 	// The stub has the arguments now, and drops them itself where the send fails.
 	popPending(l, n: mark)
@@ -165,7 +167,8 @@ function lowerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let received = try receivedInterface(l, p: p, ms: ms, c: c) otherwise return stopHandle(l, p: p, ms: ms, c: c, handle: recv)
 	let slot = stopSlot(p, ms: ms, handleTy: received)
 	let owns = ownershipOf(ast.Convention.convLet, places: 1, wide: l.b.f.wideArgs)
-	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: FloatSignature.make(table.noArgs, result: false), owns: owns, lends: false)
+	let sig = requirementSignature(l, p: p, ms: ms, params: ast.ParamSpecList.create(0), conv: ast.ResultConv.resultOwned, result: ast.noType)
+	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: sig, owns: owns, lends: false)
 	emit(l, i: call)
 	return konst(l, value: 0 as Word)
 end 'lowerStop'
@@ -193,7 +196,7 @@ function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID,
 	// A send that fails gives its error to the caller, the send through the interface handle.
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
-	let handle = paramReg(l, index: 0 as Count, kind: IrKind.kindScalar)
+	let handle = paramReg(l, index: 0 as Count, form: RegForm.number)
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub.sendsTo).clone()
 	var info = stubSend(p, ms: ms, stub: fn)
 	info.body = stubBody(l, p: p, ms: ms, stub: fn)
@@ -207,9 +210,9 @@ function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID,
 	var captures = RegList.create(0)
 	for i in 0 upto stub.params.count() 'params'
 		let ty = stub.paramTypeAt(i)
-		let kind = holderKind(l, p: p, ms: ms, t: ty)
-		let v = paramReg(l, index: i + 1, kind: kind)
-		if owning(kind) 'owned'
+		let form = holderForm(l, p: p, ms: ms, t: ty)
+		let v = paramReg(l, index: i + 1, form: form)
+		if owning(form.kind()) 'owned'
 			let drop = dropType(l, p: p, ms: ms, t: ty)
 			l.pending.push(PendingDrop.ofReg(v, ty: drop))
 		end 'owned'

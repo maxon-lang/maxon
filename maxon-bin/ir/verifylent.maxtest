@@ -77,7 +77,7 @@ type LendTrial
 
 	// placeOf is the address of the place that lender lends, as by has it.
 	function placeOf(mutates self, lender ast.FuncID, by LentBy) returns Reg
-		let address = fn.b.f.newReg(IrKind.kindScalar)
+		let address = fn.b.f.newAddress()
 		let none = RegList.create(0)
 		match by 'by'
 			callByName then callsLender(fn, lender: lender, address: address)
@@ -109,9 +109,9 @@ type LendTrial
 	function awaitsStart(mutates self, lender ast.FuncID, dst Reg)
 		var body = bodyOf(interpFunction(p, name: "started", convs: convs0()), encloses: false)
 		body.b.f.startBody = StartBody.make(StartParamList.create(0), errTy: ast.noType)
-		let lent = body.b.f.newReg(IrKind.kindScalar)
+		let lent = body.b.f.newAddress()
 		callsLender(body, lender: lender, address: lent)
-		body.b.terminate(block(0), t: newRet(lent))
+		body.returns(block(0), value: lent)
 		var made = body.b.clone().finish()
 		made.received = ast.GivenBox.laid(boxOf(p, box: ast.BodyBox.environment, held: ast.HeldPartList.create(0), purpose: p.layoutPurpose()))
 		let index = fn.b.body(made)
@@ -123,11 +123,12 @@ type LendTrial
 
 	function callsValue(mutates self, address Reg)
 		let room = roomIn(fn)
-		self.callsValueOf(moves, args: regs2(address, b: room))
+		self.callsValueOf(moves, args: regs2(address, b: room), dst: fn.b.f.newAddress())
 	end 'callsValue'
 
 	function callsClosure(mutates self, address Reg)
 		var body = bodyOf(lendee(p, name: "main.closure", t: number, conv: ast.Convention.convMutates, leads: LeadingWord.closure), encloses: false)
+		body.b.f.passes = signatureOfForms([RegForm.managed, RegForm.address], result: Representation.word, wide: body.b.f.wideArgs)
 		body.returnsConstant(block(0), value: 0)
 		let index = fn.b.body(body.b.clone().finish())
 		let value = fn.b.f.newReg(IrKind.kindManaged)
@@ -139,7 +140,8 @@ type LendTrial
 	function callsTable(mutates self, address Reg)
 		let method = lendee(p, name: "method", t: number, conv: ast.Convention.convMutates, gives: spot, leads: LeadingWord.receiver)
 		let room = roomIn(fn)
-		callsMethod(fn, p: p, method: method, args: regs2(address, b: room))
+		let given = fn.b.f.newAddress()
+		callsMethod(fn, p: p, method: method, args: regs2(address, b: room), dst: given, lends: false)
 	end 'callsTable'
 
 	function captures(mutates self, address Reg)
@@ -156,7 +158,7 @@ type LendTrial
 	function starts(mutates self, address Reg)
 		var body = bodyOf(interpFunction(p, name: "started", convs: convs0()), encloses: false)
 		body.b.f.startBody = StartBody.make(StartParamList from [StartParam.make(number, access: ParamAccess.changes)], errTy: ast.noType)
-		let given = body.loadedParam(block(0), param: 0)
+		let given = body.loadedParam(block(0), param: 0, form: RegForm.address)
 		let lends = self.lendsIn(body, address: given, box: addressBox(p, box: ast.BodyBox.environment))
 		let index = fn.b.body(lends)
 		let promise = fn.b.f.newReg(IrKind.kindManaged)
@@ -178,9 +180,8 @@ type LendTrial
 	// lendsGiven is a body that is given box, reads the address in it as a place of the kind kind, and lends moves the place there.
 	function lendsGiven(mutates self, kind StoragePlaceKind, box ast.BodyLayout) returns IrFunction
 		var body = bodyOf(interpFunction(p, name: "body", convs: convs0()), encloses: kind == StoragePlaceKind.environment)
-		let from = body.b.f.newReg(IrKind.kindManaged)
-		body.b.emit(block(0), i: newLoadParam(from, param: 0))
-		let given = body.b.f.newReg(IrKind.kindScalar)
+		let from = body.loadedParam(block(0), param: 0, form: RegForm.managed)
+		let given = body.b.f.newAddress()
 		let part = box.partAt(0)
 		let at = placedAt(body.b.placeNumber(StoragePlace.make(kind, owner: ast.noType, holding: part.holding)), access: partAccess(part))
 		body.b.emit(block(0), i: newLoadField(given, obj: from, offset: part.offset, place: at))
@@ -234,14 +235,14 @@ end 'addressBox'
 // lentSlotOf is the address of a new slot of fn that is moved as bits says.
 function lentSlotOf(mutates fn BpFn, bits AccessCode) returns Reg
 	let slot = fn.b.f.newSlot(IrKind.kindScalar, bits: bits)
-	let address = fn.b.f.newReg(IrKind.kindScalar)
+	let address = fn.b.f.newAddress()
 	fn.b.emit(block(0), i: newSlotAddr(address, slot: slot))
 	return address
 end 'lentSlotOf'
 
 // roomIn is an area of the frame of fn that a record of three numbers fits in.
 function roomIn(mutates fn BpFn) returns Reg
-	let room = fn.b.f.newReg(IrKind.kindScalar)
+	let room = fn.b.f.newAddress()
 	let area = fn.b.frameArea(room, bytes: 24)
 	fn.b.emit(block(0), i: area)
 	return room
@@ -273,18 +274,20 @@ function awaitsPromise(mutates fn BpFn, promise Reg, dst Reg, symbol Rt)
 end 'awaitsPromise'
 
 function callsMade(mutates fn BpFn, value Reg, args RegList, dst Reg = noReg)
-	let call = fn.b.callValueInstr(dst, target: value, args: args, sig: FloatSignature.words(), owns: table.noArgs)
+	let sig = signatureAsMade(fn.b.f, holder: value, args: args, dst: dst)
+	let call = fn.b.callValueInstr(dst, target: value, args: args, sig: sig, owns: table.noArgs)
 	fn.b.emit(block(0), i: call)
 end 'callsMade'
 
-// callsMethod has the first block of fn call method through the table of an interface value that it makes. A call that is
-// given dst lends its result.
-function callsMethod(mutates fn BpFn, p ast.Project, method ast.FuncID, args RegList, dst Reg = noReg)
+// callsMethod has the first block of fn call method through the table of an interface value that it makes. One that
+// lends says so gives a place that the method lends.
+function callsMethod(mutates fn BpFn, p ast.Project, method ast.FuncID, args RegList, dst Reg, lends bool = true)
 	let value = fn.konst(block(0), value: 0)
 	let boxed = fn.b.f.newReg(IrKind.kindManaged)
 	let made = fn.b.frameBox(boxed, t: WitnessTable.make("table", concrete: p.builtins.countTy, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method]), src: value)
 	fn.b.emit(block(0), i: made)
-	let call = fn.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: boxed, args: args, err: noReg, sig: FloatSignature.words(), owns: table.noArgs, lends: dst != noReg)
+	let sig = signatureAsMade(fn.b.f, holder: boxed, args: args, dst: dst)
+	let call = fn.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: 0, recv: boxed, args: args, err: noReg, sig: sig, owns: table.noArgs, lends: lends)
 	fn.b.emit(block(0), i: call)
 end 'callsMethod'
 
@@ -316,7 +319,7 @@ function lentFrom(purpose ast.LayoutPurpose, text bool) returns (LendTrial, Reg)
 	let lent = trial.p.builtins.stringTy if text else array
 	let decl = lendee(trial.p, name: "gives", t: lent, conv: ast.Convention.convMutates)
 	trial.fn = bodyOf(decl, encloses: false)
-	let given = trial.fn.loadedParam(block(0), param: 0)
+	let given = trial.fn.loadedParam(block(0), param: 0, form: RegForm.address)
 	return (trial, given)
 end 'lentFrom'
 
@@ -378,14 +381,14 @@ test 'the place that a function lends is as wide as its declaration says, whiche
 			let lender = lenderOf(trial.p, t: trial.number if isNumber else trial.p.builtins.stringTy)
 			// A field of a record that the lender makes, whose address may leave it.
 			var body = bodyOf(lender, encloses: false)
-			let record = body.konst(block(0), value: 0)
+			let record = body.nothing(block(0), form: RegForm.managed)
 			let place = StoragePlace.make(StoragePlaceKind.part, owner: trial.spot, holding: ast.HoldingKind.word, index: 1)
-			let field = body.b.f.newReg(IrKind.kindScalar)
+			let field = body.b.f.newAddress()
 			var offsets = ast.LayoutOffsets.create(0)
 			ast.emittedPlaces(trial.p, tt: ast.TypeSlot.none(), t: trial.spot, run: ast.ContentRun.parts, places: offsets)
 			let at = placedAt(body.b.placeNumber(place), access: accessOf(trial.p, tt: ast.TypeSlot.none(), t: trial.number, holding: ast.HoldingKind.word, within: trial.spot))
 			body.b.emit(block(0), i: newFieldAddr(field, obj: record, offset: table.itemAt(offsets, at: 1), place: at))
-			body.b.terminate(block(0), t: newRet(field))
+			body.returns(block(0), value: field)
 			let lends = bpProblems(trial.p, f: body.b.clone().finish()).joined(separator: "\n")
 			if isNumber then table.assertEqStr(lends, expected: "", label: "{label}, by its lender")
 			if not isNumber then expectSaid(lends, label: "{label}, by its lender", fragment: "lends its caller an address that is one of {number}, where one of u128 is lent")
@@ -423,9 +426,9 @@ let lentStrides = [1, 2, 3, 4, 8, 16, 24, 40]
 
 // lentElementOf is the address of an element of bytes bytes.
 function lentElementOf(mutates fn BpFn, bytes Count) returns Reg
-	let array = fn.emptyManaged(block(0))
+	let array = fn.nothing(block(0), form: RegForm.managed)
 	let index = fn.konst(block(0), value: 0)
-	let address = fn.b.f.newReg(IrKind.kindScalar)
+	let address = fn.b.f.newAddress()
 	fn.b.emit(block(0), i: newElemAddr(address, arr: array, index: index, stride: bytes, inPlace: false, units: false))
 	return address
 end 'lentElementOf'
@@ -438,11 +441,11 @@ test 'an address that is one of places of two widths by the way to it is lent to
 	let left = trial.fn.block()
 	let right = trial.fn.block()
 	let meets = trial.fn.block()
-	let either = trial.fn.param(meets)
+	let either = trial.fn.addressParam(meets)
 	trial.fn.b.terminate(block(0), t: newBranch(yes, ifTrue: left, ifFalse: right))
 	trial.fn.jumpTo(left, target: meets, args: regs1(number))
 	trial.fn.jumpTo(right, target: meets, args: regs1(word))
-	let room = trial.fn.b.f.newReg(IrKind.kindScalar)
+	let room = trial.fn.b.f.newAddress()
 	let area = trial.fn.b.frameArea(room, bytes: 24)
 	trial.fn.b.emit(meets, i: area)
 	let call = trial.fn.b.call(noReg, target: trial.moves, args: regs2(either, b: room), area: noReg, err: noReg, sig: FloatSignature.words())
@@ -459,10 +462,10 @@ typealias PlacedIn = function(LendTrial) returns StoragePlace
 function readProblem(purpose ast.LayoutPurpose, shift Count, signed bool, split bool, placed PlacedIn, number PlaceNumber = 1) returns String
 	var trial = LendTrial.over(purpose)
 	_ = trial.fn.b.placeNumber(placed(trial))
-	let array = trial.fn.emptyManaged(block(0))
+	let array = trial.fn.nothing(block(0), form: RegForm.managed)
 	let index = trial.fn.konst(block(0), value: 0)
 	let into = trial.fn.b.f.newReg(IrKind.kindScalar)
-	let data = trial.fn.b.f.newReg(IrKind.kindScalar)
+	let data = trial.fn.b.f.newAddress()
 	if split then trial.fn.b.emit(block(0), i: newBuffer(data, src: array))
 	trial.fn.b.emit(block(0), i: newElemAt(into, data: data, index: index, shift: shift, disp: 1, filled: false, signed: signed, place: number) if split else newElemLoad(into, arr: array, index: index, shift: shift, filled: false, signed: signed, place: number))
 	return trial.problems()

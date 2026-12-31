@@ -79,7 +79,7 @@ function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let stub = valueStubOf(p, ms: ms, code: bound, given: witnesses)
 	let target = checkedCallee(l, p: p, ms: ms, target: stub)
 	let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
-	let v = newReg(l, kind: kindOfType(p, ms: ms, t: t))
+	let v = newFormReg(l, form: formOfType(p, ms: ms, t: t))
 	emitCall(l, p: p, ms: ms, dst: v, target: target, args: RegList.create(0), err: noReg)
 	return v
 end 'storedCall'
@@ -359,7 +359,7 @@ function visitCondExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		l.mergeConds.push(e as Count)
 		l.mergeConds.push(taken)
 	end 'collection'
-	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
+	let result = l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: typ))
 	let a = l.b.newBlock()
 	let b = l.b.newBlock()
 	let join = l.b.newBlock()
@@ -643,10 +643,10 @@ function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		address or
 		packed panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
-	let addr = newReg(l, kind: IrKind.kindScalar)
+	let addr = newAddress(l)
 	let place = partPlace(l, p: p, ms: ms, owner: owner, index: index, holding: holding)
 	emit(l, i: newFieldAddr(addr, obj: obj, offset: ast.partOffset(ms.types, reads: p.types, layout: layout, index: index), place: place))
-	let x = newReg(l, kind: kind)
+	let x = newFormReg(l, form: placedForm(kind, at: place))
 	emit(l, i: newMoveAt(x, addr: addr, place: place))
 	return x
 end 'elementTaken'
@@ -717,7 +717,7 @@ end 'literalElement'
 // where the tuple holds them, and else the word or the value it holds.
 function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, layout ast.StorageLayout, index Count, t ast.TypeID) returns Reg
 	let offset = ast.partOffset(ms.types, reads: p.types, layout: layout, index: index)
-	let x = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	let x = newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
 	let (holding, place) = heldPart(l, p: p, ms: ms, owner: owner, index: index)
 	match holding 'holding'
 		inPlace then emit(l, i: newFieldAddr(x, obj: obj, offset: offset, place: place))
@@ -859,7 +859,7 @@ function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if not isByRef(l, local: loc) 'byValue'
 		let owner = ownerOf(l, id: id, isSelf: loc.isSelf)
 		if owner != noSlot then return ownedRead(l, p: p, ms: ms, slot: slotIndex(owner), e: e)
-		return paramReg(l, index: loc.paramIndex, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
+		return paramReg(l, index: loc.paramIndex, form: formOf(l, p: p, ms: ms, t: loc.ty))
 	end 'byValue'
 	return refRead(l, p: p, ms: ms, loc: loc)
 end 'localRead'
@@ -920,7 +920,7 @@ end 'partAgain'
 // where the let of it ran, which the slot visitCondExpr kept holds.
 function refitMerge(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, merge ast.NodeID) returns Reg
 	let cond = load(l, slot: mergeCondSlot(l, merge: merge))
-	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)))
+	let result = l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)))
 	let a = l.b.newBlock()
 	let b = l.b.newBlock()
 	let join = l.b.newBlock()
@@ -955,7 +955,7 @@ end 'storeRefit'
 // to skip, and a borrow otherwise. A field whose words are the record's own is their address, which the record lends:
 // whoever keeps the value copies the words.
 function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, moves bool) returns Reg
-	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	let d = newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
 	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	let (holding, place) = heldPart(l, p: p, ms: ms, owner: record, index: index)
 	match holding 'holding'
@@ -977,7 +977,7 @@ end 'loadField'
 // loadOwnField is the value of a field the record holds in its form: moved out or borrowed, as loadField says.
 function loadOwnField(mutates l Lowerer, d Reg, obj Reg, offset Count, moves bool, place Placed)
 	if moves and owning(regKind(l, v: d)) 'move'
-		let addr = newReg(l, kind: IrKind.kindScalar)
+		let addr = newAddress(l)
 		emit(l, i: newFieldAddr(addr, obj: obj, offset: offset, place: place))
 		emit(l, i: newMoveAt(d, addr: addr, place: place))
 		return
@@ -1057,7 +1057,7 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		let mark = l.pending.count()
 		let v = visitExpr(l, p: p, ms: ms, e: e)
 		popPending(l, n: mark)
-		let slot = ownedSlot(l, p: p, ms: ms, v: v, kind: IrKind.kindManaged, t: ty)
+		let slot = ownedSlot(l, p: p, ms: ms, v: v, t: ty)
 		return slotAddr(l, slot: slot)
 	end 'temporary'
 	// A method of a library's type lends 'self' on to a parameter that never replaces it (check.requireWholeStays), and any other
@@ -1269,7 +1269,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	end 'bound'
 	var dst as Reg
 	if loads 'address'
-		dst = newReg(l, kind: IrKind.kindScalar)
+		dst = newAddress(l)
 	end 'address' else 'result'
 		dst = callResult(l, p: p, ms: ms, node: node)
 	end 'result'
@@ -1315,7 +1315,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let lends = conv == ast.ResultConv.resultBorrowed
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 		let area = pushWitnessArea(l, p: p, ms: ms, args: rest, result: conv, t: result)
-		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
+		let sig = requirementSignature(l, p: p, ms: ms, params: c.info(p).paramSpecs, conv: conv, result: result, byAddress: lendsByAddressAt(l, p: p, ms: ms, node: c.node))
 		let owns = requirementOwnership(l, info: c.info(p))
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info(p).selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
@@ -1335,20 +1335,25 @@ function pushWitnessArea(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return area
 end 'pushWitnessArea'
 
-// argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,
-// by their place; the parameters are those of the requirement, as the call sees them.
-function argumentFloats(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns table.ArgSet
-	var floats = table.noArgs
-	let places = requirementPlaces(c.info(p))
-	for i in 0 upto c.info(p).paramSpecs.count() 'params'
-		let t = applyType(l, p: p, ms: ms, t: c.info(p).paramSpecAt(i).ty)
-		if passesFloat(p, ms: ms, conv: c.info(p).paramSpecAt(i).conv, t: t) then floats = table.withArg(floats, place: i + 1, places: places, wide: l.b.f.wideArgs)
+// requirementSignature is the signature of a call through the table of an interface value, by the requirement as the call sees it, which the
+// declaration of every method that meets it has, the types of the interface value bound: the interface value first, whose own value the call
+// gives the method in its place and never as a float, since no float meets an interface, then the parameters params, and the area of the
+// result where the requirement takes one. result is the type of what the call gives, noType for nothing, whose address it gives where byAddress.
+function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, params ast.ParamSpecList, conv ast.ResultConv, result ast.TypeID, byAddress bool = false) returns FloatSignature
+	let takesArea = result != ast.noType and ast.takesResultArea(ms.types, reads: p.types, result: conv, t: result)
+	let places = params.count() + (2 if takesArea else 1)
+	var sig = FloatSignature.byHolder(places, takesArea: takesArea, wide: l.b.f.wideArgs)
+	for i in 0 upto params.count() 'params'
+		let t = applyType(l, p: p, ms: ms, t: params.get(i).ty)
+		sig.takes(p, ms: ms, conv: params.get(i).conv, t: t, place: i + 1, places: places, wide: l.b.f.wideArgs)
 	end 'params'
-	return floats
-end 'argumentFloats'
+	sig.returned(p, ms: ms, t: result, lends: conv == ast.ResultConv.resultBorrowed)
+	if byAddress then sig.passes.result = Representation.dataAddress
+	return sig
+end 'requirementSignature'
 
 // requirementPlaces is how many arguments of a call through a table say something: the value the box holds, then the
-// parameters. The area of a result, which follows them, is a word that the callee only writes.
+// parameters. The area of a result, which follows them, is one that the callee only writes.
 function requirementPlaces(info ast.CallInfo) returns Count
 	return info.paramSpecs.count() + 1
 end 'requirementPlaces'
@@ -1363,15 +1368,6 @@ function requirementOwnership(mutates l Lowerer, info ast.CallInfo) returns tabl
 	end 'params'
 	return owns
 end 'requirementOwnership'
-
-// requirementSignature is the float signature of a call through the table of an interface value: the value the box holds
-// first, never a float, since no float meets an interface, then the requirement's parameters as the call sees them, the
-// types of the interface value bound, which the declaration of every method that meets the requirement has. lends and
-// result are whether the requirement lends and the type of what the call gives.
-function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, lends bool, result ast.TypeID) returns FloatSignature
-	let args = argumentFloats(l, p: p, ms: ms, c: c)
-	return FloatSignature.make(args, result: not lends and ast.isAnyFloat(ms.types, reads: p.types, t: result))
-end 'requirementSignature'
 
 // lentInByte is whether a place of the type t, which the body names, that a call lends by address is one byte wide: where
 // an array keeps an element of the type in a byte (holding, inElement). Such a place is read and written one byte at a
@@ -1730,8 +1726,8 @@ end 'takesSelfThroughBound'
 function callResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns Reg
 	let callTy = exprType(p, module: l.module, node: node)
 	if callTy == p.builtins.voidTy then return noReg
-	if lendsByAddressAt(l, p: p, ms: ms, node: node) then return newReg(l, kind: IrKind.kindScalar)
-	return newReg(l, kind: kindOf(l, p: p, ms: ms, t: callTy))
+	if lendsByAddressAt(l, p: p, ms: ms, node: node) then return newAddress(l)
+	return newFormReg(l, form: formOf(l, p: p, ms: ms, t: callTy))
 end 'callResult'
 
 // lendsByAddressAt is whether the call at node is given the address of the place it lends (ast.lendsByAddress), the
@@ -2004,7 +2000,7 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
 	if not owning(kindOfType(p, ms: ms, t: ty)) then return v
-	let d = newReg(l, kind: kindOfType(p, ms: ms, t: ty))
+	let d = newFormReg(l, form: formOfType(p, ms: ms, t: ty))
 	emitCopy(l, dst: d, src: v, ty: ty)
 	return d
 end 'copyValue'
@@ -2084,7 +2080,7 @@ end 'untaggedPayload'
 // emptyCaseValue is the case without a payload of the union t held as its payload's managed word or String words: the null
 // form's 0 or the String niche, which owns nothing.
 function emptyCaseValue(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Reg
-	let d = newReg(l, kind: kindOfType(p, ms: ms, t: t))
+	let d = newFormReg(l, form: formOfType(p, ms: ms, t: t))
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionNull then emit(l, i: newConst(d, value: 0 as Word))
 		unionString then emit(l, i: newStrNiche(d))
@@ -2367,7 +2363,7 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		byValue then break 'selection'
 	end 'selection'
 	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
-	let sel = selectStart(l, kind: IrKind.kindScalar, index: index, count: count)
+	let sel = selectStart(l, form: RegForm.number, index: index, count: count)
 	for i in 0 upto count 'each'
 		selectArm(l, s: sel, i: i)
 		let raw = rawNumber(l, p: p, ms: ms, origin: origin, index: i)
@@ -2401,7 +2397,7 @@ function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let cases = ast.rawCasesBuilt(p, ms: ms, origin: origin, named: named)
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	let elsewhere = exchange(l.writtenElsewhere, value: true)
-	let sel = selectStart(l, kind: kindOfType(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: origin)), index: index, count: cases.count())
+	let sel = selectStart(l, form: formOfType(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: origin)), index: index, count: cases.count())
 	for (arm, i) in cases.enumerated() 'each'
 		selectArm(l, s: sel, i: arm as Count)
 		pushScope(l, block: false)
@@ -2418,7 +2414,7 @@ end 'builtRawValue'
 // datumSelect is the raw value of the case that index says, when every case's is a datum of the executable's data.
 function datumSelect(mutates l Lowerer, index Reg, consumes ds DatumList) returns Reg
 	let kind = (try ds.get(0) otherwise panic("ir: the raw value of a union with no case")).kind()
-	let sel = selectStart(l, kind: kind, index: index, count: ds.count())
+	let sel = selectStart(l, form: formOfKind(kind), index: index, count: ds.count())
 	var each = ds
 	for i in 0 upto each.count() 'each'
 		selectArm(l, s: sel, i: i)
@@ -2430,7 +2426,7 @@ end 'datumSelect'
 
 // names is the name of the case that index says, as a string of the executable.
 function names(mutates l Lowerer, index Reg, names ast.StringList) returns Reg
-	let sel = selectStart(l, kind: IrKind.kindString, index: index, count: names.count())
+	let sel = selectStart(l, form: RegForm.string, index: index, count: names.count())
 	for i in 0 upto names.count() 'each'
 		selectArm(l, s: sel, i: i)
 		let v = strReg(l, value: names.get(i))
@@ -2455,9 +2451,9 @@ type Select
 	end 'targetAt'
 end 'Select'
 
-// selectStart ends the block with the switch over index, which has an arm for each of count values.
-function selectStart(mutates l Lowerer, kind IrKind, index Reg, count Count) returns Select
-	let result = l.b.f.newSlot(kind)
+// selectStart ends the block with the switch over index, which has an arm for each of count values, held in a slot made as form.
+function selectStart(mutates l Lowerer, form RegForm, index Reg, count Count) returns Select
+	let result = l.b.f.newFormSlot(form)
 	let join = l.b.newBlock()
 	var targets = BlockIDList.create(0)
 	for i in 0 upto count 'arms'

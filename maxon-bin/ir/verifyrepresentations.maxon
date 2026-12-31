@@ -1,0 +1,720 @@
+// The verifier's rules of what registers hold (Representation). Each is made as something, and never found out from its uses, so every
+// instruction is held to giving its register what the register is made as, and to being given what it reads: a load, a store and an atomic
+// step reach memory by an address, a call goes to a reference to code or to a closure, arithmetic is of numbers but for an address moved by
+// one and the distance of two, and what a place, a slot, a parameter and a captured value hold is what is written there and read. An edge
+// passes a parameter what it holds. A call passes what the code that runs takes and takes what it gives, each word by itself: the number of
+// the words alone says nothing.
+//
+// A number becomes an address, and an address a number, in two ways. The operations that take a String (StrBytes and StrPtr) give the address
+// that its first word is, a number, which may hold the String's own bytes; and a Convert, which only the runtime's source says
+// (__Raw.addressBits and addressFromBits), gives a word of one as the other.
+
+// tellsWordsApart is whether a function is held to the difference between a number, an address and a reference to code, as all code is but the
+// runtime's source and its tests, whose primitives take and give an address and a reference to code as a Count: there the three are one word
+// to each rule. They are held to the rest, and to this too once they name each by its type.
+function tellsWordsApart(inRuntime bool) returns bool
+	return not inRuntime
+end 'tellsWordsApart'
+
+// representationFaults adds to problems what f, the function name, breaks of the rules. tellsApart is tellsWordsApart of it, and defs where its
+// registers are defined.
+function representationFaults(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, name String, f IrFunction, tellsApart bool, defs Defs, mutates problems ast.StringList)
+	// Where the steps between the two were taken out, a register may be read as either.
+	var held = HeldRegisters.new(tellsApart and f.conversions != Conversions.forgotten, addressBytes: ast.emittedAddressBytes(p))
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			held.instr(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k, defs: defs)
+			held.tell("{name}: {opcodeName(f.instrAt(k).op)}, instruction {k} of b{b}, ", problems: problems)
+		end 'instrs'
+		held.term(f, b: b)
+		held.tell("{name}: b{b} ", problems: problems)
+	end 'blocks'
+end 'representationFaults'
+
+// representationText is how a problem names what a register or a place holds.
+function representationText(what Representation) returns String
+	return match what 'what'
+		word gives "a number"
+		dataAddress gives "an address"
+		codeReference gives "a reference to code"
+		taggedReference gives "a tagged word"
+		string gives "a String"
+		wide gives "a value held in place"
+		vector or
+		vector256 gives "a vector"
+	end 'what'
+end 'representationText'
+
+// fitsCount is whether the representation is one that the runtime's source holds in a Count.
+function fitsCount(what Representation) returns bool
+	return match what 'what'
+		word or
+		dataAddress or
+		codeReference gives true
+		taggedReference or
+		string or
+		wide or
+		vector or
+		vector256 gives false
+	end 'what'
+end 'fitsCount'
+
+// heldInWord is whether r holds one word that it does not own the case of a union by: a number, an address, a reference to code, or a tagged
+// reference by its type alone.
+function heldInWord(f IrFunction, r Reg) returns bool
+	return fitsCount(f.holdsAt(r)) or f.formAt(r) == RegForm.reference
+end 'heldInWord'
+
+// Wanted is what an operation wants of all that it reads: a number, one word of any kind, or anything but a vector.
+enum Wanted
+	number
+	oneWord
+	noVector
+end 'Wanted'
+
+// HeldRegisters holds the instructions of one function to the rules, and faults are what the one looked at last breaks.
+type HeldRegisters
+	var tellsApart as bool
+	// addressBytes is how many bytes an address, a tagged reference or a reference to code takes in memory.
+	var addressBytes as Count
+	var faults as ast.StringList
+	var scratch as RegList
+
+	static function new(tellsApart bool, addressBytes Count) returns HeldRegisters
+		return HeldRegisters{tellsApart: tellsApart, addressBytes: addressBytes, faults: ast.StringList.create(0), scratch: RegList.create(0)}
+	end 'new'
+
+	// tell adds the faults to problems, each behind where, and forgets them.
+	function tell(mutates self, where String, mutates problems ast.StringList)
+		if faults.isEmpty() then return
+		for fault in faults 'faults'
+			problems.push("{where}{fault}")
+		end 'faults'
+		faults.clear()
+	end 'tell'
+
+	// agree is whether a register that holds a may stand where b is wanted.
+	function agree(a Representation, b Representation) returns bool
+		return a == b or (not tellsApart and fitsCount(a) and fitsCount(b))
+	end 'agree'
+
+	// takes holds an instruction to reading what in r, and makes to giving it in dst, a register or noReg.
+	function takes(mutates self, f IrFunction, r Reg, what Representation, as String)
+		if not self.agree(f.holdsAt(r), b: what) then faults.push("reads %{r}, {representationText(f.holdsAt(r))}, as {as}, which is {representationText(what)}")
+	end 'takes'
+
+	function makes(mutates self, f IrFunction, dst Reg, what Representation)
+		if dst != noReg and not self.agree(f.holdsAt(dst), b: what) then faults.push("gives {representationText(what)} in %{dst}, which is made as {representationText(f.holdsAt(dst))}")
+	end 'makes'
+
+	function base(mutates self, f IrFunction, r Reg)
+		self.takes(f, r: r, what: Representation.dataAddress, as: "the address of memory")
+	end 'base'
+
+	function number(mutates self, f IrFunction, r Reg)
+		self.takes(f, r: r, what: Representation.word, as: "a number")
+	end 'number'
+
+	// alike holds two operands to holding the same.
+	function alike(mutates self, f IrFunction, a Reg, b Reg)
+		if not self.agree(f.holdsAt(a), b: f.holdsAt(b)) then faults.push("has %{a}, {representationText(f.holdsAt(a))}, beside %{b}, {representationText(f.holdsAt(b))}")
+	end 'alike'
+
+	// read holds each register that x reads, from the one at from on, to what the operand wants.
+	function read(mutates self, f IrFunction, x Instr, from Count, wants Wanted)
+		scratch.clear()
+		instrReads(f, x: x, out: scratch)
+		for i in from upto scratch.count() 'reads'
+			let r = argAt(scratch, index: i)
+			let kept = match wants 'wants'
+				number gives false
+				oneWord gives heldInWord(f, r: r)
+				noVector gives not isVectorKind(f.kindAt(r))
+			end 'wants'
+			if not kept then self.number(f, r: r)
+		end 'reads'
+	end 'read'
+
+	// numbers holds x to an operation of numbers, which reads and gives nothing else.
+	function numbers(mutates self, f IrFunction, x Instr)
+		self.read(f, x: x, from: 0, wants: Wanted.number)
+		self.makes(f, dst: x.dst, what: Representation.word)
+	end 'numbers'
+
+	// oneWord holds r to being one word of any kind.
+	function oneWord(mutates self, f IrFunction, r Reg)
+		if not heldInWord(f, r: r) then self.number(f, r: r)
+	end 'oneWord'
+
+	// turns holds an operation that makes into of its one operand, which holds what.
+	function turns(mutates self, f IrFunction, src Reg, what Representation, dst Reg, into Representation)
+		self.takes(f, r: src, what: what, as: "its operand")
+		self.makes(f, dst: dst, what: into)
+	end 'turns'
+
+	// indexed holds an operation of the memory at address and a number, by, which gives into.
+	function indexed(mutates self, f IrFunction, address Reg, by Reg, dst Reg, into Representation)
+		self.base(f, r: address)
+		self.number(f, r: by)
+		self.makes(f, dst: dst, what: into)
+	end 'indexed'
+
+	// field holds a read of memory at the place at into dst, and wrote a write of src there.
+	function field(mutates self, f IrFunction, base Reg, at Placed, dst Reg)
+		self.base(f, r: base)
+		self.makes(f, dst: dst, what: accessHolds(accessIn(at)))
+	end 'field'
+
+	function wrote(mutates self, f IrFunction, address Reg, at Placed, src Reg)
+		self.base(f, r: address)
+		self.takes(f, r: src, what: accessHolds(accessIn(at)), as: "what the place holds")
+	end 'wrote'
+
+	// raw holds a raw access at address that moves r.
+	function raw(mutates self, f IrFunction, address Reg, r Reg, width RawWidth)
+		self.base(f, r: address)
+		self.rawMoves(f, r: r, width: width)
+	end 'raw'
+
+	function exchanged(mutates self, f IrFunction, x Instr)
+		self.raw(f, address: atomicExchangeAddr(x), r: atomicExchangeSrc(x), width: RawWidth.width64)
+		if x.dst != noReg then self.alike(f, a: x.dst, b: atomicExchangeSrc(x))
+	end 'exchanged'
+
+	function compareExchanged(mutates self, f IrFunction, x Instr)
+		scratch.clear()
+		instrReads(f, x: x, out: scratch)
+		let address = argAt(scratch, index: 0)
+		let expected = argAt(scratch, index: 1)
+		let desired = argAt(scratch, index: 2)
+		self.raw(f, address: address, r: expected, width: RawWidth.width64)
+		self.alike(f, a: expected, b: desired)
+		if x.dst != noReg then self.alike(f, a: x.dst, b: expected)
+	end 'compareExchanged'
+
+	// compared holds two operands that are compared to holding the same, and dst, a register or noReg, to a number.
+	function compared(mutates self, f IrFunction, a Reg, b Reg, dst Reg)
+		self.oneWord(f, r: a)
+		self.alike(f, a: a, b: b)
+		self.makes(f, dst: dst, what: Representation.word)
+	end 'compared'
+
+	// chosen holds the two words that a select chooses from, and what it gives, to holding the same.
+	function chosen(mutates self, f IrFunction, x Instr)
+		self.oneWord(f, r: selectCond(x))
+		self.alike(f, a: selectIfTrue(x), b: selectIfFalse(x))
+		self.alike(f, a: x.dst, b: selectIfTrue(x))
+	end 'chosen'
+
+	function collectionRead(mutates self, f IrFunction, src Reg, of Collection, index Reg, dst Reg)
+		self.turns(f, src: src, what: collectionHeld(of), dst: dst, into: Representation.word)
+		self.number(f, r: index)
+	end 'collectionRead'
+
+	function lanes(mutates self, f IrFunction, low Reg, high Reg)
+		self.number(f, r: low)
+		self.number(f, r: high)
+	end 'lanes'
+
+	// stringMade holds the first word of a String to an address or a number, which may be its own bytes.
+	function stringMade(mutates self, f IrFunction, x Instr)
+		if f.holdsAt(strMakeBytes(x)) != Representation.dataAddress then self.number(f, r: strMakeBytes(x))
+		self.number(f, r: strMakeWord(x))
+		self.makes(f, dst: x.dst, what: Representation.string)
+	end 'stringMade'
+
+	// dropped holds src to a value that may be dropped or thrown: a number, or one that its owner holds.
+	function dropped(mutates self, f IrFunction, src Reg)
+		let form = f.formAt(src)
+		if form != RegForm.number and not owning(form.kind()) then self.number(f, r: src)
+	end 'dropped'
+
+	function takenAt(mutates self, f IrFunction, x Instr)
+		self.base(f, r: takeAtAddr(x))
+		self.alike(f, a: x.dst, b: takeAtSrc(x))
+	end 'takenAt'
+
+	function owned(mutates self, f IrFunction, x Instr)
+		self.turns(f, src: ownedArray(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
+		if x.op == Opcode.opOwnAt then self.base(f, r: ownAtBase(x))
+	end 'owned'
+
+	function returned(mutates self, f IrFunction, value Reg)
+		if not isVectorKind(f.kindAt(value)) then self.takes(f, r: value, what: f.passes.result, as: "the function's result")
+	end 'returned'
+
+	// rawMoves holds r to what a raw access of width moves: a number, or, in the bytes that one takes in memory, an address, a tagged reference
+	// or a reference to code.
+	function rawMoves(mutates self, f IrFunction, r Reg, width RawWidth)
+		if rawWidthBytes(width) == addressBytes and heldInWord(f, r: r) then return
+		self.takes(f, r: r, what: Representation.word, as: "the {rawWidthText(width)} bits of a raw access")
+	end 'rawMoves'
+
+	// passed holds the count arguments from start on to the signature sig, whose sets are of wide, of the code that of names, and dst
+	// to its result.
+	function passed(mutates self, f IrFunction, start Count, count Count, sig Signature, wide table.WideArgs, dst Reg, of String)
+		for i in 0 upto count 'args'
+			let r = f.argAt(try start + i otherwise panic("ir: an argument past the pool"))
+			let what = sig.holdsAt(i, wide: wide)
+			if not self.agree(f.holdsAt(r), b: what) then faults.push("passes {representationText(f.holdsAt(r))}, %{r}, for argument {i}, which {of} takes as {representationText(what)}")
+		end 'args'
+		if dst != noReg and not self.agree(f.holdsAt(dst), b: sig.result) then faults.push("takes the result as {representationText(f.holdsAt(dst))}, which {of} gives as {representationText(sig.result)}")
+	end 'passed'
+
+	// signed holds what a call says of its arguments from from up to count by its signature sig to the code that the function shows it to call,
+	// whose signature shown is of shownWide and whose parameter i is the argument i + shift. An argument before from is what the call finds the
+	// code by.
+	function signed(mutates self, f IrFunction, sig Signature, count Count, shown Signature, shownWide table.WideArgs, from Count, shift Count, of String)
+		for i in from upto count 'args'
+			let said = sig.holdsAt(i, wide: f.wideArgs)
+			let what = shown.holdsAt(try i - shift otherwise panic("ir: a parameter before the first"), wide: shownWide)
+			if not self.agree(said, b: what) then faults.push("says that argument {i} is {representationText(said)}, which {of} takes as {representationText(what)}")
+		end 'args'
+		if not self.agree(sig.result, b: shown.result) then faults.push("says that it is given {representationText(sig.result)}, and {of} gives {representationText(shown.result)}")
+	end 'signed'
+
+	// declared is the signature of the function fid by its declaration, whose sets are of wide.
+	function declared(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, fid ast.FuncID, mutates wide table.WideArgs) returns Signature
+		return funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid, wide: wide).passes.clone()
+	end 'declared'
+
+	// byDeclaration holds a call by name of callee, of count arguments from start on, to its declaration.
+	function byDeclaration(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, callee ast.FuncID, start Count, count Count, dst Reg)
+		var wide = table.WideArgs.none
+		let sig = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callee, wide: wide)
+		self.passed(f, start: start, count: count, sig: sig, wide: wide, dst: dst, of: "its callee's declaration")
+	end 'byDeclaration'
+
+	// started holds an async call to the declaration of its callee, whose result its promise has.
+	function started(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr)
+		self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: asyncCallee(f, x: x), start: asyncArgsStart(x), count: asyncArgsCount(x), dst: noReg)
+		self.makes(f, dst: x.dst, what: Representation.dataAddress)
+	end 'started'
+
+	// calledBy holds a call of the code that the first of its count arguments from start on finds, as what that holds and as says, to its
+	// signature sig, which of names, and gives the instruction that makes that argument, noDef where none does.
+	function calledBy(mutates self, f IrFunction, start Count, count Count, sig Signature, what Representation, as String, dst Reg, of String, defs Defs) returns Index
+		let holder = f.argAt(start)
+		self.takes(f, r: holder, what: what, as: as)
+		self.passed(f, start: start, count: count, sig: sig, wide: f.wideArgs, dst: dst, of: of)
+		return defs.instrAt(regIndex(holder))
+	end 'calledBy'
+
+	function callValue(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
+		let count = callValueArgsCount(x)
+		let sig = callSignature(f, x: x)
+		let made = self.calledBy(f, start: callValueArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the closure that it calls", dst: x.dst, of: "its function type", defs: defs)
+		if made == noDef then return
+		let by = f.instrAt(made as Count).clone()
+		if by.op == Opcode.opClosure or by.op == Opcode.opFrameClosure or by.op == Opcode.opBodyValue 'closure'
+			let body = madeBody(f, x: by)
+			self.signed(f, sig: sig, count: count, shown: f.bodyAt(body).passes, shownWide: f.bodyAt(body).wideArgs, from: 0, shift: 0, of: "its closure's body")
+		end 'closure' else if by.op == Opcode.opFuncValue 'named'
+			var wide = table.WideArgs.none
+			let shown = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: funcValueCallee(f, x: by), wide: wide)
+			self.signed(f, sig: sig, count: count, shown: shown, shownWide: wide, from: 1, shift: 1, of: "the function it holds")
+		end 'named'
+	end 'callValue'
+
+	function callWitness(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
+		let count = callWitnessArgsCount(x)
+		let sig = callSignature(f, x: x)
+		let made = self.calledBy(f, start: callWitnessArgsStart(x), count: count, sig: sig, what: Representation.dataAddress, as: "the interface value whose method it calls", dst: x.dst, of: "the requirement", defs: defs)
+		if made == noDef then return
+		let by = f.instrAt(made as Count).clone()
+		if by.op != Opcode.opBox and by.op != Opcode.opFrameBox then return
+		let t = boxTable(f, x: by) if by.op == Opcode.opBox else frameBoxTable(f, x: by)
+		var wide = table.WideArgs.none
+		let shown = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: t.methodAt(callWitnessSlot(x)), wide: wide)
+		self.signed(f, sig: sig, count: count, shown: shown, shownWide: wide, from: 1, shift: 0, of: "the method of its interface value's table")
+	end 'callWitness'
+
+	function callCode(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
+		let count = callCodeArgsCount(x)
+		let sig = callSignature(f, x: x)
+		let made = self.calledBy(f, start: callCodeArgsStart(x), count: count, sig: sig, what: Representation.codeReference, as: "the code that it calls", dst: x.dst, of: "its signature", defs: defs)
+		if made == noDef then return
+		let by = f.instrAt(made as Count).clone()
+		if by.op == Opcode.opBodyAddress 'body'
+			let body = bodyAddressBody(f, x: by)
+			self.signed(f, sig: sig, count: count, shown: f.bodyAt(body).passes, shownWide: f.bodyAt(body).wideArgs, from: 1, shift: 1, of: "the body it calls")
+		end 'body' else if by.op == Opcode.opCodeAddress 'function'
+			var wide = table.WideArgs.none
+			let shown = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: codeAddressCallee(f, x: by), wide: wide)
+			self.signed(f, sig: sig, count: count, shown: shown, shownWide: wide, from: 1, shift: 1, of: "the function it calls")
+		end 'function'
+	end 'callCode'
+
+	// gathered holds the count registers from start on to the parts of the box that the body at body is given them in, of which the first skip
+	// are none of theirs, and dst to gives: the address of what holds them, but for a message whose sender waits.
+	function gathered(mutates self, f IrFunction, body Count, start Count, count Count, skip Count, dst Reg, gives Representation)
+		self.makes(f, dst: dst, what: gives)
+		let box = f.bodyAt(body).received.clone()
+		if box.count() == 0 then return
+		let layout = box.layout()
+		for i in 0 upto count 'values'
+			let r = f.argAt(try start + i otherwise panic("ir: an argument past the pool"))
+			let what = representationOf(layout.partAt(try i + skip otherwise panic("ir: a value past the box")).holding)
+			if not self.agree(f.holdsAt(r), b: what) then faults.push("gives {representationText(f.holdsAt(r))}, %{r}, for value {i} of its body's box, which holds {representationText(what)} there")
+		end 'values'
+	end 'gathered'
+
+	// boxed holds value to what the box of the interface value of the table t has for one of the table's type.
+	function boxed(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f IrFunction, t WitnessTable, value Reg, dst Reg)
+		self.takes(f, r: value, what: passedAs(p.builtins, tt: tt, reads: reads, t: t.concrete), as: "the contents of the interface value")
+		self.makes(f, dst: dst, what: Representation.dataAddress)
+	end 'boxed'
+
+	// tagged holds a sum or a mask of a word that is a tagged reference by its type alone (RegForm.reference): the tag is a number added to the
+	// address and taken from it again, and a mask leaves the one or the other. It is false for any other operation.
+	function tagged(mutates self, f IrFunction, x Instr) returns bool
+		let from = f.formAt(binLeft(x))
+		let into = f.formAt(x.dst)
+		let op = binOp(x)
+		let tags = into == RegForm.reference and op == BinOp.binAdd
+		let untags = from == RegForm.reference and op == BinOp.binSub
+		let masks = from == RegForm.reference and op == BinOp.binAnd
+		if not tags and not untags and not masks then return false
+		if tags then self.takes(f, r: binLeft(x), what: Representation.dataAddress, as: "the address that it tags")
+		if untags or (masks and into == RegForm.address) then self.makes(f, dst: x.dst, what: Representation.dataAddress)
+		if masks and into != RegForm.address then self.makes(f, dst: x.dst, what: Representation.word)
+		self.number(f, r: binRight(x))
+		return true
+	end 'tagged'
+
+	// sum holds an addition or a subtraction to numbers, to an address moved by a number, or to the distance of two addresses.
+	function sum(mutates self, f IrFunction, x Instr)
+		if self.tagged(f, x: x) then return
+		let left = f.holdsAt(binLeft(x))
+		let right = f.holdsAt(binRight(x))
+		let adds = binOp(x) == BinOp.binAdd
+		if not tellsApart or (adds and left == Representation.word) 'number'
+			// The address that a number moves may be the right operand of an addition.
+			self.number(f, r: binLeft(x))
+			if right == Representation.dataAddress 'moved'
+				self.makes(f, dst: x.dst, what: Representation.dataAddress)
+				return
+			end 'moved'
+			self.number(f, r: binRight(x))
+			self.makes(f, dst: x.dst, what: Representation.word)
+			return
+		end 'number'
+		if left != Representation.dataAddress 'numbers'
+			self.numbers(f, x: x)
+			return
+		end 'numbers'
+		if not adds and right == Representation.dataAddress 'distance'
+			self.makes(f, dst: x.dst, what: Representation.word)
+			return
+		end 'distance'
+		self.number(f, r: binRight(x))
+		self.makes(f, dst: x.dst, what: Representation.dataAddress)
+	end 'sum'
+
+	// constant holds a constant of a register of numbers to any value, and one of any other to 0, which is no address, no code and no value, or
+	// to the poison that the sanitizer's tests compare a word with. The tag alone, of a tagged reference to nothing, is any.
+	function constant(mutates self, f IrFunction, x Instr)
+		let what = f.holdsAt(x.dst)
+		let value = constValue(x)
+		if value == 0 or value == poisonWord or f.formAt(x.dst) == RegForm.reference or self.agree(what, b: Representation.word) then return
+		faults.push("gives the number {value} in %{x.dst}, which is made as {representationText(what)}")
+	end 'constant'
+
+	function instr(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, defs Defs)
+		let x = f.instrAt(k).clone()
+		match x.op 'op'
+			opNone or
+			opLazyArg or
+			opLazyRead or
+			opLazyRelease panic("ir: a {x.op.name} in what the verifier is given")
+			opConst then self.constant(f, x: x)
+			opStr or
+			opStrNiche then self.makes(f, dst: x.dst, what: Representation.string)
+			opDatum or
+			opSlotAddr or
+			opGlobalAddr or
+			opFramePointer or
+			opThreadContext or
+			opAlloc or
+			opFuncValue or
+			opBodyValue or
+			opFrameArea then self.makes(f, dst: x.dst, what: Representation.dataAddress)
+			opCodeAddress or
+			opBodyAddress then self.makes(f, dst: x.dst, what: Representation.codeReference)
+			opLoadSlot or
+			opMoveSlot then self.makes(f, dst: x.dst, what: f.slotFormAt(instrSlot(x)).holds())
+			opStoreSlot then self.takes(f, r: storeSlotSrc(x), what: f.slotFormAt(storeSlotSlot(x)).holds(), as: "what the slot holds")
+			opLoadParam then self.param(f, x: x)
+			opSyscall or
+			opExitProcess or
+			opMemoryGrow or
+			opTally or
+			opSpinPause or
+			opCalleeStackDepth or
+			opFBin or
+			opFCmp or
+			opFUnary or
+			opIntToFloat or
+			opFloatToInt or
+			opF32Bin or
+			opF32Cmp or
+			opF32Unary or
+			opIntToF32 or
+			opF32ToInt or
+			opF32Widen or
+			opF64Narrow or
+			opNeg or
+			opComplement or
+			opNot or
+			opTrailingZeros or
+			opByteSwap or
+			opRotateLeft or
+			opCarry or
+			opRotateLeft32 or
+			opGuard or
+			opCpuid or
+			opXgetbv or
+			opArm64Crc32 or
+			opFrameWipe or
+			opDropSlot then self.numbers(f, x: x)
+			opGiveWord then self.takes(f, r: giveWordSrc(x), what: f.passes.holdsAt(giveWordParam(x), wide: f.wideArgs), as: "the word of the parameter that it gives back")
+			opTakeWord then self.takenWord(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, k: k)
+			opGiveElement then self.takes(f, r: giveElementSrc(x), what: elementHolds(p.builtins, tt: tt, reads: reads, tuple: ast.funcEntry(ft, funcReads: funcReads, f: f.decl).retTy, index: giveElementElement(x)), as: "the element of its result")
+			opTakeElement then self.makes(f, dst: x.dst, what: elementHolds(p.builtins, tt: tt, reads: reads, tuple: ast.funcEntry(ft, funcReads: funcReads, f: calledBefore(f, k: k)).retTy, index: takeElementElement(x)))
+			opLoadField then self.field(f, base: loadFieldObj(x), at: x.placed(), dst: x.dst)
+			opLoadAt then self.field(f, base: loadAtAddr(x), at: x.placed(), dst: x.dst)
+			opMoveAt then self.field(f, base: moveAtAddr(x), at: x.placed(), dst: x.dst)
+			opLoadByteAt then self.field(f, base: loadByteAtAddr(x), at: x.placed(), dst: x.dst)
+			opStoreField then self.wrote(f, address: storeFieldObj(x), at: x.placed(), src: storeFieldSrc(x))
+			opStoreAt then self.wrote(f, address: storeAtAddr(x), at: x.placed(), src: storeAtSrc(x))
+			opStoreByteAt then self.wrote(f, address: storeByteAtAddr(x), at: x.placed(), src: storeByteAtSrc(x))
+			opFieldAddr then self.turns(f, src: fieldAddrObj(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
+			opLoadGlobal then self.makes(f, dst: x.dst, what: Representation.word)
+			opLoadRaw then self.raw(f, address: loadRawAddr(x), r: x.dst, width: loadRawWidth(x))
+			opStoreRaw then self.raw(f, address: storeRawAddr(x), r: storeRawSrc(x), width: storeRawWidth(x))
+			opLoadAcquire then self.raw(f, address: loadAcquireAddr(x), r: x.dst, width: RawWidth.width64)
+			opStoreRelease then self.raw(f, address: storeReleaseAddr(x), r: storeReleaseSrc(x), width: RawWidth.width64)
+			opAtomicAdd then self.added(f, x: x)
+			opAtomicExchange then self.exchanged(f, x: x)
+			opCompareExchange then self.compareExchanged(f, x: x)
+			opCallImport then self.outside(f, x: x, from: 0)
+			opCallHost then self.outside(f, x: x, from: 1)
+			opCallCode then self.callCode(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
+			opBin then self.binary(f, x: x)
+			opCmp then self.compared(f, a: cmpLeft(x), b: cmpRight(x), dst: x.dst)
+			opSelect then self.chosen(f, x: x)
+			opLength then self.turns(f, src: lengthSrc(x), what: collectionHeld(lengthOf(x)), dst: x.dst, into: Representation.word)
+			opBounds then self.compared(f, a: boundsIndex(x), b: boundsLength(x), dst: noReg)
+			opElemAddr then self.indexed(f, address: elemAddrArr(x), by: elemAddrIndex(x), dst: x.dst, into: Representation.dataAddress)
+			opElemLoad then self.indexed(f, address: elemLoadArr(x), by: elemLoadIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemLoadShift(x)))
+			opLoadByte then self.collectionRead(f, src: loadByteSrc(x), of: loadByteOf(x), index: loadByteIndex(x), dst: x.dst)
+			opLoadWord then self.collectionRead(f, src: loadWordSrc(x), of: loadWordOf(x), index: loadWordIndex(x), dst: x.dst)
+			opBuffer then self.turns(f, src: bufferSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
+			opElemAt then self.indexed(f, address: elemAtData(x), by: elemAtIndex(x), dst: x.dst, into: elementHeld(f, dst: x.dst, shift: elemAtShift(x)))
+			opElemAddrAt then self.indexed(f, address: elemAddrAtData(x), by: elemAddrAtIndex(x), dst: x.dst, into: Representation.dataAddress)
+			opByteAt then self.indexed(f, address: byteAtData(x), by: byteAtIndex(x), dst: x.dst, into: Representation.word)
+			opWordAt then self.indexed(f, address: wordAtData(x), by: wordAtIndex(x), dst: x.dst, into: Representation.word)
+			opVecLoad then self.base(f, r: vecLoadAddr(x))
+			opVecStore then self.base(f, r: vecStoreAddr(x))
+			opVecFromWords then self.lanes(f, low: vecFromWordsLow(x), high: vecFromWordsHigh(x))
+			opVecConst then self.lanes(f, low: vecConstLow(x), high: vecConstHigh(x))
+			opVecWord or
+			opVecMatchMask then self.makes(f, dst: x.dst, what: Representation.word)
+			opVecZero or
+			opVecBin or
+			opVecShift or
+			opVecShuffleDwords or
+			opVecAlignBytes or
+			opVecBlendWords or
+			opVecBlendDwords or
+			opVecHalves or
+			opVecPermute128 or
+			opVecAes or
+			opVecAesInvMix or
+			opVecAesArm or
+			opVecAesMix or
+			opVecClmul or
+			opVecSha or
+			opVecSha1Rounds4 then break 'op'
+			opConvert then self.convert(f, x: x)
+			opStrPtr then self.turns(f, src: strPtrSrc(x), what: Representation.string, dst: x.dst, into: firstWordHeld(f, dst: x.dst))
+			opStrBytes then self.turns(f, src: strBytesSrc(x), what: Representation.string, dst: x.dst, into: Representation.dataAddress)
+			opStrWord then self.turns(f, src: strWordSrc(x), what: Representation.string, dst: x.dst, into: Representation.word)
+			opStrMake then self.stringMade(f, x: x)
+			opIsStrNiche then self.turns(f, src: isStrNicheSrc(x), what: Representation.string, dst: x.dst, into: Representation.word)
+			opTagWord then self.turns(f, src: tagWordPayload(x), what: Representation.dataAddress, dst: x.dst, into: Representation.taggedReference)
+			opUntagWord then self.turns(f, src: untagWordWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.dataAddress)
+			opWordTag then self.turns(f, src: wordTagWord(x), what: Representation.taggedReference, dst: x.dst, into: Representation.word)
+			opCall then self.byDeclaration(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, callee: callCallee(f, x: x), start: callArgsStart(x), count: callArgsCount(x), dst: x.dst)
+			opAsync then self.started(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x)
+			opCallRuntime then self.entry(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
+			opWhen then self.gathered(f, body: whenBody(f, x: x), start: whenCapturesStart(x), count: whenCapturesCount(x), skip: 1, dst: x.dst, gives: whenGives(whenKind(x)))
+			opStart then self.gathered(f, body: startBody(f, x: x), start: startArgsStart(x), count: startArgsCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
+			opClosure then self.gathered(f, body: closureBody(f, x: x), start: closureCapturesStart(x), count: closureCapturesCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
+			opFrameClosure then self.gathered(f, body: frameClosureBody(f, x: x), start: frameClosureCapturesStart(x), count: frameClosureCapturesCount(x), skip: 0, dst: x.dst, gives: Representation.dataAddress)
+			opEndClosure then self.takes(f, r: endClosureSrc(x), what: Representation.dataAddress, as: "a closure")
+			opCallValue then self.callValue(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
+			opCallWitness then self.callWitness(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f, x: x, defs: defs)
+			opBox then self.boxed(p, tt: tt, reads: reads, f: f, t: boxTable(f, x: x), value: boxValue(x), dst: x.dst)
+			opFrameBox then self.boxed(p, tt: tt, reads: reads, f: f, t: frameBoxTable(f, x: x), value: frameBoxValue(x), dst: x.dst)
+			opFrameCopy then self.turns(f, src: frameCopySrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.dataAddress)
+			opIsType then self.turns(f, src: isTypeSrc(x), what: Representation.dataAddress, dst: x.dst, into: Representation.word)
+			opDrop then self.dropped(f, src: dropSrc(x))
+			opDropAt then self.base(f, r: dropAtAddr(x))
+			opTakeAt then self.takenAt(f, x: x)
+			opOwn or
+			opOwnSlot or
+			opOwnAt then self.owned(f, x: x)
+			opCopy then self.alike(f, a: x.dst, b: copySrc(x))
+		end 'op'
+	end 'instr'
+
+	// takenWord holds the take k of the word of a parameter to what the function called declares of it.
+	function takenWord(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count)
+		var wide = table.WideArgs.none
+		let sig = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: calledBefore(f, k: k), wide: wide)
+		self.makes(f, dst: f.instrAt(k).dst, what: sig.holdsAt(takeWordParam(f.instrAt(k)), wide: wide))
+	end 'takenWord'
+
+	// param holds a read of a parameter to what the function's signature says of it. A vector is a parameter of a function that is copied into
+	// each of its calls, which no signature passes.
+	function param(mutates self, f IrFunction, x Instr)
+		if isVectorKind(f.kindAt(x.dst)) then return
+		self.makes(f, dst: x.dst, what: f.passes.holdsAt(loadParamParam(x), wide: f.wideArgs))
+	end 'param'
+
+	function masked(mutates self, f IrFunction, x Instr)
+		if not self.tagged(f, x: x) then self.numbers(f, x: x)
+	end 'masked'
+
+	// convert holds a Convert to giving an address as a number, or a number as an address.
+	function convert(mutates self, f IrFunction, x Instr)
+		if f.holdsAt(convertSrc(x)) == Representation.dataAddress 'number'
+			self.makes(f, dst: x.dst, what: Representation.word)
+			return
+		end 'number'
+		self.turns(f, src: convertSrc(x), what: Representation.word, dst: x.dst, into: Representation.dataAddress)
+	end 'convert'
+
+	// added holds an addition in one step to memory that has a number, or an address, which the number moves: what the step finds there.
+	function added(mutates self, f IrFunction, x Instr)
+		let into = Representation.word if x.dst == noReg or f.holdsAt(x.dst) != Representation.dataAddress else Representation.dataAddress
+		self.indexed(f, address: atomicAddAddr(x), by: atomicAddSrc(x), dst: x.dst, into: into)
+		if into == Representation.dataAddress then self.rawMoves(f, r: x.dst, width: RawWidth.width64)
+	end 'added'
+
+	function binary(mutates self, f IrFunction, x Instr)
+		match binOp(x) 'op'
+			binAdd or
+			binSub then self.sum(f, x: x)
+			binMul or
+			binDiv or
+			binMod or
+			binOr or
+			binXor or
+			binShl or
+			binShr or
+			binMulHi then self.numbers(f, x: x)
+			binAnd then self.masked(f, x: x)
+		end 'op'
+	end 'binary'
+
+	// outside holds a call of a function of the system to words, from its argument from on: no type says which of them it takes for addresses.
+	// One before those is the code that it calls.
+	function outside(mutates self, f IrFunction, x Instr, from Count)
+		self.read(f, x: x, from: from, wants: Wanted.oneWord)
+		if from > 0 then self.takes(f, r: argAt(scratch, index: 0), what: Representation.codeReference, as: "the code that it calls")
+		if x.dst != noReg then self.oneWord(f, r: x.dst)
+	end 'outside'
+
+	// entry holds a call of a runtime entry to what the entry gives. What it is passed is the runtime's source's to say, which takes an address
+	// as a Count.
+	function entry(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr, defs Defs)
+		self.read(f, x: x, from: 0, wants: Wanted.noVector)
+		if x.dst == noReg then return
+		if awaitsAddressIn(f, x: x) 'lent'
+			let promise = defs.instrAt(regIndex(callRuntimeArg(f, x: x, i: 0)))
+			if promise == noDef then return
+			let by = f.instrAt(promise as Count).clone()
+			var given = Representation.dataAddress
+			if by.op == Opcode.opStart then given = f.bodyAt(startBody(f, x: by)).passes.result
+			if by.op == Opcode.opAsync 'called'
+				var wide = table.WideArgs.none
+				given = self.declared(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: by), wide: wide).result
+			end 'called'
+			self.makes(f, dst: x.dst, what: given)
+			return
+		end 'lent'
+		// What a frozen value holds is of the type that the reader has it as: a number, or the address of a value held in place.
+		if callRuntimeSymbol(x) == Rt.rtFrozenGet and f.formAt(x.dst) == RegForm.address then return
+		self.makes(f, dst: x.dst, what: resultForm(callRuntimeSymbol(x), kind: f.kindAt(x.dst)).holds())
+	end 'entry'
+
+	function term(mutates self, f IrFunction, b Count)
+		let t = f.blockAt(b).term.clone()
+		match t.kind 'kind'
+			termNone panic("ir: a block with no terminator")
+			termTrap or
+			termJump then break 'kind'
+			termBranch then self.oneWord(f, r: branchCond(t))
+			termSwitch then self.number(f, r: switchValue(t))
+			termRet then self.returned(f, value: retValue(t))
+			termThrow then self.dropped(f, src: throwErr(t))
+		end 'kind'
+		var edges = SuccessorVisitor.new()
+		visitBlock(edges, f: f, b: b)
+		for e in 0 upto edges.out.count() 'edges'
+			let target = blockIndex(edges.out.get(e))
+			for i in 0 upto edges.argsCountAt(e) 'args'
+				let arg = edges.argAt(f, e: e, j: i)
+				let param = f.blockParam(target, i: i)
+				if not self.agree(f.holdsAt(arg), b: f.holdsAt(param)) then faults.push("passes %{arg}, {representationText(f.holdsAt(arg))}, to the parameter %{param} of b{target}, which holds {representationText(f.holdsAt(param))}")
+			end 'args'
+		end 'edges'
+	end 'term'
+end 'HeldRegisters'
+
+// awaitsAddressIn is whether x, a call of an entry in f, awaits an address that nobody owns: that of a place, which the code of the promise lends.
+function awaitsAddressIn(f IrFunction, x Instr) returns bool
+	return f.formAt(x.dst) == RegForm.address and (callRuntimeSymbol(x) == Rt.rtAsyncAwait or callRuntimeSymbol(x) == Rt.rtAsyncTake)
+end 'awaitsAddressIn'
+
+// whenGives is what a when of the kind gives, where it gives anything: a posted one the record that it made, and a parked one how the wait
+// ended.
+function whenGives(kind WhenKind) returns Representation
+	return match kind 'kind'
+		whenQueued or
+		whenPosted gives Representation.dataAddress
+		whenParked gives Representation.word
+	end 'kind'
+end 'whenGives'
+
+// calledBefore is the function that the call before k calls, a take of a word or an element that it gives back (standsWithCall).
+function calledBefore(f IrFunction, k Count) returns ast.FuncID
+	var at = k
+	while standsWithCall(f.instrAt(at).op) 'takes'
+		at = table.predecessor(at)
+	end 'takes'
+	return callCallee(f, x: f.instrAt(at))
+end 'calledBefore'
+
+// collectionHeld is what a register holds that has the collection.
+function collectionHeld(of Collection) returns Representation
+	return Representation.string if of == Collection.collectionString else Representation.dataAddress
+end 'collectionHeld'
+
+// elementHeld is what a read of an element of 1 shl shift bytes may give in dst: what its slot has, which may be an address only where it is as
+// wide as one, and never a reference to code.
+function elementHeld(f IrFunction, dst Reg, shift Count) returns Representation
+	let what = f.holdsAt(dst)
+	if what == Representation.dataAddress and accessBytes(elementMoved(shift, signed: false)) != bytesOfKind(IrKind.kindManaged) then return Representation.word
+	return Representation.word if what == Representation.codeReference else what
+end 'elementHeld'
+
+// firstWordHeld is what the first word of a String may be read as in dst: the address of its bytes, or a number.
+function firstWordHeld(f IrFunction, dst Reg) returns Representation
+	return Representation.dataAddress if f.holdsAt(dst) == Representation.dataAddress else Representation.word
+end 'firstWordHeld'
+
+// poisonWord is the word of a freed box, the poison in each of its bytes.
+let poisonWord = 0x0101010101010101 * (poisonByte as Word)

@@ -30,10 +30,10 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let outerSlots = l.b.f.slots.count()
 	var chunk = chunkLowerer(l, p: p, ms: ms, outerSlots: outerSlots)
 	let entry = chunk.cur
-	let part = newReg(chunk, kind: IrKind.kindScalar)
+	let part = newAddress(chunk)
 	emit(chunk, i: newLoadParam(part, param: 0))
-	let env = readField(chunk, obj: part, offset: partEnvOffset, kind: IrKind.kindScalar, place: rawAccess())
-	let partSlot = chunk.b.f.newSlot(IrKind.kindScalar)
+	let env = readField(chunk, obj: part, offset: partEnvOffset, kind: IrKind.kindScalar, place: rawForm(RegForm.address))
+	let partSlot = chunk.b.f.newFormSlot(RegForm.address)
 	emit(chunk, i: newStoreSlot(partSlot, src: part, borrow: false))
 	let index = chunk.b.f.newSlot(IrKind.kindScalar)
 	let low = readField(chunk, obj: part, offset: partLowOffset, kind: IrKind.kindScalar, place: rawAccess())
@@ -58,7 +58,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		var word = load(chunk, slot: errorSlot)
 		wordKind = slotKind(chunk, slot: errorSlot)
 		if owning(wordKind) 'owned'
-			word = newReg(chunk, kind: wordKind)
+			word = newFormReg(chunk, form: slotForm(chunk, slot: errorSlot))
 			emit(chunk, i: newMoveSlot(word, slot: errorSlot, vacant: false))
 		end 'owned'
 		chunk.b.terminate(chunk.cur, t: newRet(word))
@@ -75,19 +75,19 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var held = ast.HeldPartList.create(0)
 	for slot in captures 'slots'
 		let t = slotType(l, p: p, ms: ms, slot: slot)
-		held.push(valuePart(p, ms: ms, t: t, kind: slotKind(l, slot: slot)))
+		held.push(valuePart(p, ms: ms, t: t, form: slotForm(l, slot: slot)))
 	end 'slots'
-	var paramKinds = IrKindList.create(0)
+	var paramForms = RegFormList.create(0)
 	for (index, slot) in params.enumerated() 'params'
 		if slot == noSlot 'unread'
-			paramKinds.push(IrKind.kindScalar)
+			paramForms.push(RegForm.number)
 			continue 'params'
 		end 'unread'
-		let kind = slotKind(chunk, slot: slotIndex(slot))
-		paramKinds.push(kind)
+		let form = slotForm(chunk, slot: slotIndex(slot))
+		paramForms.push(form)
 		slots.push(slotIndex(slot))
 		let t = paramValueType(l, p: p, ms: ms, index: index as Count)
-		held.push(valuePart(p, ms: ms, t: t, kind: kind))
+		held.push(valuePart(p, ms: ms, t: t, form: form))
 	end 'params'
 	let layout = ast.emittedBodyLayout(p, tt: ms.types, box: ast.BodyBox.environment, held: held)
 	chunk.cur = entry
@@ -100,8 +100,10 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var body = adoptBody(l, inner: chunk)
 	body.threadStart = GreenStart.running(l.fn)
 	body.received = ast.GivenBox.laid(layout.clone())
+	// The runtime calls it with its part.
+	body.passes = signatureOfForms([RegForm.address], result: formOfKind(wordKind).holds(), wide: body.wideArgs)
 	let bodyIndex = l.b.body(body)
-	var envReg = konst(l, value: 0 as Word)
+	var envReg = nothing(l, form: RegForm.address)
 	if not held.isEmpty() then envReg = newArea(l, bytes: layout.bytes)
 	var lent = 0 as Count
 	for slot in captures 'store'
@@ -110,17 +112,17 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'store'
 	for k in 0 upto params.count() 'storeParams'
 		if params.get(k) != noSlot 'read'
-			let v = paramReg(l, index: k, kind: try paramKinds.get(k) otherwise panic("paramKinds: index out of range"))
+			let v = paramReg(l, index: k, form: try paramForms.get(k) otherwise panic("paramForms: index out of range"))
 			lendCapture(l, area: envReg, body: bodyIndex, lent: lent, held: held, layout: layout, v: v)
 		end 'read'
 	end 'storeParams'
-	let code = newReg(l, kind: IrKind.kindScalar)
+	let code = newFormReg(l, form: RegForm.code)
 	emit(l, i: newBodyAddress(code, body: bodyIndex))
-	var drop = konst(l, value: 0 as Word)
+	var drop = nothing(l, form: RegForm.code)
 	if errors.errorDrop != ast.noType 'drops'
 		let dropBody = errorDropBody(l, p: p, ms: ms, t: errors.errorDrop)
 		let dropIndex = l.b.body(dropBody)
-		drop = newReg(l, kind: IrKind.kindScalar)
+		drop = newFormReg(l, form: RegForm.code)
 		emit(l, i: newBodyAddress(drop, body: dropIndex))
 	end 'drops'
 	let partArea = newArea(l, bytes: partBytes)
@@ -266,7 +268,7 @@ end 'chunkLowerer'
 // copied in as it starts, as is what it reads of the function's parameters (chunkParam).
 function mirrorFrame(l Lowerer, mutates inner Lowerer, outerSlots Count)
 	for k in 0 upto outerSlots 'slots'
-		_ = inner.b.f.newSlot(l.b.f.slotAt(k), bits: l.b.f.slotBitsAt(k))
+		_ = inner.b.f.newFormSlot(l.b.f.slotFormAt(k), bits: l.b.f.slotBitsAt(k))
 	end 'slots'
 	if not inner.placed.begins(l.placed) then panic("ir: a body that numbers the parts of what it holds otherwise than the function around it")
 	for (k, size) in l.slotSizes.enumerated() 'placed'
@@ -322,15 +324,15 @@ end 'nameChunkParam'
 
 // chunkParam is a parameter of the function around a parallel loop as its chunk reads it: from the slot that the chunk's
 // start copies it into from the environment.
-function chunkParam(mutates l Lowerer, index Count, kind IrKind) returns Reg
+function chunkParam(mutates l Lowerer, index Count, form RegForm) returns Reg
 	while l.chunk.paramSlots.count() <= index 'grow'
 		l.chunk.paramSlots.push(noSlot)
 	end 'grow'
 	if l.chunk.paramSlots.get(index) == noSlot 'first'
-		l.chunk.paramSlots.set(index, value: indexOf(l.b.f.newSlot(kind)))
+		l.chunk.paramSlots.set(index, value: indexOf(l.b.f.newFormSlot(form)))
 		if l.b.keepsSpans then nameChunkParam(l, index: index, slot: slotIndex(l.chunk.paramSlotAt(index)))
 	end 'first'
-	let d = newReg(l, kind: kind)
+	let d = newFormReg(l, form: form)
 	emit(l, i: newLoadSlot(d, slot: slotIndex(l.chunk.paramSlotAt(index))))
 	return d
 end 'chunkParam'
@@ -349,7 +351,7 @@ end 'loopFailure'
 // leaveChunk ends an iteration that failed: the word that chunkError gave of its error goes in the slot the chunk gives back,
 // made at the first.
 function leaveChunk(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, target BlockID)
-	if l.chunk.errorSlot == noSlot then l.chunk.errorSlot = indexOf(l.b.f.newSlot(regKind(l, v: word)))
+	if l.chunk.errorSlot == noSlot then l.chunk.errorSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: word)))
 	emit(l, i: newStoreSlot(slotIndex(l.chunk.errorSlot), src: word, borrow: false))
 	leaveThrough(l, p: p, ms: ms, dest: ExitDest.jump(target, depth: 0 as Count))
 end 'leaveChunk'
@@ -516,14 +518,17 @@ end 'copyIn'
 // failed but the loop's, where the loop's error is taken (ast.LoopFailure).
 function errorDropBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrFunction
 	var d = chunkLowerer(l, p: p, ms: ms, outerSlots: 0)
-	let none = droppedParam(d, p: p, ms: ms, t: t, kind: errorDropKind(p, ms: ms, errDrop: t))
+	let form = formOfType(p, ms: ms, t: t)
+	let none = droppedParam(d, p: p, ms: ms, t: t, form: form)
 	d.b.terminate(d.cur, t: newRet(none))
-	return adoptBody(l, inner: d)
+	var body = adoptBody(l, inner: d)
+	body.passes = signatureOfForms([form], result: Representation.word, wide: body.wideArgs)
+	return body
 end 'errorDropBody'
 
 // droppedParam is all of a body that the runtime calls to drop its one argument, a value of the type t: it gives the word that the body returns.
-function droppedParam(mutates d Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, kind IrKind) returns Reg
-	let v = newReg(d, kind: kind)
+function droppedParam(mutates d Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, form RegForm) returns Reg
+	let v = newFormReg(d, form: form)
 	d.b.f.ownedParams = table.withArg(table.noArgs, place: 0, places: 1, wide: d.b.f.wideArgs)
 	emit(d, i: newLoadParam(v, param: 0))
 	emitDrop(d, p: p, ms: ms, d: PendingDrop.ofReg(v, ty: t))

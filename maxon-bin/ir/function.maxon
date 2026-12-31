@@ -17,8 +17,6 @@ export enum IrKind
 	kindTagged
 end 'IrKind'
 
-export typealias IrKindList = Array with IrKind
-
 export typealias RegList = Array with Reg
 
 export typealias BlockIDList = Array with BlockID
@@ -356,11 +354,12 @@ export type IrFunction
 	// chunk code and the drop of its errors are: they take none of its parameters and give none of its results.
 	export var declIsEnclosing as bool
 	export var paramCount as Count
-	export var slots as IrKindList
+	// slots and regs are what each slot and each register is made as (RegForm); slotAt and regAt give the kind alone.
+	export var slots as RegFormList
 	// slotBits is, by slot, how one that takes fewer bytes than a word is read and written, the way of every load and store of it that
 	// names it, and wholeSlot for any other. It is empty while every slot is whole.
 	export var slotBits as AccessCodes
-	export var regs as IrKindList
+	export var regs as RegFormList
 	// frameBoxes is how many frame boxes the function's frame holds, the boxes of the interface values that
 	// only lend a value to a borrow, which need no heap.
 	export var frameBoxes as Count
@@ -445,15 +444,16 @@ export type IrFunction
 	// passesTupleWords is whether it returns, or calls a function that returns, a tuple in registers, whose words lie in frame
 	// areas that the optimizer makes registers.
 	export var passesTupleWords as bool
+	export var conversions as Conversions
 	// floatParams are which of the function's parameters, by their place, and floatResult whether its result, are floats,
 	// which every call that reaches it says alike (convention.maxon). A behaviour's body takes none: its thunk passes the
 	// words of the behaviour's record.
 	export var floatParams as table.ArgSet
 	export var floatResult as bool
-	// stringParams are which of the function's parameters, by their place, and stringResult whether its result, are
-	// Strings, two words each, which every call that reaches it passes alike. A behaviour's body has its captures'.
-	export var stringParams as table.ArgSet
-	export var stringResult as bool
+	// passes is what each of the function's parameters and its result holds, which every call that reaches it passes alike: a
+	// declaration's by its types, a closure's by its function type, and any other body's by what the code that calls it gives it. Its sets
+	// are of wideArgs.
+	export var passes as Signature
 	// ownedParams are which of the function's parameters, by their place, hold a value that the function owns from its entry,
 	// whether or not anything loads them: those its declaration consumes, a behaviour's captures, and what a start body owns.
 	export var ownedParams as table.ArgSet
@@ -462,8 +462,12 @@ export type IrFunction
 	// A call whose two sets are both empty has no entry.
 	var callStarts as Array with Count
 	var callMasks as Array with table.ArgSet
-	// wideArgs holds the words of the function's wide sets of argument places: those of the mask pool, of floatParams, of
-	// stringParams and of ownedParams.
+	// The signature pool: for each call of code that it does not name (CallValue, CallWitness and CallCode) whose arguments start at
+	// signedStarts[i] in args, in the order of the starts, what the type that it calls the code by says of its arguments and its result.
+	var signedStarts as Array with Count
+	var signatures as SignatureList
+	// wideArgs holds the words of the function's wide sets of argument places: those of the mask pool, of the signature pool, of
+	// floatParams, of passes and of ownedParams.
 	export var wideArgs as table.WideArgs
 	// The failure pool: failTexts[i] is the failure of the checked element entry whose arguments start at failStarts[i] in
 	// args, in the order of the starts: the index in strings of the site its panic names, the message being the string
@@ -501,7 +505,7 @@ export type IrFunction
 	export var loweredAs as LoweredForm
 
 	export static function new(decl ast.FuncID, consumes name String, paramCount Count) returns IrFunction
-		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: IrKindList.create(0), slotBits: AccessCodes.create(0), regs: IrKindList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, lendsResult: false, takesArea: false, passesTupleWords: false, floatParams: table.noArgs, floatResult: false, stringParams: table.noArgs, stringResult: false, ownedParams: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole}
+		return IrFunction{decl: decl, name: name, declIsEnclosing: false, paramCount: paramCount, slots: RegFormList.create(0), slotBits: AccessCodes.create(0), regs: RegFormList.create(0), frameBoxes: 0, instrs: InstrList.create(0), blocks: BlockList.create(0), args: RegList.create(0), blockParams: RegList.create(0), types: ast.TypeIDList.create(0), callees: ast.FuncIDList.create(0), strings: ast.StringList.create(0), cases: CaseList.create(0), tables: WitnessTableList.create(0), datums: DatumList.create(0), places: StoragePlaceList.create(0), refusals: RefusalList.create(0), lazyRegions: LazyRegionList.create(0), usesArrays: false, usesBytes: false, usesOs: false, showsPlace: false, bodies: IrFunctionList.create(0), captureTypes: ast.TypeIDList.create(0), captureOwned: Array.create(0), selfCapture: 0, received: ast.GivenBox.none, serviceType: ast.noType, borrowsReply: false, endsState: false, runsUnrun: false, threadStart: GreenStart.notStart, startBody: StartBody.none(), callbackType: ast.noType, foundByName: false, level: ast.CpuLevel.baseline, standsForC: false, lendsResult: false, takesArea: false, passesTupleWords: false, conversions: Conversions.none, floatParams: table.noArgs, floatResult: false, passes: Signature.numbers(), ownedParams: table.noArgs, callStarts: Array.create(0), callMasks: Array.create(0), signedStarts: Array.create(0), signatures: SignatureList.create(0), wideArgs: table.WideArgs.none, failStarts: Array.create(0), failTexts: Array.create(0), keepsSpans: false, spans: SpanList.create(0), origins: SpanOrigins.create(0), debug: DebugList.create(0), edgeEntries: Array.create(0), inlineSites: 0, lengthened: Array.create(0), letReads: Array.create(0), letFields: LetFieldList.create(0), removedConstants: InstrList.create(0), loweredAs: LoweredForm.sole}
 	end 'new'
 
 	// standIn holds the place of decl among the functions of a module whose code is kept without it.
@@ -595,8 +599,17 @@ export type IrFunction
 
 	// kindAt is the kind of the register r.
 	export function kindAt(r Reg) returns IrKind
-		return try regs.get(regIndex(r)) otherwise panic("ir: a register past the function's")
+		return self.formAt(r).kind()
 	end 'kindAt'
+
+	// formAt is what the register r is made as, and holdsAt what it holds.
+	export function formAt(r Reg) returns RegForm
+		return try regs.get(regIndex(r)) otherwise panic("ir: a register past the function's")
+	end 'formAt'
+
+	export function holdsAt(r Reg) returns Representation
+		return self.formAt(r).holds()
+	end 'holdsAt'
 
 	// keepCallMasks puts in the mask pool the float set and the ownership of the call whose arguments start at start, the
 	// last of the pool's, if either holds a place; both are sets of wideArgs. Every place that moves or copies a call's
@@ -617,7 +630,23 @@ export type IrFunction
 		self.keepCallMasks(to, floats: floats, owns: owns)
 		let text = self.failureAt(from)
 		self.keepFailure(to, text: text)
+		if let sig = try self.signatureAt(from) 'signed'
+			self.keepSignature(to, sig: sig)
+		end 'signed'
 	end 'copyArgPools'
+
+	// keepSignature puts in the signature pool that of the call whose arguments start at start, the last of the pool's.
+	export function keepSignature(mutates self, start Count, sig Signature)
+		keepStart(signedStarts, start: start, what: "a call's signature")
+		signatures.push(sig.clone())
+	end 'keepSignature'
+
+	// signatureAt is the signature of the call of code it does not name whose arguments start at start.
+	export function signatureAt(start Count) returns Signature throws Miss
+		let (i, found) = signedStarts.binarySearch(start)
+		if not found then throw Miss.notFound
+		return (try signatures.get(i) otherwise panic("ir: a signature past the pool")).clone()
+	end 'signatureAt'
 
 	// floatsAt is which arguments of the call whose arguments start at start are floats.
 	export function floatsAt(start Count) returns table.ArgSet
@@ -650,26 +679,87 @@ export type IrFunction
 		return noFailure
 	end 'failureAt'
 
-	// takeSignature makes the function's float signature sig, whose sets are of wideArgs.
+	// takeSignature makes the function's signature sig, whose sets are of wideArgs.
 	export function takeSignature(mutates self, sig FloatSignature)
 		floatParams = sig.args
 		floatResult = sig.result
-		stringParams = sig.strings
-		stringResult = sig.stringResult
+		passes = sig.passes.clone()
 	end 'takeSignature'
 
+	// takesString and givesString are whether the parameter at place, and whether the result, is a String, two words.
+	export function takesString(place Count) returns bool
+		return table.hasArg(passes.strings, place: place, wide: wideArgs)
+	end 'takesString'
+
+	export function givesString() returns bool
+		return passes.result == Representation.string
+	end 'givesString'
+
+	// newReg is a new register of the kind kind, a number where that owns nothing: an address or a reference to code is asked for as such
+	// (newAddress, newFormReg).
 	export function newReg(mutates self, kind IrKind) returns Reg
-		let n = regs.count()
-		regs.push(kind)
-		return regOf(n)
+		return self.newFormReg(formOfKind(kind))
 	end 'newReg'
 
+	export function newFormReg(mutates self, form RegForm) returns Reg
+		let n = regs.count()
+		regs.push(form)
+		return regOf(n)
+	end 'newFormReg'
+
+	// newAddress is a new register of an address that owns nothing.
+	export function newAddress(mutates self) returns Reg
+		return self.newFormReg(RegForm.address)
+	end 'newAddress'
+
+	// newRegLike is a new register for what r holds.
+	export function newRegLike(mutates self, r Reg) returns Reg
+		let form = self.formAt(r)
+		return self.newFormReg(form)
+	end 'newRegLike'
+
+	// remake says that the register r, of which no code is left, is made as form.
+	export function remake(mutates self, r Reg, form RegForm)
+		try regs.set(regIndex(r), value: form) otherwise panic("ir: a register past the function's")
+	end 'remake'
+
+	// forgetAddresses makes a number of each address that a register or a slot holds, once the steps between the two are taken out of the
+	// function (Conversions.forgotten): one of them may then be read as either.
+	export function forgetAddresses(mutates self)
+		conversions = Conversions.forgotten
+		for r in 0 upto regs.count() 'registers'
+			self.forgetAddress(regOf(r))
+		end 'registers'
+		self.forgetSlotAddresses(0)
+	end 'forgetAddresses'
+
+	// forgetAddress does so for the register r alone, and forgetSlotAddresses for the slots from the one at first on.
+	function forgetAddress(mutates self, r Reg)
+		if self.formAt(r) == RegForm.address then self.remake(r, form: RegForm.number)
+	end 'forgetAddress'
+
+	function forgetSlotAddresses(mutates self, first Count)
+		for s in first upto slots.count() 'slots'
+			if self.slotFormAt(s) == RegForm.address then self.setSlotForm(s, form: RegForm.number)
+		end 'slots'
+	end 'forgetSlotAddresses'
+
+	// newSlot is a new slot of the kind kind, a number's where that owns nothing (newReg), and newFormSlot one of a form.
 	export function newSlot(mutates self, kind IrKind, bits AccessCode = wholeSlot) returns Count
+		return self.newFormSlot(formOfKind(kind), bits: bits)
+	end 'newSlot'
+
+	export function newFormSlot(mutates self, form RegForm, bits AccessCode = wholeSlot) returns Count
 		let n = slots.count()
-		slots.push(kind)
+		slots.push(form)
 		self.setSlotBits(n, bits: bits)
 		return n
-	end 'newSlot'
+	end 'newFormSlot'
+
+	// setSlotForm says what the slot holds, for code that made it before it knew.
+	function setSlotForm(mutates self, slot Count, form RegForm)
+		try slots.set(slot, value: form) otherwise panic("IrFunction.slots: an index past the end")
+	end 'setSlotForm'
 
 	function setSlotBits(mutates self, slot Count, bits AccessCode)
 		if slotBits.count() == 0 and bits == wholeSlot then return
@@ -711,8 +801,8 @@ export type IrFunction
 	// moveSlot makes the slot to the one that from is, and keepSlots leaves the function its first count slots, which the pass that asks
 	// has made every instruction name.
 	export function moveSlot(mutates self, from Count, to Count)
-		let kind = self.slotAt(from)
-		try slots.set(to, value: kind) otherwise panic("IrFunction.slots: an index past the end")
+		let form = self.slotFormAt(from)
+		self.setSlotForm(to, form: form)
 		self.setSlotBits(to, bits: self.slotBitsAt(from))
 	end 'moveSlot'
 
@@ -886,13 +976,18 @@ export type IrFunction
 		return try refusals.get(at) otherwise panic("IrFunction.refusals: an index past the end")
 	end 'refusalAt'
 
-	export function regAt(at Count) returns borrowed IrKind
-		return try regs.get(at) otherwise panic("IrFunction.regs: an index past the end")
+	// regAt and slotAt are the kinds of a register and of a slot by its number, and slotFormAt what a slot is made as.
+	export function regAt(at Count) returns IrKind
+		return (try regs.get(at) otherwise panic("IrFunction.regs: an index past the end")).kind()
 	end 'regAt'
 
-	export function slotAt(at Count) returns borrowed IrKind
-		return try slots.get(at) otherwise panic("IrFunction.slots: an index past the end")
+	export function slotAt(at Count) returns IrKind
+		return self.slotFormAt(at).kind()
 	end 'slotAt'
+
+	export function slotFormAt(at Count) returns RegForm
+		return try slots.get(at) otherwise panic("IrFunction.slots: an index past the end")
+	end 'slotFormAt'
 
 	export function spanAt(at Count) returns borrowed Word
 		return try spans.get(at) otherwise panic("IrFunction.spans: an index past the end")
@@ -991,7 +1086,7 @@ function printIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.Fun
 		out.appendString(" slots [")
 		for i in 0 upto f.slots.count() 'each'
 			if i > 0 then out.appendString(", ")
-			out.appendString("s{i} {kindName(f.slots.get(i))}")
+			out.appendString("s{i} {kindName(f.slotAt(i))}")
 			if f.slotBitsAt(i) != wholeSlot then out.appendString(" as {extensionText(f.slotBitsAt(i))}")
 		end 'each'
 		out.appendString("]")

@@ -32,8 +32,14 @@ function lowerRawReference(mutates l Lowerer, p ast.Project, ms ast.ModuleState,
 	let slot = referenceSlot(l, args: args, at: at, bytes: bytes)
 	if bytes == wordBytes then return wordReference(l, step: step, slot: slot, args: args)
 	if p.layoutTarget().arch != ast.TargetArch.wasm32 then panic("lower: an address of {bytes} bytes on {p.layoutTarget().name()}, which has threads")
-	return narrowReference(l, step: step, slot: slot, args: args, width: rawWidthOfBytes(bytes))
+	return narrowReference(l, step: step, slot: slot, args: args, width: rawWidthOfBytes(bytes), form: declaredForm(p, ms: ms, c: c))
 end 'lowerRawReference'
+
+// declaredForm is what the register of what the raw operation c gives is made as: as the type that its row gives says.
+function declaredForm(p ast.Project, ms ast.ModuleState, c CallSite) returns RegForm
+	let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy
+	return RegForm.number if t == ast.noType else formOfType(p, ms: ms, t: t)
+end 'declaredForm'
 
 function referenceSlot(mutates l Lowerer, args RegList, at ReferenceAt, bytes Count) returns Reg
 	match at 'at'
@@ -60,20 +66,20 @@ function wordReference(mutates l Lowerer, step ReferenceStep, slot Reg, args Reg
 	end 'step'
 end 'wordReference'
 
-function narrowReference(mutates l Lowerer, step ReferenceStep, slot Reg, args RegList, width RawWidth) returns Reg
+function narrowReference(mutates l Lowerer, step ReferenceStep, slot Reg, args RegList, width RawWidth, form RegForm) returns Reg
 	match step 'step'
 		load or
-		loadAcquire then return loadRaw(l, at: slot, width: width)
+		loadAcquire then return loadRaw(l, at: slot, width: width, form: form)
 		store or
 		storeRelease then return storeRaw(l, at: slot, src: argAt(args, index: 2), width: width)
-		compareExchange then return narrowCompareExchange(l, slot: slot, expected: argAt(args, index: 2), desired: argAt(args, index: 3), width: width)
-		exchange then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: false, width: width)
-		add then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: true, width: width)
+		compareExchange then return narrowCompareExchange(l, slot: slot, expected: argAt(args, index: 2), desired: argAt(args, index: 3), width: width, form: form)
+		exchange then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: false, width: width, form: form)
+		add then return narrowUpdate(l, slot: slot, value: argAt(args, index: 2), adds: true, width: width, form: form)
 	end 'step'
 end 'narrowReference'
 
-function narrowCompareExchange(mutates l Lowerer, slot Reg, expected Reg, desired Reg, width RawWidth) returns Reg
-	let found = loadRaw(l, at: slot, width: width)
+function narrowCompareExchange(mutates l Lowerer, slot Reg, expected Reg, desired Reg, width RawWidth, form RegForm) returns Reg
+	let found = loadRaw(l, at: slot, width: width, form: form)
 	let same = compare(l, op: CmpOp.cmpEq, a: found, b: expected, unsigned: true)
 	let done = whenBegin(l, cond: same)
 	_ = storeRaw(l, at: slot, src: desired, width: width)
@@ -82,8 +88,8 @@ function narrowCompareExchange(mutates l Lowerer, slot Reg, expected Reg, desire
 end 'narrowCompareExchange'
 
 // narrowUpdate puts value in the slot, or where adds says so the slot's word and value, and gives the word it found.
-function narrowUpdate(mutates l Lowerer, slot Reg, value Reg, adds bool, width RawWidth) returns Reg
-	let found = loadRaw(l, at: slot, width: width)
+function narrowUpdate(mutates l Lowerer, slot Reg, value Reg, adds bool, width RawWidth, form RegForm) returns Reg
+	let found = loadRaw(l, at: slot, width: width, form: form)
 	var put = value
 	if adds then put = wrappingBin(l, op: BinOp.binAdd, a: found, b: value, unsigned: true)
 	_ = storeRaw(l, at: slot, src: put, width: width)
@@ -104,8 +110,16 @@ function lowerRawTagBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c
 	return binConst(l, op: BinOp.binAnd, a: argAt(args, index: 0), value: countWord(ast.taggedKeyMask), unsigned: true)
 end 'lowerRawTagBits'
 
+// wordAs is the word of v, a number or an address, in a register made as form, which holds the other of the two.
+function wordAs(mutates l Lowerer, v Reg, form RegForm) returns Reg
+	let d = newFormReg(l, form: form)
+	emit(l, i: newConvert(d, src: v))
+	l.b.f.conversions = Conversions.written
+	return d
+end 'wordAs'
+
 function lowerRawAddressBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return argAt(args, index: 0)
+	return wordAs(l, v: argAt(args, index: 0), form: RegForm.number)
 end 'lowerRawAddressBits'
 
 // lowerRawAddressFromBits is the number as an address. Where the target's pointers are narrower than a word, it panics on a
@@ -113,18 +127,18 @@ end 'lowerRawAddressBits'
 function lowerRawAddressFromBits(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let bits = argAt(args, index: 0)
 	let bytes = p.layoutTarget().pointerBytes()
-	if bytes == wordBytes then return bits
+	if bytes == wordBytes then return wordAs(l, v: bits, form: RegForm.address)
 	let past = try (1 as Count) shl (try bytes * bitsOfByte otherwise panic("lower: a pointer of {bytes} bytes")) otherwise panic("lower: a pointer of {bytes} bytes")
 	let limit = konst(l, value: countWord(past))
 	let fits = compare(l, op: CmpOp.cmpLt, a: bits, b: limit, unsigned: true)
 	requireOrTrap(l, cond: fits, message: addressPastPointers)
-	return bits
+	return wordAs(l, v: bits, form: RegForm.address)
 end 'lowerRawAddressFromBits'
 
 let addressPastPointers = "an address past what the target's pointers hold"
 
-function loadRaw(mutates l Lowerer, at Reg, width RawWidth) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+function loadRaw(mutates l Lowerer, at Reg, width RawWidth, form RegForm = RegForm.number) returns Reg
+	let d = newFormReg(l, form: form)
 	emit(l, i: newLoadRaw(d, addr: at, width: width))
 	return d
 end 'loadRaw'
@@ -413,7 +427,8 @@ function lowerRawThreadContext(mutates l Lowerer, p ast.Project, ms ast.ModuleSt
 end 'lowerRawThreadContext'
 
 function lowerRawCallCode(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	// The signature of the call says what the register of the result holds.
+	let d = newFormReg(l, form: declaredForm(p, ms: ms, c: c))
 	let instr = l.b.callCode(d, args: args)
 	emit(l, i: instr)
 	return d

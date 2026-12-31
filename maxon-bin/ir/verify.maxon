@@ -21,7 +21,8 @@ end 'ownsWords'
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
 	let inRuntime = fromRuntimeSource(p, ft: ft, funcReads: funcReads, f: f)
-	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, captured: ast.GivenBox.none, received: Lies.new(f.received.count()), around: Lies.new(0), inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
+	let tellsApart = tellsWordsApart(inRuntime or testsRuntime(p, ft: ft, funcReads: funcReads, f: f))
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, captured: ast.GivenBox.none, received: Lies.new(f.received.count()), around: Lies.new(0), inRuntime: inRuntime, tellsApart: tellsApart, optimized: optimized, folded: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
@@ -32,11 +33,18 @@ function fromRuntimeSource(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTab
 	return module >= 0 and ast.moduleWithId(p, modID: module).tier.isRuntimeSource()
 end 'fromRuntimeSource'
 
+// testsRuntime is whether f is a function of a test of the runtime, which names the runtime's primitives as its source does.
+function testsRuntime(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns bool
+	if f.decl == ast.noFunc then return false
+	let module = ast.funcEntry(ft, funcReads: funcReads, f: f.decl).module
+	return module >= 0 and ast.moduleWithId(p, modID: module).tier.testsRuntime
+end 'testsRuntime'
+
 // verifyInto is verifyIr for f and its bodies; folded says the fold ran on f, which it does on optimized IR but that of a
 // function with a refusal and of its bodies. captured is where the closure around f holds what it captured, which a body that is a part of the
 // code around it (IrFunction.declIsEnclosing) reads as that code does. received is what the addresses in the box that f is given its values in
 // say, and around those in captured.
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, captured ast.GivenBox, received Lies, around Lies, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, captured ast.GivenBox, received Lies, around Lies, inRuntime bool, tellsApart bool, optimized bool, folded bool, mutates problems ast.StringList)
 	let foldedHere = folded and f.refusals.count() == 0
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
@@ -67,13 +75,14 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 		given = lentToBodies(f, lies: lies)
 	end 'addresses'
 	if v.problems.count() == 0 then floatFaults(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, name: v.name, f: f, isStrict: not optimized, problems: v.problems)
+	if v.problems.count() == 0 then representationFaults(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, name: v.name, f: f, tellsApart: tellsApart, defs: v.flow.defs, problems: v.problems)
 	if optimized and v.problems.count() == 0 then handedFaults(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, name: v.name, f: f, defs: v.flow.defs, problems: v.problems)
 	problems.append(v.problems)
 	if not optimized and problems.count() == 0 then grownFaults(f, problems: problems)
 	if not optimized and problems.count() == 0 then homeFaults(v.name, f: f, problems: problems)
 	if not optimized and problems.count() == 0 then heldFaults(v.name, f: f, problems: problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, received: try given.get(i) otherwise panic("ir: a body of whose box nothing is said"), around: lent, inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), captured: own, received: try given.get(i) otherwise panic("ir: a body of whose box nothing is said"), around: lent, inRuntime: inRuntime, tellsApart: tellsApart, optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
@@ -434,6 +443,7 @@ function taggedReadsFrom(x Instr) returns Count throws Miss
 		opElemAddrAt or
 		opByteAt or
 		opWordAt or
+		opConvert or
 		opStrPtr or
 		opStrBytes or
 		opStrWord or

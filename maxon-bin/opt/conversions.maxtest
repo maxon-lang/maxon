@@ -1,0 +1,44 @@
+// The steps between a number and an address (conversions.maxon), taken out of a function built by hand.
+
+// steppedLoad is a function that reads the word 8 bytes past the number it takes, which it makes an address by a step where steps, in a block
+// after one that reads what the step gives back as a number.
+function steppedLoad(mutates p ast.Project, steps bool) returns ir.IrFunction
+	var fn = ir.BpFn.new(p)
+	let entry = fn.block()
+	let next = fn.block()
+	let given = fn.loadedParam(entry, param: 0)
+	let address = eitherWord(fn, block: entry, src: given, form: ir.RegForm.address, steps: steps)
+	let eight = fn.konst(entry, value: 8)
+	let past = fn.bin(entry, op: ir.BinOp.binAdd, left: address, right: eight, fail: ir.noBlock)
+	fn.jumpTo(entry, target: next, args: ir.RegList.create(0))
+	let bits = eitherWord(fn, block: next, src: address, form: ir.RegForm.number, steps: steps)
+	let word = fn.b.f.newReg(ir.IrKind.kindScalar)
+	fn.b.emit(next, i: ir.newLoadRaw(word, addr: past, width: ir.RawWidth.width64))
+	let sum = fn.bin(next, op: ir.BinOp.binAdd, left: bits, right: word, fail: ir.noBlock)
+	fn.returns(next, value: sum)
+	return fn.b.finish()
+end 'steppedLoad'
+
+function eitherWord(mutates fn ir.BpFn, block ir.BlockID, src ir.Reg, form ir.RegForm, steps bool) returns ir.Reg
+	if not steps then return src
+	let made = fn.b.f.newFormReg(form)
+	fn.b.emit(block, i: ir.newConvert(made, src: src))
+	fn.b.f.conversions = ir.Conversions.written
+	return made
+end 'eitherWord'
+
+test 'a function is without its steps what it would be had it never had any, and its addresses are numbers'
+	var p = ir.irProject()
+	var f = steppedLoad(p, steps: true)
+	ir.expectVerified("with its steps", p: p, f: f, optimized: false)
+	var editor = Editor.new()
+	var trim = ir.BodyTrim.new()
+	forgetConversions(f, editor: editor, trim: trim)
+	let plain = steppedLoad(p, steps: false)
+	table.assertEqStr(orderedText(p, f: f), expected: orderedText(p, f: plain), label: "the code without its steps")
+	if f.regs.count() != plain.regs.count() then panic("{f.regs.count()} registers without the steps, not {plain.regs.count()}")
+	for r in 0 upto f.regs.count() 'registers'
+		if f.formAt(ir.regOf(r)) != ir.RegForm.number then panic("%{r} is {f.formAt(ir.regOf(r)).name} once the steps are gone")
+	end 'registers'
+	ir.expectVerified("without its steps", p: p, f: f, optimized: false)
+end 'a function is without its steps what it would be had it never had any, and its addresses are numbers'

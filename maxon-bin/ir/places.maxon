@@ -3,16 +3,6 @@
 // types, makes it from the layout owner's answers (ast.emittedBytes, ast.holdingKind); a pass that copies or moves an access keeps it, one
 // that takes an access for another asks sameStorage, and the verifier holds it to the layout (placeFaults).
 
-// Representation is what the bytes of an access are, named as the kinds of a field in the ABI table (maxon-bin/backend/abi.tsv) are.
-enum Representation
-	word
-	dataAddress
-	taggedReference
-	string
-	// wide is a value held in place, however many bytes its type takes, whose address alone a register holds.
-	wide
-end 'Representation'
-
 // AccessCode is the sub code of an operation with a place (hasPlace): in its low bits how many bytes the access moves (bytesCode), above
 // them whether a read of fewer than a word's extends the sign, and at the top what the bytes are (representationCode), so that 0 is no
 // access.
@@ -109,19 +99,6 @@ end 'StoragePlace'
 
 export typealias StoragePlaceList = Array with StoragePlace
 
-// representationOf is what the bytes of a value held as holding are.
-function representationOf(holding ast.HoldingKind) returns Representation
-	return match holding 'holding'
-		word or
-		packed gives Representation.word
-		box or
-		address gives Representation.dataAddress
-		tagged gives Representation.taggedReference
-		text gives Representation.string
-		inPlace gives Representation.wide
-	end 'holding'
-end 'representationOf'
-
 // bytesCode is how an access writes how many bytes it moves: 1 more than the power of 2 that they are, and 0 for wideBytes.
 function bytesCode(bytes Count) returns AccessCode
 	if bytes == wideBytes then return 0
@@ -141,6 +118,9 @@ function representationCode(what Representation) returns AccessCode
 		taggedReference gives 3 as AccessCode
 		string gives 4 as AccessCode
 		wide gives 5 as AccessCode
+		codeReference gives 6 as AccessCode
+		vector or
+		vector256 gives panic("ir: a vector is read and written by operations of its own, which have no place")
 	end 'what'
 end 'representationCode'
 
@@ -180,6 +160,7 @@ function accessHolds(access AccessCode) returns Representation
 		3 gives Representation.taggedReference
 		4 gives Representation.string
 		5 gives Representation.wide
+		6 gives Representation.codeReference
 		default panic("ir: an access of no representation")
 	end 'code'
 end 'accessHolds'
@@ -291,7 +272,7 @@ end 'bitsOfAccess'
 function accessOf(p ast.Project, tt ast.TypeSlot, t ast.TypeID, holding ast.HoldingKind, within ast.TypeID) returns AccessCode
 	if holding == ast.HoldingKind.inPlace then return accessWith(wideBytes, signed: false, what: Representation.wide)
 	let (bytes, signed) = ast.emittedBytes(p, tt: tt, t: t, holding: holding, within: within)
-	return accessWith(bytes, signed: signed, what: representationOf(holding))
+	return accessWith(bytes, signed: signed, what: valueHolds(p.builtins, tt: tt, reads: p.types, t: t, holding: holding))
 end 'accessOf'
 
 // partAccess is how a value in a body's box is read and written.
@@ -299,37 +280,44 @@ export function partAccess(part ast.LaidPart) returns AccessCode
 	return accessWith(part.bytes, signed: part.signed, what: representationOf(part.holding))
 end 'partAccess'
 
-// kindPart is how a body's box holds a register of the kind kind whose type says nothing more of it: whole.
-function kindPart(kind IrKind) returns ast.HeldPart
-	return match kind 'kind'
-		kindScalar gives ast.HeldPart.rawWord()
-		kindManaged gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.box)
-		kindTagged gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.tagged)
-		kindString gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.text)
-		kindVector or
-		kindVector256 gives panic("ir: a vector is passed as its lanes, which are words")
-	end 'kind'
-end 'kindPart'
+// wholePart is how a body's box holds a register made as form whose type says nothing more of it: whole.
+function wholePart(form RegForm) returns ast.HeldPart
+	return match form 'form'
+		number gives ast.HeldPart.rawWord()
+		address gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.address)
+		managed gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.box)
+		tagged gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.tagged)
+		string gives ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.text)
+		code or
+		reference gives panic("ir: a word of the runtime's in the box of a body")
+		vector or
+		vector256 gives panic("ir: a vector is passed as its lanes, which are words")
+	end 'form'
+end 'wholePart'
 
-// valuePart is how a body's box holds a value of the type t, an instance's or noType, that a register of the kind kind has: a number, a bool
-// or an enum by its type, and any other as kindPart says. The register holds no address of a number.
-function valuePart(p ast.Project, ms ast.ModuleState, t ast.TypeID, kind IrKind) returns ast.HeldPart
-	if kind != IrKind.kindScalar or t == ast.noType or heldAs(p, ms: ms, t: t) != ast.HoldingKind.word then return kindPart(kind)
+// valuePart is how a body's box holds a value of the type t, an instance's or noType, that a register made as form has: a number, a bool
+// or an enum by its type, and any other as wholePart says.
+function valuePart(p ast.Project, ms ast.ModuleState, t ast.TypeID, form RegForm) returns ast.HeldPart
+	if form != RegForm.number or t == ast.noType or heldAs(p, ms: ms, t: t) != ast.HoldingKind.word then return wholePart(form)
 	return ast.HeldPart.make(t, holding: ast.HoldingKind.word)
 end 'valuePart'
 
-// rawAccess is the access of raw memory that a register of the kind kind is read from or written to.
+// rawAccess is the access of raw memory that a register of the kind kind is read from or written to, a number's where that owns nothing,
+// and rawForm that of a register made as form.
 export function rawAccess(kind IrKind = IrKind.kindScalar) returns Placed
-	let access = match kind 'kind'
-		kindScalar gives accessWith(wordBytes, signed: false, what: Representation.word)
-		kindManaged gives accessWith(wordBytes, signed: false, what: Representation.dataAddress)
-		kindTagged gives accessWith(wordBytes, signed: false, what: Representation.taggedReference)
-		kindString gives accessWith(stringValueBytes, signed: false, what: Representation.string)
-		kindVector or
-		kindVector256 gives panic("ir: a vector is read and written by operations of its own, which have no place")
-	end 'kind'
-	return placedAt(rawPlace, access: access)
+	return rawForm(formOfKind(kind))
 end 'rawAccess'
+
+export function rawForm(form RegForm) returns Placed
+	let what = form.holds()
+	let bytes = stringValueBytes if what == Representation.string else wordBytes
+	return placedAt(rawPlace, access: accessWith(bytes, signed: false, what: what))
+end 'rawForm'
+
+// placedForm is what a register of the kind kind is made as that an access of a place reads: what the place holds.
+function placedForm(kind IrKind, at Placed) returns RegForm
+	return formOfKind(kind, what: accessHolds(accessIn(at)))
+end 'placedForm'
 
 // bytesOfKind is how many bytes an access moves for a register of the kind kind, which no vector is, where it says no fewer.
 export function bytesOfKind(kind IrKind) returns Count

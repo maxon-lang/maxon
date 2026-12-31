@@ -1,38 +1,131 @@
-// The float signatures of calls (docs/COMPILER.md, "The machine IR"). Native code passes a float argument in an xmm register and
-// gives a float result in one, so a call and every function it can reach must say the same of each argument and of the
-// result. Each side reads it off one static signature: a direct call and the function it calls off the function's
+// The signatures of calls (docs/COMPILER.md, "The machine IR"): what each argument and the result hold, and which of them are floats.
+// Native code passes a float argument in an xmm register and gives a float result in one, and WebAssembly types every word by what it
+// holds, so a call and every function it can reach must say the same of each argument and of the result. Each side reads it off one static signature: a direct call and the function it calls off the function's
 // declaration, a call of a function value and the body of a closure off the function type, and a call through the table
 // of an interface value off the requirement as the call sees it, which the declaration of every method that meets it
 // matches. A float in a place that a signature calls a word is passed as one, as both sides then do.
 
-// FloatSignature is which of a call's arguments, by their place among the arguments, and whether its result are floats,
-// and which of them and whether its result are Strings, each two words, which a function's parameters say alike. Its sets
-// are of the table.WideArgs that it was made in.
+// Signature is what each of a call's arguments, by its place among the arguments, and its result hold, which a function's parameters say
+// alike: the places of each representation, and a number in every place that is in no set. It is a value that says all of itself, equal to
+// another where the two say the same of each place (agreesAt), whatever function holds it. Its sets are of the table.WideArgs that
+// it was made in.
+export type Signature
+	export var strings as table.ArgSet
+	export var addresses as table.ArgSet
+	export var tagged as table.ArgSet
+	export var codes as table.ArgSet
+	export var result as Representation
+
+	// numbers is the signature of a call that passes and returns only numbers.
+	export static function numbers() returns Signature
+		return Signature{strings: table.noArgs, addresses: table.noArgs, tagged: table.noArgs, codes: table.noArgs, result: Representation.word}
+	end 'numbers'
+
+	// pass says that the argument at place, one of places, holds what.
+	export function pass(mutates self, place Count, places Count, what Representation, mutates wide table.WideArgs)
+		match what 'what'
+			word then return
+			string then strings = table.withArg(strings, place: place, places: places, wide: wide)
+			dataAddress then addresses = table.withArg(addresses, place: place, places: places, wide: wide)
+			taggedReference then tagged = table.withArg(tagged, place: place, places: places, wide: wide)
+			codeReference then codes = table.withArg(codes, place: place, places: places, wide: wide)
+			wide or
+			vector or
+			vector256 panic("ir: a {what.name} passed to a function, which no convention passes")
+		end 'what'
+	end 'pass'
+
+	// holdsAt is what the argument at place holds, the sets being of wide.
+	export function holdsAt(place Count, wide table.WideArgs) returns Representation
+		if table.hasArg(addresses, place: place, wide: wide) then return Representation.dataAddress
+		if table.hasArg(strings, place: place, wide: wide) then return Representation.string
+		if table.hasArg(tagged, place: place, wide: wide) then return Representation.taggedReference
+		if table.hasArg(codes, place: place, wide: wide) then return Representation.codeReference
+		return Representation.word
+	end 'holdsAt'
+
+	// copied is the signature, whose sets are of from, with sets of into.
+	function copied(from table.WideArgs, mutates into table.WideArgs) returns Signature
+		return Signature{strings: table.copiedArgs(strings, from: from, into: into), addresses: table.copiedArgs(addresses, from: from, into: into), tagged: table.copiedArgs(tagged, from: from, into: into), codes: table.copiedArgs(codes, from: from, into: into), result: result}
+	end 'copied'
+end 'Signature'
+
+typealias SignatureList = Array with Signature
+
+// FloatSignature is which of a call's arguments, by their place among the arguments, and whether its result are floats, and what each of
+// them holds. Its sets are of the table.WideArgs that it was made in.
 export type FloatSignature
 	export var args as table.ArgSet
 	export var result as bool
-	export var strings as table.ArgSet
-	export var stringResult as bool
+	export var passes as Signature
 
-	export static function make(args table.ArgSet, result bool) returns FloatSignature
-		return FloatSignature{args: args, result: result, strings: table.noArgs, stringResult: false}
+	export static function make(args table.ArgSet, result bool, passes Signature = Signature.numbers()) returns FloatSignature
+		return FloatSignature{args: args, result: result, passes: passes.clone()}
 	end 'make'
 
-	// withStrings is the signature with the Strings among its arguments and its result.
-	export function withStrings(stringArgs table.ArgSet, givesString bool) returns FloatSignature
-		return FloatSignature{args: args, result: result, strings: stringArgs, stringResult: givesString}
-	end 'withStrings'
+	// byHolder is the signature of a call that finds the code it runs by its first argument, the address of a closure or of an interface value,
+	// and passes the address of the area of its result last where takesArea, before what it says of its other arguments and of its result.
+	static function byHolder(places Count, takesArea bool, mutates wide table.WideArgs) returns FloatSignature
+		var sig = FloatSignature.words()
+		sig.passes.pass(0, places: places, what: Representation.dataAddress, wide: wide)
+		if takesArea then sig.passes.pass(table.predecessor(places), places: places, what: Representation.dataAddress, wide: wide)
+		return sig
+	end 'byHolder'
+
+	// takes says that the argument at place, one of places, is a value of the type t, passed by the convention conv.
+	function takes(mutates self, p ast.Project, ms ast.ModuleState, conv ast.Convention, t ast.TypeID, place Count, places Count, mutates wide table.WideArgs)
+		if passesFloat(p, ms: ms, conv: conv, t: t) then args = table.withArg(args, place: place, places: places, wide: wide)
+		passes.pass(place, places: places, what: holdsPassed(p.builtins, tt: ms.types, reads: p.types, conv: conv, t: t), wide: wide)
+	end 'takes'
+
+	// returned says that the call gives a value of the type t, noType for nothing, a place that it lends where lends.
+	function returned(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID, lends bool)
+		passes.result = holdsGiven(p.builtins, tt: ms.types, reads: p.types, t: t)
+		result = not lends and ast.isAnyFloat(ms.types, reads: p.types, t: t)
+	end 'returned'
 
 	// passesWordsOnly is whether a call by this signature passes and returns only words, as a call of a runtime entry does.
 	export function passesWordsOnly() returns bool
-		return args == table.noArgs and not result and strings == table.noArgs and not stringResult
+		return args == table.noArgs and not result and passes.strings == table.noArgs and passes.result != Representation.string
 	end 'passesWordsOnly'
 
-	// words is the signature of a call that passes and returns only words.
+	// words is the signature of a call that passes and returns only numbers.
 	export static function words() returns FloatSignature
-		return FloatSignature{args: table.noArgs, result: false, strings: table.noArgs, stringResult: false}
+		return FloatSignature.make(table.noArgs, result: false)
 	end 'words'
 end 'FloatSignature'
+
+// signatureOfParts is the signature of a body whose parameters are given in a box of the parts held, and which gives result.
+function signatureOfParts(held ast.HeldPartList, result Representation, mutates wide table.WideArgs) returns Signature
+	var sig = Signature.numbers()
+	sig.result = result
+	for (i, part) in held.enumerated() 'parts'
+		sig.pass(i as Count, places: held.count(), what: representationOf(part.holding), wide: wide)
+	end 'parts'
+	return sig
+end 'signatureOfParts'
+
+// signatureOfForms is the signature of a body whose parameters are registers made as forms, and which gives result.
+function signatureOfForms(forms RegFormList, result Representation, mutates wide table.WideArgs) returns Signature
+	var sig = Signature.numbers()
+	sig.result = result
+	for (i, form) in forms.enumerated() 'forms'
+		sig.pass(i as Count, places: forms.count(), what: form.holds(), wide: wide)
+	end 'forms'
+	return sig
+end 'signatureOfForms'
+
+// callSignature is the signature that a call x of f of code that it does not name says: what the function type, the requirement of the
+// interface or the runtime's source calls that code by.
+function callSignature(f IrFunction, x Instr) returns Signature
+	let start = match x.op 'op'
+		opCallValue gives callValueArgsStart(x)
+		opCallWitness gives callWitnessArgsStart(x)
+		opCallCode gives callCodeArgsStart(x)
+		default panic("ir: the signature of an instruction that calls no code it does not name")
+	end 'op'
+	return try f.signatureAt(start) otherwise panic("ir: {panicName(f)} has a {x.op.name} with no signature")
+end 'callSignature'
 
 // callFloats is which of the arguments of a call x of f are floats, a set of f.wideArgs: the one reader of the float pool,
 // by where the call's arguments start. A call that passes nothing starts where the next run of arguments does, so it reads
@@ -83,9 +176,46 @@ function passesFloatIn(tt ast.TypeSlot, reads ast.TypeTable, conv ast.Convention
 	return not ast.isByAddress(conv) and ast.isAnyFloat(tt, reads: reads, t: t)
 end 'passesFloatIn'
 
-// funcSignature is the float signature of a call of the function fid, and of the function: its receiver first, where it
-// has one, then its parameters, and its result unless it lends a place. An instance of a generic function has its types
-// substituted in its declaration, so the declaration is what both the function and every call of it read.
+// holdsPassed is what a value of the type t holds where a call passes it by the convention conv: the address of the caller's place, or the
+// value.
+function holdsPassed(b ast.Builtins, tt ast.TypeSlot, reads ast.TypeTable, conv ast.Convention, t ast.TypeID) returns Representation
+	return Representation.dataAddress if ast.isByAddress(conv) else passedAs(b, tt: tt, reads: reads, t: t)
+end 'holdsPassed'
+
+// holdsGiven is what a call gives whose result, of the type t, is a value of its own or a place that it lends, noType for nothing.
+function holdsGiven(b ast.Builtins, tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Representation
+	return Representation.word if t == ast.noType else passedAs(b, tt: tt, reads: reads, t: t)
+end 'holdsGiven'
+
+// elementHolds is what the element at index of a tuple holds that a call gives back in registers (WordPlan.elementCount).
+function elementHolds(b ast.Builtins, tt ast.TypeSlot, reads ast.TypeTable, tuple ast.TypeID, index Count) returns Representation
+	return passedAs(b, tt: tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: tuple).typeArgAt(index))
+end 'elementHolds'
+
+// funcFloats is which arguments of a call of the function fid, and whether its result, are floats, as funcSignature has them: what a call that
+// names its function says of them, whose declaration says the rest.
+function funcFloats(p ast.Project, ms ast.ModuleState, fid ast.FuncID, mutates wide table.WideArgs) returns FloatSignature
+	return funcFloatsIn(ms.types, reads: p.types, entry: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), wide: wide)
+end 'funcFloats'
+
+// funcFloatsIn is funcFloats of the function of the declaration entry. A receiver is never a float to the convention: a call through an
+// interface value passes the value its box holds as a word, not knowing its type, so every call of a method passes a float receiver as one.
+function funcFloatsIn(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry, mutates wide table.WideArgs) returns FloatSignature
+	var args = table.noArgs
+	let first = ast.leadingParams(entry)
+	let places = declaredWords(entry)
+	for i in 0 upto entry.params.count() 'params'
+		if passesFloatIn(tt, reads: reads, conv: entry.paramAt(i).conv, t: entry.paramTypeAt(i)) 'float'
+			args = table.withArg(args, place: try first + i otherwise panic("ir: too many parameters"), places: places, wide: wide)
+		end 'float'
+	end 'params'
+	let lends = entry.result == ast.ResultConv.resultBorrowed
+	return FloatSignature.make(args, result: not lends and ast.isAnyFloat(tt, reads: reads, t: entry.retTy))
+end 'funcFloatsIn'
+
+// funcSignature is the signature of a call of the function fid, and of the function: its leading word first, where it has one, then its
+// parameters and the words behind them (paramWords), and its result, which is no float where it lends a place. An instance of a generic
+// function has its types substituted in its declaration, so the declaration is what both the function and every call of it read.
 export function funcSignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID, mutates wide table.WideArgs) returns FloatSignature
 	return funcSignatureIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid, wide: wide)
 end 'funcSignature'
@@ -93,32 +223,37 @@ end 'funcSignature'
 // funcSignatureIn is funcSignature read through a module's slots of the tables.
 function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, fid ast.FuncID, mutates wide table.WideArgs) returns FloatSignature
 	let entry = ast.funcEntry(ft, funcReads: funcReads, f: fid)
-	var args = table.noArgs
-	var strings = table.noArgs
+	var plan = WordPlan.new()
+	plan.findIn(entry, p: p, tt: tt, reads: reads)
+	var passes = Signature.numbers()
 	let first = ast.leadingParams(entry)
-	let places = try first + entry.params.count() otherwise panic("ir: too many parameters")
+	let places = paramWords(tt, reads: reads, ft: ft, funcReads: funcReads, f: fid, retTy: entry.retTy)
 	if entry.hasReceiver 'receiver'
-		// A receiver is never a float to the convention: a call through an interface value passes the value its box holds
-		// as a word, not knowing its type, so every call of a method passes a float receiver as one.
-		let owner = entry.ownerTy
 		let byAddress = takesSelfByAddressOf(tt, reads: reads, b: p.builtins, ft: ft, funcReads: funcReads, f: fid)
-		if not byAddress and ast.heldAsString(tt, reads: reads, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
-	end 'receiver'
+		passes.pass(0, places: places, what: Representation.dataAddress if byAddress else passedAs(p.builtins, tt: tt, reads: reads, t: entry.ownerTy), wide: wide)
+	end 'receiver' else if entry.isClosure 'closure'
+		passes.pass(0, places: places, what: Representation.dataAddress, wide: wide)
+	end 'closure'
 	for i in 0 upto entry.params.count() 'params'
-		let conv = entry.paramAt(i).conv
-		let ty = entry.paramTypeAt(i)
-		if passesFloatIn(tt, reads: reads, conv: conv, t: ty) 'float'
-			args = table.withArg(args, place: try first + i otherwise panic("ir: too many parameters"), places: places, wide: wide)
-		end 'float'
-		if ast.passesString(tt, reads: reads, conv: conv, t: ty) 'string'
-			strings = table.withArg(strings, place: try first + i otherwise panic("ir: too many parameters"), places: places, wide: wide)
-		end 'string'
+		let place = try first + i otherwise panic("ir: too many parameters")
+		// Of a parameter whose word comes back in a register the function is given the word.
+		let conv = ast.Convention.convLet if plan.holds(place) else entry.paramAt(i).conv
+		passes.pass(place, places: places, what: holdsPassed(p.builtins, tt: tt, reads: reads, conv: conv, t: entry.paramTypeAt(i)), wide: wide)
 	end 'params'
-	let lends = entry.result == ast.ResultConv.resultBorrowed
-	let retTy = entry.retTy
+	// The area of the result and the cell of a deferred reply, both addresses. Of a tuple whose elements come back in registers a call passes no
+	// area, and what it gives is the first of them.
+	for place in declaredWords(entry) upto places 'behind'
+		if plan.elementCount() == 0 then passes.pass(place, places: places, what: Representation.dataAddress, wide: wide)
+	end 'behind'
 	// A place lent to be changed is the address of its word, whatever it holds.
 	let address = lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: fid)
-	return FloatSignature.make(args, result: not lends and ast.isAnyFloat(tt, reads: reads, t: retTy)).withStrings(strings, givesString: not address and ast.heldAsString(tt, reads: reads, t: retTy))
+	if plan.elementCount() > 0 'first'
+		passes.result = elementHolds(p.builtins, tt: tt, reads: reads, tuple: entry.retTy, index: 0)
+	end 'first' else 'whole'
+		passes.result = Representation.dataAddress if address else holdsGiven(p.builtins, tt: tt, reads: reads, t: entry.retTy)
+	end 'whole'
+	let floats = funcFloatsIn(tt, reads: reads, entry: entry, wide: wide)
+	return FloatSignature.make(floats.args, result: floats.result, passes: passes)
 end 'funcSignatureIn'
 
 // takesSelfByAddress is whether the method f takes its receiver at the address of the caller's place rather than its value:
@@ -169,18 +304,20 @@ function valuePlaces(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Co
 	return try ast.funcParamCount(ms.types, reads: p.types, t: t) + 1 otherwise panic("ir: too many parameters")
 end 'valuePlaces'
 
-// valueSignature is the float signature of a call of a function value of the function type t, whose type arguments the
-// caller has applied, and of the body of a closure of that type: the closure first, a word, then the parameters.
+// valueSignature is the signature of a call of a function value of the function type t, whose type arguments the
+// caller has applied, and of the body of a closure of that type: the closure first, then the parameters and the area of a result held in
+// place.
 function valueSignature(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates wide table.WideArgs) returns FloatSignature
-	var args = table.noArgs
-	var strings = table.noArgs
-	let places = valuePlaces(p, ms: ms, t: t)
+	let result = ast.funcResult(ms.types, reads: p.types, t: t)
+	let isPlaced = ast.resultInPlace(ms.types, reads: p.types, result: ast.ResultConv.resultOwned, t: result)
+	let named = valuePlaces(p, ms: ms, t: t)
+	let places = table.successor(named) if isPlaced else named
+	var sig = FloatSignature.byHolder(places, takesArea: isPlaced, wide: wide)
 	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
 		let conv = ast.funcParamConv(ms.types, reads: p.types, t: t, index: i)
 		let ty = ast.funcParamType(ms.types, reads: p.types, t: t, index: i)
-		if passesFloat(p, ms: ms, conv: conv, t: ty) then args = table.withArg(args, place: i + 1, places: places, wide: wide)
-		if ast.passesString(ms.types, reads: p.types, conv: conv, t: ty) then strings = table.withArg(strings, place: i + 1, places: places, wide: wide)
+		sig.takes(p, ms: ms, conv: conv, t: ty, place: i + 1, places: places, wide: wide)
 	end 'params'
-	let result = ast.funcResult(ms.types, reads: p.types, t: t)
-	return FloatSignature.make(args, result: ast.isAnyFloat(ms.types, reads: p.types, t: result)).withStrings(strings, givesString: ast.heldAsString(ms.types, reads: p.types, t: result))
+	sig.returned(p, ms: ms, t: result, lends: false)
+	return sig
 end 'valueSignature'

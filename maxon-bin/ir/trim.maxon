@@ -34,6 +34,20 @@ type BodyPlaces
 		places.begin(f.places.count())
 	end 'begin'
 
+	// keepAll keeps every place but the registers that goes marks.
+	function keepAll(mutates self, f IrFunction, goes Array with bool)
+		for r in 0 upto f.regs.count() 'registers'
+			if not table.itemAt(goes, at: r) then _ = regs.place(r, count: 1)
+		end 'registers'
+		_ = slots.place(0, count: f.slots.count())
+		_ = args.place(0, count: f.args.count())
+		_ = cases.place(0, count: f.cases.count())
+		_ = strings.place(0, count: f.strings.count())
+		_ = types.place(0, count: f.types.count())
+		_ = callees.place(0, count: f.callees.count())
+		_ = places.place(0, count: f.places.count())
+	end 'keepAll'
+
 	function settle(mutates self)
 		regs.settle()
 		slots.settle()
@@ -87,6 +101,26 @@ export type BodyTrim
 		self.findConstants(f)
 		self.place(f)
 		self.findFailures(f)
+		self.renumber(f)
+	end 'trim'
+
+	// dropRegisters drops the registers of f that goes marks, which no code of it names any more, and nothing else.
+	export function dropRegisters(mutates self, mutates f IrFunction, goes Array with bool)
+		places.begin(f)
+		places.keepAll(f, goes: goes)
+		sites.begin(f.inlineSites)
+		_ = sites.place(0, count: f.inlineSites)
+		origins.begin(f.origins.count())
+		_ = origins.place(0, count: f.origins.count())
+		debug.begin(f.debug.count())
+		_ = debug.place(0, count: f.debug.count())
+		constants.begin(f.removedConstants.count())
+		_ = constants.place(0, count: f.removedConstants.count())
+		self.renumber(f)
+	end 'dropRegisters'
+
+	// renumber ends the marks of what stays, and has all that f names say the places that it then has.
+	function renumber(mutates self, mutates f IrFunction)
 		places.settle()
 		sites.settle()
 		origins.settle()
@@ -94,7 +128,7 @@ export type BodyTrim
 		constants.settle()
 		self.place(f)
 		self.dropRest(f)
-	end 'trim'
+	end 'renumber'
 
 	// findSites keeps the inline sites that the code of f is in.
 	function findSites(mutates self, f IrFunction)
@@ -275,7 +309,7 @@ export type BodyTrim
 	function keepCallPools(mutates self, mutates f IrFunction)
 		let wide = exchange(f.wideArgs, value: table.WideArgs.none)
 		f.floatParams = table.copiedArgs(f.floatParams, from: wide, into: f.wideArgs)
-		f.stringParams = table.copiedArgs(f.stringParams, from: wide, into: f.wideArgs)
+		f.passes = f.passes.copied(wide, into: f.wideArgs)
 		f.ownedParams = table.copiedArgs(f.ownedParams, from: wide, into: f.wideArgs)
 		let starts = exchange(f.callStarts, value: Array.create(0) as Array with Count)
 		let masks = exchange(f.callMasks, value: Array.create(0) as Array with table.ArgSet)
@@ -286,6 +320,14 @@ export type BodyTrim
 			let owns = table.copiedArgs(table.itemAt(masks, at: i * masksPerCall + ownershipMaskPlace), from: wide, into: f.wideArgs)
 			f.keepCallMasks(places.args.place(start, count: 1), floats: floats, owns: owns)
 		end 'calls'
+		let signed = exchange(f.signedStarts, value: Array.create(0) as Array with Count)
+		let signatures = exchange(f.signatures, value: SignatureList.create(0))
+		for i in 0 upto signed.count() 'signed'
+			let start = table.itemAt(signed, at: i)
+			if not places.args.holds(start) then continue 'signed'
+			let sig = table.itemAt(signatures, at: i).copied(wide, into: f.wideArgs)
+			f.keepSignature(places.args.place(start, count: 1), sig: sig)
+		end 'signed'
 		let failing = exchange(f.failStarts, value: Array.create(0) as Array with Count)
 		let texts = exchange(f.failTexts, value: Array.create(0) as Array with Index)
 		for i in 0 upto failing.count() 'failures'

@@ -242,7 +242,7 @@ test 'a returned address of a slot of the frame is refused'
 	var p = irProject()
 	var b = BpFn.lending(p)
 	let entry = b.block()
-	let slot = b.b.f.newReg(IrKind.kindScalar)
+	let slot = b.b.f.newAddress()
 	b.b.emit(entry, i: newSlotAddr(slot, slot: 0))
 	let past = b.konst(entry, value: 1)
 	let byte = b.bin(entry, op: BinOp.binAdd, left: slot, right: past, fail: noBlock)
@@ -256,9 +256,8 @@ test 'an address of the frame stored where the caller reads it is refused'
 	var p = irProject()
 	var b = BpFn.new(p)
 	let entry = b.block()
-	let area = b.b.f.newReg(IrKind.kindScalar)
-	b.b.emit(entry, i: newLoadParam(area, param: 0))
-	let slot = b.b.f.newReg(IrKind.kindScalar)
+	let area = b.loadedParam(entry, param: 0, form: RegForm.address)
+	let slot = b.b.f.newAddress()
 	b.b.emit(entry, i: newSlotAddr(slot, slot: 0))
 	b.b.emit(entry, i: newStoreField(area, offset: 8, src: slot, borrow: true, place: rawAccess()))
 	b.b.terminate(entry, t: newRet(area))
@@ -269,21 +268,19 @@ end 'an address of the frame stored where the caller reads it is refused'
 // address of a slot of its own frame.
 function chunkOfLender(mutates p ast.Project, datum bool) returns IrFunction
 	var b = BpFn.lending(p)
-	var inner = Builder.new()
-	inner.start(b.decl, name: "lend$fn0", paramCount: 0 as Count)
-	inner.f.declIsEnclosing = true
-	var chunk = BpFn.of(inner, decl: b.decl)
+	var chunk = BpFn.started(b.decl, name: "lend$fn0", paramCount: 0)
+	chunk.b.f.declIsEnclosing = true
 	let only = chunk.block()
 	var word = noReg
 	if datum 'datum'
 		word = chunk.b.f.newReg(IrKind.kindManaged)
 		chunk.b.emit(only, i: newDatum(word, item: 0 as Count))
 	end 'datum' else 'slot'
-		word = chunk.b.f.newReg(IrKind.kindScalar)
+		word = chunk.b.f.newAddress()
 		let slot = chunk.b.f.newSlot(IrKind.kindScalar)
 		chunk.b.emit(only, i: newSlotAddr(word, slot: slot))
 	end 'slot'
-	chunk.b.terminate(only, t: newRet(word))
+	chunk.returns(only, value: word)
 	_ = b.b.body(chunk.b.finish())
 	let start = b.block()
 	b.returnsConstant(start, value: 0)
@@ -305,14 +302,13 @@ end 'the chunk of a loop in a function that lends its result lends nothing'
 function lentOfDatum(mutates p ast.Project, byAddress bool) returns FnBuilder
 	var entry = interpEntry(p, name: "lent", convs: convs0())
 	let array = arrayType(p, element: p.builtins.countTy)
-	entry.addParam(ast.ParamSpec.make("of", ty: array, conv: ast.Convention.convLet))
-	entry.paramTypes.push(array)
+	lets(entry, name: "of", t: array)
 	entry.retTy = p.builtins.countTy
 	entry.result = ast.ResultConv.resultBorrowed
 	entry.lendsPlace = byAddress
 	let lender = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 	var fb = datumMain(p)
-	_ = fb.call(lender, args: regs1(0 as Reg), errReg: noReg)
+	_ = fb.call(lender, args: regs1(0 as Reg), errReg: noReg, form: RegForm.address if byAddress else RegForm.number)
 	return fb
 end 'lentOfDatum'
 
@@ -335,7 +331,7 @@ end 'an address inside a datum that a call lends is not stored'
 // placeInDatum starts main with a datum in %0 and the address of a field of it in %1.
 function placeInDatum(mutates p ast.Project) returns FnBuilder
 	var fb = datumMain(p)
-	let place = fb.regOf(IrKind.kindScalar)
+	let place = fb.address()
 	fb.emit(newFieldAddr(place, obj: 0 as Reg, offset: 0, place: rawArea()))
 	return fb
 end 'placeInDatum'
@@ -345,11 +341,11 @@ test 'an address inside a datum is not stored, returned or written through'
 	let storing = placeInDatum(p)
 	takenDatumRefused(p, fb: storing, v: 1 as Reg)
 	var returning = placeInDatum(p)
-	returning.finish(newRet(1 as Reg))
+	returning.finishReturning(1 as Reg)
 	bpRefused("returned", p: p, f: returning.f, fragment: "b0 returns %1, a datum, from a function that lends nothing")
 	var writing = placeInDatum(p)
 	writing.emit(newStoreRaw(1 as Reg, src: 1 as Reg, width: RawWidth.width64))
-	writing.finish(newRet(1 as Reg))
+	writing.finishReturning(1 as Reg)
 	bpRefused("written", p: p, f: writing.f, fragment: "writes %1, a datum, which is frozen")
 end 'an address inside a datum is not stored, returned or written through'
 
@@ -404,7 +400,7 @@ end 'taggedDatum'
 function takenDatumRefused(p ast.Project, consumes fb FnBuilder, v Reg)
 	var taking = fb
 	let kind = taking.f.kindAt(v)
-	let slot = taking.slot(kind)
+	let slot = taking.f.newFormSlot(taking.f.formAt(v))
 	taking.emit(newStoreSlot(slot, src: v, borrow: false))
 	let zero = taking.constant(0)
 	taking.finish(newRet(zero))
@@ -466,29 +462,27 @@ end 'a datum that a block passes on and a call changes is refused'
 // the cell of its reply where asReply.
 function sending(mutates p ast.Project, owned bool, asReply bool) returns IrFunction
 	var b = BpFn.new(p)
-	var inner = Builder.new()
-	inner.start(b.decl, name: "main$when0", paramCount: 2)
-	var behaviour = BpFn.of(inner, decl: b.decl)
+	var behaviour = BpFn.started(b.decl, name: "main$when0", paramCount: 2)
 	let only = behaviour.block()
 	behaviour.returnsConstant(only, value: 0)
 	var body = behaviour.b.finish()
 	body.borrowsReply = asReply
-	body.received = ast.GivenBox.laid(rawBox(p, box: ast.BodyBox.message, count: 2))
+	body.received = ast.GivenBox.laid(boxOfForms(p, box: ast.BodyBox.message, forms: [RegForm.number, RegForm.managed]))
 	if owned then body.ownedParams = table.withArg(table.noArgs, place: 1, places: 2, wide: body.wideArgs)
 	let index = b.b.body(body)
 	let start = b.block()
 	let record = b.konst(start, value: 0)
-	let v = b.emptyManaged(start)
+	let v = b.nothing(start, form: RegForm.managed)
 	let x = b.b.whenInstr(noReg, behaviour: index, serviceRecord: record, captures: regs1(v))
 	b.b.emit(start, i: x)
 	b.returnsConstant(start, value: 0)
 	return b.b.finish()
 end 'sending'
 
-// whenOf is sending whose when is of the kind, and has a register for what it gives where received.
-function whenOf(mutates p ast.Project, kind WhenKind, received bool) returns IrFunction
+// whenOf is sending whose when is of the kind, and has a register made as form for what it gives where received.
+function whenOf(mutates p ast.Project, kind WhenKind, received bool, form RegForm) returns IrFunction
 	var f = sending(p, owned: true, asReply: false)
-	let dst = f.newReg(IrKind.kindScalar) if received else noReg
+	let dst = f.newFormReg(form) if received else noReg
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		if x.op != Opcode.opWhen then continue 'instrs'
@@ -500,15 +494,23 @@ end 'whenOf'
 
 test 'a when has a register exactly where its kind gives something'
 	var p = irProject()
-	for (kind, answers) in [(WhenKind.whenQueued, false), (WhenKind.whenPosted, true), (WhenKind.whenParked, true)] 'kinds'
+	for (kind, answers, form) in [(WhenKind.whenQueued, false, RegForm.number), (WhenKind.whenPosted, true, RegForm.address), (WhenKind.whenParked, true, RegForm.number)] 'kinds'
 		let label = whenKindText(kind)
-		let right = whenOf(p, kind: kind, received: answers)
+		let right = whenOf(p, kind: kind, received: answers, form: form)
 		expectVerified(label, p: p, f: right, optimized: false)
-		let wrong = whenOf(p, kind: kind, received: not answers)
+		let wrong = whenOf(p, kind: kind, received: not answers, form: form)
 		let fault = "has no register for what it gives" if answers else "gives nothing, and has a register"
 		bpRefused(label, p: p, f: wrong, fragment: "a {label} when, {fault}")
 	end 'kinds'
 end 'a when has a register exactly where its kind gives something'
+
+test 'a when gives the address of a posted message s record, and a number where the sender waits'
+	var p = irProject()
+	let posted = whenOf(p, kind: WhenKind.whenPosted, received: true, form: RegForm.number)
+	bpRefused("posted", p: p, f: posted, fragment: "gives an address")
+	let parked = whenOf(p, kind: WhenKind.whenParked, received: true, form: RegForm.address)
+	bpRefused("parked", p: p, f: parked, fragment: "gives a number")
+end 'a when gives the address of a posted message s record, and a number where the sender waits'
 
 test 'the behaviour of a message owns exactly the captures that its when gives away'
 	var p = irProject()
@@ -632,7 +634,7 @@ end 'a signed quotient that cannot fail says why it never overflows'
 test 'a datum returned from a function that lends nothing is refused'
 	var p = irProject()
 	var fb = datumMain(p)
-	fb.finish(newRet(0 as Reg))
+	fb.finishReturning(0 as Reg)
 	bpRefused("returned", p: p, f: fb.f, fragment: "b0 returns %0, a datum, from a function that lends nothing")
 end 'a datum returned from a function that lends nothing is refused'
 
@@ -731,7 +733,7 @@ test 'a tagged word moved whole is accepted'
 	b.b.emit(block(0), i: newStoreSlot(slot, src: tagged, borrow: false))
 	let again = b.b.f.newReg(IrKind.kindTagged)
 	b.b.emit(block(0), i: newLoadSlot(again, slot: slot))
-	b.b.terminate(block(0), t: newRet(again))
+	b.returns(block(0), value: again)
 	let problems = bpProblems(p, f: b.b.finish())
 	if problems.count() != 0 then panic("a tagged word stored, loaded and returned is refused: {problems.get(0)}")
 end 'a tagged word moved whole is accepted'
@@ -763,7 +765,7 @@ end 'a tag operation on the wrong kind of register is refused'
 function takes(mutates p ast.Project, place IrKind, src IrKind, given IrKind) returns IrFunction
 	var b = BpFn.new(p)
 	let entry = b.block()
-	let address = b.b.f.newReg(place)
+	let address = b.b.f.newFormReg(formOfKind(place, what: Representation.dataAddress))
 	b.b.emit(entry, i: newConst(address, value: 0))
 	let read = b.b.f.newReg(src)
 	b.b.emit(entry, i: newConst(read, value: 0))
@@ -1018,7 +1020,7 @@ end 'a closure with no captures is refused'
 function returnsZero(mutates b BpFn, block BlockID, kind IrKind)
 	let r = b.b.f.newReg(kind)
 	b.b.emit(block, i: newConst(r, value: 0))
-	b.b.terminate(block, t: newRet(r))
+	b.returns(block, value: r)
 end 'returnsZero'
 
 // twoReturns is a function that branches to b1 and b2, which return %1 of the kind first and %2 of the kind second.

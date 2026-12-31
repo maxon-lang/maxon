@@ -22,11 +22,18 @@ function contentsLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	var t = have
 	while ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinFrozen and t != want 'frozen'
 		let held = heldType(p, ms: ms, t: t)
-		r = entry(l, p: p, site: siteOf(l, p: p, node: e), symbol: Rt.rtFrozenGet, kind: kindOfType(p, ms: ms, t: held), args: argsOf1(r))
+		r = frozenContents(l, p: p, ms: ms, node: e, frozen: r, held: held)
 		t = held
 	end 'frozen'
 	return r
 end 'contentsLent'
+
+// frozenContents is what the frozen value in the register frozen holds, a value of the type held, lent for the read at node.
+function frozenContents(mutates l Lowerer, p ast.Project, ms ast.ModuleState, node ast.NodeID, frozen Reg, held ast.TypeID) returns Reg
+	let contents = newFormReg(l, form: formOfType(p, ms: ms, t: held))
+	emitEntry(l, p: p, site: siteOf(l, p: p, node: node), dst: contents, symbol: Rt.rtFrozenGet, args: argsOf1(frozen), routine: ast.noFunc)
+	return contents
+end 'frozenContents'
 
 // behaviourBodyName is the name of the function that a behaviour's body becomes, numbered in the order the bodies are met
 // in the enclosing function.
@@ -101,18 +108,18 @@ end 'lowerNested'
 
 // closeBehaviour ends the body inner makes of a behaviour of the service of type serviceType with its return of 0, adds it
 // to the function being lowered, and gives its index. start names the green threads that run it (GreenStart), and endsState is
-// whether it ends the service's state, which no message does. strings and owned, which of its parameters are Strings and
-// which hold a value it owns, are sets of inner's function's wideArgs. held is what its record holds past its service, as the `when`
+// whether it ends the service's state, which no message does. owned, which of its parameters hold a value it owns, is a set of
+// inner's function's wideArgs. held is what its record holds past its service, as the `when`
 // that makes the record gives it.
-function closeBehaviour(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes inner Lowerer, serviceType ast.TypeID, held ast.HeldPartList, strings table.ArgSet, owned table.ArgSet, start GreenStart, endsState bool) returns Count
+function closeBehaviour(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes inner Lowerer, serviceType ast.TypeID, held ast.HeldPartList, owned table.ArgSet, start GreenStart, endsState bool) returns Count
 	var behaviour = inner
 	let zero = konst(behaviour, value: 0 as Word)
 	behaviour.b.terminate(behaviour.cur, t: newRet(zero))
 	var body = adoptBody(l, inner: behaviour)
 	var parts = held.clone()
-	parts.insert(0, value: ast.HeldPart.rawWord())
+	parts.insert(0, value: wholePart(RegForm.address))
 	body.received = ast.GivenBox.laid(ast.emittedBodyLayout(p, tt: ms.types, box: ast.BodyBox.message, held: parts))
-	body.stringParams = strings
+	body.passes = signatureOfParts(parts, result: Representation.word, wide: body.wideArgs)
 	body.ownedParams = owned
 	body.serviceType = serviceType
 	body.endsState = endsState
@@ -123,6 +130,6 @@ end 'closeBehaviour'
 function lowerThaw(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let held = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 	let site = siteOf(l, p: p, node: c.node)
-	let inner = entry(l, p: p, site: site, symbol: Rt.rtFrozenGet, kind: kindOfType(p, ms: ms, t: held), args: argsOf1(argAt(args, index: 0)))
+	let inner = frozenContents(l, p: p, ms: ms, node: c.node, frozen: argAt(args, index: 0), held: held)
 	return copyValue(l, p: p, ms: ms, site: site, v: inner, t: held)
 end 'lowerThaw'

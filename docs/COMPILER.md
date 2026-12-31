@@ -6872,6 +6872,16 @@ what a later pass such as reference counting or an optimization changes.
   each fit in one form alone.
 - Every slot and register has a kind (`ir.IrKind`) that says whether it may own what it points at (`managed`, `string`
   and `tagged` may; `scalar` and the vectors do not), so a pass can find every reference to a heap object.
+- Every slot and register also says what it holds (`ir.Representation`, `maxon-bin/ir/representation.maxon`): a number, an address of data, a
+  tagged reference, a reference to code, a String or a vector. The two are one byte, its form (`ir.RegForm`), given where the register
+  is made: a kind that may own something has one representation, and a `scalar` is a number unless what makes it asks for an address
+  (`newAddress`) or a reference to code (`newFormReg`). It is never found out from the uses, so that a target whose addresses take fewer
+  bytes than a word knows of each word whether it is one (`IrFunction.holdsAt`, `slotFormAt`). A word of a String is a number, which may
+  be the String's own bytes: the operations of a String (`strbytes`, `strptr`) are the step from it to an address. Any other number becomes
+  an address, and an address a number, by a `convert`, which only the runtime's source says (`__Raw.addressFromBits` and `addressBits`).
+  Where the code keeps an address in a word (`ast.emittedAddressBytes`) the step does nothing, and the optimizer begins with taking each out
+  with its register, so that the code is what it would be without them (`opt.forgetConversions`). The function then says so
+  (`ir.Conversions.forgotten`), and its addresses are numbers to the verifier and to every pass.
 - Checks are explicit, and only the ones the range analysis could not rule out are there (see "Checked arithmetic" in SUBSET.md): a range
   check, a divisor that may be 0 and a shift count that may be negative are each a `guard` with its bound, an index of an
   array, a byte array or a string is a `bounds` against its length, and a `bin` or a `neg` whose result may not fit the
@@ -6912,7 +6922,14 @@ what a later pass such as reference counting or an optimization changes.
   `__Raw.addressOf` may make of a slot. A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
   `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
   are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
-  given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"). On the IR as lowered it
+  given it, besides its `endclosure`. An access is held to its place (see "Accesses and places"), and each register to what it says it
+  holds (`ir.representationFaults`, `maxon-bin/ir/verifyrepresentations.maxon`): a load, a store and an atomic step go to memory by an address, a
+  `callcode` to a reference to code, arithmetic is of numbers but for an address that a number moves and the distance of two, a slot, a
+  place, a parameter of a block, a captured value and a return have what they are declared to hold, a raw access moves a number, or an address,
+  a tagged reference or a reference to code in the bytes that the code keeps an address in, and a call passes and takes what the declaration, the closure's body or the method of the table that it reaches does, word by
+  word. In the functions of the runtime's source and of its tests, whose primitives take an address and a reference to code as a `Count`, the three
+  words of a `Count` are one to these rules (`tellsWordsApart`, which alone says so); one of them that is typed (`__Address`,
+  `__TaggedAddress`, `__Code`) makes its registers by its type. On the IR as lowered it
   also holds a slot that a store gives a frame area as its own (a `storeslot` of a `framearea`'s register that does not
   borrow) to that one area: every store to the slot gives it such an area, of the same first box and the same bytes, so a
   slot that only names words that lie elsewhere, as the one a conditional joins in or that of a local bound to a lent tuple,
@@ -7107,6 +7124,17 @@ never a float). A function value of a named function calls its code, whose decla
 parameter passed by address (`mutates`) and a result that `returns borrowed` lends are words. A behaviour's body
 takes words, as its thunk passes the words of the behaviour's record, and so do a runtime entry (`runtime`), whose
 signature `check runtime` holds to words, `callcode`, the drop and copy routines, the thread start and the entry stub.
+
+**What a call passes.** The same function says of each word that a call passes, and of what it gives, what it holds (`ir.Signature`, the
+`passes` of the `ir.FloatSignature`): the sets of the places that are Strings, addresses, tagged references and references to code, every
+other word being a number, and the representation of the result. A parameter passed by address holds an address, but for one whose word comes back in a
+register, whose word the call passes; the words behind the parameters, the area of a result and the cell of a reply, are addresses.
+An `IrFunction` has its own in `passes`: a function's by its declaration, a closure's by its function type, and any other body's by the box or the
+registers that it is given. A `call` and an `async` have none of their own, since the declaration of their callee says it. A `callvalue`, a
+`callwitness` and a `callcode` keep one each in a pool of their function by where their arguments start (`signedStarts`, `signatures`), which
+moves with the arguments as the call pool does, and `ir.callSignature` reads it. A signature is a value of the function that holds it, of no table
+that functions share, so nothing in it depends on the order in which they are lowered. The interface value that a `callwitness` is given is an address to
+the call, while its method is given what the box holds, whose representation is the concrete type's.
 
 The precision of a float is in none of this. A float32 is a word like a double in every register, on the stack and in the words of an
 interface, a behaviour and a message, so a call moves both alike, and the types on its two sides, which the check holds to one precision,
@@ -7369,7 +7397,7 @@ take the word last and have no default, so no code makes such an instruction wit
 
 - The **access** (`ir.AccessCode`, the instruction's `sub`) is how many bytes move (1, 2, 4, 8 or 16), whether a read of fewer
   than a word's extends their sign, and what the bytes are (`ir.Representation`): a word of no reference, the address of data, a
-  tagged reference, a String, or a value held in place (`wide`), of which a `FieldAddr` gives the address and which no instruction
+  tagged reference, a reference to code, a String, or a value held in place (`wide`), of which a `FieldAddr` gives the address and which no instruction
   moves. The printer writes the access of fewer bytes than a word (` as u16`), and nothing for any other.
 - The **place** (`ir.StoragePlace`) is what lies there by the type that lays it out: a part of a box (a field of a record or
   tuple, or of a box of the runtime's), a payload of a case, the word that holds the case, a capture, a value of a parallel loop's

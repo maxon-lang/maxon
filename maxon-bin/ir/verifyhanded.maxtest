@@ -51,7 +51,7 @@ end 'taker'
 
 // givenArea calls callee in block with args and the result area area, and is what it gives.
 function givenArea(mutates b BpFn, block BlockID, callee ast.FuncID, args RegList, area Reg) returns Reg
-	let dst = b.b.f.newReg(IrKind.kindScalar)
+	let dst = b.b.f.newAddress()
 	let call = b.b.call(dst, target: callee, args: args, area: area, err: noReg, sig: FloatSignature.words())
 	b.b.emit(block, i: call)
 	return dst
@@ -59,7 +59,7 @@ end 'givenArea'
 
 // fieldIn is the address offset bytes past the address in obj.
 function fieldIn(mutates b BpFn, block BlockID, obj Reg, offset Count) returns Reg
-	let field = b.b.f.newReg(IrKind.kindScalar)
+	let field = b.b.f.newAddress()
 	b.b.emit(block, i: newFieldAddr(field, obj: obj, offset: offset, place: rawArea()))
 	return field
 end 'fieldIn'
@@ -112,7 +112,7 @@ type Passer
 	end 'freshArea'
 
 	function ownResultArea(mutates self) returns Reg
-		return b.loadedParam(start, param: 0)
+		return b.loadedParam(start, param: 0, form: RegForm.address)
 	end 'ownResultArea'
 
 	// intoAFreshArea and those named after it give a call of two Counts a frame area of one.
@@ -123,8 +123,14 @@ type Passer
 
 	function throughATableIntoAFreshArea(mutates self, p ast.Project)
 		let into = self.freshArea(8)
-		callsMethod(b, p: p, method: method, args: regs2(other, b: into))
+		self.throughATable(p, arg: other, into: into)
 	end 'throughATableIntoAFreshArea'
+
+	// throughATable calls method through the table of an interface value that the function makes.
+	function throughATable(mutates self, p ast.Project, arg Reg, into Reg)
+		let dst = b.b.f.newAddress()
+		callsMethod(b, p: p, method: method, args: regs2(arg, b: into), dst: dst, lends: false)
+	end 'throughATable'
 
 	function ofAFunctionValueIntoAFreshArea(mutates self)
 		let into = self.freshArea(8)
@@ -159,7 +165,7 @@ type Passer
 		let value = b.b.f.newReg(IrKind.kindManaged)
 		let made = b.b.funcValueInstr(value, fn: step)
 		b.b.emit(start, i: made)
-		let dst = b.b.f.newReg(IrKind.kindScalar)
+		let dst = b.b.f.newAddress()
 		callsMade(b, value: value, args: regs2(arg, b: into), dst: dst)
 	end 'ofAFunctionValue'
 
@@ -201,7 +207,7 @@ type Passer
 		let left = b.block()
 		let right = b.block()
 		let join = b.block()
-		let either = b.param(join)
+		let either = b.addressParam(join)
 		let zero = b.konst(start, value: 0)
 		b.branchOn(start, op: CmpOp.cmpEq, left: zero, right: zero, ifTrue: left, ifFalse: right)
 		b.jumpTo(left, target: join, args: regs1(other))
@@ -238,8 +244,8 @@ type Passer
 	end 'betweenOwnAndFrame'
 
 	function wordOfTheArea(mutates self)
-		let word = b.b.f.newReg(IrKind.kindScalar)
-		b.b.emit(start, i: newLoadField(word, obj: area, offset: 0, place: rawAccess()))
+		let word = b.b.f.newAddress()
+		b.b.emit(start, i: newLoadField(word, obj: area, offset: 0, place: rawAccess(IrKind.kindManaged)))
 		_ = self.give(word, into: area)
 	end 'wordOfTheArea'
 
@@ -251,9 +257,9 @@ type Passer
 
 	// ofAnUnseenValue calls a value that the function does not show, with an argument in the box that is its area and too small.
 	function ofAnUnseenValue(mutates self)
-		let value = b.emptyManaged(start)
+		let value = b.nothing(start, form: RegForm.managed)
 		let box = b.allocated(start, bytes: 8)
-		let dst = b.b.f.newReg(IrKind.kindScalar)
+		let dst = b.b.f.newAddress()
 		callsMade(b, value: value, args: regs2(box, b: box), dst: dst)
 	end 'ofAnUnseenValue'
 end 'Passer'
@@ -281,7 +287,7 @@ function passing(mutates p ast.Project, how Passing) returns IrFunction
 		earlierResult then f.resultAsArgument()
 		joinedByABlock then last = f.joined()
 		heldInASlot then f.throughASlot()
-		areaThroughATable then callsMethod(f.b, p: p, method: f.method, args: regs2(f.area, b: f.area))
+		areaThroughATable then f.throughATable(p, arg: f.area, into: f.area)
 		areaOfAFunctionValue then f.ofAFunctionValue(f.area, into: f.area)
 		lentIntoAPartOfABox then f.lendsIntoABox()
 		endingWhereTheBoxDoes then f.intoPart(24, offset: 8)

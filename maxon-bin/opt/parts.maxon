@@ -1,7 +1,7 @@
 // The parts that memory is split in where a pass makes slots of it (boxes.maxon, frameareas.maxon). A holder is what is split: the
 // boxes of one class, or a frame area. A part of it is the bytes that an access reaches, from its offset on for as many as the access
 // moves (ir.placedBytes), and each part becomes a slot of its own, which nothing but accesses of those bytes, moved in one way into
-// registers of one kind, may name. Two parts next to each other are apart however few bytes each takes, and two accesses that share a
+// registers made as one, may name. Two parts next to each other are apart however few bytes each takes, and two accesses that share a
 // byte and are not one part, as a word that is copied raw over the fields of a record held in place, leave their holder whole: what the
 // one wrote is only part of what the other reads.
 //
@@ -15,16 +15,16 @@ type Parts
 	// By holder: the part, plus 1, at its least offset.
 	var first as Array with Count
 	// By part, in the order they were met: the one of its holder at the next offset, plus 1; the holder; where it lies, how its bits are
-	// moved and in registers of which kind; and the slot that it becomes.
+	// moved and in registers made as what; and the slot that it becomes.
 	var next as Array with Count
 	var holder as Array with Count
 	var offset as Array with Count
 	var bits as ir.AccessCodes
-	var kind as ir.IrKindList
+	var form as ir.RegFormList
 	var slot as Array with Count
 
 	static function new() returns Parts
-		return Parts{first: Array.create(0), next: Array.create(0), holder: Array.create(0), offset: Array.create(0), bits: ir.AccessCodes.create(0), kind: ir.IrKindList.create(0), slot: Array.create(0)}
+		return Parts{first: Array.create(0), next: Array.create(0), holder: Array.create(0), offset: Array.create(0), bits: ir.AccessCodes.create(0), form: ir.RegFormList.create(0), slot: Array.create(0)}
 	end 'new'
 
 	// begin forgets the parts, for so many other holders.
@@ -34,7 +34,7 @@ type Parts
 		holder.clear()
 		offset.clear()
 		bits.clear()
-		kind.clear()
+		form.clear()
 		slot.clear()
 	end 'begin'
 
@@ -42,10 +42,10 @@ type Parts
 		return holder.count()
 	end 'count'
 
-	// add makes the bytes at at of the holder h, which an access moves as moved says and into or out of a register of the kind k, a part
+	// add makes the bytes at at of the holder h, which an access moves as moved says and into or out of a register made as made, a part
 	// of it, and is whether h may be split still: not where they are read or written in another way too, or share a byte with a part.
-	function add(mutates self, h Count, at Count, moved ir.Placed, k ir.IrKind) returns bool
-		if ir.isVectorKind(k) then return false
+	function add(mutates self, h Count, at Count, moved ir.Placed, made ir.RegForm) returns bool
+		if ir.isVectorKind(made.kind()) then return false
 		let way = ir.bitsMoved(moved)
 		var before = noPart
 		var after = self.startOf(h)
@@ -54,14 +54,14 @@ type Parts
 			after = self.nextOf(after - 1)
 		end 'ahead'
 		if after != noPart and self.offsetAt(after - 1) == at 'known'
-			return table.itemAt(bits, at: after - 1) == way and self.kindAt(after - 1) == k
+			return table.itemAt(bits, at: after - 1) == way and self.formAt(after - 1) == made
 		end 'known'
 		if before != noPart and self.endOf(before - 1) > at then return false
 		if after != noPart and sum(at, b: ir.placedBytes(moved)) > self.offsetAt(after - 1) then return false
 		holder.push(h)
 		offset.push(at)
 		bits.push(way)
-		kind.push(k)
+		form.push(made)
 		slot.push(0)
 		next.push(after)
 		if before == noPart 'first'
@@ -76,7 +76,7 @@ type Parts
 	function addAccess(mutates self, h Count, f ir.IrFunction, x ir.Instr) returns bool
 		if x.op == ir.Opcode.opStoreField and not readsAsStored(x.placed()) then return false
 		let (_, at, held) = fieldAccess(x)
-		return self.add(h, at: at, moved: x.placed(), k: f.kindAt(held))
+		return self.add(h, at: at, moved: x.placed(), made: f.formAt(held))
 	end 'addAccess'
 
 	// startOf is the first part of the holder h, plus 1, or noPart, and nextOf the one past a part.
@@ -117,9 +117,9 @@ type Parts
 		return table.itemAt(offset, at: part)
 	end 'offsetAt'
 
-	function kindAt(part Count) returns ir.IrKind
-		return table.itemAt(kind, at: part)
-	end 'kindAt'
+	function formAt(part Count) returns ir.RegForm
+		return table.itemAt(form, at: part)
+	end 'formAt'
 
 	function slotAt(part Count) returns Count
 		return table.itemAt(slot, at: part)
@@ -132,7 +132,7 @@ type Parts
 
 	// makeSlot gives a part a slot of its own in f.
 	function makeSlot(mutates self, mutates f ir.IrFunction, part Count, mutates ssa Ssa)
-		let made = f.newSlot(self.kindAt(part), bits: ir.slotBitsOf(table.itemAt(bits, at: part)))
+		let made = f.newFormSlot(self.formAt(part), bits: ir.slotBitsOf(table.itemAt(bits, at: part)))
 		table.setItemAt(slot, at: part, value: made)
 		ssa.keepPart(made)
 	end 'makeSlot'

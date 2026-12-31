@@ -151,8 +151,8 @@ type BoxSlots
 					let found = try addrBox.get(addr) otherwise panic("addrBox: index out of range")
 					if found != noBox 'field'
 						let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
-						let kind = f.regAt(ir.regIndex(x.dst))
-						self.usePart(table.predecessor(found), offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawAccess(kind), kind: kind)
+						let form = f.formAt(x.dst)
+						self.usePart(table.predecessor(found), offset: offset, moved: x.placed() if ir.hasPlace(x.op) else ir.rawForm(form), form: form)
 						if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
 						continue 'instrs'
 					end 'field'
@@ -198,8 +198,8 @@ type BoxSlots
 		end 'more'
 		for i in 0 upto dropOffsets.count() 'fields'
 			let offset = try dropOffsets.get(i) otherwise panic("dropOffsets: index out of range")
-			let kind = heldKind(tt, reads: p.types, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
-			self.usePart(box - 1, offset: offset, moved: ir.rawAccess(kind), kind: kind)
+			let form = heldForm(tt, reads: p.types, t: try dropTypes.get(i) otherwise panic("dropTypes: index out of range"))
+			self.usePart(box - 1, offset: offset, moved: ir.rawForm(form), form: form)
 		end 'fields'
 	end 'useDrop'
 
@@ -217,9 +217,9 @@ type BoxSlots
 	end 'useAccess'
 
 	// usePart records a move or a drop of the field at offset bytes into the box x, which is moved as moved says and out of or into
-	// a register of kind.
-	function usePart(mutates self, x Count, offset Count, moved ir.Placed, kind ir.IrKind)
-		if not self.isKept(x) and not parts.add(x, at: offset, moved: moved, k: kind) then table.setItemAt(kept, at: x, value: true)
+	// a register made as form.
+	function usePart(mutates self, x Count, offset Count, moved ir.Placed, form ir.RegForm)
+		if not self.isKept(x) and not parts.add(x, at: offset, moved: moved, made: form) then table.setItemAt(kept, at: x, value: true)
 	end 'usePart'
 
 	function isKept(box Count) returns bool
@@ -295,15 +295,15 @@ type BoxSlots
 	end 'scratchAt'
 end 'BoxSlots'
 
-// heldKind is the kind of the register that holds a value of the type t.
-function heldKind(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ir.IrKind
+// heldForm is what the register is made as that holds a value of the type t, which a drop ends.
+function heldForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ir.RegForm
 	return match ast.valueForm(tt, reads: reads, t: t) 'form'
-		formScalar gives ir.IrKind.kindScalar
-		formManaged gives ir.IrKind.kindManaged
-		formString gives ir.IrKind.kindString
-		formTagged gives ir.IrKind.kindTagged
+		formScalar gives ir.RegForm.number
+		formManaged gives ir.RegForm.managed
+		formString gives ir.RegForm.string
+		formTagged gives ir.RegForm.tagged
 	end 'form'
-end 'heldKind'
+end 'heldForm'
 
 // keepNumbered keeps the box or the frame area that number names: they count from one past none, which names nothing.
 function keepNumbered(mutates kept Array with bool, number Count, none Count)

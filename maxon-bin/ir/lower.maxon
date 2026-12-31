@@ -111,9 +111,9 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			end 'dense'
 			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
 			let t = applyType(l, p: p, ms: ms, t: loc.ty)
-			let kind = kindOfType(p, ms: ms, t: t)
-			try l.b.f.slots.set(slotOf(l, e: loc), value: kind) otherwise panic("IrFunction.slots: an index past the end")
-			l.b.f.setSlotBits(slotOf(l, e: loc), bits: variableBits(p, ms: ms, t: t, kind: kind))
+			let form = formOfType(p, ms: ms, t: t)
+			l.b.f.setSlotForm(slotOf(l, e: loc), form: form)
+			l.b.f.setSlotBits(slotOf(l, e: loc), bits: variableBits(p, ms: ms, t: t, kind: form.kind()))
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
 			// tuple, view or interface value, whose words may lie in an area that a call site writes again: it keeps a copy
 			// (keepLent). A variable lent a place to change holds what lies there, which a write through it must reach.
@@ -289,14 +289,14 @@ function adoptOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'adoptOwned'
 
 function adopt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
-	let kind = kindOf(l, p: p, ms: ms, t: t)
-	let v = paramReg(l, index: index, kind: kind)
-	return ownedSlot(l, p: p, ms: ms, v: v, kind: kind, t: t)
+	let form = formOf(l, p: p, ms: ms, t: t)
+	let v = paramReg(l, index: index, form: form)
+	return ownedSlot(l, p: p, ms: ms, v: v, t: t)
 end 'adopt'
 
 // ownedSlot is a new slot that owns v, a value of the type t, and drops it when its scope ends.
-function ownedSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, kind IrKind, t ast.TypeID) returns Count
-	let slot = l.b.f.newSlot(kind)
+function ownedSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Count
+	let slot = l.b.f.newFormSlot(regForm(l, v: v))
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	ownLocal(l, p: p, ms: ms, slot: slot, t: t)
 	return slot
@@ -305,9 +305,9 @@ end 'ownedSlot'
 // adoptPlaced takes the box of a consumes parameter held in place, the parameter at index, out to a frame area of its own,
 // whose address a new slot holds, and drops the box: the caller boxes what a callee consumes (argValue).
 function adoptPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, t ast.TypeID) returns Count
-	let box = paramReg(l, index: index, kind: IrKind.kindManaged)
+	let box = paramReg(l, index: index, form: RegForm.managed)
 	let area = unboxed(l, p: p, ms: ms, v: box, t: t)
-	let slot = l.b.f.newSlot(IrKind.kindScalar)
+	let slot = l.b.f.newFormSlot(RegForm.address)
 	emit(l, i: newStoreSlot(slot, src: area, borrow: true))
 	return slot
 end 'adoptPlaced'
@@ -325,7 +325,7 @@ end 'ownerOf'
 // borrow otherwise.
 function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
 	if movesOut(p, ms: ms, module: l.module, node: e) and owning(slotKind(l, slot: slot)) 'move'
-		let d = newReg(l, kind: slotKind(l, slot: slot))
+		let d = newFormReg(l, form: slotForm(l, slot: slot))
 		emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
 		return d
 	end 'move'
@@ -381,7 +381,7 @@ end 'fieldPlace'
 
 // fieldAddr is the address of the field at index of obj, a box of the record owner.
 function fieldAddr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let d = newAddress(l)
 	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	let mark = marksLetField(l, p: p, ms: ms, record: record, index: index)
 	let place = fieldOf(l, p: p, ms: ms, owner: record, index: index)
@@ -404,7 +404,7 @@ function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) r
 	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
 	let selfLocal = localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin))
 	if isByRef(l, local: selfLocal) then return refRead(l, p: p, ms: ms, loc: selfLocal)
-	return paramReg(l, index: selfLocal.paramIndex, kind: kindOf(l, p: p, ms: ms, t: selfLocal.ty))
+	return paramReg(l, index: selfLocal.paramIndex, form: formOf(l, p: p, ms: ms, t: selfLocal.ty))
 end 'selfReg'
 
 // holderReg is the value whose field a bare field name reads: the receiver, or what a closure in a method captured of it.
@@ -420,7 +420,7 @@ end 'holderReg'
 // copied into its calls is given to change.
 function refRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
 	if l.chunk.copiesPlaces then return copiedRead(l, p: p, ms: ms, loc: loc)
-	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
+	let d = newFormReg(l, form: formOf(l, p: p, ms: ms, t: loc.ty))
 	let addr = refAddress(l, p: p, ms: ms, loc: loc)
 	if isVectorKind(regKind(l, v: d)) 'vector'
 		emit(l, i: newVecLoad(d, addr: addr))
@@ -1397,10 +1397,11 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let cursorTy = cursorType(l, p: p, ms: ms, s: s, info: info)
 	// The cursor's kind is that of any variable of its type: one held in place is a scalar that holds the address of its
 	// words, and a slot declared managed would be taken for an object's owner or borrow.
-	let kind = IrKind.kindScalar if atPlace else kindOf(l, p: p, ms: ms, t: cursorTy)
+	let form = RegForm.address if atPlace else formOf(l, p: p, ms: ms, t: cursorTy)
+	let kind = form.kind()
 	let applied = applyType(l, p: p, ms: ms, t: cursorTy)
 	let bits = wholeSlot if atPlace else variableBits(p, ms: ms, t: applied, kind: kind)
-	let cursor = l.b.f.newSlot(kind, bits: bits)
+	let cursor = l.b.f.newFormSlot(form, bits: bits)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
@@ -1477,7 +1478,7 @@ function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let places = l.writeBacks.count()
 	let recv = address(l, p: p, ms: ms, e: receiver) if byAddress else lowerRead(l, p: p, ms: ms, e: receiver)
 	if asPlace 'place'
-		let place = newReg(l, kind: IrKind.kindScalar)
+		let place = newAddress(l)
 		return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: place, resultTy: ast.noType, exit: exit)
 	end 'place'
 	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, t: t, exit: exit)
@@ -1506,7 +1507,12 @@ end 'cursorReceiver'
 // protocolValue is the register of the value of type t that a method of the iteration protocol gives when the for s calls it
 // on recv (protocolCall).
 function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, places Count, t ast.TypeID, exit BlockID) returns Reg
-	let dst = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	if applyType(l, p: p, ms: ms, t: t) == p.builtins.erasedTy 'unread'
+		// The code reads nothing of the value and does not know what it is, so no register has it.
+		_ = protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: noReg, resultTy: t, exit: exit)
+		return konst(l, value: 0 as Word)
+	end 'unread'
+	let dst = newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
 	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, places: places, text: noReg, dst: dst, resultTy: t, exit: exit)
 end 'protocolValue'
 
@@ -1545,13 +1551,13 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// A protocol call takes the value of what it is lent, which the call may give by address: the table gives it in the form of
 	// the requirement, whatever method it runs (witnessTable), and a direct call in the form of the method.
 	var place = noReg
-	if dst != noReg and resultTy != ast.noType and lendsByAddressIn(p, ms: ms, f: info.method if dispatched else target) then place = newReg(l, kind: IrKind.kindScalar)
+	if dst != noReg and resultTy != ast.noType and lendsByAddressIn(p, ms: ms, f: info.method if dispatched else target) then place = newAddress(l)
 	let result = dst if place == noReg else place
 	fillPlaces(l, p: p, ms: ms, mark: places)
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
-		let sig = FloatSignature.make(table.noArgs, result: not lends and ast.isAnyFloat(ms.types, reads: p.types, t: given))
+		let sig = requirementSignature(l, p: p, ms: ms, params: info.paramSpecs, conv: info.result, result: given, byAddress: place != noReg)
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
 		if text != noReg then rest.push(text)

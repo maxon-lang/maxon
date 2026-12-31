@@ -9,18 +9,20 @@ let positionOffset = 16 as Count
 
 let wordAccess = 20 as AccessCode
 
-// PlaceTrial is a function whose block b0 has the address %0 and room for an access that x makes of %0, and the places it may name.
+// PlaceTrial is a function whose block b0 has the address %0, room for an access that x makes of %0 and a number, and the places it may name.
 type PlaceTrial
 	var fn as BpFn
 	var address as Reg
 	var into as Reg
+	var number as Reg
 
 	static function of(mutates p ast.Project) returns Self
 		var fn = BpFn.new(p)
 		let entry = fn.block()
-		let address = fn.konst(entry, value: 0)
+		let address = fn.nothing(entry, form: RegForm.address)
 		let into = fn.b.f.newReg(IrKind.kindScalar)
-		return Self{fn: fn, address: address, into: into}
+		let number = fn.konst(entry, value: 0)
+		return Self{fn: fn, address: address, into: into, number: number}
 	end 'of'
 
 	// named is place accessed as access, among the function's places.
@@ -86,7 +88,7 @@ test 'an access of a place as its layout keeps it is accepted'
 	byte.accepted(p, label: "a byte", x: newLoadByteAt(flag, addr: byte.address, place: lent))
 	for bytes in [1, 2, 4] 'pieces'
 		var piece = PlaceTrial.of(p)
-		piece.accepted(p, label: "{bytes} bytes of raw memory", x: newStoreAt(piece.address, src: piece.address, place: rawPiece(bytes as Count)))
+		piece.accepted(p, label: "{bytes} bytes of raw memory", x: newStoreAt(piece.address, src: piece.number, place: rawPiece(bytes as Count)))
 	end 'pieces'
 end 'an access of a place as its layout keeps it is accepted'
 
@@ -94,7 +96,7 @@ end 'an access of a place as its layout keeps it is accepted'
 function slotTrial(mutates p ast.Project, bits AccessCode) returns PlaceTrial
 	var trial = PlaceTrial.of(p)
 	let slot = trial.fn.b.f.newSlot(IrKind.kindScalar, bits: bits)
-	let address = trial.fn.b.f.newReg(IrKind.kindScalar)
+	let address = trial.fn.b.f.newAddress()
 	trial.fn.b.emit(block(0), i: newSlotAddr(address, slot: slot))
 	trial.address = address
 	return trial
@@ -108,7 +110,7 @@ test 'a slot of fewer bytes than a word is read, written and lent, and nothing g
 	var through = slotTrial(p, bits: byte)
 	through.accepted(p, label: "a byte read through the address", x: newLoadByteAt(through.into, addr: through.address, place: rawByte()))
 	var wide = slotTrial(p, bits: byte)
-	wide.refused(p, label: "a word stored through the address", x: newStoreAt(wide.address, src: wide.address, place: rawAccess()), fragment: "reaches 8 bytes of slot 0, which has 1")
+	wide.refused(p, label: "a word stored through the address", x: newStoreAt(wide.address, src: wide.number, place: rawAccess()), fragment: "reaches 8 bytes of slot 0, which has 1")
 	var past = slotTrial(p, bits: wholeSlot)
 	past.refused(p, label: "the word after a slot of a word", x: newLoadField(past.into, obj: past.address, offset: 8, place: rawAccess()), fragment: "reaches 16 bytes of slot 0, which has 8")
 	var dropped = slotTrial(p, bits: slotBitsOf(scalarAccess(2, signed: true)))
@@ -139,23 +141,23 @@ test 'a byte that is lent is moved in the low byte of a word where the layout ke
 	read.accepted(p, label: "a lent byte read", x: newLoadByteAt(read.into, addr: read.address, place: lentRead))
 	var written = slotTrial(p, bits: wholeSlot)
 	let lentWritten = written.named(small, access: byte)
-	written.accepted(p, label: "a lent byte written", x: newStoreByteAt(written.address, src: written.address, place: lentWritten))
+	written.accepted(p, label: "a lent byte written", x: newStoreByteAt(written.address, src: written.number, place: lentWritten))
 	var beside = slotTrial(p, bits: wholeSlot)
 	let next = beside.named(small, access: byte)
-	beside.refused(p, label: "the byte after the low one", x: newStoreField(beside.address, offset: 1, src: beside.address, borrow: false, place: next), fragment: "goes to offset 1 for a whole Byte, which its layout has at 0")
+	beside.refused(p, label: "the byte after the low one", x: newStoreField(beside.address, offset: 1, src: beside.number, borrow: false, place: next), fragment: "goes to offset 1 for a whole Byte, which its layout has at 0")
 	var wideRead = slotTrial(p, bits: wholeSlot)
 	let countRead = wideRead.named(count, access: byte)
 	refusedAmong(wideRead, p: p, label: "the low byte of a count read", x: newLoadByteAt(wideRead.into, addr: wideRead.address, place: countRead), fragment: "moves u8 at 0 {whole}")
 	var wideWritten = slotTrial(p, bits: wholeSlot)
 	let countWritten = wideWritten.named(count, access: byte)
-	refusedAmong(wideWritten, p: p, label: "the low byte of a count written", x: newStoreByteAt(wideWritten.address, src: wideWritten.address, place: countWritten), fragment: "moves u8 at 0 {whole}")
+	refusedAmong(wideWritten, p: p, label: "the low byte of a count written", x: newStoreByteAt(wideWritten.address, src: wideWritten.number, place: countWritten), fragment: "moves u8 at 0 {whole}")
 	p.switches.emittedLayout = ast.LayoutPurpose.numeric
 	var narrowRead = slotTrial(p, bits: wholeSlot)
 	let laidRead = narrowRead.named(small, access: byte)
 	narrowRead.refused(p, label: "a lent byte read in a word of the narrow layout", x: newLoadByteAt(narrowRead.into, addr: narrowRead.address, place: laidRead), fragment: "moves u8 at 0 {whole}")
 	var narrowWritten = slotTrial(p, bits: wholeSlot)
 	let laidWritten = narrowWritten.named(small, access: byte)
-	narrowWritten.refused(p, label: "a lent byte written in a word of the narrow layout", x: newStoreByteAt(narrowWritten.address, src: narrowWritten.address, place: laidWritten), fragment: "moves u8 at 0 {whole}")
+	narrowWritten.refused(p, label: "a lent byte written in a word of the narrow layout", x: newStoreByteAt(narrowWritten.address, src: narrowWritten.number, place: laidWritten), fragment: "moves u8 at 0 {whole}")
 	var ownRead = slotTrial(p, bits: slotBitsOf(byte))
 	let ownByte = ownRead.named(small, access: byte)
 	ownRead.accepted(p, label: "a lent byte read in a byte of its own", x: newLoadByteAt(ownRead.into, addr: ownRead.address, place: ownByte))
@@ -171,7 +173,7 @@ test 'an access that says nothing, or other bytes than its operation moves, is r
 	let reference = narrow.fn.b.f.newReg(IrKind.kindManaged)
 	narrow.refused(p, label: "a reference read as a halfword", x: newLoadAt(reference, addr: narrow.address, filled: false, place: rawPiece(2)), fragment: "moves 8 bytes, and its access says of 2 bytes as word")
 	var byte = PlaceTrial.of(p)
-	byte.refused(p, label: "a byte stored as a word", x: newStoreByteAt(byte.address, src: byte.address, place: rawAccess()), fragment: "moves 1 bytes, and its access says of 8 bytes as word")
+	byte.refused(p, label: "a byte stored as a word", x: newStoreByteAt(byte.address, src: byte.number, place: rawAccess()), fragment: "moves 1 bytes, and its access says of 8 bytes as word")
 	var held = PlaceTrial.of(p)
 	held.refused(p, label: "a value held in place that is loaded", x: newLoadField(held.into, obj: held.address, offset: 0, place: rawArea()), fragment: "moves 8 bytes, and its access says of a value held in place")
 end 'an access that says nothing, or other bytes than its operation moves, is refused'
@@ -253,7 +255,7 @@ type GivenTypes
 	function held(order BoxOrder) returns ast.HeldPartList
 		let byte = ast.HeldPart.make(numbers.small, holding: ast.HoldingKind.word)
 		let half = ast.HeldPart.make(numbers.signed, holding: ast.HoldingKind.word)
-		let reference = kindPart(IrKind.kindManaged)
+		let reference = wholePart(RegForm.managed)
 		let wide = ast.HeldPart.make(numbers.wide, holding: ast.HoldingKind.word)
 		return match order 'order'
 			written gives ast.HeldPartList from [byte, half, reference, wide]
@@ -267,8 +269,7 @@ end 'GivenTypes'
 function readerOf(mutates p ast.Project, kind StoragePlaceKind, held ast.HeldPartList, reads ast.BodyLayout, laid ast.BodyLayout) returns IrFunction
 	var fn = BpFn.of(startedBody(p, encloses: kind == StoragePlaceKind.environment), decl: ast.noFunc)
 	let entry = fn.block()
-	let box = fn.b.f.newReg(IrKind.kindManaged)
-	fn.b.emit(entry, i: newLoadParam(box, param: 0))
+	let box = fn.loadedParam(entry, param: 0, form: RegForm.managed)
 	for (i, part) in reads.parts.enumerated() 'reads'
 		let place = StoragePlace.make(kind, owner: table.itemAt(held, at: i as Count).ty, holding: part.holding, index: i as Count)
 		let into = fn.b.f.newReg(IrKind.kindManaged if part.holding == ast.HoldingKind.box else IrKind.kindScalar)
@@ -290,7 +291,7 @@ function startedBody(mutates p ast.Project, encloses bool) returns Builder
 end 'startedBody'
 
 // holderProblems is what the verifier says of a function that makes a closure of body, with values of the kinds kinds.
-function holderProblems(mutates p ast.Project, consumes body IrFunction, kinds IrKindList) returns ast.StringList
+function holderProblems(mutates p ast.Project, consumes body IrFunction, kinds BoxKinds) returns ast.StringList
 	var fn = BpFn.new(p)
 	let entry = fn.block()
 	let index = fn.b.body(body)
@@ -312,8 +313,11 @@ function expectProblem(problems ast.StringList, label String, fragment String)
 	if not table.contains(problems.get(0), fragment: fragment) then panic("{label}: the verifier says\n{problems.get(0)}\nand not `{fragment}`")
 end 'expectProblem'
 
-function boxKinds() returns IrKindList
-	return IrKindList from [IrKind.kindScalar, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
+// BoxKinds are the kinds of the registers that a body's box is given.
+typealias BoxKinds = Array with IrKind
+
+function boxKinds() returns BoxKinds
+	return [IrKind.kindScalar, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
 end 'boxKinds'
 
 // GivenTrial is a body's box in the narrow layout that holds the numbers and the reference of GivenTypes as written, in a project of its own.
@@ -336,7 +340,7 @@ type GivenTrial
 
 	// expectReads holds the verifier to refusing a body that reads the box as reads has it, and is given it laid out as laid, with a problem
 	// that has fragment in it, or to accepting it where fragment is empty.
-	function expectReads(mutates self, label String, reads ast.BodyLayout, laid ast.BodyLayout, fragment String, values ast.HeldPartList, kinds IrKindList = boxKinds())
+	function expectReads(mutates self, label String, reads ast.BodyLayout, laid ast.BodyLayout, fragment String, values ast.HeldPartList, kinds BoxKinds = boxKinds())
 		let body = readerOf(p, kind: kind, held: values, reads: reads, laid: laid)
 		let problems = holderProblems(p, body: body, kinds: kinds)
 		if not fragment.isEmpty() 'refused'
@@ -347,7 +351,7 @@ type GivenTrial
 	end 'expectReads'
 
 	// expectFilled is expectReads of a body that reads nothing.
-	function expectFilled(mutates self, label String, laid ast.BodyLayout, fragment String, kinds IrKindList = boxKinds())
+	function expectFilled(mutates self, label String, laid ast.BodyLayout, fragment String, kinds BoxKinds = boxKinds())
 		let none = ast.BodyLayout.make(ast.LaidParts.create(0), bytes: 0)
 		self.expectReads(label, reads: none, laid: laid, fragment: fragment, values: held.clone(), kinds: kinds)
 	end 'expectFilled'
@@ -379,14 +383,14 @@ test 'a body that reads its box by the layout that it is filled by is accepted, 
 	let moved = withValue(narrow, at: 0, offset: 25, bytes: 1, holding: ast.HoldingKind.word)
 	t.expectReads("a capture read beside its place", reads: moved, laid: narrow, fragment: "goes to offset 25 for capture 0, Small, which its layout has at 24", values: held)
 	let fewer = boxOf(t.p, box: t.box, held: ast.HeldPartList from [table.itemAt(held, at: 0).clone()], purpose: ast.LayoutPurpose.proposed)
-	t.expectReads("a capture past the box", reads: narrow, laid: fewer, fragment: "goes to capture 1, Signed, and its box holds 1", values: held, kinds: IrKindList from [IrKind.kindScalar])
+	t.expectReads("a capture past the box", reads: narrow, laid: fewer, fragment: "goes to capture 1, Signed, and its box holds 1", values: held, kinds: [IrKind.kindScalar])
 end 'a body that reads its box by the layout that it is filled by is accepted, and by another is refused'
 
 test 'the box of a body whose values overlap, or that is given others than it holds, is refused'
 	var t = GivenTrial.of(StoragePlaceKind.capture)
 	let narrow = t.narrow.clone()
-	t.expectFilled("too few values", laid: narrow, fragment: "gives 1 values to a box of 4", kinds: IrKindList from [IrKind.kindScalar])
-	let crossed = IrKindList from [IrKind.kindManaged, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
+	t.expectFilled("too few values", laid: narrow, fragment: "gives 1 values to a box of 4", kinds: [IrKind.kindScalar])
+	let crossed = BoxKinds from [IrKind.kindManaged, IrKind.kindScalar, IrKind.kindManaged, IrKind.kindScalar]
 	t.expectFilled("a reference in a byte", laid: narrow, fragment: "gives the managed %0 for value 0 of its body's box, which has 1 bytes for it", kinds: crossed)
 	var over = withValue(narrow, at: 2, offset: 24, bytes: wordBytes, holding: ast.HoldingKind.box)
 	t.expectFilled("values that overlap", laid: over, fragment: "the box of its body 0 has value 2 at 24, before 28, where the one before it ends")
@@ -405,7 +409,7 @@ function fillsEnvironment(mutates p ast.Project, held ast.HeldPartList, laid ast
 	let part = filled.partAt(0)
 	let place = StoragePlace.make(StoragePlaceKind.environment, owner: table.itemAt(held, at: 0).ty, holding: part.holding, caseIndex: body)
 	let named = trial.named(place, access: partAccess(part))
-	return trial.problems(p, x: newStoreField(trial.address, offset: part.offset, src: trial.address, borrow: false, place: named))
+	return trial.problems(p, x: newStoreField(trial.address, offset: part.offset, src: trial.number, borrow: false, place: named))
 end 'fillsEnvironment'
 
 test 'an environment that is filled by another layout than its chunks read is refused'

@@ -1881,7 +1881,7 @@ end 'emitFrozenReceiver'
 function takesStringReceiver(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
 	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver then return false
 	var wide = table.WideArgs.none
-	return table.hasArg(ir.funcSignature(p, ms: ms, fid: fid, wide: wide).strings, place: 0, wide: wide)
+	return table.hasArg(ir.funcSignature(p, ms: ms, fid: fid, wide: wide).passes.strings, place: 0, wide: wide)
 end 'takesStringReceiver'
 
 // movedReceiverSymbol is the symbol of the routine through which the entry index of the table of an interface value calls
@@ -1983,7 +1983,7 @@ function wordFloats(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns A
 	var floats as Array with bool
 	floats = Array.create(0)
 	for place in 0 upto signaturePlaces(p, ms: ms, fid: fid) 'places'
-		pushPlaceWords(floats, args: sig.args, strings: sig.strings, wide: wide, place: place)
+		pushPlaceWords(floats, args: sig.args, strings: sig.passes.strings, wide: wide, place: place)
 	end 'places'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then floats.push(false)
@@ -2114,7 +2114,7 @@ function wordsAfterReceiver(p ast.Project, ms ast.ModuleState, fid ast.FuncID) r
 	let places = signaturePlaces(p, ms: ms, fid: fid)
 	var words = resultAreasOf(p, ms: ms, fid: fid)
 	for place in 1 upto places 'places'
-		if table.hasArg(sig.strings, place: place, wide: wide) 'string'
+		if table.hasArg(sig.passes.strings, place: place, wide: wide) 'string'
 			words = addCounts(words, b: stringValueBytes / wordBytes)
 		end 'string' else if not table.hasArg(sig.args, place: place, wide: wide) 'word'
 			words = table.successor(words)
@@ -2408,7 +2408,7 @@ function startedFunction(p ast.Project, mutates ms ast.ModuleState, callee ast.F
 		let consumed = ir.paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: place)
 		if moved or consumed then drops.push(StartedDrop.make(place, ty: ty, moved: moved))
 	end 'places'
-	return StartedCode.make(symbol, start: ir.GreenStart.running(callee), layout: calleeArguments(p, ms: ms, callee: callee), floats: floats, floatResult: sig.result, stringResult: sig.stringResult, fails: fails, placed: placed, drops: drops)
+	return StartedCode.make(symbol, start: ir.GreenStart.running(callee), layout: calleeArguments(p, ms: ms, callee: callee), floats: floats, floatResult: sig.result, stringResult: sig.passes.result == ir.Representation.string, fails: fails, placed: placed, drops: drops)
 end 'startedFunction'
 
 // startedBody is the start body, whose link name is symbol, as a coroutine runs it. It takes every word in a general register, as a
@@ -2419,7 +2419,7 @@ function startedBody(body ir.IrFunction, consumes symbol String) returns Started
 		if not ir.takesArgument(param.access) then continue 'params'
 		drops.push(StartedDrop.make(i as Count, ty: param.ty, moved: false))
 	end 'params'
-	return StartedCode.make(symbol, start: body.threadStart.clone(), layout: body.received.layout().clone(), floats: Array.filled(passedWords(body.received.layout()).count(), value: false), floatResult: false, stringResult: body.stringResult, fails: body.startBody.errTy != ast.noType, placed: body.takesArea and not body.lendsResult, drops: drops)
+	return StartedCode.make(symbol, start: body.threadStart.clone(), layout: body.received.layout().clone(), floats: Array.filled(passedWords(body.received.layout()).count(), value: false), floatResult: false, stringResult: body.givesString(), fails: body.startBody.errTy != ast.noType, placed: body.takesArea and not body.lendsResult, drops: drops)
 end 'startedBody'
 
 // emitAsyncThunk writes the thunk a coroutine runs, which greenMain calls with the coroutine by the internal convention: it

@@ -3,7 +3,7 @@ let dropEmptyMessage = "dropEmpty of a collection that still holds an element"
 // entry calls a runtime entry of a primitive that returns a value. site is the source that needs it, kept when the
 // backend has no code for the entry.
 function entry(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, kind IrKind, args RegList) returns Reg
-	let d = newReg(l, kind: resultKind(symbol, kind: kind))
+	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
 	emitEntry(l, p: p, site: site, dst: d, symbol: symbol, args: args, routine: ast.noFunc)
 	return d
 end 'entry'
@@ -34,7 +34,7 @@ function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	let site = siteOf(l, p: p, node: c.node)
 	let d = match result 'result'
 		entryResultNone gives noReg
-		entryResultWord gives newReg(l, kind: resultKind(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))))
+		entryResultWord gives newFormReg(l, form: resultForm(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))))
 	end 'result'
 	if fails 'fails'
 		return failing(l, p: p, ms: ms, c: c, site: site, dst: d, symbol: symbol, args: words)
@@ -62,7 +62,7 @@ end 'elementEntry'
 // checked is there or the checker proved is (not checked): a proven call, which the interpreter reports where the proof
 // is wrong. A checked entry tests the index itself, so a build that counts bounds tests counts it here.
 function accessEntry(mutates l Lowerer, p ast.Project, site diag.Site, symbol Rt, kind IrKind, args RegList, checked bool) returns Reg
-	let d = newReg(l, kind: resultKind(symbol, kind: kind))
+	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
 	emitAccess(l, p: p, site: site, dst: d, symbol: symbol, args: args, checked: checked)
 	return d
 end 'accessEntry'
@@ -364,7 +364,7 @@ function lowerMapLiteralAs(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 			pushColumnPart(l, p: p, ms: ms, column: values, node: part, keeps: both, again: again)
 		end 'value'
 	end 'parts'
-	let made = newReg(l, kind: kindOfType(p, ms: ms, t: applied))
+	let made = newFormReg(l, form: formOfType(p, ms: ms, t: applied))
 	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(keys.into.arr, b: values.into.arr), err: noReg)
 	popPending(l, n: mark)
 	return made
@@ -377,7 +377,7 @@ function visitRangeExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let target = callee(l, p: p, ms: ms, node: e, info: info, receiver: 0 as ast.NodeID)
 	let low = lowerConverted(l, p: p, ms: ms, e: info.orderedAt(0), target: info.paramSpecAt(0).ty)
 	let high = lowerConverted(l, p: p, ms: ms, e: info.orderedAt(1), target: info.paramSpecAt(1).ty)
-	let made = newReg(l, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)))
+	let made = newFormReg(l, form: formOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: e)))
 	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(low, b: high), err: noReg)
 	return made
 end 'visitRangeExpr'
@@ -577,6 +577,9 @@ function builtinCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	popPending(l, n: mark)
 	fillPlaces(l, p: p, ms: ms, mark: places)
 	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, receiver: receiver, args: args)
+	// A row of the runtime's typed words shares its lowering with the row of numbers beside it, and gives what its type says.
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).retTy
+	if declared != ast.noType and ast.isRawWordType(ms.types, reads: p.types, t: declared) then l.b.f.remake(result, form: formOfType(p, ms: ms, t: declared))
 	writeBack(l, p: p, ms: ms, mark: places)
 	return result
 end 'builtinCall'

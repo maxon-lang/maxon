@@ -422,17 +422,17 @@ function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let t = ast.typeEntry(ms.types, reads: p.types, t: errDrop).typeArgAt(0)
 	let kind = kindOfType(p, ms: ms, t: t)
 	let offset = recordFieldOffset(p, tt: ms.types, owner: errDrop, index: 0)
-	let values = l.b.f.newSlot(kind)
 	let place = fieldOf(l, p: p, ms: ms, owner: errDrop, index: 0)
+	let values = l.b.f.newFormSlot(placedForm(kind, at: place))
 	let held = readField(l, obj: err, offset: offset, kind: kind, place: place)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: held)
 	let empty = emptyCaseValue(l, p: p, ms: ms, t: t)
 	emit(l, i: newStoreSlot(values, src: empty, borrow: false))
 	goTo(l, target: paths.join)
 	l.cur = paths.other
-	let addr = newReg(l, kind: IrKind.kindScalar)
+	let addr = newAddress(l)
 	emit(l, i: newFieldAddr(addr, obj: err, offset: offset, place: place))
-	let moved = newReg(l, kind: kind)
+	let moved = newFormReg(l, form: placedForm(kind, at: place))
 	emit(l, i: newMoveAt(moved, addr: addr, place: place))
 	emit(l, i: newStoreSlot(values, src: moved, borrow: false))
 	goTo(l, target: paths.join)
@@ -560,7 +560,7 @@ end 'fallingTry'
 function valueTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
 	if ast.isLentTry(p.typingAt(l.mi), e: e) then return lentTry(l, p: p, ms: ms, e: e, fallback: fallback)
 	let typ = exprType(p, module: l.module, node: e)
-	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
+	let result = l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: typ))
 	let other = l.b.newBlock()
 	let join = l.b.newBlock()
 	_ = enterTry(l, target: other, binding: noSlot)
@@ -582,7 +582,7 @@ end 'valueTry'
 // (ast.fallbackLeaves) is owned by the scope open here, from which the start takes it (takeTemporaries).
 function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID) returns Reg
 	let typ = exprType(p, module: l.module, node: e)
-	let result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: typ))
+	let result = l.b.f.newFormSlot(formOf(l, p: p, ms: ms, t: typ))
 	var holder = noSlot
 	var holderTy = ast.noType
 	if let hold = try ast.fallbackHold(p.typingAt(l.mi), e: e) 'held'
@@ -609,7 +609,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	pushScope(l, block: false)
 	if holder != noSlot 'own'
 		storeConverted(l, p: p, ms: ms, slot: slotIndex(holder), e: fallback, target: holderTy)
-		let held = newReg(l, kind: slotKind(l, slot: slotIndex(holder)))
+		let held = newFormReg(l, form: slotForm(l, slot: slotIndex(holder)))
 		emit(l, i: newLoadSlot(held, slot: slotIndex(holder)))
 		emit(l, i: newStoreSlot(result, src: held, borrow: true))
 	end 'own' else 'borrowed'
@@ -619,7 +619,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	end 'borrowed'
 	endArm(l, p: p, ms: ms, join: join)
 	l.cur = join
-	let d = newReg(l, kind: slotKind(l, slot: result))
+	let d = newFormReg(l, form: slotForm(l, slot: result))
 	emit(l, i: newLoadSlot(d, slot: result))
 	return d
 end 'lentTry'

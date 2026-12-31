@@ -919,22 +919,30 @@ function regKind(l Lowerer, v Reg) returns IrKind
 	return l.b.f.regAt(try v as Count otherwise panic("ir: a register that does not exist is read"))
 end 'regKind'
 
-// kindOfType is the kind of a value of a type in a register: for a value held in place, its address, which drops nothing.
+// slotForm and regForm are what a slot and a register of the function being lowered are made as.
+function slotForm(l Lowerer, slot Count) returns RegForm
+	return l.b.f.slotFormAt(slot)
+end 'slotForm'
+
+function regForm(l Lowerer, v Reg) returns RegForm
+	return l.b.f.formAt(v)
+end 'regForm'
+
+// kindOfType is the kind of a value of a type in a register.
 function kindOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns IrKind
+	return formOfType(p, ms: ms, t: t).kind()
+end 'kindOfType'
+
+// formOfType is what a register is made as for a value of a type: for a value held in place, its address, which drops nothing.
+function formOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns RegForm
 	// A vector of the runtime's source is one register of its own kind, held by a local or a parameter or the result of a
 	// function copied into each of its calls.
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinVector128 then return IrKind.kindVector
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.builtinVector256 then return IrKind.kindVector256
-	return match heldAs(p, ms: ms, t: t) 'holding'
-		word or
-		address gives IrKind.kindScalar
-		text gives IrKind.kindString
-		box gives IrKind.kindManaged
-		inPlace or
-		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		tagged gives IrKind.kindTagged
-	end 'holding'
-end 'kindOfType'
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.builtinVector128 then return RegForm.vector
+	if kind == ast.TypeKind.builtinVector256 then return RegForm.vector256
+	if kind == ast.TypeKind.builtinRawWord then return formOfKind(IrKind.kindScalar, what: rawWordHolds(p.builtins, t: t))
+	return formOfHolding(heldAs(p, ms: ms, t: t))
+end 'formOfType'
 
 // applyType is a type of the body with the type parameters of the function replaced by their arguments.
 function applyType(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
@@ -963,6 +971,12 @@ function kindOf(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.Type
 	let applied = applyType(l, p: p, ms: ms, t: t)
 	return kindOfType(p, ms: ms, t: applied)
 end 'kindOf'
+
+// formOf is formOfType of a type the body names.
+function formOf(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns RegForm
+	let applied = applyType(l, p: p, ms: ms, t: t)
+	return formOfType(p, ms: ms, t: applied)
+end 'formOf'
 
 // emit adds an instruction to the block being lowered. A store that gives a local held in place a value copies its words to
 // the local's frame area (storeLocal), and one that binds a local to a lent tuple or interface value does so unless the value
@@ -1095,7 +1109,7 @@ end 'slotHolding'
 // it can be written without a drop, and else loaded.
 function takeAt(mutates l Lowerer, addr Reg, kind IrKind, place Placed) returns Reg
 	if owning(kind) 'moved'
-		let d = newReg(l, kind: kind)
+		let d = newFormReg(l, form: placedForm(kind, at: place))
 		emit(l, i: newMoveAt(d, addr: addr, place: place))
 		return d
 	end 'moved'
@@ -1104,7 +1118,7 @@ end 'takeAt'
 
 // lentWordAt is the word of kind at addr, which stays where it is, lent: a place that may hold no value reads as 0.
 function lentWordAt(mutates l Lowerer, addr Reg, kind IrKind, place Placed) returns Reg
-	let d = newReg(l, kind: kind)
+	let d = newFormReg(l, form: placedForm(kind, at: place))
 	emit(l, i: newLoadAt(d, addr: addr, filled: false, place: place))
 	return d
 end 'lentWordAt'
@@ -1112,7 +1126,7 @@ end 'lentWordAt'
 // takeField is takeAt of the field at offset of the box, which reads a field it does not empty in place.
 function takeField(mutates l Lowerer, box Reg, offset Count, kind IrKind, place Placed) returns Reg
 	if owning(kind) 'moved'
-		let addr = newReg(l, kind: IrKind.kindScalar)
+		let addr = newAddress(l)
 		emit(l, i: newFieldAddr(addr, obj: box, offset: offset, place: place))
 		return takeAt(l, addr: addr, kind: kind, place: place)
 	end 'moved'
@@ -1122,7 +1136,7 @@ end 'takeField'
 // readField is a new register of the kind that holds the word at offset of the address obj.
 function readField(mutates l Lowerer, obj Reg, offset Count, kind IrKind, place Placed) returns Reg
 	if isVectorKind(kind) then panic("ir: a vector read from a word of a layout, which holds none")
-	let d = newReg(l, kind: kind)
+	let d = newFormReg(l, form: placedForm(kind, at: place))
 	emit(l, i: newLoadField(d, obj: obj, offset: offset, place: place))
 	return d
 end 'readField'
@@ -1131,11 +1145,26 @@ function newReg(mutates l Lowerer, kind IrKind) returns Reg
 	return l.b.f.newReg(kind)
 end 'newReg'
 
+function newFormReg(mutates l Lowerer, form RegForm) returns Reg
+	return l.b.f.newFormReg(form)
+end 'newFormReg'
+
+function newAddress(mutates l Lowerer) returns Reg
+	return l.b.f.newAddress()
+end 'newAddress'
+
 function konst(mutates l Lowerer, value Word, kind IrKind = IrKind.kindScalar) returns Reg
 	let d = newReg(l, kind: kind)
 	emit(l, i: newConst(d, value: value))
 	return d
 end 'konst'
+
+// nothing is the 0 of what a register is made as: no address, or no reference to code.
+function nothing(mutates l Lowerer, form RegForm) returns Reg
+	let d = newFormReg(l, form: form)
+	emit(l, i: newConst(d, value: 0 as Word))
+	return d
+end 'nothing'
 
 function strReg(mutates l Lowerer, value String) returns Reg
 	let d = newReg(l, kind: IrKind.kindString)
@@ -1145,12 +1174,12 @@ end 'strReg'
 
 // paramReg is what the function being lowered is given for its parameter at index: of one whose word it gives back in a register
 // (WordPlan), the address of the slot that holds it, as of one that is passed by address the caller's place.
-function paramReg(mutates l Lowerer, index Count, kind IrKind) returns Reg
-	if l.chunk.active then return chunkParam(l, index: index, kind: kind)
+function paramReg(mutates l Lowerer, index Count, form RegForm) returns Reg
+	if l.chunk.active then return chunkParam(l, index: index, form: form)
 	if let word = try l.words.wordOf(index) 'given'
 		return slotAddr(l, slot: wordSlot(l, i: word))
 	end 'given'
-	let d = newReg(l, kind: kind)
+	let d = newFormReg(l, form: form)
 	emit(l, i: newLoadParam(d, param: index))
 	return d
 end 'paramReg'
@@ -1158,18 +1187,19 @@ end 'paramReg'
 // areaReg is the address of the area that the result is written to, in a register of the kind kind: the one the caller passed, the
 // last parameter, or the function's own where the elements of its tuple come back in registers.
 function areaReg(mutates l Lowerer, kind IrKind) returns Reg
+	let form = addressForm(kind)
 	if l.words.elementCount() > 0 'own'
-		let area = newReg(l, kind: kind)
+		let area = newFormReg(l, form: form)
 		emit(l, i: newFrameArea(area, bytes: l.resultSize.bytes, box: l.elementBox))
 		return area
 	end 'own'
-	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kind)
-	if l.chunk.areaSlot == noSlot then l.chunk.areaSlot = indexOf(l.b.f.newSlot(kind))
+	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), form: form)
+	if l.chunk.areaSlot == noSlot then l.chunk.areaSlot = indexOf(l.b.f.newFormSlot(form))
 	return load(l, slot: slotIndex(l.chunk.areaSlot))
 end 'areaReg'
 
 function load(mutates l Lowerer, slot Count) returns Reg
-	let d = newReg(l, kind: slotKind(l, slot: slot))
+	let d = newFormReg(l, form: slotForm(l, slot: slot))
 	emit(l, i: newLoadSlot(d, slot: slot))
 	return d
 end 'load'
@@ -1180,9 +1210,10 @@ function compare(mutates l Lowerer, op CmpOp, a Reg, b Reg, unsigned bool) retur
 	return d
 end 'compare'
 
-// compareWith compares a with the constant value.
+// compareWith compares a with the constant value: a number with a number, and an address with 0, which is none.
 function compareWith(mutates l Lowerer, op CmpOp, a Reg, value Word, unsigned bool) returns Reg
-	let b = konst(l, value: value)
+	let b = newFormReg(l, form: formOfKind(IrKind.kindScalar, what: l.b.f.holdsAt(a)))
+	emit(l, i: newConst(b, value: value))
 	return compare(l, op: op, a: a, b: b, unsigned: unsigned)
 end 'compareWith'
 
@@ -1196,9 +1227,11 @@ function fcompare(mutates l Lowerer, op CmpOp, a Reg, b Reg, precision ast.Float
 end 'fcompare'
 
 // wrappingBin is an operation on two words that cannot fail: it has no failure block, so the result wraps. unsigned is
-// part of the instruction's identity, which the optimizer reads on an unchecked add and sub.
+// part of the instruction's identity, which the optimizer reads on an unchecked add and sub. An address that a number moves is an address,
+// and any other result a number.
 function wrappingBin(mutates l Lowerer, op BinOp, a Reg, b Reg, unsigned bool) returns Reg
-	let d = newReg(l, kind: IrKind.kindScalar)
+	let moved = l.b.f.holdsAt(a) == Representation.dataAddress and l.b.f.holdsAt(b) != Representation.dataAddress and (op == BinOp.binAdd or op == BinOp.binSub)
+	let d = newAddress(l) if moved else newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newBin(d, op: op, left: a, right: b, unsigned: unsigned, fail: noBlock))
 	return d
 end 'wrappingBin'
@@ -1209,16 +1242,17 @@ function binConst(mutates l Lowerer, op BinOp, a Reg, value Word, unsigned bool)
 	return wrappingBin(l, op: op, a: a, b: b, unsigned: unsigned)
 end 'binConst'
 
-// resultKind is the kind of what a call of a runtime entry gives: a String's whatever the caller asks, since a String is
-// two words and the entry's own signature says it gives one.
-function resultKind(symbol Rt, kind IrKind) returns IrKind
-	if rtGivesString(symbol) then return IrKind.kindString
-	return kind
-end 'resultKind'
+// resultForm is what a register is made as for what a call of a runtime entry gives, of the kind kind: a String's whatever the caller asks,
+// since a String is two words and the entry's own signature says it gives one, and an address where the entry gives one that no one owns.
+function resultForm(symbol Rt, kind IrKind) returns RegForm
+	let declared = rtGives(symbol)
+	if declared == Representation.string then return RegForm.string
+	return formOfKind(kind, what: Representation.dataAddress if entryGivesAddress(symbol) else declared)
+end 'resultForm'
 
 // runtime calls a runtime entry of the runtime unit and gives its value.
 function runtime(mutates l Lowerer, symbol Rt, kind IrKind, args RegList) returns Reg
-	let d = newReg(l, kind: resultKind(symbol, kind: kind))
+	let d = newFormReg(l, form: resultForm(symbol, kind: kind))
 	emitCallRuntime(l, dst: d, symbol: symbol, args: args, routine: ast.noFunc)
 	return d
 end 'runtime'
@@ -1265,7 +1299,7 @@ function emitStr(mutates l Lowerer, d Reg, consumes text String)
 	emit(l, i: instr)
 end 'emitStr'
 
-// emitCall calls the function target, by the float signature of its declaration, which the function's own is; it throws
+// emitCall calls the function target, by the signature of its declaration, which the function's own is; it throws
 // into err unless that is noReg. A function that takes the area of its result (ast.takesResultArea) is given a frame area of
 // the call's own after the arguments, but one that returns its tuple's elements in registers (WordPlan) is given none: they are
 // taken into an area of the call's own, whose address dst then has. args have the address of the place of each word of a
@@ -1281,14 +1315,14 @@ function emitCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		area = callArea(l, p: p, ms: ms, result: result, t: retTy, kind: kindOfType(p, ms: ms, t: retTy))
 	end 'area'
 	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
-	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
-	let first = newReg(l, kind: IrKind.kindScalar) if elements > 0 and dst != noReg else dst
+	let sig = funcFloats(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
+	let first = newFormReg(l, form: elementForm(p, ms: ms, tuple: retTy, index: 0)) if elements > 0 and dst != noReg else dst
 	let passed = wordArgs(l, p: p, ms: ms, callee: callee, args: args)
 	let held = holdLent(l, p: p, ms: ms, callee: callee, args: args, passed: passed)
 	let instr = l.b.call(first, target: callee, args: passed, area: area, err: err, sig: sig)
 	emit(l, i: instr)
 	madeIn(l, v: first, area: area)
-	let taken = takeElements(l, first: first, count: elements)
+	let taken = takeElements(l, p: p, ms: ms, tuple: retTy, first: first, count: elements)
 	takeWordsBack(l, p: p, ms: ms, callee: callee, args: args, held: held)
 	placeElements(l, p: p, ms: ms, area: dst, tuple: retTy, elements: taken)
 end 'emitCall'

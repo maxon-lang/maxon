@@ -22,11 +22,12 @@ type GivenCall
 	var bytes as ast.ParamIndexList
 	// givesAddress is whether the body gives the address of the place that the call lends (awaitsAddress).
 	var givesAddress as bool
-	// kinds are the kinds of the body's parameters, but for the area of its result.
-	var kinds as IrKindList
+	// forms are what the registers of the body's parameters are made as, but for the area of its result, and result is what the body gives.
+	var forms as RegFormList
+	var result as Representation
 
 	static function none() returns GivenCall
-		return GivenCall{node: 0 as ast.NodeID, subject: noReg, count: noReg, args: RegList.create(0), bytes: ast.ParamIndexList.create(0), givesAddress: false, kinds: IrKindList.create(0)}
+		return GivenCall{node: 0 as ast.NodeID, subject: noReg, count: noReg, args: RegList.create(0), bytes: ast.ParamIndexList.create(0), givesAddress: false, forms: RegFormList.create(0), result: Representation.word}
 	end 'none'
 
 	function isOf(call ast.NodeID) returns bool
@@ -328,7 +329,7 @@ end 'refuseIn'
 // takenBranch is what slot, which holds the temporary of a branch (promoteTempsToParent), is emptied of: nothing where the branch did
 // not run.
 function takenBranch(mutates l Lowerer, slot Count) returns Reg
-	let d = newReg(l, kind: slotKind(l, slot: slot))
+	let d = newFormReg(l, form: slotForm(l, slot: slot))
 	emit(l, i: newMoveSlot(d, slot: slot, vacant: true))
 	return d
 end 'takenBranch'
@@ -336,8 +337,7 @@ end 'takenBranch'
 // keepTemporary makes the body l own temporary, one of the function around it that crossed at param, until the body is left. That of a
 // branch that did not run is nothing (takenBranch), and leaves the slot empty.
 function keepTemporary(mutates l Lowerer, param Count, temporary PendingDrop)
-	let kind = table.itemAt(l.given.kinds, at: param)
-	let slot = l.b.f.newSlot(kind)
+	let slot = l.b.f.newFormSlot(table.itemAt(l.given.forms, at: param))
 	let v = crossed(l, param: param)
 	l.scopeAt(table.predecessor(l.scopes.count())).drops.push(PendingDrop.ofSlot(slot, ty: temporary.ty))
 	if not temporary.inSlot 'made'
@@ -606,10 +606,11 @@ function startBodyLowerer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let named = startNamed(l, p: p, ms: ms, c: c)
 	var body = bodyLowerer(l, name: ast.startName(irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f), index: l.b.f.bodies.count()), paramCount: words.regs.count())
 	body.given.givesAddress = addressed
+	if addressed then body.given.result = Representation.dataAddress
 	if not body.given.givesAddress 'value'
 		givesResult(body, p: p, ms: ms, result: result, given: given)
 		body.b.f.lendsResult = result == ast.ResultConv.resultBorrowed
-		body.b.f.stringResult = given != p.builtins.voidTy and ast.heldAsString(ms.types, reads: p.types, t: given)
+		body.given.result = Representation.word if given == p.builtins.voidTy else holdsGiven(p.builtins, tt: ms.types, reads: p.types, t: given)
 	end 'value'
 	body.b.f.threadStart = GreenStart.running(named)
 	takeGiven(l, body: body, words: words)
@@ -624,14 +625,12 @@ end 'startBodyLowerer'
 function takeGiven(l Lowerer, mutates body Lowerer, words StartWords)
 	body.b.f.paramCount = words.regs.count() + (1 if body.b.f.takesArea else 0)
 	let places = body.b.f.paramCount
-	body.b.f.stringParams = table.noArgs
 	body.b.f.ownedParams = table.noArgs
-	body.given.kinds.clear()
+	body.given.forms.clear()
 	for (i, v) in words.regs.enumerated() 'params'
 		let place = i as Count
-		if regKind(l, v: v) == IrKind.kindString then body.b.f.stringParams = table.withArg(body.b.f.stringParams, place: place, places: places, wide: body.b.f.wideArgs)
 		if takesArgument(table.itemAt(words.params, at: place).access) then body.b.f.ownedParams = table.withArg(body.b.f.ownedParams, place: place, places: places, wide: body.b.f.wideArgs)
-		body.given.kinds.push(regKind(l, v: v))
+		body.given.forms.push(regForm(l, v: v))
 	end 'params'
 end 'takeGiven'
 
@@ -735,17 +734,17 @@ function crossedWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'crossedWords'
 
 function crossed(mutates l Lowerer, param Count) returns Reg
-	let kind = table.itemAt(l.given.kinds, at: param)
-	return paramReg(l, index: param, kind: kind)
+	let form = table.itemAt(l.given.forms, at: param)
+	return paramReg(l, index: param, form: form)
 end 'crossed'
 
 // keepCrossed is a slot of the body that owns the parameter param, a value of the type ty, and drops it when the body is left. A
 // value that owns nothing at the types of the instance is only held there.
 function keepCrossed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Count
-	let kind = table.itemAt(l.given.kinds, at: param)
-	if owning(kind) then return slotIndex(adoptOwned(l, p: p, ms: ms, index: param, t: ty))
+	let form = table.itemAt(l.given.forms, at: param)
+	if owning(form.kind()) then return slotIndex(adoptOwned(l, p: p, ms: ms, index: param, t: ty))
 	let applied = applyType(l, p: p, ms: ms, t: ty)
-	let slot = l.b.f.newSlot(kind, bits: variableBits(p, ms: ms, t: applied, kind: kind))
+	let slot = l.b.f.newFormSlot(form, bits: variableBits(p, ms: ms, t: applied, kind: form.kind()))
 	let v = crossed(l, param: param)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
@@ -787,17 +786,19 @@ end 'makeStarted'
 // finishStart adds the body to the function being lowered, whose index of it this is.
 function finishStart(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes body Lowerer) returns Count
 	var held = ast.HeldPartList.create(0)
-	for (i, kind) in body.given.kinds.enumerated() 'params'
-		held.push(startPart(p, ms: ms, param: table.itemAt(body.b.f.startBody.params, at: i as Count), kind: kind))
+	for (i, form) in body.given.forms.enumerated() 'params'
+		held.push(startPart(p, ms: ms, param: table.itemAt(body.b.f.startBody.params, at: i as Count), form: form))
 	end 'params'
 	if body.b.f.takesArea then held.push(ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.address))
+	let result = body.given.result
 	var f = adoptBody(l, inner: body)
+	f.passes = signatureOfParts(held, result: result, wide: f.wideArgs)
 	f.received = ast.GivenBox.laid(ast.emittedBodyLayout(p, tt: ms.types, box: ast.BodyBox.arguments, held: held))
 	return l.b.body(f)
 end 'finishStart'
 
-// startPart is how a coroutine holds param, a parameter of its start body that a register of the kind kind gives: a number by its type
+// startPart is how a coroutine holds param, a parameter of its start body that a register made as form gives: a number by its type
 // where the body is said to read just that, and else as a whole word, which holds whatever the register does.
-function startPart(p ast.Project, ms ast.ModuleState, param StartParam, kind IrKind) returns ast.HeldPart
-	return valuePart(p, ms: ms, t: param.ty if param.access == ParamAccess.reads else ast.noType, kind: kind)
+function startPart(p ast.Project, ms ast.ModuleState, param StartParam, form RegForm) returns ast.HeldPart
+	return valuePart(p, ms: ms, t: param.ty if param.access == ParamAccess.reads else ast.noType, form: form)
 end 'startPart'

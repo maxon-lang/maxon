@@ -301,13 +301,13 @@ function truncateScopeLadders(mutates scope Scope, depth Count, keepCount Count)
 end 'truncateScopeLadders'
 
 function storeReturnValue(mutates l Lowerer, v Reg)
-	if l.retSlot == noSlot then l.retSlot = indexOf(l.b.f.newSlot(regKind(l, v: v)))
+	if l.retSlot == noSlot then l.retSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: v)))
 	// borrow: true preserves OperandUse.keeps so datumsStayFrozen accepts lent datums.
 	emit(l, i: newStoreSlot(slotIndex(l.retSlot), src: v, borrow: l.b.f.lendsResult and owning(regKind(l, v: v))))
 end 'storeReturnValue'
 
 function storeThrowError(mutates l Lowerer, error Reg)
-	if l.errSlot == noSlot then l.errSlot = indexOf(l.b.f.newSlot(regKind(l, v: error)))
+	if l.errSlot == noSlot then l.errSlot = indexOf(l.b.f.newFormSlot(regForm(l, v: error)))
 	emit(l, i: newStoreSlot(slotIndex(l.errSlot), src: error, borrow: false))
 end 'storeThrowError'
 
@@ -582,7 +582,7 @@ end 'takeSpilled'
 // spillAnew moves the owned value v into a new slot, and gives the slot. An earlier pass of a loop through this code may have
 // left its value there, which nothing lies in any more, so the slot is emptied first.
 function spillAnew(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, ty ast.TypeID) returns Count
-	let slot = l.b.f.newSlot(regKind(l, v: v))
+	let slot = l.b.f.newFormSlot(regForm(l, v: v))
 	emitDropSlot(l, p: p, ms: ms, slot: slot, ty: ty)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
@@ -604,7 +604,7 @@ function keepValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		block(keeper) gives keeper
 	end 'keeping'
 	let ty = dropType(l, p: p, ms: ms, t: t)
-	let kept = l.b.f.newSlot(regKind(l, v: v))
+	let kept = l.b.f.newFormSlot(regForm(l, v: v))
 	keepIn(l, scope: scope, d: PendingDrop.ofSlot(kept, ty: ty))
 	if not owning(regKind(l, v: v)) 'unowned'
 		emit(l, i: newStoreSlot(kept, src: v, borrow: false))
@@ -659,7 +659,7 @@ function storeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	var offset = at
 	var around = record
 	if marksLetField(l, p: p, ms: ms, record: record, index: index) 'let'
-		box = newReg(l, kind: IrKind.kindScalar)
+		box = newAddress(l)
 		emitFieldAddr(l, d: box, obj: obj, offset: offset, record: record, index: index, mark: true, place: place)
 		offset = 0
 		around = ast.noType
@@ -680,7 +680,7 @@ end 'storeField'
 function storeOwnField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, offset Count, t ast.TypeID, v Reg, place Placed)
 	let kept = boxed(l, p: p, ms: ms, v: v, t: t)
 	if holderOwns(l, p: p, ms: ms, t: t) 'managed'
-		let addr = newReg(l, kind: IrKind.kindScalar)
+		let addr = newAddress(l)
 		emit(l, i: newFieldAddr(addr, obj: obj, offset: offset, place: place))
 		dropAt(l, p: p, ms: ms, addr: addr, t: t)
 	end 'managed'
@@ -690,7 +690,7 @@ end 'storeOwnField'
 // fetch reads a slot that held a value only on its way from one place to another, such as the result of a conditional. A
 // managed value is moved out, so the slot is empty again and nothing drops it twice.
 function fetch(mutates l Lowerer, slot Count) returns Reg
-	let d = newReg(l, kind: slotKind(l, slot: slot))
+	let d = newFormReg(l, form: slotForm(l, slot: slot))
 	if owning(slotKind(l, slot: slot)) 'managed'
 		emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
 	end 'managed' else 'scalar'

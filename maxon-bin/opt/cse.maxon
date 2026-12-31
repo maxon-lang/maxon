@@ -276,23 +276,14 @@ export type Cse
 		return self.sameComputation(f, a: x, b: y)
 	end 'sameKeyOperand'
 
-	// sameVectorWidth is false for the results of two instructions of which one is a 256-bit vector and the other a 128-bit one:
-	// a load of the same address is one operation of the IR at both widths (the width is the result's kind), so the operands and
-	// the immediates do not tell them apart.
-	function sameVectorWidth(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
-		let kindA = f.kindAt(a)
-		let kindB = f.kindAt(b)
-		if not ir.isVectorKind(kindA) and not ir.isVectorKind(kindB) then return true
-		return kindA == kindB
-	end 'sameVectorWidth'
-
 	// sameComputation is whether two keyed instructions compute the same thing: the same operation on the same operands and
-	// immediates. The failure block of a check is not part of what it computes.
+	// immediates, whose results hold the same. A load of the same address is one operation of the IR at both widths of a vector, and the 0 of
+	// a number and that of an address are one constant, and the operands and the immediates tell neither pair apart. The failure block of a check is not part of what it computes.
 	// An operation that reads its operands from args (ir.instrPool) holds in its fields only where they are, so its
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
 		if a.op != b.op or keySub(a) != keySub(b) or ir.computingFlags(a) != ir.computingFlags(b) or a.imm != b.imm or keyStride(a) != keyStride(b) then return false
-		if a.dst != ir.noReg and b.dst != ir.noReg and not self.sameVectorWidth(f, a: a.dst, b: b.dst) then return false
+		if a.dst != ir.noReg and b.dst != ir.noReg and f.holdsAt(a.dst) != f.holdsAt(b.dst) then return false
 		let (aStart, aCount) = try ir.instrPool(a) otherwise 'fields'
 			if let third = try ir.instrThirdRead(a) 'third'
 				let other = try ir.instrThirdRead(b) otherwise panic("opt: two instructions of one operation, one of which reads no third register")
@@ -342,8 +333,8 @@ export type Cse
 		let at = try spotOf(f, defs: analysis.flow.defs, x: a) otherwise return false
 		if not at.sameAs(f, defs: analysis.flow.defs, other: spot) or spotBits(f, x: a, spot: at) != moved then return false
 		if plainStore(x) then return true
-		if plainStore(a) then return f.kindAt(x.dst) == ir.IrKind.kindScalar
-		if f.kindAt(a.dst) != f.kindAt(x.dst) or ir.computingFlags(a) != ir.computingFlags(x) then return false
+		if plainStore(a) then return f.kindAt(x.dst) == ir.IrKind.kindScalar and f.holdsAt(storedValue(a)) == f.holdsAt(x.dst)
+		if f.formAt(a.dst) != f.formAt(x.dst) or ir.computingFlags(a) != ir.computingFlags(x) then return false
 		return a.op == x.op or (readsPlace(a) and readsPlace(x))
 	end 'sameMemory'
 
@@ -638,7 +629,7 @@ export type Cse
 				// A register read twice is named at the first of its reads.
 				if self.canon(r) != r then continue 'reads'
 				let word = try self.knownWord(f, r: r, analysis: analysis) otherwise continue 'reads'
-				let c = f.newReg(ir.IrKind.kindScalar)
+				let c = f.newRegLike(r)
 				editor.replace(k, x: ir.newConst(c, value: word))
 				self.name(r, to: c)
 				found = true
@@ -695,7 +686,8 @@ export type Cse
 				let r = try knownRegs.get(j) otherwise panic("opt: a known register past the list")
 				if self.canon(r) != r then continue 'pairs'
 				let word = try knownWords.get(j) otherwise panic("opt: a known word past the list")
-				self.name(r, to: editor.appendConst(f, b: b, v: word))
+				let form = f.formAt(r)
+				self.name(r, to: editor.appendConst(f, b: b, v: word, form: form))
 				regs.push(r)
 			end 'pairs'
 			self.writeEdges(f, b: b, analysis: analysis)

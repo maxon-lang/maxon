@@ -22,7 +22,8 @@ function callbackTypeRecord(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let arguments = callbackAddress(l, p: p, ms: ms, body: CallbackBody.arguments, t: t)
 	let result = callbackAddress(l, p: p, ms: ms, body: CallbackBody.result, t: t)
 	let drop = callbackAddress(l, p: p, ms: ms, body: CallbackBody.drop, t: t)
-	let stubs = globalAddress(l, symbol: Rt.rtForeignSlots)
+	let stubs = newAddress(l)
+	emit(l, i: newGlobalAddr(stubs, symbol: Rt.rtForeignSlots))
 	let stubBytes = countReg(l, value: foreignSlotStubBytes)
 	let name = ast.typeName(ms.types, reads: p.types, t: t)
 	let nameAt = bytesAddress(l, text: name)
@@ -127,7 +128,7 @@ function bytesAddress(mutates l Lowerer, text String) returns Reg
 	end 'bytes'
 	d.boxes.push(DatumBox.make(DatumShape.bytes, first: 0, count: d.words.count()))
 	let box = datumReg(l, d: d)
-	let at = newReg(l, kind: IrKind.kindScalar)
+	let at = newAddress(l)
 	emit(l, i: newFieldAddr(at, obj: box, offset: ast.arrayHeaderBytes, place: rawArea()))
 	return at
 end 'bytesAddress'
@@ -136,7 +137,7 @@ end 'bytesAddress'
 function callbackAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID) returns Reg
 	let name = "{body.rawValue} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)}"
 	let made = try bodyNamed(l.b.f, name: name) otherwise callbackBody(l, p: p, ms: ms, body: body, t: t, name: name)
-	let code = newReg(l, kind: IrKind.kindScalar)
+	let code = newFormReg(l, form: RegForm.code)
 	emit(l, i: newBodyAddress(code, body: made))
 	return code
 end 'callbackAddress'
@@ -149,29 +150,32 @@ function bodyNamed(f IrFunction, name String) returns Count throws Miss
 end 'bodyNamed'
 
 function callbackBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID, name String) returns Count
-	let params = match body 'params'
-		thunk gives 3 as Count
+	let value = formOf(l, p: p, ms: ms, t: t)
+	// What the worker's code and the runtime call the body with: the function value, and addresses of the memory that the two share.
+	var params = RegFormList.create(0)
+	match body 'params'
+		thunk then params = [value, RegForm.address, RegForm.address]
 		arguments or
-		result gives 2 as Count
-		drop gives 1 as Count
+		result then params = [RegForm.address, RegForm.address]
+		drop then params = [value]
 	end 'params'
-	var c = bodyLowerer(l, name: name.clone(), paramCount: params)
+	var c = bodyLowerer(l, name: name.clone(), paramCount: params.count())
 	c.b.f.callbackType = t
 	c.cur = c.b.newBlock()
-	let valueKind = kindOf(c, p: p, ms: ms, t: t)
 	let given = match body 'body'
 		thunk gives runCallback(c, p: p, ms: ms, t: t)
 		arguments gives workerSteps(c, name: name, fill: DatumFill.callbackArguments, symbol: Rt.rtForeignArgumentsCopied)
 		result gives workerSteps(c, name: name, fill: DatumFill.callbackResult, symbol: Rt.rtForeignResultLaid)
-		drop gives droppedParam(c, p: p, ms: ms, t: t, kind: valueKind)
+		drop gives droppedParam(c, p: p, ms: ms, t: t, form: value)
 	end 'body'
 	c.b.terminate(c.cur, t: newRet(given))
-	let adopted = adoptBody(l, inner: c)
+	var adopted = adoptBody(l, inner: c)
+	adopted.passes = signatureOfForms(params, result: Representation.word, wide: adopted.wideArgs)
 	return l.b.body(adopted)
 end 'callbackBody'
 
-function wordParam(mutates l Lowerer, index Count, kind IrKind = IrKind.kindScalar) returns Reg
-	let v = newReg(l, kind: kind)
+function wordParam(mutates l Lowerer, index Count, form RegForm = RegForm.address) returns Reg
+	let v = newFormReg(l, form: form)
 	emit(l, i: newLoadParam(v, param: index))
 	return v
 end 'wordParam'
@@ -183,7 +187,7 @@ function workerSteps(mutates l Lowerer, name String, fill DatumFill, symbol Rt) 
 	var steps = Datum.make("steps {name}")
 	steps.fill = fill
 	let box = datumReg(l, d: steps)
-	let at = newReg(l, kind: IrKind.kindScalar)
+	let at = newAddress(l)
 	emit(l, i: newFieldAddr(at, obj: box, offset: 0, place: rawArea()))
 	return runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf3(frame, b: area, c: at))
 end 'workerSteps'
@@ -194,7 +198,7 @@ end 'workerSteps'
 // checked before any of it is made a value, so a function never runs on a part of its arguments.
 function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Reg
 	let layout = ast.CallbackLayout.of(p, ms: ms, t: t, reads: l.targetReads())
-	let box = wordParam(l, index: 0, kind: kindOf(l, p: p, ms: ms, t: t))
+	let box = wordParam(l, index: 0, form: formOf(l, p: p, ms: ms, t: t))
 	let library = wordParam(l, index: 1)
 	let area = wordParam(l, index: 2)
 	pushScope(l, block: true)
@@ -269,7 +273,7 @@ end 'callbackStatus'
 function callFunctionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target Reg, t ast.TypeID, consumes args RegList) returns Reg
 	var all = args
 	let resultTy = ast.funcResult(ms.types, reads: p.types, t: t)
-	let result = noReg if resultTy == p.builtins.voidTy else newReg(l, kind: kindOf(l, p: p, ms: ms, t: resultTy))
+	let result = noReg if resultTy == p.builtins.voidTy else newFormReg(l, form: formOf(l, p: p, ms: ms, t: resultTy))
 	if result != noReg then _ = pushResultArea(l, p: p, ms: ms, args: all, t: resultTy)
 	emitValueCall(l, p: p, ms: ms, dst: result, target: target, t: t, args: all)
 	return result
@@ -317,9 +321,8 @@ end 'answerPointer'
 
 // heldForCallback is v, a new value of the type t, lent from the slot that drops it as the thunk ends.
 function heldForCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
-	let kind = kindOf(l, p: p, ms: ms, t: t)
-	if not owning(kind) then return v
-	let slot = ownedSlot(l, p: p, ms: ms, v: v, kind: kind, t: t)
+	if not owning(kindOf(l, p: p, ms: ms, t: t)) then return v
+	let slot = ownedSlot(l, p: p, ms: ms, v: v, t: t)
 	return load(l, slot: slot)
 end 'heldForCallback'
 

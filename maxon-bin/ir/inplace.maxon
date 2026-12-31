@@ -52,7 +52,7 @@ end 'madeIn'
 
 // newMadeArea is makeArea in a register of its own.
 function newMadeArea(mutates l Lowerer, bytes Count) returns Reg
-	let area = newReg(l, kind: IrKind.kindScalar)
+	let area = newAddress(l)
 	makeArea(l, area: area, bytes: bytes)
 	return area
 end 'newMadeArea'
@@ -63,9 +63,14 @@ function placedArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return newMadeArea(l, bytes: size.bytes)
 end 'placedArea'
 
-// newArea is a frame area of bytes bytes of its own, in a register of the kind kind.
+// addressForm is what a register of the kind kind is made as that has an address.
+function addressForm(kind IrKind) returns RegForm
+	return formOfKind(kind, what: Representation.dataAddress)
+end 'addressForm'
+
+// newArea is a frame area of bytes bytes of its own, whose address a register of the kind kind has.
 function newArea(mutates l Lowerer, bytes Count, kind IrKind = IrKind.kindScalar) returns Reg
-	let area = newReg(l, kind: kind)
+	let area = newFormReg(l, form: addressForm(kind))
 	let instr = l.b.frameArea(area, bytes: bytes)
 	emit(l, i: instr)
 	return area
@@ -99,7 +104,7 @@ end 'placeInline'
 // holds v, the address of the words of a value held in place, as a local's slot holds its frame area's, or a box that the code
 // only borrows, for a callee that changes what the box holds and never which box it is. Nothing is written back.
 function heldPlace(mutates l Lowerer, v Reg, kind IrKind) returns Reg
-	let held = l.b.f.newSlot(kind)
+	let held = l.b.f.newFormSlot(addressForm(kind))
 	emit(l, i: newStoreSlot(held, src: v, borrow: kind == IrKind.kindManaged))
 	return slotAddr(l, slot: held)
 end 'heldPlace'
@@ -227,19 +232,23 @@ function arrayHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return boxed(l, p: p, ms: ms, v: v, t: t)
 end 'arrayHeld'
 
-// holderKind is the kind of a value of the type t as a holder other than a local keeps it: the managed word of its box for
-// a value held in place, and its kind otherwise.
+// holderKind is the kind of a value of the type t as a holder other than a local keeps it, and holderForm what a register of it is made
+// as: the managed word of its box for a value held in place, and its own otherwise.
 function holderKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrKind
+	return holderForm(l, p: p, ms: ms, t: t).kind()
+end 'holderKind'
+
+function holderForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns RegForm
 	return match held(l, p: p, ms: ms, t: t) 'holding'
-		address gives IrKind.kindManaged
+		address gives RegForm.managed
 		word or
 		text or
 		box or
-		tagged gives kindOf(l, p: p, ms: ms, t: t)
+		tagged gives formOf(l, p: p, ms: ms, t: t)
 		inPlace or
 		packed gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
-end 'holderKind'
+end 'holderForm'
 
 // holderOwns is whether a holder other than a local owns what it keeps of a value of the type t, which it drops.
 function holderOwns(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
@@ -271,7 +280,7 @@ end 'placeLocalOf'
 // every store to the slot, so that the slot holds their address.
 function localArea(mutates l Lowerer, slot Count, bytes Count) returns Reg
 	let box = slotBoxes(l, slot: slot, count: frameBoxesOf(bytes))
-	let area = newReg(l, kind: IrKind.kindScalar)
+	let area = newAddress(l)
 	emit(l, i: newFrameArea(area, bytes: bytes, box: box))
 	return area
 end 'localArea'

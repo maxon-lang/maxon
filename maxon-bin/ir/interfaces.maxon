@@ -368,7 +368,7 @@ end 'passIfHolds'
 
 // takenFromBox moves the value of the type ty out of the interface value box of the type iface, which it frees.
 function takenFromBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
-	let addr = newReg(l, kind: IrKind.kindScalar)
+	let addr = newAddress(l)
 	let held = applyType(l, p: p, ms: ms, t: ty)
 	let place = contentPlace(l, p: p, ms: ms, t: held)
 	emit(l, i: newFieldAddr(addr, obj: box, offset: ast.ifaceValueOffset, place: place))
@@ -433,7 +433,7 @@ function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		inPlace or
 		packed panic("ir: a variable that holds words of its own or a byte of a buffer")
 	end 'holding'
-	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	let d = newFormReg(l, form: formOf(l, p: p, ms: ms, t: t))
 	let ty = applyType(l, p: p, ms: ms, t: t)
 	if lentInByte(l, p: p, ms: ms, t: t) 'byte'
 		let place = wholePlace(l, p: p, ms: ms, t: ty, holding: ast.HoldingKind.packed)
@@ -468,7 +468,7 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	let from = stub.retTy if handsOn else stub.widenedFrom
 	let loads = from == ast.noType
 	var v = noReg
-	if from != p.builtins.voidTy then v = newReg(l, kind: IrKind.kindScalar if loads else kindOf(l, p: p, ms: ms, t: from))
+	if from != p.builtins.voidTy then v = newFormReg(l, form: RegForm.address if loads else formOf(l, p: p, ms: ms, t: from))
 	emitCallHandingOn(l, p: p, ms: ms, dst: v, target: stub.adapts, args: args, errTy: stub.errTy)
 	var result as Reg
 	if handsOn 'handed'
@@ -508,19 +508,19 @@ function placedResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return area
 end 'placedResult'
 
-// passedKind is the kind of the register that a function is given for a parameter of the type t that it takes as conv: the
+// passedForm is what the register is made as that a function is given for a parameter of the type t that it takes as conv: the
 // address of the caller's place where it takes it byAddress, the box of a value held in place that it consumes, which its
 // caller boxed (argValue), and otherwise the value's own.
-function passedKind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, byAddress bool, t ast.TypeID) returns IrKind
-	if byAddress then return IrKind.kindScalar
+function passedForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, conv ast.Convention, byAddress bool, t ast.TypeID) returns RegForm
+	if byAddress then return RegForm.address
 	if conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs 'consumed'
-		return holderKind(l, p: p, ms: ms, t: t)
+		return holderForm(l, p: p, ms: ms, t: t)
 	end 'consumed'
-	return kindOf(l, p: p, ms: ms, t: t)
-end 'passedKind'
+	return formOf(l, p: p, ms: ms, t: t)
+end 'passedForm'
 
 // passedParam is the register of the parameter at index, of the type t, which a function takes as conv.
 function passedParam(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count, conv ast.Convention, byAddress bool, t ast.TypeID) returns Reg
-	let kind = passedKind(l, p: p, ms: ms, conv: conv, byAddress: byAddress, t: t)
-	return paramReg(l, index: index, kind: kind)
+	let form = passedForm(l, p: p, ms: ms, conv: conv, byAddress: byAddress, t: t)
+	return paramReg(l, index: index, form: form)
 end 'passedParam'

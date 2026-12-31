@@ -69,7 +69,7 @@ end 'pushesThrough'
 
 // bufferOf is the read, in into, of the buffer of the array src.
 function bufferOf(mutates built Counting, into ir.BlockID, src ir.Reg) returns ir.Reg
-	let data = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+	let data = built.bp.b.f.newAddress()
 	built.bp.b.emit(into, i: ir.newBuffer(data, src: src))
 	return data
 end 'bufferOf'
@@ -113,7 +113,7 @@ test 'the sum that a raw access of a loop folds stays in the loop, and one that 
 	for width in [ir.RawWidth.width8, ir.RawWidth.width16, ir.RawWidth.width32, ir.RawWidth.width64] 'widths'
 		var p = ir.irProject()
 		var c = Counting.open(p, count: 4)
-		let base = c.bp.loadedParam(c.block(0), param: 0)
+		let base = c.bp.loadedParam(c.block(0), param: 0, form: ir.RegForm.address)
 		let i = c.loop(0, header: 1, body: 2, exit: 3, start: c.zero)
 		let read = c.added(2, left: base, right: c.ten)
 		let word = c.bp.b.f.newReg(ir.IrKind.kindScalar)
@@ -121,7 +121,8 @@ test 'the sum that a raw access of a loop folds stays in the loop, and one that 
 		let written = c.added(2, left: base, right: c.one)
 		c.bp.b.emit(c.block(2), i: ir.newStoreRaw(written, src: word, width: width))
 		let kept = c.added(2, left: base, right: c.ten)
-		let next = c.added(2, left: i, right: kept)
+		let distance = c.bp.bin(c.block(2), op: ir.BinOp.binSub, left: kept, right: base, fail: ir.noBlock)
+		let next = c.added(2, left: i, right: distance)
 		c.jump(2, to: 1, args: ir.regs1(next))
 		var f = c.found(3, result: i)
 		expectHoisted(p, f: f, c: c)
@@ -216,7 +217,7 @@ type KeyedPushes
 	function placeIn(mutates self, at Count) returns ir.Reg
 		if not lent then return self.address(at)
 		let into = built.block(at)
-		return built.bp.loadedParam(into, param: 0)
+		return built.bp.loadedParam(into, param: 0, form: ir.RegForm.address)
 	end 'placeIn'
 
 	// readsOnly is the match in the header that reads the length of the first case's array.
@@ -253,7 +254,7 @@ type KeyedPushes
 
 	// address is a new address of the union's slot, taken in the block at at.
 	function address(mutates self, at Count) returns ir.Reg
-		let r = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+		let r = built.bp.b.f.newAddress()
 		let into = built.block(at)
 		built.bp.b.emit(into, i: ir.newSlotAddr(r, slot: slot))
 		return r
@@ -263,7 +264,7 @@ type KeyedPushes
 	function read(mutates self, at Count, from ir.Reg) returns ir.Reg
 		let r = built.bp.b.f.newReg(ir.IrKind.kindTagged)
 		let into = built.block(at)
-		built.bp.b.emit(into, i: ir.newLoadAt(r, addr: from, filled: false, place: ir.rawAccess()))
+		built.bp.b.emit(into, i: ir.newLoadAt(r, addr: from, filled: false, place: ir.rawAccess(ir.IrKind.kindTagged)))
 		return r
 	end 'read'
 
@@ -337,7 +338,7 @@ type KeyedPushes
 		let whole = built.bp.b.f.newReg(ir.IrKind.kindTagged)
 		let box = self.emptyBox(keyedLatch)
 		built.bp.b.emit(into, i: ir.newTagWord(whole, payload: box, key: secondKey))
-		built.bp.b.emit(into, i: ir.newStoreAt(place, src: whole, place: ir.rawAccess()))
+		built.bp.b.emit(into, i: ir.newStoreAt(place, src: whole, place: ir.rawAccess(ir.IrKind.kindTagged)))
 	end 'stores'
 
 	function emptyBox(mutates self, at Count) returns ir.Reg
@@ -516,7 +517,7 @@ end 'each nested invariant leaves only its current move for enclosing loops to v
 test 'a read after a loop that may never end stays in the loop around both'
 	var p = ir.irProject()
 	var c = Counting.open(p, count: 7)
-	let array = c.bp.loadedParam(c.block(0), param: 0)
+	let array = c.bp.loadedParam(c.block(0), param: 0, form: ir.RegForm.managed)
 	let spins = c.bp.loadedParam(c.block(0), param: 1)
 	// The outer loop is rotated: it leaves at its end, so what runs in it runs on every iteration that ends.
 	c.jump(0, to: 1, args: ir.regs1(c.zero))
@@ -573,10 +574,11 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 	var p = ir.irProject()
 	var c = Counting.open(p, count: writesBlocks)
 	let entry = c.block(writesEntry)
-	let places = c.bp.loadedParam(entry, param: 0)
-	let table = c.bp.loadedParam(entry, param: 1)
-	let bytes = c.bp.loadedParam(entry, param: 2)
-	let holder = c.bp.loadedParam(entry, param: 3)
+	let places = c.bp.loadedParam(entry, param: 0, form: ir.RegForm.managed)
+	let table = c.bp.loadedParam(entry, param: 1, form: ir.RegForm.managed)
+	let bytes = c.bp.loadedParam(entry, param: 2, form: ir.RegForm.managed)
+	let holder = c.bp.loadedParam(entry, param: 3, form: ir.RegForm.address)
+	let code = c.bp.loadedParam(entry, param: 4, form: ir.RegForm.code)
 	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
 	let body = c.block(writesBody)
 	let i = c.bp.param(body)
@@ -587,7 +589,7 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 	let named = c.bp.elementPlace(p, t: p.builtins.countTy)
 	let word = c.bp.wordElement(body, data: tableData, index: at, place: named)
 	let bytesData = bufferOf(c, into: body, src: bytes)
-	let address = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	let address = c.bp.b.f.newAddress()
 	c.bp.b.emit(body, i: ir.newElemAddrAt(address, data: bytesData, index: i, stride: ir.byteStride, disp: ir.noDisplacement, units: false))
 	match write 'write'
 		wholeWord then c.bp.b.emit(body, i: ir.newStoreAt(address, src: word, place: ir.rawAccess()))
@@ -596,11 +598,11 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 	end 'write'
 	if growth == LoopedGrowth.call 'call'
 		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
-		let called = c.bp.b.callCode(answer, args: [holder, bytes])
+		let called = c.bp.b.callCode(answer, args: [code, bytes])
 		c.bp.b.emit(body, i: called)
 	end 'call' else if growth != LoopedGrowth.none 'owns'
 		let held = c.bp.b.f.newReg(ir.IrKind.kindManaged)
-		c.bp.b.emit(body, i: ir.newLoadAt(held, addr: holder, filled: false, place: ir.rawAccess()))
+		c.bp.b.emit(body, i: ir.newLoadAt(held, addr: holder, filled: false, place: ir.rawAccess(ir.IrKind.kindManaged)))
 		let growing = Growing.make(holder, array: held, packed: true, key: noCaseKey)
 		if growth == LoopedGrowth.push 'push'
 			pushesThrough(c, into: body, growing: growing, symbol: ir.Rt.rtBytesInsert, at: i, value: at)
@@ -636,23 +638,25 @@ function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, resu
 	return f
 end 'finishAndExpectInLoop'
 
-// loopOverParam opens a loop that counts from 0, and gives it with the function's parameter, loaded before it, and the count.
-function loopOverParam(mutates p ast.Project) returns (Counting, ir.Reg, ir.Reg)
+// loopOverParams opens a loop that counts from 0, and gives it with the function's parameters, one made as form and a reference to code, loaded
+// before it, and the count.
+function loopOverParams(mutates p ast.Project, form ir.RegForm) returns (Counting, ir.Reg, ir.Reg, ir.Reg)
 	var c = Counting.open(p, count: writesBlocks)
-	let x = c.bp.loadedParam(c.block(writesEntry), param: 0)
+	let x = c.bp.loadedParam(c.block(writesEntry), param: 0, form: form)
+	let code = c.bp.loadedParam(c.block(writesEntry), param: 1, form: ir.RegForm.code)
 	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
 	let i = c.bp.param(c.block(writesBody))
-	return (c, x, i)
-end 'loopOverParam'
+	return (c, x, code, i)
+end 'loopOverParams'
 
 function expectVectorInLoop(withCall bool, stayed Count)
 	var p = ir.irProject()
-	var (c, x, i) = loopOverParam(p)
+	var (c, x, code, i) = loopOverParams(p, form: ir.RegForm.number)
 	let body = c.block(writesBody)
 	let word = vecWordFrom(c.bp.b, block: body, low: x, high: x)
 	if withCall 'call'
 		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
-		let called = c.bp.b.callCode(answer, args: ir.regs1(word))
+		let called = c.bp.b.callCode(answer, args: ir.regs2(code, b: word))
 		c.bp.b.emit(body, i: called)
 	end 'call'
 	_ = finishAndExpectInLoop(p, c: c, i: i, result: word, op: ir.Opcode.opVecFromWords, want: stayed, label: "withCall={withCall}")

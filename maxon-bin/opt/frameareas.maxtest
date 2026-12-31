@@ -1,17 +1,23 @@
 // Which frame areas that calls are given become slots (frameareas.maxon): one that a single call fills, with no access that may run
 // before it and no read of the call's result.
 
-// Filled is main of a project, built around the frame areas that calls are given, and the function they call.
+// Filled is main of a project, built around the frame areas that calls are given, and the function they call, which reads a record of two
+// words held in place, room, and gives another.
 type Filled
 	export var p as ast.Project
 	export var fn as ir.BpFn
 	export var callee as ast.FuncID
+	export var room as ast.TypeID
 
 	static function make() returns Filled
 		var p = ir.irProject()
 		let fn = ir.BpFn.new(p)
-		let callee = ir.interpFunction(p, name: "fill", convs: ir.ConvList.create(0))
-		return Filled{p: p, fn: fn, callee: callee}
+		let room = ir.plainRecord(p, name: "Room", fields: ast.TypeIDList from [p.builtins.countTy, p.builtins.countTy])
+		var fill = ir.interpEntry(p, name: "fill", convs: ir.ConvList.create(0))
+		ir.lets(fill, name: "seen", t: room)
+		fill.retTy = room
+		let callee = ast.makeFunc(p, module: 0 as diag.ModuleID, f: fill)
+		return Filled{p: p, fn: fn, callee: callee, room: room}
 	end 'make'
 
 	function block(mutates self) returns ir.BlockID
@@ -26,7 +32,7 @@ type Filled
 
 	// areaIn is another instruction that gives the address of the area in the frame box box.
 	function areaIn(mutates self, at ir.BlockID, box Count) returns ir.Reg
-		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let r = fn.b.f.newAddress()
 		fn.b.emit(at, i: ir.newFrameArea(r, bytes: 16, box: box))
 		return r
 	end 'areaIn'
@@ -41,7 +47,7 @@ type Filled
 	function fillingWithResult(mutates self) returns (ir.BlockID, ir.Reg, ir.Reg)
 		let entry = fn.block()
 		let area = self.area(entry)
-		let result = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let result = fn.b.f.newAddress()
 		emitWordCall(fn, block: entry, callee: callee, args: ir.regs1(area), result: result)
 		return (entry, area, result)
 	end 'fillingWithResult'
@@ -128,16 +134,16 @@ end 'an area stays in the frame where it is written before its call or its addre
 test 'a call through a table and one of a function value fill an area as a direct call does'
 	var t = Filled.make()
 	let entry = t.block()
-	let receiver = t.fn.konst(entry, value: 1)
+	let receiver = t.fn.nothing(entry, form: ir.RegForm.managed)
 	let first = t.area(entry)
-	let x = t.fn.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: receiver, args: ir.regs1(first), err: ir.noReg, sig: ir.FloatSignature.words(), owns: table.noArgs, lends: false)
+	let bySlot = ir.signatureAsMade(t.fn.b.f, holder: receiver, args: ir.regs1(first))
+	let x = t.fn.b.callWitness(ir.noReg, conv: ir.ReceiverConv.receiverLent, slot: 0, recv: receiver, args: ir.regs1(first), err: ir.noReg, sig: bySlot, owns: table.noArgs, lends: false)
 	t.fn.b.emit(entry, i: x)
 	_ = emitLoadField(t.fn, blk: entry, obj: first, offset: 0)
 	let second = t.area(entry)
-	let start = ir.regOf(t.fn.b.f.args.count())
-	t.fn.b.f.args.push(receiver)
-	t.fn.b.f.args.push(second)
-	t.fn.b.emit(entry, i: ir.newCallValue(ir.noReg, argsStart: start, argsCount: ir.regOf(2), floatResult: false, ownedResult: false))
+	let byValue = ir.signatureAsMade(t.fn.b.f, holder: receiver, args: ir.regs1(second))
+	let y = t.fn.b.callValueInstr(ir.noReg, target: receiver, args: ir.regs1(second), sig: byValue, owns: table.noArgs)
+	t.fn.b.emit(entry, i: y)
 	_ = emitLoadField(t.fn, blk: entry, obj: second, offset: 0)
 	t.expect(entry, want: "call field store load call field store load")
 end 'a call through a table and one of a function value fill an area as a direct call does'
@@ -145,7 +151,9 @@ end 'a call through a table and one of a function value fill an area as a direct
 test 'the parts of a filled area are read behind the words that the call gives back'
 	var t = Filled.make()
 	let entry = t.block()
-	let bump = ir.interpFunction(t.p, name: "bump", convs: ir.ConvList from [ast.Convention.convMutates])
+	var bumps = ir.interpEntry(t.p, name: "bump", convs: ir.ConvList from [ast.Convention.convMutates])
+	ir.lets(bumps, name: "seen", t: t.room)
+	let bump = ast.makeFunc(t.p, module: 0 as diag.ModuleID, f: bumps)
 	let area = t.area(entry)
 	let word = t.fn.konst(entry, value: 1)
 	emitWordCall(t.fn, block: entry, callee: bump, args: ir.regs2(word, b: area))

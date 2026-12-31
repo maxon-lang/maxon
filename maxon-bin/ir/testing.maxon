@@ -136,6 +136,15 @@ export function rawBox(p ast.Project, box ast.BodyBox, count Count) returns ast.
 	return boxOf(p, box: box, held: ast.HeldPartList.filled(count, value: ast.HeldPart.rawWord()))
 end 'rawBox'
 
+// boxOfForms is the box box of values that registers made as forms hold.
+export function boxOfForms(p ast.Project, box ast.BodyBox, forms RegFormList) returns ast.BodyLayout
+	var held = ast.HeldPartList.create(0)
+	for form in forms 'forms'
+		held.push(wholePart(form))
+	end 'forms'
+	return boxOf(p, box: box, held: held)
+end 'boxOfForms'
+
 // giveCaptures makes made the body of a closure that holds a value of each of the types captured as a box keeps it, owned where owned
 // says so, in the layout that code of p keeps values in.
 export function giveCaptures(mutates made IrFunction, p ast.Project, captured ast.TypeIDList, owned bool)
@@ -221,6 +230,23 @@ export function arrayType(mutates p ast.Project, element ast.TypeID) returns ast
 	return ty
 end 'arrayType'
 
+// paramRegOf is a new register that f may load its parameter param into, which every call of f passes as form says.
+function paramRegOf(mutates f IrFunction, param Count, form RegForm) returns Reg
+	f.passes.pass(param, places: f.paramCount if param < f.paramCount else table.successor(param), what: form.holds(), wide: f.wideArgs)
+	return f.newFormReg(form)
+end 'paramRegOf'
+
+// signatureAsMade is the signature of a call through holder, a closure or an interface value, that passes args after it and takes the
+// result in dst, a register or noReg, each as f makes it.
+export function signatureAsMade(mutates f IrFunction, holder Reg, args RegList, dst Reg = noReg) returns FloatSignature
+	var forms = RegFormList from [f.formAt(holder)]
+	for r in args 'args'
+		forms.push(f.formAt(r))
+	end 'args'
+	let sig = signatureOfForms(forms, result: Representation.word if dst == noReg else f.holdsAt(dst), wide: f.wideArgs)
+	return FloatSignature.make(table.noArgs, result: false, passes: sig)
+end 'signatureAsMade'
+
 export function block(index Count) returns BlockID
 	return try index as BlockID otherwise panic("too many blocks")
 end 'block'
@@ -301,6 +327,12 @@ end 'interpFunction'
 // arrayFunction is a function as interpFunction's that takes an array for each parameter: a box, which lies where the caller has it
 // though the function changes it, where the word of a Count may come back in a register (WordPlan).
 export function arrayFunction(mutates p ast.Project, name String, convs ConvList) returns ast.FuncID
+	let entry = arrayEntry(p, name: name, convs: convs)
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'arrayFunction'
+
+// arrayEntry is the declaration of arrayFunction.
+export function arrayEntry(mutates p ast.Project, name String, convs ConvList) returns ast.FuncEntry
 	var entry = interpEntry(p, name: name, convs: convs)
 	let array = arrayType(p, element: p.builtins.countTy)
 	entry.params.clear()
@@ -309,8 +341,8 @@ export function arrayFunction(mutates p ast.Project, name String, convs ConvList
 		entry.addParam(ast.ParamSpec.make("p{i}", ty: array, conv: convs.get(i)))
 		entry.paramTypes.push(array)
 	end 'params'
-	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
-end 'arrayFunction'
+	return entry
+end 'arrayEntry'
 
 // interpEntry is the declaration of a function of the first module, at a node of its own, whose parameters are Counts taken
 // by the conventions convs.
@@ -325,6 +357,12 @@ export function interpEntry(mutates p ast.Project, name String, convs ConvList) 
 	end 'params'
 	return entry
 end 'interpEntry'
+
+// lets gives entry a parameter named name of the type t, which it only reads.
+export function lets(mutates entry ast.FuncEntry, consumes name String, t ast.TypeID)
+	entry.addParam(ast.ParamSpec.make(name, ty: t, conv: ast.Convention.convLet))
+	entry.paramTypes.push(t)
+end 'lets'
 
 // irProject is a project of one module that has a function with a body of one statement's worth of nodes, which the
 // functions of the tests are declared in.
@@ -456,6 +494,11 @@ export type BpFn
 		return b.blockParam(block, kind: IrKind.kindScalar)
 	end 'param'
 
+	// addressParam is a parameter of block that takes an address.
+	export function addressParam(mutates self, block BlockID) returns Reg
+		return b.blockFormParam(block, form: RegForm.address)
+	end 'addressParam'
+
 	// jumpTo ends block in a jump to target that passes args to its parameters.
 	export function jumpTo(mutates self, block BlockID, target BlockID, args RegList)
 		let t = b.jumpWith(target, args: args)
@@ -481,15 +524,16 @@ export type BpFn
 		return r
 	end 'konst'
 
-	// emptyManaged is the 0 of a managed register, an empty place's.
-	function emptyManaged(mutates self, block BlockID) returns Reg
-		let r = b.f.newReg(IrKind.kindManaged)
+	// nothing is the constant 0 in a register made as form, an empty place's.
+	export function nothing(mutates self, block BlockID, form RegForm) returns Reg
+		let r = b.f.newFormReg(form)
 		b.emit(block, i: newConst(r, value: 0))
 		return r
-	end 'emptyManaged'
+	end 'nothing'
 
+	// bin is left and right by op. A sum is what left is: an address that a number moves is one.
 	export function bin(mutates self, block BlockID, op BinOp, left Reg, right Reg, fail BlockID) returns Reg
-		let r = b.f.newReg(IrKind.kindScalar)
+		let r = b.f.newRegLike(left) if op == BinOp.binAdd else b.f.newReg(IrKind.kindScalar)
 		b.emit(block, i: newBin(r, op: op, left: left, right: right, unsigned: false, fail: fail))
 		return r
 	end 'bin'
@@ -508,7 +552,7 @@ export type BpFn
 	end 'cmpUnsigned'
 
 	export function select(mutates self, block BlockID, cond Reg, ifTrue Reg, ifFalse Reg) returns Reg
-		let r = b.f.newReg(IrKind.kindScalar)
+		let r = b.f.newRegLike(ifTrue)
 		b.emit(block, i: newSelect(r, cond: cond, ifTrue: ifTrue, ifFalse: ifFalse))
 		return r
 	end 'select'
@@ -526,15 +570,21 @@ export type BpFn
 		return r
 	end 'wordElement'
 
+	// returns ends block in a return of value, which every call of the function takes as it is made.
+	export function returns(mutates self, block BlockID, value Reg)
+		b.f.passes.result = b.f.holdsAt(value)
+		b.terminate(block, t: newRet(value))
+	end 'returns'
+
 	// returnsConstant ends block in a return of value.
 	export function returnsConstant(mutates self, block BlockID, value Word)
 		let r = self.konst(block, value: value)
 		b.terminate(block, t: newRet(r))
 	end 'returnsConstant'
 
-	// loadedParam is the function's parameter at index param, loaded in block.
-	export function loadedParam(mutates self, block BlockID, param Count) returns Reg
-		let r = b.f.newReg(IrKind.kindScalar)
+	// loadedParam is the function's parameter at index param, made as form and loaded in block.
+	export function loadedParam(mutates self, block BlockID, param Count, form RegForm = RegForm.number) returns Reg
+		let r = paramRegOf(b.f, param: param, form: form)
 		b.emit(block, i: newLoadParam(r, param: param))
 		return r
 	end 'loadedParam'
@@ -554,20 +604,20 @@ export type BpFn
 		return box
 	end 'allocated'
 
-	// throughSlot has block store src in a new slot of its kind, which borrows it where borrow says so, and the block into read
+	// throughSlot has block store src in a new slot made as it is, which borrows it where borrow says so, and the block into read
 	// it back. It gives the slot and what is read.
 	export function throughSlot(mutates self, block BlockID, src Reg, borrow bool, into BlockID) returns (Count, Reg)
-		let kind = b.f.kindAt(src)
-		let slot = b.f.newSlot(kind)
+		let form = b.f.formAt(src)
+		let slot = b.f.newFormSlot(form)
 		b.emit(block, i: newStoreSlot(slot, src: src, borrow: borrow))
-		let read = b.f.newReg(kind)
+		let read = b.f.newFormReg(form)
 		b.emit(into, i: newLoadSlot(read, slot: slot))
 		return (slot, read)
 	end 'throughSlot'
 
 	// stringBytes is the address of the bytes of the String src, which block takes into a frame box of its own.
 	export function stringBytes(mutates self, block BlockID, src Reg) returns Reg
-		let data = b.f.newReg(IrKind.kindScalar)
+		let data = b.f.newAddress()
 		let box = b.f.newFrameBox()
 		b.emit(block, i: newStrBytes(data, src: src, box: box))
 		return data
@@ -582,9 +632,9 @@ export type FnBuilder
 		return FnBuilder{f: IrFunction.new(decl, name: name, paramCount: paramCount), blockStart: 0 as Count}
 	end 'new'
 
-	// loadedParam is a new register that the function loads its parameter param into.
-	export function loadedParam(mutates self, param Count) returns Reg
-		let dst = self.reg()
+	// loadedParam is a new register made as form that the function loads its parameter param into.
+	export function loadedParam(mutates self, param Count, form RegForm = RegForm.number) returns Reg
+		let dst = paramRegOf(f, param: param, form: form)
 		self.emit(newLoadParam(dst, param: param))
 		return dst
 	end 'loadedParam'
@@ -594,10 +644,12 @@ export type FnBuilder
 	end 'reg'
 
 	export function regOf(mutates self, kind IrKind) returns Reg
-		let index = try f.regs.count() as Reg otherwise panic("too many registers")
-		f.regs.push(kind)
-		return index
+		return f.newReg(kind)
 	end 'regOf'
+
+	export function address(mutates self) returns Reg
+		return f.newAddress()
+	end 'address'
 
 	export function slot(mutates self, kind IrKind, bits AccessCode = wholeSlot) returns Count
 		return f.newSlot(kind, bits: bits)
@@ -669,8 +721,8 @@ export type FnBuilder
 		return start
 	end 'pushArgs'
 
-	export function call(mutates self, callee ast.FuncID, args RegList, errReg Reg) returns Reg
-		let dst = self.reg()
+	export function call(mutates self, callee ast.FuncID, args RegList, errReg Reg, form RegForm = RegForm.number) returns Reg
+		let dst = f.newFormReg(form)
 		let count = try args.count() as Reg otherwise panic("too many arguments")
 		let start = self.pushArgs(args)
 		let calleeAt = self.calleeIndex(callee)
@@ -686,7 +738,7 @@ export type FnBuilder
 
 	// alloc is a new box of bytes bytes that holds a value of the type ty, ast.noType where a test names none.
 	export function alloc(mutates self, bytes Count, ty ast.TypeID = ast.noType) returns Reg
-		let dst = self.reg()
+		let dst = self.address()
 		let at = self.typeIndex(ty)
 		self.emit(newAlloc(dst, bytes: bytes, ty: at, drop: 0))
 		return dst
@@ -721,6 +773,12 @@ export type FnBuilder
 		let at = self.typeIndex(ty)
 		self.emit(newDrop(src, ty: at, shell: false))
 	end 'drop'
+
+	// finishReturning is finish with a return of value, which every call of the function takes as it is made.
+	export function finishReturning(mutates self, value Reg)
+		f.passes.result = f.holdsAt(value)
+		self.finish(newRet(value))
+	end 'finishReturning'
 
 	// finish ends the block that the instructions since the last one make, which is its own block of the source form.
 	export function finish(mutates self, consumes term Term)

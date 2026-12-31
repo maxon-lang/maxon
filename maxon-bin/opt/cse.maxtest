@@ -596,11 +596,11 @@ enum Spelling
 	byAddress
 end 'Spelling'
 
-// loadsField is the field offset bytes into obj, read in block as by spells it, into a register of the kind.
-function loadsField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+// loadsField is the field offset bytes into obj, read in block as by spells it, into a register made as form.
+function loadsField(mutates s TwoWords, block ir.BlockID, obj ir.Reg, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, form ir.RegForm = ir.RegForm.number) returns ir.Reg
 	let read = match by 'by'
-		byBox gives ir.newLoadField(s.b.b.f.newReg(kind), obj: obj, offset: offset, place: at)
-		byAddress gives ir.newLoadAt(s.b.b.f.newReg(kind), addr: fieldAddress(s, block: block, obj: obj, offset: offset), filled: false, place: at)
+		byBox gives ir.newLoadField(s.b.b.f.newFormReg(form), obj: obj, offset: offset, place: at)
+		byAddress gives ir.newLoadAt(s.b.b.f.newFormReg(form), addr: fieldAddress(s, block: block, obj: obj, offset: offset), filled: false, place: at)
 	end 'by'
 	let word = read.dst
 	s.b.b.emit(block, i: read)
@@ -647,9 +647,9 @@ function expectStand(label String, consumes s TwoWords, first ir.Reg, second ir.
 end 'expectStand'
 
 // fieldRead is a field of the box s.x, read in the entry of s, and fieldWrite stores one there.
-function fieldRead(mutates s TwoWords, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+function fieldRead(mutates s TwoWords, offset Count, at ir.Placed = ir.rawAccess(), by Spelling = Spelling.byBox, form ir.RegForm = ir.RegForm.number) returns ir.Reg
 	let (entry, x) = (s.entry, s.x)
-	return loadsField(s, block: entry, obj: x, offset: offset, at: at, by: by, kind: kind)
+	return loadsField(s, block: entry, obj: x, offset: offset, at: at, by: by, form: form)
 end 'fieldRead'
 
 function fieldWrite(mutates s TwoWords, offset Count, src ir.Reg, at ir.Placed = ir.rawAccess())
@@ -899,7 +899,7 @@ function readsHolder(mutates s TwoWords, p ast.Project, by Holder, slot Count) r
 	if by == Holder.area or by == Holder.ownBox then return loadsSlot(s, slot: slot)
 	let isBox = by == Holder.box
 	let at = held(s, p: p, kind: ir.StoragePlaceKind.part if isBox else ir.StoragePlaceKind.whole, holding: ast.HoldingKind.box if isBox else ast.HoldingKind.address)
-	return fieldRead(s, offset: 0, at: at, by: Spelling.byAddress, kind: ir.IrKind.kindManaged if isBox else ir.IrKind.kindScalar)
+	return fieldRead(s, offset: 0, at: at, by: Spelling.byAddress, form: ir.RegForm.managed if isBox else ir.RegForm.number)
 end 'readsHolder'
 
 function loadsSlot(mutates s TwoWords, slot Count) returns ir.Reg
@@ -947,7 +947,7 @@ end 'readsAround'
 // ownedBox is the box that a typed place offset bytes into obj holds, read in the entry of s.
 function ownedBox(mutates s TwoWords, p ast.Project, obj ir.Reg, offset Count) returns ir.Reg
 	let owns = held(s, p: p, kind: ir.StoragePlaceKind.part, holding: ast.HoldingKind.box)
-	return loadsField(s, block: s.entry, obj: obj, offset: offset, at: owns, kind: ir.IrKind.kindManaged)
+	return loadsField(s, block: s.entry, obj: obj, offset: offset, at: owns, form: ir.RegForm.managed)
 end 'ownedBox'
 
 test 'the word that says where a value lies is read once around a store into the value, and the value s field is the register stored'
@@ -1181,10 +1181,29 @@ test 'a number stored is no box to a read of a box there'
 	var p = ir.irProject()
 	var s = TwoWords.start(p)
 	fieldWrite(s, offset: 8, src: s.y)
-	let read = fieldRead(s, offset: 8, kind: ir.IrKind.kindManaged)
+	let read = fieldRead(s, offset: 8, form: ir.RegForm.managed)
 	let x = s.x
 	expectStand("a read of a box", s: s, first: read, second: x)
 end 'a number stored is no box to a read of a box there'
+
+test 'what is stored or read as an address answers no read of a number, nor the reverse'
+	var p = ir.irProject()
+	for stores in [true, false] 'by'
+		for held in [ir.RegForm.address, ir.RegForm.number] 'held'
+			for wanted in [ir.RegForm.address, ir.RegForm.number] 'wanted'
+				var s = TwoWords.start(p)
+				var first = s.b.loadedParam(s.entry, param: 2, form: held)
+				if stores 'stored'
+					fieldWrite(s, offset: 8, src: first)
+				end 'stored' else 'read'
+					first = fieldRead(s, offset: 8, form: held)
+				end 'read'
+				let second = fieldRead(s, offset: 8, form: wanted)
+				expectReadAs("{held.name}, {"stored" if stores else "read"}, then read as {wanted.name}", s: s, first: first, second: second, wantFirst: first, wantSecond: first if held == wanted else second)
+			end 'wanted'
+		end 'held'
+	end 'by'
+end 'what is stored or read as an address answers no read of a number, nor the reverse'
 
 test 'two reads of one spot give one value only where they move the same bits'
 	var p = ir.irProject()

@@ -129,11 +129,17 @@ type BoxTrial
 	// says so.
 	function body(mutates self, name String, params Count, encloses bool) returns Checks
 		let decl = main.fn.decl if encloses else ir.interpFunction(p, name: name, convs: letConvs(params))
-		var b = ir.Builder.new()
-		b.start(decl, name: "main${name}", paramCount: params)
-		b.f.declIsEnclosing = encloses
-		return Checks.begin(ir.BpFn.of(b, decl: decl))
+		var fn = ir.BpFn.started(decl, name: "main${name}", paramCount: params)
+		fn.b.f.declIsEnclosing = encloses
+		return Checks.begin(fn)
 	end 'body'
+
+	// opened is body for one that takes one word, and that word, made as form.
+	function opened(mutates self, name String, encloses bool, form ir.RegForm) returns (Checks, ir.Reg)
+		var made = self.body(name, params: 1, encloses: encloses)
+		let given = made.param(0, form: form)
+		return (made, given)
+	end 'opened'
 
 	// standIn gives the program the function f of params words for the entry.
 	function standIn(mutates self, entry ir.Rt, consumes f Checks)
@@ -232,20 +238,18 @@ type Checks
 		return fn.konst(at, value: value)
 	end 'konst'
 
-	function param(mutates self, index Count, kind ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
-		let r = fn.b.f.newReg(kind)
-		self.emit(ir.newLoadParam(r, param: index))
-		return r
+	function param(mutates self, index Count, form ir.RegForm = ir.RegForm.number) returns ir.Reg
+		return fn.loadedParam(at, param: index, form: form)
 	end 'param'
 
-	function load(mutates self, box ir.Reg, offset Count) returns ir.Reg
-		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
-		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: ir.rawAccess()))
+	function load(mutates self, box ir.Reg, offset Count, form ir.RegForm = ir.RegForm.number) returns ir.Reg
+		let r = fn.b.f.newFormReg(form)
+		self.emit(ir.newLoadField(r, obj: box, offset: offset, place: ir.rawForm(form)))
 		return r
 	end 'load'
 
 	function store(mutates self, box ir.Reg, offset Count, src ir.Reg)
-		self.emit(ir.newStoreField(box, offset: offset, src: src, borrow: false, place: ir.rawAccess()))
+		self.emit(ir.newStoreField(box, offset: offset, src: src, borrow: false, place: ir.rawForm(fn.b.f.formAt(src))))
 	end 'store'
 
 	function adds(mutates self, count ir.Reg)
@@ -303,14 +307,14 @@ type Checks
 	end 'boxed'
 
 	function area(mutates self, bytes Count) returns ir.Reg
-		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let r = fn.b.f.newAddress()
 		let x = fn.b.frameArea(r, bytes: bytes)
 		self.emit(x)
 		return r
 	end 'area'
 
 	function room(mutates self, bytes Count) returns ir.Reg
-		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
+		let r = fn.b.f.newAddress()
 		let x = fn.b.alloc(r, bytes: bytes, ty: ast.noType, drop: 0)
 		self.emit(x)
 		return r
@@ -321,7 +325,7 @@ type Checks
 		self.emit(x)
 	end 'drop'
 
-	// calls calls the code at the address that is the first of args with the others.
+	// calls calls the code that is the first of args with the others.
 	function calls(mutates self, args ir.RegList) returns ir.Reg
 		let r = fn.b.f.newReg(ir.IrKind.kindScalar)
 		let x = fn.b.callCode(r, args: args)
@@ -329,9 +333,9 @@ type Checks
 		return r
 	end 'calls'
 
-	// runsThunk calls the thunk whose address of holds at offset with of, and gives what that gives.
+	// runsThunk calls the thunk that of holds at offset with of, and gives what that gives.
 	function runsThunk(mutates self, of ir.Reg, offset Count) returns ir.Reg
-		let thunk = self.load(of, offset: offset)
+		let thunk = self.load(of, offset: offset, form: ir.RegForm.code)
 		return self.calls(ir.regs2(thunk, b: of))
 	end 'runsThunk'
 
@@ -343,7 +347,7 @@ type Checks
 
 	// finished is the function, which gives what it counted wrong.
 	function finished(mutates self) returns ir.IrFunction
-		fn.b.terminate(at, t: ir.newRet(wrong))
+		fn.returns(at, value: wrong)
 		return fn.b.clone().finish()
 	end 'finished'
 
@@ -356,7 +360,8 @@ end 'Checks'
 // calledClosure has main call the closure and count what it gives as wrong.
 function calledClosure(mutates trial BoxTrial, closure ir.Reg)
 	let given = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
-	let call = trial.main.fn.b.callValueInstr(given, target: closure, args: ir.RegList.create(0), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	let sig = ir.signatureAsMade(trial.main.fn.b.f, holder: closure, args: ir.RegList.create(0))
+	let call = trial.main.fn.b.callValueInstr(given, target: closure, args: ir.RegList.create(0), sig: sig, owns: table.noArgs)
 	trial.main.emit(call)
 	trial.main.adds(given)
 end 'calledClosure'
@@ -373,8 +378,7 @@ end 'ownsReference'
 function closureTrial(kinds GivenKinds, laps Count, framed bool, target ast.Target = testHost()) returns BoxTrial
 	var trial = BoxTrial.of(ast.BodyBox.closure, kinds: kinds, target: target)
 	trial.give()
-	var body = trial.body("$fn0", params: 1, encloses: false)
-	let box = body.param(0, kind: ir.IrKind.kindManaged)
+	(var body, let box) = trial.opened("$fn0", encloses: false, form: ir.RegForm.managed)
 	trial.readsBox(body, kind: ir.StoragePlaceKind.capture, box: box)
 	let index = trial.closes(body)
 	ownsReference(trial, index: index)
@@ -460,8 +464,7 @@ end 'wordOf32'
 test 'a closure that changes a halfword that it captured leaves the values beside it'
 	var trial = BoxTrial.of(ast.BodyBox.closure, kinds: numbers)
 	trial.give()
-	var body = trial.body("$fn0", params: 1, encloses: false)
-	let box = body.param(0, kind: ir.IrKind.kindManaged)
+	(var body, let box) = trial.opened("$fn0", encloses: false, form: ir.RegForm.managed)
 	let changed = placeIn(numbers, kind: GivenKind.signed)
 	let at = trial.placeOf(body, kind: ir.StoragePlaceKind.capture, index: changed)
 	let offset = trial.layout.partAt(changed).offset
@@ -504,10 +507,10 @@ end 'a closure that changes a halfword that it captured leaves the values beside
 // parallelRunner is rt.parallelRun of one worker, which runs all of the count indices as one chunk.
 function parallelRunner(mutates trial BoxTrial) returns Checks
 	var runner = trial.body("parallel", params: 5, encloses: false)
-	let code = runner.param(0)
-	let env = runner.param(1)
+	let code = runner.param(0, form: ir.RegForm.code)
+	let env = runner.param(1, form: ir.RegForm.address)
 	let count = runner.param(2)
-	let part = runner.param(4)
+	let part = runner.param(4, form: ir.RegForm.address)
 	let zero = runner.konst(0)
 	runner.store(part, offset: ir.partEnvOffset, src: env)
 	runner.store(part, offset: ir.partLowOffset, src: zero)
@@ -521,9 +524,8 @@ test 'the chunks of a parallel loop read the narrow values of its environment, a
 	for kinds in [numbers, mixed] 'kinds'
 		var trial = BoxTrial.of(ast.BodyBox.environment, kinds: kinds)
 		trial.give()
-		var chunk = trial.body("$fn0", params: 1, encloses: true)
-		let part = chunk.param(0)
-		let env = chunk.load(part, offset: ir.partEnvOffset)
+		(var chunk, let part) = trial.opened("$fn0", encloses: true, form: ir.RegForm.address)
+		let env = chunk.load(part, offset: ir.partEnvOffset, form: ir.RegForm.address)
 		trial.readsBox(chunk, kind: ir.StoragePlaceKind.environment, box: env)
 		let low = chunk.load(part, offset: ir.partLowOffset)
 		chunk.holds(low, value: 0)
@@ -537,7 +539,7 @@ test 'the chunks of a parallel loop read the narrow values of its environment, a
 			let at = ir.placedAt(trial.main.fn.b.placeNumber(place), access: ir.partAccess(part))
 			trial.main.emit(ir.newStoreField(area, offset: part.offset, src: v, borrow: true, place: at))
 		end 'filled'
-		let code = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+		let code = trial.main.fn.b.f.newFormReg(ir.RegForm.code)
 		trial.main.emit(ir.newBodyAddress(code, body: index))
 		let count = trial.main.konst(wideIndices)
 		let zero = trial.main.konst(0)
@@ -568,8 +570,7 @@ end 'scaffolding'
 
 // threadMaker is rt.async.new: a green thread that holds its thunk, and that nobody awaits any more where cancelled says so.
 function threadMaker(mutates trial BoxTrial, cancelled bool) returns Checks
-	var maker = trial.body("thread", params: 1, encloses: false)
-	let thunk = maker.param(0)
+	(var maker, let thunk) = trial.opened("thread", encloses: false, form: ir.RegForm.code)
 	let thread = maker.room(threadBytes)
 	maker.store(thread, offset: threadCodeOffset, src: thunk)
 	let unwanted = maker.konst(1 if cancelled else 0)
@@ -580,8 +581,7 @@ end 'threadMaker'
 
 // threadStarter is rt.async.start, which runs the coroutine to its end and keeps what it gave.
 function threadStarter(mutates trial BoxTrial) returns Checks
-	var starter = trial.body("start", params: 1, encloses: false)
-	let thread = starter.param(0)
+	(var starter, let thread) = trial.opened("start", encloses: false, form: ir.RegForm.address)
 	let given = starter.runsThunk(thread, offset: threadCodeOffset)
 	starter.store(thread, offset: threadResultOffset, src: given)
 	return starter
@@ -602,11 +602,9 @@ function takesParameters(mutates trial BoxTrial, mutates body Checks, first Coun
 		let place = target.sum(first, b: i as Count)
 		let places = target.sum(first, b: trial.kinds.count())
 		let isText = kind == GivenKind.text
-		let strings = body.marked(body.fn.b.f.stringParams.clone(), place: place, places: places, marks: isText)
-		body.fn.b.f.stringParams = strings
 		let owned = body.marked(body.fn.b.f.ownedParams.clone(), place: place, places: places, marks: isText or kind == GivenKind.reference)
 		body.fn.b.f.ownedParams = owned
-		taken.push(body.param(place, kind: kind.regKind()))
+		taken.push(body.param(place, form: ir.formOfKind(kind.regKind())))
 	end 'taken'
 	// A value that the body holds in its frame while another coroutine runs is what it was once that has ended.
 	let slot = body.fn.b.f.newSlot(ir.IrKind.kindScalar)
@@ -643,7 +641,7 @@ function startTrial(kinds GivenKinds, cancelled bool) returns BoxTrial
 	body.fn.b.f.startBody = ir.StartBody.make(params, errTy: ast.noType)
 	body.fn.b.f.threadStart = ir.GreenStart.running(trial.main.fn.decl)
 	let index = trial.closes(body)
-	let promise = trial.main.fn.b.f.newReg(ir.IrKind.kindScalar)
+	let promise = trial.main.fn.b.f.newAddress()
 	let start = trial.main.fn.b.startInstr(promise, body: index, args: trial.values)
 	trial.main.emit(start)
 	let given = trial.main.load(promise, offset: threadResultOffset)
@@ -680,7 +678,7 @@ end 'a coroutine that is cancelled before it starts drops the reference among it
 // acquirer is rt.service.acquire, which runs the behaviour of the record at once.
 function acquirer(mutates trial BoxTrial) returns Checks
 	var made = trial.body("acquire", params: 2, encloses: false)
-	let record = made.param(0)
+	let record = made.param(0, form: ir.RegForm.address)
 	let given = made.runsThunk(record, offset: behaviourRunOffset)
 	made.gives(given)
 	return made
@@ -696,10 +694,10 @@ end 'releaser'
 
 test 'a message s behaviour is given the narrow values of its record, and owns the reference among them'
 	for kinds in [numbers, mixed] 'kinds'
-		var trial = BoxTrial.of(ast.BodyBox.message, kinds: kinds, before: ast.HeldPartList from [ast.HeldPart.rawWord()])
+		var trial = BoxTrial.of(ast.BodyBox.message, kinds: kinds, before: ast.HeldPartList from [ast.HeldPart.make(ast.noType, holding: ast.HoldingKind.address)])
 		trial.give()
 		var body = trial.body("$when0", params: table.successor(kinds.count()), encloses: false)
-		let state = body.param(0)
+		let state = body.param(0, form: ir.RegForm.address)
 		takesParameters(trial, body: body, first: 1)
 		let found = body.wrong
 		body.store(state, offset: 0, src: found)

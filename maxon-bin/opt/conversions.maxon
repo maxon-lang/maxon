@@ -1,0 +1,47 @@
+// The steps between a number and an address (Convert) of a target whose addresses take a whole word of the code: there each gives its operand's
+// own word, so the optimizer begins with taking them out, and every pass and the backend see the code that has none. A register of that code may be
+// read as either, so each is a number.
+
+// forgetConversions takes the steps out of f and of the bodies it holds, whose readers read what each converted, and the registers they gave,
+// so that f is what it would be had it never converted.
+function forgetConversions(mutates f ir.IrFunction, mutates editor Editor, mutates trim ir.BodyTrim)
+	for i in 0 upto f.bodies.count() 'bodies'
+		forgetConversions(f.bodies.get(i), editor: editor, trim: trim)
+	end 'bodies'
+	if f.conversions != ir.Conversions.written then return
+	var names = ir.RegList.create(0)
+	for r in 0 upto f.regs.count() 'registers'
+		names.push(ir.regOf(r))
+	end 'registers'
+	var goes = Array.filled(f.regs.count(), value: false) as Array with bool
+	editor.begin(f)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != ir.Opcode.opConvert then continue 'instrs'
+		table.setItemAt(names, at: ir.regIndex(x.dst), value: ir.convertSrc(x))
+		table.setItemAt(goes, at: ir.regIndex(x.dst), value: true)
+		editor.remove(k)
+	end 'instrs'
+	// One may convert what another gives, which the order of the blocks may hold after it.
+	resolveNames(names)
+	ir.renameEverywhere(f, names: names)
+	editor.finish(f)
+	trim.dropRegisters(f, goes: goes)
+	f.forgetAddresses()
+end 'forgetConversions'
+
+// resolveNames has each register in names name the last of its chain, a register that names itself.
+function resolveNames(mutates names ir.RegList)
+	for r in 0 upto names.count() 'names'
+		var to = table.itemAt(names, at: r)
+		while table.itemAt(names, at: ir.regIndex(to)) != to 'chain'
+			to = table.itemAt(names, at: ir.regIndex(to))
+		end 'chain'
+		table.setItemAt(names, at: r, value: to)
+	end 'names'
+end 'resolveNames'
+
+// forgetsConversions is whether the code of p has none of the steps, since its addresses take a word.
+function forgetsConversions(p ast.Project) returns bool
+	return ast.emittedAddressBytes(p) == ir.wordBytes
+end 'forgetsConversions'
