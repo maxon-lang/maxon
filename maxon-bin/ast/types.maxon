@@ -1979,9 +1979,19 @@ export type TypeSlot implements SealedSlot
 	// beside is the slot as a worker that shares the work of the task holding it has it (stateBeside): it finds what the slot finds, and
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
-		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, parts: parts.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+		return self.besideOf(parts.clone(), writing: phase)
 	end 'beside'
+
+	// completed is a slot beside this one that several workers have a copy each of (WorkBase): every list is complete, and what a
+	// worker makes is in the segment after.
+	function completed() returns TypeSlot
+		return self.besideOf(StagedParts.ofSealed(parts.complete()), writing: table.successor(phase))
+	end 'completed'
+
+	function besideOf(consumes held StagedParts with TypeEntryList, writing Count) returns TypeSlot
+		requireScratch("shapeIndex")
+		return TypeSlot{slot: slot, parts: held, phase: writing, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), layouts: LayoutViews.create(0), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
+	end 'besideOf'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
 	// were read past those places is found again, since the places name other slots now (importShapes).
@@ -4738,12 +4748,20 @@ export type FuncSlot implements SealedSlot
 
 	// beside is the slot as a worker that shares the work of the task holding it reads it (stateBeside), which makes no function.
 	function beside() returns FuncSlot
-		var complete = parts.sealed.clone()
-		for entries in parts.open 'open'
-			complete.push(freeze(entries.clone()))
-		end 'open'
-		return FuncSlot.seen(slot as Count, lists: complete)
+		return FuncSlot.seen(slot as Count, lists: parts.complete())
 	end 'beside'
+
+	// completed is the slot as several workers have a copy each of it (WorkBase): it finds what the slot finds, every list is
+	// complete, and what a worker makes is in the segment after (FuncsMade).
+	function completed() returns FuncSlot
+		self.requireScratch("instCache")
+		var whole = FuncSlot.none()
+		whole.slot = slot
+		whole.parts = StagedParts.ofSealed(parts.complete())
+		whole.phase = table.successor(phase)
+		whole.instCache = instCache.clone()
+		return whole
+	end 'completed'
 
 	export function noteCompared(mutates self, count Count)
 		compared = try compared + count otherwise panic("ast: more bounds looked at than a count")
@@ -4967,6 +4985,85 @@ function allocFuncIn(mutates ft FuncSlot, consumes f FuncEntry) returns FuncID
 	ft.parts.openAt(open).push(copyF)
 	return id
 end 'allocFuncIn'
+
+// FuncsMade are the functions that a worker made in its copy of a slot (FuncSlot.completed), in its order, each with its key among
+// the instances where it has one, by its place.
+type FuncsMade
+	var entries as FuncEntryList
+	var keys as table.IntMap with String
+
+	static function none() returns FuncsMade
+		return FuncsMade{entries: FuncEntryList.create(0), keys: table.IntMap.new()}
+	end 'none'
+
+	static function of(own FuncSlot, base FuncSlot) returns FuncsMade
+		var made = FuncsMade.none()
+		let list = base.phase
+		if own.listLength(list) == 0 then return made
+		for i in 0 upto own.listLength(list) 'made'
+			made.entries.push(own.entryIn(list, index: i).clone())
+		end 'made'
+		for at in own.instCache.inTableOrder() 'keys'
+			let h = own.instCache.valueAt(at) as Count
+			if handleSlot(h) == own.slot as Count and handleList(h) == list then made.keys.insert(handleIndex(h), value: own.instCache.keyAt(at).clone())
+		end 'keys'
+		return made
+	end 'of'
+end 'FuncsMade'
+
+// FuncsTaken are the functions that the slot of a task has for those that a worker made (takeFuncs), by their place among them.
+// list is the list that the worker's handles name, which no function of the slot is in.
+type FuncsTaken
+	var slot as Count
+	var list as Count
+	var ids as FuncIDList
+
+	// noneIn has none yet for a worker beside the task that holds ft.
+	static function noneIn(ft FuncSlot) returns FuncsTaken
+		return FuncsTaken{slot: ft.slot as Count, list: table.successor(ft.phase), ids: FuncIDList.create(0)}
+	end 'noneIn'
+
+	// of is the function that the task's slot has for f, which the worker may have made.
+	function of(f FuncID) returns FuncID
+		let h = f as Count
+		if h == noFunc as Count or handleSlot(h) != slot or handleList(h) != list then return f
+		return try ids.get(handleIndex(h)) otherwise panic("ast: a worker's function past those it made")
+	end 'of'
+
+	function isEmpty() returns bool
+		return ids.isEmpty()
+	end 'isEmpty'
+end 'FuncsTaken'
+
+// takeFuncs gives ft the functions that a worker made in its copy of it: those of several workers, taken in the order of their
+// work, are in ft as one worker's would be, and one that an earlier worker made too is that one's.
+function takeFuncs(mutates ft FuncSlot, consumes made FuncsMade) returns FuncsTaken
+	ft.requireScratch("instCache")
+	var taken = FuncsTaken.noneIn(ft)
+	var given = made
+	var at = 0 as Count
+	for entry in given.entries.drain() 'made'
+		// The key names what the function is made from by its handle, and so would be another one in the task's slot.
+		for source in [entry.genericOrigin, entry.sendsTo, entry.adapts] 'sources'
+			if taken.of(source) != source then panic("ast: a worker made '{entry.name}' from a function that it made itself")
+		end 'sources'
+		var id = noFunc
+		if let place = try given.keys.find(at) 'interned'
+			let key = given.keys.valueAt(place).clone()
+			if let held = try ft.instCache.find(key) 'held'
+				id = ft.instCache.valueAt(held)
+			end 'held' else 'new'
+				id = allocFuncIn(ft, f: entry)
+				ft.instCache.insert(key, value: id)
+			end 'new'
+		end 'interned' else 'unshared'
+			id = allocFuncIn(ft, f: entry)
+		end 'unshared'
+		taken.ids.push(id)
+		at = table.successor(at)
+	end 'made'
+	return taken
+end 'takeFuncs'
 
 // replaceFunc makes entry the entry of the function f, which the task that holds ft made and which keeps its handle.
 export function replaceFunc(mutates ft FuncSlot, f FuncID, consumes entry FuncEntry)
@@ -6134,7 +6231,8 @@ end 'stubBehaviour'
 // of heldAt, with the table named heldTable, whose methods are heldMethods, which it gives. Its name tells it apart by the
 // table it boxes with.
 export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String, heldMethods FuncIDList) returns FuncID
-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "widened by {heldTable}")
+	let (stub, made) = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "widened by {heldTable}")
+	if not made then return stub
 	ft.openEntry(stub).widenedFrom = from
 	ft.openEntry(stub).widenedTable = heldTable.clone()
 	ft.openEntry(stub).widenedMethods = heldMethods.clone()
@@ -6145,8 +6243,8 @@ end 'widenStub'
 // loadStub is the function that a table calls for a requirement that gives a value where method, which meets it, lends
 // its place by address: it takes what method takes, as method does, and gives the value in that place as a borrow.
 export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID) returns FuncID
-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "lent by value")
-	ft.openEntry(stub).result = ResultConv.resultBorrowed
+	let (stub, made) = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "lent by value")
+	if made then ft.openEntry(stub).result = ResultConv.resultBorrowed
 	return stub
 end 'loadStub'
 
@@ -6154,19 +6252,21 @@ end 'loadStub'
 // knows no declaration, through a function value or a table: it takes the address of the place of each. owner is the type of the
 // table's value, for a method.
 export function addressStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, target FuncID, owner TypeID = noType) returns FuncID
-	return adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: target, owner: owner, does: "by address")
+	let (stub, _) = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: target, owner: owner, does: "by address")
+	return stub
 end 'addressStub'
 
 // adapterStub is the stub that is called on a value of owner in place of method and does what does says besides: it takes what
 // method takes, as method does, and throws and gives what method does, but for what its caller sets. There is one for each in
 // the slot of the module whose stage asks for it, as an instance is. Every module that needs it makes it and the link keeps one
 // definition of its name, so the name says all that tells two stubs apart and nothing of who makes it: method's whole link name,
-// since extensions of two modules may each give one type a method of one name, and method's module as the stub's.
-function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns FuncID
+// since extensions of two modules may each give one type a method of one name, and method's module as the stub's. It gives too
+// whether it made the stub: only then is its entry the caller's to write, as a worker reads those of its task (WorkBase).
+function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns (FuncID, bool)
 	ft.requireScratch("instCache")
 	let key = "adapt;{method};{owner};{does}"
 	if let slot = try ft.instCache.find(key) 'held'
-		return ft.instCache.valueAt(slot)
+		return (ft.instCache.valueAt(slot), false)
 	end 'held'
 	let m = funcEntry(ft, funcReads: funcReads, f: method).clone()
 	var generics = TypeIDList.create(0)
@@ -6183,7 +6283,7 @@ function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutate
 	stub.errTy = substituteType(tt, reads: reads, t: m.errTy, params: generics, args: m.typeArgs)
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
-	return id
+	return (id, true)
 end 'adapterStub'
 
 // valueStub is the function that gives the value of code, the stored code of a constant, a case or a default, of the type t:

@@ -49,7 +49,7 @@ export type ModuleState
 	export var source as Module
 	export var parsed as ParsedModule
 	// seen is what the extensions that the module sees add, which its task's lookups read (extensionsSeen).
-	var seen as ExtensionsSeen
+	var seen as frozen with ExtensionsSeen
 	// targetReads are what the task's stage read whose answer another target may give otherwise, which returnHome adds to the
 	// module's record (Module.targetReads).
 	export var targetReads as TargetReads
@@ -87,7 +87,7 @@ export type ModuleState
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, compilerWritten: false, placesNamed: PlacesNamed.none(), entered: EnteredBodies.none(), dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new(), failedBefore: false, declaredBrands: table.IntMap.new(), holdsMessagesCache: table.IntMap.new(), isOpenFormCache: table.IntMap.new(), holdsBareNumbersCache: table.IntMap.new()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: freeze(ExtensionsSeen.unbuilt()), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, compilerWritten: false, placesNamed: PlacesNamed.none(), entered: EnteredBodies.none(), dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new(), failedBefore: false, declaredBrands: table.IntMap.new(), holdsMessagesCache: table.IntMap.new(), isOpenFormCache: table.IntMap.new(), holdsBareNumbersCache: table.IntMap.new()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -598,7 +598,7 @@ export function lendHome(mutates home ModuleHome, reads Project, lent Lent, phas
 	if phase.ordinal >= Phase.aliases.ordinal 'extensions'
 		if phase == Phase.aliases then ms.tables.setHomes(extensionHomes(reads, ms: ms))
 		let seen = extensionsSeen(reads, ms: ms, from: module, filter: SeenFilter.every)
-		ms.seen = seen
+		ms.seen = freeze(seen)
 	end 'extensions'
 	return ms
 end 'lendHome'
@@ -672,6 +672,62 @@ end 'shapesBeside'
 export function giveShapes(mutates ms ModuleState, consumes made ShapesMade)
 	takeShapes(ms.types, made: made)
 end 'giveShapes'
+
+// WorkBase is the state of a task as the workers that share a run of its work read it, made once for them all: every list of its slots is
+// complete, so that the state each of them has of its own (worker) copies none, and what a worker makes is told from what the task has.
+type WorkBase
+	var state as ModuleState
+
+	static function of(ms ModuleState) returns WorkBase
+		var state = ModuleState.idle(ms.module)
+		state.lent = Lent.tables
+		state.types = ms.types.completed()
+		state.funcs = ms.funcs.completed()
+		state.tables = ms.tables.viewOf(everySegment)
+		state.seen = share(ms.seen)
+		state.entered = ms.entered.clone()
+		state.failedBefore = ms.failedBefore
+		return WorkBase{state: state}
+	end 'of'
+
+	// worker is a state that reads what the task's reads but the module's tree, and makes structural types and functions.
+	function worker() returns ModuleState
+		return state.clone()
+	end 'worker'
+end 'WorkBase'
+
+// WorkMade is what a worker made and found.
+type WorkMade
+	var shapes as ShapesMade
+	var funcs as FuncsMade
+	var compared as Count
+	var targetReads as TargetReads
+	var testsMet as TestsMet
+	var placesNamed as PlacesNamed
+	var entered as EnteredBodies
+
+	// of is what own, the state of a worker of base, has besides the task's.
+	static function of(own ModuleState, base WorkBase) returns WorkMade
+		return WorkMade{shapes: ShapesMade.of(own.types, tt: base.state.types), funcs: FuncsMade.of(own.funcs, base: base.state.funcs), compared: own.funcs.compared, targetReads: own.targetReads.clone(), testsMet: own.testsMet, placesNamed: own.placesNamed.clone(), entered: own.entered.clone()}
+	end 'of'
+
+	static function none() returns WorkMade
+		return WorkMade{shapes: ShapesMade.none(), funcs: FuncsMade.none(), compared: 0, targetReads: TargetReads.none(), testsMet: TestsMet.nothing, placesNamed: PlacesNamed.none(), entered: EnteredBodies.none()}
+	end 'none'
+end 'WorkMade'
+
+// takeWork gives ms what a worker made and found: that of several workers, taken in the order of their work, leaves ms as it would be had
+// the task done it all. It gives the functions of ms that stand for those the worker made, which what it wrote names.
+function takeWork(mutates ms ModuleState, consumes work WorkMade) returns FuncsTaken
+	var made = work
+	giveShapes(ms, made: exchange(made.shapes, value: ShapesMade.none()))
+	ms.funcs.noteCompared(made.compared)
+	ms.targetReads.merge(made.targetReads)
+	ms.testsMet = ms.testsMet.with(made.testsMet)
+	ms.placesNamed.merge(made.placesNamed)
+	ms.entered.addAll(made.entered)
+	return takeFuncs(ms.funcs, made: exchange(made.funcs, value: FuncsMade.none()))
+end 'takeWork'
 
 // lendModule lends a task of the stage of phase of module, which runs on the project itself, what lendHome lends it out of
 // the project, which giveBack ends.

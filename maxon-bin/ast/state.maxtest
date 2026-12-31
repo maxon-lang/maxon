@@ -84,6 +84,10 @@ test 'the number of what a stage before the bodies composes stays where the bodi
 	end 'published'
 end 'the number of what a stage before the bodies composes stays where the bodies compose more, and a brand composed twice is one'
 
+function projectOfBuiltins() returns Project
+	return Project.new("", home: Home.none(), target: (try knownTargets().get(0) otherwise panic("ast: there is no target")).clone())
+end 'projectOfBuiltins'
+
 // arraysIn makes in ms the arrays of each of elements, and gives their handles, each after a space.
 function arraysIn(mutates ms ModuleState, p Project, elements TypeIDList) returns String
 	var text = ""
@@ -94,8 +98,8 @@ function arraysIn(mutates ms ModuleState, p Project, elements TypeIDList) return
 end 'arraysIn'
 
 test 'the types that two workers beside a task made are its own once each, in the order one worker makes them'
-	var alone = Project.new("", home: Home.none(), target: knownTargets().get(0).clone())
-	var shared = Project.new("", home: Home.none(), target: knownTargets().get(0).clone())
+	var alone = projectOfBuiltins()
+	var shared = projectOfBuiltins()
 	var one = lendProject(alone)
 	var task = lendProject(shared)
 	let inner = instantiateType(one.types, reads: alone.types, origin: alone.builtins.arrayOrigin, args: TypeIDList from [alone.builtins.cStringTy])
@@ -125,3 +129,60 @@ test 'the types that two workers beside a task made are its own once each, in th
 	table.assertEqStr(arraysIn(task, p: shared, elements: second), expected: arraysIn(one, p: alone, elements: second), label: "the handles the task finds them by")
 	table.assertEqStr("{task.types.listLength(shapes)}", expected: "{one.types.listLength(shapes)}", label: "the task's types once it found them")
 end 'the types that two workers beside a task made are its own once each, in the order one worker makes them'
+
+// stubsIn makes in ms the stub by address of each of Array's methods named, which one module makes once, and a behaviour of each,
+// which every stub has of its own, and gives their handles.
+function stubsIn(mutates ms ModuleState, p Project, methods StringList) returns FuncIDList
+	var made = FuncIDList.create(0)
+	for name in methods 'methods'
+		let method = try typeEntry(ms.types, reads: p.types, t: p.builtins.arrayOrigin).findMethod(name) otherwise panic("Array declares no '{name}'")
+		let stub = addressStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, target: method)
+		made.push(stub)
+		made.push(stubBehaviour(ms.funcs, funcReads: p.funcs, stub: stub, name: "{name} body", voidTy: p.builtins.voidTy))
+	end 'methods'
+	return made
+end 'stubsIn'
+
+// functionsMade are the functions that ms made in its segment, by handle and name.
+function functionsMade(ms ModuleState) returns String
+	var text = ""
+	for i in 0 upto ms.funcs.listLength(ms.funcs.phase) 'functions'
+		let entry = ms.funcs.entryIn(ms.funcs.phase, index: i)
+		text = "{text}{entry.id} {entry.name}\n"
+	end 'functions'
+	return text
+end 'functionsMade'
+
+test 'the functions that two workers of a task made are its own once each, by the handles that one worker gives them'
+	var alone = projectOfBuiltins()
+	var shared = projectOfBuiltins()
+	var one = lendProject(alone)
+	var task = lendProject(shared)
+	let before = ["pop"]
+	let first = ["push", "pop", "clear"]
+	let second = ["clear", "pop", "insert", "push"]
+	let held = stubsIn(one, p: alone, methods: before)
+	if stubsIn(task, p: shared, methods: before) != held then panic("the two tasks begin with other functions")
+	let left = stubsIn(one, p: alone, methods: first)
+	let right = stubsIn(one, p: alone, methods: second)
+	let started = functionsMade(task)
+	let base = WorkBase.of(task)
+	var leftWorker = base.worker()
+	var rightWorker = base.worker()
+	let leftMade = stubsIn(leftWorker, p: shared, methods: first)
+	let rightMade = stubsIn(rightWorker, p: shared, methods: second)
+	table.assertEqStr(functionsMade(task), expected: started, label: "the task's functions while its workers run")
+	if leftMade.get(2) != held.get(0) then panic("a worker makes a function again that the task has")
+	let leftTaken = takeWork(task, work: WorkMade.of(leftWorker, base: base))
+	let rightTaken = takeWork(task, work: WorkMade.of(rightWorker, base: base))
+	for (at, fn) in leftMade.enumerated() 'left'
+		if leftTaken.of(fn) != left.get(at) then panic("the first worker's function {at} is {leftTaken.of(fn)}, not {left.get(at)}")
+	end 'left'
+	for (at, fn) in rightMade.enumerated() 'right'
+		if rightTaken.of(fn) != right.get(at) then panic("the second worker's function {at} is {rightTaken.of(fn)}, not {right.get(at)}")
+	end 'right'
+	table.assertEqStr(functionsMade(task), expected: functionsMade(one), label: "the functions the task holds")
+	_ = stubsIn(one, p: alone, methods: second)
+	_ = stubsIn(task, p: shared, methods: second)
+	table.assertEqStr(functionsMade(task), expected: functionsMade(one), label: "the functions the task finds again")
+end 'the functions that two workers of a task made are its own once each, by the handles that one worker gives them'
